@@ -59,8 +59,107 @@ fn run(s: &mut Session, expected: TrafficStatus) {
     }
 }
 
+// Use a fresh process for each process-wide worker limit and allocator.
+// Put a four-person split next to two independent, populous streets.
+fn split_on_workers(workers: usize) {
+    if workers > 1 {
+        // macOS boxes Rayon's mutexes and condvars lazily. Warm the shared
+        // pool on a disposable trial: fan out across 64 districts, then
+        // leave the pool idle while the caller hashes all 8,192 residents.
+        let mut warm = Session::default();
+        send(&mut warm, include_str!("../scenes/avenues.jsonl"));
+        assert_eq!(warm.traffic().unwrap().census().worker_limit, workers);
+        for _ in 0..32 {
+            warm.execute(Command::Step { ticks: 32 }).unwrap();
+            warm.execute(Command::Fingerprint {}).unwrap();
+        }
+    }
+    let mut s = Session::default();
+    send(
+        &mut s,
+        include_str!("../scenes/diversion.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    );
+    for line in include_str!("../scenes/avenues.jsonl").lines().take(6) {
+        send(&mut s, line);
+    }
+    send(
+        &mut s,
+        r#"{"op":"traffic","flows":[{"from":"bakery","to":"mill","count":4,"interval_ticks":30,"cargo":"crate"},{"from":"west1","to":"east1","count":1024,"interval_ticks":24},{"from":"west2","to":"east2","count":1024,"interval_ticks":24}]}
+{"op":"step","ticks":270}
+{"op":"road_closure","id":"bridge","action":"close"}"#,
+    );
+    let census = s.traffic().unwrap().census();
+    assert_eq!(census.worker_limit, workers);
+    assert_eq!(census.districts, 3);
+    // Count every thread, including the first call after closure.
+    for ticks in [0, 255, 194, 1, 1] {
+        let start = ALLOCATIONS.load(Relaxed);
+        s.execute(Command::Step { ticks }).unwrap();
+        let delta = ALLOCATIONS.load(Relaxed) - start;
+        let t = s.traffic().unwrap();
+        assert_eq!(delta, 0, "{workers} workers: tick {}", t.tick);
+        if t.tick == 525 {
+            assert_eq!(t.agents[0].position.unwrap().z, 0.);
+            assert_eq!(t.agents[2].position.unwrap().z, -6.);
+        }
+        let fp = s.execute(Command::Fingerprint {}).unwrap();
+        println!("probe {}", serde_json::to_string(&fp).unwrap());
+    }
+}
+
 #[test]
 fn deliveries_do_not_allocate_on_tick_or_leg_changes() {
+    const CHILD: &str = "CHECK_SPLIT_WORKERS";
+    if let Ok(limit) = std::env::var(CHILD) {
+        split_on_workers(limit.parse().unwrap());
+        return;
+    }
+    let probe = |limit: &str| {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--nocapture", "--test-threads=1"])
+            .env(CHILD, limit)
+            .env("STRATEGY_WORKERS", limit)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let replies: Vec<_> = stdout
+            .lines()
+            .filter_map(|s| s.split_once("probe ").map(|(_, fp)| fp.to_owned()))
+            .collect();
+        assert_eq!(replies.len(), 5);
+        replies
+    };
+    assert_eq!(probe("1"), probe("4"));
+
+    // Include first step, collision with a settled beam, and a stopped step.
+    let mut rig = Session::default();
+    rig.load_support_fixture(include_str!("../scenes/support.json"))
+        .unwrap();
+    rig.remove_support("rig", "post").unwrap();
+    send(
+        &mut rig,
+        r#"{"op":"travel","route":{"points":[[0,-4],[0,0]]},"width":0.6,"height":1.8,"speed":2}"#,
+    );
+    let before = ALLOCATIONS.load(Relaxed);
+    for _ in 0..45 {
+        rig.execute(Command::Step { ticks: 1 }).unwrap();
+    }
+    assert_eq!(ALLOCATIONS.load(Relaxed), before);
+    let motion = rig.motion().unwrap();
+    assert_eq!(motion.tick, 44);
+    assert!(matches!(
+        motion.status,
+        strategy_engine::MotionStatus::Blocked { .. }
+    ));
+
     // All fixtures run inline. Include the first step, every admission and
     // both sides of each restock, but not command parsing or serialization.
     let mut s = Session::default();
@@ -81,6 +180,19 @@ fn deliveries_do_not_allocate_on_tick_or_leg_changes() {
     }
     run(&mut s, TrafficStatus::Complete);
     assert_eq!(s.traffic().unwrap().tick, 2102);
+    // Include both cohorts, the old corridor's last arrival and the return.
+    send(
+        &mut s,
+        include_str!("../scenes/diversion.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    );
+    for line in include_str!("traces/live-closure.jsonl").lines().take(5) {
+        send(&mut s, line);
+    }
+    run(&mut s, TrafficStatus::Complete);
+    assert_eq!(s.traffic().unwrap().tick, 2337);
     let configured = include_str!("progression.jsonl").replace(
         r#""minute":599"#,
         r#""minute":599,"weather":{"seed":7,"wind_cm_s":[800,-800],"rain_permille":1000}"#,

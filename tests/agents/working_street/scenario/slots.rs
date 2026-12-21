@@ -11,6 +11,10 @@ use std::{
 };
 use strategy_engine::{Session, regions};
 
+#[cfg(feature = "viewer")]
+#[path = "viewer.rs"]
+mod viewer;
+
 fn fixture(source: &str, bake: bool) -> TempDir {
     let root = TempDir::new("scenario");
     let dir = root.0.join("street");
@@ -49,16 +53,18 @@ fn convoy(action: &str) -> Value {
 struct Agent(Child, BufReader<ChildStdout>, bool);
 
 impl Agent {
-    fn new(root: &TempDir) -> Self {
-        let mut child = Command::new(crate::ENGINE)
-            .arg("--scenario")
-            .arg(&root.0)
+    fn spawn(command: &mut Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
-        let mut agent = Self(child, out, false);
+        Self(child, out, false)
+    }
+
+    fn new(root: &TempDir) -> Self {
+        let mut agent = Self::spawn(Command::new(crate::ENGINE).arg("--scenario").arg(&root.0));
         assert_eq!(
             agent.ok(json!({"op":"open_scenario","revision":"street","record":true}))["record"],
             true
@@ -126,6 +132,27 @@ impl Drop for Agent {
             assert_eq!(status.code(), Some(i32::from(self.2)));
         }
     }
+}
+
+#[test]
+fn remove_support_cannot_change_a_restored_slot() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    let target = live.ok(save("grain", 0))["target"].clone();
+    assert_eq!(live.ok(open("grain"))["target"], target);
+    let read = |live: &mut Agent| ["inspect", "fingerprint"].map(|op| live.send(&json!({"op":op})));
+    let before = read(&mut live);
+    assert!(before[0].contains("\"sites\"") && before[1].contains("\"combined\""));
+    let why = "remove_support requires an unrecorded support fixture";
+    let line = live.refusal(
+        json!({"op":"remove_support","site":"rig","slot":"post"}),
+        why,
+    );
+    assert_eq!(parse(&line)["error"], why);
+    assert_eq!(read(&mut live), before);
+    assert_eq!(live.ok(open("grain"))["target"], target);
+    assert_eq!(read(&mut live), before);
 }
 
 #[test]

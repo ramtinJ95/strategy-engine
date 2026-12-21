@@ -13,6 +13,8 @@ use crate::{
 pub use authored::{AuthoredBounds, AuthoredDescription, AuthoredIdentity, AuthoredSource};
 use serde::{Deserialize, Serialize};
 pub use slots::Play;
+#[cfg(all(test, feature = "viewer"))]
+pub(crate) use slots::tests::{common::TempDir, fixture};
 use std::{
     fs::{self, File},
     io::{self, Read},

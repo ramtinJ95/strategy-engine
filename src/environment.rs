@@ -135,10 +135,15 @@ impl Canonical for Environment {
     }
 }
 
+// Rain falls at 8 m/s. Use the same units as the horizontal wind components.
+const RAIN_FALL_CM_S: f64 = 800.;
+
 /// Derived inputs for one instant, independent of any camera or renderer.
 #[derive(Clone, Copy)]
 pub(crate) struct Snapshot {
     pub light: Light,
+    /// East and south travel in metres per metre of fall.
+    rain_drift: [f64; 2],
 }
 
 /// Instantaneous exposure at a point, not accumulated surface water.
@@ -154,7 +159,8 @@ pub struct RainSample {
 impl crate::Session {
     /// Fixture input belongs to this read, never to the saved plan or trial.
     pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<RainSample, String> {
-        let cover = self.world.shelter(at, [0.; 2])?;
+        let drift = self.world.environment.sample(false).rain_drift;
+        let cover = self.world.shelter(at, drift)?;
         Ok(RainSample {
             at,
             raining,
@@ -200,9 +206,15 @@ impl Environment {
         self.minute
     }
 
+    pub(crate) fn has_progression(self) -> bool {
+        self.progression.is_some()
+    }
+
     pub(crate) fn sample(self, warm_dusk: bool) -> Snapshot {
+        let wind = self.weather.map_or([0; 2], |w| w.wind_cm_s);
         Snapshot {
             light: self.scheduled_light(warm_dusk),
+            rain_drift: wind.map(|v| f64::from(v) / RAIN_FALL_CM_S),
         }
     }
 

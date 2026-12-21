@@ -3,6 +3,391 @@ use strategy_engine::Session;
 
 const RIG: &str = include_str!("../scenes/support.json");
 
+fn rig(source: &str) -> Session {
+    let mut s = Session::default();
+    s.load_support_fixture(source).unwrap();
+    s
+}
+
+fn beside_rig(s: &mut Session) {
+    for cmd in [
+        json!({"op":"site","id":"store","center":[14,0],"size":[4,4],"door":"east","door_angle":90}),
+        json!({"op":"site","id":"mill","center":[30,0],"size":[4,4],"door":"west","door_angle":90}),
+        json!({"op":"road","id":"lane","points":[[18,0],[26,0]]}),
+        json!({"op":"traffic","flows":[{"from":"store","to":"mill","count":1,"interval_ticks":1}]}),
+    ] {
+        reply(s, cmd);
+    }
+}
+
+// Intact idle rigs and solo walkers deliberately have no fingerprint
+// command. Give their exact world clone an independent delivery to hash.
+fn observe(s: &mut Session) -> [Vec<u8>; 3] {
+    let snapshot = reply(s, json!({"op":"inspect"}));
+    let movement = if s.motion().is_some() || s.traffic().is_some() {
+        reply(s, json!({"op":"step","ticks":0}))
+    } else {
+        Vec::new()
+    };
+    let fp = json!({"op":"fingerprint"});
+    let hash = if s.traffic().is_some()
+        || (s.motion().is_none() && s.world.snapshot().damaged_rig.is_some())
+    {
+        reply(s, fp)
+    } else {
+        let mut copy = Session::default();
+        copy.world = s.world.clone();
+        beside_rig(&mut copy);
+        reply(&mut copy, fp)
+    };
+    [snapshot, movement, hash]
+}
+
+fn refused(s: &mut Session, id: &str, reason: &str) {
+    let before = observe(s);
+    assert_eq!(s.remove_support("rig", id).unwrap_err(), reason);
+    assert_eq!(observe(s), before);
+}
+
+fn remove(s: &mut Session, id: &str) -> Value {
+    serde_json::to_value(s.remove_support("rig", id).unwrap()).unwrap()
+}
+
+fn trip(op: &str, z: f64) -> Value {
+    json!({"op":op,"route":{"points":[[0,z],[0,0]]},"width":0.6,"height":1.8,"speed":2})
+}
+
+#[test]
+fn post_loss_moves_one_beam_and_blocks_the_next_trip() {
+    let mut s = rig(RIG);
+    let at = |s: &mut Session, cmd: Value| serde_json::from_slice::<Value>(&reply(s, cmd)).unwrap();
+    let pick = |y| json!({"op":"pick","camera":{"target":[0,-2],"target_y":2.75,"span":10,"yaw":0,"tilt":45},"pixel":[480,y]});
+    let rain = json!({"op":"shelter","at":[0,1,-2]});
+    let neighbour = json!({"op":"shelter","at":[2.25,1,-2]});
+    let before = at(&mut s, neighbour.clone());
+    assert_eq!(before["cover"]["site"], "rig");
+    assert_eq!(at(&mut s, pick(300))["site"], "rig");
+    assert!(at(&mut s, pick(470))["site"].is_null());
+    assert_eq!(at(&mut s, rain.clone())["cover"]["site"], "rig");
+    assert_eq!(at(&mut s, trip("forecast", -4.))["status"], "arrived");
+    assert!(s.world.snapshot().damaged_rig.is_none());
+    let edit = remove(&mut s, "post");
+    assert_eq!(edit["slot"], "post");
+    assert_eq!(edit["settled"]["id"], "beam");
+    assert_eq!(
+        edit["settled"]["state"],
+        json!({"status":"settled","center":[0.,0.25,-2.],"on":null})
+    );
+    assert_eq!(at(&mut s, neighbour), before);
+    assert!(at(&mut s, pick(300))["site"].is_null());
+    assert_eq!(at(&mut s, pick(470))["site"], "rig");
+    assert!(at(&mut s, rain)["cover"].is_null());
+    assert_eq!(
+        at(&mut s, json!({"op":"shelter","at":[0,0.01,-2]}))["cover"]["site"],
+        "rig"
+    );
+    let groups = support(&mut s, None).unwrap()["groups"].clone();
+    assert_eq!(groups[2]["state"], json!({"status":"removed"}));
+    assert_eq!(groups[3], edit["settled"]);
+    assert_eq!(groups, at(&mut s, json!({"op":"inspect"}))["damaged_rig"]);
+    assert_eq!(at(&mut s, trip("forecast", -4.))["status"], "blocked");
+    reply(&mut s, trip("travel", -4.));
+    let end = at(&mut s, json!({"op":"step","ticks":120}));
+    assert_eq!(end["status"], "blocked");
+    assert_eq!(end["hit"]["site"], "rig");
+    assert!((end["position"][2].as_f64().unwrap() + 2.55).abs() < 1e-8);
+}
+
+#[test]
+fn removed_post_cannot_obstruct_its_own_beam() {
+    let mut blocks: Vec<Value> = serde_json::from_str(RIG).unwrap();
+    let post = blocks
+        .iter_mut()
+        .find(|b| b["group"]["id"] == "post")
+        .unwrap();
+    // The top 30 cm of the post overlap the beam at y = 2.5..3 m.
+    post["center"] = json!([-1.75, 1.4, -2]);
+    post["size"] = json!([0.5, 2.8, 0.5]);
+    let mut s = rig(&Value::Array(blocks).to_string());
+    let edit = remove(&mut s, "post");
+    assert_eq!(edit["settled"]["id"], "beam");
+    assert_eq!(
+        edit["settled"]["state"],
+        json!({"status":"settled","center":[0.,0.25,-2.],"on":null})
+    );
+}
+
+#[test]
+fn unsupported_edits_are_atomic() {
+    let absent = "site has no authored support groups";
+    refused(&mut Session::default(), "post", absent);
+    let mut s = rig(RIG);
+    refused(&mut s, "missing", "unknown support group");
+    let mut recorded = Session::recording().unwrap();
+    recorded.load_support_fixture(RIG).unwrap();
+    refused(
+        &mut recorded,
+        "post",
+        "remove_support requires an unrecorded support fixture",
+    );
+    let mut traffic = rig(RIG);
+    beside_rig(&mut recorded);
+    let trace = serde_json::to_vec(recorded.export_journal().unwrap()).unwrap();
+    refused(
+        &mut recorded,
+        "post",
+        "remove_support requires an unrecorded support fixture",
+    );
+    assert_eq!(
+        trace,
+        serde_json::to_vec(recorded.export_journal().unwrap()).unwrap()
+    );
+    beside_rig(&mut traffic);
+    refused(
+        &mut traffic,
+        "post",
+        "remove_support requires no active trial",
+    );
+    reply(&mut s, trip("travel", -4.));
+    refused(&mut s, "post", "remove_support requires no active trial");
+    reply(&mut s, json!({"op":"step","ticks":60}));
+    refused(&mut s, "post", "support fall is occupied");
+    reply(&mut s, json!({"op":"clear_motion"}));
+    let edit = remove(&mut s, "left");
+    assert_eq!(edit["settled"], Value::Null);
+    assert_eq!(read(&mut s, "right")["unsupported"], json!(["control"]));
+    assert_eq!(remove(&mut s, "right")["settled"]["id"], "control");
+    for id in ["left", "control"] {
+        refused(&mut s, id, "support group is no longer attached");
+    }
+    let multi = graph(&[("a", true, &[]), ("b", false, &["a"]), ("c", false, &["b"])]);
+    refused(
+        &mut rig(&multi),
+        "a",
+        "cannot settle multiple support groups",
+    );
+}
+
+fn perch(top: f32) -> String {
+    let mut blocks: Vec<Value> = serde_json::from_str(RIG).unwrap();
+    for (id, x, h) in [("low", 0., 0.25), ("z", -0.5, top), ("a", 0.5, top)] {
+        blocks.push(json!({"group":{"id":id,"root":true,"parents":[]},"center":[x,h/2.,-2],"size":[0.25,h,0.25]}));
+    }
+    serde_json::to_string(&blocks).unwrap()
+}
+
+#[test]
+fn a_catcher_before_the_removed_slot_still_stops_the_beam() {
+    let mut blocks: Vec<Value> = serde_json::from_str(RIG).unwrap();
+    // Last in the file, first among the roots. Its top is at 1 m.
+    blocks.push(json!({
+        "group":{"id":"a","root":true,"parents":[]},
+        "center":[0.5,0.5,-2],"size":[0.25,1,0.25]
+    }));
+    let mut s = rig(&Value::Array(blocks).to_string());
+    let edit = remove(&mut s, "post");
+    assert_eq!(
+        edit["settled"]["state"],
+        json!({"status":"settled","center":[0.,1.25,-2.],"on":"a"})
+    );
+}
+
+#[test]
+fn highest_contact_then_stable_id_and_no_wake() {
+    refused(
+        &mut rig(&perch(2.75)),
+        "post",
+        "fall starts inside another block",
+    );
+    // Visit z first even though a wins the tie.
+    let mut tied: Vec<Value> = serde_json::from_str(&perch(1.)).unwrap();
+    tied.last_mut().unwrap()["group"]["parents"] = json!(["z"]);
+    let mut s = rig(&Value::Array(tied).to_string());
+    let edit = remove(&mut s, "post");
+    assert_eq!(
+        edit["settled"]["state"],
+        json!({"status":"settled","center":[0.,1.25,-2.],"on":"a"})
+    );
+    refused(&mut s, "a", "cannot wake a settled support group");
+
+    // Removing a parent would drop the sole bearing out from under the beam.
+    let mut blocks: Vec<Value> = serde_json::from_str(&perch(1.)).unwrap();
+    blocks.pop();
+    let bearing = blocks.last_mut().unwrap();
+    bearing["group"] = json!({"id":"z","root":false,"parents":["left"]});
+    let mut perched = rig(&Value::Array(blocks).to_string());
+    assert_eq!(remove(&mut perched, "post")["settled"]["state"]["on"], "z");
+    refused(&mut perched, "left", "cannot wake a settled support group");
+
+    // The nearest f32 to 0.1_f32 + 0.25 would penetrate the bearing.
+    let mut blocks: Vec<Value> = serde_json::from_str(&perch(0.1)).unwrap();
+    blocks.remove(6); // omit the 0.25 m perch
+    let mut rounded = rig(&Value::Array(blocks).to_string());
+    let contact = remove(&mut rounded, "post");
+    let y = contact["settled"]["state"]["center"][1].as_f64().unwrap() as f32;
+    assert!(f64::from(y) - 0.25 >= f64::from(0.1_f32));
+    assert!(f64::from(y.next_down()) - 0.25 < f64::from(0.1_f32));
+}
+
+#[test]
+fn only_damage_appends_the_canonical_support_section() {
+    let mut reversed: Vec<Value> = serde_json::from_str(RIG).unwrap();
+    reversed.reverse();
+    let mut control = rig(RIG);
+    beside_rig(&mut control);
+    let fp = |s: &mut Session| {
+        serde_json::from_slice::<Value>(&reply(s, json!({"op":"fingerprint"}))).unwrap()
+    };
+    let intact = fp(&mut control);
+    assert_eq!(intact["sections"].as_object().unwrap().len(), 9);
+    let mut s = rig(RIG);
+    remove(&mut s, "post");
+    let damage = fp(&mut s);
+    assert_eq!(
+        damage["combined"],
+        "779d2e19d2acb1b9666f97b24819578e099b85b7423fa00501b8264ba84f2f8b"
+    );
+    let digest = &damage["sections"]["support"];
+    assert_eq!(
+        digest,
+        "8aba56c9128a893c4eb9da77cb8ac596170db55cbc0a3389ab0802112a5b5e9d"
+    );
+    assert_eq!(&read(&mut s, "left")["digest"], digest);
+    let mut different = rig(RIG);
+    remove(&mut different, "left");
+    assert_ne!(&fp(&mut different)["sections"]["support"], digest);
+    assert_eq!(damage["sections"].as_object().unwrap().len(), 2);
+    let mut other = rig(&serde_json::to_string(&reversed).unwrap());
+    remove(&mut other, "post");
+    assert_eq!(observe(&mut s), observe(&mut other));
+    let mut changed = rig(&perch(1.));
+    remove(&mut changed, "post");
+    assert_ne!(
+        damage["sections"]["support"],
+        fp(&mut changed)["sections"]["support"]
+    );
+    beside_rig(&mut s);
+    let mut after = fp(&mut s);
+    // The sorted section map cannot tell whether support came last, after custody.
+    assert_eq!(
+        after["combined"],
+        "e4b4d742c7e64c6a75ff738f121ed0b54900c87ba000f04827ef387381490e73"
+    );
+    assert_ne!(after["combined"], intact["combined"]);
+    assert_eq!(
+        after["sections"]
+            .as_object_mut()
+            .unwrap()
+            .remove("support")
+            .unwrap(),
+        damage["sections"]["support"]
+    );
+    assert_eq!(after["sections"], intact["sections"]);
+    reply(&mut s, json!({"op":"remove","id":"rig"}));
+    assert!(s.world.snapshot().damaged_rig.is_none());
+}
+
+#[test]
+fn full_mask_keeps_three_anchors_then_settles_the_last_slot_once() {
+    // All four final slots have four parents. Three are also roots.
+    let mut blocks = Vec::new();
+    for i in 0..32 {
+        let parents = if i < 28 {
+            json!([])
+        } else {
+            json!(["p24", "p25", "p26", "p27"])
+        };
+        blocks.push(json!({
+            "group":{"id":format!("p{i:02}"),"root":i!=31,"parents":parents},
+            "center":[i%8,2,i/8],"size":[1,1,1]
+        }));
+    }
+    let mut s = rig(&Value::Array(blocks).to_string());
+    for id in ["p24", "p26", "p25"] {
+        assert_eq!(remove(&mut s, id)["settled"], Value::Null);
+    }
+    let before = observe(&mut s);
+    assert_eq!(read(&mut s, "p27")["unsupported"], json!(["p31"]));
+    assert_eq!(observe(&mut s), before);
+    assert_eq!(
+        remove(&mut s, "p27")["settled"]["state"],
+        json!({"status":"settled","center":[7.,0.5,3.],"on":null})
+    );
+    let report = support(&mut s, None).unwrap();
+    let groups = report["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 32);
+    assert_eq!(
+        groups.iter().filter(|g| g.get("state").is_some()).count(),
+        5
+    );
+    assert_eq!(groups[31]["id"], "p31");
+    refused(&mut s, "p31", "support group is no longer attached");
+
+    let mut empty = rig(&graph(&[("a", true, &[])]));
+    assert_eq!(remove(&mut empty, "a")["settled"], Value::Null);
+    let rain = json!({"op":"shelter","at":[0,0.2,0]});
+    let result: Value = serde_json::from_slice(&reply(&mut empty, rain)).unwrap();
+    assert!(result["cover"].is_null());
+    refused(&mut empty, "a", "support group is no longer attached");
+}
+
+#[test]
+fn remove_support_wire_is_strict_and_replayable() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let run = |args: &[&str], commands: &[Value]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        for cmd in commands {
+            writeln!(input, "{cmd}").unwrap();
+        }
+        drop(input);
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let edit = json!({"op":"remove_support","site":"rig","slot":"post"});
+    // The scenario host starts in an ordinary resident session.
+    for args in [&[][..], &["--scenario", "scenes"]] {
+        let raw = run(args, std::slice::from_ref(&edit));
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            json!({"result":"error","error":"remove_support requires an unrecorded support fixture"}),
+            "{args:?}"
+        );
+    }
+    let raw = run(
+        &["--support-fixture", "scenes/support.json"],
+        &[
+            json!({"op":"remove_support","site":"rig","slot":"post","extra":true}),
+            edit.clone(),
+            json!({"op":"inspect"}),
+            json!({"op":"fingerprint"}),
+            edit,
+            json!({"op":"inspect"}),
+            json!({"op":"fingerprint"}),
+        ],
+    );
+    let lines: Vec<_> = raw.lines().collect();
+    let at = |i: usize| serde_json::from_str::<Value>(lines[i]).unwrap();
+    assert!(at(0)["error"].as_str().unwrap().contains("unknown field"));
+    assert_eq!(at(1)["result"], "support_removed");
+    assert_eq!(
+        at(2)["damaged_rig"][3]["state"]["center"],
+        json!([0., 0.25, -2.])
+    );
+    assert!(at(3)["sections"]["support"].is_string());
+    assert_eq!(at(4)["error"], "support group is no longer attached");
+    assert_eq!(lines[2..4], lines[5..]);
+}
+
 fn reply(s: &mut Session, input: Value) -> Vec<u8> {
     serde_json::to_vec(&s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
 }
@@ -55,6 +440,7 @@ fn only_authored_support_counts() {
         support(&mut s, None).unwrap_err(),
         "site has no authored support groups"
     );
+    refused(&mut s, "post", "site has no authored support groups");
     s.load_support_fixture(RIG).unwrap();
     assert_eq!(
         support(&mut s, Some("missing")).unwrap_err(),

@@ -47,6 +47,7 @@ fn fingerprint_tracks_each_delivery_field() {
             elapsed ["residents"] => *v -= 1,
             next ["residents"] => *v += 1,
             task ["work"] => *v = Some(Assignment::new(0)),
+            ; skip tail
         }),
     );
     p.check(
@@ -67,6 +68,7 @@ fn fingerprint_tracks_each_delivery_field() {
             started_at ["lanes"] => *v += 1,
             arrived ["lanes"] => *v += 1,
             ready_at ["lanes"] => *v += 1,
+            ; skip tails
         }),
     );
     // A supply crew's initial identity is its home and roster, not the
@@ -127,6 +129,36 @@ fn fingerprint_tracks_each_delivery_field() {
     crate::motion::fingerprint_tests::check(p, |t| {
         &mut Arc::make_mut(&mut t.lanes[0].leg).forecast
     });
+}
+
+#[test]
+fn fingerprint_tracks_split_membership_and_retained_leg() {
+    use crate::traffic::migration::Tail;
+    let mut s = session(include_str!("../../../../scenes/diversion.jsonl"));
+    step(&mut s, 110);
+    s.execute(
+        serde_json::from_str(r#"{"op":"road_closure","id":"bridge","action":"close"}"#).unwrap(),
+    )
+    .unwrap();
+    let p = Probe::new(&s);
+    p.check(
+        |t| &mut t.agents[0],
+        &[Case {
+            field: "Agent.tail",
+            sections: &["lanes"],
+            change: |a: &mut Agent| a.tail = None,
+        }],
+    );
+    p.check(
+        |t| &mut t.lanes[0].tails[0],
+        fields!(Tail(v) {
+            leg ["lanes"] => *v = None,
+            remaining ["lanes"] => *v -= 1,
+            count ["lanes"] => *v -= 1,
+            distance_um ["lanes"] => *v += 1,
+            traversal ["lanes"] => *v = Some(0),
+        }),
+    );
 }
 
 fn board(t: &mut Traffic) -> &mut Supply {

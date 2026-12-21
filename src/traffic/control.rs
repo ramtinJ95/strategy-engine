@@ -102,6 +102,9 @@ impl Traffic {
                 if lane.detour.is_some() {
                     return Err("this leg already has a diversion".into());
                 }
+                if !lane.tails.is_empty() {
+                    return Err("cannot divert a split leg".into());
+                }
                 if lane.arrived != 0 {
                     return Err("some carriers have already arrived".into());
                 }

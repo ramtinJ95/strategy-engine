@@ -16,7 +16,7 @@ use std::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -72,6 +72,14 @@ impl Scenario {
 }
 
 impl Play {
+    /// A viewer explores a private fork. Release the writer and discard
+    /// recording history; playback must neither save nor grow a journal.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn into_view(mut self) -> Session {
+        self.session.recorder = None;
+        *self.session
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
