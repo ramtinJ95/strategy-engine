@@ -124,7 +124,8 @@ fn main() -> io::Result<ExitCode> {
         _ => None,
     };
     if let Some((file, render)) = package {
-        let mut world = if args[1] == "--navigation" {
+        let navigation = args[1] == "--navigation";
+        let mut world = if navigation {
             regions::Stream::open_with_navigation(file.as_ref())
         } else {
             regions::Stream::open(file.as_ref(), render)
@@ -137,13 +138,13 @@ fn main() -> io::Result<ExitCode> {
                     return reason.into();
                 }
                 if line.trim_start().starts_with('[') {
-                    return resident_query_error(line, e);
+                    return resident_query_error(line, e, navigation);
                 }
                 let Ok(tag) = serde_json::from_str::<Operation>(line) else {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
-                    "fingerprint" | "custody_trace" => resident_query_error(line, e),
+                    "fingerprint" | "custody_trace" => resident_query_error(line, e, navigation),
                     _ => e.to_string(),
                 }
             })?;
@@ -390,9 +391,9 @@ fn main() -> io::Result<ExitCode> {
     })
 }
 
-// Only the survey and viewer lack resident queries. Identify the operation
-// even when its arguments are wrong, without changing resident diagnostics.
-fn resident_query_error(line: &str, e: serde_json::Error) -> String {
+// Classify unsupported queries even when their arguments are wrong.
+// A navigation stream accepts custody, so preserve its own decode errors.
+fn resident_query_error(line: &str, e: serde_json::Error, navigation: bool) -> String {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
     // IgnoredAny skips JSON number, surrogate and depth checks. Walk the
@@ -499,7 +500,7 @@ fn resident_query_error(line: &str, e: serde_json::Error) -> String {
         .and_then(|op| input.end().map(|()| op));
     match query {
         Ok(Some(Query::Fingerprint)) => "fingerprint unsupported outside a resident session".into(),
-        Ok(Some(Query::CustodyTrace)) => {
+        Ok(Some(Query::CustodyTrace)) if !navigation => {
             "custody trace unsupported outside a resident session".into()
         }
         _ => e.to_string(),
@@ -511,7 +512,8 @@ fn action_stream<C: serde::de::DeserializeOwned>(
     mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
 ) -> io::Result<ExitCode> {
     lines(|line, out| {
-        let action = serde_json::from_str(line).map_err(|e| resident_query_error(line, e))?;
+        let action =
+            serde_json::from_str(line).map_err(|e| resident_query_error(line, e, false))?;
         send(action, out)
     })
 }
@@ -656,7 +658,7 @@ mod tests {
         let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
         LIVE.set(0);
         PEAK.set(0);
-        let reply = resident_query_error(line, error);
+        let reply = resident_query_error(line, error, false);
         let bytes = PEAK.get();
         eprintln!("{} input bytes, {bytes} peak additional bytes", line.len());
         assert_eq!(reply, expected);
@@ -771,7 +773,7 @@ mod tests {
             ),
         ] {
             let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-            assert_eq!(resident_query_error(line, error), expected, "{line}");
+            assert_eq!(resident_query_error(line, error, false), expected, "{line}");
         }
     }
 
@@ -786,7 +788,7 @@ mod tests {
         ] {
             let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
             let expected = error.to_string();
-            assert_eq!(resident_query_error(line, error), expected, "{line}");
+            assert_eq!(resident_query_error(line, error, false), expected, "{line}");
         }
     }
 }

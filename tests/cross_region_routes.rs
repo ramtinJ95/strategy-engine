@@ -597,6 +597,39 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
         for workers in ["1", "4"] {
             assert_eq!(run(supply, workers, true), expected);
         }
+        // Malformed custody requests on a live trial keep the streamed
+        // decoder errors. In particular, streamed actions are never arrays.
+        let start = include_str!("terrain/pass-supply.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let bad = [
+            r#"{"op":"custody_trace","since":"x"}"#,
+            r#"{"limit":-1,"op":"custody_trace"}"#,
+            r#"{"op":"custody_trace","x":1}"#,
+            r#"["custody_trace","bad"]"#,
+        ];
+        let output = run(
+            &format!(
+                "{start}\n{}\n{{\"op\":\"custody_trace\"}}\n",
+                bad.join("\n")
+            ),
+            "1",
+            true,
+        );
+        let mut replies = output
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        assert_eq!(replies.next().unwrap()["result"], "traffic");
+        for line in bad {
+            let error = serde_json::from_str::<Action>(line).unwrap_err();
+            assert_eq!(
+                replies.next().unwrap(),
+                json!({"result":"error","error":error.to_string()})
+            );
+        }
+        assert_eq!(replies.next().unwrap()["result"], "custody_trace");
+        assert!(replies.next().is_none());
         // All three commands must keep their streamed decode errors.
         let malformed = concat!(
             r#"{"op":"travel","route":{"points":"bad"},"speed":3,"width":0.3,"height":1.8}"#,
