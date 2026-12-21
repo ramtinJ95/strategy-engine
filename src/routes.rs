@@ -363,14 +363,18 @@ impl Bounds {
 
 impl Site {
     fn padded(&self, margin: f64) -> Bounds {
-        if !self.high_crown {
-            return self.parcel(margin);
+        if self.high_crown {
+            return self.trunk().expanded(margin);
         }
-        let b = self.trunk();
-        Bounds {
-            min: b.min - margin,
-            max: b.max + margin,
+        let mut b = self.parcel(margin);
+        // Paths may touch the padded edge. Measure their clearance (and
+        // that of roads and neighbouring sites) from the wheel, not the wall.
+        if let Some(end) = self.wheel_end() {
+            let reach = end.xz().as_dvec2() * Self::WHEEL_REACH;
+            b.min += reach.min(DVec2::ZERO);
+            b.max += reach.max(DVec2::ZERO);
         }
+        b
     }
 
     pub(crate) fn setback(&self) -> Bounds {

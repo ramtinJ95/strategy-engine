@@ -313,12 +313,17 @@ impl Session {
         let rig = if source.trim_start().starts_with('{') {
             // An existing Site, not a plan extension or a magic block ID.
             let site: Site = serde_json::from_str(source).map_err(|e| e.to_string())?;
-            if !site
-                .construction
-                .is_some_and(|c| c.archetype == crate::Archetype::House)
-                || site.landmark.is_some()
+            if !site.construction.is_some_and(|c| {
+                matches!(
+                    c.archetype,
+                    crate::Archetype::House | crate::Archetype::Watermill
+                )
+            }) || site.landmark.is_some()
             {
-                return Err("support fixture requires a plain fitted house".into());
+                return Err(
+                    "support fixture requires a fitted house or watermill without a landmark"
+                        .into(),
+                );
             }
             if site.size.max_element() > 16. {
                 return Err("house outside support fixture".into());

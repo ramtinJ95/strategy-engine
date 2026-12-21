@@ -915,8 +915,15 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
                     _ => 0,
                 })
                 .sum();
+            // Both the tree templates and the unit cube live on the
+            // renderer, outside the per-scene index allocation.
+            let blocks: u64 = geometry
+                .pages()
+                .filter_map(|p| p.blocks.as_ref())
+                .map(|b| b.poses.size() / size_of::<mesh::Block>() as u64)
+                .sum();
             assert_eq!(
-                stats.scene_index_bytes + 12 * trees,
+                stats.scene_index_bytes + 12 * (trees + 12 * blocks),
                 12 * u64::from(last.uploaded)
             );
             let expanded = u64::from(last.uploaded) * 3 * size_of::<Vertex>() as u64;

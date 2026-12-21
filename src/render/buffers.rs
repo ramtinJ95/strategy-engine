@@ -30,9 +30,17 @@ impl StaticUpload {
 
 pub(crate) struct Page {
     pub(super) vertices: gpu::Buffer,
+    pub(super) blocks: Option<Box<BlockBatch>>,
     pub(super) count: u32,
     pub(super) chunks: Vec<Chunk>,
     pub(super) kind: Kind,
+}
+
+pub(super) struct BlockBatch {
+    pub poses: gpu::Buffer,
+    pub count: u32,
+    pub chunks: Vec<Chunk>,
+    pub roofs: BTreeMap<String, Range<u32>>,
 }
 
 pub(super) enum Kind {
@@ -56,8 +64,12 @@ impl Page {
         }
     }
 
+    fn vertex_bytes(&self) -> u64 {
+        self.vertices.size() + self.blocks.as_ref().map_or(0, |b| b.poses.size())
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
-        self.vertices.size() + self.index_bytes()
+        self.vertex_bytes() + self.index_bytes()
     }
 }
 
@@ -302,7 +314,7 @@ pub(crate) trait Scene {
     }
     fn sizes(&self) -> (u64, u64) {
         self.pages().fold((0, 0), |(v, i), p| {
-            (v + p.vertices.size(), i + p.index_bytes())
+            (v + p.vertex_bytes(), i + p.index_bytes())
         })
     }
 }
@@ -362,6 +374,7 @@ impl RegionMeshes {
             group.push((id.as_str(), s));
         }
         let Mesh {
+            blocks,
             vertices,
             moving_vertices,
             indices,
@@ -373,6 +386,7 @@ impl RegionMeshes {
             terrain,
             stands: stands.map(|mut group| Stand::prepare(&mut group)),
             sites: Mesh {
+                blocks,
                 vertices,
                 moving_vertices,
                 indices,
@@ -757,6 +771,7 @@ impl Renderer {
         #[cfg(test)]
         super::submitted_bytes(contents.len());
         Ok(Page {
+            blocks: None,
             vertices: self
                 .device
                 .create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -780,13 +795,29 @@ impl Renderer {
     fn page(&self, mesh: Mesh<'_>) -> Result<Page, String> {
         let bytes = bytemuck::cast_slice(&mesh.vertices);
         let index_bytes = bytemuck::cast_slice(&mesh.indices);
-        if bytes.len().max(index_bytes.len()) as u64 > self.device.limits().max_buffer_size
+        let poses = bytemuck::cast_slice(&mesh.blocks.poses);
+        if bytes.len().max(index_bytes.len()).max(poses.len()) as u64
+            > self.device.limits().max_buffer_size
             || mesh.indices.len() > u32::MAX as usize
         {
             return Err("scene exceeds the device vertex or index buffer limit".into());
         }
         #[cfg(test)]
-        super::submitted_bytes(bytes.len() + index_bytes.len());
+        super::submitted_bytes(bytes.len() + index_bytes.len() + poses.len());
+        let blocks = (!poses.is_empty()).then(|| {
+            Box::new(BlockBatch {
+                poses: self
+                    .device
+                    .create_buffer_init(&gpu::util::BufferInitDescriptor {
+                        label: Some("building blocks"),
+                        contents: poses,
+                        usage: gpu::BufferUsages::VERTEX,
+                    }),
+                count: mesh.blocks.poses.len() as u32,
+                chunks: mesh.blocks.chunks,
+                roofs: mesh.blocks.roofs,
+            })
+        });
         let vertices = self
             .device
             .create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -802,6 +833,7 @@ impl Renderer {
                 usage: gpu::BufferUsages::INDEX,
             });
         Ok(Page {
+            blocks,
             vertices,
             count: mesh.indices.len() as u32,
             chunks: mesh.chunks,

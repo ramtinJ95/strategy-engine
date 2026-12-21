@@ -233,6 +233,30 @@ struct Surface {
     return Surface(clip(scene.view, p), p, v.paint.rgb, quad, flags);
 }
 
+struct Block {
+    @location(0) center: vec3f,
+    @location(1) paint: vec4f,
+    @location(2) x: vec3f,
+    @location(3) y: vec3f,
+    @location(4) z: vec3f,
+}
+
+fn block_corner(b: Block, i: u32) -> vec3f {
+    let z = select(-b.z, b.z, (i & 4u) != 0u);
+    let y = select(-b.y, b.y, (i & 2u) != 0u);
+    let x = select(-b.x, b.x, (i & 1u) != 0u);
+    return relative(b.center + z + y + x);
+}
+
+@vertex fn block_shadow(b: Block, @builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return clip(scene.light, block_corner(b, i));
+}
+
+@vertex fn block_project(b: Block, @builtin(vertex_index) i: u32) -> Surface {
+    let p = block_corner(b, i);
+    return Surface(clip(scene.view, p),p,b.paint.rgb,vec2f(0.),u32(round(b.paint.a*255.)));
+}
+
 struct Body {
     @location(0) local: vec3f,
     @location(1) paint: vec4f,
