@@ -35,7 +35,11 @@ fn rain_arrays_never_sample_with_or_without_a_fixture() {
   ["rain\u005fsample",null]"#;
     let reply = "{\"result\":\"error\",\"error\":\"rain_sample requires a JSON object\"}\n";
     for args in [&[][..], &["--rain-fixture", "0"], &["--rain-fixture", "1"]] {
-        assert_eq!(transcript_from(host(args, "1"), arrays, 1), reply.repeat(5));
+        assert_eq!(
+            transcript_from(host(args, "1"), arrays, 1),
+            reply.repeat(5),
+            "{args:?}"
+        );
     }
 }
 
@@ -51,7 +55,7 @@ fn other_fixture_hosts_refuse_unflagged_rain() {
         ["--emission-fixture", "scenes/emission.json"],
     ] {
         let replies = run(host(&args, "1"), &format!("{map}\n{STREET}"), false);
-        assert_eq!(replies[0]["result"], "applied");
+        assert_eq!(replies[0]["result"], "applied", "{args:?}");
         assert_eq!(
             replies[1],
             json!({"result":"error","error":OFF}),

@@ -765,6 +765,16 @@ mod tests {
     }
 
     #[test]
+    fn navigation_refuses_resident_candidate_routes() {
+        let line = r#"{"op":"candidate_route"}"#;
+        let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
+        assert_eq!(
+            resident_query_error(line, error, QuerySource::Navigation),
+            "candidate route unsupported outside a resident session"
+        );
+    }
+
+    #[test]
     fn oversized_record_does_not_buffer_the_tail() {
         let input = format!("{}\nnext", " ".repeat(8 * LINE_LIMIT));
         let mut lines = records(input.as_bytes());
