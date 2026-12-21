@@ -463,6 +463,17 @@ impl Store {
         })
     }
 
+    // Include non-door sites and vacated baked IDs, not only live entrances.
+    #[cfg(feature = "viewer")]
+    pub fn viewer_ids(&self) -> Result<BTreeSet<String>> {
+        let mut query = self
+            .db
+            .prepare("SELECT id FROM sites WHERE id GLOB 'site[0-9]*'")?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn has_site(&self, id: &str) -> Result<bool> {
         Ok(self.plots.contains_key(id)
             || self
