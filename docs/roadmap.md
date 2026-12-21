@@ -584,14 +584,15 @@ Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-
 A saved [open hall](testing.md#load-an-open-hall) admits vertical rain.
 A separate `shelter` probe with drift still hits the west wall.
 The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests
-vertical exposure only. It does not simulate weather.
-Resident plans can opt in to a [manual wind and rain preset](testing.md#set-a-resident-weather-preset).
-The settings survive delivery replay but do not yet affect the view or probes.
-There is no wind sampler yet. Once one exists, compare its output at the
-same accepted tick before and after a replay.
+exposure using the resident plan's [wind preset](testing.md#set-a-resident-weather-preset).
+The saved form (`seed`, `wind_cm_s`, `rain_permille` and the `weather.v1`
+suffix) was confirmed by the owner on 2026-12-21.
+[Reversing wind](testing.md#reverse-wind-across-a-roof) moves the rain shadow;
+a [delivery replay](../tests/agents/weather.rs) reproduces the hit at tick 43.
+The fixture still controls whether it rains. No rain is drawn.
 
-**Next check:** repeat the CLI comparison of a lifted gable and an open
-hall in the viewer. Compare the [dusk colours](testing.md#preview-a-warmer-dusk)
+**Next check:** match visible rain on an exposed street to the dry area
+under cover at night. Compare the [dusk colours](testing.md#preview-a-warmer-dusk)
 with lamps on and off, then follow a carrier as time advances. Inspect
 foliage and roof edges in motion. [Queue contrast](testing.md#check-the-queue-at-night) measures
 still images, not whether a person can follow a carrier through town.
@@ -655,9 +656,9 @@ Colour approval and the night navigation test remain open.
 - [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
 - [ ] On hosts that refuse `--rain-fixture` (support, wear, emission and `--drive` on a `.sqlite`), should `rain_sample` keep asking for the flag or say the host does not support the probe? (owner decision)
 - [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
-- [ ] Before confirming the saved form, decide whether weather type errors should keep Serde's messages or use one range message per field, as `minute` does (owner decision)
+- [ ] Decide whether weather type errors should keep Serde's messages or use one range message per field, as `minute` does (owner decision)
 - [x] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock (#194)
-- [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
+- [x] Feed wind from the environment snapshot into the [slanted shelter ray](testing.md#reverse-wind-across-a-roof) (#222)
 - [ ] Show rain on the street but not under cover in matched night captures
 - [x] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190, #206)
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
