@@ -137,7 +137,7 @@ fn native_road_clipped_paint_and_every_step_match_planes() {
         };
         let crate::Reply::Pick { elevation, .. } = s
             .execute(Command::Pick {
-                camera,
+                camera: camera.into(),
                 pixel: [160., 120.],
                 cutaway: None,
             })
@@ -145,7 +145,7 @@ fn native_road_clipped_paint_and_every_step_match_planes() {
         else {
             unreachable!()
         };
-        assert!((f64::from(elevation) - bed).abs() < 1e-5);
+        assert!((elevation - bed).abs() < 1e-5);
         y
     });
     assert!(low < mid && mid < high);
