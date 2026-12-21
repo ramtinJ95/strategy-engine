@@ -1,4 +1,4 @@
-use super::{Cast, Field, Shape, World};
+use super::{Cast, Field, World};
 use crate::spatial::Bounds;
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -56,6 +56,18 @@ impl Fill {
             };
             !inside && body.reaches([flat(p.min(q)), flat(p.max(q))])
         })
+    }
+
+    // The internal seam with the taper isn't a rim. Compare against
+    // integer endpoints, not a rounded distance from the far edge.
+    fn lip_rim(self, aim: DVec3) -> bool {
+        let [west, toe] = self.toe;
+        let [east, end] = self.end;
+        let start = end + 2 * (toe - end).signum();
+        aim.y == self.top
+            && (f64::from(west)..=f64::from(east)).contains(&aim.x)
+            && (f64::from(start.min(end))..=f64::from(start.max(end))).contains(&aim.z)
+            && (aim.x == f64::from(west) || aim.x == f64::from(east) || aim.z == f64::from(end))
     }
 
     pub(super) fn height(self, field: &Field, p: DVec2) -> f64 {
@@ -139,12 +151,32 @@ impl Field {
         })
     }
 
-    pub(crate) fn fill_hit(&self, cast: Cast) -> Option<f64> {
-        self.fills
+    pub(in crate::terrain) fn lip_at(&self, aim: DVec3) -> Option<&Fill> {
+        self.fills.iter().find(|f| f.lip_rim(aim))
+    }
+
+    pub(crate) fn hit(&self, cast: Cast, aim: Option<DVec3>) -> Option<f64> {
+        // A camera's aim is exactly at t=1, even if the f32 lip rounds
+        // down and the ray leaves the footprint before reaching its mesh.
+        let rim = aim.filter(|&p| self.lip_at(p).is_some());
+        let bed = self.grid.exposed_hit(cast, &self.fills, rim);
+        let fills = self
+            .fills
             .iter()
             .filter(|f| cast.reaches(f.envelope(self)))
-            .flat_map(|f| f.faces(self))
-            .filter_map(|(face, _)| cast.contact(Shape::Triangle(face)))
+            .flat_map(|f| {
+                // Compare against the same corner in the drawn mesh.
+                // Keep the original f64 aim for the winning point.
+                let corner = rim
+                    .filter(|&p| f.lip_rim(p))
+                    .map(|p| p.with_y(f64::from(f.top as f32)));
+                f.faces(self)
+                    .filter_map(move |(face, _)| super::face_hit(cast, face, corner))
+            });
+        bed.map(|(t, _, _)| t)
+            .into_iter()
+            .chain(fills)
+            .chain(rim.map(|_| 1.))
             .min_by(f64::total_cmp)
     }
 

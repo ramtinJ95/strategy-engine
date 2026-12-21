@@ -2178,17 +2178,19 @@ The upper surface owns its closed edges. A walker may enter over the
 toe and use the full width on top. Crossing a retained side is refused
 even where its wall is zero metres high. `surface` and dry `water` use
 the raised ground. `pick`, `sweep` and `shelter` see the rendered faces,
-including the walls. A pick matches the `f32` face, not necessarily
-`top` bit for bit. A ray aimed exactly at the rim can miss the lip:
-after the first line of the scene, compare these two requests.
+including the walls. A pick normally matches the `f32` mesh. Aim a
+pixel exactly at `top` on either side of the level lip or its far end
+and the pick keeps that exact point, unless something closer hides it.
+After the first line of the scene, compare these two requests:
 
 ```jsonl
 {"op":"surface","at":[95,-88]}
 {"op":"pick","camera":{"target":[95,-88],"target_y":2.35,"yaw":37,"tilt":30,"span":12,"size":[100,100]},"pixel":[50,50]}
 ```
 
-`surface` reports 2.35 m; the centre pick hits native ground at about
-0.9267 m. The landing provides no deck seat, crossing link or water
+Both report `relief` at 2.35 m, with `ground` exactly `[95,-88]` in
+the pick. Moving the aim one float outside the lip still picks the
+hillside. The landing provides no deck seat, crossing link or water
 clearance. Use a resident map: baked and streamed scenarios with fills
 are refused. A rejected map or relief edit keeps the original walk.
 If two fills fail for different reasons, the refusal reports the first

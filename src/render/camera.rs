@@ -166,11 +166,11 @@ impl PickCamera {
         cutaway: Option<&str>,
     ) -> (DVec3, Cast, Option<crate::Part>, &'w str) {
         let (ray, aim) = self.ray(pixel, world.height_bounds());
-        let hit = world.visible_land_hit(ray, cutaway);
+        let hit = world.visible_land_hit(ray, cutaway, Some(aim));
         if let Some((1., _, _)) = hit
-            && let Some((point, part, owner)) = world.slab_at_aim(ray, aim, cutaway)
+            && let Some((point, part, owner)) = world.land_at_aim(ray, aim, cutaway)
         {
-            return (point, Cast { limit: 1., ..ray }, Some(part), owner);
+            return (point, Cast { limit: 1., ..ray }, part, owner);
         }
         Self::terrain_point(ray, aim, hit)
     }
