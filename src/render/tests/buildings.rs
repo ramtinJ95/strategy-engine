@@ -81,6 +81,7 @@ fn pair(r: &Renderer, w: &World) -> [Geometry; 2] {
 fn watermill_moves_with_its_door_and_keeps_the_wheel_when_the_roof_falls() {
     let mut site = load("river").sites["plot2"].plan.clone();
     assert!(site.watermill());
+    assert_eq!(site.construction.unwrap().tile, crate::Finish::Tile);
     site.center = glam::DVec2::new(1., -2.);
     site.size = glam::DVec2::new(6., 5.);
     site.door = Some(crate::Side::South);
@@ -93,8 +94,8 @@ fn watermill_moves_with_its_door_and_keeps_the_wheel_when_the_roof_falls() {
     s.remove_support("rig", "roof").unwrap();
     assert!(cover(&s.world).is_none());
     // West of the moved wall at x=-2. Only the axle reaches this ray.
-    let from = [-4., 2., -2.];
-    let to = [-2.5, 2., -2.];
+    let from = [-4., 1.7, -2.];
+    let to = [-2.5, 1.7, -2.];
     let ray = crate::geometry::Cast::segment(from.into(), to.into(), glam::DVec3::ZERO);
     let hit = s.world.sweep(from, to, [0.02; 3]).unwrap().unwrap();
     assert_eq!(hit.part, Part::Wall);

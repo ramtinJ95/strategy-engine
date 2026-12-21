@@ -10,7 +10,7 @@ const UP: Vec3 = Vec3::Y;
 const OAK: Paint = [151, 87, 47, finish::TIMBER];
 const END: Paint = [194, 128, 69, finish::TIMBER];
 const IRON: Paint = [54, 46, 45, finish::PLAIN];
-const ASHLAR: Paint = [182, 164, 137, finish::STONE];
+const ASHLAR: Paint = [155, 140, 123, finish::STONE];
 
 impl Model {
     // All braces lie in a vertical plane; the normal is a parcel axis.
@@ -38,7 +38,16 @@ impl Model {
         let span = (length - opening) * 0.5;
         for sign in [-1., 1.] {
             let foot = base + t * (sign * (length - span) * 0.5);
-            self.block(foot + UP * 0.46, size(span, 0.92, 0.17), STONE);
+            self.block(
+                foot + UP * 0.46,
+                size(span, 0.92, 0.17),
+                [132, 125, 104, finish::STONE],
+            );
+            self.block(
+                foot + UP * 0.16,
+                size(span, 0.32, 0.20),
+                [106, 101, 83, finish::STONE],
+            );
             self.block(foot + UP * 0.92, size(span + 0.02, 0.13, 0.24), ASHLAR);
             for j in 0..3 {
                 let corner = base + t * (sign * (length * 0.5 - 0.1));
@@ -89,7 +98,7 @@ impl Model {
 
     pub(super) fn waterwheel(&mut self, out: Vec3, width: f32, depth: f32, wall: f32) {
         let along = UP.cross(out);
-        let r = (depth * 0.44).min((wall - 0.42) * 0.5).min(1.95);
+        let r = (depth * 0.44).min((wall - 0.42) * 0.5).min(1.60);
         // The entire wheel, including the axle end, stays inside the
         // kit's 75 cm setback. The inner rim clears the sill ends.
         let hub = out * (width * 0.5 + 0.44) + UP * (r + 0.10);

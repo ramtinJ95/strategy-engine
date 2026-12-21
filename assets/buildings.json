@@ -31,7 +31,7 @@
     "front_bays": ["window"],
     "side_bays": ["slit", "window"],
     "plaster": ["lime", "chalk"],
-    "tiles": ["tile", "clay"]
+    "tiles": ["tile"]
   },
   "mill": {
     "wall_cm": [405, 535], "rise_cm": [150, 265],
