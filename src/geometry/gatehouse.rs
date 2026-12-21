@@ -1,7 +1,7 @@
-//! A 4 m opening bay. The long axis follows the curtain; the short
-//! axis is the road. Both leaf poses stay inside the reserved bay.
-use super::curtain::{CAP, DRESS, FIELD, RUBBLE};
+//! An opening bay. The long axis follows the line; the short axis is the
+//! road. Both leaf poses stay inside the reserved bay.
 use super::{Model, Part, Site, TIMBER, Vec3, painted};
+use crate::barrier::{Kit, OpeningForm, OpeningFrame, Role};
 use std::f32::consts::PI;
 
 const UP: Vec3 = Vec3::Y;
@@ -9,7 +9,7 @@ const R: f32 = 1.32;
 const SPRING: f32 = 3.08;
 
 impl Model {
-    pub(super) fn gatehouse(site: &Site, elevation: f32) -> Self {
+    pub(super) fn gatehouse(site: &Site, kit: &Kit, closed: bool, elevation: f32) -> Self {
         let t = if site.size.x > site.size.y {
             Vec3::X
         } else {
@@ -17,27 +17,39 @@ impl Model {
         };
         let n = t.cross(UP);
         let mut model = Self::default();
-        model.section(Part::Wall, |m| m.arch(t, n));
-        model.section(Part::Door, |m| m.gate_leaves(t, n, site.gate_closed));
+        let leaves = match &kit.opening.form {
+            OpeningForm::Arch => {
+                model.section(Part::Wall, |m| m.arch(kit, t, n));
+                Leaves::ARCH
+            }
+            OpeningForm::Frame(frame) => {
+                let width = kit.opening.width as f32;
+                model.section(Part::Wall, |m| m.gate_frame(kit, t, frame, width));
+                Leaves::flat(width * 0.5 - frame.post, frame.walk - 0.2)
+            }
+        };
+        model.section(Part::Door, |m| m.gate_leaves(kit, t, n, closed, &leaves));
         model.translate(super::ground(site.center, elevation));
         model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
         model
     }
 
-    fn arch(&mut self, t: Vec3, n: Vec3) {
+    fn arch(&mut self, kit: &Kit, t: Vec3, n: Vec3) {
+        let [rubble, field, dress, cap] =
+            [Role::Footing, Role::Body, Role::Trim, Role::Cap].map(|r| kit.paint(r));
         let size = |w, h, d| t * w + UP * h + n.abs() * d;
         for side in [-1., 1.] {
             let at = t * (side * 1.66);
-            self.block(at + UP * 2.35, size(0.68, 4.7, 2.52), FIELD);
-            self.block(at + UP * 0.36, size(0.68, 0.72, 2.97), RUBBLE);
+            self.block(at + UP * 2.35, size(0.68, 4.7, 2.52), field);
+            self.block(at + UP * 0.36, size(0.68, 0.72, 2.97), rubble);
             for j in 0..5 {
                 self.block(
                     at + UP * (0.95 + j as f32 * 0.47),
                     size(0.66, 0.43, 2.76),
-                    DRESS,
+                    dress,
                 );
             }
-            self.block(at + UP * SPRING, size(0.68, 0.18, 2.96), CAP);
+            self.block(at + UP * SPRING, size(0.68, 0.18, 2.96), cap);
         }
         let base = UP * SPRING;
         let radial = |i: usize| {
@@ -52,80 +64,166 @@ impl Model {
             let q = base + b * R;
             let top = |v: Vec3| v + UP * (4.68 - v.y);
             let depth = n * 1.26;
-            self.quad([p - depth, p + depth, q + depth, q - depth], RUBBLE);
+            self.quad([p - depth, p + depth, q + depth, q - depth], rubble);
             for s in [-1., 1.] {
                 let v = depth * s;
-                self.quad([p + v, q + v, top(q) + v, top(p) + v], FIELD);
+                self.quad([p + v, q + v, top(q) + v, top(p) + v], field);
                 let key = i == 6;
                 let front = n * s * if key { 1.5 } else { 1.40 };
                 let radius = if key { 1.77 } else { 1.63 };
                 let u = base + a * radius;
                 let w = base + b * radius;
                 let stone = if key {
-                    CAP
+                    cap
                 } else if i % 2 == 0 {
-                    DRESS
+                    dress
                 } else {
-                    FIELD
+                    field
                 };
                 self.quad([p + front, q + front, w + front, u + front], stone);
                 self.quad([u + v, u + front, w + front, w + v], stone);
-                self.quad([p + v, p + front, q + front, q + v], RUBBLE);
+                self.quad([p + v, p + front, q + front, q + v], rubble);
             }
         }
-        self.block(UP * 4.74, size(4., 0.22, 2.96), RUBBLE);
-        self.block(UP * 4.95, size(4., 0.21, 3.), DRESS);
+        self.block(UP * 4.74, size(4., 0.22, 2.96), rubble);
+        self.block(UP * 4.95, size(4., 0.21, 3.), dress);
         for side in [-1., 1.] {
             for j in -1..=1 {
                 let at = n * side * 1.08 + t * (j as f32 * 1.52);
-                self.block(at + UP * 5.44, size(0.8, 0.8, 0.68), FIELD);
-                self.block(at + UP * 5.86, size(0.92, 0.15, 0.8), CAP);
+                self.block(at + UP * 5.44, size(0.8, 0.8, 0.68), field);
+                self.block(at + UP * 5.86, size(0.92, 0.15, 0.8), cap);
             }
         }
     }
 
-    fn gate_leaves(&mut self, t: Vec3, n: Vec3, closed: bool) {
-        let iron = painted("plain", [58, 51, 43]);
-        let oak = painted("timber", [146, 83, 42]);
+    fn gate_frame(&mut self, kit: &Kit, t: Vec3, frame: &OpeningFrame, width: f32) {
+        let timber = kit.paint(Role::Timber);
+        let post = frame.post;
+        let size = |w, h| t.abs() * w + UP * h + t.cross(UP).abs() * w;
         for side in [-1., 1.] {
-            let hinge = t * side * (R - 0.09);
+            let at = t * side * (width * 0.5 - post * 0.5);
+            self.block(
+                at + UP * (frame.height * 0.5),
+                size(post, frame.height),
+                timber,
+            );
+            self.block(
+                at + UP * (frame.height + 0.06),
+                size(post + 0.08, 0.12),
+                kit.paint(Role::Cap),
+            );
+        }
+        let start = self.pieces.len();
+        self.run(t, width - post * 2., &frame.top, kit);
+        self.shift(start, UP * frame.walk);
+    }
+
+    fn gate_leaves(&mut self, kit: &Kit, t: Vec3, n: Vec3, closed: bool, leaves: &Leaves) {
+        let iron = painted("plain", [58, 51, 43]);
+        let oak = kit.paint(Role::Leaf);
+        let &Leaves {
+            hinge,
+            width,
+            plank,
+            height,
+            arch,
+            rail,
+            rails,
+            brace,
+            handle,
+        } = leaves;
+        for side in [-1., 1.] {
+            let hinge = t * side * hinge;
             let along = if closed { -t * side } else { n };
             let face = if closed { n } else { -t * side };
             let size = |w, h, d| along.abs() * w + UP * h + face.abs() * d;
-            let mid = hinge + along * 0.615;
-            self.block(mid + UP * 1.51, size(1.23, 2.96, 0.14), oak);
+            let mid = hinge + along * (width * 0.5);
+            self.block(
+                mid + UP * (height * 0.5 + 0.03),
+                size(width, height, 0.14),
+                oak,
+            );
             for i in 0..6 {
-                let offset = (i as f32 + 0.5) * 0.205;
-                let h = 2.98 + (R * R - (R - offset).powi(2)).sqrt();
+                let offset = (i as f32 + 0.5) * plank;
+                let rise = arch.map_or(0., |r| (r * r - (r - offset).powi(2)).sqrt());
+                let h = height + 0.02 + rise;
                 let paint = if i % 2 == 0 {
                     oak
                 } else {
-                    painted("timber", [127, 70, 37])
+                    kit.paint(Role::LeafShade)
                 };
                 self.block(
                     hinge + along * offset + UP * (h * 0.5 + 0.03),
-                    size(0.203, h, 0.16),
+                    size(plank - 0.002, h, 0.16),
                     paint,
                 );
             }
             for s in [-1., 1.] {
-                let rail = mid + face * s * 0.09;
+                let rail_at = mid + face * s * 0.09;
+                let [reach, low, high] = brace;
                 self.brace(
-                    rail - along * 0.52 + UP * 0.6,
-                    rail + along * 0.52 + UP * 2.42,
+                    rail_at - along * reach + UP * low,
+                    rail_at + along * reach + UP * high,
                     face,
                     0.13,
                     TIMBER,
                 );
-                for y in [0.46, 2.6, 3.33] {
-                    self.block(rail + UP * y, size(1.22, 0.14, 0.10), iron);
+                for y in rails {
+                    self.block(rail_at + UP * y, size(rail, 0.14, 0.10), iron);
                 }
                 self.block(
-                    rail + along * 0.43 + UP * 1.54,
+                    rail_at + along * handle[0] + UP * handle[1],
                     size(0.16, 0.22, 0.16),
                     painted("plain", [206, 153, 76]),
                 );
             }
+        }
+    }
+}
+
+/// Two leaves of six planks each, hung at `hinge` metres either side of
+/// the road. Heights are in metres from the ground.
+struct Leaves {
+    hinge: f32,
+    width: f32,
+    plank: f32,
+    height: f32,
+    /// Plank tops follow a round arch of this radius.
+    arch: Option<f32>,
+    rail: f32,
+    rails: [f32; 3],
+    /// Half reach along the leaf, then the low and high ends.
+    brace: [f32; 3],
+    /// Along the leaf from its middle, and height.
+    handle: [f32; 2],
+}
+
+impl Leaves {
+    const ARCH: Self = Self {
+        hinge: R - 0.09,
+        width: 1.23,
+        plank: 0.205,
+        height: 2.96,
+        arch: Some(R),
+        rail: 1.22,
+        rails: [0.46, 2.6, 3.33],
+        brace: [0.52, 0.6, 2.42],
+        handle: [0.43, 1.54],
+    };
+
+    // Square-topped leaves filling a clear half span.
+    fn flat(half: f32, height: f32) -> Self {
+        let width = half - 0.09;
+        Self {
+            hinge: half - 0.09,
+            width,
+            plank: width / 6.,
+            height,
+            arch: None,
+            rail: width - 0.01,
+            rails: [0.46, height * 0.5, height - 0.4],
+            brace: [width * 0.42, 0.6, height - 0.6],
+            handle: [width * 0.35, 1.54],
         }
     }
 }

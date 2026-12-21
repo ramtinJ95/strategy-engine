@@ -170,14 +170,14 @@ impl Snapshot<'_> {
                 continue;
             }
             let origin = site.center - site.size * 0.5;
-            let fill = match site.prop {
-                Some(crate::Prop::Watchtower) => "#635947",
-                Some(crate::Prop::Gatehouse) => "#ad693a",
-                Some(crate::Prop::Curtain) => "#9a907a",
-                Some(crate::Prop::Boulder) => "#827964",
-                Some(_) => "#386041",
-                None if site.door.is_some() => "#994d38",
-                None => "#49656c",
+            let fill = match (site.piece(), site.prop) {
+                (Some(crate::Piece::Tower), _) => "#635947",
+                (Some(crate::Piece::Opening), _) => "#ad693a",
+                (Some(crate::Piece::Panel), _) => "#9a907a",
+                (_, Some(crate::Prop::Boulder)) => "#827964",
+                (_, Some(_)) => "#386041",
+                (_, None) if site.door.is_some() => "#994d38",
+                (_, None) => "#49656c",
             };
             write!(svg, r##"<rect x="{}" y="{}" width="{}" height="{}" fill="{fill}" stroke="#3b3631" stroke-width=".12"/>"##, origin.x, origin.y, site.size.x, site.size.y).unwrap();
             if let Some((door, _)) = site.entrance() {

@@ -644,7 +644,7 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
         resident.gate_closure(id.into(), action).unwrap();
         let roads = frame.view.roads.unwrap();
         assert!(roads.closed_road.is_none());
-        assert_eq!(roads.gates[id], resident.world.sites[id].gate_closed);
+        assert_eq!(roads.gates[id], resident.world.sites[id].gate_closed());
         check_scene(&mut driver, &resident.world, camera, &Default::default());
     }
     // Clicking the lookout tower's roof selects it, as in the resident
