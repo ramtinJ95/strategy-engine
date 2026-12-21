@@ -558,8 +558,8 @@ Colour approval and the night navigation test remain open.
 - [ ] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits)
 - [x] Advance resident time on accepted simulation ticks only when a plan opts in (#109)
 - [ ] Commit a clock check to the journal when a refused `step` or `step_census` accepted a nonzero prefix: exporting right after such a refusal leaves the live session ahead of its trace (reachable today only through the test-only `refuse_crew`; same on main before #109)
-- [ ] Wrap the four-worker step of `progression_counts_the_accepted_prefix_and_due_retry_once` in `space::assert_split` and compare the progression remainder and fingerprint, as its sibling retry test does
-- [ ] Pin `$defs.Progression` bounds in the schema test (`rate` 1 to 65,535, `remainder` 0 to 3,599)
+- [x] Wrap the four-worker step of `progression_counts_the_accepted_prefix_and_due_retry_once` in `space::assert_split` and compare the progression remainder and fingerprint, as its sibling retry test does (#170)
+- [x] Pin `$defs.Progression` bounds in the schema test (`rate` 1 to 65,535, `remainder` 0 to 3,599) (#170)
 - [ ] Guard `Viewer::show`'s `begin_frame` call on egui pass 0 or test that later passes do not zero the first pass's F4 `step_time`
 - [ ] Refresh the F6 time label on the same paint when a single `+1 N` step crosses a minute
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
@@ -585,13 +585,15 @@ Colour approval and the night navigation test remain open.
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
 - [ ] Word the mixed-fixture error without CLI flag names: the library path returns `cannot combine --emission-fixture and --wear-fixture` although the CLI never reaches it
-- [ ] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (today only the ignored Metal test fails)
+- [x] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (#170)
 - [ ] Check the opposing fixture before reading the file in `load_*_fixture_file`, so a bad path with the other fixture loaded reports the mixed-fixture refusal
-- [ ] Give an emissive vertex a high `finish_flags` bit in a test: comparing the whole word to `EMISSIVE_PLAIN` instead of the low byte survives today
-- [ ] Use a non-glass paint with `finish::PLAIN` in `emission_requires_glass_not_just_a_pane_sized_wall`, so a predicate that checks only the finish byte fails
-- [ ] Key `Sites::matches` on `Lamps` or assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change
-- [ ] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m
-- [ ] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask
+- [x] Give an emissive vertex a high `finish_flags` bit and check that only the low byte selects emission (#170)
+- [x] Use a non-glass paint with `finish::PLAIN` in `emission_requires_glass_not_just_a_pane_sized_wall`, so a predicate that checks only the finish byte fails (#170)
+- [x] Assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change (#170)
+- [x] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m (#170)
+- [x] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask (#170)
+- [ ] Give `emission_follows_east_and_west_entrances_near_the_map_limit` a position that needs the 1 cm jamb allowance or rename the test: tightening `< 0.01` to `< 1e-6` still passes every CPU emission test
+- [ ] Comment that `emission_mask_excludes_the_unfitted_sails_hub` guards the GPU test's helper, not product emission; explain the 2 mm pane tolerance and the `> 180` red threshold
 - [ ] After #113 and #124 land, verify the wear shader excludes finish 131 from wear kinds and decide whether the two fixtures may be combined
 - [ ] Compare lamps with unlit views and find the gate, queue and crossing at night (human check)
 - [ ] Read the approach beyond the last lamp (human check)
