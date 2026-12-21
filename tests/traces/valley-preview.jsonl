@@ -1,0 +1,25 @@
+{"op":"capture"}
+{"op":"drag","from":[104,114],"to":[256,114]}
+{"op":"click","label":"Preview valley"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Cancel"}
+{"op":"capture"}
+{"op":"drag","from":[104,114],"to":[256,114]}
+{"op":"drag","from":[105,140],"to":[95,140]}
+{"op":"drag","from":[100,192],"to":[120,192]}
+{"op":"drag","from":[107,218],"to":[122,218]}
+{"op":"click","label":"Preview valley"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Commit valley"}
+{"op":"click","label":"Copy map JSON"}
+{"op":"drag","from":[107,218],"to":[137,218]}
+{"op":"click","label":"Preview valley"}
+{"op":"settle"}
+{"op":"click","label":"Commit valley"}
+{"op":"click","label":"Undo valley"}
+{"op":"settle"}
+{"op":"click","label":"Reset valley"}
+{"op":"settle"}
+{"op":"capture"}

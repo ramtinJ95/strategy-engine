@@ -13,6 +13,7 @@ mod survey;
 use survey::Survey;
 #[cfg(test)]
 mod tests;
+mod valley;
 mod village;
 
 use crate::{
@@ -237,7 +238,7 @@ fn daylight_controls(ui: &mut Ui, mode: &mut Mode) -> Option<impl FnOnce(&Ui, u1
     let current = editor.session.world.environment.minute();
     let mut minute = current;
     let refresh = clock_heading(ui, current);
-    ui.add_enabled_ui(!editor.dragging(), |ui| {
+    ui.add_enabled_ui(!editor.dragging() && !editor.valley_busy(), |ui| {
         ui.horizontal_wrapped(|ui| {
             for (label, time) in [
                 ("Dawn", 420),
@@ -475,6 +476,10 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
             return;
         }
     }
+    workbench.valley_controls(ui);
+    if workbench.editor.valley_busy() {
+        return;
+    }
     let Workbench {
         editor,
         navigation: nav,
@@ -518,8 +523,10 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
             });
         }
     }
-    village::recipe(ui, editor, playback, nav);
-    village::relief(ui, editor, playback, nav);
+    if editor.valley.is_none() {
+        village::recipe(ui, editor, playback, nav);
+        village::relief(ui, editor, playback, nav);
+    }
     for id in editor.session.world.spans.keys() {
         let lifted = editor.cutaway.as_ref() == Some(id);
         let action = if lifted { "Restore" } else { "Reveal tunnel" };
@@ -693,15 +700,26 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
             ui.label(road_label(world, id));
         }
     }
-    if ui.button("Copy map JSON").clicked() {
-        let plan = serde_json::to_string_pretty(&editor.session.world).expect("serializable world");
-        ui.ctx().copy_text(plan);
+    if editor.valley.is_none() {
+        workbench.copy_map(ui);
     }
+    let Workbench {
+        editor,
+        navigation: nav,
+        playback,
+        probe,
+        ..
+    } = workbench;
     ui.horizontal(|ui| {
         if ui.button("Home view").clicked() {
             nav.home();
         }
-        if editor.recipe.is_none() && ui.button("Reset layout").clicked() {
+        if (editor.recipe.is_none() || editor.valley.is_some())
+            && ui
+                .button("Reset layout")
+                .on_hover_text("Discard all edits and return to the file as opened")
+                .clicked()
+        {
             playback.pause();
             playback.comparison = None;
             editor.reset();
@@ -788,6 +806,16 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
         nav.stop();
         return;
     }
+    if editor.valley_busy() {
+        nav.input(
+            response,
+            pixel,
+            scale,
+            editor.displayed_world(),
+            editor.cutaway.as_deref(),
+        );
+        return;
+    }
     if press
         && response.contains_pointer()
         && let Some(pixel) = pixel
@@ -850,7 +878,7 @@ fn overlay(
                 site.center.as_vec2() + corner * (site.size.as_vec2() * 0.5 + Vec2::splat(0.23));
             project(Vec3::new(
                 v.x,
-                site_elevation(&editor.session.world, id, v.as_dvec2()),
+                site_elevation(editor.displayed_world(), id, v.as_dvec2()),
                 v.y,
             ))
         };
@@ -865,23 +893,28 @@ fn overlay(
             }
         }
     }
-    if let Some(route) = editor
-        .session
-        .traffic()
-        .and_then(|t| t.convoy(playback.lane))
-        .filter(|r| r.held || r.yield_to.is_some())
-    {
-        if let Some((_, original)) = route.detour {
-            comparison::draw_route(&painter, &project, original, 2., GOLD);
+    // Live paths belong to the committed terrain.
+    if editor.candidate().is_none() {
+        if let Some(route) = editor
+            .session
+            .traffic()
+            .and_then(|t| t.convoy(playback.lane))
+            .filter(|r| r.held || r.yield_to.is_some())
+        {
+            if let Some((_, original)) = route.detour {
+                comparison::draw_route(&painter, &project, original, 2., GOLD);
+            }
+            comparison::draw_route(&painter, &project, route.current, 3.2, comparison::CLEAR);
+        } else if let Some(trip) = &playback.comparison {
+            trip.paint(&painter, rect, project);
+        } else {
+            probe.paint(&painter, rect, project);
         }
-        comparison::draw_route(&painter, &project, route.current, 3.2, comparison::CLEAR);
-    } else if let Some(trip) = &playback.comparison {
-        trip.paint(&painter, rect, project);
-    } else {
-        probe.paint(&painter, rect, project);
     }
     let status = editor.error.clone().unwrap_or_else(|| {
-        if editor.dragging() {
+        if editor.candidate().is_some() {
+            "Valley preview   /   Esc to cancel".to_owned()
+        } else if editor.dragging() {
             "Release to place   /   Esc to cancel".to_owned()
         } else {
             format!(
@@ -965,9 +998,11 @@ impl Viewer {
         // A sizing pass must not reset the frame's accumulated step time.
         if ui.ctx().current_pass_index() == 0 {
             match &mut self.mode {
-                Mode::Edit(w) => w
-                    .playback
-                    .begin_frame(ui, &mut w.editor, &mut self.recording),
+                Mode::Edit(w) => {
+                    w.poll_valley(std::time::Duration::ZERO)?;
+                    w.playback
+                        .begin_frame(ui, &mut w.editor, &mut self.recording);
+                }
                 Mode::Survey(s) => s.begin_frame(ui, &mut self.recording),
             }
             if ui.input(|i| pressed_once(i, Key::F6)) {
@@ -1117,7 +1152,8 @@ impl Workbench {
     ) -> Result<crate::DrawStats, String> {
         if self.editor.dirty {
             self.rendered = None;
-            let geometry = renderer.upload(&self.editor.session.world, self.geometry.as_ref())?;
+            let geometry =
+                renderer.upload(self.editor.displayed_world(), self.geometry.as_ref())?;
             if let Some(bytes) = recording.uploads() {
                 bytes.static_scene += geometry.upload.geometry_bytes();
             }
@@ -1126,9 +1162,13 @@ impl Workbench {
         }
         let cutaway = self.editor.cutaway.as_deref();
         let geometry = self.geometry.as_ref().unwrap();
-        self.editor
-            .session
-            .prepare_frame(&mut self.frame, camera, geometry.height_bounds()[0]);
+        if let Some(world) = self.editor.candidate() {
+            self.frame.prepare(world.environment.sample(false));
+        } else {
+            self.editor
+                .session
+                .prepare_frame(&mut self.frame, camera, geometry.height_bounds()[0]);
+        }
         if self.rendered.as_ref().is_none_or(|(last, roof)| {
             *last != camera || roof.as_deref() != cutaway || self.frame != self.last_frame
         }) {

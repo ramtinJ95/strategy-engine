@@ -213,6 +213,34 @@ cat scenes/river.jsonl tests/traces/river.jsonl | "$bin" |
   jq -c 'select(.result=="water") | [.at,.depth,.current,.wetness,.discharge_lps]'
 ```
 
+#### Preview the valley without replacing the settlement
+
+On a resident river (including a reopened map), drag or type a land seed,
+peak, half-pass, runoff and spillway release. **Preview valley** solves the
+combined draft in the background. A rejected fit names the obstruction or
+drainage problem. Pan or zoom the preview, then **Cancel** (Esc) or
+**Commit valley**. Preview pauses play; committing a terrain change ends
+the trial. **Undo valley** restores the last committed inputs; **Reset
+valley** restores the opening inputs. Both check the *current* sites and
+roads. **Reset layout** instead discards all edits. Baked surveys don't
+offer these controls.
+
+`--drive` reports the committed `world` separately from `valley.draft`. Use
+`settle` after preview, undo or reset and check `editor_error` and `valley.phase`.
+**Copy map JSON** returns the clipboard text on that action, without the
+trial. The [trace](../tests/traces/valley-preview.jsonl) uses the default
+window size: cancel the first preview, commit the second, copy it, then
+change the release again, undo and reset.
+
+```sh
+"$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
+jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
+  .[4].valley.phase == "preview" and .[4].world.relief.seed == 73 and
+  [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450]' target/valley.jsonl
+jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.json
+"$bin" --viewer target/plan.json  # seed 111, 13 m peak, 25 mm/day runoff, 1600 L/s
+```
+
 #### Where the river goes
 
 The relief bake traces drainage to an outlet and fits a channel to the bed.
