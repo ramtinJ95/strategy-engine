@@ -382,6 +382,7 @@ fn blocked_walker_keeps_the_contact_tick_while_the_queue_moves() {
         assert_eq!(t.tick, now);
         assert_eq!(t.agents[0].state, State::Blocked);
         assert_eq!(t.agents[0].elapsed, 2582);
+        assert_eq!(t.agents[1].state, State::Walking);
         assert_eq!(t.agents[1].elapsed, following);
     }
 }
