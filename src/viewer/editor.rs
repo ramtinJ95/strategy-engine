@@ -550,6 +550,22 @@ fn ground_drag_uses_the_nearer_of_two_bank_tops() {
 }
 
 #[test]
+fn ground_drag_on_the_bank_top_uses_the_pixel_aim_at_unit_depth() {
+    let (editor, camera) = grab_ground_rock();
+    let camera = Camera {
+        target: [18., 0.],
+        target_y: 5.,
+        ..camera
+    };
+    // Centre and one metre east both hit the bank at t=1. Only
+    // the second distinguishes the pixel aim from the camera target.
+    for (column, x) in [(480., 18.), (504., 19.)] {
+        let hit = camera.ground_drag(&editor.session.world, Vec2::new(column, 300.));
+        assert_eq!(hit, Vec3::new(x, 5., 0.));
+    }
+}
+
+#[test]
 fn ground_drag_can_drop_on_a_raised_bank() {
     let (mut editor, camera) = grab_ground_rock();
     // At 24 px/m the bank point [18,5,0] is 360 px right and

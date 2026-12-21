@@ -2929,10 +2929,18 @@ then `pass`/`span` both on the edge at `[1,-8]` and at `[1,-7.9999995]`.
 All three hit at about 3.6 m. A 1 cm box sweep overlaps both sides; it is
 not a point probe. The same trial delivers one crate at tick 720.
 
-At this rim, `pick` and `surface` agree on the owner for a ray along
-the rim or a centre aim exactly on the top (`20 × 0.18` =
-`3.5999999999999996` m). An oblique ray aimed slightly above the top
-can cross the rim before it lands. Try this on the unmodified map:
+The pixel aim is the point at ray parameter `t = 1`. If that is the
+first hit, consider only visible slabs that the ray enters at `t = 1`.
+Prefer a footprint containing the aim, then the deck on a shared rim.
+If only the edge clips, report the point on that face instead of a
+point just outside it. A top hit reports the slab’s height, so a centre
+aim at `[1,-8]`, `target_y: 3.6`, yaw 0°, tilt 30° and span 44 m gives
+`pass`/`span` at `20 × 0.18` = `3.5999999999999996` m. Aiming one
+`f64` step north at the exact top gives `ground`/`terrace` instead.
+
+At other depths the reported point is reconstructed from the ray.
+An oblique ray aimed just above **or below** the top can still give
+a different owner from `surface` at the rounded coordinates. Try this:
 
 ```jsonl
 {"op":"pick","camera":{"target":[-6,-8],"target_y":3.6,"yaw":22,"tilt":75,"span":4,"size":[100,100]},"pixel":[50,50]}
@@ -2942,8 +2950,13 @@ can cross the rim before it lands. Try this on the unmodified map:
 The aim is about `4.4e-16` m high, enough to land about `1e-16` m
 north of the rim. `pick` reports `ground`/`terrace` at elevation
 `3.599999999999998`, but even `f64` rounds the reported Z back to −8.
-`surface` at that point returns `pass`/`span`. Use the pick’s owner
-for the ray and `surface` for the exact point.
+`surface` at that point returns `pass`/`span`.
+
+An aim just beyond the shelf can also hit a vertical face later:
+a reported X of `6.000000000000014` can fall outside the wall at X = 6.
+Use the pick for the ray and `surface` for walking support. For example,
+the toe of a stair is ground, even when the ray hits its front riser
+above the floor.
 
 ### Retry a terrace landing
 

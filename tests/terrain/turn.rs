@@ -571,6 +571,41 @@ fn decimal_rim_pick_and_surface_agree_at_the_reported_ground() {
 }
 
 #[test]
+fn terrace_rim_unit_depth_keeps_the_point_on_the_face_it_names() {
+    let top = 20. * 0.18;
+    let mut s = Session::default();
+    let grade = include_str!("../../scenes/grade.jsonl");
+    let bank = [-8.000000000000002, 0.];
+    let shelf = [1., -8.000000000000002];
+    let beyond = [9., -7.999999999999999];
+    let rim = [1., -8.];
+    for (scene, target, y, yaw, expected, elevation, terrain) in [
+        (SHELF, shelf, top, 0, shelf, top, "terrace"),
+        (grade, bank, 5., 22, bank, 5., "terrace"),
+        // Just beyond the shelf only its face clips at t=1.
+        (SHELF, beyond, top, 0, [9., -8.], top, "terrace"),
+        // A 3.6 m aim reports the physical top, not the camera height.
+        (SHELF, rim, 3.6, 0, rim, top, "span"),
+    ] {
+        send(
+            &mut s,
+            serde_json::from_str(scene.lines().next().unwrap()).unwrap(),
+        );
+        let pick = send(
+            &mut s,
+            json!({"op":"pick","camera":{"target":target,"target_y":y,
+            "yaw":yaw,"tilt":30,"span":44,"size":[100,100]},"pixel":[50,50]}),
+        );
+        assert_eq!(pick["ground"], json!(expected));
+        assert_eq!(pick["terrain"], terrain);
+        assert_eq!(pick["elevation"], elevation);
+        let surface = send(&mut s, json!({"op":"surface","at":expected}));
+        assert_eq!(pick["level"], surface["level"]);
+        assert_eq!(pick["terrain"], surface["part"]);
+    }
+}
+
+#[test]
 fn oblique_pick_from_above_the_rim_can_round_back_onto_it() {
     let mut s = Session::default();
     send(
