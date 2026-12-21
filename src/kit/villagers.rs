@@ -12,7 +12,8 @@ pub(crate) struct VillagerKit {
     caps: Vec<Dye>,
     pub sleeve: Block,
     pub hand: Block,
-    pub grip: Vec<Part>,
+    /// Arm poses that hold something: straps, or a cart's shafts.
+    pub holds: BTreeMap<String, Vec<Part>>,
     pub leg: Block,
     pub outfit: Vec<Part>,
     pub cap: Vec<Part>,
@@ -27,15 +28,27 @@ pub(crate) struct VillagerKit {
 pub(crate) struct Recipe {
     pub arms: Arms,
     pub parts: Vec<Part>,
+    /// In a cart bed the load rests on its back, along the bed.
+    #[serde(default)]
+    pub lie: bool,
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+/// "swing" for free arms that swing with the stride, otherwise a hold.
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(from = "String")]
 pub(crate) enum Arms {
-    /// Free arms swing with the stride, as on an unladen walk.
     Swing,
-    /// Both hands hold the straps (the kit's grip parts).
-    Grip,
+    Hold(String),
+}
+
+impl From<String> for Arms {
+    fn from(name: String) -> Self {
+        if name == "swing" {
+            Self::Swing
+        } else {
+            Self::Hold(name)
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -43,6 +56,31 @@ pub(crate) enum Arms {
 pub(crate) enum Part {
     Block(Block),
     Turned(Turned),
+    Beam(Beam),
+    Wheel(Wheel),
+}
+
+/// A squared timber between two points, e.g. a shaft or a strut.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Beam {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    /// Width, then depth, across the beam.
+    pub size: [f32; 2],
+    pub paint: Swatch,
+}
+
+/// A spoked wheel turning about the X axis through `hub`. It rolls on
+/// the ground, so its radius is the hub height.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Wheel {
+    pub hub: [f32; 3],
+    pub width: f32,
+    pub rim: f32,
+    pub spokes: u8,
+    pub paint: Swatch,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -86,27 +124,28 @@ impl VillagerKit {
             return Err("tunics and caps need at least one dye".into());
         }
         let lists = [
-            ("grip", &kit.grip),
             ("outfit", &kit.outfit),
             ("cap", &kit.cap),
             ("harness", &kit.harness),
         ];
+        let holds = kit.holds.iter().map(|(name, parts)| (name.as_str(), parts));
         let loads = kit.recipes().map(|(good, r)| (good, &r.parts));
-        for (name, parts) in lists.into_iter().chain(loads) {
-            if parts.is_empty() {
-                return Err(format!("{name} has no parts"));
-            }
-            for part in parts {
-                if let Part::Turned(t) = part
-                    && t.rings.len() < 2
-                {
-                    return Err(format!(
-                        "{name} has a turned part with fewer than two rings"
-                    ));
-                }
-            }
+        for (name, parts) in lists.into_iter().chain(holds).chain(loads) {
+            check_parts(name, parts)?;
+        }
+        for (good, recipe) in kit.recipes() {
+            kit.check_arms(good, &recipe.arms)?;
         }
         Ok(kit)
+    }
+
+    pub(crate) fn check_arms(&self, user: &str, arms: &Arms) -> Result<(), String> {
+        match arms {
+            Arms::Hold(hold) if !self.holds.contains_key(hold) => {
+                Err(format!("{user} uses an unknown hold {hold}"))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The unknown load first, then every good in key order.
@@ -124,4 +163,27 @@ impl VillagerKit {
         };
         pick(&self.tunics) | pick(&self.caps) << 15 | roll.pick(4) << 30
     }
+}
+
+/// Every list of parts must draw something, and every shape must close.
+pub(crate) fn check_parts(name: &str, parts: &[Part]) -> Result<(), String> {
+    if parts.is_empty() {
+        return Err(format!("{name} has no parts"));
+    }
+    for part in parts {
+        match part {
+            Part::Turned(t) if t.rings.len() < 2 => {
+                return Err(format!(
+                    "{name} has a turned part with fewer than two rings"
+                ));
+            }
+            Part::Wheel(w) if w.spokes < 3 || w.rim <= 0. || w.rim >= w.hub[1] => {
+                return Err(format!(
+                    "{name} has a wheel without spokes or a rim inside its hub"
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }

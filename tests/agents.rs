@@ -2410,11 +2410,13 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         + 6 * 4
         + 144
         + 36 * 4 // shared building cube indices
-        + (5 * (132 + 36) + 4 * 12 + 30 + 2 * 52 + 94 + 48) * 6 * 24 // bodies, harnesses, grips and cargo (quads)
+        + (5 * (132 + 36) + 4 * 12 + 30 + 2 * 52 + 94 + 48 + 132 + 12) * 6 * 32 // bodies, harnesses, grips, cargo and the hauler at the shafts (quads)
+        + 17_928 * 32 // one kit cart per load, its bed packed with that load
         + (200 + 81) * 16 // shared oak and fir vertices
         + (200 + 68 + 132 + 54) * 6 // shared 16-bit indices, both levels
         + 100 * 7 * 8 // shared rim rotations, not a per-frame upload
         + 128 * 32
+        + 8 * 28 // initial cart pose capacity
         + atlas_bytes;
     assert_eq!(
         replies[0]["stats"],

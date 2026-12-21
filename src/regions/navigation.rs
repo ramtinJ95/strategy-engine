@@ -87,8 +87,8 @@ impl crate::network::Routing<'static> for Navigation {
         false
     }
 
-    fn native_leg(&self, a: DVec2, b: DVec2) -> bool {
-        self.inputs.roads.iter().any(|r| r.native_leg(a, b))
+    fn ribbon(&self, a: DVec2, b: DVec2) -> crate::routes::Ribbon {
+        crate::routes::Ribbon::under(&self.inputs.roads, a, b)
     }
 }
 

@@ -304,17 +304,53 @@ fn pose(b: Body) -> vec3f {
 }
 
 @vertex fn body_project(b: Body, @builtin(vertex_index) index: u32) -> Surface {
-    let p = relative(pose(b));
-    let finish = u32(round(b.paint.a * 255.));
-    var rgb = b.paint.rgb;
+    return dressed(relative(pose(b)), b.paint, b.outfit, index);
+}
+
+// Tunic and cap swatches take the instance's dyes.
+fn dressed(p: vec3f, paint: vec4f, outfit: u32, index: u32) -> Surface {
+    let finish = u32(round(paint.a * 255.));
+    var rgb = paint.rgb;
     if (finish & 192u) != 0u {
-        let dye = b.outfit >> select(0u, 15u, (finish & 128u) != 0u);
+        let dye = outfit >> select(0u, 15u, (finish & 128u) != 0u);
         rgb = vec3f(vec3u(dye, dye >> 5u, dye >> 10u) & vec3u(31u)) / 31.;
     }
     // Expanded ABC / ACD faces use the same local 16 px/m mapping as doors.
     let quad = array(vec2f(0,0), vec2f(1,0), vec2f(1,1),
                      vec2f(0,0), vec2f(1,1), vec2f(0,1))[index % 6u];
     return Surface(clip(scene.view, p), p, rgb, quad, (finish & ~192u) | 256u);
+}
+
+struct Rigid {
+    @location(0) local: vec3f,
+    @location(1) paint: vec4f,
+    @location(8) hub: vec2f,
+    @location(3) center: vec3f,
+    @location(4) forward: vec4f,
+    @location(5) rolled: f32,
+    @location(6) outfit: u32,
+}
+
+fn place(r: Rigid) -> vec3f {
+    var p = r.local;
+    // A wheel rolls without slipping: it turns by distance over radius,
+    // and its radius is the height of its hub above the ground.
+    if r.hub.x > 0. {
+        let a = r.rolled / r.hub.x;
+        let q = p.yz - r.hub;
+        p = vec3f(p.x, r.hub + vec2f(cos(a) * q.x - sin(a) * q.y, sin(a) * q.x + cos(a) * q.y));
+    }
+    let f = normalize(r.forward.xyz);
+    let side = normalize(vec3f(-f.z, 0., f.x));
+    return r.center + side * p.x + cross(side, f) * p.y + f * p.z;
+}
+
+@vertex fn rigid_shadow(r: Rigid) -> @builtin(position) vec4f {
+    return clip(scene.light, relative(place(r)));
+}
+
+@vertex fn rigid_project(r: Rigid, @builtin(vertex_index) index: u32) -> Surface {
+    return dressed(relative(place(r)), r.paint, r.outfit, index);
 }
 
 fn hash(p: vec2f) -> f32 {
