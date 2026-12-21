@@ -147,7 +147,8 @@ fn profile_preserves_frames_captures_and_fingerprints() {
             let page = read(&mut d, 0);
             if record {
                 let end = stopped["serial"].as_u64().unwrap();
-                assert_eq!(end, 5 + samples.len() as u64);
+                // P press, one held frame, release and refresh.
+                assert_eq!(end, 6 + samples.len() as u64);
                 let start = if scene == "scenes/supply.jsonl" { 2 } else { 1 };
                 assert_eq!(
                     page["samples"][samples.len() + 1]["ticks"],
