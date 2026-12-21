@@ -347,7 +347,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Test that a failed save after arrival keeps the finished walk and a later successful save clears it (#177)
 - [x] Test that `step` refuses a `route` field in either field order (#177)
 - [ ] Decide whether `unexpected route outside forecast` should also name `travel`
-- [ ] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk. Stdin reaches the profile limit before the budgets and cannot supply a stale revision
+- [x] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk (#199). Stdin reaches the profile limit before the budgets and cannot supply a stale revision
 - [ ] Show that every generated building’s outward-swinging doors stay inside its baked navigation cover throughout opening
 - [x] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries (#177)
 - [x] Add a cargo shuttle to `profiles_are_shared_and_rejection_is_atomic` so the return-leg width shows in the profile count (#192)
@@ -623,9 +623,9 @@ Colour approval and the night navigation test remain open.
 - [x] Pin the 11:00 midpoint bits as literals in `daylight_snapshot_matches_authored_keys_and_midpoint`; `(morning + noon) / 2` matches bit for bit only with the current interpolation (#110)
 - [x] Restrict crate-wide access to `Environment::light` to tests; `sample` is the only production entry point (#110)
 - [ ] Light the settlement through day and night and add rain
-- [ ] Decide whether to validate the whole `rain_sample` line before refusing a missing `--rain-fixture`: an ignored field nested 200 levels deep or containing `\ud800` or `1e999` gets the flag refusal instead of the JSON error (`src/main.rs:126`)
-- [ ] Give array forms of `rain_sample` a public diagnostic: even with the flag set no array yields a sample, and `["rain_sample"]` exposes `Probe::RainSample`
-- [ ] Check the `--drive` diagnostic with both `--rain-fixture 0` and `1` without requiring an adapter; `tests/agents/rain.rs:206` covers only `1` with an adapter
+- [ ] Decide whether to validate the whole `rain_sample` line before refusing a missing `--rain-fixture`: an ignored field nested 200 levels deep or containing `\ud800` or `1e999` gets the flag refusal instead of the JSON error (`rain_query` in `src/main.rs`)
+- [x] Reject [array forms of `rain_sample`](testing.md#sample-vertical-rain-at-a-cutaway) with a public diagnostic, with either flag value or neither (#195)
+- [x] Check the `--drive` fingerprint refusal with both `--rain-fixture 0` and `1` without requiring an adapter (#195)
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
 - [x] Load a [plain hall without a roof](testing.md#load-an-open-hall) and match its exposed room to the full draw, picks, collision and shelter (#190)
@@ -633,7 +633,7 @@ Colour approval and the night navigation test remain open.
 - [ ] Stop painting the open hall with the roof colour in the SVG preview (`src/preview.rs:172`)
 - [ ] Remove the unreachable `Roof::Open => return 0.` arm in `kit.rs`'s `lip()`
 - [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
-- [ ] `rain_sample` without the flag replies `requires --rain-fixture 0 or 1` on hosts that refuse the flag (`--support-fixture`, `--wear-fixture`, `--emission-fixture`, `--drive` on a `.sqlite`), and `rain_sample requires a resident scene` is unreachable from the CLI
+- [ ] On hosts that refuse `--rain-fixture` (support, wear, emission and `--drive` on a `.sqlite`), should `rain_sample` keep asking for the flag or say the host does not support the probe? (owner decision)
 - [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
 - [ ] Before confirming the saved form, decide whether weather type errors should keep Serde's messages or use one range message per field, as `minute` does (owner decision)
 - [x] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock (#194)
@@ -643,9 +643,9 @@ Colour approval and the night navigation test remain open.
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
 - [x] Preview a warmer 17:00 key with and without night lamps on the same queue (#181)
-- [ ] Load both lamps without `warm_dusk` and check that `prepare_frame` gives `Environment::light()` at minute 930: using `emission.is_some()` to select the preview survives every adapter-free test
-- [ ] In `emission_fixture_rejects_partial_updates`, check that `warm_dusk` as well as `lamps` stays unchanged, reject a duplicate `warm_dusk` key and pin the all-false error text
-- [ ] Check draw counts, uploads and fingerprints at Town tick 900 as in the [dusk replay](testing.md#preview-a-warmer-dusk); the GPU test compares a nearby state at tick 600
+- [x] Load both lamps without `warm_dusk` and check that `prepare_frame` gives `Environment::light()` at minute 930: using `emission.is_some()` to select the preview survives every adapter-free test (#204)
+- [x] In `emission_fixture_rejects_partial_updates`, check that `warm_dusk` as well as `lamps` stays unchanged, reject a duplicate `warm_dusk` key and pin the all-false error text (#204)
+- [x] Check draw counts, uploads and fingerprints at Town tick 900 as in the [dusk replay](testing.md#preview-a-warmer-dusk); the GPU test compares a nearby state at tick 600 (#204)
 - [ ] Word the mixed-fixture error without CLI flag names: the library path returns `cannot combine --emission-fixture and --wear-fixture` although the CLI never reaches it
 - [x] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (#170)
 - [ ] Check the opposing fixture before reading the file in `load_*_fixture_file`, so a bad path with the other fixture loaded reports the mixed-fixture refusal
@@ -863,8 +863,11 @@ package without invalidating genuinely dry regions.
 - [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [x] [Read a strict authored extent and encode its digest](testing.md#read-an-authored-settlement-extent) without baking or replacing a session (#179)
-- [ ] In the next slice, reject zero region counts, compute `origin + 48 * regions` with checked or wider arithmetic, require the extent to contain the plan’s relief, sites and river, and document that `origin_m()` and `regions()` return unvalidated values
+- [x] Reject zero region counts, compute `origin + 48 * regions` with checked or wider arithmetic, require the extent to contain the plan’s relief, sites and river, and document that `origin_m()` and `regions()` return unvalidated values (#196)
 - [ ] Strengthen the authored tests: `snapshot` compares only top-level names and contents and would panic on a subdirectory; `"[".repeat(2048)` fails the initial `{` check and does not test nesting depth
+- [x] [Check the offset extent](testing.md#read-an-authored-settlement-extent) against resolved parcels, spans, relief, roads and doorway paths before binding a layout (#196)
+- [ ] Before baking, define page ownership for route nodes outside the vertex check: span crossing links with landing pads 1 m beyond the deck, door landings with no path and terrace stair links if terraces become supported
+- [ ] Before baking, define how to cut road and native-ribbon surfaces within half a width of the extent edge: a centre line on the edge leaves half the surface outside
 - [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [x] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody (#151)
@@ -874,12 +877,12 @@ package without invalidating genuinely dry regions.
 - [x] Call `load_support_fixture` on a recording session in a test (reverting its `end_trial` to `trial = None` survives) (#151)
 - [x] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations` (#151)
 - [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
-- [ ] Record and replay a night `set_time` mid-trial, not only at tick zero
+- [ ] Record and replay a night `set_time` mid-trial, not only at tick zero (in review: #202)
 - [x] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery) (#133)
 - [ ] Clarify the restore example: a `map` plan with unresolved road forms must be passed in its resolved shape
 - [ ] Provide a bare `Plan` read after layout edits; agents now have to extract the eight plan keys from `inspect`
 - [ ] Bound `JournalQuery.plan` while decoding, before allocating more than 1,024 objects or 4,096 road points within the 2 MiB line
-- [ ] Compare `journal_restore_checks_explicit_site_levels_before_assembly` with an independent control session, not the pre-reset live trace
+- [ ] Compare `journal_restore_checks_explicit_site_levels_before_assembly` with an independent control session, not the pre-reset live trace (in review: #202)
 - [x] [Save a short delivery to a private slot and reopen it paused in a new process](testing.md#save-and-reopen-a-short-delivery) (#140)
 - [ ] Report writer contention instead of `unexpected slot sidecar` when saving revision 0 over an open slot
 - [ ] Handle `casea` and `caseA` on case-insensitive filesystems without self-contention or raw `File exists` errors
@@ -909,19 +912,19 @@ package without invalidating genuinely dry regions.
 - [ ] Reseal a walking checkpoint as `Complete` with residents still en route and assert the status refusal
 - [x] [Resume a half-credited supply delivery without replaying the prefix](testing.md#resume-a-half-credited-supply-delivery) (#155)
 - [ ] Restore and step past 4,096 custody events without allocations and verify the wrapped ring's oldest index (resetting it to zero survives)
-- [ ] Count allocations after the second mid-trial supply restore, not just the first
+- [x] Count allocations after the second mid-trial supply restore, not just the first (#198)
 - [ ] Reject a wrong supply checkpoint status by name before the final clock fingerprint comparison
 - [ ] Report `unsupported checkpoint order` (not `walking`) for a tampered supply trace with a non-order event in `Trace::require_checkpoint`
 - [ ] Name the list in bounded decode errors for freight and custody lists instead of `journal entries`
 - [ ] Derive the slot limit test's `10_485_761` and `10485760` literals from `MAX_CHECKPOINT`, or say why they are a tripwire
-- [ ] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one
+- [x] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one (#198)
 - [x] [Resume a held detour, shift or shuttle at its checkpoint](testing.md#resume-a-held-detour-and-personal-work) (#175)
 - [ ] In `Checkpoint::apply`, reject a blocked detour or one that avoids an unused existing road (`same_path`) before the final `lanes` fingerprint
 - [ ] Limit the original-position exception to pre-fork ticks instead of relying on the `residents` fingerprint
-- [ ] Measure allocations across a resumed traffic shuttle turn (`trips > 1`)
-- [ ] Compare checkpoint forks with 1 and 4 workers on a scene with at least 2,048 agents
-- [ ] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg
-- [ ] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests
+- [x] Measure allocations across a resumed traffic shuttle turn (`trips > 1`) (#198)
+- [x] Compare checkpoint forks with 1 and 4 workers on a scene with at least 2,048 agents (#198)
+- [x] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg (#198)
+- [x] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests (#198)
 - [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
@@ -959,9 +962,10 @@ package without invalidating genuinely dry regions.
 
 The [authored extent reader](testing.md#read-an-authored-settlement-extent)
 keeps the readiness coordinates and river. The 64 × 64 region square starts
-at `[−1536,−2304]` with a flat, dry exterior. Next check: reject geometry
-outside the extent before binding a resolved layout. Decoding the inputs
-does not create a bake or a play slot.
+at `[−1536,−2304]` with a flat, dry exterior. Preflight places the lodge
+on page `[39,3]` and rejects a centred square without changing the plan.
+Next check: bind the resolved layout and descriptor to the exact source
+without creating a bake or a play slot.
 
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose

@@ -166,9 +166,10 @@ The readiness test reads 753 sites and the original 384 m relief with
 the spillway at `[88,40]`. `origin_m` is the minimum world X,Z in metres,
 not a translation. The intended 64 × 64 pages are 48 m each, ending at
 `[1536,768]`. Beyond the relief the exterior is flat and dry with no
-extra scenery. This step only decodes the inputs; it does not establish
-that the extent fits, bind a resolved layout, bake regions or open play.
-Resident and bake-only revisions do not consult `extent.json`.
+extra scenery. The reader only decodes the inputs. Call `preflight()` on
+the returned `AuthoredSource` to resolve the map in scratch space and
+check that it fits. Neither step binds a layout, bakes regions or opens
+play. Resident and bake-only revisions do not consult `extent.json`.
 
 The plan uses the [existing file and collection limits](#open-a-named-scenario-revision)
 and must be one `map` (`authored source requires one map`). Then read one
@@ -180,6 +181,34 @@ duplicate, extra or mistyped fields give `invalid extent descriptor`.
 Check `unsupported extent version` before `unsupported exterior generator`.
 JSON escapes are accepted in keys and values: `"vers\u0069on"` and
 `"flat\u002ddry-v1"` decode to `"version"` and `"flat-dry-v1"`.
+
+Preflight checks both origin coordinates for 48 m alignment (`unaligned
+region origin`), then a square of 1–64 pages per axis (`invalid region
+dimensions`) and the upper corner in signed 32-bit metres (`region extent
+overflow`). After those checks, reject any plan terrace with
+`authored source cannot contain a terrace`. Even if its stairs fit, the
+resident shelf extends to X ±30,000 m. There is no rule yet for cutting
+that shelf into pages with a flat, dry exterior.
+
+Only then run the ordinary `map` checks in a scratch session. Finally,
+return `authored geometry outside extent` if the closed rectangle misses
+any part of the relief frame, full site parcels, resolved span footprints
+including banks and stairs, or any authored road, generated road or doorway
+path vertex. This checks placement, not clearance, render overhang or
+assembly budgets.
+
+Preflight starts no region worker. A relief larger than 96 m uses the
+process-wide Rayon pool unless configured for one worker. For these larger
+reliefs, an invalid `STRATEGY_WORKERS` setting can fail the scratch map.
+As with `inspect`, the snapshot allocates generated roads and paths.
+Storage grows with their total size, not the number of pages.
+
+The lodge at `[364,-2150]` belongs to page `[39,3]`. Change the origin
+to `[-1536,-1536]` and the same plan fails with `authored geometry outside
+extent`. `AuthoredBounds::owner` assigns interior seams to the positive
+side, the exact upper edge to the last page, and no page to points
+outside. Run `cargo test --locked --test authored preflight_` to replay
+both placements and check that neither alters the revision.
 
 `digest_for_layout` takes a supplied 64-character lowercase hex layout
 digest, not a claim that the layout belongs to this plan. Use
@@ -464,6 +493,16 @@ at their widest, even mutually exclusive ones (9,500,214 bytes on 64-bit
 targets). It also checks 128 detours, the most that 256 orders can set
 with a hold before each diversion. Oversized blobs are refused before
 decoding. The journal limits still apply; this does not compact history.
+
+The default debug suite opens the same 8,192-walker Avenues checkpoint
+in separate one- and four-worker processes. At ticks 128 and 256 it
+compares full traffic replies and fingerprints with uninterrupted play.
+It checks each process's worker limit separately, not how many workers
+happened to run on the last tick. To repeat just that comparison:
+
+```sh
+cargo test --locked --test agents avenues_checkpoint_forks_match_uninterrupted_play_on_one_and_four_workers
+```
 
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with
@@ -4751,7 +4790,16 @@ Only a standalone resident session or `--drive [--compact]` accepts this
 flag, before the optional resident scene path. It cannot be combined with
 other fixtures, streamed regions, `--scenario` or `--journal`. Without the
 flag, the two hosts reject the probe with
-`rain_sample requires --rain-fixture 0 or 1`. Normal schemas are unchanged.
+`rain_sample requires --rain-fixture 0 or 1`. This includes sessions with
+support, wear or emission fixtures and `--drive` on a `.sqlite` survey,
+even though those hosts won't accept the flag. The survey driver's
+direct `rain_sample` call instead reports `rain_sample requires a resident scene`.
+Normal schemas are unchanged.
+
+Send an object, not a positional array. For example,
+`echo '["rain_sample",[0,1,0]]' | target/debug/strategy-engine --rain-fixture 1`
+returns `rain_sample requires a JSON object` (exit 1). The same holds for
+`["rain_sample"]`, with either flag value or no flag.
 
 ```sh
 bin=target/debug/strategy-engine

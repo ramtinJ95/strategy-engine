@@ -86,21 +86,52 @@ fn checkpoint_keeps_the_exact_position_before_a_detour_fork() {
 }
 
 #[test]
+fn checkpoint_shuttle_turn_reuses_buffers_after_resume() {
+    let start = initialized(include_str!("../../../scenes/shuttle.jsonl"));
+    let mut live = start.clone();
+    live.advance(1481).unwrap();
+    assert_eq!(live.census().returning, 0);
+    // Last personal job has just finished. Check both the empty
+    // return and the restart of the second outbound load.
+    let mut resumed = restore(&start, &live);
+    for tick in 1482..=2628 {
+        live.advance(1).unwrap();
+        ALLOCATIONS.set(0);
+        resumed.advance(1).unwrap();
+        assert_eq!(ALLOCATIONS.get(), 0, "resumed tick {tick}");
+        if tick == 1482 {
+            assert_eq!(live.census().returning, 4);
+            live.assert_same_state(&resumed);
+        }
+    }
+    assert_eq!(live.lanes[0].trip, 2);
+    assert!(!live.lanes[0].returning);
+    live.assert_same_state(&resumed);
+}
+
+#[test]
 fn supply_checkpoint_reuses_routes_and_buffers_through_reassignment() {
     let start = initialized(include_str!("../../../scenes/supply.jsonl"));
     let mut live = start.clone();
     let mut resumed = restore(&start, &live);
     while live.lanes[0].flow.to == start.lanes[0].flow.to {
         assert!(live.moving() && live.tick < 6000);
+        if live.tick == 160 {
+            live.assert_same_state(&resumed);
+            resumed = restore(&start, &live);
+        }
         live.advance(1).unwrap();
         ALLOCATIONS.set(0);
         resumed.advance(1).unwrap();
         assert_eq!(ALLOCATIONS.get(), 0);
     }
     live.assert_same_state(&resumed);
+    assert!(live.tick > 160);
     resumed = restore(&start, &live);
     live.advance(2000).unwrap();
+    ALLOCATIONS.set(0);
     resumed.advance(2000).unwrap();
+    assert_eq!(ALLOCATIONS.get(), 0, "after reassignment");
     live.assert_same_state(&resumed);
 }
 
