@@ -254,7 +254,8 @@ match the resident field at every station and across a four-region corner
 at both releases. A reopened lake also matches on both sides of a seam.
 The survey is read-only. Walkers cannot cross the channel.
 An opt-in Highlands package can return an itinerary before the camera
-loads either endpoint. It does not check body clearance or start a walk.
+loads either endpoint. The itinerary alone does not check clearance.
+A solo walk checks the route once and can finish with the camera elsewhere.
 
 At a region edge, walk on the deck and query flow beneath it at the same
 point. The pass still assumes dry, level ground at zero.
@@ -329,6 +330,11 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
 - [ ] Name a test in `tests/cross_region_routes.rs` so the `forecast` filter runs the streamed comparison
 - [ ] Include the `Motion` reply definition in `--regions --schema`
+- [x] [Step one walker across unloaded regions](testing.md#step-a-walker-across-unloaded-regions) on the same ticks as the resident walk and refuse conflicting saves (#167)
+- [ ] Test that a failed save after arrival keeps the finished walk and a later successful save clears it; mutation X4 cleared the walk before the save succeeded and still passed
+- [ ] Test that `step` refuses a `route` field (mutation X9 accepted it and still passed) and decide whether `unexpected route outside forecast` should also name `travel`
+- [ ] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk. Stdin reaches the profile limit before the budgets and cannot supply a stale revision
+- [ ] Show that every generated building’s outward-swinging doors stay inside its baked navigation cover throughout opening
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -395,7 +401,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] When streamed regions gain spans or banks, apply the same bank rule to `Action::Water` and `Action::Surface` in `src/regions/mod.rs` (both read the grid directly)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [x] [Report wet surface grades](testing.md#compare-the-crossing-with-the-spring) in a resident crossing window without rejecting the site (#147)
-- [ ] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0
+- [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
+- [ ] Run the calm-reach reader-bounds assertions with a wet reader (`Some(0.)`) too: the all-dry reader misses reads gated on a wet vertex, including sentinel reads
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing, and confirm 0.15 m/m as the calm-reach limit before using it to reject a site
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
@@ -407,7 +414,7 @@ point. The pass still assumes dry, level ground at zero.
 **Next check:** fit the approaches to graded relief before carrying a road
 over water between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
-terrain. For streamed routes, compare terrain, water and the first obstacle
+terrain. For streamed routes, compare opposing walkers and their waits
 with the resident map while both endpoints are off camera. Then take a layered
 crossing across a region boundary without adding a junction. Phase 4 owns smoother
 wet banks (interpolate the pigment, not the finish ID) and streaks that
@@ -539,10 +546,10 @@ Colour approval and the night navigation test remain open.
 - [x] Include a string minute in the refusal table for both `map` and `set_time` (#110)
 - [x] Send a string minute through the command path to `Session::execute` during a running trial and check that the plan and trial survive rejection, as for 1440 (#116)
 - [x] Skip the shadow pass and caster-only walkers under ambient light without changing pixels (Town queue at 18:00: 68,702 → 0 shadow triangles, 45 → 25 walkers) (#116)
-- [ ] Check ambient traffic culling at the right, top and bottom image edges as well as the left edge
-- [ ] Probe ambient traffic culling just outside the 2 m guard (for example 6.25 m at a 4 m half-span): at 7 m a guard widened to 2.8 m survives the CPU night tests
-- [ ] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the 4.25 m case isolates the left edge
-- [ ] Pin the narrow 1.34–1.4 range of minimum traffic shadow reach at noon
+- [x] Check [ambient traffic culling](testing.md#check-the-queue-at-night) at all four image edges (#168)
+- [x] Probe just inside and outside the 2 m traffic guard at 1.99 and 2.01 m past each edge (#168)
+- [x] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the “0.25 m past left” case isolates the left edge (#168)
+- [x] Pin the 1.4 minimum traffic shadow reach at noon on both sides of the 8.968 m submission bound (#168)
 - [ ] Pin literal draw counts with and without the ambient shadow pass, not just their ordering
 - [ ] Check pixel output with a tiny non-zero direct light term at the ambient boundary
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
@@ -617,9 +624,12 @@ but cannot keep a population working across streamed regions.
 - [x] Test loaded clearance at a tight entrance (#20)
 - [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
 - [x] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district (#128)
-- [ ] Revisit choosing the sweep axis by lower-bound spread: on 256 parallel streets staggered in X it can double the checks (65,535 against 32,640)
-- [ ] Gate the direct-path check count for four lanes or fewer and cover an X-spread layout and shared districts on the sweep path
-- [ ] Drop the unused `y` coordinates from the sweep’s `spans` array (about 14 KB of stack in total)
+- [x] Choose the [regroup sweep axis](testing.md#measure-thousands-of-walkers) by mean coverage to avoid testing every pair on staggered streets (#172)
+- [x] Gate the direct-path check count for four lanes or fewer and cover an X-spread layout and shared districts on the sweep path (#172)
+- [x] Drop the unused `y` coordinates from the sweep’s `spans` array (14 to 10 KiB of entries on 64-bit builds) (#172)
+- [ ] Pin or improve the sweep estimate on an outlier layout: 245 short east–west streets 8 m apart, ten 2.2 km north–south avenues east of them and one 5 km east–west highway. It picks X (61,356 checks) over Z (7,301); candidate pairs are still bounded by all pairs.
+- [ ] Pin `last.max(hi)` against `last.max(lo)` in the sweep extent with lanes sharing a lower bound, or document that the extent affects only work
+- [ ] Assert the check count at exactly five lanes beside the one-to-four loop so raising the direct cutoff to five fails
 - [x] Replay two seconds at [30, 59, 60, 120 and 144 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (#79)
 - [ ] Report the virtual display rate in driver replies so a trace records its own cadence
 - [x] Compare captures at matching ticks inside the cross-rate replay test (#123)

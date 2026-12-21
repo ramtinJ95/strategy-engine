@@ -109,6 +109,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scan_reads_each_vertex_in_the_window_once_and_nothing_else() {
+        let reads = std::cell::RefCell::new(std::collections::BTreeSet::new());
+        scan([7, -3], [9, -2], |x, z| {
+            assert!(
+                (7..=9).contains(&x) && (-3..=-2).contains(&z),
+                "outside: {x}, {z}"
+            );
+            assert!(reads.borrow_mut().insert((x, z)), "duplicate: {x}, {z}");
+            None
+        });
+        assert_eq!(reads.into_inner().len(), 6);
+    }
+
+    #[test]
     fn exact_limit_is_not_over() {
         // The generated grid stores f32 depths. Supply exact f64 stages
         // here so this single eastward pair lands on the boundary.
