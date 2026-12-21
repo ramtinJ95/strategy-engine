@@ -180,6 +180,8 @@ struct View<'a> {
     /// Mean solved surface speed over the resident water, in m/s, as
     /// uploaded to the renderer. Zero leaves the surface clock stopped.
     surface_current_mps: f32,
+    /// Resident rotor pieces (waterwheels) that the uploaded water turns.
+    turning_pieces: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu: Option<&'a Probes>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -641,6 +643,7 @@ impl Driver {
                 labels: &self.labels,
                 stats: v.stats,
                 surface_current_mps: v.surface_current(),
+                turning_pieces: v.turning_pieces(),
                 gpu,
                 replay_state,
                 png_base64,
@@ -982,6 +985,7 @@ fn view_without_a_slot_omits_saved() {
         labels: &[],
         stats: DrawStats::default(),
         surface_current_mps: 0.,
+        turning_pieces: 0,
         gpu: None,
         replay_state: None,
         png_base64: None,

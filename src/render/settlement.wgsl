@@ -265,14 +265,61 @@ fn block_corner(b: Block, i: u32) -> vec3f {
     return relative(b.center + z + y + x);
 }
 
-@vertex fn block_shadow(b: Block, @builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+fn block_sun(b: Block, i: u32) -> vec4f {
     return clip(scene.light, block_corner(b, i));
 }
 
-@vertex fn block_project(b: Block, @builtin(vertex_index) i: u32) -> Surface {
+fn block_surface(b: Block, i: u32) -> Surface {
     let p = block_corner(b, i);
     let finish = u32(round(b.paint.a*255.));
     return Surface(clip(scene.view, p),p,b.paint.rgb,vec2f(0.),finish,current(b.paint, finish));
+}
+
+@vertex fn block_shadow(b: Block, @builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return block_sun(b, i);
+}
+
+@vertex fn block_project(b: Block, @builtin(vertex_index) i: u32) -> Surface {
+    return block_surface(b, i);
+}
+
+// A block on a rotor (mesh::Turning): its rest pose, the hub and rate in
+// rad/s, then the unit axle and the phase (the angle at time zero).
+struct Turning {
+    @location(0) center: vec3f,
+    @location(1) paint: vec4f,
+    @location(2) x: vec3f,
+    @location(3) y: vec3f,
+    @location(4) z: vec3f,
+    @location(5) spin: vec4f,
+    @location(6) axle: vec4f,
+}
+
+// Rotate v about the unit axis a by the angle with cosine c and sine s.
+fn about(v: vec3f, a: vec3f, c: f32, s: f32) -> vec3f {
+    return v * c + cross(a, v) * s + a * dot(a, v) * (1. - c);
+}
+
+// Rates are whole turns per wrap of the clock, so the pose never jumps.
+// Reduce the angle before the trigonometry, which is only accurate near 0.
+fn turned(t: Turning) -> Block {
+    let full = 6.2831853;
+    let angle = t.spin.w * scene.seconds + t.axle.w;
+    let turn = angle - full * floor(angle / full);
+    let c = cos(turn);
+    let s = sin(turn);
+    let hub = t.spin.xyz;
+    let a = t.axle.xyz;
+    return Block(hub + about(t.center - hub, a, c, s), t.paint,
+                 about(t.x, a, c, s), about(t.y, a, c, s), about(t.z, a, c, s));
+}
+
+@vertex fn turning_shadow(t: Turning, @builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return block_sun(turned(t), i);
+}
+
+@vertex fn turning_project(t: Turning, @builtin(vertex_index) i: u32) -> Surface {
+    return block_surface(turned(t), i);
 }
 
 struct Body {
