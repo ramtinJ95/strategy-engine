@@ -277,7 +277,7 @@ fn check_haul(mut renderer: Option<&mut Renderer>) {
             // The -Y quad uses triangles ABC and ACD. Project the four
             // uploaded corners with the non-ankle branch of WGSL pose().
             for (i, u, v) in [(0, -1., -1.), (1, 1., -1.), (2, 1., 1.), (5, -1., 1.)] {
-                let [x, y, z, _, _, arm]: [f32; 6] = bytemuck::cast(mesh[start + i]);
+                let [x, y, z, _, _, arm, _, _]: [f32; 8] = bytemuck::cast(mesh[start + i]);
                 let actual =
                     p + side * (x * 0.6) + Vec3::Y * (y * 1.8) + forward * (z * 0.6 + arm * swing);
                 let expected = center + axes[1] * u + axes[0] * v;
@@ -310,6 +310,48 @@ fn street_loads_follow_pickup_and_handoff() {
     let timber = load_lines(include_str!("../../../scenes/supply.jsonl"));
     timber.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
     assert_eq!(frame.counts[Load::for_good("timber").0], 1);
+}
+
+#[test]
+fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
+    let mut s = load_lines(include_str!("../../../scenes/cart-road.jsonl"));
+    let mut frame = Frame::default();
+    let look = |s: &Session, frame: &mut Frame| {
+        let p = s.traffic().unwrap().agents[0].position.unwrap().as_vec3();
+        let camera = Camera {
+            target: [p.x, p.z],
+            target_y: p.y,
+            span: 40.,
+            ..Camera::default()
+        };
+        s.prepare_frame(frame, camera.resolve().unwrap(), 0.);
+        p
+    };
+    // Leaving the store door the grain is still on the carrier's back.
+    while s.traffic().unwrap().agents[0].position.is_none() {
+        s.execute(Command::Step { ticks: 1 }).unwrap();
+    }
+    look(&s, &mut frame);
+    assert_eq!(frame.counts[Load::for_good("grain").0], 1);
+    assert!(frame.carts.is_empty());
+    // Up the cart road the same grain rides in a cart behind the puller.
+    let grain = Load::for_good("grain");
+    let mut rolled = Vec::new();
+    for ticks in [800, 60] {
+        s.execute(Command::Step { ticks }).unwrap();
+        let puller = look(&s, &mut frame);
+        assert_eq!((frame.len(), frame.counts[Load::hauling().0]), (1, 1));
+        assert_eq!((frame.carts.len(), frame.cart_counts[grain.0]), (1, 1));
+        let bytes = bytemuck::bytes_of(&frame.carts[0]);
+        let [x, y, z, _, _, r]: [f32; 6] = bytemuck::pod_read_unaligned(&bytes[..24]);
+        let hitch = crate::kit::cart::CART.hitch as f32;
+        let reach = Vec2::new(puller.x - x, puller.z - z).length();
+        assert!(reach > 0.9 * hitch && reach <= hitch + 1e-3, "{reach}");
+        assert!(puller.y - y > 0.7, "the axle is on the ground");
+        rolled.push(r);
+    }
+    // One second at 2 m/s turns the wheels by exactly that distance.
+    assert!((rolled[1] - rolled[0] - 2.).abs() < 1e-3, "{rolled:?}");
 }
 
 #[test]

@@ -1,10 +1,14 @@
 //! Rig-local shapes. X and Z are fractions of body width (+Z faces
 //! forward), Y is a fraction of height, measured from the ground.
 use super::{BodyVertex, Mesh, Paint, Socket, Vec3, Walker, finish};
-use crate::kit::villagers::{Arms, Block, Part, Recipe, Swatch, VILLAGERS};
+use crate::kit::{
+    cart::CART,
+    villagers::{Arms, Block, Part, Recipe, Swatch, VILLAGERS},
+};
 use std::ops::Range;
 
-/// A template run: the bare walk, then the kit's recipes in order.
+/// A template run: the bare walk, then the kit's recipes in order. Carts
+/// have the same runs. Walkers have one more, `hauling`, at the shafts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Load(pub(in crate::render) usize);
 
@@ -20,6 +24,11 @@ impl Load {
             .map_or(Self::UNKNOWN, |i| Self(i + 2))
     }
 
+    /// Hands on a cart's shafts. The load rides in the cart instead.
+    pub(crate) fn hauling() -> Self {
+        Self(Self::count())
+    }
+
     pub(in crate::render) fn count() -> usize {
         VILLAGERS.loads.len() + 2
     }
@@ -30,9 +39,9 @@ impl Walker {
     // (including its attachments) to a single draw and a 32-byte instance.
     pub(in crate::render) fn templates() -> (Vec<BodyVertex>, Vec<Range<u32>>) {
         let mut rig = Rig::default();
-        rig.dress(Arms::Swing);
+        rig.dress(&Arms::Swing);
         let bare = rig.vertices.len() as u32;
-        let mut ranges = Vec::with_capacity(Load::count());
+        let mut ranges = Vec::with_capacity(Load::count() + 1);
         ranges.push(0..bare);
         for (_, recipe) in VILLAGERS.recipes() {
             // A swinging load right after the bare walk reuses it as a prefix.
@@ -40,26 +49,29 @@ impl Walker {
                 0
             } else {
                 let start = rig.vertices.len() as u32;
-                rig.dress(recipe.arms);
+                rig.dress(&recipe.arms);
                 start
             };
             rig.pack(recipe);
             ranges.push(start..rig.vertices.len() as u32);
         }
-        debug_assert_eq!(ranges.len(), Load::count());
+        let start = rig.vertices.len() as u32;
+        rig.dress(&Arms::Hold(CART.hold.clone()));
+        ranges.push(start..rig.vertices.len() as u32);
+        debug_assert_eq!(ranges.len(), Load::hauling().0 + 1);
         (rig.vertices, ranges)
     }
 }
 
 #[derive(Default)]
-struct Rig {
+pub(super) struct Rig {
     mesh: Mesh<'static>,
-    vertices: Vec<BodyVertex>,
+    pub(super) vertices: Vec<BodyVertex>,
 }
 
 // Reserve two high bits in the walker template only, after validating
 // the underlying atlas finish. Both GPU passes use the same cap marker.
-fn pigment(swatch: Swatch) -> (Paint, u8) {
+pub(super) fn pigment(swatch: Swatch) -> (Paint, u8) {
     let (rgb, finish, tag) = match swatch {
         Swatch::Tunic => ([0; 3], finish::PLASTER, 64),
         Swatch::Cap => ([0; 3], finish::PLASTER, 128),
@@ -90,37 +102,71 @@ impl Rig {
     }
 
     // Torso-fixed parts. `side` mirrors a part authored on the right.
-    fn parts(&mut self, parts: &[Part], side: f32) {
+    // Blocks hang from the torso socket; other shapes stand on the ground.
+    pub(super) fn parts(&mut self, parts: &[Part], side: f32) {
         for part in parts {
-            match part {
-                Part::Block(block) => {
-                    let mut block = *block;
-                    block.at[0] *= f64::from(side);
-                    self.block(Socket::Torso, &block);
-                }
-                Part::Turned(turned) => {
-                    let (paint, tag) = pigment(turned.paint);
-                    let mut rings = turned.rings.clone();
-                    for ring in &mut rings {
-                        ring[0] *= side;
-                    }
-                    self.mesh.turned(-0.5 * Vec3::Y, &rings, paint);
-                    self.vertices.extend(self.mesh.indices.drain(..).map(|i| {
-                        let mut vertex = self.mesh.vertices[i as usize];
-                        vertex.paint[3] |= tag;
-                        BodyVertex {
-                            vertex,
-                            ankle: 0.,
-                            arm: 0.,
-                        }
-                    }));
-                    self.mesh.vertices.clear();
-                }
+            if let Part::Block(block) = part {
+                let mut block = *block;
+                block.at[0] *= f64::from(side);
+                self.block(Socket::Torso, &block);
+            } else {
+                self.shape(-0.5 * Vec3::Y, part, side);
             }
         }
     }
 
-    fn dress(&mut self, arms: Arms) {
+    // Any part but a socket block, from `origin`. A wheel records its hub.
+    pub(super) fn shape(&mut self, origin: Vec3, part: &Part, side: f32) {
+        let mirror = Vec3::new(side, 1., 1.);
+        let (swatch, hub) = match part {
+            Part::Block(b) => {
+                let at = Vec3::new(b.at[0] as f32, b.at[1] as f32, b.at[2] as f32) * mirror;
+                let half = Vec3::from(b.size) * 0.5;
+                let (paint, _) = pigment(b.paint);
+                self.mesh.oriented_block(
+                    origin + at,
+                    Vec3::X * half.x,
+                    Vec3::Y * half.y,
+                    Vec3::Z * half.z,
+                    paint,
+                );
+                (b.paint, [0.; 2])
+            }
+            Part::Turned(t) => {
+                let mut rings = t.rings.clone();
+                for ring in &mut rings {
+                    ring[0] *= side;
+                }
+                self.mesh.turned(origin, &rings, pigment(t.paint).0);
+                (t.paint, [0.; 2])
+            }
+            Part::Beam(b) => {
+                let [from, to] = [b.from, b.to].map(|p| Vec3::from(p) * mirror);
+                self.mesh.beam(origin, from, to, b.size, pigment(b.paint).0);
+                (b.paint, [0.; 2])
+            }
+            Part::Wheel(w) => {
+                let hub = Vec3::from(w.hub) * mirror;
+                self.mesh
+                    .wheel(origin, hub, w.width, w.rim, w.spokes, pigment(w.paint).0);
+                (w.paint, [w.hub[1], w.hub[2]])
+            }
+        };
+        let tag = pigment(swatch).1;
+        self.vertices.extend(self.mesh.indices.drain(..).map(|i| {
+            let mut vertex = self.mesh.vertices[i as usize];
+            vertex.paint[3] |= tag;
+            BodyVertex {
+                vertex,
+                ankle: 0.,
+                arm: 0.,
+                hub,
+            }
+        }));
+        self.mesh.vertices.clear();
+    }
+
+    fn dress(&mut self, arms: &Arms) {
         let kit = &*VILLAGERS;
         for side in [-1., 1.] {
             Socket::Boot(side).block(
@@ -131,13 +177,13 @@ impl Rig {
                 [47, 33, 30, finish::PLAIN],
             );
             match arms {
-                Arms::Grip => self.parts(&kit.grip, side),
+                Arms::Hold(hold) => self.parts(&kit.holds[hold], side),
                 Arms::Swing => self.block(Socket::Sleeve(side), &kit.sleeve),
             }
         }
         self.parts(&kit.outfit, 1.);
         for side in [-1., 1.] {
-            if arms == Arms::Swing {
+            if *arms == Arms::Swing {
                 self.block(Socket::Hand(side), &kit.hand);
             }
             self.block(Socket::Leg(side), &kit.leg);
@@ -177,5 +223,10 @@ mod tests {
         assert!(VillagerKit::parse(&kit.to_string()).is_err());
         assert_eq!(Load::for_good("bread"), Load(2));
         assert_eq!(Load::for_good("cheese"), Load::UNKNOWN);
+        let cart = include_str!("../../../assets/cart.json");
+        let mut kit: serde_json::Value = serde_json::from_str(cart).unwrap();
+        assert!(crate::kit::cart::CartKit::parse(cart).is_ok());
+        kit["parts"] = serde_json::json!([]);
+        assert!(crate::kit::cart::CartKit::parse(&kit.to_string()).is_err());
     }
 }

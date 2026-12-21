@@ -6,6 +6,7 @@ pub(crate) use pose::{BOOT_HALF, Footing};
 pub use pose::{Foot, Pose};
 
 use crate::network::Routing;
+use crate::routes::Ribbon;
 use crate::{
     Hit, RoutePoint, World, geometry, in_bounds,
     spatial::Bounds,
@@ -54,15 +55,15 @@ pub(crate) enum Between<'s, 'a> {
     Session(&'a crate::Session),
     Map(&'s crate::Snapshot<'a>),
     // Only candidate::trip supplies a solved path, shared with the wire itinerary.
-    Solved(Vec<(RoutePoint<'a>, bool)>),
+    Solved(Vec<(RoutePoint<'a>, Ribbon)>),
 }
 
 #[derive(Clone, Copy)]
 struct Resolved<'a> {
     pos: DVec3,
     level: &'a str,
-    // Follow relief on the leg ending here.
-    follow: bool,
+    // What the leg ending here rides on.
+    ribbon: Ribbon,
 }
 
 // Only preparation reads geometry. The resulting Motion owns its whole
@@ -74,7 +75,7 @@ pub(crate) trait Reads<'a> {
 
     fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'a str), String>;
     fn path(&self, id: &str) -> Result<Vec<RoutePoint<'a>>, String>;
-    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, bool)>, String>;
+    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, Ribbon)>, String>;
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String>;
     fn road_height(&mut self, p: RoutePoint<'a>) -> Result<f64, String>;
     fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String>;
@@ -93,7 +94,7 @@ impl<'a> Reads<'a> for &'a World {
     fn path(&self, id: &str) -> Result<Vec<RoutePoint<'a>>, String> {
         Ok(self.snapshot().path(id)?.tagged(self).collect())
     }
-    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, bool)>, String> {
+    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, Ribbon)>, String> {
         self.snapshot()
             .between_with(from, to, |p, native| (p, native))
     }
@@ -125,13 +126,13 @@ impl<'a> RoutePoint<'a> {
         self,
         read: &mut impl Reads<'a>,
         lift: f64,
-        follow: bool,
+        ribbon: Ribbon,
     ) -> Result<Resolved<'a>, String> {
         let y = read.road_height(self)? + lift;
         Ok(Resolved {
             pos: DVec3::new(self.at.x, y, self.at.y),
             level: self.level,
-            follow,
+            ribbon,
         })
     }
 }
@@ -167,7 +168,7 @@ impl Route {
                 Ok(Resolved {
                     pos: DVec3::new(at[0], lift + support.elevation, at[1]),
                     level: support.level,
-                    follow: true,
+                    ribbon: Ribbon::Native,
                 })
             })
             .collect()
@@ -206,6 +207,10 @@ pub struct Motion {
     leg_start: f64,
     #[serde(skip)]
     stop: Option<Box<Stop>>,
+    // Whether the segment ending at each point lies on a cart road. The
+    // route and world it comes from are already in the fingerprint.
+    #[serde(skip)]
+    cart_road: Vec<bool>,
 }
 
 // Layout edits clear the trial. The first blocked segment and its exact
@@ -252,6 +257,9 @@ struct Levels {
     has_grade: bool,
 }
 
+// The path, whether each point ends a cart road segment, and any stop.
+type Profile = (Vec<DVec3>, Vec<bool>, Option<Stop>);
+
 #[derive(Clone, Debug, PartialEq)]
 struct Change {
     start: usize,
@@ -268,7 +276,7 @@ enum Boundary {
 
 // Immutable lane forecasts include the exact level transitions and collision cursor.
 crate::fingerprint::record!(Motion: tick, speed, size, between, points, position, level, levels,
-    distance, status, next, leg_start, stop);
+    distance, status, next, leg_start, stop; skip cart_road);
 crate::fingerprint::record!(Stop: next, hit);
 crate::fingerprint::record!(Levels: changes, has_grade);
 crate::fingerprint::record!(Change: start, level, boundary);
@@ -337,7 +345,7 @@ impl Levels {
         input: Vec<Resolved<'a>>,
         lift: f64,
         size: DVec3,
-    ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
+    ) -> Result<Profile, String> {
         // A retained edge is a discontinuity, not a steep profile
         // segment. Check the original legs before splitting at grid lines.
         if let Some(field) = read.layers().and_then(|w| w.relief.as_ref())
@@ -352,11 +360,15 @@ impl Levels {
             return Err("walking footprint crosses a retained side".into());
         }
         // A mixed itinerary needs the per-leg walk below, even without spans.
-        let follow = input[1].follow;
+        // There is one native road, so a uniform itinerary has one ribbon.
+        let ribbon = input[1].ribbon;
+        let follow = ribbon.follows_relief();
         let Some(world) = read.layers().filter(|world| {
             !world.spans.is_empty()
                 || world.terrace.is_some()
-                || input[1..].iter().any(|p| p.follow != follow)
+                || input[1..]
+                    .iter()
+                    .any(|p| p.ribbon.follows_relief() != follow)
         }) else {
             let input = input.into_iter().map(|p| p.pos).collect();
             let path = if follow {
@@ -365,9 +377,11 @@ impl Levels {
                 input
             };
             let stop = sweep_legs(read, &path, 1, size, None)?;
-            return Ok((path, stop));
+            let carts = vec![ribbon == Ribbon::Cart; path.len()];
+            return Ok((path, carts, stop));
         };
         let mut path = vec![input[0].pos];
+        let mut carts = vec![false];
         let mut owner = input[0].level;
         if let Some(owner) = world.level_tag(owner) {
             self.changes.push(Change {
@@ -405,7 +419,7 @@ impl Levels {
                 });
             } else if owner == GROUND
                 && let Some(field) = &world.relief
-                && leg[1].follow
+                && leg[1].ribbon.follows_relief()
                 && world.bank_at(a).is_none()
                 && world.bank_at(b).is_none()
             {
@@ -421,6 +435,7 @@ impl Levels {
             }
             owner = next;
             path.push(pair[1]);
+            carts.resize(path.len(), leg[1].ribbon == Ribbon::Cart);
             if path.len() > *Route::POINT_COUNTS.end() {
                 return Err("terrain profile exceeds 4096 points".into());
             }
@@ -437,7 +452,7 @@ impl Levels {
                 )?;
             }
         }
-        Ok((path, stop))
+        Ok((path, carts, stop))
     }
 }
 
@@ -502,7 +517,7 @@ impl Motion {
                     .map(|pos| Resolved {
                         pos,
                         level,
-                        follow: false,
+                        ribbon: Ribbon::Graded,
                     })
                     .to_vec()
             }
@@ -512,11 +527,11 @@ impl Motion {
                 let level = path[0].level;
                 path.into_iter()
                     .rev()
-                    .map(|p| p.lift(&mut read, y, false))
+                    .map(|p| p.lift(&mut read, y, Ribbon::Graded))
                     .chain([Ok(Resolved {
                         pos: inside,
                         level,
-                        follow: false,
+                        ribbon: Ribbon::Graded,
                     })])
                     .collect::<Result<_, _>>()?
             }
@@ -539,12 +554,12 @@ impl Motion {
                 let start = Resolved {
                     pos: origin,
                     level: route[0].0.level,
-                    follow: false,
+                    ribbon: Ribbon::Graded,
                 };
                 let end = Resolved {
                     pos: destination,
                     level: route.last().unwrap().0.level,
-                    follow: false,
+                    ribbon: Ribbon::Graded,
                 };
                 std::iter::once(Ok(start))
                     .chain(
@@ -569,7 +584,7 @@ impl Motion {
             }
         }
         let mut levels = Levels::default();
-        let (points, stop) = levels.profile(&mut read, points, y, size)?;
+        let (points, cart_road, stop) = levels.profile(&mut read, points, y, size)?;
         let position = points[0];
         let mut trip = Self {
             tick: 0,
@@ -585,6 +600,7 @@ impl Motion {
             stop: stop.map(Box::new),
             next: 1,
             leg_start: 0.,
+            cart_road,
         };
         trip.advance_to(0.); // A contact at spawn blocks at tick zero.
         Ok(trip)
@@ -669,6 +685,11 @@ impl Motion {
             self.heading_at(self.next),
             self.solo_pose(world),
         )
+    }
+
+    /// The road kind is the only vehicle fact the simulation has.
+    pub(crate) fn on_cart_road(&self, next: usize) -> bool {
+        self.cart_road.get(next).copied().unwrap_or(false)
     }
 
     pub(crate) fn goal(&self, tick: u64) -> f64 {

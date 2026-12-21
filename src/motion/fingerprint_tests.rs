@@ -39,6 +39,7 @@ pub(crate) fn check(mut p: Probe<'_>, leg: fn(&mut Traffic) -> &mut Motion) {
             next ["lanes"] => *v -= 1,
             leg_start ["lanes"] => *v += 0.01,
             stop ["lanes"] => *v = None,
+            ; skip cart_road
         }),
     );
     p.check(

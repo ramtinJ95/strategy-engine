@@ -20,7 +20,8 @@ pub(crate) use supply::{Dispatcher, MAX_BINS, SupplyMap};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
-    render::{Frame, Load, Walker},
+    kit::{cart::CART, villagers::VILLAGERS},
+    render::{Frame, Load, Rigid, Walker},
 };
 use glam::DVec3;
 use schemars::JsonSchema;
@@ -35,6 +36,8 @@ const SPEED: f64 = 2.;
 const WIDTH: f64 = 0.6;
 const LOADED_WIDTH: f64 = 0.8;
 const HEIGHT: f64 = 1.8;
+/// The body every resident is drawn with; load recipes are authored on it.
+pub(crate) const BODY: DVec3 = DVec3::new(WIDTH, HEIGHT, WIDTH);
 // Keep one tick of travel per body in reserve, including at a corner.
 // Neither body can cross that margin between consecutive samples.
 const RESERVE: f64 = 2. * SPEED / TICK_HZ as f64;
@@ -1016,13 +1019,8 @@ impl Traffic {
             let lane = &self.lanes[a.lane];
             let leg = lane.leg_for(a);
             let trip = &leg.forecast;
-            let pose = Walker::pose(
-                id,
-                p,
-                DVec3::new(WIDTH, HEIGHT, WIDTH),
-                trip.heading_at(a.next),
-                leg.pose(ground, a),
-            );
+            let heading = trip.heading_at(a.next);
+            let pose = Walker::pose(id, p, BODY, heading, leg.pose(ground, a));
             let load = if !lane.carrying(a) {
                 Load::EMPTY
             } else if let Some(delivery) = &lane.delivery {
@@ -1031,7 +1029,24 @@ impl Traffic {
             } else {
                 Load::UNKNOWN
             };
-            output.push(pose, load);
+            // The road kind is all the simulation knows of a vehicle: a
+            // hauling crew pulls a cart while it walks on a cart road.
+            if lane.flow.cargo.is_none() || !trip.on_cart_road(a.next) {
+                output.push(pose, load);
+                continue;
+            }
+            // The cart trails along the same road, so it takes every bend
+            // and grade the puller took, and its wheels roll that far.
+            let travelled = trip.goal(a.elapsed).min(trip.distance);
+            let rolled = (travelled - CART.hitch).max(0.);
+            let axle = leg.point(rolled).0;
+            let ahead = Some(p - axle)
+                .filter(|d| d.length() > 0.1)
+                .unwrap_or(heading);
+            let under = axle - DVec3::Y * (trip.size.y * 0.5);
+            let outfit = VILLAGERS.roll_outfit(id);
+            output.push_cart(Rigid::pose(under, ahead, rolled, outfit), load);
+            output.push(pose, Load::hauling());
         }
     }
 }
