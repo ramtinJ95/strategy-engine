@@ -324,7 +324,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Include `Reading` and `Impact` reply definitions in `--regions --schema`
 - [ ] Preserve the cached page when a replacement exceeds its budget, or document why a failed load evicts it
 - [ ] Check the cell index bounds with `debug_assert!` in `mark`
-- [ ] Assert `stats.peak_pages` in both failed-load tests so counting only after publication fails
+- [x] Count the incoming page in `stats.peak_pages` even when site decoding or assembly fails (#218)
 - [x] Pin that a streamed sweep with exactly 4,096 contacts succeeds (#154)
 - [x] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans (#154)
 - [ ] Count aborted decodes in `peak_bytes` and refused visits in `peak_work`, or document why not
@@ -339,7 +339,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Add a field-before-`op` case to `ambiguous_or_incomplete_queries_keep_the_decode_error` (draining after the first unknown field is caught only by the peak test)
 - [ ] Make adding an `Action` variant without updating the streamed `Operation` decoder a compile-time error
 - [ ] State the 64-byte ID and 2..4,096 point limits for `forecast.route` in `--regions --schema`
-- [ ] Test or remove the early revision check in `Forecast::run`: `Simulation::page` cannot catch a stale forecast rejected before the first page read
+- [x] Reject a stale forecast in `Request::compile` before checking speed or visiting the first page (#218)
 - [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
 - [ ] Name a test in `tests/cross_region_routes.rs` so the `forecast` filter runs the streamed comparison
 - [ ] Include the `Motion` reply definition in `--regions --schema`
@@ -352,7 +352,8 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries (#177)
 - [x] Add a cargo shuttle to `profiles_are_shared_and_rejection_is_atomic` so the return-leg width shows in the profile count (#192)
 - [x] Send `avoid` to a streamed lane that is not held and pin which refusal comes first (#192)
-- [ ] Test the page-budget, contact-budget and stale-revision refusals of streamed `traffic`
+- [x] Reject stale streamed `traffic` before checking trip counts or visiting the first page (#218)
+- [ ] Test the page-budget and contact-budget refusals of streamed `traffic`
 - [x] Extend the streamed zero-allocation test with hold, release and `step_census` (#192)
 - [ ] Add `Traffic`, `Census` and `Resident` reply definitions to `--regions --schema`
 - [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `lane_distance`; name `step_census` rather than `step` in its refusal
