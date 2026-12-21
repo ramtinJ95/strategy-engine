@@ -138,11 +138,12 @@ before opening the PR. A click on a label alone doesn't prove it worked.
 
 Send one action per line. Start with `{"op":"observe"}` to find visible
 `labels`, then check `selected`, `editor_error` and the relevant world or
-trial fields in the replies.
+trial fields in the replies. Each input action replies with the frame
+after its effect lands, so captions and controls match the world.
 
 | Action | Use |
 | --- | --- |
-| `{"op":"click","label":"To mill"}` | Click the one control with this exact name: a button, toggle, row or clickable heading. Read-only text never matches. A control clipped by its panel is scrolled into view first. |
+| `{"op":"click","label":"To mill"}` | Click the one control with this exact name: a button, toggle, row or clickable heading. Read-only text never matches, and a disabled control fails. A control clipped by its panel is scrolled into view first; one in a nested scroll area that is itself off view can fail. |
 | `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider with this name. It clamps to the slider's current range, so `0` or `100` picks an end. |
 | `{"op":"key","key":"P"}` | Tap a key. Add e.g. `"hold":30` for a sustained pan or orbit. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels: the scene, or text that isn't a control. Equal endpoints click. |
