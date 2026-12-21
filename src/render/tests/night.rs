@@ -270,12 +270,12 @@ fn daylight_moon_contrast() {
     // Mark bodies in a spare flag bit. Resolved red = walker, green =
     // grass, blue = moon visibility on grass (or solid blue for dirt).
     let shader = include_str!("../settlement.wgsl");
-    let finish = "b.paint.a * 255.));";
+    let finish = "round(paint.a * 255.));";
     let output = "return vec4f(tone_map(lit), 1.);";
     assert_eq!(shader.matches(finish).count(), 1);
     assert_eq!(shader.matches(output).count(), 1);
     let source = shader
-        .replace(finish, "b.paint.a * 255.)) | 512u;")
+        .replace(finish, "round(paint.a * 255.)) | 512u;")
         .replace(
             output,
             &format!(

@@ -272,25 +272,37 @@ impl Camera {
     /// The orthographic projection can't lengthen a displacement. Bound
     /// the shadow ray down to the terrain floor by its full 3D length per metre
     /// fallen. Keep the existing noon minimum for identical pose submissions.
+    #[cfg(test)]
     pub(crate) fn traffic_view(
         self,
         floor: f32,
         sun: Option<Vec3>,
     ) -> impl Fn(glam::DVec3) -> bool {
+        let view = self.reaching_view(floor, sun);
+        move |p| view(p, 0.)
+    }
+
+    /// As `traffic_view`, for a walker with something reaching `far` metres
+    /// from its centre, such as a towed vehicle.
+    pub(crate) fn reaching_view(
+        self,
+        floor: f32,
+        sun: Option<Vec3>,
+    ) -> impl Fn(glam::DVec3, f32) -> bool {
         let reach = sun.map_or(0., |sun| {
             debug_assert!(sun.y > 0. && sun.is_finite());
             (sun.length() / sun.y).max(1.4)
         });
         let view = self.view([floor, 0.]);
         let scale = Vec2::new(2. / self.span, 1. / self.half_height());
-        move |p| {
+        move |p, far: f32| {
             let clip = view.transform_point3(p.as_vec3());
             // Traffic only (0.6 × 1.8 m). Larger solo walkers bypass this guard.
             // Even saturated traffic soles reach at most 0.5 m per axis
             // plus (0.069, 0.045) corners, <0.80 m after heading rounding.
             // Y is -0.9 +/- 0.8 m: hypot(0.80, 1.7) < 2, and the head
             // (+0.9) still bounds shadow travel from above.
-            let radius = 2. + reach * (p.y as f32 - floor + 1.);
+            let radius = far.max(2.) + reach * (p.y as f32 - floor + 1.);
             clip.truncate()
                 .abs()
                 .cmple(Vec2::ONE + scale * radius)
