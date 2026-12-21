@@ -361,6 +361,14 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
 - [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
 - [x] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}` (#201)
+- [x] [Import a dry crossing](testing.md#import-a-dry-crossing) and match both levels, stair delivery and custody across a four-region corner (#212)
+- [ ] Carry a running clock through a crossing and match the resident plan fingerprint after each step; import currently requires fixed time
+- [ ] Avoid buffering non-route payloads twice in the crossing decoder (review: a 46 MB line with an unknown tag peaked at 1,283 MiB versus 58 MiB resident)
+- [ ] Align crossing and resident error wording for invalid command lines, or document deliberate differences
+- [ ] Derive the 0.22 m centre offset and the two ore deliveries at ticks 2,551 and 3,151 by hand, not just from replay pins
+- [ ] Verify the crossing plan fingerprint against the assembled pages if accepting packages without a trusted import receipt; the revision checks integrity, not authenticity
+- [ ] Close the check-then-open window in the four regular-file readers (fixtures, slots, region identity and crossing): open with `O_NONBLOCK | O_NOFOLLOW` and check the opened file
+- [ ] State the minimum Rust version: `--no-default-features` now needs 1.91 for `Path::with_added_extension`, up from 1.89; default builds already need 1.95 for `egui`. The repository declares no minimum.
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)

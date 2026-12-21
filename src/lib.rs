@@ -18,6 +18,9 @@ mod spatial;
 mod terrain;
 #[cfg(test)]
 mod test_alloc;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_common;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;

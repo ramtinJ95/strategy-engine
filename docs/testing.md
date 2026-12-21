@@ -3088,6 +3088,106 @@ commands remain resident-only.
 The tests reconstruct the baked plan separately to compare all nine
 fingerprint sections; the streamed session never loads a whole plan.
 
+### Import a dry crossing
+
+Can a carrier cross the four-region corner on the lower road without
+jumping to the deck? Import the ridge and its road commands once. The
+first line of `stair-delivery.jsonl` adds the bypass; the replay contains
+the supply order, not a live edit.
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+{
+  head -1 scenes/ridge.jsonl
+  cat tests/terrain/layered-roads.jsonl
+  head -1 tests/terrain/stair-delivery.jsonl
+} > "$dir/plan"
+rev=$("$bin" --import-crossing "$dir/plan" "$dir/ridge.pkg" | jq -er .revision)
+replay=tests/terrain/crossing-replay.jsonl
+cat "$dir/plan" "$replay" | "$bin" | tail -n +5 > "$dir/resident"
+for n in 1 4; do
+  STRATEGY_WORKERS=$n "$bin" --regions --crossing "$rev" "$dir/ridge.pkg" \
+    < "$replay" > "$dir/stream-$n"
+  cmp "$dir/resident" "$dir/stream-$n"
+done
+jq -c 'select(.result=="custody_trace") | [.tick,.requests[0].delivered]' "$dir/stream-1"
+```
+
+Skip only the resident’s four `applied` replies. All 20 replay replies
+match byte for byte: traffic, steps, route, forecast, supply, all nine
+fingerprint sections and custody traces. At 360 both walkers are at
+`[0,0]`, one on `ridge` and one on `ground`; both arrive at 720 without
+waiting. The north-to-east route changes level only from `[-7,21]` to
+`[-7,5]`. The forecast arrives at 2,551. The two-carrier order credits
+its first ore on that tick. Expect `[360,0]`, `[720,0]`, `[2551,1]`,
+`[3151,2]`. These small trials do not force parallel dispatch.
+
+Keep the revision returned at import separately from the package. It
+binds the source bytes and the index, including every page digest. A
+different revision or a Highlands package fails on open; a changed page
+fails on its next load. This checks integrity, not authenticity. A writer
+who replaces both file and receipt can also replace the plan fingerprint;
+open does not reconstruct the plan from every page to verify it.
+
+Use regular files. Like the fixture reader, import and open now refuse
+symlinks, even to regular files. A non-regular source fails with
+`expected regular crossing source`; a non-regular or oversized package
+fails with `expected regular crossing package up to 1114124 bytes`.
+A short header, index or cold page read returns `truncated crossing package`.
+Extra or missing page bytes at open give `wrong crossing package length`.
+The directory must list distinct 48 m cells in key order within the 8 × 8
+grid, with lower bounds no greater than upper bounds on each axis. Otherwise
+open returns `invalid crossing page directory`.
+
+After validation, import reserves `NAME.staging` beside `NAME` with
+exclusive creation and normal file permissions. It writes and syncs the
+complete file before hard-linking it to `NAME`, then removes the staging
+name. The filesystem must support hard links: a link error is returned,
+never retried with a replacing rename. Cleanup cannot mask a write, sync
+or link error. No directory sync or power-loss recovery is promised.
+
+Neither name may exist, even as a dangling symlink. An occupied destination
+or staging name gives `File exists (os error 17)` on macOS. A concurrent
+import or a crash can leave `NAME.staging` occupied. There is no retry;
+verify that no import is active before removing an abandoned staging file.
+
+If the link succeeds but removing `NAME.staging` fails (for example, in
+an append-only directory), import exits 1 with the OS error and prints no
+receipt. `NAME` is complete and `NAME.staging` still points to it. A retry
+gives `File exists (os error 17)`. Once no import is active and you can
+delete files, remove **both** names and import again to get a receipt.
+
+An empty path or missing parent gives `No such file or directory (os error 2)`.
+For an unprivileged user, a non-writable parent now gives
+`Permission denied (os error 13)` before `File exists (os error 17)`,
+even when `NAME` already exists. The existing file is untouched.
+On macOS, allow eight bytes for `.staging`: with a 255-byte filename
+limit, a destination name of 248–255 bytes fails with
+`File name too long (os error 63)` and creates neither file.
+
+This read-only format accepts one `map` followed only by `road` commands:
+one east–west dry span with optional stairs, no relief, water, terraces,
+banks or explicit site levels. A fixed `environment.minute` is fine. A
+running clock fails import with `environment progression is not supported`:
+the plan fingerprint is fixed at import. Keep IDs within 64 ASCII bytes,
+site and span centres and road points within ±192 m, and at most 64 sites
+up to 8 m per side. Source and index are each limited to 64 KiB. Allow 26
+road points (including generated roads), plus 32 doorway path points.
+
+The span and connections stay indexed. The cache holds at most two owner
+pages of site plans (16 KiB encoded, 1 MiB assembled per page). Each
+setup allows 16,384 page visits including cache hits, 4,096 contacts (best
+terrain contact per cast plus site contacts), and 16 distinct legs by
+direction and width. These limits do not bound process RSS or demonstrate
+whole-map streaming.
+
+Ticks do not read pages. In addition to the replay commands, `resident`,
+`census`, `supply_plan` and `clear_motion` are available. This is not a
+save format or a Highlands session. There is no rendering, editing or
+crossing schema flag; `--regions --schema` describes Highlands.
+
 ## Cross a terrace
 
 The optional plan field `"terrace":{"edge_z":-3,"stair_x":2,"steps":16}`

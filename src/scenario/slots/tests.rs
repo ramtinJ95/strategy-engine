@@ -1,7 +1,5 @@
-#[path = "../../../tests/common/mod.rs"]
-mod common;
-
 use super::*;
+use crate::test_common as common;
 use std::{env, process};
 
 // Force dirty pages to disk, then exit without any Rust or SQLite cleanup.
