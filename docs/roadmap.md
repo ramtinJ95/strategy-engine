@@ -1002,7 +1002,11 @@ Separate passing benchmarks are not a substitute.
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
   - [ ] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan
   - [ ] Give library clients a closure-aware route and forecast: `World::snapshot()` and `Motion::forecast(&World)` ignore the private session policy; protocol queries already use it
-  - [ ] [Close a road during a delivery](testing.md#close-a-road-during-a-delivery): reroute carriers up to the fork, finish the old leg past it, report stranded cargo and refuse occupied destination moves until crews are home (implemented; verify the [split and return](../tests/agents/closure/live.rs) in review)
+  - [ ] [Close a road during a delivery](testing.md#close-a-road-during-a-delivery): reroute carriers up to the fork, finish the old leg past it and refuse orders that would strand cargo (implemented; verify the [split and return](../tests/agents/closure/live.rs) in review)
+  - [ ] Decide what happens to stranded cargo before allowing a closure with no safe route
+  - [ ] Support closing more than one road at a time
+  - [ ] Identify the cohort in each split `candidate_impact` row: the rows share a lane index and no field names the group
+  - [ ] (owner decision) Moving an occupied destination is refused, but turning its door, `remove`, `vary`, a valid resize or moving the source still ends the trial and discards in-flight cargo. Extend the refusal or keep it limited to destination moves?
   - [ ] Agree how to persist closures before admitting them in recorded sessions, slots or checkpoints
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
   - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)

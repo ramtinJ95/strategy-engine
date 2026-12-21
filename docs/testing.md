@@ -5209,8 +5209,7 @@ The carrier crosses [0, −6] at ticks 525 and 1,576, credits one unit at
 - The policy lives in the resident session, not the exported plan or
   the trial. It survives `clear_motion`. Reopen the ID before replacing or
   removing it. A successful `map`, `generate` or `reset` starts with all
-  roads open. Only a present closure appends `road_closure.v1` and its ID
-  to the `lanes` fingerprint; the plan digest does not change.
+  roads open. The policy does not change the plan digest.
   In contrast to the protocol `reset`, the viewer’s **Reset layout**
   restores the initial closure along with the opened scene.
 - Journal and recorded scenario sessions, including reopened slots,
@@ -5264,10 +5263,39 @@ four credits and no outstanding tickets at completion (tick 2,337).
   are empty. Each entry gives `lane`, `request` (null when inapplicable),
   `returning`, `error` and active `tickets`. A disconnected or blocked
   route, conflicting right of way or invalid distance accounting refuses
-  the whole order. No stock or reservation is discarded.
-- The `lanes` fingerprint also tracks split membership and retained legs
-  (`walked_prefix.v1`) and, for tracked trips, directed closure history
-  (`closure_distance.v1`). Reopening does not erase the distance walked.
+  the whole order. No stock or reservation is discarded. This refusal is
+  a `road_closure` result, not an `error`: it does not change the process
+  exit code. Preflight checks more than current walkers. An idle lane,
+  return leg or unassigned request can veto a closure even when nobody
+  on the road needs that route.
+
+The `lanes` fingerprint can include three closure suffixes:
+
+- `road_closure.v1` and the road ID appear only while closed.
+- `walked_prefix.v1` records the old leg’s group when an accepted order
+  finds someone past the fork. The lane keeps that history until its next
+  turn, even after the last arrival releases the road.
+- `closure_distance.v1` starts with the first accepted close while tracking
+  distance, or when tracking starts with a road closed. It stays until the
+  trial is discarded, even if nobody uses that road.
+
+For example, close and reopen the unused `ridge` at tick 160. Only an
+untracked trial restores the original fingerprint. With `track_distance`
+at tick zero, the traffic and distance replies still match a run that
+never closed the road, but the `lanes` hashes differ.
+
+#### CHANGED REPLIES — owner to confirm
+
+Both `--schema` and `--journal --schema` change the `road_closure` command
+description to “Close or reopen one authored road, rerouting live crews up
+to the fork.” Only `--schema` includes the revised `RoadClosure` reply:
+`rerouted`, `past_fork` and `stranded` lose `maxItems: 0`. Their items
+reference the new `Carriers` (first two lists) and `Stranded` definitions.
+The reply description now explains that a nonempty `stranded` means
+nothing was committed. Recorded sessions still refuse the command.
+
+Even without a closure, moving an occupied destination now [refuses the
+edit](#what-an-edit-does-to-a-live-delivery) instead of ending the trial.
 
 ### What an edit does to a live delivery
 

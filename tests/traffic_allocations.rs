@@ -62,6 +62,18 @@ fn run(s: &mut Session, expected: TrafficStatus) {
 // Use a fresh process for each process-wide worker limit and allocator.
 // Put a four-person split next to two independent, populous streets.
 fn split_on_workers(workers: usize) {
+    if workers > 1 {
+        // macOS boxes Rayon's mutexes and condvars lazily. Warm the shared
+        // pool on a disposable trial: fan out across 64 districts, then
+        // leave the pool idle while the caller hashes all 8,192 residents.
+        let mut warm = Session::default();
+        send(&mut warm, include_str!("../scenes/avenues.jsonl"));
+        assert_eq!(warm.traffic().unwrap().census().worker_limit, workers);
+        for _ in 0..32 {
+            warm.execute(Command::Step { ticks: 32 }).unwrap();
+            warm.execute(Command::Fingerprint {}).unwrap();
+        }
+    }
     let mut s = Session::default();
     send(
         &mut s,
@@ -82,12 +94,7 @@ fn split_on_workers(workers: usize) {
     let census = s.traffic().unwrap().census();
     assert_eq!(census.worker_limit, workers);
     assert_eq!(census.districts, 3);
-    // macOS lazily boxes pthread mutexes when Rayon workers first park.
-    // Let the pool park after setup. Count all allocations across all
-    // threads on every measured call, including the first after closure.
-    if workers > 1 {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    // Count every thread, including the first call after closure.
     for ticks in [0, 255, 194, 1, 1] {
         let start = ALLOCATIONS.load(Relaxed);
         s.execute(Command::Step { ticks }).unwrap();

@@ -76,6 +76,26 @@ fn the_turn_includes_225_but_not_226_and_uses_walked_time() {
 }
 
 #[test]
+fn reopening_reindexes_walkers_after_an_extra_approach_waypoint() {
+    // The bridge overlaps the approach. Reopening it inserts x = -8
+    // behind the leader, without changing the shared path up to x = -4.
+    let mut layout = map();
+    layout["plan"]["roads"]["bridge"] = json!([[-8, 0], [4, 0]]);
+    let fp = r#"{"op":"fingerprint"}"#;
+    let walk = format!("{}\n{}\n{fp}\n", supply(), step(160));
+    let out = run(
+        engine(),
+        &format!("{layout}\n{walk}{layout}\n{CLOSE}\n{walk}{OPEN}\n{fp}\n"),
+        true,
+    );
+    split(&out[9], false, false, &[0, 1, 2, 3], &[]);
+    // Compare before another step can repair the private waypoint cursor.
+    let residents = |i: usize| &out[i]["sections"]["residents"];
+    assert_ne!(residents(8), residents(3));
+    assert_eq!(residents(10), residents(3));
+}
+
+#[test]
 fn split_preserves_tickets_and_measures_both_routes_through_return() {
     let out = run(engine(), &format!("{}\n{LIVE}", map()), true);
     // Four staggered releases at 0/30/60/90. At 270 the distances are
@@ -208,7 +228,7 @@ fn old_corridor_is_released_exactly_at_720() {
 // Stranding is a domain refusal, not malformed input. Only its reply is
 // inserted: compare untouched bytes including holds, yields, tickets, the
 // next tick, and the nine fingerprint sections on both sides of that tick.
-fn stranded(start: &str, cmd: &str) -> Value {
+fn stranded(start: &str, cmd: &str, was_closed: bool) -> Value {
     let follow = format!("{{\"op\":\"census\"}}\n{READ}");
     let baseline = transcript(&format!("{start}{follow}"), 0);
     let probe = transcript(&format!("{start}{cmd}\n{follow}"), 0);
@@ -216,7 +236,7 @@ fn stranded(start: &str, cmd: &str) -> Value {
     let reply: Value = serde_json::from_str(rows.remove(start.lines().count())).unwrap();
     assert_eq!(rows.concat(), baseline);
     assert_eq!(reply["result"], "road_closure");
-    assert_eq!(reply["closed"], false);
+    assert_eq!(reply["closed"], was_closed);
     assert_eq!(reply["rerouted"], json!([]));
     assert_eq!(reply["past_fork"], json!([]));
     reply["stranded"].clone()
@@ -246,16 +266,81 @@ fn missing_route_blockage_and_held_avoid_are_atomic() {
         (blocked, 720, "cannot migrate a physically blocked crew"),
     ] {
         let start = format!("{layout}\n{}\n{}\n", supply(), step(tick));
-        let risk = stranded(&start, CLOSE);
+        let risk = stranded(&start, CLOSE, false);
         assert_eq!(
             risk,
             json!([{"lane":0,"request":0,"returning":false,"error":reason,"tickets":tickets(0,4)}])
         );
     }
     let start = format!("{}{HOLD}\n{AVOID}\n", at(160));
-    let risk = stranded(&start, &CLOSE.replace("bridge", "ridge"));
+    let risk = stranded(&start, &CLOSE.replace("bridge", "ridge"), false);
     assert_eq!(risk[0]["error"], no_route);
     assert_eq!(risk[0]["tickets"], tickets(0, 4));
+}
+
+#[test]
+fn refused_open_keeps_the_bridge_closed() {
+    let mut blocked = map();
+    blocked["plan"]["sites"]["mill"]["door_angle"] = json!(0);
+    let start = format!("{blocked}\n{CLOSE}\n{}\n{}\n", supply(), step(1100));
+    let risk = stranded(&start, OPEN, true);
+    assert_eq!(
+        risk,
+        json!([{"lane":0,"request":0,"returning":false,
+            "error":"cannot migrate a physically blocked crew","tickets":tickets(0,4)}])
+    );
+}
+
+fn two_crews(from: &str, to: &str) -> Value {
+    let mut order = supply();
+    order["plan"]["crews"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"home":from,"count":1}));
+    order["plan"]["stock"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"site":from,"good":"grain","units":1}));
+    order["plan"]["requests"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from":from,"to":to,"good":"grain","units":1}));
+    order
+}
+
+#[test]
+fn waiting_crew_gets_right_of_way_on_the_drain_tick() {
+    // The second trip shares x = 1..4 only with the old bridge route.
+    // The ridge rejoins at x = 4, touching but not using that segment.
+    let mut layout = map();
+    let sites = layout["plan"]["sites"].as_object_mut().unwrap();
+    sites.remove("store");
+    for (id, x) in [("a", 1), ("b", 6)] {
+        sites.insert(
+            id.into(),
+            json!({"center":[x,5],"size":[2,2],"door":"north","door_angle":90}),
+        );
+    }
+    layout["plan"]["roads"]["bridge"] = json!([[-4, 0], [1, 0]]);
+    layout["plan"]["roads"]["link"] = json!([[1, 3], [1, 0], [4, 0], [4, 3], [6, 3]]);
+    let out = run(
+        engine(),
+        &format!(
+            "{layout}\n{}\n{}\n{CLOSE}\n{}\n{}\n{}\n",
+            two_crews("a", "b"),
+            step(270),
+            step(449),
+            step(1),
+            step(1)
+        ),
+        true,
+    );
+    split(&out[3], true, false, &[2, 3], &[0, 1]);
+    assert_eq!(out[4]["tick"], 719);
+    assert_eq!(out[4]["lanes"][1]["yield_to"], 0);
+    assert_eq!(out[5]["agents"][1]["arrived_at"], 720);
+    assert_eq!(out[5]["lanes"][1]["yield_to"], Value::Null);
+    assert_eq!(out[6]["agents"][4]["state"], "walking");
 }
 
 #[test]
@@ -274,21 +359,9 @@ fn conflicting_grants_preserve_both_reservations() {
     );
     layout["plan"]["roads"]["nw"] = json!([[-7, -6], [-4, -6]]);
     layout["plan"]["roads"]["ne"] = json!([[4, -6], [7, -6]]);
-    let mut order = supply();
-    order["plan"]["crews"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"home":"north","count":1}));
-    order["plan"]["stock"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"site":"north","good":"grain","units":1}));
-    order["plan"]["requests"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"from":"north","to":"south","good":"grain","units":1}));
+    let order = two_crews("north", "south");
     let start = format!("{layout}\n{order}\n{}\n", step(160));
-    let risk = stranded(&start, CLOSE);
+    let risk = stranded(&start, CLOSE, false);
     assert_eq!(
         risk,
         json!([
@@ -316,7 +389,11 @@ fn returning_or_future_disconnection_cannot_strand_a_request() {
         .as_object_mut()
         .unwrap()
         .remove("ridge");
-    let risk = stranded(&format!("{layout}\n{}\n{}\n", supply(), step(1000)), CLOSE);
+    let risk = stranded(
+        &format!("{layout}\n{}\n{}\n", supply(), step(1000)),
+        CLOSE,
+        false,
+    );
     assert_eq!(
         risk,
         json!([{"lane":0,"request":0,"returning":true,"error":"no road connection from mill to bakery","tickets":[]}])
@@ -331,7 +408,7 @@ fn returning_or_future_disconnection_cannot_strand_a_request() {
     order["plan"]["crews"][0]["count"] = json!(1);
     let request = |to| json!({"from":"bakery","to":to,"good":"grain","units":1});
     order["plan"]["requests"] = json!([request("store"), request("mill")]);
-    let risk = stranded(&format!("{layout}\n{order}\n{}\n", step(160)), CLOSE);
+    let risk = stranded(&format!("{layout}\n{order}\n{}\n", step(160)), CLOSE, false);
     assert_eq!(
         risk,
         json!([{"lane":null,"request":1,"returning":false,"error":"no road connection from bakery to mill","tickets":[]}])
