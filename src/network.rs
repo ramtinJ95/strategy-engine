@@ -172,11 +172,11 @@ impl<'a> Routing<'a> for Snapshot<'a> {
         self.crossings.values().any(|c| c.grades().next().is_some())
     }
 
-    fn native_road(&self) -> Option<&Road> {
-        self.world
-            .relief
-            .as_ref()
-            .and_then(|_| self.roads().find(|r| matches!(r, Road::Native { .. })))
+    fn ribbon(&self, a: DVec2, b: DVec2) -> Ribbon {
+        if self.world.relief.is_none() {
+            return Ribbon::Graded;
+        }
+        Ribbon::under(self.roads(), a, b)
     }
 }
 
@@ -194,7 +194,9 @@ pub(crate) trait Routing<'a> {
     fn level(&self, path: &Road) -> &'a str;
     fn graph(&self) -> Result<&Network<'a>, String>;
     fn has_grades(&self) -> bool;
-    fn native_road(&self) -> Option<&Road>;
+    /// What a ground leg rides on: the ribbon of any native road with
+    /// one segment holding both ends.
+    fn ribbon(&self, a: DVec2, b: DVec2) -> Ribbon;
 
     fn path(&self, id: &str) -> Result<&Road, String> {
         self.connection(id)
@@ -254,13 +256,11 @@ pub(crate) trait Routing<'a> {
         // Classify each original pair before coalescing junctions. A chain
         // of EPS joins can leave the retained point off the next stroke.
         // The first graph point is already the end of the start path.
-        let native = self.native_road();
         let legs = road.windows(2).map(|p| {
-            let ribbon = match native {
-                Some(r) if p[0].level == GROUND && p[1].level == GROUND => {
-                    r.ribbon(p[0].at, p[1].at)
-                }
-                _ => Ribbon::Graded,
+            let ribbon = if p[0].level == GROUND && p[1].level == GROUND {
+                self.ribbon(p[0].at, p[1].at)
+            } else {
+                Ribbon::Graded
             };
             (p[1], ribbon)
         });

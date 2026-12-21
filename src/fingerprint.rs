@@ -280,7 +280,7 @@ impl Canonical for DVec3 {
 // relief and placed sites feed only their authored fields. Cover ownership
 // steers later editor rebuilds; the placed sites already hash every prop.
 record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip bench, cover);
-record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip cover);
+record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip cover, graded);
 impl Canonical for Relief {
     fn feed(&self, out: &mut Section) {
         let Relief {

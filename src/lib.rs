@@ -537,6 +537,10 @@ pub struct World {
     sites: BTreeMap<String, PlacedSite>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cover: Option<Box<Cover>>,
+    /// A region map's relief plan and bench, when the baked field itself is
+    /// not resident. Door approaches keep off the same ungraded ground.
+    #[serde(skip)]
+    graded: Option<(Relief, Option<terrain::Bench>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -876,13 +880,6 @@ impl World {
             },
         )?;
         if let Some((width, cart)) = native {
-            if self
-                .roads
-                .iter()
-                .any(|(name, r)| name != &id && matches!(r, Road::Native { .. }))
-            {
-                return Err("only one native road is supported".into());
-            }
             let field = self.relief.as_ref().ok_or("native road requires relief")?;
             field.check_native(&points, width, cart)?;
             if self.bank_at(points[0]).is_some() {

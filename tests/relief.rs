@@ -319,7 +319,7 @@ fn native_road_rejects_a_bank_without_touching_the_walk() {
 }
 
 #[test]
-fn native_road_allows_replacement_but_not_a_second_id() {
+fn native_roads_keep_separate_ids_and_replace_in_place() {
     let mut s = field();
     let road =
         |id, z| json!({"op":"native_road","id":id,"native_width":1.3,"points":[[-5,z],[5,z]]});
@@ -328,18 +328,12 @@ fn native_road_allows_replacement_but_not_a_second_id() {
         json!({"op":"road","id":"lane","points":[[-5,-5],[5,-5]]}),
     );
     send(&mut s, road("one", 0));
-    let before = send(&mut s, json!({"op":"inspect"}));
-    let second = serde_json::from_value(road("two", 5)).unwrap();
-    assert_eq!(
-        s.execute(second).unwrap_err(),
-        "road two: only one native road is supported"
-    );
-    assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
-    send(&mut s, road("one", 5));
+    send(&mut s, road("two", 5));
+    send(&mut s, road("one", -2));
     let roads = &send(&mut s, json!({"op":"inspect"}))["roads"];
     assert_eq!(roads["lane"], json!([[-5., -5.], [5., -5.]]));
-    assert_eq!(roads["one"]["points"], json!([[-5.0, 5.0], [5.0, 5.0]]));
-    assert!(roads.get("two").is_none());
+    assert_eq!(roads["one"]["points"], json!([[-5.0, -2.0], [5.0, -2.0]]));
+    assert_eq!(roads["two"]["points"], json!([[-5.0, 5.0], [5.0, 5.0]]));
 }
 
 #[test]

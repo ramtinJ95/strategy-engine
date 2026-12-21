@@ -120,12 +120,13 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
             side: 96,
             ..Default::default()
         },
-        roads: map.roads().map(|r| r.to_vec()).collect(),
+        roads: map.roads().cloned().collect(),
+        road_ids: vec!["pass".into(), "west".into()],
         paths: map.paths.values().flatten().map(|r| r.to_vec()).collect(),
         bounds: [0., 0.],
         revision: 0,
     };
-    let nav = read(&db, &header, &["pass", "west"]).unwrap().unwrap();
+    let nav = read(&db, &header).unwrap().unwrap();
     assert_eq!(nav.paths().next().unwrap().0, "farm");
     assert_eq!(
         nav.roads()
@@ -148,7 +149,7 @@ fn writer_refuses_each_unsupported_link_before_creating_tables() {
     let reject = |map: &Snapshot| {
         assert_eq!(
             write(&db, map).unwrap_err().to_string(),
-            "navigation v1 requires pinned Highlands roads"
+            "baked navigation requires pinned ground roads"
         );
         assert!(!db.table_exists(None, "navigation").unwrap());
     };
@@ -175,11 +176,9 @@ fn writer_refuses_each_unsupported_link_before_creating_tables() {
 }
 
 #[test]
-fn global_budget_charges_dense_graph_and_owner_cover_together() {
-    budget(1, 4, 18, 19460).unwrap();
-    budget(1, 4, 32, 0).unwrap();
-    assert_eq!(
-        budget(1, 4, 32, 19460).unwrap_err().to_string(),
-        "navigation counts exceed 4 MiB budget"
-    );
+fn global_budget_charges_lines_and_owner_cover_together() {
+    let full = budget(16, 4, 16 * 32, MAX_SITES).unwrap();
+    assert!(full < budget(1, 4, 18, 0).unwrap());
+    assert!(budget(17, 4, 40, 0).is_err());
+    assert!(budget(1, 4, 5 * 32 + 1, 0).is_err());
 }
