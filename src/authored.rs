@@ -36,7 +36,8 @@ pub(super) fn run(args: &[String]) -> io::Result<ExitCode> {
 
     const LIMIT: usize = 4096;
     // Allow room for CRLF without charging either byte to the JSON payload.
-    super::responses(super::bounded_records(LIMIT + 1), |line, out| {
+    let records = super::bounded_records(io::stdin().lock(), LIMIT);
+    super::responses(records, |line, out| {
         let line = line
             .strip_suffix(b"\r\n")
             .or_else(|| line.strip_suffix(b"\n"))

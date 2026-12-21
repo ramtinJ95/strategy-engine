@@ -1,7 +1,7 @@
 //! Peel off the bounded route before the tagged decoder buffers any fields.
 //! Forward all other fields once, even when the route precedes the op.
 use super::{Action, Change, Forecast, Probe, route_id};
-use crate::{Route, Waypoint};
+use crate::{Route, Waypoint, traffic};
 use serde::{
     Deserialize, Deserializer,
     de::{
@@ -142,6 +142,37 @@ enum Operation {
     Step {
         ticks: u32,
     },
+    Traffic {
+        flows: Vec<traffic::Flow>,
+    },
+    Convoy {
+        lane: usize,
+        action: traffic::Control,
+    },
+    Census {},
+    Resident {
+        id: usize,
+    },
+    LaneDistance {},
+    StepCensus {
+        ticks: u32,
+    },
+    ClearMotion {},
+    Supply {
+        plan: traffic::SupplyPlan,
+    },
+    Restock {
+        stock: traffic::Stock,
+    },
+    Reorder {
+        request: usize,
+        units: u32,
+    },
+    SupplyPlan {},
+    CustodyTrace {
+        since: Option<u64>,
+        limit: Option<usize>,
+    },
     Probe {
         query: Probe,
     },
@@ -192,6 +223,18 @@ impl<'de> Deserialize<'de> for Action {
                 }
             }
             Operation::Step { ticks } => Self::Step { ticks },
+            Operation::Traffic { flows } => Self::Traffic { flows },
+            Operation::Convoy { lane, action } => Self::Convoy { lane, action },
+            Operation::Census {} => Self::Census {},
+            Operation::Resident { id } => Self::Resident { id },
+            Operation::LaneDistance {} => Self::LaneDistance {},
+            Operation::StepCensus { ticks } => Self::StepCensus { ticks },
+            Operation::ClearMotion {} => Self::ClearMotion {},
+            Operation::Supply { plan } => Self::Supply { plan },
+            Operation::Restock { stock } => Self::Restock { stock },
+            Operation::Reorder { request, units } => Self::Reorder { request, units },
+            Operation::SupplyPlan {} => Self::SupplyPlan {},
+            Operation::CustodyTrace { since, limit } => Self::CustodyTrace { since, limit },
             Operation::Probe { query } => Self::Probe { query },
             Operation::Route { from, to } => Self::Route { from, to },
         })
@@ -362,11 +405,13 @@ mod tests {
     }
 
     #[test]
-    fn only_forecast_accepts_route_in_either_field_order() {
+    fn only_forecast_and_travel_accept_route_in_either_field_order() {
         for line in [
             r#"{"route":{"path":"plot1"},"op":"focus","at":[0,0]}"#,
             r#"{"op":"focus","at":[0,0],"route":{"path":"plot1"}}"#,
             r#"{"op":"pump","route":{"path":"plot1"}}"#,
+            r#"{"op":"step","ticks":1,"route":{"path":"plot1"}}"#,
+            r#"{"route":{"path":"plot1"},"op":"step","ticks":1}"#,
         ] {
             let err = serde_json::from_str::<Action>(line).unwrap_err();
             assert_eq!(err.to_string(), "unexpected route outside forecast");
@@ -431,5 +476,25 @@ mod tests {
             serde_json::from_str(r#"{"op":"step","ticks":7}"#),
             Ok(Action::Step { ticks: 7 })
         ));
+    }
+
+    #[test]
+    fn traffic_actions_use_the_bounded_envelope() {
+        check_envelope("traffic", 11);
+        check_envelope("convoy", 12);
+        check_envelope("census", 13);
+        check_envelope("resident", 14);
+        check_envelope("lane_distance", 15);
+        check_envelope("step_census", 16);
+        check_envelope("clear_motion", 17);
+    }
+
+    #[test]
+    fn supply_actions_use_the_bounded_envelope() {
+        check_envelope("supply", 18);
+        check_envelope("restock", 19);
+        check_envelope("reorder", 20);
+        check_envelope("supply_plan", 21);
+        check_envelope("custody_trace", 22);
     }
 }

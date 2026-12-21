@@ -145,7 +145,7 @@ fn check(seed: u32) {
                 2.,
                 0.6,
                 1.8,
-                Some(&map),
+                crate::motion::Between::Map(&map),
             )
             .unwrap();
             assert_eq!(trip.status, MotionStatus::Arrived, "seed {seed}: {id}");
