@@ -1058,11 +1058,11 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
         Ok::<_, String>(serde_json::to_string(&reply).unwrap())
     };
     let hydrology = pkg.resident().world.hydrology.unwrap();
-    let terrain = |seed: u32, half_pass: u8| {
+    let terrain = |seed: u32, half_pass: u8, peak: f32| {
         let relief = crate::Relief {
             seed,
             side: 384,
-            peak: 14.,
+            peak,
             half_pass,
             age: 0.,
         };
@@ -1083,15 +1083,15 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
     }
     // A pass too narrow for the plots is refused; the delivery carries on.
     let census = run(&mut s, json!({"op":"census"})).unwrap();
-    assert!(s.execute(terrain(73, 9)).is_err());
+    assert!(s.execute(terrain(73, 9, 14.)).is_err());
     assert_eq!(run(&mut s, json!({"op":"census"})).unwrap(), census);
     run(&mut s, json!({"op":"step","ticks":1})).unwrap();
     // New land is the resident terrain edit; the session's road and its
     // closure are taken again, and the trial ends as it does resident.
-    s.execute(terrain(74, 10)).unwrap();
+    s.execute(terrain(74, 10, 14.)).unwrap();
     assert!(s.execute(Action::Census {}).is_err());
     let mut resident = pkg.resident();
-    let Action::Terrain { relief, hydrology } = terrain(74, 10) else {
+    let Action::Terrain { relief, hydrology } = terrain(74, 10, 14.) else {
         unreachable!()
     };
     resident
@@ -1107,4 +1107,13 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
     }
     let reopen = json!({"op":"road_closure","id":"lane","action":"open"});
     assert!(run(&mut s, reopen).unwrap().contains(r#""closed":false"#));
+    // The highest editable peak is land a package reads, far regions too.
+    s.execute(terrain(74, 10, *crate::Relief::PEAK.end()))
+        .unwrap();
+    for line in [
+        json!({"op":"focus","at":[-170,170]}),
+        json!({"op":"settle"}),
+    ] {
+        run(&mut s, line).unwrap();
+    }
 }

@@ -5,7 +5,7 @@ pub(crate) mod identity;
 
 use super::{Change, Chunk, Key, SIDE, owner, start};
 use crate::{
-    Landscape, PlacedSite, Recipe, Site,
+    Landscape, PlacedSite, Recipe, Relief, Site,
     terrain::{Lattice, Sample},
 };
 use glam::{DVec2, Vec2};
@@ -405,7 +405,8 @@ fn write_package(
             return Err("wall exceeds the region site budget".into());
         }
         tx.commit()?;
-        Ok(db)
+        // A package this build writes is one this build reads.
+        Ok(Store::read(db)?.0.db)
     };
     match write() {
         Ok(db) => Ok((db, world)),
@@ -517,7 +518,9 @@ impl Store {
             paths: serde_json::from_str(&paths)?,
             revision,
         };
-        if !(18.0..=32.).contains(&ceiling)
+        // A ceiling clears the lowest editable peak by the four metres
+        // `World::ceiling` adds; no sample rises above the highest.
+        if !(Relief::PEAK.start() + 4.0..=32.).contains(&ceiling)
             || !(-14.0..=0.).contains(&floor)
             || (!wet && floor != 0.)
             || header.roads.is_empty()
@@ -693,7 +696,10 @@ impl Store {
             .iter()
             .map(|b| f32::from_le_bytes(*b))
             .collect();
-        if samples.iter().any(|h| !(self.floor..=14.).contains(h)) {
+        if samples
+            .iter()
+            .any(|h| !(self.floor..=*Relief::PEAK.end()).contains(h))
+        {
             return Err("invalid terrain sample".into());
         }
         // Only a carved channel can put the bed below native datum.

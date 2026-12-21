@@ -945,6 +945,15 @@ impl Cache {
             let scratch = storage::Temporary::new().map_err(|e| e.to_string())?;
             let path = scratch.0.join("regions.sqlite");
             storage::bake(recipe, &scene, &path, true).map_err(|e| e.to_string())?;
+            // Read every region now: new land never replaces the live
+            // package and then fails when a far region loads.
+            let (store, _) = storage::Store::open(&path).map_err(|e| e.to_string())?;
+            let count = i32::from(recipe.side) / SIDE;
+            for z in 0..count {
+                for x in 0..count {
+                    store.load([x, z]).map_err(|e| e.to_string())?;
+                }
+            }
             Ok(Land(scratch))
         })
     }
