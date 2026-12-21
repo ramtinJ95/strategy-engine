@@ -3368,15 +3368,55 @@ jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] elif .result=="pick" t
 
 Expect a **nonzero** batch exit for the rejected stair move. At [tick
 120](../scenes/terrace-rim.jpg), the walker is on `pass` at `[1,-8]`.
-The three picks look along the rim, so the slight rounding of `target_y`
-cannot shift the ray across it. Expect `ground`/`terrace` at `[1,-8.000001]`,
+The three picks look along the rim. Expect `ground`/`terrace` at `[1,-8.000001]`,
 then `pass`/`span` both on the edge at `[1,-8]` and at `[1,-7.9999995]`.
-All three report 3.6 m. Those are the nearest distinct camera targets on
-either side. A 1 cm box sweep overlaps both sides; it is not a point probe.
-At non-dyadic heights such as 3.6 m, the `f32` ground reply can round a
-hit 25–82 nm outside the rim onto it (observed near `[±6,-8]` and at yaw
-211°), so `surface` at the reported point can disagree with the pick’s owner.
-The same trial delivers one crate at tick 720.
+All three hit at about 3.6 m. A 1 cm box sweep overlaps both sides; it is
+not a point probe. The same trial delivers one crate at tick 720.
+
+The pixel aim is the point at ray parameter `t = 1`. If that is the
+first hit, consider only visible slabs that the ray enters at `t = 1`.
+Prefer a footprint containing the aim, then the deck on a shared rim.
+If only the edge clips, report the point on that face instead of a
+point just outside it. A top hit reports the slab’s height, so a centre
+aim at `[1,-8]`, `target_y: 3.6`, yaw 0°, tilt 30° and span 44 m gives
+`pass`/`span` at `20 × 0.18` = `3.5999999999999996` m. Aiming one
+`f64` step north at the exact top gives `ground`/`terrace` instead.
+
+At other depths the reported point is reconstructed from the ray.
+An oblique ray aimed just above **or below** the top can still give
+a different owner from `surface` at the rounded coordinates. Try this:
+
+```jsonl
+{"op":"pick","camera":{"target":[-6,-8],"target_y":3.6,"yaw":22,"tilt":75,"span":4,"size":[100,100]},"pixel":[50,50]}
+{"op":"surface","at":[-6,-8]}
+```
+
+The aim is about `4.4e-16` m high, enough to land about `1e-16` m
+north of the rim. `pick` reports `ground`/`terrace` at elevation
+`3.599999999999998`, but even `f64` rounds the reported Z back to −8.
+`surface` at that point returns `pass`/`span`.
+
+A ray just beyond the shelf can hit a vertical face later. A stair
+also has a visible front face above its walkable toe. Compare each
+pick with `surface` at the reported point:
+
+```sh
+{
+  head -1 scenes/terrace-rim.jsonl
+  echo '{"op":"pick","camera":{"target":[6.0000000000002665,-7.999999999999998],"target_y":3.5999999999999996,"yaw":95,"tilt":30,"span":44,"size":[100,100]},"pixel":[50,50]}'
+  echo '{"op":"surface","at":[6.000000000000014,-7.999999999999975]}'
+  head -1 scenes/ridge.jsonl
+  echo '{"op":"pick","camera":{"target":[-7,20],"target_y":0.1,"yaw":0,"tilt":30,"span":44,"size":[100,100]},"pixel":[50,50]}'
+  echo '{"op":"surface","at":[-7,20]}'
+} | target/debug/strategy-engine
+```
+
+The first ray hits `pass`/`span` just after the aim (`t ≈ 1.0000000000000027`).
+The reported X of `6.000000000000014` falls outside the wall at X = 6,
+where `surface` returns `ground`. In the second case the two queries
+intentionally name different owners: `pick` sees `ridge`/`stairs` at
+0.1 m on the riser; `surface` gives the walking support at the toe,
+`ground` at 0 m.
 
 ### Retry a terrace landing
 
@@ -3441,11 +3481,14 @@ sum, hence the long decimals for its road ends below.
     .plan.roads.deck.points = [[1,-6.9],[1,0],[1,7.299999999999999]] |
     .plan.roads.south_lane.points[0] = [1,9.299999999999999]'
   echo '{"op":"surface","at":[1,-7.9]}'
+  echo '{"op":"pick","camera":{"target":[1,-7.9],"target_y":3.6,"yaw":90,"tilt":75,"span":10,"size":[100,100]},"pixel":[50,50]}'
   echo '{"op":"route","from":"north","to":"south"}'
 } | target/release/strategy-engine
 ```
 
-Expect `applied`, then `surface` on `pass` at the line. The route crosses
+Expect `applied`, then both `surface` and `pick` on `pass` (`span`) at
+Z = −7.9. Change only pixel X to 50.000001 to hit `ground` (`terrace`)
+0.0000001 m north of the line. The route crosses
 from `[1,-8.9]` on ground to `[1,-6.9]` on `pass`. Changing `0.2` to
 `0.204` rejects the map: a real 4 mm gap is not a rounding error.
 
@@ -3757,8 +3800,9 @@ compare_lamps lit --emission-fixture scenes/emission.json
 Look for a brighter rooftop tip and panes beside the doors, not a pool
 of light. In Ridge the underpass, stairs and overlying road stay dark.
 The [fixture](../scenes/emission.json) is session-wide for resident
-`capture` only. Both booleans are required; set either to false to isolate
-the other. At least one must be true. Unknown fields, duplicate keys and
+`capture` only. Both `lantern_caps` and `door_glass` are required. Set
+either to false to isolate the other. Both can be false only with the
+optional `warm_dusk` preview enabled. Unknown fields, duplicate keys and
 files over 256 bytes are errors. You cannot combine `--emission-fixture`
 with `--wear-fixture`, `--scenario` or `--support-fixture`. The library also
 rejects loading wear after emission or emission after wear. The first
@@ -3779,6 +3823,41 @@ on the CPU. At 36 m in Town, require unchanged pixels outside the masks
 and ≥50 display luma gain on at least 1,000 pane and 50 cap pixels
 (Metal at 22:00: 2,128 and 166). Check the same thresholds at 06:00 and
 18:00. At 06:01, noon and 17:59 require identical RGBA.
+
+#### Preview a warmer dusk
+
+Can you still pick out carriers in shade while the last sun warms the
+roofs? Compare the same Town queue at tick 900. Keep the camera and
+the trial fixed, and change just one setting per pair:
+
+```sh
+cargo build --locked --release
+{
+  cat scenes/town.jsonl
+  echo '{"op":"step","ticks":900}'
+  for m in 840 930 1020 1050 1079 1080 1140 1170 1320; do
+    printf '{"op":"set_time","minute":%s}\n' "$m"
+    echo '{"op":"capture","camera":{"target":[-58,-50],"target_y":1,"span":36,"yaw":-19,"tilt":45,"size":[1440,900]}}'
+  done
+} > target/dusk.jsonl
+for name in emission dusk-lit dusk-unlit; do
+  target/release/strategy-engine --emission-fixture "scenes/$name.json" < target/dusk.jsonl |
+    jq -r 'select(.result=="capture").png_base64' |
+    for time in 1400 1530 1700 1730 1759 1800 1900 1930 2200; do
+      read -r png && printf '%s' "$png" | base64 -d > "target/$time-$name.png"
+    done
+done
+```
+
+Compare `emission` with [dusk-lit](../scenes/dusk-lit.json) for colour.
+Only 14:01–17:59 changes. The proposed 17:00 linear RGB key is
+(.225, .11, .04) direct and (.19, .16, .24) ambient, interpolated from
+14:00 and back to the same 18:00 floor. Sun direction, moon and the
+ambient-only interval stay fixed. Compare `dusk-lit` with
+[dusk-unlit](../scenes/dusk-unlit.json) for lamps: identical before 18:00
+in this sequence, then lit caps and entrance panes only. The three runs
+must agree on draw counts, upload bytes and fingerprints. These are
+resident capture proposals, not approved colours or saved weather.
 
 #### Preserve the 10:00–14:00 arc
 
@@ -4375,10 +4454,14 @@ tags stay 0 and 1; open appends tag 2 to the plan fingerprint.
 Use the same camera as the capture. Pixel coordinates start at the top
 left of the scene image and exclude the editor sidebar. Use fractional
 coordinates for subpixel queries. The right and bottom bounds are exclusive.
-There is no implicit half-pixel shift. The CPU builds the ray in `f64`
-from the supplied `f32` camera and pixel, not the rounded rendering matrix.
-Reported coordinates are still `f32`. If two targets round to the same
-input, use `surface` with `f64` coordinates to distinguish them.
+There is no implicit half-pixel shift. `pick` takes `target`, `target_y`
+and `pixel` in `f64` and returns `ground` and `elevation` in `f64`, even
+on a miss. The CPU casts from this aim, not the rounded rendering matrix.
+`yaw`, `tilt`, `span` and the viewer and capture cameras remain `f32`.
+
+Replay the [decimal terrace face](#decimal-terrace-faces) to compare a
+centre pick at `[1,-7.9]`, 3.6 m up, with `surface`. At yaw 90° the ray
+runs along the rim: changing pixel X moves the point across it.
 
 ```jsonl
 {"op":"pick","camera":{"target":[-6,2],"size":[800,600]},"pixel":[400,300]}

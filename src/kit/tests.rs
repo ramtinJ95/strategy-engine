@@ -724,7 +724,7 @@ fn cutaway_and_physical_edit_on_both_roofs() {
         let pick = |s: &mut Session, cutaway| {
             let Reply::Pick { part, .. } = s
                 .execute(Command::Pick {
-                    camera,
+                    camera: camera.into(),
                     pixel: [480., 300.],
                     cutaway,
                 })
