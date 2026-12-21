@@ -23,6 +23,55 @@ fn cursor(tick: u64, seq: u64) -> Value {
 }
 
 #[test]
+fn recovery_refuses_progression_before_reserving_or_switching() {
+    let mut scene = include_str!("../../../progression.jsonl").lines();
+    let root = fixture(scene.next().unwrap(), false);
+    let mut a = Agent::new(&root);
+    a.ok(parse(scene.next().unwrap()));
+    a.ok(json!({"op":"step","ticks":1}));
+    let before = a.ok(json!({"op":"fingerprint"}));
+    for cmd in [recover("create"), recover("resume"), replace(1)] {
+        let reason = "cannot open recovery: checkpoint does not support progression";
+        assert_eq!(parse(&a.refusal(cmd, reason))["error"], reason);
+        assert_eq!(a.ok(json!({"op":"fingerprint"})), before);
+        assert!(!root.0.join("street/saves").exists());
+    }
+    // The original, replay-only session can still save.
+    assert_eq!(a.ok(save("plain", 0))["target"], cursor(1, 0));
+}
+
+#[test]
+fn recovery_refuses_weather_and_closures_before_start_and_at_the_limit() {
+    let mut scene = include_str!("../../../progression.jsonl").lines();
+    let plan = weather_map(scene.next().unwrap());
+    let root = fixture(&plan, false);
+    let mut a = Agent::new(&root);
+    a.ok(recover("create"));
+    for started in [false, true] {
+        if started {
+            a.ok(parse(scene.next().unwrap()));
+            a.ok(json!({"op":"step","ticks":240}));
+        }
+        let before = status(&mut a);
+        for (request, reason) in [
+            (rain(), "checkpoint does not support set_weather"),
+            (
+                json!({"op":"road_closure","id":"market","action":"close"}),
+                "road_closure unsupported in recorded sessions",
+            ),
+        ] {
+            assert_eq!(parse(&a.refusal(request, reason))["error"], reason);
+            assert_eq!(status(&mut a), before);
+            assert_eq!(
+                a.ok(json!({"op":"inspect"}))["environment"]["weather"],
+                calm()
+            );
+        }
+    }
+    assert_eq!(flush(&mut a)["target"], cursor(240, 0));
+}
+
+#[test]
 fn recovery_preserves_the_manual_fork_and_flushes_only_dirty_work_at_eof() {
     let root = fixture(STREET, false);
     let saves = root.0.join("street/saves");

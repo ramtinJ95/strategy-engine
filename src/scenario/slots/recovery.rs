@@ -62,6 +62,8 @@ impl Scenario {
 
 impl Play {
     fn claim(&mut self, mode: Open) -> super::Result<Option<Comparison>> {
+        // Recovery never has a replay fallback. Check before reserving the name.
+        self.session.require_recovery_plan()?;
         let fresh = matches!(
             mode,
             Open::Create {
@@ -179,14 +181,9 @@ impl Recovery {
                 return Err("recovery requires one delivery on the original plan".into());
             }
             Effect::Order => {
-                match command {
-                    Command::SetTime { .. } => {
-                        return Err("checkpoint does not support set_time".into());
-                    }
-                    Command::TrackDistance {} => {
-                        return Err("checkpoint does not support track_distance".into());
-                    }
-                    _ => {}
+                // Even before the first trial, an edit can invalidate the saved plan.
+                if let Some(reason) = journal::replay_only(&command) {
+                    return Err(reason.into());
                 }
                 0
             }

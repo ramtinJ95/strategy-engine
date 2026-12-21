@@ -222,7 +222,7 @@ fn order(cmd: &Command) -> bool {
 }
 
 // These are valid trial orders, but their effects aren't in the snapshot.
-fn replay_only(cmd: &Command) -> Option<&'static str> {
+pub(crate) fn replay_only(cmd: &Command) -> Option<&'static str> {
     match cmd {
         Command::TrackDistance {} => Some("checkpoint does not support track_distance"),
         Command::SetTime { .. } => Some("checkpoint does not support set_time"),
@@ -515,6 +515,14 @@ impl Session {
 
     pub(crate) fn delivery_cursor(&self) -> Option<Cursor> {
         Some(self.recorder.as_ref()?.trace.as_ref()?.target)
+    }
+
+    pub(crate) fn require_recovery_plan(&self) -> Result<(), &'static str> {
+        self.recorder
+            .as_ref()
+            .and_then(|r| r.slot.as_ref())
+            .expect("recorded slot")
+            .supports_checkpoint(&self.world)
     }
 
     // The recovery writer needs the initializer, first check and folds,

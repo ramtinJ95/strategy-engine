@@ -650,8 +650,11 @@ tail -1 "$root/live" | cmp - <(tail -1 "$root/recovered")
 - Start one `traffic` or `supply` trial on the original plan. Recovery keeps
   one compact generation without a replay archive. Manual saves require
   `checkpoint:true` and never count as recovery commits. No manual load,
-  trial replacement, `track_distance` or `set_time` in this mode. Flush
-  dirty work before switching scenarios.
+  trial replacement, `track_distance`, `set_time` or `set_weather` in this
+  mode, even before the trial starts. A plan with `progression` gets
+  `cannot open recovery: checkpoint does not support progression` before
+  reserving the slot. Use plain replay instead. Flush dirty work before
+  switching scenarios.
 - `recovery_status` compares `current` with the last acknowledged `target`
   for this trial. `due` means no initial checkpoint yet, or 120 ticks or
   128 accepted orders since commit. Issue `flush_recovery` when due.
