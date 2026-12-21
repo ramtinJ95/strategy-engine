@@ -12,6 +12,10 @@ fn delivery(turned: bool) -> [Value; 2] {
     } else {
         include_str!("../../scenes/grade.jsonl")
     };
+    read_delivery(scene)
+}
+
+fn read_delivery(scene: &str) -> [Value; 2] {
     let mut lines = scene
         .lines()
         .map(|line| serde_json::from_str(line).unwrap());
@@ -722,25 +726,26 @@ fn the_only_door_on_a_deck_can_receive_a_delivery() {
     }
 }
 
+fn compare_bank_probes(s: &mut Session, fresh: &mut Session, points: &[[f64; 3]]) {
+    for &[x, y, z] in points {
+        for probe in [
+            json!({"op":"surface","at":[x,z]}),
+            json!({"op":"sweep","from":[x,6,z],"to":[x,1,z],"size":[0.6,0.6,0.6]}),
+            json!({"op":"shelter","at":[x,2,z]}),
+            json!({"op":"pick","camera":{"target":[x,z],"target_y":y,"yaw":0,"span":10},"pixel":[480,300]}),
+        ] {
+            let expected = send(fresh, probe.clone());
+            assert_eq!(send(s, probe.clone()), expected, "{probe}");
+        }
+    }
+}
+
 fn compare_banks(s: &mut Session, expected: Value) {
     let mut fresh = Session::default();
     send(&mut fresh, expected);
     // Probe both the old and replacement footprints, including the
     // old scene's west bank at [-12,0] after returning to bare ground.
-    for x in [-12, 12, 38, 62] {
-        for probe in [
-            json!({"op":"surface","at":[x,0]}),
-            json!({"op":"sweep","from":[x,6,0],"to":[x,1,0],"size":[0.6,0.6,0.6]}),
-            json!({"op":"shelter","at":[x,2,0]}),
-            json!({"op":"pick","camera":{"target":[x,0],"target_y":5,"yaw":0,"span":10},"pixel":[480,300]}),
-        ] {
-            assert_eq!(
-                send(s, probe.clone()),
-                send(&mut fresh, probe.clone()),
-                "{probe}"
-            );
-        }
-    }
+    compare_bank_probes(s, &mut fresh, &[-12., 12., 38., 62.].map(|x| [x, 5., 0.]));
 }
 
 #[test]
@@ -769,6 +774,104 @@ fn bank_probes_follow_only_committed_layouts() {
         send(&mut s, cmd.clone());
         compare_banks(&mut s, cmd);
     }
+}
+
+// The live edit must agree with loading the finished plan. Try the
+// conflicting edit with the crate halfway across, not in an idle world.
+fn check_bank_edit(
+    s: &mut Session,
+    expected: Value,
+    traffic: Value,
+    points: &[[f64; 3]],
+    refused: Value,
+    reason: &str,
+) {
+    let mut fresh = Session::default();
+    send(&mut fresh, expected);
+    // A replacement road changes the saved plan even where the bank
+    // surface stays exactly the same.
+    assert_eq!(json!(s.world), json!(fresh.world));
+    compare_bank_probes(s, &mut fresh, points);
+    send(s, traffic.clone());
+    let before = send(s, json!({"op":"step","ticks":360}));
+    assert_eq!(before["agents"][0]["level"], "pass");
+    reject(s, refused, reason);
+    assert_eq!(json!(s.world), json!(fresh.world));
+    compare_bank_probes(s, &mut fresh, points);
+    assert_eq!(send(s, json!({"op":"step","ticks":0})), before);
+
+    send(&mut fresh, traffic);
+    let end = send(s, json!({"op":"step","ticks":360}));
+    assert_eq!(end, send(&mut fresh, json!({"op":"step","ticks":720})));
+    assert_eq!(end["agents"][0]["arrived_at"], 720);
+    assert_eq!(end["lanes"][0]["manifest"]["delivered"], 1);
+}
+
+#[test]
+fn bank_probes_follow_relief_edits() {
+    let [mut map, traffic] = scene();
+    // Keep the doors at ±11.5 m but pull the plot setbacks inside
+    // ±17 m. Only the banks reach ±18 m.
+    for (side, x, door) in [("west", -13, "east"), ("east", 13, "west")] {
+        map["plan"]["sites"][side] =
+            json!({"center":[x,0],"size":[3,5],"door":door,"door_angle":90});
+        map["plan"]["spans"]["pass"][format!("{side}_bank")]["length"] = json!(10);
+    }
+    let mut s = Session::default();
+    send(&mut s, map.clone());
+    let mut relief = json!({"seed":73,"peak":4,"half_pass":18});
+    send(&mut s, json!({"op":"relief","plan":relief}));
+    map["plan"]["relief"] = relief.clone();
+    relief["half_pass"] = json!(17);
+    check_bank_edit(
+        &mut s,
+        map,
+        traffic,
+        &[[-17., 5., 3.], [17., 5., 3.], [38., 1.1, 0.]],
+        json!({"op":"relief","plan":relief}),
+        "ungraded relief band",
+    );
+}
+
+#[test]
+fn bank_probes_follow_lane_replacements() {
+    let [mut map, traffic] = scene();
+    let mut s = Session::default();
+    send(&mut s, map.clone());
+    // The 2 m road just touches the bank edge at z=6.
+    let lane = |z: f64| {
+        json!({"op":"road","id":"east_lane","level":"ground",
+        "points":[[9,0],[9.75,0],[9.75,z]]})
+    };
+    send(&mut s, lane(5.));
+    map["plan"]["roads"]["east_lane"]["points"] = lane(5.)["points"].take();
+    check_bank_edit(
+        &mut s,
+        map,
+        traffic,
+        &[[-17., 5., 3.], [9.75, 5., 5.], [17., 5., 3.]],
+        lane(5.01),
+        "bank rim",
+    );
+}
+
+#[test]
+fn bank_probes_follow_stair_moves() {
+    let [mut map, traffic] = read_delivery(include_str!("../../scenes/terrace-rim.jsonl"));
+    let mut s = Session::default();
+    send(&mut s, map.clone());
+    send(&mut s, json!({"op":"move_stairs","x":12}));
+    map["plan"]["terrace"]["stair_x"] = json!(12);
+    // Probe the south bank and both stair footprints. At x=7.75 the
+    // flight clears the roads but violates the span's base clearance.
+    check_bank_edit(
+        &mut s,
+        map,
+        traffic,
+        &[[1., 3.6, 9.], [-12., 2.7, -5.25], [12., 2.7, -5.25]],
+        json!({"op":"move_stairs","x":7.75}),
+        "overlaps raised terrace",
+    );
 }
 
 #[test]
