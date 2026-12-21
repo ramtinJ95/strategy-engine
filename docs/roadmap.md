@@ -572,16 +572,20 @@ Colour approval and the night navigation test remain open.
 - [x] Probe just inside and outside the 2 m traffic guard at 1.99 and 2.01 m past each edge (#168)
 - [x] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the “0.25 m past left” case isolates the left edge (#168)
 - [x] Pin the 1.4 minimum traffic shadow reach at noon on both sides of the 8.968 m submission bound (#168)
-- [ ] Pin literal draw counts with and without the ambient shadow pass, not just their ordering
-- [ ] Check pixel output with a tiny non-zero direct light term at the ambient boundary
+- [x] Pin literal draw counts with and without the ambient shadow pass, not just their ordering (#178)
+- [x] Check pixel output with a tiny non-zero direct light term at the ambient boundary (#178)
+- [ ] Give the lit-minute comparison in `check_faint_key` its own gain bound: 06:01 and 17:59 reach about two sRGB levels before quantization while the 1/1,024 case reaches about half a level, and both share the four-level bound
+- [ ] Assert 9 draws and `last_static.shadow == 0` on the lit-minute redraw with `direct = ZERO`, so the comparison is shown to take the pass-skipping path
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
-- [ ] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits)
+- [x] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits) (#178)
 - [x] Advance resident time on accepted simulation ticks only when a plan opts in (#109)
 - [ ] Commit a clock check to the journal when a refused `step` or `step_census` accepted a nonzero prefix: exporting right after such a refusal leaves the live session ahead of its trace (reachable today only through the test-only `refuse_crew`; same on main before #109)
 - [x] Wrap the four-worker step of `progression_counts_the_accepted_prefix_and_due_retry_once` in `space::assert_split` and compare the progression remainder and fingerprint, as its sibling retry test does (#170)
 - [x] Pin `$defs.Progression` bounds in the schema test (`rate` 1 to 65,535, `remainder` 0 to 3,599) (#170)
-- [ ] Guard `Viewer::show`'s `begin_frame` call on egui pass 0 or test that later passes do not zero the first pass's F4 `step_time`
-- [ ] Refresh the F6 time label on the same paint when a single `+1 N` step crosses a minute
+- [x] Guard `Viewer::show`'s `begin_frame` call on egui pass 0 or test that later passes do not zero the first pass's F4 `step_time` (#173)
+- [x] Refresh the F6 time label on the same paint when a single `+1 N` step crosses a minute (#173)
+- [ ] Refresh the sidebar's `Tick N · M stopped` line on the stepping paint as the TIME heading now is (the heading and the image show tick 1 while the line still says tick 0)
+- [ ] Make the relayout test's `incl step` check distinguish zero from a step under 5 µs (both print `0.00`)
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
 - [x] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one (#93)
 - [x] Check containment against the actual unfitted square so XY alone catches a full padding revert, compare noon matrices bit for bit when padded bounds exceed the camera extent, and pin partial and midnight fits with literal values (#110)
@@ -1068,7 +1072,7 @@ Separate passing benchmarks are not a substitute.
   - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)
   - [x] Follow [grain through dusk](testing.md#follow-grain-through-dusk) at 30 and 144 Hz and check that lifting the mill roof preserves shelter (#166)
   - [ ] In `readiness()`, assert the whole `plan.environment` is `{"minute":1020}` before overwriting it so new fields cannot disappear silently; add `"{hz} Hz, tick {tick}"` to the shadow-direction and headless position assertions
-  - [ ] Run `daylight_first_bread_at_night` with `STRATEGY_WORKERS=1` in the 'What we verify now' graphics selection, or say there that the one-worker whole-viewer comparison only runs from its own section
+  - [x] Run `daylight_first_bread_at_night` with `STRATEGY_WORKERS=1` in the 'What we verify now' graphics selection, or say there that the one-worker whole-viewer comparison only runs from its own section (#178)
 - [ ] Hot reload the Luau delivery controller and reproduce the change on replay and restore
 - [ ] Replay in isolated sessions and compare named ticks and camera stops
 - [ ] Run the performance pass alone on agreed hardware

@@ -150,6 +150,31 @@ fn daylight_ambient_only_keeps_the_stair_boot_at_the_top_edge() {
     assert!(actual == r.readback(&target.output).unwrap());
 }
 
+// Only direct light changes. Allow a few sRGB levels for the faint key
+// and resolve rounding, but no darkening or spill into other channels.
+fn check_faint_key(minute: u16, off: &[u8], on: &[u8], channels: &[usize]) {
+    assert_eq!(off.len(), on.len());
+    let mut brighter = [0usize; 4];
+    for (i, (&a, &b)) in off.iter().zip(on).enumerate() {
+        assert!(
+            (a..=a.saturating_add(4)).contains(&b),
+            "{minute}: byte {i}, {a} → {b}"
+        );
+        brighter[i % 4] += usize::from(b > a);
+    }
+    for (channel, count) in brighter.into_iter().enumerate() {
+        let ok = if channels.contains(&channel) {
+            count >= 1000
+        } else {
+            count == 0
+        };
+        assert!(
+            ok,
+            "{minute}: expected channels {channels:?}, brighter RGBA {brighter:?}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "ambient queue versus a full shadow pass; requires a wgpu adapter"]
 fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
@@ -164,15 +189,40 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
     let target = r.target(c.size);
     let floor = s.world.height_bounds()[0];
     let mut frame = Frame::default();
-    for minute in [299, 300, 330, 360, 361, 1079, 1080, 1110, 1140, 1141] {
+    // Total draws with the caster pass, including the nine eye draws.
+    for (minute, full_draws) in [
+        (299, 19),
+        (300, 19),
+        (330, 19),
+        (360, 21),
+        (361, 21),
+        (1079, 21),
+        (1080, 21),
+        (1110, 21),
+        (1140, 19),
+        (1141, 19),
+    ] {
         s.execute(crate::Command::SetTime { minute }).unwrap();
         s.prepare_frame(&mut frame, c, floor);
         let stats = r.draw(&g, c, &target, None, &frame);
         if matches!(minute, 299 | 361 | 1079 | 1141) {
             assert!(stats.last_static.shadow > 0, "{minute}");
+            assert_eq!(stats.draw_calls, full_draws, "{minute}");
+            // Keep the same sky, direction and walkers: advancing a minute
+            // instead would also change the sky at dawn and dusk.
+            let lit = r.readback(&target.output).unwrap();
+            frame.light.direct = glam::Vec3::ZERO;
+            r.draw(&g, c, &target, None, &frame);
+            check_faint_key(
+                minute,
+                &r.readback(&target.output).unwrap(),
+                &lit,
+                &[0, 1, 2],
+            );
             continue;
         }
         assert_eq!(stats.last_static.shadow, 0, "{minute}");
+        assert_eq!(stats.draw_calls, 9, "{minute}");
         assert_eq!(stats.dynamic_upload_bytes, 144 + 25 * 32, "{minute}");
         let pixels = r.readback(&target.output).unwrap();
         // Force a real shadow pass and caster collection without changing
@@ -184,11 +234,17 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
         control.light.direct = glam::Vec3::Y * 1e-20;
         s.traffic().unwrap().poses(&s.world, &mut control, c, floor);
         let full = r.draw(&g, c, &target, None, &control);
-        assert!(full.last_static.shadow > 0 && full.draw_calls > stats.draw_calls);
+        assert!(full.last_static.shadow > 0, "{minute}");
+        assert_eq!(full.draw_calls, full_draws, "{minute}");
         if matches!(minute, 360 | 1080) {
             assert_eq!(full.dynamic_upload_bytes, 144 + 45 * 32, "{minute}");
         }
         assert!(pixels == r.readback(&target.output).unwrap(), "{minute}");
+        // Still smaller than any authored lit minute, but visible in green.
+        control.light.direct = glam::Vec3::Y / 1024.;
+        let tiny = r.draw(&g, c, &target, None, &control);
+        assert_eq!(tiny.draw_calls, full_draws, "{minute}");
+        check_faint_key(minute, &pixels, &r.readback(&target.output).unwrap(), &[1]);
     }
 }
 

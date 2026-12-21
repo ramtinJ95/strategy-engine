@@ -3543,6 +3543,16 @@ The first arrival takes 690 ticks. A one-walker trial stops there even
 if asked for 3,600. With four walkers the clock keeps running between
 departures because the trial still takes ticks.
 
+Run `cargo test --locked --lib daylight_clock_ -- --ignored --test-threads=1`
+with a graphics adapter to inspect the triggering paint. With **F6** open,
+press **N** or release **+1 N**. Tick 1 shows 10:00, not 09:59, before
+the driver's next repaint. With **F4** and **Play** on, a second layout
+pass at tick 1 keeps the first pass's exact step time once. The next
+paint at the same virtual time has no step to report.
+When a daylight preset, the **±1m** buttons or the slider changes the time,
+the heading now shows the new time rather than the old one on that same
+paint; protocol replies never end on that paint.
+
 Only `step` and `step_census` contribute, including those issued by Play
 and single-step. No trial, no ticks. Pausing, closing the program, reads,
 captures and rejected commands add nothing. Replacing a trial preserves
@@ -3572,8 +3582,9 @@ in by 20:00. Night (22:00) uses option B: ambient floor (.085,.108,.150),
 moon (.16,.19,.23), elevation 53°, azimuth 46° from +Z towards +X.
 Reverse the sequence from 04:00, with the morning azimuth and Dawn at
 07:00. Check all 1,440 minute transitions, including midnight: ≤.00384
-direct and ≤.00189 ambient per channel, ≤.38° turn when lit, ≤3.6° when
-both keys are zero. No second pass, map or local light.
+direct and ≤.0018 ambient per channel, ≤.38° turn when lit, ≤3.6° when
+both keys are zero. Morning blue has the steepest ambient change:
+(.58 − .15) / 240 ≈ .001792 per minute. No second pass, map or local light.
 
 ```sh
 {
@@ -3620,6 +3631,15 @@ The shadow pass returns at 19:01. Run
 `cargo test --locked --lib daylight_ambient_only -- --include-ignored --test-threads=1`
 to check both turns. A nonzero green key too small to affect sky colour
 forces the full pass for a byte comparison of the resolved image.
+
+At 320 × 200 the eye takes 9 draws. With the forced pass, expect 19
+total at 05:00, 05:30 and 19:00, and 21 at 06:00, 18:00 and 18:30.
+The test also pins 19 draws at 04:59 and 19:01 and 21 at 06:01 and 17:59.
+Raise only the direct green term from zero to 1/1,024: at least 1,000
+pixels must brighten in green alone. At 04:59, 06:01, 17:59 and 19:01,
+compare the scheduled key with the same frame and direct light removed.
+Require at least 1,000 brighter pixels per RGB channel. Neither comparison
+allows darkening or a gain above four sRGB levels (two observed on Metal).
 
 Check the traffic guard without a GPU:
 
@@ -6043,6 +6063,12 @@ The graphics suite compares culled and uncropped draws, incremental and
 fresh uploads, streamed and complete regions, shadows, walker motion,
 orbit, routing and editor replies.
 It doesn't benchmark a hardware GPU or replace the full graphics run.
+
+The `daylight` filter runs `daylight_first_bread_at_night` but doesn't
+set the engine worker limit. `--test-threads=1` serializes tests, not
+workers. Only the [first bread replay](#match-the-first-bread-credit-at-night)
+explicitly runs with `STRATEGY_WORKERS=1` to compare the whole viewer PNG:
+the sidebar's worker count can vary with a pool. Both modes compare the scene.
 
 ```sh
 cargo fmt --check

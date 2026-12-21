@@ -41,7 +41,7 @@ impl Input {
     }
 }
 
-fn button(pos: Pos2, pressed: bool) -> Event {
+pub(super) fn button(pos: Pos2, pressed: bool) -> Event {
     Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -49,7 +49,7 @@ fn button(pos: Pos2, pressed: bool) -> Event {
         modifiers: Modifiers::NONE,
     }
 }
-fn key(key: Key) -> Event {
+pub(super) fn key(key: Key) -> Event {
     Event::Key {
         key,
         physical_key: None,
