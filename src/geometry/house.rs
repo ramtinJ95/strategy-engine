@@ -61,6 +61,11 @@ pub(super) fn bays(length: f32) -> u32 {
 }
 
 impl Site {
+    pub(crate) fn bakery(&self) -> bool {
+        self.construction
+            .is_some_and(|c| c.archetype == crate::Archetype::Bakery)
+    }
+
     pub(crate) fn watermill(&self) -> bool {
         self.construction
             .is_some_and(|c| c.archetype == crate::Archetype::Watermill)
@@ -159,15 +164,11 @@ impl Model {
                         flanks,
                     },
                 );
+                if wheel_end.is_some() || site.bakery() {
+                    m.stone_plinth(n, length, across, entrance.then_some(opening));
+                }
                 if let Some(end) = wheel_end {
-                    m.mill_bays(
-                        n,
-                        length,
-                        across,
-                        wall,
-                        entrance.then_some(opening),
-                        n == end,
-                    );
+                    m.mill_bays(n, length, across, wall, entrance, n == end);
                 }
             }
             if let Some(end) = wheel_end {
@@ -238,6 +239,8 @@ impl Model {
             }
             if site.watermill() {
                 m.mill_roof(&frame, tile);
+            } else if site.bakery() {
+                m.oven_stacks(&frame, front);
             } else if let Some(back) = hearth
                 && site.landmark.is_none()
             {

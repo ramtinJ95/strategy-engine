@@ -316,12 +316,14 @@ impl Session {
             if !site.construction.is_some_and(|c| {
                 matches!(
                     c.archetype,
-                    crate::Archetype::House | crate::Archetype::Watermill
+                    crate::Archetype::House
+                        | crate::Archetype::Watermill
+                        | crate::Archetype::Bakery
                 )
             }) || site.landmark.is_some()
             {
                 return Err(
-                    "support fixture requires a fitted house or watermill without a landmark"
+                    "support fixture requires a fitted house, watermill or bakery without a landmark"
                         .into(),
                 );
             }

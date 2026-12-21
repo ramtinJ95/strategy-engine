@@ -48,6 +48,7 @@ pub enum Archetype {
     Mill,
     Watermill,
     Store,
+    Bakery,
 }
 
 /// Space reserved above the plot for trees and future attachments.
@@ -144,6 +145,7 @@ pub(crate) struct BuildingKit {
     house: Building,
     mill: Building,
     watermill: Building,
+    bakery: Building,
     store: Building,
 }
 
@@ -217,6 +219,7 @@ impl BuildingKit {
             ("house", &kit.house),
             ("mill", &kit.mill),
             ("watermill", &kit.watermill),
+            ("bakery", &kit.bakery),
             ("store", &kit.store),
         ] {
             for (field, [min, max], lo, hi) in [
@@ -278,6 +281,7 @@ impl BuildingKit {
             Archetype::House => &self.house,
             Archetype::Mill => &self.mill,
             Archetype::Watermill => &self.watermill,
+            Archetype::Bakery => &self.bakery,
             Archetype::Store => &self.store,
         };
         let roll = &mut Stream::new(seed, 0);
@@ -325,6 +329,9 @@ impl BuildingKit {
             }
         };
         let rise = site.roof_rise.ok_or("kit requires roof_rise")?;
+        if c.archetype == Archetype::Bakery && site.landmark.is_some() {
+            return Err("bakery stacks already occupy the roof".into());
+        }
         if c.archetype == Archetype::Watermill
             && (wall < 4. || rise < 1.5 || c.roof != Roof::Gable || site.landmark.is_some())
         {

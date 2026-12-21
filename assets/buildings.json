@@ -25,6 +25,14 @@
     "plaster": ["sage"],
     "tiles": ["slate"]
   },
+  "bakery": {
+    "wall_cm": [315, 355], "rise_cm": [155, 195],
+    "roofs": ["hip"],
+    "front_bays": ["window"],
+    "side_bays": ["slit", "window"],
+    "plaster": ["lime", "ochre"],
+    "tiles": ["tile"]
+  },
   "watermill": {
     "wall_cm": [410, 460], "rise_cm": [215, 260],
     "roofs": ["gable"],
