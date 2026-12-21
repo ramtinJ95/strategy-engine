@@ -460,10 +460,8 @@ fn walker_budget_and_visible_order() {
                 (delta - Vec2::new(458., 370.)).max_element()
                     <= (2. + 1.4 * (p.y + 1.)) * 916. / span
             });
-        let mut centers: Vec<_> = expected.collect();
-        if loaded > 0 {
-            centers.rotate_left(1);
-        }
+        // The bare walk is the first run, so here runs keep agent order.
+        let centers: Vec<_> = expected.collect();
         assert_eq!(centers.len(), n);
         for (walker, p) in frame.walkers.iter().zip(centers) {
             assert_eq!(
