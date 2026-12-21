@@ -2,7 +2,10 @@
 //! continuous collision. Fixed diagonal (NW to SE), one metre per cell.
 //! Save only the generating parameters, bench and retained fill rectangles.
 mod crest;
+mod earthwork;
 mod fill;
+pub(crate) use earthwork::CART_GRADE;
+pub use earthwork::Earthwork;
 pub use fill::Fill;
 
 use super::{
@@ -768,7 +771,7 @@ impl Field {
             let profile = self.profile(knots, 0.)?;
             for leg in profile.windows(2) {
                 let d = leg[1] - leg[0];
-                if d.y.abs() > 0.10 * d.xz().length() + 1e-10 {
+                if d.y.abs() > CART_GRADE * d.xz().length() + 1e-10 {
                     return Err(format!(
                         "cart road exceeds 10% grade near [{:.1},{:.1}]",
                         leg[0].x, leg[0].z
@@ -1127,6 +1130,7 @@ impl World {
         if let Some(bench) = bench {
             terrain.grade(bench)?;
         }
+        terrain.dig(&self.roads)?;
         for (id, road) in &self.roads {
             if let crate::Road::Native {
                 native_width, cart, ..
@@ -1139,7 +1143,11 @@ impl World {
                 return Err("relief would intersect a road".into());
             }
         }
-        if let Some((id, _)) = self.sites.iter().find(|(_, s)| terrain.conflicts(s)) {
+        if let Some((id, _)) = self
+            .sites
+            .iter()
+            .find(|(_, s)| terrain.conflicts(s, &self.roads))
+        {
             return Err(format!("relief would intersect site {id}"));
         }
 

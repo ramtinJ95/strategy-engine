@@ -47,8 +47,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, Bench, CalmReach, Crossing, Fill, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
-    SpanOrientation, Spillway, Support, Terrace, Water,
+    Bank, Bench, CalmReach, Crossing, Earthwork, Fill, GradeContact, Hydrology, NorthSouthBank,
+    Relief, Span, SpanOrientation, Spillway, Support, Terrace, Water,
 };
 use traffic::{Flow, Traffic};
 
@@ -102,6 +102,9 @@ pub enum Command {
         /// "ground", a span ID, or "native" for a 1.2 m cart road on relief (10% max grade).
         level: Option<String>,
         points: Vec<[f64; 2]>,
+        /// Cut and fill a bed for a native cart road within these limits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        earthwork: Option<Earthwork>,
     },
     /// Legacy straight foot road on relief. Use road with level "native" for carts.
     NativeRoad {
@@ -810,6 +813,19 @@ impl World {
         points: Vec<DVec2>,
         native: Option<(f64, bool)>,
     ) -> Result<(), String> {
+        self.place_bed(id, level, points, native, None)
+    }
+
+    // A road with earthwork reshapes the ground, so its edits re-derive
+    // the whole land from the base and refit every road and site.
+    fn place_bed(
+        &mut self,
+        id: String,
+        level: Option<String>,
+        points: Vec<DVec2>,
+        native: Option<(f64, bool)>,
+        earthwork: Option<Earthwork>,
+    ) -> Result<(), String> {
         validate_id(&id)?;
         if self.spans.contains_key(&id) {
             return Err("id already used by a span".into());
@@ -842,9 +858,18 @@ impl World {
                 level.as_deref()
             },
         )?;
+        if let Some(limits) = earthwork {
+            if native != Some((routes::CART_WIDTH, true)) {
+                return Err("earthwork requires a native cart road".into());
+            }
+            limits.check()?;
+        }
+        let reshape = earthwork.is_some() || self.roads.get(&id).is_some_and(Road::shapes_ground);
         if let Some((width, cart)) = native {
             let field = self.relief.as_ref().ok_or("native road requires relief")?;
-            field.check_native(&points, width, cart)?;
+            if !reshape {
+                field.check_native(&points, width, cart)?;
+            }
             if self.bank_at(points[0]).is_some() {
                 return Err("native road cannot lie on a span bank".into());
             }
@@ -872,11 +897,24 @@ impl World {
                 points,
                 native_width,
                 cart,
+                earthwork,
             },
             None => self.polyline(level, points),
         };
-        self.roads.insert(id, road);
+        if reshape {
+            let mut next = self.clone();
+            next.roads.insert(id, road);
+            next.reshape()?;
+            *self = next;
+        } else {
+            self.roads.insert(id, road);
+        }
         Ok(())
+    }
+
+    fn reshape(&mut self) -> Result<(), String> {
+        let plan = self.relief.as_ref().ok_or("earthwork requires relief")?.plan;
+        self.set_terrain(plan, self.hydrology)
     }
 
     fn check_gate_road(&self, id: &str) -> Result<(), String> {
@@ -895,10 +933,20 @@ impl World {
         if self.sites.contains_key(id) {
             return self.edit_site(id.to_owned(), None);
         }
-        if self.roads.remove(id).is_none() {
-            return Err("unknown id".into());
+        match self.roads.get(id) {
+            None => Err("unknown id".into()),
+            Some(road) if road.shapes_ground() => {
+                let mut next = self.clone();
+                next.roads.remove(id);
+                next.reshape()?;
+                *self = next;
+                Ok(())
+            }
+            Some(_) => {
+                self.roads.remove(id);
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
@@ -1109,7 +1157,7 @@ impl World {
         if self.spans.values().any(|r| r.conflicts(site)) {
             return Err("site too close to a span edge, crossing or stairs".into());
         }
-        if self.relief.as_ref().is_some_and(|f| f.conflicts(site)) {
+        if self.relief.as_ref().is_some_and(|f| f.conflicts(site, &self.roads)) {
             return Err("rigid plots require level ground outside the relief bands".into());
         }
         if self
@@ -1325,18 +1373,23 @@ impl Session {
                 } else if plan.hydrology.is_some() {
                     return Err("hydrology requires relief".into());
                 }
-                for (id, road) in plan.roads {
-                    let (level, points, width) = match road {
-                        Road::Plain(points) => (None, points, None),
-                        Road::On { level, points } => (Some(level), points, None),
+                // Beds first: every other road is then checked on the final
+                // ground, whatever order the exported layout was built in.
+                let (beds, rest): (Vec<_>, Vec<_>) =
+                    plan.roads.into_iter().partition(|(_, r)| r.shapes_ground());
+                for (id, road) in beds.into_iter().chain(rest) {
+                    let (level, points, width, earthwork) = match road {
+                        Road::Plain(points) => (None, points, None, None),
+                        Road::On { level, points } => (Some(level), points, None, None),
                         Road::Native {
                             native_width,
                             cart,
                             points,
-                        } => (None, points, Some((native_width, cart))),
+                            earthwork,
+                        } => (None, points, Some((native_width, cart)), earthwork),
                     };
                     next.world
-                        .place_road(id.clone(), level, points, width)
+                        .place_bed(id.clone(), level, points, width, earthwork)
                         .map_err(|e| format!("road {id}: {e}"))?;
                 }
                 for (id, site) in plan.sites {

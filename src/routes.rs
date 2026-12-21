@@ -35,6 +35,9 @@ pub enum Road {
         cart: bool,
         #[schemars(with = "Vec<[f64; 2]>")]
         points: Vec<DVec2>,
+        /// Cut-and-fill bed limits. Without them the ribbon follows the ground.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        earthwork: Option<crate::Earthwork>,
     },
 }
 
@@ -49,6 +52,16 @@ impl std::ops::Deref for Road {
 }
 
 impl Road {
+    pub(crate) fn shapes_ground(&self) -> bool {
+        matches!(
+            self,
+            Self::Native {
+                earthwork: Some(_),
+                ..
+            }
+        )
+    }
+
     pub fn level(&self) -> &str {
         match self {
             Self::Plain(_) | Self::Native { .. } => GROUND,
@@ -496,12 +509,26 @@ impl crate::Relief {
             .any(|p| bounds.iter().any(|b| b.cuts(p[0], p[1])))
     }
 
-    pub(crate) fn conflicts(self, site: &Site, bench: Option<crate::Bench>) -> bool {
+    // Rigid plots need level ground: outside the ungraded bands and clear
+    // of the ground any road bed may reshape, whatever this seed's ground.
+    pub(crate) fn conflicts(
+        self,
+        site: &Site,
+        bench: Option<crate::Bench>,
+        roads: &BTreeMap<String, Road>,
+    ) -> bool {
+        let parcel = site.parcel(2.);
         (site.prop.is_none() || site.defence())
-            && self
-                .ungraded(bench, 0.)
-                .iter()
-                .any(|b| b.crowds(site.parcel(2.)))
+            && (self.ungraded(bench, 0.).iter().any(|b| b.crowds(parcel))
+                || roads.values().any(|road| match road {
+                    Road::Native {
+                        native_width,
+                        points,
+                        earthwork: Some(e),
+                        ..
+                    } => e.crowds(points, *native_width, parcel),
+                    _ => false,
+                }))
     }
 }
 
@@ -510,8 +537,8 @@ impl crate::terrain::Field {
         self.plan.blocks_road(points, self.bench)
     }
 
-    pub(crate) fn conflicts(&self, site: &Site) -> bool {
-        self.plan.conflicts(site, self.bench)
+    pub(crate) fn conflicts(&self, site: &Site, roads: &BTreeMap<String, Road>) -> bool {
+        self.plan.conflicts(site, self.bench, roads)
     }
 }
 
