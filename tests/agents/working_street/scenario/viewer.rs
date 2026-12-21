@@ -271,9 +271,11 @@ fn compact_viewer_frames_resume_slot_on_the_working_street() {
         assert_eq!(direct["checkpoint"], direct["target"]);
         stop(&mut view, &mut agent, &mut live, 0, &direct);
         view.ok(play.clone());
-        let disabled = view.ok(reload);
-        assert_eq!(disabled["playing"], true);
-        assert!(disabled["editor_error"].is_null());
+        // Reload is disabled while playing: the click is refused, not lost.
+        view.refusal(reload, "disabled");
+        let playing = view.ok(json!({"op":"observe"}));
+        assert_eq!(playing["playing"], true);
+        assert!(playing["editor_error"].is_null());
         view.ok(json!({"op":"advance","frames":hz/2}));
         view.ok(play);
         stop(&mut view, &mut agent, &mut live, 30, &direct);
