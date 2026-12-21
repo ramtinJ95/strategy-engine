@@ -316,6 +316,30 @@ jq -se 'all(.[]; .editor_error == null) and
    any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/bread.jsonl
 ```
 
+### Close the pass during a streamed delivery
+
+Start **Make bread** and press **P**. **Close pass** initially refuses
+because the pass is the only road. Click **Build bypass**, then **Close pass**
+before the carriers reach the fork. **Reopen pass** lets new trips take
+the direct road without turning carriers around. **Clear** keeps both the
+bypass and the pass setting for the next delivery, not for the next session.
+
+The [closure trace](../tests/traces/streamed-closure.jsonl) builds and closes
+from the ridge. Capture 4 shows both carriers on the bypass after the camera
+returns. Capture 6 shows them returning empty on the reopened pass.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-closure.jsonl > target/closure.jsonl
+jq -se 'all(.[]; .editor_error == null) and
+  ([.[] | select(.png_base64)] |
+   (.[0].roads.last_closure.stranded[0].tickets | length) == 2 and
+   .[1].regions.requested[0] > 144 and .[1].roads.last_closure.rerouted[0].ids == [0,1] and
+   .[2].regions.pins == [[3,3],[3,4]] and .[3].roads.closed_road == "pass" and
+   .[4].roads.closed_road == null and .[4].roads.last_closure.past_fork[0].ids == [0,1] and
+   .[-1].traffic.status == "complete" and
+   any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/closure.jsonl
+```
+
 ### Cross three kilometres
 
 For work specifically on scale, substitute [long-range](../scenes/long-range.jsonl)
@@ -444,7 +468,7 @@ bridge → Release convoy**. This changes one leg, not the road. The
 [driver trace](../tests/traces/diversion.jsonl) also shows that holding a
 convoy doesn't pause the clock.
 
-For a **live road closure**, use an unrecorded resident session. This
+For a **live road closure** in the resident CLI, use an unrecorded session. This
 [trace](../tests/traces/live-closure.jsonl) closes and reopens the authored
 road called `bridge`. Look for carriers rerouted before the fork and others
 already committed. This isn't yet a clickable bridge over water.

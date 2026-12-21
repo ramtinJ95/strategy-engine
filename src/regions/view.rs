@@ -1,19 +1,22 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
-use super::{Action, Cache, Key, Renderer, SIDE, Scene, physical::Request, start, worker::Setup};
-use crate::{Camera, Trial, render::Frame, traffic::Traffic};
+use super::{Action, Cache, Key, Renderer, SIDE, Scene, physical::Bypass, start, worker::Delivery};
+use crate::{Camera, ClosureAction, Road, RoadClosure, Trial, render::Frame, traffic::Traffic};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use serde::Serialize;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-// Six carriers (current and upcoming regions) plus the mill and bakery.
-// Check the worst case before dispatch; only pin distinct active pages.
-const MAX_LIVE_PINS: usize = 2 * 6 + 2;
-pub(crate) const MAX_MISSING: usize = {
-    // `follow` clamps prefetch with `.min(limit)` before calling `focus`:
-    // at most two rings around the camera cell plus independent actor pins.
-    assert!(super::PREFETCH_LIMIT < (2 * SIDE) as f32);
-    5 * 5 + MAX_LIVE_PINS
-};
+pub(crate) enum RoadEdit {
+    BuildBypass,
+    Pass(ClosureAction),
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct Roads {
+    pub bypass: Option<Road>,
+    pub closed_road: Option<String>,
+    pub last_closure: Option<RoadClosure>,
+    pub closure_tick: Option<u64>,
+}
 
 #[derive(Serialize)]
 pub(crate) struct Status {
@@ -40,7 +43,10 @@ pub(crate) struct Status {
 // the storage owner compiles the loaded and empty legs alongside camera jobs.
 pub(crate) struct Live {
     pub cache: Cache,
-    pending: Option<Receiver<Setup>>,
+    pending: Option<Receiver<Delivery>>,
+    profiles: Option<Result<Bypass, String>>,
+    publish_road: bool,
+    pub roads: Roads,
     pub error: Option<String>,
 }
 
@@ -50,6 +56,9 @@ impl Live {
         Self {
             cache,
             pending: None,
+            profiles: None,
+            publish_road: false,
+            roads: Roads::default(),
             error: None,
         }
     }
@@ -75,21 +84,19 @@ impl Live {
         }
         match action {
             Action::Supply { plan } => {
-                // Current and upcoming pages per carrier, plus each workstation.
-                let carriers: usize = plan.crews.iter().map(|c| usize::from(c.count)).sum();
-                if 2 * carriers + plan.production.len() > MAX_LIVE_PINS {
-                    return Err("delivery exceeds the actor pin budget".into());
-                }
-                self.pending = Some(
-                    self.cache
-                        .worker
-                        .request_setup(self.cache.revision, Request::Supply(plan))?,
-                );
+                self.pending = Some(self.cache.worker.dispatch(
+                    self.cache.revision,
+                    plan,
+                    self.roads.closed_road.is_some(),
+                )?);
             }
-            Action::Step { .. }
-            | Action::ClearMotion {}
-            | Action::Restock { .. }
-            | Action::Reorder { .. } => {
+            Action::ClearMotion {} => {
+                self.cache.execute(action, None)?;
+                self.profiles = None;
+                self.roads.last_closure = None;
+                self.roads.closure_tick = None;
+            }
+            Action::Step { .. } | Action::Restock { .. } | Action::Reorder { .. } => {
                 self.cache.execute(action, None)?;
             }
             _ => return Err("unsupported viewer action".into()),
@@ -97,10 +104,86 @@ impl Live {
         Ok(())
     }
 
+    pub fn edit(&mut self, edit: RoadEdit) -> Result<(), String> {
+        if self.preparing() {
+            return Err("preparing delivery".into());
+        }
+        let profiles = || {
+            self.profiles
+                .as_ref()
+                .ok_or("start a delivery first")?
+                .as_ref()
+                .map_err(Clone::clone)
+        };
+        match edit {
+            RoadEdit::BuildBypass => {
+                if self.roads.bypass.is_some() {
+                    return Err("bypass already built".into());
+                }
+                self.roads.bypass = Some(profiles()?.road.clone());
+                self.publish_road = true;
+                self.roads.last_closure = None;
+                self.roads.closure_tick = None;
+            }
+            RoadEdit::Pass(action) => {
+                let nav = self.cache.worker.navigation()?;
+                if self.profiles.is_none() && self.roads.bypass.is_none() {
+                    return Err("start a delivery first".into());
+                }
+                self.roads.last_closure = Some(RoadClosure::apply(
+                    self.cache.prepared.as_mut().map(|p| &mut p.trial),
+                    &mut self.roads.closed_road,
+                    nav.roads().any(|(id, _)| id == "pass"),
+                    "pass".into(),
+                    action,
+                    |traffic, closed, reply| {
+                        traffic.migrate(closed, reply, |leg, avoid| {
+                            if avoid.is_some() {
+                                return Err("per-crew road avoidance is unavailable".into());
+                            }
+                            if closed.is_some() && self.roads.bypass.is_none() {
+                                return Err("no other road; build a bypass first".into());
+                            }
+                            profiles()?.resolve(leg, closed.is_some())
+                        });
+                    },
+                )?);
+                self.roads.closure_tick = self.cache.delivery().map(|t| t.tick);
+            }
+        }
+        Ok(())
+    }
+
+    // Road ribbons, like the original pass, outlive the camera window.
+    pub fn upload_road(
+        &mut self,
+        renderer: &Renderer,
+        bytes: Option<&mut u64>,
+    ) -> Result<bool, String> {
+        if !self.publish_road {
+            return Ok(false);
+        }
+        let road = self.roads.bypass.as_ref().expect("pending road");
+        let mut pages = renderer.region_base(&[road.to_vec()], &[], None)?;
+        if let Some(bytes) = bytes {
+            *bytes += pages.iter().map(super::Page::bytes).sum::<u64>();
+        }
+        let ribbon = pages.pop().expect("base includes ribbons");
+        self.cache.window.upload = crate::render::StaticUpload {
+            ribbon_bytes: ribbon.bytes(),
+            ..Default::default()
+        };
+        // The fixed pages start with the datum, then the pass and paths.
+        // Match the resident road ID order at coplanar joins: bypass, pass.
+        self.cache.window.fixed.insert(1, ribbon);
+        self.publish_road = false;
+        Ok(true)
+    }
+
     pub fn poll(&mut self) {
         let Some(rx) = &self.pending else { return };
         let result = match rx.try_recv() {
-            Ok((result, _)) => result,
+            Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(e) => Err(e.to_string()),
         };
@@ -110,7 +193,7 @@ impl Live {
     // Only the explicit settle barrier waits; normal paints use poll.
     pub fn stage(&mut self, deadline: std::time::Instant) -> Result<(), String> {
         if let Some(rx) = &self.pending {
-            let (result, _) = rx
+            let result = rx
                 .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                 .map_err(|e| format!("waiting for delivery: {e}"))?;
             self.finish(result);
@@ -118,10 +201,13 @@ impl Live {
         self.cache.worker.stage(Some(deadline))
     }
 
-    fn finish(&mut self, result: Result<super::physical::Prepared, String>) {
+    fn finish(&mut self, result: Delivery) {
         self.pending = None;
         match result {
-            Ok(prepared) => self.cache.prepared = Some(prepared),
+            Ok(dispatch) => {
+                self.cache.prepared = Some(dispatch.prepared);
+                self.profiles = Some(dispatch.bypass);
+            }
             Err(error) => self.error = Some(error),
         }
     }

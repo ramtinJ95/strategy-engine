@@ -39,6 +39,7 @@ fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub(super) struct Entrance {
     side: Side,
     disconnected: bool,
@@ -82,6 +83,23 @@ impl crate::network::Routing<'static> for Navigation {
 }
 
 impl Navigation {
+    // Admission changes the road graph, never the existing door approaches.
+    #[cfg(feature = "viewer")]
+    pub(super) fn with_bypass_only(&self, bypass: Road) -> Result<Self> {
+        let inputs = Inputs {
+            roads: vec![bypass],
+            terrace: None,
+            spans: Vec::new(),
+        };
+        let graph = Network::build(&inputs, |_| GROUND)?;
+        Ok(Self {
+            graph,
+            inputs,
+            road_ids: vec!["bypass".into()],
+            paths: self.paths.clone(),
+        })
+    }
+
     pub fn roads(&self) -> impl Iterator<Item = (&str, &Road)> {
         self.road_ids
             .iter()

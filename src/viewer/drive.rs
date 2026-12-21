@@ -134,6 +134,8 @@ struct View<'a> {
     camera: Option<Camera>,
     #[serde(skip_serializing_if = "Option::is_none")]
     regions: Option<&'a crate::regions::view::Status>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    roads: Option<&'a crate::regions::view::Roads>,
     selected: Option<&'a str>,
     cutaway: Option<&'a str>,
     playing: bool,
@@ -525,6 +527,10 @@ impl Driver {
                 viewport: [self.viewport.min.into(), self.viewport.max.into()],
                 camera,
                 regions,
+                roads: match &v.mode {
+                    Mode::Survey(s) => Some(&s.live.roads),
+                    Mode::Edit(_) => None,
+                },
                 selected: edit.and_then(|w| w.editor.selected.as_deref()),
                 cutaway: edit.and_then(|w| w.editor.cutaway.as_deref()),
                 playing,
@@ -734,6 +740,7 @@ fn view_without_a_slot_omits_saved() {
         viewport: [[0.; 2]; 2],
         camera: Some(Camera::default()),
         regions: None,
+        roads: None,
         selected: None,
         cutaway: None,
         playing: false,
