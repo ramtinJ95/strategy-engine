@@ -2092,8 +2092,18 @@ mod drive {
         assert_eq!(f[0]["world"]["relief"]["seed"], 73);
         assert!(f[3]["camera"]["span"].as_f64().unwrap() > 100.);
         assert_eq!(f[5]["world"]["relief"]["seed"], 74);
-        assert_eq!(f[5]["world"]["sites"], f[0]["world"]["sites"]);
         assert_eq!(f[5]["world"]["roads"], f[0]["world"]["roads"]);
+        // New ridges keep every authored site; generated cover replants.
+        let slots = f[0]["world"]["cover"]["slots"].as_object().unwrap();
+        let sites = |i: usize, cover: bool| {
+            let all = f[i]["world"]["sites"].as_object().unwrap();
+            all.iter()
+                .filter(|(id, _)| slots.contains_key(*id) == cover)
+                .map(|(id, site)| (id.clone(), site.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sites(5, false), sites(0, false));
+        assert_ne!(sites(5, true), sites(0, true));
         assert_eq!(f[8]["world"], f[0]["world"]);
         let [original, reroll, restored] = [3, 5, 8].map(|i| decode_png(&f[i], [1160, 740]));
         let canvas = |img: &[u8]| {

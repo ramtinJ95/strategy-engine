@@ -1,5 +1,6 @@
 //! A private, offscreen host for the real viewer. Input enters through egui;
-//! named numeric drafts share the sidebar handler. Only the viewer can commit.
+//! named numeric drafts and view controls share the sidebar handler.
+//! Only the viewer can commit.
 #[cfg(test)]
 use super::open;
 use super::{BuiltinScene, Input, Mode, Source, Viewer, WINDOW_SIZE};
@@ -18,6 +19,9 @@ use std::path::Path;
 pub enum Action {
     /// Switch the built-in scene without advancing either clock.
     Scene { scene: BuiltinScene },
+    /// Apply one view control to the shown scene through the sidebar's handler.
+    /// A refusal appears as editor_error and leaves the scene unchanged.
+    Control(super::Control),
     /// Begin a fresh CPU recording without repainting.
     ProfileStart {},
     /// Read retained paints with a serial greater than after (default zero).
@@ -154,6 +158,8 @@ struct View<'a> {
     roads: Option<&'a crate::regions::view::Roads>,
     selected: Option<&'a str>,
     cutaway: Option<&'a str>,
+    /// The shown scene's civil minute.
+    minute: u16,
     playing: bool,
     profiler: bool,
     editor_error: Option<&'a str>,
@@ -446,6 +452,10 @@ impl Driver {
                 self.viewer.select_scene(scene)?;
                 self.paint(vec![])?;
             }
+            Action::Control(control) => {
+                super::controls::run(self.viewer.mode.stage(), control);
+                self.paint(vec![])?;
+            }
             Action::Observe {} | Action::Inspect {} => {}
             Action::GpuStatus {} => gpu = Some(&self.probes),
             Action::ReplayState {} => {
@@ -602,8 +612,9 @@ impl Driver {
                     Mode::Survey(s) => Some(&s.live.roads),
                     Mode::Edit(_) => None,
                 },
-                selected: edit.and_then(|w| w.editor.selected.as_deref()),
-                cutaway: edit.and_then(|w| w.editor.cutaway.as_deref()),
+                selected: v.mode.shown().selected(),
+                cutaway: v.mode.shown().cutaway(),
+                minute: v.mode.shown().environment().minute(),
                 playing,
                 profiler: v.profiler.enabled(),
                 editor_error,
@@ -863,6 +874,7 @@ fn view_without_a_slot_omits_saved() {
         roads: None,
         selected: None,
         cutaway: None,
+        minute: crate::Environment::NOON,
         playing: false,
         profiler: false,
         editor_error: None,

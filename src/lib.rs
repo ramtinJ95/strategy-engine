@@ -535,6 +535,17 @@ fn check_step_ticks(ticks: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// One rule for every scene: only a building or tower with a closed roof can lift it.
+pub(crate) fn check_roof_lift(id: &str, site: Option<&Site>) -> Result<(), String> {
+    let Some(site) = site.filter(|s| s.supports_cutaway()) else {
+        return Err(format!("cutaway requires a building: {id}"));
+    };
+    if site.open_roof() {
+        return Err(format!("no roof to lift: {id}"));
+    }
+    Ok(())
+}
+
 fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
     check_step_ticks(ticks)?;
     trial.ok_or_else(|| "start a travel or traffic trial first".into())
@@ -1145,18 +1156,12 @@ impl World {
     }
 
     fn validate_cutaway(&self, id: Option<&str>) -> Result<(), String> {
-        if id.is_some_and(|id| self.spans.contains_key(id)) {
-            return Ok(());
-        }
-        if let Some(id) = id {
-            let Some(site) = self.sites.get(id).filter(|s| s.supports_cutaway()) else {
-                return Err(format!("cutaway requires a building: {id}"));
-            };
-            if site.open_roof() {
-                return Err(format!("no roof to lift: {id}"));
+        match id {
+            Some(id) if !self.spans.contains_key(id) => {
+                check_roof_lift(id, self.sites.get(id).map(|s| &s.plan))
             }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     // The camera must already be resolved: PickCamera::ray unwraps tilt.
@@ -1279,15 +1284,18 @@ impl Session {
         self.apply(command)
     }
 
-    /// The layer rule: an edit to land, water or an authored place lifts
-    /// the generated cover, applies, and plants the cover again, so the
-    /// committed world is always its layers evaluated in order.
-    fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
+    /// The layer rule: the world is always its layers evaluated in order.
+    /// An edit to land, water or an authored place lifts the generated
+    /// cover, applies, and plants the cover again. An imported plan is
+    /// evaluated the same way, so it equals the world its edits produce,
+    /// and a candidate preview runs this very path on a scratch session.
+    pub(crate) fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
         let named = match &command {
             Command::Site { id, .. } | Command::Vary { id, .. } | Command::Remove { id } => {
                 Some(id.clone())
             }
-            Command::Relief { .. }
+            Command::Map { .. }
+            | Command::Relief { .. }
             | Command::Terrain { .. }
             | Command::Hydrology { .. }
             | Command::MoveStairs { .. }
@@ -1296,12 +1304,18 @@ impl Session {
             | Command::Wall { .. } => None,
             _ => return self.apply_edit(command),
         };
-        if self.world.cover.is_none() {
+        let import = matches!(command, Command::Map { .. });
+        if self.world.cover.is_none() && !import {
             return self.apply_edit(command);
         }
         let before = self.world.clone();
         self.world.lift_cover(named.as_deref());
         let applied = self.apply_edit(command).map(|_| ());
+        // A plan arrives with its cover standing where it was saved; a
+        // slot whose site was edited in the file is authored now.
+        if import && applied.is_ok() {
+            self.world.lift_cover(None);
+        }
         if let Err(reason) = applied.and_then(|()| self.world.plant_cover()) {
             self.world = before;
             return Err(reason);
