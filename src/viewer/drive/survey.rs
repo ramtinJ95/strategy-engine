@@ -266,6 +266,84 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
     std::fs::remove_file(path).unwrap();
 }
 
+#[test]
+#[ignore = "default launch, streamed production while the camera is away; requires a wgpu adapter"]
+fn default_valley_finishes_the_bread_order_with_the_camera_away() {
+    use crate::traffic::TrafficStatus::{Complete, Running, Shortage};
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let ticks_per_frame = u64::from(crate::TICK_HZ / 10);
+    let (mut shot, mut frames, mut last) = (0, 0, None);
+    let (mut bakery_pinned, mut bread_crossed) = (false, false);
+    for line in include_str!("../../../tests/traces/live-away.jsonl").lines() {
+        let action = serde_json::from_str(line).unwrap();
+        if let Action::Advance { frames: n } = action {
+            frames = n;
+        }
+        let f = driver.frame(action).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        let (Some(t), Some(s)) = (f.traffic, f.view.regions) else {
+            continue;
+        };
+        let board = t.supply.as_ref().unwrap();
+        let cargo = t.census().supply.unwrap();
+        // The viewer never writes the package and never loses a carrier.
+        assert_eq!((t.agents.len(), s.revision), (6, 0));
+        let away = s.requested[0] > 144.;
+        let key =
+            |p: glam::DVec3| [p.x, p.z].map(|v| ((v + f64::from(s.side / 2)) / 48.).floor() as i32);
+        let bread: Vec<_> = t
+            .agents
+            .iter()
+            .filter(|a| a.lane == 2)
+            .map(|a| a.position.map(key))
+            .collect();
+        if away && line.contains("observe") {
+            // With every carrier home, the working bakery alone keeps its
+            // region loaded.
+            bakery_pinned |= cargo.idle == 6
+                && board.production[1].due.is_some()
+                && s.pins == [[4, 4]]
+                && s.resident.contains(&[4, 4]);
+            if let Some((tick, status, before)) = last.replace((t.tick, t.status, bread.clone())) {
+                // Streaming never pauses the clock: each running step is whole.
+                if status == Running && t.status == Running {
+                    assert_eq!(t.tick, tick + u64::from(frames) * ticks_per_frame, "{line}");
+                }
+                // A loaf carrier changes region between two off-camera steps.
+                bread_crossed |= before
+                    .iter()
+                    .zip(&bread)
+                    .any(|(a, b)| a.zip(*b).is_some_and(|(a, b)| a != b));
+            }
+        }
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        assert!(s.covered && s.ready && s.pins.iter().all(|k| s.resident.contains(k)));
+        let store = board.bins(2).1;
+        match shot {
+            1 => assert!(!away && f.view.playing && !s.pins.is_empty()),
+            2 => assert!(away && s.evicted > 0 && t.status == Running),
+            3 => assert_eq!((away, t.status, store.units), (true, Shortage, 2)),
+            4 => {
+                assert!(away && bakery_pinned && bread_crossed);
+                assert_eq!(
+                    (store.site.as_str(), store.good.as_str()),
+                    ("plot1", "bread")
+                );
+                assert_eq!((t.status, store.units), (Complete, 4));
+            }
+            5 => assert_eq!(
+                (s.requested, t.status, store.units),
+                ([0., 0.], Complete, 4)
+            ),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 5);
+}
+
 fn check_scene(
     driver: &mut Driver,
     world: &crate::World,
