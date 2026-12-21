@@ -342,11 +342,20 @@ impl Scene for Geometry {
     }
 }
 
-/// CPU staging runs on the region worker. Roof sections borrow site IDs;
-/// streamed previews are roofs-on and need no per-site draw exclusions.
+// Sections borrow site IDs. Keep the same owned exclusions for resident
+// uploads and for worker staging, which outlives those borrows.
+fn roof_ranges(mesh: &Mesh<'_>) -> BTreeMap<String, Range<u32>> {
+    mesh.sections
+        .iter()
+        .filter(|s| s.part == Part::Roof)
+        .map(|s| (s.id.to_owned(), s.range.start as u32..s.range.end as u32))
+        .collect()
+}
+
 pub(crate) struct RegionMeshes {
     terrain: Mesh<'static>,
     sites: Mesh<'static>,
+    roofs: BTreeMap<String, Range<u32>>,
     stands: [Stand; 2],
 }
 
@@ -373,6 +382,8 @@ impl RegionMeshes {
             };
             group.push((id.as_str(), s));
         }
+        let mesh = Mesh::default().with_sites::<REFERENCE>(&mut members, None);
+        let roofs = roof_ranges(&mesh);
         let Mesh {
             blocks,
             vertices,
@@ -381,9 +392,10 @@ impl RegionMeshes {
             chunks,
             buildings,
             ..
-        } = Mesh::default().with_sites::<REFERENCE>(&mut members, None);
+        } = mesh;
         Self {
             terrain,
+            roofs,
             stands: stands.map(|mut group| Stand::prepare(&mut group)),
             sites: Mesh {
                 blocks,
@@ -745,7 +757,7 @@ impl Renderer {
             pages.push(page);
         }
         if !meshes.sites.indices.is_empty() {
-            let page = self.page(meshes.sites)?;
+            let page = self.indexed_page(meshes.sites, meshes.roofs)?;
             upload.site_bytes = page.bytes();
             upload.site_pages = 1;
             pages.push(page);
@@ -793,6 +805,15 @@ impl Renderer {
     }
 
     fn page(&self, mesh: Mesh<'_>) -> Result<Page, String> {
+        let roofs = roof_ranges(&mesh);
+        self.indexed_page(mesh, roofs)
+    }
+
+    fn indexed_page(
+        &self,
+        mesh: Mesh<'_>,
+        roofs: BTreeMap<String, Range<u32>>,
+    ) -> Result<Page, String> {
         let bytes = bytemuck::cast_slice(&mesh.vertices);
         let index_bytes = bytemuck::cast_slice(&mesh.indices);
         let poses = bytemuck::cast_slice(&mesh.blocks.poses);
@@ -841,12 +862,7 @@ impl Renderer {
                 buildings: mesh.buildings,
                 first_moving: mesh.vertices.len() as u32 - mesh.moving_vertices,
                 indices,
-                roofs: mesh
-                    .sections
-                    .into_iter()
-                    .filter(|s| s.part == Part::Roof)
-                    .map(|s| (s.id.to_owned(), s.range.start as u32..s.range.end as u32))
-                    .collect(),
+                roofs,
             },
         })
     }

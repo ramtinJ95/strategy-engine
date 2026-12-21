@@ -43,6 +43,23 @@ view. Wait for **settle** before switching away from a pending valley edit.
 Only the built-in pair has this switch; explicit maps, packages and slots
 still open on their own.
 
+### Change the light and lift a roof in either scene
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-controls.jsonl > target/live-controls.jsonl
+jq -se '[.[] | select(.png_base64) | [.scene, .minute, .cutaway]] == [
+  ["valley",1020,"plot3"], ["terrace",720,null], ["terrace",1320,"bakery"],
+  ["valley",1020,"plot3"], ["valley",1020,null], ["valley",720,null]]' target/live-controls.jsonl
+```
+
+**F6**, **L**, the roof buttons and selection are one set of view controls.
+Both scenes run them through the same handler, and
+`{"op":"control","control":"set_time","minute":720}`, `"select"` or
+`"cutaway"` (`"id"`, or null to clear) reaches it from `--drive`. In the
+valley, click a building to select it. Each scene keeps its own clock and
+lifted roof while the other is shown; the reply's `minute` is the shown
+scene's.
+
 The native viewer bakes the bundled `scenes/river.jsonl` with navigation.
 Only the immutable package is cached, never session edits. Its directory
 is `strategy-engine/river-<key>` under the user cache (`XDG_CACHE_HOME`,
@@ -682,7 +699,8 @@ already committed. This isn't yet a clickable bridge over water.
 ### Set resident time
 
 Press **F6** or send `{"op":"set_time","minute":1020}` in a resident
-session. Minutes run from 0 to 1439; default is noon. The edit doesn't
+session. A streamed package takes the same `set_time` op for its session
+light and reopens at noon. Minutes run from 0 to 1439; default is noon. The edit doesn't
 restart a walk. Compare the same camera at dusk and night. Time stays
 fixed unless `environment.progression.rate` sets civil seconds per simulated
 second. See [a progressing clock](../tests/progression.jsonl).

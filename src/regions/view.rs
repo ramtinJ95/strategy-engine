@@ -150,6 +150,10 @@ impl Live {
     }
 
     pub fn execute(&mut self, action: Action) -> Result<(), String> {
+        // Light never waits for a route check: it changes no page or trial.
+        if let Action::SetTime { .. } = action {
+            return self.cache.execute(action, None).map(|_| ());
+        }
         if self.preparing() {
             return Err("checking routes".into());
         }
@@ -293,6 +297,37 @@ impl crate::motion::Footing for super::Lattice {
 }
 
 impl Cache {
+    pub(crate) fn loaded_site(&self, id: &str) -> Option<&crate::Site> {
+        self.window
+            .residents
+            .values()
+            .find_map(|r| r.chunk.sites.get(id))
+            .map(|s| &s.plan)
+    }
+
+    // Only the displayed window can be picked. Clip at the nearest terrain
+    // surface across all loaded tiles, not a single plane through the pass.
+    pub(crate) fn pick_site(
+        &self,
+        camera: Camera,
+        pixel: DVec2,
+        cutaway: Option<&str>,
+    ) -> Option<String> {
+        let mut ray = camera.ray(pixel, self.window.bounds);
+        for r in self.window.residents.values() {
+            if let Some((depth, ..)) = r.chunk.grid.hit(ray) {
+                ray.limit = ray.limit.min(depth);
+            }
+        }
+        let sites = self
+            .window
+            .residents
+            .values()
+            .flat_map(|r| r.chunk.sites.iter());
+        let (id, _) = crate::render::pick_sites(sites, ray, cutaway)?;
+        self.loaded_site(&id)?.door.map(|_| id)
+    }
+
     pub(crate) fn trial(&self) -> Option<&Trial> {
         self.prepared.as_ref().map(|p| &p.trial)
     }
@@ -305,7 +340,7 @@ impl Cache {
     }
 
     pub(crate) fn prepare_frame(&self, frame: &mut Frame, camera: Camera) {
-        frame.prepare(crate::Environment::default().sample(false));
+        frame.prepare(self.environment.sample(false));
         if let Some(t) = self.delivery() {
             // Coverage guarantees all on-camera pages. A distant pin can
             // still be in flight; never wait for it to present this view.

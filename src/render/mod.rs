@@ -237,6 +237,15 @@ pub(crate) struct Target {
     pub output: gpu::Texture,
 }
 
+#[cfg(feature = "viewer")]
+pub(crate) fn pick_sites<'a>(
+    sites: impl Iterator<Item = (&'a String, &'a crate::PlacedSite)>,
+    ray: crate::geometry::Cast,
+    cutaway: Option<&str>,
+) -> Option<(String, Part)> {
+    Mesh::pick_sites(sites, ray, cutaway)
+}
+
 pub(crate) fn pick(
     world: &crate::World,
     ray: crate::geometry::Cast,

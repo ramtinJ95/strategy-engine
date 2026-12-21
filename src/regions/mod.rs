@@ -250,6 +250,12 @@ pub enum Action {
         ticks: u32,
     },
     ClearMotion {},
+    /// Change the session clock without touching pages or the trial.
+    SetTime {
+        #[schemars(range(min = 0, max = 1439))]
+        #[serde(deserialize_with = "crate::environment::read_minute")]
+        minute: u16,
+    },
     /// Advance the prepared trial, without reading any region pages.
     Step {
         ticks: u32,
@@ -407,6 +413,8 @@ pub(crate) struct Cache {
     worker: Worker,
     navigation_enabled: bool,
     prepared: Option<physical::Prepared>,
+    /// Session lighting. The package stays read only; reopening starts at noon.
+    pub(crate) environment: crate::Environment,
     #[cfg(feature = "viewer")]
     overview: Option<Vec<u8>>,
     #[cfg(feature = "viewer")]
@@ -478,6 +486,7 @@ impl Cache {
             spillway: header.recipe.hydrology.map(|h| h.spillway.at),
             navigation_enabled: false,
             prepared: None,
+            environment: crate::Environment::default(),
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
@@ -801,9 +810,11 @@ impl Cache {
                     return Err("step requires --regions --navigation".into());
                 }
                 let trial = &mut crate::step_trial(self.prepared.as_mut(), ticks)?.trial;
-                if let Some(census) =
-                    trial.advance(ticks, matches!(action, Action::StepCensus { .. }))?
-                {
+                // Same rule as a resident session: only accepted ticks move the clock.
+                let before = trial.clock().0;
+                let result = trial.advance(ticks, matches!(action, Action::StepCensus { .. }));
+                self.environment.advance((trial.clock().0 - before) as u32);
+                if let Some(census) = result? {
                     return Ok(Reply::Census(census));
                 }
                 return Ok(Reply::trial(trial));
@@ -820,6 +831,10 @@ impl Cache {
                     .traffic()
                     .map_err(|_| "lane_distance requires a resident traffic trial")?;
                 return t.lane_distance().map(Reply::LaneDistance);
+            }
+            Action::SetTime { minute } => {
+                self.environment.set_minute(minute)?;
+                return Ok(Reply::Applied);
             }
             Action::ClearMotion {} => {
                 if !self.navigation_enabled {
@@ -903,8 +918,9 @@ impl Cache {
                 }
                 .resolve()?;
                 let renderer = renderer.ok_or("capture requires --regions --render")?;
-                let image =
-                    renderer.capture_scene(&self.window, camera, None, &Frame::default())?;
+                let mut frame = Frame::default();
+                frame.prepare(self.environment.sample(false));
+                let image = renderer.capture_scene(&self.window, camera, None, &frame)?;
                 return Ok(Reply::Capture(Box::new(image)));
             }
         }
