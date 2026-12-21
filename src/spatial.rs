@@ -33,8 +33,17 @@ enum Node {
 pub(crate) struct Index(Vec<Node>);
 
 impl Index {
+    // Full binary tree, plus the temporary permutation of leaf IDs.
+    pub(crate) fn build_bytes(leaves: usize) -> usize {
+        Self::node_count(leaves) * size_of::<Node>() + leaves * size_of::<usize>()
+    }
+
+    fn node_count(leaves: usize) -> usize {
+        (2 * leaves).saturating_sub(1)
+    }
+
     pub fn new(bounds: &[Bounds]) -> Self {
-        let mut tree = Self::default();
+        let mut tree = Self(Vec::with_capacity(Self::node_count(bounds.len())));
         if !bounds.is_empty() {
             tree.build(bounds, &mut (0..bounds.len()).collect::<Vec<_>>());
         }

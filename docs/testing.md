@@ -2588,6 +2588,26 @@ Expect one point on `pass`, none on `ground`. Raw nodes / directed arcs
 are 10 / 26 on highlands, 26 / 86 on town, 128 / 128 on avenues and
 24 / 84 on the layered ridge. Coincident endpoints count separately.
 
+Measure the [readiness layout](../scenes/readiness.jsonl) before graph
+allocation with `cargo test --locked --lib network::preflight -- --nocapture`.
+Of 720 points, 45 belong to 16 roads. The other 675 belong to 225 door
+approaches; attaching just the queried pair keeps unrelated doors from
+changing the route. Including the two ridge strokes gives 31 segments,
+56 overlapping bounding-box pairs, 72 endpoint contacts and no same-level
+interior crossings. Expect 62 nodes, 134 cuts and 206 directed arcs.
+
+On a 64-bit build, 24,552 bytes is an upper bound on cumulative heap
+requests during graph construction, not a measured peak or a package size.
+It includes the spatial index, temporary arrays, cut sorting and adjacency
+growth; it excludes decoded inputs, door paths and later route searches.
+The 280-stroke fan has a 10,466,352-byte bound and fails a 4 MiB allowance
+without allocating. These are graph tests, not authored package support.
+Navigation v1 still applies its 32-point, four-path and 4 MiB header checks
+first. With `p` points there are at most `p − 1` segments, so the bound
+stays below `2048 × p²` bytes (at most 333,264 versus 2,097,152 at 31
+segments) and a valid v1 package cannot trigger `navigation graph requires ...`.
+Resident maps retain the indexed build and the million-overlap ceiling.
+
 Bake keyed Highlands navigation and require it on open:
 
 ```sh
