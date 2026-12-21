@@ -928,3 +928,39 @@ fn dense_recipes_are_repeatable_and_keep_approaches_clear() {
         }
     }
 }
+
+#[test]
+fn a_bed_face_runs_at_its_slope_until_it_meets_the_ground() {
+    // East of this bed the hill rises faster than the 1:1 cut face for
+    // about eight metres. The face must follow it all the way: a 3 m cut
+    // limit refuses, and the unused fill limit never changes the answer.
+    let row = |s: &Session| -> Vec<f64> { (12..=26).map(|x| height(s, x.into(), 4.)).collect() };
+    let bed = |earthwork: Value| json!({"op":"road","id":"b","level":"native","points":[[10,4],[10,10]],"earthwork":earthwork});
+    let base = row(&field());
+    let refusals: Vec<String> = [1.5, 3.]
+        .map(|fill| {
+            let mut s = field();
+            let error = s
+                .execute(serde_json::from_value(bed(json!({"max_cut":3,"max_fill":fill}))).unwrap())
+                .unwrap_err();
+            assert_eq!(row(&s), base);
+            error
+        })
+        .into();
+    assert_eq!(refusals[0], refusals[1]);
+    assert!(
+        refusals[0].contains("cut face would not meet the ground"),
+        "{}",
+        refusals[0]
+    );
+    // A deep enough limit cuts the whole face, and it ends on the ground
+    // without a step steeper than its slope.
+    let mut s = field();
+    send(&mut s, bed(json!({"max_cut":4,"max_fill":4})));
+    let cut = row(&s);
+    let end = (0..cut.len()).find(|&i| cut[i] == base[i]).unwrap();
+    assert!(end > 8, "the face runs past the old scan window: {cut:?}");
+    for pair in cut[..=end].windows(2) {
+        assert!(pair[1] - pair[0] <= 1. + 1e-3, "{cut:?}");
+    }
+}

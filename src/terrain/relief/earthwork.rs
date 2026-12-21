@@ -10,11 +10,23 @@ use crate::{Road, spatial::Bounds};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 /// Steepest grade a loaded cart can climb on a native road.
 pub(crate) const CART_GRADE: f64 = 0.10;
+
+/// A face spreads to every vertex around one it moved, diagonals included.
+const NEIGHBOURS: [[i32; 2]; 8] = [
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [-1, 0],
+    [1, 0],
+    [-1, 1],
+    [0, 1],
+    [1, 1],
+];
 
 /// Physical limits of a cut-and-fill road bed. Missing fields take the
 /// cart-track values.
@@ -52,7 +64,6 @@ impl Default for Earthwork {
 /// The design profile of one bed: heights at increasing stations.
 struct Bed<'a> {
     points: &'a [DVec2],
-    width: f64,
     half: f64,
     limits: Earthwork,
     stations: Vec<f64>,
@@ -73,11 +84,6 @@ impl Earthwork {
         } else {
             Err("earthwork needs grade 0.01..0.10, cut and fill 0..4 m, side slopes 0.2..2 and shoulder 0..2 m".into())
         }
-    }
-
-    /// Farthest a bed of this width can move the ground from its centreline.
-    pub(crate) fn reach(&self, width: f64) -> f64 {
-        self.level(width) + (self.max_cut / self.cut_slope).max(self.max_fill / self.fill_slope)
     }
 
     // Half width of the level bed. A ribbon touches lattice facets whose
@@ -139,7 +145,6 @@ impl Earthwork {
             .collect();
         Ok(Bed {
             points,
-            width,
             half: self.level(width),
             limits: *self,
             stations,
@@ -185,7 +190,8 @@ impl Bed<'_> {
         (distance <= self.half).then(|| self.at(station))
     }
 
-    /// The designed height of ground `h` at `p`, or None if untouched.
+    /// The designed height of ground `h` at `p`, or None if untouched: the
+    /// level bed, or a face sloping off it at its own slope.
     fn shape(&self, p: DVec2, h: f64) -> Option<f64> {
         let (distance, station) = self.locate(p);
         let z = self.at(station);
@@ -232,62 +238,83 @@ impl Field {
         let edge = f64::from(self.plan.half()) - 1.;
         for (id, bed) in beds {
             let fail = |e: String| format!("road {id}: earthwork {e}");
-            let reach = bed.limits.reach(bed.width) + 2.;
-            let lo = bed.points.iter().copied().reduce(DVec2::min).unwrap() - reach;
-            let hi = bed.points.iter().copied().reduce(DVec2::max).unwrap() + reach;
-            if lo.min_element() < -edge || hi.max_element() > edge {
-                return Err(fail("would reach the map edge".into()));
-            }
-            for z in lo.y.ceil() as i32..=hi.y.floor() as i32 {
-                for x in lo.x.ceil() as i32..=hi.x.floor() as i32 {
-                    let p = DVec2::new(x.into(), z.into());
-                    let q = (p - land.origin).as_usizevec2();
-                    let i = q.y * land.stride + q.x;
-                    let h = f64::from(land.heights[i]);
-                    if let Some(level) = bed.formation(p) {
-                        formations.push((id, i, level, [x, z]));
-                    }
-                    // Cut and fill are measured against the designed surface
-                    // at each vertex: the level bed, or the face sloping off it.
-                    let Some(target) = bed.shape(p, h) else {
-                        continue;
-                    };
-                    let at = || format!("near [{x},{z}]");
-                    if h - target > bed.limits.max_cut + 1e-6 {
-                        return Err(fail(format!(
-                            "needs a {:.1} m cut {}, over its {:.1} m limit",
-                            h - target,
-                            at(),
-                            bed.limits.max_cut
-                        )));
-                    }
-                    if target - h > bed.limits.max_fill + 1e-6 {
-                        return Err(fail(format!(
-                            "needs a {:.1} m fill {}, over its {:.1} m limit",
-                            target - h,
-                            at(),
-                            bed.limits.max_fill
-                        )));
-                    }
-                    // Never move a vertex of a wet triangle, as for a bench.
-                    if land.water.as_ref().is_some_and(|w| {
-                        [i - land.stride, i, i + land.stride]
-                            .into_iter()
-                            .any(|j| w[j - 1..=j + 1].iter().any(|s| s.depth > 0.))
-                    }) {
-                        return Err(fail(format!("would disturb the river bank {}", at())));
-                    }
-                    if self.fills.iter().any(|f| f.bounds().contains(p)) {
-                        return Err(fail(format!("would disturb a retained fill {}", at())));
-                    }
-                    if let Some(other) = claimed.insert(i, id) {
-                        return Err(fail(format!(
-                            "would overlap the bed of road {other} {}",
-                            at()
-                        )));
-                    }
-                    heights[i] = target as f32;
+            // Start from every vertex of the level bed and follow each face
+            // outward, vertex by vertex, until it meets the ground. No scan
+            // window ends a face early, and no limit decides where it runs.
+            let half = DVec2::splat(bed.half);
+            let lo = bed.points.iter().copied().reduce(DVec2::min).unwrap() - half;
+            let hi = bed.points.iter().copied().reduce(DVec2::max).unwrap() + half;
+            let mut queue: VecDeque<[i32; 2]> = (lo.y.ceil() as i32..=hi.y.floor() as i32)
+                .flat_map(|z| (lo.x.ceil() as i32..=hi.x.floor() as i32).map(move |x| [x, z]))
+                .filter(|&[x, z]| bed.formation(DVec2::new(x.into(), z.into())).is_some())
+                .collect();
+            let mut seen: HashSet<[i32; 2]> = queue.iter().copied().collect();
+            while let Some([x, z]) = queue.pop_front() {
+                let p = DVec2::new(x.into(), z.into());
+                if p.abs().max_element() > edge {
+                    return Err(fail("would reach the map edge".into()));
                 }
+                let q = (p - land.origin).as_usizevec2();
+                let i = q.y * land.stride + q.x;
+                let h = f64::from(land.heights[i]);
+                let level = bed.formation(p);
+                if let Some(level) = level {
+                    formations.push((id, i, level, [x, z]));
+                }
+                let target = bed.shape(p, h);
+                if level.is_none() && target.is_none() {
+                    // The face met the ground here.
+                    continue;
+                }
+                for [dx, dz] in NEIGHBOURS {
+                    if seen.insert([x + dx, z + dz]) {
+                        queue.push_back([x + dx, z + dz]);
+                    }
+                }
+                let Some(target) = target else {
+                    continue;
+                };
+                // Cut and fill are measured against the designed surface at
+                // each vertex: the level bed, or the face sloping off it. A
+                // face deeper than its limit cannot meet the ground in time.
+                let at = || format!("near [{x},{z}]");
+                let limits = bed.limits;
+                let (what, depth, limit) = if h > target {
+                    ("cut", h - target, limits.max_cut)
+                } else {
+                    ("fill", target - h, limits.max_fill)
+                };
+                if depth > limit + 1e-6 {
+                    return Err(fail(if level.is_some() {
+                        format!(
+                            "needs a {depth:.1} m {what} {}, over its {limit:.1} m limit",
+                            at()
+                        )
+                    } else {
+                        format!(
+                            "{what} face would not meet the ground within its {limit:.1} m limit {}",
+                            at()
+                        )
+                    }));
+                }
+                // Never move a vertex of a wet triangle, as for a bench.
+                if land.water.as_ref().is_some_and(|w| {
+                    [i - land.stride, i, i + land.stride]
+                        .into_iter()
+                        .any(|j| w[j - 1..=j + 1].iter().any(|s| s.depth > 0.))
+                }) {
+                    return Err(fail(format!("would disturb the river bank {}", at())));
+                }
+                if self.fills.iter().any(|f| f.bounds().contains(p)) {
+                    return Err(fail(format!("would disturb a retained fill {}", at())));
+                }
+                if let Some(other) = claimed.insert(i, id) {
+                    return Err(fail(format!(
+                        "would overlap the bed of road {other} {}",
+                        at()
+                    )));
+                }
+                heights[i] = target as f32;
             }
         }
         // Each bed's own formation must still be its level after every bed
