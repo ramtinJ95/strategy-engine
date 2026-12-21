@@ -1024,12 +1024,12 @@ impl Traffic {
                 leg.pose(ground, a),
             );
             let load = if !lane.carrying(a) {
-                Load::Empty
+                Load::EMPTY
             } else if let Some(delivery) = &lane.delivery {
                 let board = self.supply.as_ref().expect("delivery without supply");
                 Load::for_good(&board.requests[delivery.request].demand.good)
             } else {
-                Load::Crate
+                Load::UNKNOWN
             };
             output.push(pose, load);
         }

@@ -1,61 +1,52 @@
 //! Rig-local shapes. X and Z are fractions of body width (+Z faces
 //! forward), Y is a fraction of height, measured from the ground.
 use super::{BodyVertex, Mesh, Paint, Socket, Vec3, Walker, finish};
-use crate::kit::villagers::{Block, Swatch, Turned, VILLAGERS};
+use crate::kit::villagers::{Arms, Block, Part, Recipe, Swatch, VILLAGERS};
 use std::ops::Range;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Load {
-    Crate,
-    Grain,
-    Flour,
-    Bread,
-    Timber,
-    Empty,
-}
+/// A template run: the bare walk, then the kit's recipes in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Load(pub(in crate::render) usize);
 
 impl Load {
-    pub(in crate::render) const ALL: [Self; 6] = [
-        Self::Crate,
-        Self::Grain,
-        Self::Flour,
-        Self::Bread,
-        Self::Timber,
-        Self::Empty,
-    ];
+    pub(crate) const EMPTY: Self = Self(0);
+    pub(crate) const UNKNOWN: Self = Self(1);
 
     pub(crate) fn for_good(good: &str) -> Self {
-        match good {
-            "grain" => Self::Grain,
-            "flour" => Self::Flour,
-            "bread" => Self::Bread,
-            "timber" => Self::Timber,
-            _ => Self::Crate,
-        }
+        VILLAGERS
+            .loads
+            .keys()
+            .position(|key| key == good)
+            .map_or(Self::UNKNOWN, |i| Self(i + 2))
+    }
+
+    pub(in crate::render) fn count() -> usize {
+        VILLAGERS.loads.len() + 2
     }
 }
 
 impl Walker {
     // Bake once. Repeating the body in the static buffer keeps each run
     // (including its attachments) to a single draw and a 32-byte instance.
-    pub(in crate::render) fn templates() -> (Vec<BodyVertex>, [Range<u32>; Load::ALL.len()]) {
+    pub(in crate::render) fn templates() -> (Vec<BodyVertex>, Vec<Range<u32>>) {
         let mut rig = Rig::default();
-        // The low chest leaves arms free, so its prefix doubles as the
-        // unladen walk. High loads need both hands on the straps.
-        rig.dress(false);
-        let empty = 0..rig.vertices.len() as u32;
-        rig.pack(Load::Crate);
-        let chest = 0..rig.vertices.len() as u32;
-        let ranges = Load::ALL.map(|load| match load {
-            Load::Empty => empty.clone(),
-            Load::Crate => chest.clone(),
-            _ => {
+        rig.dress(Arms::Swing);
+        let bare = rig.vertices.len() as u32;
+        let mut ranges = Vec::with_capacity(Load::count());
+        ranges.push(0..bare);
+        for (_, recipe) in VILLAGERS.recipes() {
+            // A swinging load right after the bare walk reuses it as a prefix.
+            let start = if recipe.arms == Arms::Swing && rig.vertices.len() as u32 == bare {
+                0
+            } else {
                 let start = rig.vertices.len() as u32;
-                rig.dress(true);
-                rig.pack(load);
-                start..rig.vertices.len() as u32
-            }
-        });
+                rig.dress(recipe.arms);
+                start
+            };
+            rig.pack(recipe);
+            ranges.push(start..rig.vertices.len() as u32);
+        }
+        debug_assert_eq!(ranges.len(), Load::count());
         (rig.vertices, ranges)
     }
 }
@@ -98,28 +89,38 @@ impl Rig {
         }
     }
 
-    fn blocks(&mut self, parts: &[Block]) {
+    // Torso-fixed parts. `side` mirrors a part authored on the right.
+    fn parts(&mut self, parts: &[Part], side: f32) {
         for part in parts {
-            self.block(Socket::Torso, part);
+            match part {
+                Part::Block(block) => {
+                    let mut block = *block;
+                    block.at[0] *= f64::from(side);
+                    self.block(Socket::Torso, &block);
+                }
+                Part::Turned(turned) => {
+                    let (paint, tag) = pigment(turned.paint);
+                    let mut rings = turned.rings.clone();
+                    for ring in &mut rings {
+                        ring[0] *= side;
+                    }
+                    self.mesh.turned(-0.5 * Vec3::Y, &rings, paint);
+                    self.vertices.extend(self.mesh.indices.drain(..).map(|i| {
+                        let mut vertex = self.mesh.vertices[i as usize];
+                        vertex.paint[3] |= tag;
+                        BodyVertex {
+                            vertex,
+                            ankle: 0.,
+                            arm: 0.,
+                        }
+                    }));
+                    self.mesh.vertices.clear();
+                }
+            }
         }
     }
 
-    fn profile(&mut self, part: &Turned) {
-        let (paint, tag) = pigment(part.paint);
-        self.mesh.turned(-0.5 * Vec3::Y, &part.rings, paint);
-        self.vertices.extend(self.mesh.indices.drain(..).map(|i| {
-            let mut vertex = self.mesh.vertices[i as usize];
-            vertex.paint[3] |= tag;
-            BodyVertex {
-                vertex,
-                ankle: 0.,
-                arm: 0.,
-            }
-        }));
-        self.mesh.vertices.clear();
-    }
-
-    fn dress(&mut self, braced: bool) {
+    fn dress(&mut self, arms: Arms) {
         let kit = &*VILLAGERS;
         for side in [-1., 1.] {
             Socket::Boot(side).block(
@@ -129,66 +130,52 @@ impl Rig {
                 [0.23, 0.088, 2. * crate::motion::BOOT_HALF as f32],
                 [47, 33, 30, finish::PLAIN],
             );
-            if braced {
-                for mut block in kit.grip.iter().copied() {
-                    block.at[0] *= f64::from(side);
-                    self.block(Socket::Torso, &block);
-                }
-            } else {
-                self.block(Socket::Sleeve(side), &kit.sleeve);
+            match arms {
+                Arms::Grip => self.parts(&kit.grip, side),
+                Arms::Swing => self.block(Socket::Sleeve(side), &kit.sleeve),
             }
         }
-        self.blocks(&kit.outfit);
+        self.parts(&kit.outfit, 1.);
         for side in [-1., 1.] {
-            if !braced {
+            if arms == Arms::Swing {
                 self.block(Socket::Hand(side), &kit.hand);
             }
             self.block(Socket::Leg(side), &kit.leg);
         }
-        for part in &kit.cap {
-            self.profile(part);
-        }
+        self.parts(&kit.cap, 1.);
     }
 
-    fn pack(&mut self, load: Load) {
-        let kit = &*VILLAGERS;
-        match load {
-            Load::Grain | Load::Flour => {
-                let sack = if load == Load::Grain {
-                    &kit.grain
-                } else {
-                    &kit.flour
-                };
-                self.profile(&sack.bag);
-                self.block(Socket::Torso, &sack.knot);
-            }
-            Load::Bread => {
-                for part in &kit.basket {
-                    self.profile(part);
-                }
-            }
-            Load::Timber => self.blocks(&kit.timber),
-            Load::Crate => self.blocks(&kit.chest),
-            Load::Empty => unreachable!(),
-        }
-        self.blocks(&kit.harness);
+    fn pack(&mut self, recipe: &Recipe) {
+        self.parts(&recipe.parts, 1.);
+        self.parts(&VILLAGERS.harness, 1.);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kit::villagers::VillagerKit;
 
     #[test]
     fn packs_fit_the_loaded_door_clearance_even_while_turning() {
-        for load in Load::ALL.into_iter().filter(|l| *l != Load::Empty) {
+        for (good, recipe) in VILLAGERS.recipes() {
             let mut rig = Rig::default();
-            rig.pack(load);
-            assert!(!rig.vertices.is_empty());
+            rig.pack(recipe);
             for v in rig.vertices {
                 let [x, y, z] = v.vertex.position;
-                assert!(x.hypot(z) * 0.6 <= 0.4 && y.abs() <= 0.5);
+                assert!(x.hypot(z) * 0.6 <= 0.4 && y.abs() <= 0.5, "{good}");
             }
         }
+    }
+
+    #[test]
+    fn a_load_recipe_without_geometry_is_refused() {
+        let json = include_str!("../../../assets/villagers.json");
+        assert!(VillagerKit::parse(json).is_ok());
+        let mut kit: serde_json::Value = serde_json::from_str(json).unwrap();
+        kit["loads"]["bread"]["parts"] = serde_json::json!([]);
+        assert!(VillagerKit::parse(&kit.to_string()).is_err());
+        assert_eq!(Load::for_good("bread"), Load(2));
+        assert_eq!(Load::for_good("cheese"), Load::UNKNOWN);
     }
 }
