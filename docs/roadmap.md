@@ -361,12 +361,13 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Add `scenes/crossing.jsonl`'s standalone terrace edge to `pixel_rays_respect_closed_edges_at_adjacent_floats`
 - [ ] Move `Camera::plane` (pan, zoom, minimap) onto the analytic `f64` ray or document why it keeps the `f32` inverse
 - [x] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5` (#112)
-- [ ] [Shorten straight rim retries](testing.md#retry-a-terrace-landing) on authored and generated roads serving the chosen landing; preserve the delivery beside a detached spur (in review: #186)
+- [ ] [Shorten straight rim retries](testing.md#retry-a-terrace-landing) without losing a connection. Existing plans can generate different roads; the extra walk from the road start to the landing must not exceed the pavement saved (in review: #186)
 - [x] Pin the original portal-only retry: a shelf house beside a shorter authored spur got the 10 m stair connection (#125)
 - [x] Assert that `generated_roads` is empty after the authored `short` road fills the gap to the spur (#139)
 - [x] [Reuse the router across rim rejections](testing.md#retry-a-terrace-landing) while the roads are unchanged; bound solves on an eight-house shelf (#171)
-- [ ] Retry failed entrances after a road enters a gated yard: the two side doors join the gate road instead of being dropped (#171 review, R8) (in review: #186)
-- [ ] Explain that the route heap prices equal bounds first to preserve eager solves, not to choose the right winner (#171 review, R6) (in review: #186)
+- [ ] Pin the gated-yard retry: both side entrances join the new gate road after their first solve fails (three roads, not one) (in review: #186)
+- [ ] Explain that the route heap prices equal bounds first to preserve eager solves, not to choose the right winner (in review: #186)
+- [ ] Keep the solve budget for retry invalidation: using only the landing price (M6) can repeat a rejected shortcut without changing any road, so a road assertion alone cannot detect it
 - [ ] Bound the shared-router footprint clips on terrace shelves: 5 of 499 generated shelves did up to 1.74 times the clips of c6d6b06 although the total fell
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
 - [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`

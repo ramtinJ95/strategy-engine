@@ -3374,31 +3374,54 @@ Look for `[[-8,-9],[-13,-9]]`, not a 10 m road duplicating the spur.
 The crate still arrives at tick 986. A detached spur at `[[-13,-9],[-13,-11]]`
 would strand the delivery, so the retry runs all the way to the stair.
 
-For each segment of a road serving the chosen landing, try the nearest
-point on that segment. Keep a strictly shorter, visible, rim-safe join
-on the same level. Ties keep the landing, then the first road in build
-order. A road qualifies if it touches the landing or is a generated
-branch ending on an already qualifying road. This conservative check
-doesn't search arbitrary chains of pinned roads. It saves new road, not
-necessarily travel time: the [deck test](../tests/terrain/turn.rs) uses
-an existing stroke via `[3,-8]` and arrives at 1,139 instead of 1,088.
+For each segment serving the landing, try the nearest point on that
+segment. A join must be visible, rim-safe, on the same level and strictly
+shorter than the straight retry. Ties keep the landing, then the first
+road in build order. Finish the full roads first so even later entrances
+compete against the same roads as before. Shorten in build order using
+only earlier roads. Keep the full road if a junction might be lost.
+If a doorstep needs a detour or could switch to a different road without
+a shared junction, keep the full roads on that level.
+
+**Extra walking must not exceed pavement saved.** Measure from the road
+start to the chosen landing, not the whole delivery. For a direct retry
+of length D, a join of length J and a walk of length F along existing
+roads to the landing, require `J + F - D <= D - J`. This limits the
+detour, not the travel time of every other trip through that junction.
+
+- The oblique join at `[-17,-12]` saves only 0.513 m (`10 - √90`)
+  but adds 2.649 m (`√90 + √10 - 10`). Build the full 10 m instead.
+- Bend the 5 m spur into a U with two 2.5 m sides. Exactly 5 m of
+  extra walking is allowed: arrival at tick 1,136. At 2.501 m per side
+  the retry goes straight to the stair again: tick 986.
+- The [deck test](../tests/terrain/turn.rs) joins the existing road via
+  `[3,-8]` and arrives at tick 1,139. **The same plan, including that
+  road**, took 1,088 ticks on the previous build with the full retry.
 
 The router keeps its reverse search and corner budget until a road is
 added. A new segment farther away than the rejected shortcut can't beat
-that first choice, but can still shorten the retry when it wins.
-A tie with the shortcut reopens the first choice: roads precede portals.
+that first choice. A tie reopens it: roads precede portals. Using just
+the full price as the cutoff can repeat a failed solve without changing
+the roads; the solve count below catches that extra work.
 
 ```sh
 cargo test --locked --lib rim_retries_share_the_unchanged_road_set -- --nocapture
+cargo test --locked --test terrain terrace_rim_retry_
 ```
 
 On the eight-house shelf, expect five 24 m links and three 6 m links
-without overlap, at most eight routers, ten solves and seven road
-classifications for one retry landing. Each landing used for retries
-classifies each stroke at most once, checking a generated endpoint
-against earlier qualifying strokes. Each remaining entrance can be
-solved once and retried once per round, so total solves can still be
-quadratic. The two-house case checks the equal-distance join.
+without overlap: at most eight routers, ten solves, seven feeder checks
+and 467 point-to-segment projections during generation. The two-house
+tie needs two routers, three solves, no feeder checks and 32 projections.
+
+Each retry landing classifies an earlier stroke at most once. Record
+where it touches the landing, or where a generated branch ends on an
+earlier feeder and how far remains from there. A single pass along a
+stroke gives the walking distance from each projection without a graph
+search. This is a known walk, not necessarily the shortest one. We don't
+follow arbitrary chains of authored roads. Checking branch ends against
+earlier strokes, scanning for junctions and comparing doorstep projections
+before and after shortening can still take quadratic work on one landing.
 
 ### Decimal terrace faces
 
@@ -6057,7 +6080,7 @@ or normal engine builds. The movement test uses the serial schedule.
 | Town with a blocked bakery approach | 1,000 footprint clips |
 | Same town, no pinned roads, generate the network | 4,000,000 clips |
 | 96 entrances behind one 380 m wall | 400,000 clips |
-| [Eight shelf entrances with rim retries](#retry-a-terrace-landing) | 8 routers, 10 solves, 7 feeder checks |
+| [Eight shelf entrances with rim retries](#retry-a-terrace-landing) | 8 routers, 10 solves, 7 feeder checks, 467 projections |
 | Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
 | Regroup 1–4 disjoint lanes | 0, 1, 3 and 6 checks respectively |
 | Regroup 256 lanes on 256 separate or 128 shared streets | 8,192 endpoint comparisons and corridor checks combined |
