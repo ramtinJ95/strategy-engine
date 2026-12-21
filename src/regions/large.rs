@@ -262,7 +262,8 @@ fn wide_forest_assemblies_clear_the_pass_and_share_seams() {
                 header
                     .roads
                     .iter()
-                    .chain(&header.paths)
+                    .map(|r| &r[..])
+                    .chain(header.paths.iter().map(Vec::as_slice))
                     .all(|p| !site.blocks(p))
             );
         }

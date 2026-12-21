@@ -6,7 +6,7 @@ use super::{
     visibility::{Buildings, Chunk},
 };
 use crate::{PlacedSite, Relief, Side, Terrace, World, geometry::Model};
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 use serde::Serialize;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 use wgpu::util::DeviceExt;
@@ -434,6 +434,17 @@ pub(crate) struct RegionMeshes {
 }
 
 impl RegionMeshes {
+    /// Lay native ribbons over this region's ground. `cell` returns None
+    /// for cells that a neighbouring region owns and paints.
+    pub(crate) fn with_roads<'r>(
+        mut self,
+        roads: impl Iterator<Item = &'r crate::Road>,
+        cell: impl FnMut(DVec2) -> Option<[DVec3; 4]>,
+    ) -> Result<Self, &'static str> {
+        self.terrain = std::mem::take(&mut self.terrain).native_ribbons(roads, cell)?;
+        Ok(self)
+    }
+
     pub(crate) fn prepare(
         grid: &crate::terrain::Lattice,
         sites: &BTreeMap<String, PlacedSite>,
@@ -807,15 +818,20 @@ impl Renderer {
 
     // The Highlands pass stays at y=0. Only the small baked road network
     // and ground plane are always resident. No whole-world route query.
+    // Native ribbons lie on relief; each region paints its own share.
     pub(crate) fn region_base(
         &self,
-        roads: &[Vec<DVec2>],
+        roads: &[crate::Road],
         paths: &[Vec<DVec2>],
         wet_side: Option<u16>,
     ) -> Result<Vec<Page>, String> {
+        let graded = roads
+            .iter()
+            .filter(|r| !matches!(r, crate::Road::Native { .. }))
+            .map(|r| &r[..]);
         Ok(vec![
             self.page(Mesh::datum(wet_side))?,
-            self.page(Mesh::default().ribbons_at(roads.iter(), paths.iter(), |_| 0.))?,
+            self.page(Mesh::default().ribbons_at(graded, paths.iter().map(Vec::as_slice), |_| 0.))?,
         ])
     }
 

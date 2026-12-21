@@ -7,6 +7,7 @@ use super::{
     storage::{Header, Store},
 };
 use crate::render::RegionMeshes;
+use glam::{DVec2, DVec3};
 use std::{
     collections::BTreeSet,
     sync::Arc,
@@ -51,6 +52,28 @@ pub(super) struct Worker {
     pub navigation: Option<Arc<super::Navigation>>,
     #[cfg(test)]
     pub requests: u64,
+}
+
+// Baked roads are immutable package data. Each region paints the cells it
+// owns from its own ground, so a ribbon survives eviction and reload.
+fn region_meshes(header: &Header, key: Key, chunk: &Chunk) -> Result<RegionMeshes, String> {
+    let side = i32::from(header.recipe.side);
+    RegionMeshes::prepare(&chunk.grid, &chunk.sites)
+        .with_roads(header.roads.iter(), region_cell(side, key, &chunk.grid))
+        .map_err(str::to_owned)
+}
+
+pub(super) fn region_cell(
+    side: i32,
+    key: Key,
+    grid: &crate::terrain::Lattice,
+) -> impl Fn(DVec2) -> Option<[DVec3; 4]> + '_ {
+    move |nw| {
+        (super::owner(side, nw + 0.5) == key).then(|| {
+            [nw, nw + DVec2::X, nw + 1., nw + DVec2::Y]
+                .map(|q| DVec3::new(q.x, grid.map_height(side, q), q.y))
+        })
+    }
 }
 
 impl Worker {
@@ -113,10 +136,12 @@ impl Worker {
                         Some(Job::Load(key)) => {
                             let result = store
                                 .load(key)
-                                .map(|chunk| {
+                                .map_err(|e| e.to_string())
+                                .and_then(|chunk| {
                                     let buffers = render
-                                        .then(|| RegionMeshes::prepare(&chunk.grid, &chunk.sites));
-                                    (chunk, buffers)
+                                        .then(|| region_meshes(&header, key, &chunk))
+                                        .transpose()?;
+                                    Ok((chunk, buffers))
                                 })
                                 .map_err(|e| format!("region {key:?}: {e}"));
                             if send.send((layout, result)).is_err() {

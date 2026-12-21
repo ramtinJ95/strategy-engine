@@ -914,3 +914,218 @@ fn custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads() {
         );
     }
 }
+
+#[test]
+fn overlays_on_a_raised_road_sit_on_its_painted_ground() {
+    // A closure marker or draft drawn on a native road off the datum must
+    // follow the ground under the ribbon, not the graded plane at y = 0.
+    let pkg = Package::new(concat!(
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":384,"homes":4}}"#,
+        "\n",
+        r#"{"op":"road","id":"ridge","level":"native","points":[[46,-78],[53,-78]]}"#,
+    ));
+    let world = pkg.resident().world;
+    let field = world.relief.as_ref().unwrap();
+    let mut s = pkg.stream();
+    s.execute(Action::Focus {
+        at: [50., -78.],
+        pins: vec![],
+    })
+    .unwrap();
+    s.execute(Action::Settle {}).unwrap();
+    let line = &world.roads["ridge"];
+    let overlay = s.cache.ground_line(line, 0.02);
+    assert!(overlay.len() > 2, "split at grid lines");
+    for (p, y) in overlay {
+        let ground = field.height(p);
+        assert!(ground > 1., "the ridge is raised: {ground}");
+        assert!(
+            (y.unwrap() - 0.02 - ground).abs() < 1e-4,
+            "{p} over {ground}"
+        );
+    }
+    // A draft starts empty. A line into unloaded pages keeps its resident
+    // part and leaves the rest without a height.
+    assert!(s.cache.ground_line(&[], 0.02).is_empty());
+    let far = s.cache.ground_line(&[line[0], DVec2::new(46., 180.)], 0.02);
+    assert!(far.first().unwrap().1.is_some() && far.last().unwrap().1.is_none());
+    // A click on the drawn ribbon picks the ribbon's point on that ground.
+    let camera = crate::Camera {
+        target: [49.5, -78.],
+        target_y: field.height(DVec2::new(49.5, -78.)) as f32,
+        span: 30.,
+        size: [1024, 768],
+        ..Default::default()
+    }
+    .resolve()
+    .unwrap();
+    for end in [line[0], line[1]] {
+        let at = end.extend(field.height(end)).xzy().as_vec3();
+        let picked = s
+            .cache
+            .ground_pick(camera, camera.project(at).as_dvec2())
+            .unwrap();
+        assert!(
+            DVec2::new(picked.x, picked.z).distance(end) < 0.05,
+            "{picked}"
+        );
+    }
+    // Level ground is the datum plane, as in the resident pick; a page
+    // that is not loaded gives no point.
+    for (at, loaded) in [(DVec2::new(5., -60.), true), (DVec2::new(0., 170.), false)] {
+        let camera = crate::Camera {
+            target: at.as_vec2().to_array(),
+            ..camera
+        };
+        let pixel = camera.project(at.extend(0.).xzy().as_vec3()).as_dvec2();
+        let picked = s.cache.ground_pick(camera, pixel);
+        assert_eq!(picked.is_some(), loaded, "{at}");
+        if let Some(p) = picked {
+            assert!(p.y == 0. && DVec2::new(p.x, p.z).distance(at) < 0.05, "{p}");
+        }
+    }
+}
+
+#[test]
+fn a_package_whose_road_ids_differ_from_its_source_is_refused() {
+    // Gate physics and closures key roads by ID. A renamed line, generated
+    // or authored, must not reopen as a different road.
+    let pkg = Package::new(include_str!(
+        "../../../../../scenes/riverside-cart-road.jsonl"
+    ));
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    for (id, other) in [("pass", "pash"), ("bank_loop", "bank_lop")] {
+        let rename = |from: &str, to: &str| {
+            db.execute("UPDATE nav_lines SET id=?2 WHERE id=?1", [from, to])
+                .unwrap();
+        };
+        rename(id, other);
+        let opened = Stream::open_with_navigation(&pkg.0);
+        assert!(opened.is_err(), "{other} reopened");
+        rename(other, id);
+    }
+    pkg.stream();
+}
+
+#[test]
+fn a_baked_cart_road_streams_like_the_resident_road() {
+    let pkg = Package::new(include_str!(
+        "../../../../../scenes/riverside-cart-road.jsonl"
+    ));
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let road = r.world.roads["bank_loop"].clone();
+    let nav = s.navigation().unwrap();
+    assert_eq!(
+        nav.roads().find(|(id, _)| *id == "bank_loop").unwrap().1,
+        &road
+    );
+    // A closed cart road carries nothing, here as in the resident world.
+    let ribbon = |s: &Stream| {
+        use crate::network::Routing;
+        s.navigation().unwrap().ribbon(road[0], road[1])
+    };
+    assert_eq!(ribbon(&s), crate::routes::Ribbon::Cart);
+    same(&mut s, &mut r, closure_of("bank_loop", "close")).unwrap();
+    assert_eq!(ribbon(&s), crate::routes::Ribbon::Graded);
+    same(&mut s, &mut r, closure_of("bank_loop", "open")).unwrap();
+
+    // Closing the street leaves only the climb over the bank, across the
+    // z = -48 seam. Forecast, profile and delivery tick must all agree.
+    same(&mut s, &mut r, closure_of("pass", "close")).unwrap();
+    let trip = json!({"op":"forecast","route":{"between":{"from":"plot1","to":"plot3"}},
+        "speed":2.,"width":0.8,"height":1.8});
+    same(&mut s, &mut r, trip.clone()).unwrap();
+    let Reply::Forecast(m) = s.execute(action(trip)).unwrap() else {
+        unreachable!()
+    };
+    let (low, high) = m.points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+        (lo.min(p.y), hi.max(p.y))
+    });
+    assert!(
+        high - low > 0.6,
+        "the carrier climbs the bank: {low}..{high}"
+    );
+    // A new door approach keeps off the ungraded slope beside the ribbon.
+    let refit = json!({"op":"preview_site","edit":{"op":"refit_site","id":"plot3","door":"north"}});
+    let Reply::SitePreview(preview) = s.execute(action(refit)).unwrap() else {
+        unreachable!()
+    };
+    let mut world = r.world.clone();
+    let mut plan = world.sites["plot3"].plan.clone();
+    plan.door = Some(crate::Side::North);
+    world.place("plot3".into(), plan).unwrap();
+    let landing = *crate::network::Routing::path(&world.snapshot(), "plot3")
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(preview.path.last(), Some(&landing));
+    same(
+        &mut s,
+        &mut r,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":1}],
+            "stock":[{"site":"plot1","good":"grain","units":1}],
+            "requests":[{"from":"plot1","to":"plot3","good":"grain","units":1}]}}),
+    )
+    .unwrap();
+    for _ in 0..60 {
+        step(&mut s, &mut r, 100);
+        if s.cache.traffic().unwrap().status == TrafficStatus::Complete {
+            break;
+        }
+    }
+    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+    same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
+    drop(s);
+
+    // Each region paints only the cells it owns, from its own baked ground,
+    // and together they lay exactly the resident ribbon.
+    let (store, header) = crate::regions::storage::Store::open(&pkg.0).unwrap();
+    let crate::Road::Native { native_width, .. } = road else {
+        unreachable!()
+    };
+    let bits = |f: [DVec3; 3]| f.map(|p| p.to_array().map(f64::to_bits));
+    let mut want = Vec::new();
+    r.world
+        .relief
+        .as_ref()
+        .unwrap()
+        .native_ribbon(&road, native_width, |f| want.push(bits(f)))
+        .unwrap();
+    let side = i32::from(header.recipe.side);
+    let lo = road.iter().copied().reduce(DVec2::min).unwrap() - 2.;
+    let hi = road.iter().copied().reduce(DVec2::max).unwrap() + 2.;
+    let ([x0, z0], [x1, z1]) = (owner(side, lo), owner(side, hi));
+    let mut got = Vec::new();
+    let mut painted = 0;
+    for x in x0..=x1 {
+        for z in z0..=z1 {
+            let chunk = store.load([x, z]).unwrap();
+            let before = got.len();
+            crate::terrain::paint_ribbon(
+                &road,
+                native_width,
+                crate::regions::worker::region_cell(side, [x, z], &chunk.grid),
+                |f| got.push(bits(f)),
+            )
+            .unwrap();
+            painted += usize::from(got.len() > before);
+        }
+    }
+    assert!(painted >= 2, "the ribbon spans a seam");
+    want.sort_unstable();
+    got.sort_unstable();
+    assert_eq!(got, want);
+    drop(store);
+
+    // A package baked before road kinds were kept must be baked again.
+    rusqlite::Connection::open(&pkg.0)
+        .unwrap()
+        .execute("UPDATE navigation SET version=1", [])
+        .unwrap();
+    assert!(crate::regions::Stream::open_with_navigation(&pkg.0).is_err());
+}
+
+fn closure_of(id: &str, action: &str) -> Value {
+    json!({"op":"road_closure","id":id,"action":action})
+}

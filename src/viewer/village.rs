@@ -98,12 +98,7 @@ pub(super) fn recipe(
 
 fn cart_road(ui: &mut Ui, editor: &mut Editor, playback: &mut Playback) {
     let world = &editor.session.world;
-    if world.spans.contains_key("native")
-        || world
-            .roads
-            .values()
-            .any(|r| matches!(r, crate::Road::Native { .. }))
-    {
+    if world.spans.contains_key("native") {
         return;
     }
     let Some(points) = &mut editor.road_draft else {

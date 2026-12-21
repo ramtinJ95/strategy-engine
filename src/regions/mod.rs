@@ -115,11 +115,35 @@ fn check_point(side: i32, p: DVec2) -> Result<(), &'static str> {
 }
 
 pub fn bake(recipe: Recipe, path: &Path) -> Result<usize, String> {
-    storage::bake(recipe, path, false).map_err(|e| e.to_string())
+    storage::bake(recipe, &[], path, false).map_err(|e| e.to_string())
 }
 
 pub fn bake_with_navigation(recipe: Recipe, path: &Path) -> Result<usize, String> {
-    storage::bake(recipe, path, true).map_err(|e| e.to_string())
+    storage::bake(recipe, &[], path, true).map_err(|e| e.to_string())
+}
+
+/// Bake a scene: one highlands generate line, then road lines of any kind
+/// (plain or native) laid on the generated world before it is baked.
+pub fn bake_scene(scene: &str, path: &Path, navigation: bool) -> Result<usize, String> {
+    let (recipe, roads) = scene_source(scene)?;
+    storage::bake(recipe, &roads, path, navigation).map_err(|e| e.to_string())
+}
+
+pub(crate) fn scene_source(scene: &str) -> Result<(Recipe, Vec<crate::Command>), String> {
+    let mut lines = scene.lines().filter(|line| !line.trim().is_empty());
+    let first = lines
+        .next()
+        .ok_or("expected one highlands generate command")?;
+    let Ok(crate::Command::Generate { recipe }) = serde_json::from_str(first) else {
+        return Err("expected one highlands generate command".into());
+    };
+    let roads = lines
+        .map(|line| match serde_json::from_str(line) {
+            Ok(road @ crate::Command::Road { .. }) => Ok(road),
+            _ => Err("a bake scene adds only road lines after generate".to_owned()),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((recipe, roads))
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
@@ -463,8 +487,12 @@ impl Window {
     fn drawn(&self) -> impl Iterator<Item = &Resident> {
         self.residents
             .iter()
-            .filter(|(key, _)| self.shown.as_ref().is_none_or(|s| s.contains(*key)))
+            .filter(|(key, _)| self.draws(**key))
             .map(|(_, r)| r)
+    }
+
+    fn draws(&self, key: Key) -> bool {
+        self.residents.contains_key(&key) && self.shown.as_ref().is_none_or(|s| s.contains(&key))
     }
 
     fn bytes(&self) -> u64 {
@@ -701,6 +729,29 @@ impl Cache {
             .get(&key)
             .ok_or_else(|| format!("region {key:?} not resident"))?;
         Ok((key, &resident.chunk.grid))
+    }
+
+    /// A line `lift` metres above the resident ground, split at every grid
+    /// line and diagonal like a native ribbon's paint. A point over a page
+    /// that is not resident has no height: callers draw only the runs that
+    /// have one and never guess the rest.
+    #[cfg(any(feature = "viewer", test))]
+    pub(crate) fn ground_line(&self, line: &[DVec2], lift: f64) -> Vec<(DVec2, Option<f64>)> {
+        use glam::Vec3Swizzles;
+        let height = |p: DVec2| Ok(self.grid(p).map_or(f64::NAN, |(_, g)| g.height(p)));
+        let knots: Vec<_> = line
+            .iter()
+            .map(|&p| glam::DVec3::new(p.x, lift + height(p).unwrap_or(f64::NAN), p.y))
+            .collect();
+        if knots.is_empty() {
+            return Vec::new();
+        }
+        // An over-long line has no overlay rather than a partial one.
+        crate::terrain::Field::profile_with(knots, lift, self.side / 2, height)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| (v.xz(), v.y.is_finite().then_some(v.y)))
+            .collect()
     }
 
     fn settled(&self) -> bool {

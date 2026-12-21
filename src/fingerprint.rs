@@ -279,7 +279,7 @@ impl Canonical for DVec3 {
 // A resolved input hashes like its assembled world: the wrappers for spans,
 // relief and placed sites feed only their authored fields.
 record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip bench);
-record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
+record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip graded);
 record!(Relief: seed, peak, half_pass, side);
 record!(crate::Fill: toe, end, top);
 impl Canonical for Vec<crate::Fill> {
