@@ -227,6 +227,13 @@ pub(crate) enum Mover {
     Race(String),
 }
 
+impl Mover {
+    /// Whether this is the race of site `id`.
+    pub(crate) fn race_of(&self, id: &str) -> bool {
+        matches!(self, Self::Race(site) if site == id)
+    }
+}
+
 impl std::fmt::Display for Mover {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -464,12 +471,16 @@ impl Field {
     }
 
     /// The bed or race that moved ground under `area`, a cell's corners
-    /// included, other than the race of site `own`.
-    pub(crate) fn moved_in(&self, area: Bounds, own: Option<&str>) -> Option<&Mover> {
+    /// included, other than those `allowed` there.
+    pub(crate) fn moved_in(
+        &self,
+        area: Bounds,
+        allowed: impl Fn(&Mover) -> bool,
+    ) -> Option<&Mover> {
         let (min, max) = (area.min - 1., area.max + 1.);
         self.moved
             .iter()
-            .filter(|(_, by)| !matches!((by, own), (Mover::Race(site), Some(own)) if site == own))
+            .filter(|(_, by)| !allowed(by))
             .find(|&(&i, _)| {
                 let p = self.vertex(i);
                 p.cmpgt(min).all() && p.cmplt(max).all()

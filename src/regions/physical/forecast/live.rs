@@ -153,7 +153,7 @@ impl Map<'_> {
         let parcel = site.parcel(2.);
         if let Some(bed) = self
             .dug(recipe)?
-            .and_then(|f| f.moved_in(parcel, None).cloned())
+            .and_then(|f| f.moved_in(parcel, |_| false).cloned())
         {
             return Err(crate::admission::moved_under(&bed, &format!("site {id}")));
         }

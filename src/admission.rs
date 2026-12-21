@@ -18,9 +18,9 @@ impl World {
         self.relief.as_ref().is_some_and(|f| !f.moved.is_empty())
     }
 
-    /// Nothing may stand on ground a road bed moved: a graded ground road,
-    /// a rigid plot with its doorstep, the bench, or a building's road
-    /// approach. The rule reads the finished candidate after every bed is
+    /// Nothing may stand on ground a road bed or race moved: a graded
+    /// ground road, a rigid plot with its doorstep, the bench, or a
+    /// building's road approach. The rule reads the finished candidate after every bed is
     /// dug, so whichever was placed first, the same layout is refused.
     fn check_ground(&self) -> Result<(), String> {
         use crate::routes::{PATH_RADIUS, ROAD_RADIUS};
@@ -38,14 +38,17 @@ impl World {
         }
         for (id, site) in &self.sites {
             if site.prop.is_none()
-                && let Some(bed) = (field.moved_in(site.parcel(2.), Some(id)))
-                    // A site's own race may run beside it, never under its walls.
-                    .or_else(|| field.moved_in(site.parcel(0.), None))
+                // A site's own race may run beside it, never under its walls.
+                && let Some(bed) = (field.moved_in(site.parcel(2.), |by| by.race_of(id)))
+                    .or_else(|| field.moved_in(site.parcel(0.), |_| false))
             {
                 return refuse(bed, format!("site {id}"));
             }
         }
-        if let Some(bed) = field.bench.and_then(|b| field.moved_in(b.bounds(), None)) {
+        // A race may cut the bench beside what stands on it, all judged
+        // above; a road bed may not regrade it.
+        let race = |by: &Mover| matches!(by, Mover::Race(_));
+        if let Some(bed) = field.bench.and_then(|b| field.moved_in(b.bounds(), race)) {
             return refuse(bed, "the bench".into());
         }
         for (id, path) in &self.snapshot().paths {
