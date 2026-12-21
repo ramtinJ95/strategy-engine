@@ -910,7 +910,12 @@ impl Viewer {
                 w.probe.refresh(&w.editor);
                 Some(w.navigation.camera())
             }
-            Mode::Survey(s) => s.prepare(&self.renderer, &response, size)?,
+            Mode::Survey(s) => s.prepare(
+                &self.renderer,
+                &response,
+                size,
+                self.recording.uploads().map(|u| &mut u.region_pages),
+            )?,
         };
         self.recording.lap(|p| &mut p.update_ns);
         let render_start = start.map(|_| Instant::now());
@@ -999,8 +1004,11 @@ impl Workbench {
     ) -> Result<crate::DrawStats, String> {
         if self.editor.dirty {
             self.rendered = None;
-            self.geometry =
-                Some(renderer.upload(&self.editor.session.world, self.geometry.as_ref())?);
+            let geometry = renderer.upload(&self.editor.session.world, self.geometry.as_ref())?;
+            if let Some(bytes) = recording.uploads() {
+                bytes.static_scene += geometry.upload.geometry_bytes();
+            }
+            self.geometry = Some(geometry);
             self.editor.dirty = false;
         }
         let cutaway = self.editor.cutaway.as_deref();

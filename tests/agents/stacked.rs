@@ -53,24 +53,47 @@ fn pick_ground_rock_in_front_of_the_opening_wall() {
 
 #[test]
 fn pick_deck_rock_in_front_of_the_east_bank() {
-    let mut s = scene_map(include_str!("../../scenes/grade.jsonl"));
-    let mut high = rock("high", "pass", 4.5, 2.5);
-    high["asset_seed"] = json!(11475);
-    send(&mut s, high).unwrap();
-    // This seed puts the east shoulder at x=5.58, y=6.471. The ray
-    // crosses it at y=6.427 and reaches y=5 at x=6.32+sqrt(3)>8:
-    // the background is the ground bank, but the rock sits on pass.
-    let hit = send(
+    let mut s = Session::default();
+    send(
         &mut s,
-        json!({
-            "op":"pick","camera":{"target":[6.32,2.5],"yaw":270,"tilt":30,
-            "target_y":6,"size":[400,400],"span":14},"pixel":[200,200]
-        }),
+        json!({"op":"map","plan":{"sites":{},"spans":{
+            "pass":{"center":[0,0],"size":[24,32],"height":5,"clear_height":3.25,
+            "opening_width":5,"east_bank":{"length":11,"height":5,"link_z":0}}
+        }}}),
     )
     .unwrap();
-    assert_eq!(hit["site"], "high");
-    assert_eq!(hit["terrain"], "terrace");
-    assert_eq!(hit["level"], "pass");
+
+    // Leave the required 2 m between the plot and the east rim.
+    // Aim through the centre below even the shortest peak (1.32 * 0.32
+    // times the width). At 30 degrees the bare ray reaches deck height
+    // 4.8 * sqrt(3) m east, just beyond the 8 m to the rim.
+    let width = 12.;
+    let [x, z] = [4., 7.];
+    let rise = 0.4 * width;
+    let deck = send(&mut s, json!({"op":"surface","at":[x,z]})).unwrap();
+    assert_eq!(deck["level"], "pass");
+    let pick = json!({
+        "op":"pick","camera":{"target":[x,z],"yaw":270,"tilt":30,
+        "target_y":deck["elevation"].as_f64().unwrap() + rise,
+        "size":[400,400],"span":32},"pixel":[200,200]
+    });
+    let bank = send(&mut s, pick.clone()).unwrap();
+    assert!(bank["site"].is_null());
+    assert_eq!(bank["terrain"], "terrace");
+    assert_eq!(bank["level"], "ground");
+    assert!((bank["ground"][0].as_f64().unwrap() - (x + rise * 3_f64.sqrt())).abs() < 1e-8);
+
+    let mut high = rock("high", "pass", x, z);
+    high["size"] = json!([width, width]);
+    for seed in [1, 2, 3, 11474, 11475, 11476] {
+        high["asset_seed"] = json!(seed);
+        send(&mut s, high.clone()).unwrap();
+        let hit = send(&mut s, pick.clone()).unwrap();
+        assert_eq!(hit["site"], "high", "seed {seed}");
+        assert_eq!(hit["part"], "rock", "seed {seed}");
+        assert_eq!(hit["terrain"], bank["terrain"], "seed {seed}");
+        assert_eq!(hit["level"], "pass", "seed {seed}");
+    }
 }
 
 #[test]
