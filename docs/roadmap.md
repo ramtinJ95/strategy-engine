@@ -298,7 +298,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
 - [x] Bake and reopen [keyed Highlands navigation](testing.md#compare-resident-and-streamed-routes) (#81)
-- [x] Bound [keyed graph construction](testing.md#compare-resident-and-streamed-routes) before allocation (in review: #188); next, round-trip authored roads and door paths without changing route order
+- [x] Bound [keyed graph construction](testing.md#compare-resident-and-streamed-routes) before allocation (#188); next, round-trip authored roads and door paths without changing route order
 - [ ] Test the spatial index charge independently of the 64-bit byte pins in `network::preflight` (G2)
 - [ ] Check arithmetic in `Counts::bytes` before a future format can exceed the 32-bit range
 - [ ] Pin the explicit reserve in `push_id` even when standard vector growth gives the same result
