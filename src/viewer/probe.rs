@@ -161,7 +161,8 @@ fn cached_probe_tracks_edit_resize_reset_and_cutaway() {
     let initial = report(&probe);
     assert!(initial["hit"].is_null());
     editor.dirty = false;
-    editor.toggle_roof();
+    let toggle = super::controls::toggle_roof(&editor);
+    super::controls::run(&mut editor, toggle);
     probe.refresh(&editor);
     assert_eq!(report(&probe), initial);
     probe.height = 2.2;
