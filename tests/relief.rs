@@ -1,3 +1,6 @@
+#[path = "relief/landing.rs"]
+mod landing;
+
 use glam::DVec2;
 use serde_json::{Value, json};
 use strategy_engine::{Command, Landscape, Part, Recipe, Relief, Session};

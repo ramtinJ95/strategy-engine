@@ -189,6 +189,80 @@ fn native_road_clipped_paint_and_every_step_match_planes() {
 }
 
 #[test]
+fn retained_fill_has_both_walls_and_clipped_road() {
+    let world = load("dry-landing");
+    let terrain = mesh::Mesh::base_ground(&world);
+    // Two 10 m flanks and the 2 m end. Two triangles per metre,
+    // except that each flank tapers to a single vertex at the toe.
+    let stone = terrain
+        .vertices
+        .iter()
+        .filter(|v| v.paint[3] == crate::geometry::finish::STONE);
+    assert_eq!(stone.count(), (2 * 22 - 2) * 3);
+    // No buried native vertices, even below the level lip.
+    let mut at_lip = terrain
+        .vertices
+        .iter()
+        .filter(|v| {
+            let [x, _, z] = v.position;
+            x == 96. && z == -87.
+        })
+        .peekable();
+    assert!(at_lip.peek().is_some());
+    assert!(at_lip.all(|v| v.position[1] == 2.35));
+    let paint = mesh::Mesh::default().with_ribbons(&world.snapshot());
+    assert!(!paint.indices.is_empty());
+    for face in paint.indices.as_chunks::<3>().0 {
+        let [a, b, c] = face.map(|i| Vec3::from(paint.vertices[i as usize].position).as_dvec3());
+        for v in [a, b, c, (a + b + c) / 3.] {
+            assert!((v.y - world.surface(v.xz()).0 - 0.02).abs() < 1e-6, "{v}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn retained_fill_rebuilds_both_terrain_and_road() {
+    // Change only the fill. The same saved centreline needs different paint.
+    let world = load("dry-landing");
+    let mut plan = serde_json::json!(world);
+    plan.as_object_mut().unwrap().remove("fills");
+    let mut original = Session::default();
+    original
+        .execute(Command::Map {
+            plan: serde_json::from_value(plan).unwrap(),
+        })
+        .unwrap();
+    let mut renderer = Renderer::new().unwrap();
+    let before = renderer.upload(&original.world, None).unwrap();
+    let after = renderer.upload(&world, Some(&before)).unwrap();
+    assert!(after.upload.terrain_bytes > 0 && after.upload.ribbon_bytes > 0);
+    let same = renderer.upload(&world, Some(&after)).unwrap();
+    assert_eq!(same.upload.terrain_bytes + same.upload.ribbon_bytes, 0);
+    let mut fresh = renderer.upload(&world, None).unwrap();
+    fresh.disable_culling = true;
+    let size = [480, 320];
+    let camera = Camera {
+        size,
+        target: [96., -91.],
+        target_y: 2.,
+        yaw: 55.,
+        tilt: Some(32.),
+        span: 18.,
+    }
+    .resolve()
+    .unwrap();
+    let target = renderer.target(size);
+    let mut draw = |g| {
+        renderer.draw(g, camera, &target, None, &Frame::default());
+        renderer.readback(&target.output).unwrap()
+    };
+    let pixels = draw(&after);
+    assert!(pixels != draw(&before));
+    assert!(pixels == draw(&fresh));
+}
+
+#[test]
 #[ignore = "requires a wgpu adapter"]
 fn native_road_culling_matches_full_draw() {
     let world = load("hill-road");
