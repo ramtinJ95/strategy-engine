@@ -4260,10 +4260,18 @@ At 320 × 200 the eye takes 9 draws. With the forced pass, expect 19
 total at 05:00, 05:30 and 19:00, and 21 at 06:00, 18:00 and 18:30.
 The test also pins 19 draws at 04:59 and 19:01 and 21 at 06:01 and 17:59.
 Raise only the direct green term from zero to 1/1,024: at least 1,000
-pixels must brighten in green alone. At 04:59, 06:01, 17:59 and 19:01,
-compare the scheduled key with the same frame and direct light removed.
-Require at least 1,000 brighter pixels per RGB channel. Neither comparison
-allows darkening or a gain above four sRGB levels (two observed on Metal).
+pixels must brighten in green alone, by at most **two sRGB levels**.
+At 04:59, 06:01, 17:59 and 19:01, redraw the same frame with direct light
+removed. Keep the sky and walkers fixed. The redraw must use **9 draws
+and zero static shadow triangles**. With the scheduled key, at least
+1,000 pixels per RGB channel must brighten, by at most **three levels**.
+Neither comparison allows darkening or a change in alpha.
+
+For scale, take a white surface at the night floor (.085 red, .108 green)
+and use the shader's minimum sky factor (.68) and maximum sun factor
+(1.06). The 17:59 red term (.88/240) would add about 2.25 sRGB levels
+before rounding, versus 0.53 for the green control. Both comparisons
+peaked at two levels on Metal after the multisample resolve.
 
 Check the traffic guard without a GPU:
 

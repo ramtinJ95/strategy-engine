@@ -604,8 +604,8 @@ Colour approval and the night navigation test remain open.
 - [x] Pin the 1.4 minimum traffic shadow reach at noon on both sides of the 8.968 m submission bound (#168)
 - [x] Pin literal draw counts with and without the ambient shadow pass, not just their ordering (#178)
 - [x] Check pixel output with a tiny non-zero direct light term at the ambient boundary (#178)
-- [ ] Give the lit-minute comparison in `check_faint_key` its own gain bound: 06:01 and 17:59 reach about two sRGB levels before quantization while the 1/1,024 case reaches about half a level, and both share the four-level bound
-- [ ] Assert 9 draws and `last_static.shadow == 0` on the lit-minute redraw with `direct = ZERO`, so the comparison is shown to take the pass-skipping path
+- [x] In `check_faint_key`, cap [Town queue](testing.md#check-the-queue-at-night) gains at three sRGB levels for the scheduled key and two for the 1/1,024 green control (#217)
+- [x] Assert 9 draws and `last_static.shadow == 0` when the lit minutes are redrawn with `direct = ZERO` (#217)
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
 - [x] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits) (#178)
 - [x] Advance resident time on accepted simulation ticks only when a plan opts in (#109)
