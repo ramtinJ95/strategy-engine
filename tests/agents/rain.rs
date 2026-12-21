@@ -65,7 +65,7 @@ fn other_fixture_hosts_refuse_unflagged_rain() {
 }
 
 #[test]
-fn rain_requires_an_explicit_fixture_and_vertical_probes() {
+fn rain_requires_an_explicit_fixture_and_rejects_probe_drift() {
     assert_eq!(run(engine(), STREET, false)[0]["error"], OFF);
     for args in [
         &["--rain-fixture"][..],
@@ -108,26 +108,106 @@ fn rain_requires_an_explicit_fixture_and_vertical_probes() {
 }
 
 #[test]
-fn weather_presets_neither_enable_nor_override_the_rain_fixture() {
+fn weather_presets_do_not_switch_rain_on_or_off() {
     let mut map = courtyard();
     map["plan"]["environment"]["weather"] =
         json!({"seed":7,"wind_cm_s":[800,-800],"rain_permille":1000});
     let dry = json!({"op":"set_weather","weather":{"seed":0,"wind_cm_s":[0,0],"rain_permille":0}});
-    let input = format!("{map}\n{STREET}\n{ROOF}\n{dry}\n{STREET}");
+    let input = format!("{map}\n{STREET}\n{ROOF}\n{dry}\n{STREET}\n{ROOF}");
     let off = run(engine(), &input, false);
     assert_eq!(off[2]["error"], OFF);
     for (flag, raining) in [("0", false), ("1", true)] {
         let r = run(fixture(flag, "1"), &input, true);
         assert_eq!(r[2]["raining"], raining);
         assert_eq!(r[2]["cover"]["site"], "bakery");
-        assert_eq!(r[2]["cover"]["part"], "roof");
+        // The diagonal ray reaches the south wall before the roof.
+        assert_eq!(r[2]["cover"]["part"], "wall");
         assert_eq!(r[2]["wet"], false);
+        assert_eq!(r[5]["cover"]["site"], "bakery");
+        assert_eq!(r[5]["cover"]["part"], "roof");
+        assert_eq!(r[5]["wet"], false);
         for i in [1, 4] {
             assert_eq!(off[i]["error"], OFF);
             assert_eq!(r[i]["raining"], raining);
             assert_eq!(r[i]["wet"], raining);
             assert!(r[i]["cover"].is_null());
         }
+    }
+}
+
+const EAST_WEST: &str = r#"{"op":"rain_sample","at":[-6,1,1]}
+{"op":"rain_sample","at":[-18,1,1]}"#;
+
+fn windy_courtyard(wind: [i16; 2]) -> Value {
+    let mut map = courtyard();
+    map["plan"]["environment"]["weather"] = json!({"seed":7,"wind_cm_s":wind,"rain_permille":0});
+    map
+}
+
+#[test]
+fn reversing_wind_moves_the_bakery_rain_shadow_but_not_explicit_shelter_rays() {
+    let map = windy_courtyard([800, 0]);
+    let input = format!(
+        r#"{map}
+{EAST_WEST}
+{{"op":"shelter","at":[-6,1,1]}}
+{{"op":"shelter","at":[-6,1,1],"drift":[1,0]}}
+{{"op":"set_weather","weather":{{"seed":7,"wind_cm_s":[-800,0],"rain_permille":0}}}}
+{EAST_WEST}
+{{"op":"shelter","at":[-6,1,1],"drift":[1,0]}}"#
+    );
+    for (flag, raining) in [("1", true), ("0", false)] {
+        let r = run(fixture(flag, "1"), &input, true);
+        // Both probes are 3 m outside a gable. At 8 m/s across and down,
+        // the lee ray rises from y=1 to y=4 at the gable; the other misses.
+        for (lee, windward, x) in [(1, 2, -9.), (7, 6, -15.)] {
+            assert_eq!(r[lee]["raining"], raining);
+            assert_eq!(r[lee]["cover"]["site"], "bakery", "lee: {}", r[lee]);
+            assert_eq!(r[lee]["cover"]["part"], "roof");
+            let hit = &r[lee]["cover"];
+            assert!((hit["position"][0].as_f64().unwrap() - x).abs() < 1e-7);
+            assert!((hit["position"][1].as_f64().unwrap() - 4.).abs() < 1e-7);
+            assert!((hit["distance"].as_f64().unwrap() - 3. * 2_f64.sqrt()).abs() < 1e-7);
+            assert_eq!(r[lee]["wet"], false);
+            assert_eq!(r[windward]["raining"], raining);
+            assert_eq!(r[windward].get("cover"), Some(&Value::Null));
+            assert_eq!(r[windward]["wet"], raining);
+        }
+        assert_eq!(r[3], json!({"result":"shelter","cover":null}));
+        assert_eq!(r[4]["cover"], r[1]["cover"]);
+        assert_eq!(r[8], r[4]);
+    }
+}
+
+#[test]
+fn rain_drift_scales_each_wind_component_by_the_fall_speed() {
+    // At z=1 the bakery gable at x=-9 spans y=4. In 3 m of fall the
+    // horizontal travel is 1.2 m at 320 cm/s, or 3 m on EACH capped axis.
+    // The eave beam's outer face is at |z| = 2.5 + 0.25 + 0.075.
+    for (wind, drift, at, expected) in [
+        ([320, 0], [0.4, 0.], [-7.8, 1., 1.], [-9., 4., 1.]),
+        ([800, 800], [1., 1.], [-6., 1., 4.], [-9., 4., 1.]),
+        ([0, 800], [0., 1.], [-11., 1., 5.075], [-11., 3.25, 2.825]),
+        (
+            [0, -800],
+            [0., -1.],
+            [-11., 1., -5.075],
+            [-11., 3.25, -2.825],
+        ),
+    ] {
+        let map = windy_courtyard(wind);
+        let probe = json!({"op":"rain_sample","at":at});
+        let ray = json!({"op":"shelter","at":at,"drift":drift});
+        let r = run(fixture("1", "1"), &format!("{map}\n{probe}\n{ray}"), true);
+        let hit = &r[1]["cover"];
+        assert_eq!(hit["site"], "bakery", "wind {wind:?}: {}", r[1]);
+        assert_eq!(hit["part"], "roof");
+        // Allow for f32 vertices and the contact tolerance, not whole cm/s.
+        for (i, coordinate) in expected.into_iter().enumerate() {
+            let actual = hit["position"][i].as_f64().unwrap();
+            assert!((actual - coordinate).abs() < 1e-7, "wind {wind:?}: {hit}");
+        }
+        assert_eq!(hit, &r[2]["cover"], "wind {wind:?}");
     }
 }
 
@@ -245,6 +325,38 @@ fn rain_is_neither_recorded_nor_restored() {
         serde_json::to_vec(s.export_journal().unwrap()).unwrap(),
         trace
     );
+}
+
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "wind-driven rain before and after a lift; requires a wgpu adapter"]
+fn rain_samples_ignore_the_lift_but_follow_the_saved_wind() {
+    let map = windy_courtyard([800, 0]);
+    let dir = common::TempDir::new("wind-drift");
+    let path = dir.0.join("courtyard.jsonl");
+    std::fs::write(&path, format!("{map}\n")).unwrap();
+    let input = format!(
+        r#"{{"op":"click","label":"bakery"}}
+{EAST_WEST}
+{{"op":"key","key":"L"}}
+{EAST_WEST}
+"#
+    );
+    for flag in ["1", "0"] {
+        let reference = transcript_from(fixture(flag, "1"), &format!("{map}\n{EAST_WEST}\n"), 0);
+        let (_, samples) = reference.split_once('\n').unwrap();
+        let viewer = drive::viewer_command(&["--rain-fixture", flag, path.to_str().unwrap()])
+            .spawn()
+            .unwrap();
+        let bytes = transcript_from(viewer, &input, 0);
+        let lines: Vec<_> = bytes.split_inclusive('\n').collect();
+        let frame = |i: usize| serde_json::from_str::<Value>(lines[i]).unwrap();
+        assert_eq!(frame(0)["selected"], "bakery");
+        assert!(frame(0)["cutaway"].is_null());
+        assert_eq!(frame(3)["cutaway"], "bakery");
+        assert_eq!(lines[1..3].concat(), samples, "rain {flag}, roof on");
+        assert_eq!(lines[4..6].concat(), samples, "rain {flag}, lifted");
+    }
 }
 
 #[cfg(feature = "viewer")]

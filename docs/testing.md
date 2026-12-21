@@ -4030,9 +4030,9 @@ Opt in with a complete `environment.weather` object. `wind_cm_s` is
 `[east,south]` in centimetres per second, each integer from −800 to 800.
 `rain_permille` is an integer from 0 to 1000. `seed` is a required unsigned
 32-bit integer reserved for later variation; nothing samples it yet.
-There is no weather clock. These static settings do not yet affect
-pictures, sound, movement, shelter, river flow or the
-[host rain fixture](#sample-vertical-rain-at-a-cutaway).
+There is no weather clock. Wind changes the [rain probe's direction](#reverse-wind-across-a-roof),
+not pictures, sound, movement or river flow. Neither the seed nor
+`rain_permille` switches the [host rain fixture](#sample-vertical-rain-at-a-cutaway) on or off.
 
 `set_weather` replaces all three fields or refuses the entire edit. On a
 map without a preset it returns `set_weather requires a map with environment.weather`.
@@ -4043,13 +4043,10 @@ return to unconfigured weather. Omit the field rather than passing `null`.
 its own action set and rejects both commands on every input, including
 resident scenes.
 
-The saved form (field names, units and the `weather.v1` suffix) is
-provisional pending owner confirmation.
 Fingerprint v2 appends the length-prefixed label `weather.v1` after the
 plan's site-level pairs, then seed (u32), east and south (i16 each) and rain
-(u16), all little-endian. Unconfigured plans append no bytes. The command
-and journal schemas gain `weather` and `set_weather`; unknown operations
-and unknown environment fields now list the additional names.
+(u16), all little-endian. Unconfigured plans append no bytes. Wind-driven
+rain uses this same saved form and the existing command and journal schemas.
 
 ### Set resident time
 
@@ -5159,7 +5156,8 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
 
 ### Sample vertical rain at a cutaway
 
-Use `--rain-fixture 1` for steady vertical rain or `0` for a dry control.
+Use `--rain-fixture 1` for steady rain or `0` for a dry control.
+Rain falls vertically without a preset or with zero wind, as in this example.
 Only a standalone resident session or `--drive [--compact]` accepts this
 flag, before the optional resident scene path. It cannot be combined with
 other fixtures, streamed regions, `--scenario` or `--journal`. Without the
@@ -5200,9 +5198,42 @@ both points are dry.
 The [offscreen test](../tests/agents/rain.rs) compares raw sample replies
 at 30 and 144 Hz with worker limits 1 and 4, including during an orbit.
 Reads don't paint or advance the trial. The flag belongs to the process,
-not the world: replacement maps use their own geometry, and no plan,
-fingerprint, journal or slot carries rain. This fixture adds no visible rain,
-sound, wind, accumulation or simulation effects.
+not the world: replacement maps use their own geometry and wind. No plan,
+fingerprint, journal or slot carries the flag. This fixture adds no visible
+rain, sound, accumulation or simulation effects.
+
+### Reverse wind across a roof
+
+Which side of the bakery stays dry? Rain falls at a fixed 8 m/s. Divide
+each [wind component](#set-a-resident-weather-preset) by 800 to get metres
+of horizontal travel per metre of fall. The engine traces back upwind to
+the first obstruction, even with `--rain-fixture 0`. The fall speed and
+derived drift aren't saved or fingerprinted. `shelter` still uses only
+its own `drift`, vertical by default; `rain_sample` accepts no `drift`.
+
+```sh
+bin=target/release/strategy-engine
+east='{"op":"rain_sample","at":[-6,1,1]}'
+west='{"op":"rain_sample","at":[-18,1,1]}'
+jq -c '{op:"map",plan:(. + {environment:{weather:{seed:7,wind_cm_s:[800,0],rain_permille:0}}})}' \
+  scenes/courtyard.json > target/east.jsonl
+{
+  cat target/east.jsonl
+  printf '%s\n' "$east" "$west"
+  echo '{"op":"set_weather","weather":{"seed":7,"wind_cm_s":[-800,0],"rain_permille":0}}'
+  printf '%s\n' "$east" "$west"
+} | "$bin" --rain-fixture 1 | jq -c 'select(.result=="rain_sample") | [.cover.part,.wet]'
+
+printf '%s\n' '{"op":"click","label":"bakery"}' "$east" "$west" \
+  '{"op":"key","key":"L"}' "$east" "$west" |
+  "$bin" --drive --rain-fixture 1 target/east.jsonl |
+  jq -c 'select(.result=="rain_sample") | [.cover.part,.wet]'
+```
+
+Expect `["roof",false]`, `[null,true]`, then the opposite order after
+reversal. At the sheltered point the ray rises 3 m while crossing 3 m
+to the gable, hitting y ≈ 4 m. The viewer keeps the eastward wind:
+expect the first pair twice. **L** lifts the drawing, not the roof.
 
 ## Replay a walk
 

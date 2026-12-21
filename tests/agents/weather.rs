@@ -54,6 +54,44 @@ fn preset_changes_only_the_plan_and_keeps_delivery_and_clock() {
 }
 
 #[test]
+fn rain_drift_replays_at_the_delivery_tick() {
+    let mut s = strategy_engine::Session::recording().unwrap();
+    let start = delivery();
+    let (map, trial) = start.split_once('\n').unwrap();
+    s.execute(serde_json::from_str(map).unwrap()).unwrap();
+    let plan = serde_json::to_value(&s.world).unwrap();
+    for line in trial.lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let at = [-16., 1., 11.];
+    assert!(s.rain_sample(at, true).unwrap().wet);
+    let set = format!(r#"{{"op":"set_weather","weather":{STORM}}}"#);
+    s.execute(serde_json::from_str(&set).unwrap()).unwrap();
+    let trace = serde_json::to_vec(s.export_journal().unwrap()).unwrap();
+    let sample = s.rain_sample(at, true).unwrap();
+    assert!(!sample.wet);
+    assert_eq!(sample.cover.as_ref().unwrap().site, "bakery");
+    assert_eq!(
+        serde_json::to_vec(s.export_journal().unwrap()).unwrap(),
+        trace
+    );
+
+    let mut restored = strategy_engine::Session::recording().unwrap();
+    let report = restored
+        .prepare_restore(
+            serde_json::from_value(plan).unwrap(),
+            serde_json::from_slice(&trace).unwrap(),
+        )
+        .unwrap()
+        .publish();
+    assert_eq!(report.target.tick, 43);
+    assert_eq!(
+        serde_json::to_vec(&restored.rain_sample(at, true).unwrap()).unwrap(),
+        serde_json::to_vec(&sample).unwrap()
+    );
+}
+
+#[test]
 fn invalid_presets_leave_the_live_delivery_and_next_tick_byte_identical() {
     let start = delivery();
     let mut input = format!("{start}\n");
