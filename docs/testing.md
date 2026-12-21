@@ -520,6 +520,14 @@ nor a revision. The reopened trial matches both steps and the fingerprint.
   these orders are refused before changing the trial so it stays saveable:
   `checkpoint does not support set_time`, `checkpoint does not support set_weather`
   and `checkpoint does not support track_distance`.
+  **Changed reply:** After retirement, even on a map without a weather
+  preset, `set_weather` now returns `checkpoint does not support set_weather`
+  instead of `set_weather requires a map with environment.weather`. The
+  checkpoint check runs before the command checks for a preset.
+- When opening a slot file, a recorded `wind_cm_s` with a third entry
+  reports `slot journal wind_cm_s exceeds 2 entries`. A fractional
+  component reports `expected i16`; an integer that fits in `i16` but
+  exceeds the wind limit reports `wind_cm_s components must be in -800..=800`.
 - The widest compact journal is 379,821 bytes: a 2,223-byte envelope
   including the checks and cursors, 262,144 initializer bytes, 256 u32
   counters at 11 bytes and 2,816 u128 counters at 40 bytes, less two final
