@@ -1040,14 +1040,26 @@ mod scale {
         }
 
         let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
-        for (scene, command) in [
-            (avenues::SCENE, crate::Command::StepCensus { ticks: 1 }),
+        for (scene, command, loaded) in [
+            (
+                avenues::SCENE,
+                crate::Command::StepCensus { ticks: 1 },
+                false,
+            ),
             // Playback advances the off-camera trial with Step.
-            (&avenues::loaded(), crate::Command::Step { ticks: 1 }),
+            (&avenues::loaded(), crate::Command::Step { ticks: 1 }, true),
         ] {
             let mut s = avenues_session(scene);
-            assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+            let census = s.traffic().unwrap().census();
+            assert_eq!(census.worker_limit, limit);
+            if loaded {
+                assert!(census.cargo.is_some());
+                assert!(census.work.is_some());
+            }
             let pool = crate::workers::pool().unwrap();
+            if limit == 1 {
+                assert!(pool.is_none());
+            }
             space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
                 s.execute(command).unwrap();
             });
