@@ -142,9 +142,10 @@ trial fields in the replies.
 
 | Action | Use |
 | --- | --- |
-| `{"op":"click","label":"To mill"}` | Click a unique exact text label. |
+| `{"op":"click","label":"To mill"}` | Click the one control with this exact name: a button, toggle, row or clickable heading. Read-only text never matches. A control clipped by its panel is scrolled into view first. |
+| `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider with this name. It clamps to the slider's current range, so `0` or `100` picks an end. |
 | `{"op":"key","key":"P"}` | Tap a key. Add e.g. `"hold":30` for a sustained pan or orbit. |
-| `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels. Equal endpoints click. |
+| `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels: the scene, or text that isn't a control. Equal endpoints click. |
 | `{"op":"scroll","at":[680,325],"delta":180}` | Zoom over the scene or scroll the inspector. |
 | `{"op":"advance","frames":60}` | Run 1–1,200 display frames. Read the trial tick rather than assuming it advanced. |
 | `{"op":"settle"}` | On a package, wait for camera motion, prefetch and delivery setup. Playback keeps ticking if playing. |

@@ -39,8 +39,13 @@ pub enum Action {
     GpuStatus {},
     /// Compare resident work and the walkers in the displayed scene without repainting.
     ReplayState {},
-    /// Primary click at the centre of one exact, visible text label.
+    /// Primary click on the one control (button, toggle, selectable row or
+    /// clickable heading) named exactly this, scrolled into view if its panel
+    /// has clipped it. Read-only text never matches.
     Click { label: String },
+    /// Set the one slider named exactly this, as a player typing the value
+    /// would. The slider clamps it to its current range and step.
+    Set { label: String, value: f64 },
     /// Set resident valley controls by value. Omitted values keep their draft;
     /// use Preview valley and Commit valley to solve and publish as usual.
     StageValley {
@@ -284,6 +289,8 @@ pub struct Driver {
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
+    /// Controls from egui's accessibility tree, for click and set.
+    controls: Vec<Widget>,
     copied: Option<String>,
 }
 
@@ -349,6 +356,8 @@ impl Driver {
         );
         let ctx = egui::Context::default();
         ctx.set_theme(egui::Theme::Dark);
+        // The driver finds controls the way assistive technology does.
+        ctx.enable_accesskit();
         let mut driver = Self {
             viewer: Viewer::new(
                 source,
@@ -365,6 +374,7 @@ impl Driver {
             clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
+            controls: Vec::new(),
             copied: None,
         };
         // Establish layout and hit regions before accepting the first click.
@@ -519,14 +529,25 @@ impl Driver {
                 self.paint(vec![])?;
             }
             Action::Click { label } => {
-                let mut matches = self.labels.iter().filter(|(s, _)| *s == label);
-                let (_, point) = matches
-                    .next()
-                    .ok_or_else(|| format!("label not visible: {label}"))?;
-                if matches.next().is_some() {
-                    return Err(format!("ambiguous label: {label}"));
+                let point = self
+                    .control(&label, |w| w.role != egui::Role::Slider)?
+                    .rect
+                    .center();
+                self.drag(point, point)?;
+            }
+            Action::Set { label, value } => {
+                if !value.is_finite() {
+                    return Err("set requires a finite value".into());
                 }
-                self.drag((*point).into(), (*point).into())?;
+                let node = self.control(&label, |w| w.role == egui::Role::Slider)?.node;
+                self.paint(vec![Event::AccessKitActionRequest(
+                    egui::accesskit::ActionRequest {
+                        action: egui::accesskit::Action::SetValue,
+                        target_tree: egui::accesskit::TreeId::ROOT,
+                        target_node: node,
+                        data: Some(egui::accesskit::ActionData::NumericValue(value)),
+                    },
+                )])?;
             }
             Action::Drag { from, to } => self.drag(pixel(from, size)?, pixel(to, size)?)?,
             Action::Scroll { at, delta } => {
@@ -634,6 +655,47 @@ impl Driver {
         Ok(())
     }
 
+    /// The one control of this kind named `label`, scrolled into view first
+    /// when its scroll area has clipped it, as a screen reader would.
+    fn control(&mut self, label: &str, kind: impl Fn(&Widget) -> bool) -> Result<Widget, String> {
+        let found =
+            |controls: &[Widget], labels: &[(String, [f32; 2])]| -> Result<Widget, String> {
+                let matches: Vec<&Widget> = controls
+                    .iter()
+                    .filter(|w| w.label == label && kind(w))
+                    .collect();
+                let shown: Vec<&Widget> = matches.iter().copied().filter(|w| w.shown()).collect();
+                match (shown.as_slice(), matches.as_slice()) {
+                    ([one], _) | ([], [one]) => Ok(Widget::clone(one)),
+                    ([], []) if labels.iter().any(|(s, _)| s == label) => {
+                        Err(format!("label is not a control: {label}"))
+                    }
+                    ([], []) => Err(format!("label not visible: {label}")),
+                    _ => Err(format!("ambiguous label: {label}")),
+                }
+            };
+        let widget = found(&self.controls, &self.labels)?;
+        if widget.shown() {
+            return Ok(widget);
+        }
+        self.paint(vec![Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::ScrollIntoView,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: widget.node,
+                data: None,
+            },
+        )])?;
+        // The scroll area moves on the pass after the request.
+        self.paint(vec![])?;
+        let widget = found(&self.controls, &self.labels)?;
+        if widget.shown() {
+            Ok(widget)
+        } else {
+            Err(format!("label not visible: {label}"))
+        }
+    }
+
     fn drag(&mut self, from: Pos2, to: Pos2) -> Result<(), String> {
         let button = |pos, pressed| Event::PointerButton {
             pos,
@@ -686,6 +748,7 @@ impl Driver {
         };
         let mut result = Ok(Rect::NOTHING);
         let mut out = self.ctx.run_ui(input, |ui| result = self.viewer.show(ui));
+        self.controls = controls(&self.ctx, out.platform_output.accesskit_update.take());
         for command in out.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
                 self.copied = Some(text);
@@ -793,6 +856,53 @@ fn pixel(p: [f32; 2], size: [u32; 2]) -> Result<Pos2, String> {
         return Err("pixel outside the viewer".into());
     }
     Ok(p.into())
+}
+
+/// A labelled, interactive widget laid out this frame, perhaps scrolled out
+/// of view.
+#[derive(Clone)]
+struct Widget {
+    label: String,
+    role: egui::Role,
+    node: egui::accesskit::NodeId,
+    /// Interaction area clipped to its scroll area and panel.
+    rect: Rect,
+}
+
+impl Widget {
+    fn shown(&self) -> bool {
+        self.rect.is_positive()
+    }
+}
+
+// A control is a widget the keyboard can focus and the pointer can use:
+// buttons, toggles, sliders and clickable headings. Selectable text senses
+// clicks too, but egui never makes it focusable, so it never matches.
+fn controls(ctx: &egui::Context, update: Option<egui::accesskit::TreeUpdate>) -> Vec<Widget> {
+    let Some(update) = update else {
+        return Vec::new();
+    };
+    let laid_out: std::collections::HashMap<u64, Rect> = ctx.viewport(|v| {
+        v.this_pass
+            .widgets
+            .layers()
+            .flat_map(|(_, widgets)| widgets)
+            .filter(|w| w.sense.is_focusable() && w.sense.interactive())
+            .map(|w| (w.id.value(), w.interact_rect))
+            .collect()
+    });
+    update
+        .nodes
+        .into_iter()
+        .filter_map(|(id, node)| {
+            Some(Widget {
+                label: node.label().or(node.value())?.to_owned(),
+                role: node.role(),
+                node: id,
+                rect: *laid_out.get(&id.0)?,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
