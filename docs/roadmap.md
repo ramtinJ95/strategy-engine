@@ -436,7 +436,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
 - [x] Check [calm-reach reader bounds](../src/terrain/calm_reach.rs) with dry and wet (`Some(0.)`) readers: each vertex once, neither sentinel read (#193)
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
-- [ ] [Walk a 2 m wide road onto a retained dry landing](testing.md#walk-onto-a-dry-landing); refuse cuts, buried plots and fill over 2 m
+- [x] [Walk a 2 m wide road onto a retained dry landing](testing.md#walk-onto-a-dry-landing); refuse cuts, buried plots and fill over 2 m (#203)
 - [ ] Snap lip-rim picks back to the aimed face as `slab_at_aim` does for slab rims: the [95, −88 example](testing.md#walk-onto-a-dry-landing) misses by 1.42 m
 - [ ] Decide whether to accept a zero-height fill: it still blocks plots and roads across its sides
 - [ ] Bound per-tick sweep work: `fill_hit` tests every triangle of each fill whose envelope the cast reaches (about 2,400 for 16 × 64 m); `tile` scans up to all fills per face

@@ -164,25 +164,53 @@ fn the_opposite_toe_also_ties_into_native_ground() {
     refuse(&mut s, layout, "retained fill intersects a structure");
 }
 
-#[test]
-fn fill_limits_apply_at_interior_vertices_too() {
-    // At length 3 the first row after the native toe is already level.
-    // In each case only one interior vertex fails; even the edges pass.
-    let mut s = Session::default();
-    let mut layout = json!({"op":"map","plan":{"sites":{},
+// At length 3 the first row after the native toe is already level.
+// Each fill fails at one interior vertex; even the edges pass.
+fn interior_fills() -> (Value, Value, Value) {
+    let layout = json!({"op":"map","plan":{"sites":{},
         "relief":{"seed":73,"peak":1,"half_pass":10}}});
+    let cut = json!({"toe":[31,-31],"end":[33,-28],"top":0.71});
+    let high = json!({"toe":[33,10],"end":[35,13],"top":2.35});
+    (layout, cut, high)
+}
+
+#[test]
+fn fill_cannot_cut_an_interior_vertex() {
+    let (mut layout, cut, _) = interior_fills();
+    let mut s = Session::default();
     send(&mut s, layout.clone());
     // Next highest bed on the level part is 0.6994 m.
     assert_eq!(height(&s, 32., -30.), 0.7300437688827515);
-    layout["plan"]["fills"] = json!([{"toe":[31,-31],"end":[33,-28],"top":0.71}]);
+    layout["plan"]["fills"] = json!([cut]);
+    refuse(&mut s, layout, "retained fill would cut native ground");
+}
+
+#[test]
+fn fill_cannot_raise_an_interior_vertex_over_two_metres() {
+    let (mut layout, _, high) = interior_fills();
+    let mut s = Session::default();
+    send(&mut s, layout.clone());
+    // Next lowest is 0.3533 m, so a 2.35 m top adds <2 m everywhere else.
+    assert_eq!(height(&s, 34., 11.), 0.34055233001708984);
+    layout["plan"]["fills"] = json!([high]);
+    refuse(
+        &mut s,
+        layout,
+        "retained fill exceeds 2 m above native ground",
+    );
+}
+
+#[test]
+fn fill_refusal_names_the_first_failure_in_authored_order() {
+    let (mut layout, cut, high) = interior_fills();
+    let mut s = Session::default();
+    layout["plan"]["fills"] = json!([cut, high]);
     refuse(
         &mut s,
         layout.clone(),
         "retained fill would cut native ground",
     );
-    // Next lowest is 0.3533 m, so a 2.35 m top adds <2 m everywhere else.
-    assert_eq!(height(&s, 34., 11.), 0.34055233001708984);
-    layout["plan"]["fills"] = json!([{"toe":[33,10],"end":[35,13],"top":2.35}]);
+    layout["plan"]["fills"] = json!([high, cut]);
     refuse(
         &mut s,
         layout,

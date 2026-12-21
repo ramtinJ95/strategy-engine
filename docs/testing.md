@@ -1982,6 +1982,8 @@ after the first line of the scene, compare these two requests.
 0.9267 m. The landing provides no deck seat, crossing link or water
 clearance. Use a resident map: baked and streamed scenarios with fills
 are refused. A rejected map or relief edit keeps the original walk.
+If two fills fail for different reasons, the refusal reports the first
+failing fill in authored order.
 
 | Request | Refusal (example IDs `stone` and `rise`) |
 | --- | --- |
