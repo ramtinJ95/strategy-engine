@@ -164,7 +164,7 @@ impl Candidate {
 pub struct Supply {
     #[cfg(test)]
     #[serde(skip)]
-    refuse_crew: Option<usize>,
+    pub(crate) refuse_crew: Option<usize>,
     pub right_of_way: bool,
     // Preserve the initializer without hashing on every supply start.
     #[serde(skip)]
