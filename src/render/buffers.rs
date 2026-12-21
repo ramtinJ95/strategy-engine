@@ -274,14 +274,17 @@ fn underpass_door_key_and_ribbon_use_the_lower_street() {
     }
 }
 
+#[derive(Default, PartialEq)]
+struct TerrainKey {
+    relief: Option<(Relief, Vec<crate::Fill>)>,
+    terrace: Option<Terrace>,
+    hydrology: Option<crate::Hydrology>,
+    spans: BTreeMap<String, crate::Span>,
+}
+
 pub(crate) struct Geometry {
     pub(super) heights: [f32; 2],
-    terrain: (
-        Option<Relief>,
-        Option<Terrace>,
-        Option<crate::Hydrology>,
-        BTreeMap<String, crate::Span>,
-    ),
+    terrain: TerrainKey,
     ribbons: Arc<Ribbons>,
     sites: BTreeMap<PageKey, Arc<Sites>>,
     pub upload: StaticUpload,
@@ -348,7 +351,7 @@ impl RegionMeshes {
         sites: &BTreeMap<String, PlacedSite>,
     ) -> Self {
         let mut terrain = Mesh::default();
-        terrain.add_terrain(grid);
+        terrain.add_terrain(grid, &[]);
         let mut members = Vec::new();
         let mut stands = [Vec::new(), Vec::new()];
         for (id, s) in sites {
@@ -596,12 +599,12 @@ impl Renderer {
         lamps: Option<super::emission::Lamps>,
     ) -> Result<Geometry, String> {
         let mut upload = StaticUpload::default();
-        let terrain = (
-            world.relief.as_ref().map(|f| f.plan),
-            world.terrace,
-            world.hydrology,
-            (*world.spans).clone(),
-        );
+        let terrain = TerrainKey {
+            relief: world.relief.as_ref().map(|f| (f.plan, f.fills.clone())),
+            terrace: world.terrace,
+            hydrology: world.hydrology,
+            spans: (*world.spans).clone(),
+        };
         // In a one-page village the two species draws would otherwise
         // cost more than all the plots. Fold the small plane/terrace and
         // paths into the plot draw. Keep relief patches and named spans

@@ -167,6 +167,58 @@ fn an_existing_detour_and_a_direct_lane_keep_separate_routes() {
 }
 
 #[test]
+fn interleaved_diversions_keep_lane_and_split_cohort_order() {
+    let (map, mut traffic) = two_lanes();
+    let flows = traffic["flows"].as_array_mut().unwrap();
+    flows[0]["count"] = json!(1);
+    flows.extend_from_within(..);
+    let mut input = format!("{map}\n{traffic}\n");
+    for lane in [0, 2] {
+        for action in [json!("hold"), json!({"avoid":"bridge"}), json!("release")] {
+            let order = json!({"op":"convoy","lane":lane,"action":action});
+            input.push_str(&format!("{order}\n"));
+        }
+    }
+    let preview = r#"{"op":"candidate_impact","edit":{"op":"remove","id":"ridge"}}"#;
+    let input = format!(
+        r#"{input}{{"op":"step","ticks":300}}
+{preview}
+{{"op":"road_closure","id":"bridge","action":"close"}}
+{preview}
+"#
+    );
+    let replies = run(engine(), &input, true);
+    let [before, close, after] = replies.last_chunk::<3>().unwrap();
+
+    let cut = |lane: usize, ids: &[usize]| {
+        json!({"lane":lane,"affected":true,"route":"no_connection",
+            "error":"no road connection from bakery to mill","on_road":group(ids),
+            "carried":ids.len(),"queued_units":0})
+    };
+    let direct = |lane: usize| {
+        json!({"lane":lane,"affected":false,"route":"unchanged",
+            "carried":4,"queued_units":0})
+    };
+    // Removing the ridge affects only the two diverted lanes until the bridge closes.
+    assert_eq!(
+        before["lanes"],
+        json!([cut(0, &[0]), direct(1), cut(2, &[5]), direct(3)])
+    );
+    // Lane 1 reports its new route first, then the carrier already past the fork.
+    assert_eq!(close["closed"], true);
+    assert_eq!(
+        after["lanes"],
+        json!([
+            cut(0, &[0]),
+            cut(1, &[2, 3, 4]),
+            cut(1, &[1]),
+            cut(2, &[5]),
+            cut(3, &[6, 7, 8, 9])
+        ])
+    );
+}
+
+#[test]
 fn returning_crew_keeps_its_ids_after_a_finished_lane() {
     let (map, mut traffic) = two_lanes();
     traffic["flows"][1]["trips"] = json!(2);

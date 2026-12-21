@@ -87,7 +87,44 @@ struct ErrorReply<'a> {
 }
 
 #[cfg(feature = "viewer")]
-const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [--rain-fixture 0|1] [MAP.json|SCENE.jsonl|MAP.sqlite] (rain excludes .sqlite) or --drive --schema";
+const VIEWER_USAGE: &str = "strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] [--screenshot FILE.png]";
+#[cfg(feature = "viewer")]
+const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [--rain-fixture 0|1] [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] (rain excludes .sqlite and --slot) or --drive --schema";
+#[cfg(feature = "viewer")]
+const SLOT_USAGE: &str = "--slot: DIR, REV and SLOT must not start with '-'";
+
+#[cfg(feature = "viewer")]
+fn viewer_input(args: &[String]) -> Option<strategy_engine::viewer::Input<'_>> {
+    use strategy_engine::viewer::Input;
+    match args {
+        [] => Some(Input::Scene(None)),
+        [file] if !file.starts_with('-') => Some(Input::Scene(Some(file.as_ref()))),
+        [flag, dir, revision, slot]
+            if flag == "--slot"
+                && !dir.starts_with('-')
+                && !revision.starts_with('-')
+                && !slot.starts_with('-') =>
+        {
+            Some(Input::Slot {
+                root: dir.as_ref(),
+                revision,
+                slot,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(feature = "viewer")]
+fn viewer_error(args: &[String], error: String) -> io::Result<ExitCode> {
+    if args.first().is_some_and(|s| s == "--slot") {
+        eprintln!("{error}");
+        Ok(ExitCode::FAILURE)
+    } else {
+        // Keep existing diagnostics for scene and region inputs.
+        Err(io::Error::other(error))
+    }
+}
 
 // Keep the fixture in the host, not in a session that can be saved or restored.
 fn rain_fixture(args: &mut Vec<String>) -> Result<Option<bool>, &'static str> {
@@ -265,20 +302,19 @@ fn main() -> io::Result<ExitCode> {
             [flag, rest @ ..] if flag == "--compact" => (true, rest),
             rest => (false, rest),
         };
-        let path = match rest {
-            [] => None,
-            [flag] if !compact && flag == "--schema" => {
-                serde_json::to_writer(io::stdout().lock(), &Action::schema())?;
-                println!();
-                return Ok(ExitCode::SUCCESS);
-            }
-            [file] if !file.starts_with('-') => Some(std::path::Path::new(file)),
-            _ => {
-                eprintln!("usage: {DRIVE_USAGE}");
-                return Ok(ExitCode::from(2));
-            }
+        if !compact && rest == ["--schema"] {
+            serde_json::to_writer(io::stdout().lock(), &Action::schema())?;
+            println!();
+            return Ok(ExitCode::SUCCESS);
+        }
+        let Some(input) = viewer_input(rest) else {
+            eprintln!("usage: {DRIVE_USAGE}\n       {SLOT_USAGE}");
+            return Ok(ExitCode::from(2));
         };
-        let mut driver = Driver::new(path).map_err(io::Error::other)?;
+        let mut driver = match Driver::from_input(input) {
+            Ok(driver) => driver,
+            Err(error) => return viewer_error(rest, error),
+        };
         return lines(|line, out| {
             let action = match serde_json::from_str(line) {
                 Ok(action) => action,
@@ -301,26 +337,18 @@ fn main() -> io::Result<ExitCode> {
     }
     #[cfg(feature = "viewer")]
     if args.first().is_some_and(|s| s == "--viewer") {
-        let (scene, shot) = match &args[1..] {
-            [] => (None, None),
-            [file] if !file.starts_with('-') => (Some(file), None),
-            [flag, out] if flag == "--screenshot" => (None, Some(out)),
-            [file, flag, out] if !file.starts_with('-') && flag == "--screenshot" => {
-                (Some(file), Some(out))
-            }
-            _ => {
-                eprintln!(
-                    "usage: strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
-                );
-                return Ok(ExitCode::from(2));
-            }
+        let (rest, shot) = match &args[1..] {
+            [rest @ .., flag, out] if flag == "--screenshot" => (rest, Some(out.as_ref())),
+            rest => (rest, None),
         };
-        strategy_engine::viewer::run(
-            scene.map(std::path::Path::new),
-            shot.map(std::path::Path::new),
-        )
-        .map_err(io::Error::other)?;
-        return Ok(ExitCode::SUCCESS);
+        let Some(input) = viewer_input(rest) else {
+            eprintln!("usage: {VIEWER_USAGE}\n       {SLOT_USAGE}");
+            return Ok(ExitCode::from(2));
+        };
+        return match input.run(shot) {
+            Ok(()) => Ok(ExitCode::SUCCESS),
+            Err(error) => viewer_error(rest, error),
+        };
     }
     if args == ["--schema"] {
         serde_json::to_writer(io::stdout().lock(), &Command::schema())?;
@@ -494,11 +522,7 @@ fn main() -> io::Result<ExitCode> {
             "       strategy-engine --regions [--render|--navigation] REGION.sqlite or --regions --schema"
         );
         #[cfg(feature = "viewer")]
-        eprintln!(
-            "       strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
-        );
-        #[cfg(feature = "viewer")]
-        eprintln!("       {DRIVE_USAGE}");
+        eprintln!("       {VIEWER_USAGE}\n       {DRIVE_USAGE}\n       {SLOT_USAGE}");
         return Ok(ExitCode::from(2));
     }
 

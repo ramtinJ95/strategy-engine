@@ -44,7 +44,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, CalmReach, Crossing, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
+    Bank, CalmReach, Crossing, Fill, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
     SpanOrientation, Spillway, Support, Terrace, Water,
 };
 use traffic::{Flow, Traffic};
@@ -402,6 +402,10 @@ pub struct Plan {
     pub spans: BTreeMap<String, Span>,
     pub terrace: Option<Terrace>,
     pub relief: Option<Relief>,
+    /// Retained dry approaches on native relief. At most 16 non-touching rectangles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    pub fills: Vec<Fill>,
     pub hydrology: Option<Hydrology>,
     #[serde(default)]
     pub auto_roads: bool,
@@ -467,7 +471,7 @@ pub struct World {
     pub environment: Environment,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     spans: terrain::Spans,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(flatten)]
     relief: Option<terrain::Field>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hydrology: Option<Hydrology>,
@@ -846,6 +850,14 @@ impl World {
             }
         }
         validate_site(&site)?;
+        if self.relief.as_ref().is_some_and(|field| {
+            field
+                .fills
+                .iter()
+                .any(|f| f.bounds().overlaps(site.setback()))
+        }) {
+            return Err("retained fill would displace a plot".into());
+        }
         let placed = if self.spans.is_empty() {
             self.assemble(id, site)
         } else {
@@ -1128,7 +1140,10 @@ impl Session {
                 next.world.spans = terrain::Spans::new(plan.spans, plan.terrace)?;
                 next.world.auto_roads = plan.auto_roads;
                 if let Some(relief) = plan.relief {
-                    next.world.set_terrain(relief, plan.hydrology)?;
+                    next.world
+                        .set_terrain_with_fills(relief, plan.hydrology, plan.fills)?;
+                } else if !plan.fills.is_empty() {
+                    return Err("retained fill requires dry relief".into());
                 } else if plan.hydrology.is_some() {
                     return Err("hydrology requires relief".into());
                 }

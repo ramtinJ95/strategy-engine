@@ -338,6 +338,19 @@ impl Levels {
         lift: f64,
         size: DVec3,
     ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
+        // A retained edge is a discontinuity, not a steep profile
+        // segment. Check the original legs before splitting at grid lines.
+        if let Some(field) = read.layers().and_then(|w| w.relief.as_ref())
+            && !field.fills.is_empty()
+            && input.windows(2).any(|p| {
+                field
+                    .fills
+                    .iter()
+                    .any(|f| f.crosses(p[0].pos.xz(), p[1].pos.xz(), size.x * 0.5))
+            })
+        {
+            return Err("walking footprint crosses a retained side".into());
+        }
         // A mixed itinerary needs the per-leg walk below, even without spans.
         let follow = input[1].follow;
         let Some(world) = read.layers().filter(|world| {

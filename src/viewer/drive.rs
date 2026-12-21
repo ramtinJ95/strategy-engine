@@ -1,6 +1,8 @@
 //! A private, offscreen host for the real viewer. Input enters through egui;
 //! the driver never calls editor actions or issues simulation commands.
-use super::{Mode, Source, Viewer, WINDOW_SIZE, open};
+#[cfg(test)]
+use super::open;
+use super::{Input, Mode, Source, Viewer, WINDOW_SIZE};
 use crate::render::timestamps::Probes;
 use crate::{Camera, DrawStats, Motion, TICK_HZ, World, render};
 use eframe::{
@@ -138,6 +140,8 @@ struct View<'a> {
     profiler: bool,
     editor_error: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    saved: Option<&'a super::editor::Saved>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
@@ -259,16 +263,24 @@ pub struct Driver {
 impl Driver {
     /// STRATEGY_DRIVE_HZ and STRATEGY_DRIVE_SIZE override the virtual display.
     pub fn new(scene: Option<&Path>) -> Result<Self, String> {
+        Self::from_input(Input::Scene(scene))
+    }
+
+    pub fn from_input(input: Input<'_>) -> Result<Self, String> {
         let hz = match std::env::var("STRATEGY_DRIVE_HZ") {
             Ok(value) => value.parse().map_err(|_| RATE_ERROR)?,
             Err(std::env::VarError::NotPresent) => TICK_HZ,
             Err(_) => return Err(RATE_ERROR.into()),
         };
-        Self::at_rate(scene, hz)
+        Self::open(input, hz)
     }
 
     /// Override the virtual rate, still respecting the requested size and probes.
     pub fn at_rate(scene: Option<&Path>, hz: u32) -> Result<Self, String> {
+        Self::open(Input::Scene(scene), hz)
+    }
+
+    fn open(input: Input<'_>, hz: u32) -> Result<Self, String> {
         // Below 4 Hz a single frame could trigger the >15-tick stall pause.
         if !(4..=1000).contains(&hz) {
             return Err(RATE_ERROR.into());
@@ -279,7 +291,7 @@ impl Driver {
             Err(_) => return Err(SIZE_ERROR.into()),
         };
         let probes = Probes::requested()?;
-        Self::with_size(open(scene)?, hz, probes, size)
+        Self::with_size(input.open()?, hz, probes, size)
     }
 
     #[cfg(test)]
@@ -495,6 +507,7 @@ impl Driver {
                 playing: edit.is_some_and(|w| w.playback.playing()),
                 profiler: v.profiler.enabled(),
                 editor_error: edit.and_then(|w| w.editor.error.as_deref()),
+                saved: edit.and_then(|w| w.editor.saved.as_deref()),
                 recipe: edit.and_then(|w| w.editor.recipe),
                 labels: &self.labels,
                 stats: v.stats,
@@ -678,6 +691,33 @@ mod profile;
 mod survey;
 #[cfg(test)]
 mod uploads;
+
+#[test]
+fn view_without_a_slot_omits_saved() {
+    let view = View {
+        result: "frame",
+        backend: "test",
+        size: WINDOW_SIZE,
+        frame: 0,
+        viewport: [[0.; 2]; 2],
+        camera: Some(Camera::default()),
+        regions: None,
+        selected: None,
+        cutaway: None,
+        playing: false,
+        profiler: false,
+        editor_error: None,
+        saved: None,
+        recipe: None,
+        labels: &[],
+        stats: DrawStats::default(),
+        gpu: None,
+        replay_state: None,
+        png_base64: None,
+    };
+    let frame = serde_json::to_value(view).unwrap();
+    assert!(!frame.as_object().unwrap().contains_key("saved"));
+}
 
 #[test]
 #[ignore = "offscreen allocation probe; requires a wgpu adapter"]

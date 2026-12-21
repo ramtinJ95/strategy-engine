@@ -25,7 +25,7 @@ pub enum Road {
         #[schemars(with = "Vec<[f64; 2]>")]
         points: Vec<DVec2>,
     },
-    /// One straight ground stroke fitted to unmodified relief.
+    /// One straight ground stroke fitted to relief, including any retained fill.
     Native {
         native_width: f64,
         #[schemars(with = "Vec<[f64; 2]>")]
