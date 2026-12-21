@@ -3,6 +3,8 @@
 //! through [`World::commit`], including a whole imported plan. The rule reads
 //! the candidate alone, never the previous world or the order of the edits,
 //! so a layout the engine accepts also reopens from its own exported plan.
+//! Clock and weather presets change only the environment, which the rule
+//! never reads; trials and road closures are session state.
 use crate::World;
 
 impl World {

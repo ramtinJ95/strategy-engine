@@ -28,6 +28,11 @@ impl Site {
         )
     }
 
+    /// A road over this plot that no opening of it admits.
+    pub(crate) fn crosses(&self, road: &crate::Road) -> bool {
+        self.blocks(road) && !self.admits(road)
+    }
+
     pub(crate) fn gate(&self) -> bool {
         self.prop == Some(Prop::Gatehouse)
     }
@@ -408,4 +413,38 @@ fn defended_layouts_are_admitted_by_state_not_edit_order() {
     let mut roads_first = Session::default();
     lines(&mut roads_first, roads).unwrap();
     assert!(lines(&mut roads_first, gate).is_err());
+
+    // Terrain edits judge the world they would leave behind.
+    let mut stairs = Session::default();
+    lines(
+        &mut stairs,
+        r#"{"op":"map","plan":{"terrace":{"edge_z":0,"stair_x":50,"steps":8},"sites":{}}}
+{"op":"road","id":"r","points":[[-15,-26],[-15,-10]]}
+{"op":"site","id":"a","center":[0,-18],"size":[5,5],"door":"west"}
+{"op":"site","id":"b","center":[-22,-18],"size":[5,5],"door":"east"}
+{"op":"wall","id":"w","points":[[-8,-4],[-8,-18],[-8,-40]]}"#,
+    )
+    .unwrap();
+    assert!(lines(&mut stairs, r#"{"op":"move_stairs","x":0}"#).is_err());
+    let mut relief = Session::default();
+    lines(
+        &mut relief,
+        r#"{"op":"road","id":"r1","points":[[60,-30],[60,30]]}
+{"op":"road","id":"r2","points":[[-7,89],[-6,89]]}
+{"op":"site","id":"a","center":[0,-10],"size":[5,5],"door":"east"}
+{"op":"wall","id":"w","points":[[-8,0],[4,0],[8,0]],"openings":[[0,0]]}"#,
+    )
+    .unwrap();
+    let raise = r#"{"op":"relief","plan":{"seed":125,"half_pass":10,"peak":14}}"#;
+    assert!(lines(&mut relief, raise).is_err());
+
+    // A deck road over a gate is judged as the deck road it resolves to.
+    let ridge = r#"{"op":"map","plan":{"sites":{},"spans":{"ridge":{"center":[0,0],"size":[36,12],"height":5,"clear_height":3.25,"opening_width":5,"stair_x":-7}}}}"#;
+    let arch = r#"{"op":"site","id":"g","center":[10,0],"size":[4,3],"prop":"gatehouse"}"#;
+    let deck = r#"{"op":"road","id":"deck","level":"ridge","points":[[10,-4],[10,4]]}"#;
+    for [first, second] in [[arch, deck], [deck, arch]] {
+        let mut scene = Session::default();
+        lines(&mut scene, &format!("{ridge}\n{first}")).unwrap();
+        assert!(lines(&mut scene, second).is_err());
+    }
 }

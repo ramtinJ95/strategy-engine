@@ -499,6 +499,12 @@ impl PlacedSite {
     fn obstacle_on(&self, level: &str) -> bool {
         self.level.is_none() || self.owner() == level
     }
+
+    /// Whether this site stands in the way of a resolved road, whichever
+    /// of the two was placed first.
+    fn bars(&self, road: &Road) -> bool {
+        self.obstacle_on(road.level()) && self.crosses(road)
+    }
 }
 
 impl std::ops::Deref for PlacedSite {
@@ -879,20 +885,6 @@ impl World {
         } else if self.relief.as_ref().is_some_and(|f| f.blocks_road(&points)) {
             return Err("road would enter an ungraded relief band".into());
         }
-        // An open or closed gate frees a straight crossing; its leaves
-        // cut the routing graph, never the pavement.
-        let candidate = Road::Plain(points.clone());
-        if let Some(site) = self.sites.values().find(|s| {
-            s.obstacle_on(level) && s.blocks(&points) && (native.is_some() || !s.admits(&candidate))
-        }) {
-            if site.defence() {
-                if native.is_some() {
-                    return Err("keep native roads clear of walls and gates".into());
-                }
-                return Err("a road can cross a wall only straight through a gate".into());
-            }
-            return Err("road would intersect a site or its setback".into());
-        }
         let road = match native {
             Some((native_width, cart)) => Road::Native {
                 points,
@@ -901,6 +893,18 @@ impl World {
             },
             None => self.polyline(level, points),
         };
+        // The resolved road, as placing a site judges it. An open or closed
+        // gate frees a straight ground crossing; its leaves cut the routing
+        // graph, never the pavement.
+        if let Some(site) = self.sites.values().find(|s| s.bars(&road)) {
+            if site.defence() {
+                if native.is_some() {
+                    return Err("keep native roads clear of walls and gates".into());
+                }
+                return Err("a road can cross a wall only straight through a gate".into());
+            }
+            return Err("road would intersect a site or its setback".into());
+        }
         self.stage(false, |next| {
             next.roads.insert(id, road);
             Ok(())
@@ -1076,11 +1080,11 @@ impl World {
                 return Err("tree would intersect a building or its attachments".into());
             }
         }
-        if let Some((name, road)) = self.roads.iter().find(|(_, road)| {
-            placed.is_none_or(|s| s.obstacle_on(road.level()))
-                && site.blocks(road)
-                && !site.admits(road)
-        }) {
+        if let Some((name, road)) = self
+            .roads
+            .iter()
+            .find(|(_, road)| placed.map_or(site.crosses(road), |s| s.bars(road)))
+        {
             if site.defence() {
                 if !road.supports_gate() {
                     return Err(format!(
@@ -1335,15 +1339,19 @@ impl Session {
                 *preset = weather;
                 return Ok(Reply::Applied);
             }
-            Command::Relief { plan } => world.set_terrain(plan, world.hydrology)?,
-            Command::Terrain { relief, hydrology } => world.set_terrain(relief, Some(hydrology))?,
+            Command::Relief { plan } => {
+                world.stage(false, |next| next.set_terrain(plan, next.hydrology))?;
+            }
+            Command::Terrain { relief, hydrology } => {
+                world.stage(false, |next| next.set_terrain(relief, Some(hydrology)))?;
+            }
             Command::Hydrology { plan } => {
                 let relief = world
                     .relief
                     .as_ref()
                     .ok_or("hydrology requires relief")?
                     .plan;
-                world.set_terrain(relief, Some(plan))?;
+                world.stage(false, |next| next.set_terrain(relief, Some(plan)))?;
             }
             Command::MoveStairs { x } => {
                 let mut next = world.terrace.ok_or("moving stairs requires a terrace")?;
@@ -1362,7 +1370,10 @@ impl Session {
                 }
                 // Sites remain on their original level. Only the derived
                 // roads, paths and terrain change, not the site assemblies.
-                world.terrace = Some(next);
+                world.stage(false, |candidate| {
+                    candidate.terrace = Some(next);
+                    Ok(())
+                })?;
             }
             Command::Road { id, level, points } => {
                 world.place_road(
@@ -1417,7 +1428,7 @@ impl Session {
             }
             Command::Remove { id } => world.remove(&id)?,
             Command::Reset {} => {
-                *world = World::default();
+                world.commit(World::default())?;
                 self.closed_road = None;
             }
             Command::Inspect {} => return Ok(Reply::Snapshot(self.snapshot())),
