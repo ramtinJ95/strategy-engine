@@ -875,6 +875,27 @@ fn overlays_on_a_raised_road_sit_on_its_painted_ground() {
 }
 
 #[test]
+fn a_package_whose_road_ids_differ_from_its_source_is_refused() {
+    // Gate physics and closures key roads by ID. A renamed line, generated
+    // or authored, must not reopen as a different road.
+    let pkg = Package::new(include_str!(
+        "../../../../../scenes/riverside-cart-road.jsonl"
+    ));
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    for (id, other) in [("pass", "pash"), ("bank_loop", "bank_lop")] {
+        let rename = |from: &str, to: &str| {
+            db.execute("UPDATE nav_lines SET id=?2 WHERE id=?1", [from, to])
+                .unwrap();
+        };
+        rename(id, other);
+        let opened = Stream::open_with_navigation(&pkg.0);
+        assert!(opened.is_err(), "{other} reopened");
+        rename(other, id);
+    }
+    pkg.stream();
+}
+
+#[test]
 fn a_baked_cart_road_streams_like_the_resident_road() {
     let pkg = Package::new(include_str!(
         "../../../../../scenes/riverside-cart-road.jsonl"
