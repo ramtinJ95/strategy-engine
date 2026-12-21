@@ -745,6 +745,40 @@ impl Field {
         }
     }
 
+    pub(crate) fn check_native(
+        &self,
+        points: &[DVec2],
+        width: f64,
+        cart: bool,
+    ) -> Result<(), String> {
+        if !cart && points.len() != 2 {
+            return Err("use a native cart road for more than two points".into());
+        }
+        if cart && width != crate::routes::CART_WIDTH {
+            return Err("native cart roads require a 1.2 m ribbon".into());
+        }
+        self.native_ribbon(points, width, |_| {})?;
+        if cart {
+            // Use the walker's actual cuts at grid lines and diagonals.
+            // Endpoint grades alone miss short ramps on either side of a crest.
+            let knots = points
+                .iter()
+                .map(|&p| DVec3::new(p.x, self.height(p), p.y))
+                .collect();
+            let profile = self.profile(knots, 0.)?;
+            for leg in profile.windows(2) {
+                let d = leg[1] - leg[0];
+                if d.y.abs() > 0.10 * d.xz().length() + 1e-10 {
+                    return Err(format!(
+                        "cart road exceeds 10% grade near [{:.1},{:.1}]",
+                        leg[0].x, leg[0].z
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Validate before publishing. The same bounded walk emits paint on mesh
     // build; neither graph construction nor a tick needs these triangles.
     pub(crate) fn native_ribbon(
@@ -753,55 +787,60 @@ impl Field {
         width: f64,
         mut emit: impl FnMut([DVec3; 3]),
     ) -> Result<(), &'static str> {
-        let &[a, b] = points else {
-            return Err("native road must be straight (two points)");
-        };
+        if !(2..=crate::routes::MAX_CART_POINTS).contains(&points.len()) {
+            return Err("native road requires 2..32 points");
+        }
         if !(0.1..=2.).contains(&width) {
             return Err("native road width must be 0.1..2 m");
         }
-        if self.grid.wet_footprint(a, b, DVec2::splat(width)) {
-            return Err("walking footprint crosses water; no bridge or ford");
-        }
-        let r = width * 0.5;
-        if self.fills.iter().any(|f| f.crosses(a, b, r)) {
-            return Err("native road crosses a retained side");
-        }
-        let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
-        let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
-        // Budget both facets of every candidate cell before emitting paint.
-        let rows = road_rows(a, b, body);
+        // Charge every rounded cap and overlap to one budget for the road.
         let mut cells = 0;
-        for (_, xs) in rows.clone() {
-            cells += xs.len();
-            if cells > 2048 {
-                return Err("native road bounding window exceeds 2048 cells (4096 terrain facets)");
-            }
-        }
-        let rim = road_rim(a, b, r);
         let mut count = 0;
-        for (z, xs) in rows {
-            for x in xs {
-                let p = DVec2::new(x.into(), z.into());
-                // The same edge has two heights. Pick the cell before
-                // sampling its corners, so a wall never turns into a ramp.
-                let [nw, ne, se, sw] = self.cell(p, Fill::at_cell(&self.fills, p));
-                for (face, corner) in [([nw, ne, se], ne), ([nw, se, sw], sw)] {
-                    if body
-                        .contact(Shape::Triangle(face.map(|v| v.with_y(0.).as_vec3())))
-                        .is_none()
-                    {
-                        continue;
-                    }
-                    if too_steep(nw.y, corner.y, se.y, r) {
-                        return Err("native road too steep for full-width foot clearance");
-                    }
-                    let polygon = clip_face::<21>(face, &rim)?;
-                    for pair in polygon.windows(2).skip(1) {
-                        count += 1;
-                        if count > 4096 {
-                            return Err("native road exceeds 4096 paint triangles");
+        for &[a, b] in points.array_windows() {
+            if self.grid.wet_footprint(a, b, DVec2::splat(width)) {
+                return Err("walking footprint crosses water; no bridge or ford");
+            }
+            let r = width * 0.5;
+            if self.fills.iter().any(|f| f.crosses(a, b, r)) {
+                return Err("native road crosses a retained side");
+            }
+            let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
+            let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
+            // Budget both facets of every candidate cell before emitting paint.
+            let rows = road_rows(a, b, body);
+            for (_, xs) in rows.clone() {
+                cells += xs.len();
+                if cells > 2048 {
+                    return Err(
+                        "native road bounding window exceeds 2048 cells (4096 terrain facets)",
+                    );
+                }
+            }
+            let rim = road_rim(a, b, r);
+            for (z, xs) in rows {
+                for x in xs {
+                    let p = DVec2::new(x.into(), z.into());
+                    // The same edge has two heights. Pick the cell before
+                    // sampling its corners, so a wall never turns into a ramp.
+                    let [nw, ne, se, sw] = self.cell(p, Fill::at_cell(&self.fills, p));
+                    for (face, corner) in [([nw, ne, se], ne), ([nw, se, sw], sw)] {
+                        if body
+                            .contact(Shape::Triangle(face.map(|v| v.with_y(0.).as_vec3())))
+                            .is_none()
+                        {
+                            continue;
                         }
-                        emit([polygon[0], pair[0], pair[1]]);
+                        if too_steep(nw.y, corner.y, se.y, r) {
+                            return Err("native road too steep for full-width foot clearance");
+                        }
+                        let polygon = clip_face::<21>(face, &rim)?;
+                        for pair in polygon.windows(2).skip(1) {
+                            count += 1;
+                            if count > 4096 {
+                                return Err("native road exceeds 4096 paint triangles");
+                            }
+                            emit([polygon[0], pair[0], pair[1]]);
+                        }
                     }
                 }
             }
@@ -1065,9 +1104,12 @@ impl World {
             terrain.grade(bench)?;
         }
         for (id, road) in &self.roads {
-            if let crate::Road::Native { native_width, .. } = road {
+            if let crate::Road::Native {
+                native_width, cart, ..
+            } = road
+            {
                 terrain
-                    .native_ribbon(road, *native_width, |_| {})
+                    .check_native(road, *native_width, *cart)
                     .map_err(|e| format!("road {id}: {e}"))?;
             } else if terrain.blocks_road(road) {
                 return Err("relief would intersect a road".into());

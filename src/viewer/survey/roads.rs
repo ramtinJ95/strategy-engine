@@ -1,7 +1,10 @@
 //! Draw on the displayed ground plane, then submit the same region actions
 //! as the headless client. A draft can outlive a camera jump.
 use super::{Action, GOLD, INK, Rect, Survey, Ui, egui};
-use crate::{Archetype, ClosureAction, Side, regions::RefitSite};
+use crate::{
+    Archetype, ClosureAction, Side,
+    regions::{RefitSite, SiteEdit},
+};
 
 fn shells(ui: &mut Ui, verb: &str) -> Option<Archetype> {
     use Archetype::*;
@@ -20,7 +23,7 @@ fn shells(ui: &mut Ui, verb: &str) -> Option<Archetype> {
     None
 }
 
-fn refit_controls(ui: &mut Ui, id: &str) -> Option<Action> {
+fn refit_controls(ui: &mut Ui, id: &str, staged: Option<&RefitSite>) -> Option<Action> {
     let mut edit = RefitSite {
         id: id.into(),
         door: None,
@@ -52,20 +55,28 @@ fn refit_controls(ui: &mut Ui, id: &str) -> Option<Action> {
         ui.label("Production unchanged");
         edit.role = shells(ui, "Fit");
     });
-    (edit.door.is_some() || edit.size.is_some() || edit.role.is_some())
-        .then_some(Action::RefitSite(edit))
+    if edit.door.is_none() && edit.size.is_none() && edit.role.is_none() {
+        return None;
+    }
+    if let Some(previous) = staged {
+        edit.door = edit.door.or(previous.door);
+        edit.size = edit.size.or(previous.size);
+        edit.role = edit.role.or(previous.role);
+    }
+    Some(Action::PreviewSite {
+        edit: SiteEdit::RefitSite(edit),
+    })
 }
 
 impl Survey {
-    fn place_site(&mut self, center: [f64; 2]) -> Action {
-        let id = (1..)
-            .map(|i| format!("site{i}"))
-            .find(|id| !self.entrances.contains(id) && !self.live.roads.lines.contains_key(id))
-            .unwrap();
-        Action::PlaceSite {
-            id,
-            role: self.live.roads.placing.take().expect("placing a building"),
-            center,
+    fn place_site(&self, center: [f64; 2]) -> Action {
+        let id = self.live.new_site_id();
+        Action::PreviewSite {
+            edit: SiteEdit::PlaceSite {
+                id,
+                role: self.live.roads.placing.expect("placing a building"),
+                center,
+            },
         }
     }
 
@@ -74,10 +85,37 @@ impl Survey {
             ui.label("Checking routes…");
             return;
         }
+        if let Some(preview) = &self.live.roads.preview {
+            let ready = preview.refusal.is_none();
+            let mut action = None;
+            if let SiteEdit::RefitSite(edit) = &preview.edit {
+                ui.horizontal(|ui| {
+                    action = refit_controls(ui, &edit.id, Some(edit));
+                });
+            } else {
+                ui.label("Click again to reposition");
+            }
+            ui.horizontal(|ui| {
+                let commit = ui.add_enabled(ready, egui::Button::new("Commit")).clicked();
+                if commit || ui.button("Cancel").clicked() {
+                    let preview = self.live.roads.preview.take().unwrap();
+                    self.live.roads.placing = None;
+                    self.live.roads.moving_site = None;
+                    if commit {
+                        action = Some(preview.edit.into());
+                    }
+                }
+            });
+            if let Some(action) = action {
+                self.live.error = self.live.execute(action).err();
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         let mut action = None;
         ui.horizontal(|ui| {
             if let Some(id) = &self.live.roads.refitting {
-                action = refit_controls(ui, id);
+                action = refit_controls(ui, id, None);
                 if ui.button("Done").clicked() {
                     self.live.roads.refitting = None;
                     self.live.clear_feedback();
@@ -220,8 +258,10 @@ impl Survey {
         let ground = camera.plane(pixel, 0.).as_dvec2();
         if self.live.roads.draft.is_none() {
             let center = ((ground * 10.).round() / 10.).to_array();
-            let action = match self.live.roads.moving_site.take() {
-                Some(id) => Action::MoveSite { id, center },
+            let action = match self.live.roads.moving_site.clone() {
+                Some(id) => Action::PreviewSite {
+                    edit: SiteEdit::MoveSite { id, center },
+                },
                 None => self.place_site(center),
             };
             self.live.error = self.live.execute(action).err();
@@ -241,6 +281,9 @@ impl Survey {
     pub(super) fn road_overlay(&self, p: &egui::Painter, rect: Rect) {
         let roads = &self.live.roads;
         if let Some(camera) = self.displayed {
+            if let Some(preview) = &roads.preview {
+                super::preview::ghost(p, rect, camera, preview);
+            }
             let pixel = |[x, z]: [f64; 2]| {
                 let v = camera.project(glam::vec3(x as f32, 0.02, z as f32));
                 rect.min
@@ -286,7 +329,27 @@ impl Survey {
             .edit_tick
             .zip(delivery)
             .is_none_or(|(at, t)| t.tick < at + 5 * u64::from(crate::TICK_HZ));
-        let note = if let Some(error) = self.live.error.as_ref().filter(|_| delivery.is_some()) {
+        let note = if let Some(preview) = &roads.preview {
+            if let Some(reason) = &preview.refusal {
+                format!("Blocked  ·  {reason}")
+            } else {
+                let site = preview.plan.as_ref().expect("fitted preview");
+                let role = site.construction.map_or(Archetype::House, |c| c.archetype);
+                let projection = if site.loading_bay() {
+                    "  ·  Canopy reserved"
+                } else if site.watermill() {
+                    "  ·  Wheel reserved"
+                } else {
+                    ""
+                };
+                format!(
+                    "{role:?}  ·  {} × {} m  ·  Door {:?}{projection}  ·  Loaded path clear",
+                    site.size.x,
+                    site.size.y,
+                    site.door.unwrap()
+                )
+            }
+        } else if let Some(error) = self.live.error.as_ref().filter(|_| delivery.is_some()) {
             error.clone()
         } else if let Some(role) = roads.placing {
             format!("Place {role:?}  ·  Click free, graded ground near a road.")

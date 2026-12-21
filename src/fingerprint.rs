@@ -371,9 +371,10 @@ impl Canonical for Road {
             }
             Self::Native {
                 native_width,
+                cart,
                 points,
             } => {
-                2u8.feed(out);
+                (if *cart { 3u8 } else { 2u8 }).feed(out);
                 native_width.feed(out);
                 points.feed(out);
             }

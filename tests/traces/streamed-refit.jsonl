@@ -9,6 +9,7 @@
 {"op":"click","label":"Door North"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click","label":"Cancel"}
 {"op":"click","label":"Done"}
 {"op":"click","label":"Refit"}
 {"op":"click","label":"Refit plot3"}
@@ -23,9 +24,11 @@
 {"op":"click","label":"Shell"}
 {"op":"click","label":"Fit store"}
 {"op":"settle"}
+{"op":"click","label":"Commit"}
+{"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Done"}
-{"op":"advance","frames":242}
+{"op":"advance","frames":247}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"advance","frames":780}

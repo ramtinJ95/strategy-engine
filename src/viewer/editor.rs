@@ -74,6 +74,7 @@ pub(super) struct Editor {
     pub error: Option<String>,
     pub dirty: bool,
     pub recipe: Option<Recipe>,
+    pub road_draft: Option<Vec<[f64; 2]>>,
     initial_recipe: Option<Recipe>,
     drag: Option<Drag>,
     initial: World,
@@ -201,6 +202,7 @@ impl Editor {
             session,
             selected: None,
             cutaway: None,
+            road_draft: None,
             error: None,
             dirty: true,
             drag: None,
@@ -214,6 +216,7 @@ impl Editor {
             .clone_from(&self.initial_closed_road);
         self.session.trial.clone_from(&self.initial_trial);
         self.recipe = self.initial_recipe;
+        self.road_draft = None;
         if self.recipe.is_some() {
             self.select_settlement();
         }
@@ -246,6 +249,7 @@ impl Editor {
     pub fn regenerate(&mut self, recipe: Recipe) {
         self.edit(Command::Generate { recipe });
         if self.error.is_none() {
+            self.road_draft = None;
             self.cutaway = None;
             self.select_settlement();
         }
@@ -287,6 +291,16 @@ impl Editor {
                 level,
                 ..
             }) => {
+                if let Some(points) = &mut self.road_draft {
+                    if site.is_some() || level.is_some_and(|id| id != crate::terrain::GROUND) {
+                        self.error = Some("Choose an open point on the terrain".into());
+                    } else if points.len() == crate::routes::MAX_CART_POINTS {
+                        self.error = Some("Road already has 32 points".into());
+                    } else {
+                        points.push(ground);
+                    }
+                    return;
+                }
                 let terrace_step = terrain == Some(Part::Stairs)
                     && level.is_none_or(|id| id == crate::terrain::GROUND);
                 self.selected = site;
