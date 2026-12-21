@@ -16,7 +16,10 @@ the pass band. The tables here use edit 0.
 Eight high points per seed, height ≥4 m, at least 20 m from the frame,
 |x| ≥24 m, peak 14, half-pass 10, 1,450 L/s and 20 mm/day. Both ranges
 have 512 paired sites per side. Compare `b0ea64d` → `0af7935` →
-`d898f69` → now: **1,817 → 1,741 → 1,563 → 1,448 of 3,072**.
+`d898f69` → `c3491c3` → now: **1,817 → 1,741 → 1,563 → 1,448 → 1,463
+of 3,072**. The survey tables below record the pre-retry measurements
+at `c3491c3`; see [over-rejected channels](#over-rejected-channels) for
+the delta.
 All accepted courses reach their final receiver. No cheaper short pool.
 
 Length is the farthest shortest walk from the spring along shared edges
@@ -24,7 +27,7 @@ of wet metre samples, **not** the smoothed centreline arc. It can shortcut
 across a lake or follow its far shore. Columns give p25 / median / p75 /
 p90 / max in metres; percentile index = floor(p × count).
 
-| Side | Seeds | Accepted | `d898f69` (m) | Now (m) |
+| Side | Seeds | Accepted | `d898f69` (m) | `c3491c3` (m) |
 |---:|:---|---:|---|---|
 | 96 | 0–63 | 183 → 175 | 25 / 29 / 34 / 44 / 59 | 25 / 28 / 34 / 44 / 59 |
 | 96 | 100–163 | 186 → 169 | 24 / 28 / 34 / 45 / 72 | 24 / 28 / 34 / 44 / 72 |
@@ -112,7 +115,7 @@ saddle in a connected bay. It never depends on speed.
 
 The read-only [`calm_reach` query](testing.md#compare-the-crossing-with-the-spring)
 compares neighbouring wet surface elevations in a chosen window. It reports
-the first grade strictly above the [roadmap’s provisional calm-reach
+the first grade strictly above the [confirmed calm-reach
 limit](roadmap.md#3-terrain-water-and-navigation) of 0.15 m/m
 ([`CALM_REACH_LIMIT`](../src/terrain/calm_reach.rs)). It does not change
 the solver, test terminal-basin shape or reject a site. The solver’s
@@ -256,8 +259,46 @@ individual native footprints at the reference release, not total wet area:
 | 384 / 27 | [104,44] | 952 → 546 |
 | 384 / 151 | [−88,4] | 1,268 → 880 |
 
-Follow up by widening the throat in `Bank::capacity` or seeding below
-the speed limit where feasible, not by restoring dry-corner currents.
+The last (eighth) **reference** profile now gets one more fit only if
+the first failing transect's positive-direction capacity at 5 m/s is
+below 91% of its flow, or its starting speed would be at least 5 m/s.
+An opposed section alone is not a retry site. `Bank::capacity` raises the
+target depth by up to 0.20 m at that transect, tapering smoothly to
+zero 4 m away, before the usual cross-channel taper. This is a target,
+not extra permission to cut. Discard the failed corridor and rebuild
+from the same stations within the remaining profile and solve budgets.
+Keep the original refusal if the refit fails within budget. The work
+limit can instead stop the extra path walk, the refit itself, or the
+later drained-crest diagnosis. That diagnosis starts a new attempt but
+inherits the reduced whole-solve budget: near the limit it can report
+`fit work limit exceeded` instead of the earlier capacity refusal.
+No retry on earlier profiles, a successful reference, or a cut sized for
+an edited release. No change to the speed seed.
+
+At 1,450 L/s on the [paired sites](#paired-sites), 15 more lake-free channels fit
+(1 / 5 / 9 by side). The 1,448 prior fits match `c3491c3` byte for byte
+in station positions, heads, discharges, lake flags and every sparse bed
+and water record. All 1,609 remaining refusals retain the same text.
+Both 192 m examples above now fit; 384/37 still fails at [−46,−2].
+These refusal comparisons do not extend to other releases on the 15 gains.
+For example, the failure text changed for 192/102 and 384/45 at both
+3,000 and 8,000 L/s, and for 96/125 at 3,000 L/s. Release pricing uses the ordinary
+`Bed::Channel` targets, not the deepening bonus, so a larger increase can
+fit when a smaller one fails: 96/125 refuses 3,000 but accepts 8,000 L/s.
+All 15 accept 50, 200 and 800 L/s; three accept 8,000 L/s. Across
+52,595 independently integrated sections on these references and edits,
+the worst flux error was 8.930% and peak stored speed 4.549714 m/s
+(rounded up).
+
+At 50 L/s, 192/20 [68,−4] and 384/124 [−52,28] cannot fit a fresh
+narrow cut. Check the moving section against the **retained bed**, not
+the nominal width of the rejected cut. Both preserve the original
+moving mask and directions. Integrate with the **edited** discharge
+either way; maximum errors are 7.50% and 4.96% rounded up.
+
+The seven historic lake changes above remain. Restoring them could
+replace already accepted courses and release edits. That needs a
+decision about compatibility before changing the profile order.
 
 ## Release and speed
 
@@ -292,8 +333,8 @@ very tip of a taper, ratios to nearly zero are not useful.
 If a lower release cannot fit a narrower bed, retain the proven bed
 and transect weights. Scale each speed by the local discharge ratio
 (runoff varies downstream), re-solve if necessary, check flux and
-propagate the new wetness. Never charge for fitting the same reference
-twice. For high flows widen from the centre out, extending feasible
+propagate the new wetness. Reuse its measured sections without another
+fit. For high flows widen from the centre out, extending feasible
 cuts in place while bisecting the remaining depth choices. Recess a
 steep spring by up to 0.8 m over 6 m away from pools. Report a flux
 iteration failure separately from insufficient capacity.
@@ -341,8 +382,10 @@ metre on seed 101 is an endpoint, not a new basin.
 
 ## Checks and cost
 
-`spillway_survey` checked 1,448 accepted maps, 431,430,528 neighbour
-pairs and 2,133,982 clipped triangles. `bank_survey` varied peak,
+`spillway_survey` pins the original 1,448 accepted sites separately
+from the 15 named additions and requires all other sites to refuse.
+The original cohort covered 431,430,528 neighbour pairs and 2,133,982
+clipped triangles. `bank_survey` varied peak,
 pass, discharge and runoff: 451/960 accepted, 105,400,704 pairs and
 780,893 triangles. No shoreline, stage, cut, grade, wetness, bed,
 speed or width check failed.

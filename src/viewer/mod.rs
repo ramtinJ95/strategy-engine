@@ -37,11 +37,45 @@ const MUTED: Color32 = Color32::from_rgb(162, 181, 180);
 const GOLD: Color32 = Color32::from_rgb(248, 204, 120);
 
 const WINDOW_SIZE: [u32; 2] = [1160, 740];
+const MIN_WINDOW_SIZE: [u32; 2] = [790, 590];
 type Registry = Arc<egui::epaint::mutex::RwLock<eframe::egui_wgpu::Renderer>>;
 
 enum Source {
     Editor(Box<Editor>),
     Regions(std::path::PathBuf),
+}
+
+pub enum Input<'a> {
+    Scene(Option<&'a Path>),
+    Slot {
+        root: &'a Path,
+        revision: &'a str,
+        slot: &'a str,
+    },
+}
+
+impl Input<'_> {
+    fn open(self) -> Result<Source, String> {
+        match self {
+            Self::Scene(scene) => open(scene),
+            Self::Slot {
+                root,
+                revision,
+                slot,
+            } => {
+                let scenario = crate::scenario::Scenario::new(root).map_err(|e| e.to_string())?;
+                Ok(Source::Editor(Box::new(Editor::slot(
+                    Arc::new(scenario),
+                    revision,
+                    slot,
+                )?)))
+            }
+        }
+    }
+
+    pub fn run(self, screenshot: Option<&Path>) -> Result<(), String> {
+        run_native(self.open()?, screenshot)
+    }
 }
 
 fn open(scene: Option<&Path>) -> Result<Source, String> {
@@ -65,12 +99,15 @@ fn open(scene: Option<&Path>) -> Result<Source, String> {
 }
 
 pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String> {
-    let source = open(scene)?;
+    Input::Scene(scene).run(screenshot)
+}
+
+fn run_native(source: Source, screenshot: Option<&Path>) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(WINDOW_SIZE.map(|n| n as f32))
-            .with_min_inner_size([790., 590.]),
+            .with_min_inner_size(MIN_WINDOW_SIZE.map(|n| n as f32)),
         ..Default::default()
     };
     eframe::run_native(
@@ -87,7 +124,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
                 state.queue.clone(),
                 format!("{:?}", state.adapter.get_info().backend),
             )?;
-            let mut viewer = Viewer::new(source, renderer, state.renderer.clone())?;
+            let mut viewer = Viewer::new(source, renderer, state.renderer.clone(), 2048)?;
             viewer.screenshot = screenshot.map(|_| tx);
             Ok(Box::new(viewer))
         }),
@@ -112,6 +149,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
 
 struct Viewer {
     renderer: Renderer,
+    viewport_limit: u32,
     registry: Registry,
     mode: Mode,
     daylight_panel: bool,
@@ -138,25 +176,47 @@ struct Workbench {
     last_frame: Frame,
 }
 
+fn heading_text(title: &str) -> RichText {
+    RichText::new(title).color(GOLD).size(11.).strong()
+}
+
 fn heading(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).color(GOLD).size(11.).strong());
+    ui.label(heading_text(title));
     ui.add_space(6.);
 }
 
-fn daylight_controls(ui: &mut Ui, mode: &mut Mode) {
+// A single step is handled below the clock. Refresh just its text in
+// place, preserving label order without replaying input or drawing twice.
+fn clock_heading(ui: &mut Ui, current: u16) -> impl FnOnce(&Ui, u16) + use<> {
+    let title = |m: u16| heading_text(&format!("TIME   {:02}:{:02}", m / 60, m % 60));
+    let slot = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
+    let label = ui.label(title(current));
+    ui.add_space(6.);
+    move |ui, minute| {
+        if minute != current && ui.is_rect_visible(label.rect) {
+            let text = egui::WidgetText::from(title(minute)).into_galley(
+                ui,
+                None,
+                ui.available_width(),
+                egui::FontSelection::Default,
+            );
+            ui.painter()
+                .set(slot, egui::Shape::galley(label.rect.min, text, GOLD));
+        }
+    }
+}
+
+fn daylight_controls(ui: &mut Ui, mode: &mut Mode) -> Option<impl FnOnce(&Ui, u16) + use<>> {
     use crate::{Command, Environment};
 
     let Mode::Edit(w) = mode else {
         ui.colored_label(GOLD, "Streamed views support noon only");
-        return;
+        return None;
     };
     let editor = &mut w.editor;
     let current = editor.session.world.environment.minute();
     let mut minute = current;
-    heading(
-        ui,
-        &format!("TIME   {:02}:{:02}", current / 60, current % 60),
-    );
+    let refresh = clock_heading(ui, current);
     ui.add_enabled_ui(!editor.dragging(), |ui| {
         ui.horizontal_wrapped(|ui| {
             for (label, time) in [
@@ -197,6 +257,7 @@ fn daylight_controls(ui: &mut Ui, mode: &mut Mode) {
         // the light in Frame. Invalidate the image, not the geometry.
         w.rendered = None;
     }
+    Some(refresh)
 }
 
 // With the other dimensions fixed the valid steps are contiguous: a
@@ -282,7 +343,6 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
     }
     if site.door.is_some() {
         let mut wall = f64::from(site.wall_height.unwrap_or(3.));
-        let mut rise = f64::from(site.rise());
         let range = kit_limits(site, wall, 2.6..=6., |trial, value| {
             trial.wall_height = Some(value as f32);
             crate::validate_site(trial).is_ok()
@@ -300,22 +360,25 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
             site.wall_height = Some(wall as f32);
             changed = true;
         }
-        let range = kit_limits(site, rise, 0.5..=4., |trial, value| {
-            trial.roof_rise = Some(value as f32);
-            crate::validate_site(trial).is_ok()
-        });
-        if ui
-            .add(
-                egui::Slider::new(&mut rise, range)
-                    .clamping(egui::SliderClamping::Edits)
-                    .step_by(0.1)
-                    .suffix(" m")
-                    .text("Roof rise"),
-            )
-            .changed()
-        {
-            site.roof_rise = Some(rise as f32);
-            changed = true;
+        if !site.open_roof() {
+            let mut rise = f64::from(site.rise());
+            let range = kit_limits(site, rise, 0.5..=4., |trial, value| {
+                trial.roof_rise = Some(value as f32);
+                crate::validate_site(trial).is_ok()
+            });
+            if ui
+                .add(
+                    egui::Slider::new(&mut rise, range)
+                        .clamping(egui::SliderClamping::Edits)
+                        .step_by(0.1)
+                        .suffix(" m")
+                        .text("Roof rise"),
+                )
+                .changed()
+            {
+                site.roof_rise = Some(rise as f32);
+                changed = true;
+            }
         }
         let mut angle = site.door_angle.unwrap_or(0.);
         if ui
@@ -355,22 +418,50 @@ fn site_elevation(world: &crate::World, id: &str, at: glam::DVec2) -> f32 {
         .map_or_else(|| world.surface(at).0, |s| s.elevation) as f32
 }
 
-fn sidebar(
-    ui: &mut Ui,
-    editor: &mut Editor,
-    nav: &mut Navigation,
-    probe: &mut Probe,
-    playback: &mut Playback,
-    recording: &mut recording::Recorder,
-) {
+fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Recorder) {
     ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
     heading(ui, "STRATEGY ENGINE");
     ui.label(
-        RichText::new(editor.title)
+        RichText::new(workbench.editor.title)
             .size(30.)
             .strong()
             .color(Color32::WHITE),
     );
+    if let Some(saved) = &workbench.editor.saved {
+        ui.label(format!(
+            "{} / {} · rev {}",
+            saved.scenario_revision, saved.slot, saved.revision
+        ));
+        ui.label(format!(
+            "Saved tick {} · {} checked",
+            saved.report.target.tick, saved.report.checked
+        ));
+        ui.colored_label(MUTED, "Local changes aren't saved");
+        if ui
+            .add_enabled(
+                !workbench.playback.playing() && !workbench.editor.dragging(),
+                egui::Button::new("Reload slot"),
+            )
+            .on_hover_text("Discard local changes and reopen the latest save paused")
+            .clicked()
+        {
+            // A manual, paused barrier. Never change presentation or the
+            // live trial before the entire new candidate has verified.
+            match saved.reload() {
+                Ok(editor) => *workbench = Workbench::new(editor),
+                Err(error) => workbench.editor.error = Some(error),
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
+    }
+    let Workbench {
+        editor,
+        navigation: nav,
+        probe,
+        playback,
+        ..
+    } = workbench;
     let terrain_label;
     ui.colored_label(
         MUTED,
@@ -460,6 +551,7 @@ fn sidebar(
             });
         let can_rotate = site.door.is_some() || site.size.x != site.size.y;
         let room = site.door.map(|_| site.size.length() as f32);
+        let open = site.open_roof();
         let target = site.center.as_vec2().to_array();
         let elevation = site_elevation(&editor.session.world, id, site.center);
         let mut candidate = site.clone();
@@ -488,7 +580,9 @@ fn sidebar(
         if let Some(diagonal) = room {
             ui.horizontal(|ui| {
                 let lifted = editor.cutaway == editor.selected;
-                if ui
+                if open {
+                    ui.label("Open roof");
+                } else if ui
                     .button(if lifted {
                         "Lower roof   L"
                     } else {
@@ -504,6 +598,9 @@ fn sidebar(
             });
             ui.add_enabled_ui(!editor.dragging(), |ui| {
                 use crate::Landmark;
+                if open {
+                    return;
+                }
                 let (id, site) = editor.selection().unwrap();
                 let mut kit = site.landmark;
                 heading(ui, "ROOF LANDMARK");
@@ -607,10 +704,11 @@ fn sidebar(
 }
 
 /// Map the logical egui viewport to the physical texture, including high DPI
-/// and downsampling when either side exceeds the capture resolution limit.
-fn viewport_size(rect: Rect, pixels_per_point: f32) -> [u32; 2] {
-    let scale = pixels_per_point.min(2048. / rect.width().max(rect.height()));
-    [rect.width(), rect.height()].map(|n| (n * scale).round().clamp(64., 2048.) as u32)
+/// and downsampling when either side exceeds the host's resolution limit.
+fn viewport_size(rect: Rect, pixels_per_point: f32, limit: u32) -> [u32; 2] {
+    let limit = limit as f32;
+    let scale = pixels_per_point.min(limit / rect.width().max(rect.height()));
+    [rect.width(), rect.height()].map(|n| (n * scale).round().clamp(64., limit) as u32)
 }
 
 fn pressed_once(input: &egui::InputState, wanted: Key) -> bool {
@@ -771,22 +869,19 @@ fn overlay(
 }
 
 impl Viewer {
-    fn new(source: Source, renderer: Renderer, registry: Registry) -> Result<Self, String> {
+    fn new(
+        source: Source,
+        renderer: Renderer,
+        registry: Registry,
+        viewport_limit: u32,
+    ) -> Result<Self, String> {
         let mode = match source {
-            Source::Editor(editor) => Mode::Edit(Box::new(Workbench {
-                navigation: Navigation::for_world(&editor.session.world),
-                editor: *editor,
-                probe: Probe::default(),
-                playback: Playback::default(),
-                geometry: None,
-                rendered: None,
-                frame: Frame::default(),
-                last_frame: Frame::default(),
-            })),
+            Source::Editor(editor) => Mode::Edit(Box::new(Workbench::new(*editor))),
             Source::Regions(path) => Mode::Survey(Box::new(Survey::new(&path, &renderer)?)),
         };
         Ok(Self {
             renderer,
+            viewport_limit,
             registry,
             mode,
             daylight_panel: false,
@@ -825,35 +920,35 @@ impl Viewer {
     fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
         self.recording.lap(|p| &mut p.ui_ns);
         let start = self.profiler.begin(ui).then(Instant::now);
-        // Consume due simulation ticks before the time panel reads the
-        // minute, so its label and the light describe the same frame.
-        if let Mode::Edit(w) = &mut self.mode {
-            w.playback
-                .begin_frame(ui, &mut w.editor, &mut self.recording);
-        }
-        if ui.ctx().current_pass_index() == 0 && ui.input(|i| pressed_once(i, Key::F6)) {
-            self.daylight_panel = !self.daylight_panel;
+        // Consume due simulation ticks on pass 0 before the time panel reads
+        // the minute, so its label and the light describe the same frame.
+        // A sizing pass must not reset the frame's accumulated step time.
+        if ui.ctx().current_pass_index() == 0 {
+            if let Mode::Edit(w) = &mut self.mode {
+                w.playback
+                    .begin_frame(ui, &mut w.editor, &mut self.recording);
+            }
+            if ui.input(|i| pressed_once(i, Key::F6)) {
+                self.daylight_panel = !self.daylight_panel;
+            }
         }
         egui::Panel::left("tools")
             .exact_size(244.)
             .resizable(false)
             .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
             .show(ui, |ui| {
+                let mut clock = None;
                 if self.daylight_panel {
-                    daylight_controls(ui, &mut self.mode);
+                    clock = daylight_controls(ui, &mut self.mode);
                     ui.separator();
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| match &mut self.mode {
                     Mode::Survey(s) => s.sidebar(ui),
-                    Mode::Edit(w) => sidebar(
-                        ui,
-                        &mut w.editor,
-                        &mut w.navigation,
-                        &mut w.probe,
-                        &mut w.playback,
-                        &mut self.recording,
-                    ),
+                    Mode::Edit(w) => sidebar(ui, w, &mut self.recording),
                 });
+                if let (Some(refresh), Mode::Edit(w)) = (clock, &self.mode) {
+                    refresh(ui, w.editor.session.world.environment.minute());
+                }
             });
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
@@ -861,7 +956,7 @@ impl Viewer {
             self.recording.lap(|p| &mut p.update_ns);
             return Ok(rect);
         }
-        let size = viewport_size(rect, ui.ctx().pixels_per_point());
+        let size = viewport_size(rect, ui.ctx().pixels_per_point(), self.viewport_limit);
         let camera = match &mut self.mode {
             Mode::Edit(w) => {
                 w.navigation.resize(size);
@@ -956,6 +1051,19 @@ impl Viewer {
 }
 
 impl Workbench {
+    fn new(editor: Editor) -> Self {
+        Self {
+            navigation: Navigation::for_world(&editor.session.world),
+            editor,
+            probe: Probe::default(),
+            playback: Playback::default(),
+            geometry: None,
+            rendered: None,
+            frame: Frame::default(),
+            last_frame: Frame::default(),
+        }
+    }
+
     fn draw(
         &mut self,
         renderer: &mut Renderer,

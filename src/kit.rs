@@ -18,6 +18,7 @@ pub enum Bay {
 pub enum Roof {
     Gable,
     Hip,
+    Open,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -63,6 +64,7 @@ pub enum CrownClearance {
 pub struct Construction {
     #[serde(default)]
     pub archetype: Archetype,
+    /// Open is a saved plain house only, without a rise, eave lip or landmark.
     pub roof: Roof,
     /// Total projection from the wall in metres, including the plate.
     /// Without an override, use the chosen roof's standard overhang.
@@ -115,6 +117,7 @@ pub(crate) struct Hip {
 struct Building {
     wall_cm: [u16; 2],
     rise_cm: [u16; 2],
+    /// Generated buildings always have a roof: gable or hip only.
     roofs: Vec<Roof>,
     front_bays: Vec<Bay>,
     side_bays: Vec<Bay>,
@@ -159,6 +162,7 @@ impl BuildingKit {
             + match form {
                 Roof::Gable => self.gable.overhang,
                 Roof::Hip => self.hip.overhang,
+                Roof::Open => return 0.,
             }
     }
 
@@ -236,6 +240,9 @@ impl BuildingKit {
             // Keep the original clearance envelope on the steepest 4 m
             // plot, even though the tile bed now lifts the soffit.
             for &form in &b.roofs {
+                if form == Roof::Open {
+                    return Err(format!("{name}.roofs cannot generate an open hall"));
+                }
                 if !kit.clears_door(
                     kit.lip(form).max(kit.town_eave_lip),
                     4.,
@@ -290,7 +297,6 @@ impl BuildingKit {
         }
         // Saved plans name parts, not entries in a generation distribution.
         let wall = site.wall_height.ok_or("kit requires wall_height")?;
-        let rise = site.roof_rise.ok_or("kit requires roof_rise")?;
         let depth = match door {
             Side::North | Side::South => site.size.y,
             Side::East | Side::West => site.size.x,
@@ -298,7 +304,17 @@ impl BuildingKit {
         let span = match c.roof {
             Roof::Gable => depth,
             Roof::Hip => site.size.min_element(),
+            Roof::Open => {
+                if c.archetype != Archetype::House || site.landmark.is_some() {
+                    return Err("open roof requires a plain house without a landmark".into());
+                }
+                if site.roof_rise.is_some() || c.eave_lip.is_some() {
+                    return Err("open roof cannot have roof_rise or eave_lip".into());
+                }
+                return Ok(());
+            }
         };
+        let rise = site.roof_rise.ok_or("kit requires roof_rise")?;
         if !self.clears_door(self.eaves(c), span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
         }

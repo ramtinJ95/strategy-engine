@@ -13,7 +13,7 @@ fn replay(path: &Path, capture: bool, record: bool) -> Vec<u8> {
     } else {
         let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
         let renderer = Renderer::with_device(device, queue, "noop".into()).unwrap();
-        Driver::with_renderer(source, 60, renderer, Probes::Disabled).unwrap()
+        Driver::with_renderer(source, 60, renderer, Probes::Disabled, super::WINDOW_SIZE).unwrap()
     };
     d.execute(Action::Settle {}).unwrap();
     if record {
@@ -56,6 +56,9 @@ fn replay(path: &Path, capture: bool, record: bool) -> Vec<u8> {
         publish(&mut d);
         frame(&mut d, Action::Advance { frames: 1 });
     }
+    // At x = 161.28, column 5 ends 65.28 m away: inside prefetch,
+    // outside coverage. Hold back both pages but not the image.
+    frame(&mut d, jump([202., 145.]));
     let report = json!(d.execute(Action::ProfileRead { after: 0 }).unwrap());
     let samples = report["samples"].as_array().unwrap();
     if record {
@@ -99,6 +102,9 @@ fn check_samples(samples: &[Value]) {
         (2, 5, c, 1, 8, 1, 0, 0, 1),
         (1, 6, d, 1, 9, 1, 0, 0, 1),
         (0, 0, None, 0, 0, 1, 0, 0, 1),
+        warm,
+        (2, 1, Some([5, 0]), 1, 0, 0, 0, 0, 0),
+        (2, 2, Some([5, 0]), 2, 0, 0, 0, 0, 0),
     ];
     assert_eq!(samples.len(), expected.len());
     for (sample, (missing, oldest, pending, age, held, published, discarded, evicted, reloaded)) in
@@ -123,7 +129,9 @@ fn compare(capture: bool) {
     impl Drop for Bake {
         fn drop(&mut self) {
             regions::STAGED_ONLY.set(false);
-            std::fs::remove_file(&self.0).unwrap();
+            if let Err(error) = std::fs::remove_file(&self.0) {
+                eprintln!("removing {}: {error}", self.0.display());
+            }
         }
     }
     let path = std::env::temp_dir().join(format!(

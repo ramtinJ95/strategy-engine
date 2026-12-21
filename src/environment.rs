@@ -18,6 +18,82 @@ pub struct Environment {
     /// Omit to keep the minute fixed, even during playback.
     #[serde(skip_serializing_if = "Option::is_none")]
     progression: Option<Progression>,
+    /// Opt in to manual weather presets. Omit for a legacy plan.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_weather"
+    )]
+    #[schemars(with = "Weather")]
+    pub(crate) weather: Option<Weather>,
+}
+
+/// Saved resident inputs only. No clock or visual effects.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weather {
+    /// Reserved for later variation.
+    #[schemars(range(max = 4294967295_u32))]
+    seed: u32,
+    /// East and south components, centimetres per second.
+    #[serde(deserialize_with = "read_wind")]
+    #[schemars(inner(range(min = -800, max = 800)))]
+    wind_cm_s: [i16; 2],
+    #[serde(deserialize_with = "read_rain")]
+    #[schemars(range(min = 0, max = 1000))]
+    rain_permille: u16,
+}
+
+fn present_weather<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Weather>, D::Error> {
+    read_weather(input).map(Some)
+}
+
+// Derived struct decoding also accepts positional arrays. Both plan and
+// setter require named inputs, without buffering away duplicate keys.
+pub(crate) fn read_weather<'de, D: Deserializer<'de>>(input: D) -> Result<Weather, D::Error> {
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+    struct Preset;
+    impl<'de> Visitor<'de> for Preset {
+        type Value = Weather;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a weather object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Weather, A::Error> {
+            Weather::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    input.deserialize_map(Preset)
+}
+
+fn read_wind<'de, D: Deserializer<'de>>(input: D) -> Result<[i16; 2], D::Error> {
+    let wind = <[i16; 2]>::deserialize(input)?;
+    if wind.iter().any(|v| !(-800..=800).contains(v)) {
+        return Err(D::Error::custom(
+            "wind_cm_s components must be in -800..=800",
+        ));
+    }
+    Ok(wind)
+}
+
+fn read_rain<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
+    let rain = u16::deserialize(input)?;
+    if rain > 1000 {
+        return Err(D::Error::custom("rain_permille must be in 0..=1000"));
+    }
+    Ok(rain)
+}
+
+impl Canonical for Weather {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            seed,
+            wind_cm_s: [x, z],
+            rain_permille,
+        } = self;
+        seed.feed(out);
+        x.feed(out);
+        z.feed(out);
+        rain_permille.feed(out);
+    }
 }
 
 const MINUTE: u64 = 60 * crate::TICK_HZ as u64;
@@ -46,6 +122,7 @@ impl Canonical for Environment {
         let Self {
             minute,
             progression,
+            weather: _, // Framed separately at the end of Section::plan_with_sites.
         } = self;
         if let Some(Progression { rate, remainder }) = progression {
             // An impossible minute tags the extension. Fixed plans still
@@ -58,10 +135,39 @@ impl Canonical for Environment {
     }
 }
 
+// Rain falls at 8 m/s. Use the same units as the horizontal wind components.
+const RAIN_FALL_CM_S: f64 = 800.;
+
 /// Derived inputs for one instant, independent of any camera or renderer.
 #[derive(Clone, Copy)]
 pub(crate) struct Snapshot {
     pub light: Light,
+    /// East and south travel in metres per metre of fall.
+    rain_drift: [f64; 2],
+}
+
+/// Instantaneous exposure at a point, not accumulated surface water.
+#[derive(Debug, Serialize)]
+#[serde(tag = "result", rename = "rain_sample")]
+pub struct RainSample {
+    pub at: [f64; 3],
+    pub raining: bool,
+    pub cover: Option<crate::Hit>,
+    pub wet: bool,
+}
+
+impl crate::Session {
+    /// Fixture input belongs to this read, never to the saved plan or trial.
+    pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<RainSample, String> {
+        let drift = self.world.environment.sample(false).rain_drift;
+        let cover = self.world.shelter(at, drift)?;
+        Ok(RainSample {
+            at,
+            raining,
+            wet: raining && cover.is_none(),
+            cover,
+        })
+    }
 }
 
 impl Environment {
@@ -92,25 +198,35 @@ impl Environment {
         self.minute = ((u64::from(self.minute) + phase / MINUTE) % 1440) as u16;
     }
 
+    pub(crate) fn progresses(self) -> bool {
+        self.progression.is_some()
+    }
+
     pub fn minute(self) -> u16 {
         self.minute
     }
 
-    pub(crate) fn sample(self) -> Snapshot {
+    pub(crate) fn has_progression(self) -> bool {
+        self.progression.is_some()
+    }
+
+    pub(crate) fn sample(self, warm_dusk: bool) -> Snapshot {
+        let wind = self.weather.map_or([0; 2], |w| w.wind_cm_s);
         Snapshot {
-            light: self.scheduled_light(),
+            light: self.scheduled_light(warm_dusk),
+            rain_drift: wind.map(|v| f64::from(v) / RAIN_FALL_CM_S),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn light(self) -> Light {
-        self.sample().light
+        self.sample(false).light
     }
 
     /// Provisional schedule: civil minutes, linear RGB and horizontal metres
     /// per metre of rise. Hold the sun at 15° for the last hour of its fade.
     /// Turn between sun and moon ONLY in the two ambient-only intervals.
-    fn scheduled_light(self) -> Light {
+    fn scheduled_light(self, warm_dusk: bool) -> Light {
         let dark = |direction| Light {
             direction,
             direct: Vec3::ZERO,
@@ -127,6 +243,19 @@ impl Environment {
             direction: floor.direction,
             ..floor.mix(day, 0.25)
         };
+        // Capture comparison only. Change the 17:00 colours, not the
+        // sun path, the ambient-only interval or the moon.
+        let evening = || {
+            if warm_dusk {
+                Light {
+                    direction: dusk.direction,
+                    direct: Vec3::new(0.225, 0.11, 0.04),
+                    ambient: Vec3::new(0.19, 0.16, 0.24),
+                }
+            } else {
+                low(dusk, Light::AFTERNOON)
+            }
+        };
         match self.minute {
             241..=300 => ramp(240, 300, Light::MOON, moon_off),
             301..=360 => ramp(300, 360, moon_off, dawn),
@@ -136,8 +265,8 @@ impl Environment {
             600..=719 => ramp(720, 600, Light::NOON, Light::MORNING),
             Self::NOON => Light::NOON,
             721..=840 => ramp(720, 840, Light::NOON, Light::AFTERNOON),
-            841..=1020 => ramp(840, 1020, Light::AFTERNOON, low(dusk, Light::AFTERNOON)),
-            1021..=1080 => ramp(1020, 1080, low(dusk, Light::AFTERNOON), dusk),
+            841..=1020 => ramp(840, 1020, Light::AFTERNOON, evening()),
+            1021..=1080 => ramp(1020, 1080, evening(), dusk),
             1081..=1140 => ramp(1080, 1140, dusk, moon_off),
             1141..=1199 => ramp(1140, 1200, moon_off, Light::MOON),
             _ => Light::MOON,
@@ -154,6 +283,7 @@ impl Default for Environment {
         Self {
             minute: Self::NOON,
             progression: None,
+            weather: None,
         }
     }
 }
@@ -231,7 +361,10 @@ fn daylight_snapshot_matches_authored_keys_and_midpoint() {
         ambient: bits([0x3ed7_0a3e, 0x3ef3_3334, 0x3f17_0a3e]),
     };
     for (minute, expected) in [(600, morning), (660, eleven), (720, noon), (840, afternoon)] {
-        assert_eq!(Environment::new(minute).unwrap().sample().light, expected);
+        assert_eq!(
+            Environment::new(minute).unwrap().sample(false).light,
+            expected
+        );
     }
 }
 
@@ -266,9 +399,9 @@ fn daylight_all_minutes_follow_the_schedule_including_midnight() {
     let moon_key = Vec3::new(0.16, 0.19, 0.23);
     let (x, z) = 46f32.to_radians().sin_cos();
     let moon = Vec3::Y + Vec3::new(x, 0., z) / 53f32.to_radians().tan();
-    let mut previous = Environment::new(1439).unwrap().sample().light;
+    let mut previous = Environment::new(1439).unwrap().sample(false).light;
     for m in 0..1440 {
-        let actual = Environment::new(m).unwrap().sample().light;
+        let actual = Environment::new(m).unwrap().sample(false).light;
         let day = if m < 720 {
             Light::MORNING
         } else {
@@ -306,7 +439,8 @@ fn daylight_all_minutes_follow_the_schedule_including_midnight() {
             "{m}"
         );
         assert!(actual.direct.abs_diff_eq(previous.direct, 0.00384), "{m}");
-        assert!(actual.ambient.abs_diff_eq(previous.ambient, 0.00189), "{m}");
+        // Steepest channel: morning blue rises (.58 − .15) / 240 ≈ .001792.
+        assert!(actual.ambient.abs_diff_eq(previous.ambient, 0.0018), "{m}");
         let turn = actual
             .direction
             .angle_between(previous.direction)

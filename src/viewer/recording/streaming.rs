@@ -1,5 +1,5 @@
 //! Observe the read-only survey after each recorded paint, never per egui pass.
-use crate::regions::view::Status;
+use crate::regions::view::{MAX_MISSING, Status};
 use arrayvec::ArrayVec;
 use serde::Serialize;
 
@@ -26,10 +26,9 @@ pub(super) struct Streaming {
 }
 
 pub(super) struct Tracker {
-    // At most 3072/48 cells per axis. The survey's two-ring lens has
-    // no pinned actors, so at most 5 x 5 cells can be missing at once.
+    // At most 3072/48 cells per axis.
     seen: [u64; 64],
-    missing: ArrayVec<(Key, u64), 25>,
+    missing: ArrayVec<(Key, u64), MAX_MISSING>,
     pending: Option<Key>,
     pending_paints: u64,
     held_paints: u64,
@@ -212,6 +211,7 @@ mod tests {
         status.ready = false;
         paint(&mut r, &status);
         r.start(Instant::now);
+        assert!(r.survey.is_none(), "start must forget the prior survey");
         r.start_survey(&status);
         paint(&mut r, &status);
         assert_eq!(ages(last(&r)), (1, 1, 1));

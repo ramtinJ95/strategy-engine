@@ -4,7 +4,7 @@
 use super::{Agent, State, Traffic};
 use crate::fingerprint::{Canonical, Section, record, tags};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 #[cfg(test)]
@@ -12,14 +12,15 @@ mod tests;
 
 const HISTORY: usize = 4096;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Ticket {
     pub request: usize,
     pub unit: u32,
     pub attempt: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
     Reserved,
@@ -29,7 +30,8 @@ pub enum Stage {
     Lost,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Event {
     pub tick: u64,
     pub resident: usize,
@@ -61,7 +63,96 @@ impl Clone for Custody {
     }
 }
 
+// An active ticket can predate the retained history. Preserve it separately,
+// but refill the fresh trial's ring so a resumed turn cannot allocate.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Snapshot {
+    oldest: u64,
+    #[serde(deserialize_with = "crate::journal::bounded::<_, _, HISTORY>")]
+    events: Vec<Event>,
+    #[serde(deserialize_with = "crate::journal::bounded::<_, _, { super::MAX_AGENTS }>")]
+    active: Vec<Event>,
+}
+
+impl Snapshot {
+    // Compact JSON: 55 bytes with empty arrays and the widest oldest cursor.
+    // Each event (including ticket, "at_destination" and comma) is at most
+    // 168 bytes. Neither array has a trailing comma.
+    pub(super) const MAX_BYTES: usize = 55 + (HISTORY + super::MAX_AGENTS) * 168 - 2;
+
+    #[cfg(test)]
+    pub(super) fn widest() -> Self {
+        let event = Event {
+            tick: u64::MAX,
+            resident: usize::MAX,
+            ticket: Ticket {
+                request: usize::MAX,
+                unit: u32::MAX,
+                attempt: u32::MAX,
+            },
+            stage: Stage::AtDestination,
+        };
+        Self {
+            oldest: u64::MAX,
+            events: vec![event; HISTORY],
+            active: vec![event; super::MAX_AGENTS],
+        }
+    }
+}
+
 impl Custody {
+    pub(super) fn tickets(&self, range: std::ops::Range<usize>) -> Vec<Ticket> {
+        self.active[range]
+            .iter()
+            .flatten()
+            .map(|e| e.ticket)
+            .collect()
+    }
+
+    pub(super) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            oldest: self.oldest,
+            events: self.events.iter().copied().collect(),
+            active: self.active.iter().flatten().copied().collect(),
+        }
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        log: Snapshot,
+        board: &super::Supply,
+        tick: u64,
+    ) -> Result<(), String> {
+        // No losses or retries in these trials: one ticket per claimed unit.
+        for (issued, r) in self.issued.iter_mut().zip(&board.requests) {
+            *issued = r.demand.units - r.unclaimed;
+        }
+        if log.oldest > 4 * u64::from(u32::MAX) * super::MAX_FLOWS as u64
+            || log.events.iter().chain(&log.active).any(|e| {
+                e.tick > tick
+                    || e.resident >= self.active.len()
+                    || e.ticket.attempt != 1
+                    || self
+                        .issued
+                        .get(e.ticket.request)
+                        .is_none_or(|&n| e.ticket.unit >= n)
+            })
+        {
+            return Err("invalid checkpoint custody ticket".into());
+        }
+        self.active.fill(None);
+        for e in log.active {
+            if self.active[e.resident].replace(e).is_some() {
+                return Err("duplicate checkpoint carrier".into());
+            }
+        }
+        self.oldest = log.oldest;
+        self.events.clear();
+        self.events.extend(log.events);
+        Ok(())
+    }
+
     // The supply compiler bounds both counts before creating the trial.
     pub(super) fn new(residents: usize, requests: usize) -> Self {
         Self {

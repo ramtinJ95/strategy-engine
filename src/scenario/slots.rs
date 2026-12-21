@@ -4,7 +4,7 @@ use super::{Candidate, Manifest, Scenario};
 use crate::{
     Command, Plan, Reply, Session,
     fingerprint::{Canonical, Section},
-    journal::{Comparison, Cursor, Trace},
+    journal::{Comparison, Cursor, SlotTrace},
     traffic::checkpoint::{Checkpoint, MAX_CHECKPOINT},
     validate_id,
 };
@@ -16,12 +16,15 @@ use std::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const APP: i32 = i32::from_be_bytes(*b"STPL");
 const VERSION: i32 = 2;
+const OLD_GENERATION: &str = "CREATE TABLE generation(id INTEGER PRIMARY KEY CHECK(id=1), slot TEXT NOT NULL, revision INTEGER NOT NULL, manifest TEXT NOT NULL, seal TEXT NOT NULL) STRICT";
+const OLD_JOURNAL: &str =
+    "CREATE TABLE journal(id INTEGER PRIMARY KEY CHECK(id=1), trace BLOB NOT NULL) STRICT";
 const GENERATION: &str = "CREATE TABLE generation(id INTEGER PRIMARY KEY CHECK(id=1), slot TEXT NOT NULL, revision INTEGER NOT NULL, manifest TEXT NOT NULL, seal TEXT NOT NULL, direct INTEGER NOT NULL CHECK(direct IN(0,1))) STRICT";
 const JOURNAL: &str = "CREATE TABLE journal(id INTEGER PRIMARY KEY CHECK(id=1), trace BLOB NOT NULL, checkpoint BLOB) STRICT";
 const MAX_TRACE: usize = 2 << 20;
@@ -53,7 +56,7 @@ impl Scenario {
         if Section::resolved_plan(&plan).finish() != manifest.layout {
             return Err("resolved save plan does not match the scenario".into());
         }
-        session.record(manifest.build.clone());
+        session.record(manifest.build.clone(), Some(manifest.layout.clone()));
         Ok(Play {
             session,
             plan,
@@ -69,6 +72,14 @@ impl Scenario {
 }
 
 impl Play {
+    /// A viewer explores a private fork. Release the writer and discard
+    /// recording history; playback must neither save nor grow a journal.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn into_view(mut self) -> Session {
+        self.session.recorder = None;
+        *self.session
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
@@ -98,19 +109,22 @@ impl Play {
 
     fn save(&mut self, name: &str, expected: u64, direct: bool) -> Result<(u64, Cursor)> {
         validate_id(name)?;
-        let (trace, checkpoint) =
-            self.session
-                .save_trace(&self.manifest.build, &self.manifest.layout, direct)?;
-        let bytes = serde_json::to_vec(trace)?;
-        if bytes.len() > MAX_TRACE {
+        let trace = self
+            .session
+            .save_trace(&self.manifest.build, &self.manifest.layout, direct)?;
+        if trace.bytes.len() > MAX_TRACE {
             return Err("journal exceeds 2 MiB".into());
         }
-        let checkpoint = checkpoint.as_ref().map(serde_json::to_vec).transpose()?;
+        let checkpoint = trace
+            .checkpoint
+            .as_ref()
+            .map(serde_json::to_vec)
+            .transpose()?;
         if checkpoint
             .as_ref()
             .is_some_and(|b| b.len() > MAX_CHECKPOINT)
         {
-            return Err(format!("walking checkpoint exceeds {MAX_CHECKPOINT} bytes").into());
+            return Err(format!("checkpoint exceeds {MAX_CHECKPOINT} bytes").into());
         }
         let manifest = serde_json::to_string(&self.manifest)?;
         let write = |slot: &mut Slot, new| {
@@ -119,7 +133,7 @@ impl Play {
                 new,
                 &manifest,
                 &trace.head,
-                &bytes,
+                &trace.bytes,
                 checkpoint.as_deref(),
             )
         };
@@ -184,8 +198,8 @@ impl Play {
             .as_ref()
             .or(self.writer.as_ref())
             .expect("selected writer");
-        slot.check(&path)?;
-        let (revision, trace, checkpoint) = slot.read(&self.manifest)?;
+        let legacy = slot.check(&path)?;
+        let (revision, trace, checkpoint) = slot.read(&self.manifest, legacy)?;
         let report = self
             .session
             .prepare_delivery(self.plan.clone(), trace, checkpoint)?
@@ -286,7 +300,7 @@ impl Slot {
         })
     }
 
-    fn check(&self, path: &Path) -> Result<()> {
+    fn check(&self, path: &Path) -> Result<bool> {
         let db = &self.db;
         // SQLite rolls back any hot journal before we inspect the generation.
         db.execute_batch("BEGIN EXCLUSIVE; COMMIT;")?;
@@ -294,9 +308,11 @@ impl Slot {
         if pragma("PRAGMA application_id")? != i64::from(APP) {
             return Err("wrong slot application id".into());
         }
-        if pragma("PRAGMA user_version")? != i64::from(VERSION) {
-            return Err("unsupported slot schema version".into());
-        }
+        let legacy = match pragma("PRAGMA user_version")? {
+            1 => true,
+            v if v == i64::from(VERSION) => false,
+            _ => return Err("unsupported slot schema version".into()),
+        };
         if db.query_one("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))? != "delete" {
             return Err("expected rollback journal mode".into());
         }
@@ -308,30 +324,48 @@ impl Slot {
         if pragma("SELECT count(*) FROM sqlite_schema")? != 2
             || db.query_one(
                 "SELECT count(*) FROM sqlite_schema WHERE type='table' AND sql IN (?1,?2)",
-                [GENERATION, JOURNAL],
+                if legacy {
+                    [OLD_GENERATION, OLD_JOURNAL]
+                } else {
+                    [GENERATION, JOURNAL]
+                },
                 |r| r.get::<_, i64>(0),
             )? != 2
         {
-            return Err("unexpected slot schema".into());
+            return Err(if legacy {
+                "unsupported slot schema version"
+            } else {
+                "unexpected slot schema"
+            }
+            .into());
         }
         if db.query_one("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))? != "ok" {
             return Err("slot integrity check failed".into());
         }
-        Ok(())
+        Ok(legacy)
     }
 
-    fn read(&self, current: &Manifest) -> Result<(u64, Trace, Option<Checkpoint>)> {
-        let (slot, revision, text, expected, direct): (String, i64, String, String, bool) =
-            self.db.query_one(
-                "SELECT slot,revision,manifest,seal,direct FROM generation",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )?;
-        let revision = u64::try_from(revision)?;
+    fn read(
+        &self,
+        current: &Manifest,
+        legacy: bool,
+    ) -> Result<(u64, SlotTrace, Option<Checkpoint>)> {
+        let mut generation = self.db.prepare(if legacy {
+            "SELECT slot,revision,manifest,seal,0 FROM generation"
+        } else {
+            "SELECT slot,revision,manifest,seal,direct FROM generation"
+        })?;
+        let mut generations = generation.query([])?;
+        let row = generations.next()?.ok_or("missing slot generation")?;
+        let slot = row.get_ref(0)?.as_str()?;
+        let revision = u64::try_from(row.get::<_, i64>(1)?)?;
+        let text = row.get_ref(2)?.as_str()?;
+        let expected = row.get_ref(3)?.as_str()?;
+        let direct = row.get::<_, bool>(4)?;
         if slot != self.name || revision == 0 || text.len() > 4096 {
             return Err("wrong slot identity or revision".into());
         }
-        let saved: Manifest = serde_json::from_str(&text)?;
+        let saved: Manifest = serde_json::from_str(text)?;
         if saved.build != current.build {
             return Err("slot build mismatch".into());
         }
@@ -344,26 +378,30 @@ impl Slot {
         if text != serde_json::to_string(current)? {
             return Err("slot scenario source, layout or bake mismatch".into());
         }
-        let mut query = self.db.prepare("SELECT trace,checkpoint FROM journal")?;
+        let mut query = self.db.prepare(if legacy {
+            "SELECT trace,NULL FROM journal"
+        } else {
+            "SELECT trace,checkpoint FROM journal"
+        })?;
         let mut rows = query.query([])?;
         let row = rows.next()?.ok_or("missing slot journal")?;
         let bytes = row.get_ref(0)?.as_blob()?;
         let checkpoint = row.get_ref(1)?.as_blob_or_null()?;
         if checkpoint.is_some_and(|b| b.len() > MAX_CHECKPOINT) {
-            return Err(format!("walking checkpoint exceeds {MAX_CHECKPOINT} bytes").into());
+            return Err(format!("checkpoint exceeds {MAX_CHECKPOINT} bytes").into());
         }
         if bytes.len() > MAX_TRACE {
             return Err("journal exceeds 2 MiB".into());
         }
-        let trace: Trace = serde_json::from_slice(bytes)?;
+        let trace = SlotTrace::decode(bytes)?;
         if direct != checkpoint.is_some() {
-            return Err("missing or unexpected walking checkpoint".into());
+            return Err("missing or unexpected checkpoint".into());
         }
-        if seal(&slot, revision, &text, &trace.head, bytes, checkpoint) != expected {
+        if seal(slot, revision, text, trace.head(), bytes, checkpoint) != expected {
             return Err("slot generation mismatch".into());
         }
         if direct {
-            trace.require_walk()?;
+            trace.require_checkpoint()?;
         }
         Ok((
             revision,
@@ -419,6 +457,13 @@ impl Slot {
             );
         }
         let revision = previous + 1;
+        // Upgrade only at an explicit save, inside the replacement transaction.
+        if new.is_none() && tx.query_one("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? == 1 {
+            tx.execute_batch("DROP TABLE journal; DROP TABLE generation;")?;
+            tx.execute_batch(GENERATION)?;
+            tx.execute_batch(JOURNAL)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+        }
         tx.execute(
             "INSERT OR REPLACE INTO journal VALUES(1,?,?)",
             params![bytes, checkpoint],

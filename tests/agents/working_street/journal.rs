@@ -411,31 +411,48 @@ fn restore(live: &mut Session, plan: &Value, saved: &Value) -> Result<Value, Str
     Ok(serde_json::to_value(ready.publish()).unwrap())
 }
 
+fn control_fingerprint(control: &mut Session) -> Value {
+    let strategy_engine::Reply::Fingerprint(fp) = control.execute(Command::Fingerprint {}).unwrap()
+    else {
+        unreachable!()
+    };
+    json!(fp)
+}
+
 #[test]
 fn journal_restore_checks_explicit_site_levels_before_assembly() {
     let mut live = Session::recording().unwrap();
+    let mut control = Session::default();
     for line in include_str!("../../../scenes/underpass-house.jsonl").lines() {
         let cmd: Value = serde_json::from_str(line).unwrap();
         if cmd["op"] == "map" || cmd["op"] == "traffic" {
-            execute(&mut live, &cmd).unwrap();
+            same(&mut live, &mut control, &cmd);
         }
     }
-    let mut plan = json!(live.world);
-    execute(&mut live, &json!({"op":"track_distance"})).unwrap();
-    execute(&mut live, &json!({"op":"step","ticks":10})).unwrap();
+    let mut plan = json!(control.world);
+    same(&mut live, &mut control, &json!({"op":"track_distance"}));
+    same(&mut live, &mut control, &json!({"op":"step","ticks":10}));
     let saved = trace(&mut live);
     execute(&mut live, &json!({"op":"reset"})).unwrap();
     let report = restore(&mut live, &plan, &saved).unwrap();
-    assert_eq!(
-        report["fingerprint"]["sections"],
-        saved["checks"][2]["sections"]
-    );
+    assert_eq!(report["fingerprint"], control_fingerprint(&mut control));
+    let distance = json!({"op":"surface_distance"});
+    same(&mut live, &mut control, &distance);
     plan["sites"]["high"]["level"] = json!("missing");
     assert!(
         restore(&mut live, &plan, &saved)
             .unwrap_err()
             .contains("journal plan mismatch")
     );
+    // Refusing the bad level must not disturb the published fork.
+    for cmd in [
+        json!({"op":"fingerprint"}),
+        json!({"op":"step","ticks":801}),
+        distance,
+        json!({"op":"fingerprint"}),
+    ] {
+        same(&mut live, &mut control, &cmd);
+    }
 }
 
 #[test]
@@ -677,6 +694,49 @@ fn journal_records_daylight_and_replays_on_the_initial_plan() {
 }
 
 #[test]
+fn journal_replays_a_mid_trial_night_order_through_midnight() {
+    let trial = include_str!("../../progression.jsonl");
+    let mut control = scene(trial);
+    let plan = json!(control.world);
+    let mut source = Session::recording().unwrap();
+    for line in trial.lines() {
+        source.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let night = json!({"op":"set_time","minute":1439});
+    same(&mut source, &mut control, &json!({"op":"step","ticks":10}));
+    same(&mut source, &mut control, &night);
+    // set_time clears the old phase. At rate 901 the fourth tick crosses
+    // midnight with 4/3600 of the next minute already elapsed.
+    same(&mut source, &mut control, &json!({"op":"step","ticks":4}));
+    let saved = trace(&mut source);
+    assert_eq!(
+        saved["events"],
+        json!([{"tick":10,"seq":1,"command":night}])
+    );
+
+    let mut live = Session::recording().unwrap();
+    live.execute(serde_json::from_str(trial.lines().next().unwrap()).unwrap())
+        .unwrap();
+    let expected = control_fingerprint(&mut control);
+    for report in [
+        replay(&live, &saved).unwrap(),
+        restore(&mut live, &plan, &saved).unwrap(),
+    ] {
+        assert_eq!(
+            report["target"],
+            json!({"epoch":1,"tick":14,"last_applied_seq":1})
+        );
+        assert_eq!(report["fingerprint"], expected);
+    }
+    assert_eq!(
+        json!(live.world.environment),
+        json!({"minute":0,"progression":{"rate":901,"remainder":4}})
+    );
+    same(&mut live, &mut control, &json!({"op":"step","ticks":1}));
+    same(&mut live, &mut control, &json!({"op":"fingerprint"}));
+}
+
+#[test]
 fn journal_replays_night_on_both_sides_of_midnight() {
     let mut source = recording();
     let mut control = scene(STREET);
@@ -903,6 +963,24 @@ fn journal_freezes_only_when_an_accepted_command_ends_the_trial() {
 }
 
 #[test]
+fn remove_support_cannot_change_a_recording_or_its_export() {
+    let queries = "{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n{\"op\":\"export_journal\"}\n";
+    let edit = json!({"op":"remove_support","site":"rig","slot":"post"});
+    let input = format!("{STREET}{}\n{queries}{edit}\n{queries}", orders());
+    let out = run("1", &input, 1);
+    let replies: Vec<_> = out.lines().rev().take(7).collect();
+    assert_eq!(replies[..3], replies[4..]);
+    assert!(replies[0].contains("\"trace\""));
+    assert!(replies[1].contains("\"combined\""));
+    assert!(replies[2].contains("\"sites\""));
+    let error: Value = serde_json::from_str(replies[3]).unwrap();
+    assert_eq!(
+        error["error"],
+        "remove_support requires an unrecorded support fixture"
+    );
+}
+
+#[test]
 fn journal_wire_marks_a_frozen_prefix_until_the_next_start() {
     let step = "{\"op\":\"step_census\",\"ticks\":1}\n";
     let export = "{\"op\":\"export_journal\"}\n";
@@ -952,6 +1030,22 @@ fn run(workers: &str, input: &str, code: i32) -> String {
     let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(text.lines().count(), input.lines().count());
     text
+}
+
+#[test]
+fn journal_counts_cr_against_the_limit_and_drains_oversized_lines() {
+    let reset = r#"{"op":"reset"}"#;
+    let exact = format!("{reset}{}", " ".repeat((2 << 20) - reset.len()));
+    let input = format!(
+        "{exact}\n{exact}\r\n{exact}{}\n{reset}",
+        " ".repeat(2 << 20)
+    );
+    let applied = "{\"result\":\"applied\"}\n";
+    let refused = "{\"result\":\"error\",\"error\":\"journal input exceeds 2 MiB\"}\n";
+    assert_eq!(
+        run("1", &input, 1),
+        format!("{applied}{refused}{refused}{applied}")
+    );
 }
 
 #[test]

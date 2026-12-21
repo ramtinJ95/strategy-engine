@@ -1,4 +1,5 @@
 //! Headless, immutable scenario revisions with separate, private play saves.
+mod authored;
 mod slots;
 use crate::{
     Command, Recipe, Session,
@@ -9,8 +10,11 @@ use crate::{
     },
     validate_id,
 };
+pub use authored::{AuthoredBounds, AuthoredDescription, AuthoredIdentity, AuthoredSource};
 use serde::{Deserialize, Serialize};
 pub use slots::Play;
+#[cfg(all(test, feature = "viewer"))]
+pub(crate) use slots::tests::{common::TempDir, fixture};
 use std::{
     fs::{self, File},
     io::{self, Read},

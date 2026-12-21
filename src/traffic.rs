@@ -10,10 +10,13 @@ pub mod custody;
 mod distance;
 pub use distance::{CellDistance, SurfaceDistance};
 mod fingerprint;
+pub mod impact;
+mod migration;
 mod priority;
 mod space;
 mod supply;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
+pub(crate) use supply::{MAX_BINS, SupplyMap};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
@@ -88,6 +91,9 @@ struct Lane {
     leg: Arc<Leg>,
     #[serde(skip)]
     reverse: Option<Arc<Leg>>,
+    // One entry per retained cohort, never an extra public lane or agent.
+    #[serde(skip)]
+    tails: Vec<migration::Tail>,
     // On layered maps each resident lends its buffer to Agent::level
     // from departure until arrival, including stair transitions.
     #[serde(skip)]
@@ -116,11 +122,14 @@ impl Lane {
         self.flow.cargo.is_some() && !self.returning && agent.position.is_some()
     }
 
-    fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
+    fn compile(
+        flow: Flow,
+        mut between: impl FnMut(&str, &str, f64) -> Result<Arc<Leg>, String>,
+    ) -> Result<Self, String> {
         let width = if flow.cargo.is_some() { 0.8 } else { WIDTH };
-        let leg = Leg::between(map, &flow.from, &flow.to, width)?;
+        let leg = between(&flow.from, &flow.to, width)?;
         let reverse = (flow.trips > 1)
-            .then(|| Leg::between(map, &flow.to, &flow.from, WIDTH))
+            .then(|| between(&flow.to, &flow.from, WIDTH))
             .transpose()?;
         let manifest = flow.cargo.map(|_| Manifest {
             at_source: u32::from(flow.count) * u32::from(flow.trips),
@@ -135,6 +144,7 @@ impl Lane {
             level_names: Vec::new(),
             leg,
             reverse,
+            tails: Vec::new(),
             held: false,
             detour: None,
             manifest,
@@ -171,6 +181,7 @@ impl Lane {
             arrived_at: None,
             elapsed: 0,
             next: 1,
+            tail: None,
         }
     }
 
@@ -186,6 +197,7 @@ impl Lane {
         if let Some(ledger) = distance {
             ledger.retire(agents[0].lane, self);
         }
+        self.tails.clear();
         if let Some(detour) = self.detour.take() {
             self.leg = detour.original;
         }
@@ -213,6 +225,9 @@ impl Lane {
 
     fn arrive(&mut self, a: &Agent, tick: u64) {
         self.arrived += 1;
+        if let Some(slot) = a.tail {
+            self.tails[slot].remaining -= 1;
+        }
         if !self.returning
             && let Some(task) = &a.task
         {
@@ -225,7 +240,7 @@ impl Lane {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
-struct Leg {
+pub(crate) struct Leg {
     forecast: Motion,
     #[serde(skip)]
     bounds: (DVec3, DVec3),
@@ -242,14 +257,26 @@ impl Leg {
         to: &str,
         width: f64,
     ) -> Result<Arc<Self>, String> {
+        Self::between_on(map.world, Some(map), from, to, width)
+    }
+
+    pub(crate) fn between_on<'a>(
+        read: impl crate::motion::Reads<'a>,
+        map: Option<&crate::Snapshot<'a>>,
+        from: &str,
+        to: &str,
+        width: f64,
+    ) -> Result<Arc<Self>, String> {
         let route = Route::Between {
             from: from.into(),
             to: to.into(),
         };
-        let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
+        let source = map.map_or(crate::motion::Between::Read, crate::motion::Between::Map);
+        let forecast = Motion::forecast_on(read, route, SPEED, width, HEIGHT, source)?;
         // A tight turn at a tunnel door can catch an open leaf even on
         // a connected path. Refuse dispatch before publishing a stuck crew.
         if let MotionStatus::Blocked { hit } = &forecast.status
+            && let Some(map) = map
             && [from, to]
                 .iter()
                 .any(|id| map.world.sites[*id].level.is_some())
@@ -368,6 +395,8 @@ pub struct Agent {
     elapsed: u64,
     #[serde(skip)]
     next: usize,
+    #[serde(skip)]
+    tail: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -483,7 +512,22 @@ impl Traffic {
         }
     }
 
-    pub(crate) fn start(world: &World, flows: Vec<Flow>) -> Result<Self, String> {
+    pub(crate) fn start(session: &crate::Session, flows: Vec<Flow>) -> Result<Self, String> {
+        let mut map = None;
+        Self::start_on(flows, |from, to, width| {
+            Leg::between(
+                map.get_or_insert_with(|| session.snapshot()),
+                from,
+                to,
+                width,
+            )
+        })
+    }
+
+    pub(crate) fn start_on(
+        flows: Vec<Flow>,
+        mut between: impl FnMut(&str, &str, f64) -> Result<Arc<Leg>, String>,
+    ) -> Result<Self, String> {
         if !(1..=MAX_FLOWS).contains(&flows.len())
             || flows
                 .iter()
@@ -506,10 +550,9 @@ impl Traffic {
                 order.validate()?;
             }
         }
-        let map = world.snapshot();
         let mut lanes = Vec::with_capacity(flows.len());
         for flow in flows {
-            lanes.push(Lane::new(&map, flow)?);
+            lanes.push(Lane::compile(flow, &mut between)?);
         }
         Self::with_lanes(lanes, has_orders, None)
     }
@@ -593,7 +636,7 @@ impl Traffic {
                 .as_ref()
                 .expect("returning crew has outbound leg")
         } else {
-            &lane.leg
+            lane.leg_for(a)
         };
         Ok(leg.pose(world, a))
     }
@@ -615,7 +658,7 @@ impl Traffic {
             // Only accepted moves advance elapsed. Arrival keeps it even
             // after position disappears; clamp the last step to the stop.
             lanes_um[a.lane] = lanes_um[a.lane]
-                .checked_add(self.lanes[a.lane].leg.prefix_um(a.elapsed))
+                .checked_add(self.lanes[a.lane].prefix_um(a))
                 .ok_or(overflow)?;
         }
         if let Some(ledger) = &self.distance {
@@ -679,6 +722,24 @@ impl Traffic {
 
     pub fn moving(&self) -> bool {
         self.status == TrafficStatus::Running
+    }
+
+    pub(super) fn destination_occupied(&self, id: &str) -> bool {
+        let mut people = self.agents.as_slice();
+        self.lanes.iter().any(|lane| {
+            let group = people.split_off(..usize::from(lane.flow.count)).unwrap();
+            if lane.flow.to != id || lane.active == 0 {
+                return false;
+            }
+            // The grant may not have a single departure yet. Conversely,
+            // everyone at the far door is still away until the return ends.
+            if lane.returning {
+                lane.arrived < lane.active
+            } else {
+                group.iter().any(|a| a.position.is_some())
+                    || (lane.arrived != 0 && (lane.delivery.is_some() || lane.needs_turn()))
+            }
+        })
     }
 
     pub fn shipments(&self) -> impl Iterator<Item = (&Flow, &Manifest)> {
@@ -763,6 +824,9 @@ impl Traffic {
                 .step(&mut self.lanes, &mut self.agents, self.tick, parallel)
         };
         self.arrived += arrived;
+        if arrived != 0 {
+            self.release_drained();
+        }
         if let Some(board) = &mut self.supply {
             self.workers_last_tick = mask.count_ones();
             self.status = board.settle(&mut self.lanes, arrived, progress);
@@ -810,12 +874,12 @@ impl Traffic {
     }
 
     pub fn first_blocker(&self) -> Option<&crate::Hit> {
-        self.agents
-            .iter()
-            .find_map(|agent| match &self.lanes[agent.lane].leg.forecast.status {
+        self.agents.iter().find_map(|agent| {
+            match &self.lanes[agent.lane].leg_for(agent).forecast.status {
                 MotionStatus::Blocked { hit } if agent.state == State::Blocked => Some(hit),
                 _ => None,
-            })
+            }
+        })
     }
 
     pub(crate) fn poses(
@@ -831,12 +895,13 @@ impl Traffic {
                 continue;
             };
             let lane = &self.lanes[a.lane];
-            let trip = &lane.leg.forecast;
+            let leg = lane.leg_for(a);
+            let trip = &leg.forecast;
             let pose = Walker::pose(
                 p,
                 DVec3::new(WIDTH, HEIGHT, WIDTH),
                 trip.heading_at(a.next),
-                lane.leg.pose(world, a),
+                leg.pose(world, a),
             );
             output.push(pose, lane.carrying(a));
         }
@@ -855,7 +920,6 @@ fn move_agents(
     for group in groups {
         let lane = &mut *group.lane;
         let size = lane.leg.forecast.size;
-        let mixed = lane.leg.forecast.changes_level();
         let mut ahead: Option<(DVec3, DVec3)> = None;
         let mut queued = false;
         for (local, a) in group.agents.iter_mut().enumerate() {
@@ -882,7 +946,8 @@ fn move_agents(
                 continue;
             }
             let elapsed = a.elapsed + u64::from(a.position.is_some());
-            let (point, next, state) = lane.leg.sample(elapsed);
+            let leg = a.path(&lane.leg, &lane.tails);
+            let (point, next, state) = leg.sample(elapsed);
             let turn = ahead.is_some_and(|(lo, hi)| point.cmpgt(lo).all() && point.cmplt(hi).all());
             if turn || grid.occupied(i, point, size) {
                 if a.position.is_some() {
@@ -920,8 +985,9 @@ fn move_agents(
                 } else {
                     // A single-surface leg keeps its departure tag. Only
                     // mixed itineraries need the level history in flight.
-                    if (a.position.is_none() || mixed)
-                        && let Some(id) = lane.leg.forecast.level_at(next, point)
+                    let forecast = &leg.forecast;
+                    if (a.position.is_none() || forecast.changes_level())
+                        && let Some(id) = forecast.level_at(next, point)
                         && a.level.as_deref() != Some(id)
                     {
                         let name = a
@@ -934,7 +1000,7 @@ fn move_agents(
             }
             a.wait_ticks = tick - a.release - a.elapsed;
             grid.set(i, a.position, size);
-            ahead = lane.leg.turn_space(a);
+            ahead = lane.leg_for(a).turn_space(a);
         }
         offset += group.agents.len();
     }
@@ -950,6 +1016,26 @@ mod avenues;
 mod scale {
     use super::*;
     use crate::Session;
+
+    impl Traffic {
+        // Exercise both schedules even on a single-worker test host.
+        pub(crate) fn compare_schedules(&self, world: &World) {
+            assert_eq!(self.districts.len(), 2);
+            let mut serial = self.clone();
+            let mut parallel = self.clone();
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .unwrap();
+            for ticks in [90, 90, 1, 120] {
+                serial.run_ticks(ticks, false).unwrap();
+                pool.install(|| parallel.run_ticks(ticks, true)).unwrap();
+                serial.assert_same_state(&parallel);
+                assert_eq!(serial.fingerprint(world), parallel.fingerprint(world));
+            }
+            assert!(serial.arrived >= 2);
+        }
+    }
 
     fn avenues_session(scene: &str) -> Session {
         let mut s = Session::default();
@@ -993,14 +1079,26 @@ mod scale {
         }
 
         let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
-        for (scene, command) in [
-            (avenues::SCENE, crate::Command::StepCensus { ticks: 1 }),
+        for (scene, command, loaded) in [
+            (
+                avenues::SCENE,
+                crate::Command::StepCensus { ticks: 1 },
+                false,
+            ),
             // Playback advances the off-camera trial with Step.
-            (&avenues::loaded(), crate::Command::Step { ticks: 1 }),
+            (&avenues::loaded(), crate::Command::Step { ticks: 1 }, true),
         ] {
             let mut s = avenues_session(scene);
-            assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+            let census = s.traffic().unwrap().census();
+            assert_eq!(census.worker_limit, limit);
+            if loaded {
+                assert!(census.cargo.is_some());
+                assert!(census.work.is_some());
+            }
             let pool = crate::workers::pool().unwrap();
+            if limit == 1 {
+                assert!(pool.is_none());
+            }
             space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
                 s.execute(command).unwrap();
             });

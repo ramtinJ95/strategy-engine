@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 
 pub const TICK_HZ: u32 = 60;
 
+#[cfg(test)]
+thread_local! { pub(crate) static LEG_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Waypoint {
@@ -43,6 +46,15 @@ pub enum Route {
     },
     /// Mixed levels. Switch only via paired stair or grade landings.
     Via(Vec<Waypoint>),
+}
+
+// A caller may already have the layout or the exact door-to-door solve.
+pub(crate) enum Between<'s, 'a> {
+    Read,
+    Session(&'a crate::Session),
+    Map(&'s crate::Snapshot<'a>),
+    // Only candidate::trip supplies a solved path, shared with the wire itinerary.
+    Solved(Vec<(RoutePoint<'a>, bool)>),
 }
 
 #[derive(Clone, Copy)]
@@ -326,6 +338,19 @@ impl Levels {
         lift: f64,
         size: DVec3,
     ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
+        // A retained edge is a discontinuity, not a steep profile
+        // segment. Check the original legs before splitting at grid lines.
+        if let Some(field) = read.layers().and_then(|w| w.relief.as_ref())
+            && !field.fills.is_empty()
+            && input.windows(2).any(|p| {
+                field
+                    .fills
+                    .iter()
+                    .any(|f| f.crosses(p[0].pos.xz(), p[1].pos.xz(), size.x * 0.5))
+            })
+        {
+            return Err("walking footprint crosses a retained side".into());
+        }
         // A mixed itinerary needs the per-leg walk below, even without spans.
         let follow = input[1].follow;
         let Some(world) = read.layers().filter(|world| {
@@ -416,29 +441,59 @@ impl Levels {
     }
 }
 
+impl crate::Session {
+    pub(crate) fn forecast(
+        &self,
+        route: Route,
+        speed: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<Motion, String> {
+        Motion::forecast_on(
+            &self.world,
+            route,
+            speed,
+            width,
+            height,
+            Between::Session(self),
+        )
+    }
+}
+
 impl Motion {
+    pub(crate) fn body(speed: f64, width: f64, height: f64) -> Result<(DVec3, f64), String> {
+        if !(0.1..=120.).contains(&speed) {
+            return Err("speed must be 0.1..120 m/s".into());
+        }
+        geometry::body(width, height)
+    }
+
     pub(crate) fn start(
-        world: &World,
+        session: &crate::Session,
         route: Route,
         speed: f64,
         width: f64,
         height: f64,
     ) -> Result<Self, String> {
-        Self::start_on(world, route, speed, width, height, None)
+        Self::start_on(
+            &session.world,
+            route,
+            speed,
+            width,
+            height,
+            Between::Session(session),
+        )
     }
 
-    fn start_on<'a>(
+    pub(crate) fn start_on<'a>(
         mut read: impl Reads<'a>,
         route: Route,
         speed: f64,
         width: f64,
         height: f64,
-        map: Option<&crate::Snapshot<'a>>,
+        source: Between<'_, 'a>,
     ) -> Result<Self, String> {
-        if !(0.1..=120.).contains(&speed) {
-            return Err("speed must be 0.1..120 m/s".into());
-        }
-        let (size, y) = geometry::body(width, height)?;
+        let (size, y) = Self::body(speed, width, height)?;
         let mut between = None;
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
@@ -468,9 +523,17 @@ impl Motion {
             Route::Between { from, to } => {
                 let (_, origin, _) = read.entry(from, y)?;
                 let (_, destination, _) = read.entry(to, y)?;
-                let route = match map {
-                    Some(snapshot) => snapshot.between_with(from, to, |p, native| (p, native))?,
-                    None => read.between(from, to)?,
+                let route = match source {
+                    Between::Read => read.between(from, to)?,
+                    Between::Session(session) => {
+                        session
+                            .snapshot()
+                            .between_with(from, to, |p, native| (p, native))?
+                    }
+                    Between::Map(snapshot) => {
+                        snapshot.between_with(from, to, |p, native| (p, native))?
+                    }
+                    Between::Solved(path) => path,
                 };
                 between = Some([from.clone(), to.clone()]);
                 let start = Resolved {
@@ -559,7 +622,7 @@ impl Motion {
         width: f64,
         height: f64,
     ) -> Result<Self, String> {
-        Self::forecast_on(world, route, speed, width, height, None)
+        Self::forecast_on(world, route, speed, width, height, Between::Read)
     }
 
     pub(crate) fn forecast_on<'a>(
@@ -568,12 +631,16 @@ impl Motion {
         speed: f64,
         width: f64,
         height: f64,
-        map: Option<&crate::Snapshot<'a>>,
+        source: Between<'_, 'a>,
     ) -> Result<Self, String> {
-        let mut trip = Self::start_on(read, route, speed, width, height, map)?;
+        Self::start_on(read, route, speed, width, height, source).map(Self::into_forecast)
+    }
+
+    pub(crate) fn into_forecast(self) -> Self {
+        let mut trip = self;
         if trip.moving() {
             trip.advance_to(f64::INFINITY);
-            let estimate = (trip.distance * f64::from(TICK_HZ) / speed).ceil() as u64;
+            let estimate = (trip.distance * f64::from(TICK_HZ) / trip.speed).ceil() as u64;
             // At a tick boundary the inverse can round either way.
             trip.tick = if estimate > 0 && trip.goal(estimate - 1) >= trip.distance {
                 estimate - 1
@@ -583,7 +650,7 @@ impl Motion {
                 estimate
             };
         }
-        Ok(trip)
+        trip
     }
 
     #[cfg(feature = "viewer")]
@@ -627,6 +694,8 @@ impl Motion {
 
     fn advance_to(&mut self, goal: f64) {
         loop {
+            #[cfg(test)]
+            LEG_CHECKS.set(LEG_CHECKS.get() + 1);
             // Never cast a new chord between interpolated tick positions:
             // rounding can move it to the other side of a grazing corner.
             if let Some(stop) = self.stop.take_if(|stop| {

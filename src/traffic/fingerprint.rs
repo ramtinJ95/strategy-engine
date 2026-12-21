@@ -26,7 +26,8 @@ record!(Manifest: at_source, carried, delivered);
 record!(Detour: avoid, original);
 // level_names is scratch capacity; Agent.level holds the current name.
 record!(Lane: flow, leg, reverse, active, delivery, yield_to, held, detour, manifest, trip,
-    returning, started_at, arrived, ready_at; skip level_names);
+    returning, started_at, arrived, ready_at; skip level_names, tails);
+record!(super::migration::Tail: leg, remaining, count, distance_um, traversal);
 
 impl Canonical for Leg {
     fn feed(&self, out: &mut Section) {
@@ -45,6 +46,31 @@ impl Canonical for Leg {
 
 impl Traffic {
     pub(crate) fn fingerprint(&self, world: &World) -> Fingerprint {
+        self.fingerprint_with_closure(world, None)
+    }
+
+    pub(crate) fn fingerprint_with_closure(
+        &self,
+        world: &World,
+        closed_road: Option<&str>,
+    ) -> Fingerprint {
+        self.fingerprint_sections(
+            Section::plan(world).finish(),
+            closed_road,
+            world.support_section(),
+        )
+    }
+
+    pub(crate) fn fingerprint_with_plan(&self, plan: String) -> Fingerprint {
+        self.fingerprint_sections(plan, None, None)
+    }
+
+    fn fingerprint_sections(
+        &self,
+        plan: String,
+        closed_road: Option<&str>,
+        support: Option<Section>,
+    ) -> Fingerprint {
         let Self {
             tick,
             status,
@@ -82,6 +108,7 @@ impl Traffic {
             task,
             elapsed,
             next,
+            tail: _,
         } in agents
         {
             lane.feed(&mut residents);
@@ -103,6 +130,20 @@ impl Traffic {
         if let Some(ledger) = distance {
             "surface_distance.v1".feed(&mut admission);
             ledger.feed(&mut admission);
+        }
+        if let Some(id) = closed_road {
+            "road_closure.v1".feed(&mut admission);
+            id.feed(&mut admission);
+        }
+        // A reopened road can still have carriers finishing an older leg.
+        if lanes.iter().any(|lane| !lane.tails.is_empty()) {
+            "walked_prefix.v1".feed(&mut admission);
+            for lane in lanes {
+                lane.tails.feed(&mut admission);
+            }
+            for agent in agents {
+                agent.tail.feed(&mut admission);
+            }
         }
         let mut initializer = Section::new("initializer");
         let mut stock = Section::new("supply");
@@ -137,8 +178,8 @@ impl Traffic {
         custody.feed(&mut deliveries);
         Fingerprint::new(
             *tick,
+            plan,
             [
-                Section::plan(world),
                 initializer,
                 clock,
                 residents,
@@ -147,7 +188,9 @@ impl Traffic {
                 production,
                 jobs,
                 deliveries,
-            ],
+            ]
+            .into_iter()
+            .chain(support),
         )
     }
 }

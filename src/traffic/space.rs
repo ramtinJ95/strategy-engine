@@ -2,7 +2,7 @@
 //! groups can run concurrently. Inside one group the original input order
 //! still decides contested positions, including head-on and corner cases.
 use super::{Agent, Lane, gap};
-use glam::DVec3;
+use glam::{DVec2, DVec3, Vec3Swizzles};
 
 #[cfg(test)]
 pub(super) mod regroup;
@@ -47,6 +47,7 @@ impl Lane {
     // Include both directions and the original leg behind a detour.
     fn corridors(&self) -> impl Iterator<Item = &Corridor> {
         std::iter::once(&self.leg)
+            .chain(self.tails.iter().filter_map(|t| t.leg.as_ref()))
             .chain(&self.reverse)
             .chain(self.detour.iter().map(|d| &d.original))
             .map(|leg| &leg.corridor)
@@ -105,24 +106,30 @@ pub(super) struct Group<'a> {
     pub agents: &'a mut [Agent],
 }
 
-// Sweep the horizontal axis with the widest spread of lower bounds. Each lane
-// must cover every possible leg, including a detour's original route.
+// Estimate the mean number of lanes covering a point on each horizontal
+// axis: sum of projected lengths / total extent. Staggered starts can
+// spread furthest along a street even when every road overlaps that way.
 fn sweep(lanes: &[Lane], labels: &mut [usize]) {
     let mut spans = arrayvec::ArrayVec::<_, { super::MAX_FLOWS }>::new();
-    let mut first = DVec3::INFINITY;
-    let mut last = DVec3::NEG_INFINITY;
+    let mut first = DVec2::INFINITY;
+    let mut last = DVec2::NEG_INFINITY;
+    let mut covered = DVec2::ZERO;
     for (i, lane) in lanes.iter().enumerate() {
+        // Include all legs. Only the sweep ignores height; connect still
+        // checks the full 3D corridors before joining two lanes.
         let (lo, hi) = lane
             .corridors()
-            .map(|c| c.bounds)
+            .map(|c| (c.bounds.0.xz(), c.bounds.1.xz()))
             .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
             .unwrap();
         first = first.min(lo);
-        last = last.max(lo);
+        last = last.max(hi);
+        covered += hi - lo;
         spans.push((lo, hi, i));
     }
-    let spread = last - first;
-    let axis = if spread.x > spread.z { 0 } else { 2 };
+    // Every corridor includes a positive clearance margin on both axes.
+    let [x, z] = (covered / (last - first)).to_array();
+    let axis = usize::from(z < x);
     spans.sort_unstable_by(|a, b| {
         #[cfg(test)]
         REGROUP_CHECKS.update(|n| n + 1);

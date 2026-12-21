@@ -38,26 +38,35 @@ impl Section {
     }
 
     pub fn plan(world: &World) -> Self {
-        Self::plan_with_sites(world, world.sites.iter().map(|(id, site)| (id, &site.plan)))
+        Self::plan_with_sites(
+            world,
+            world.sites.iter().map(|(id, site)| (id, &site.plan)),
+            world.environment.weather,
+        )
     }
 
     pub fn resolved_plan(plan: &crate::Plan) -> Self {
-        Self::plan_with_sites(plan, plan.sites.iter())
+        Self::plan_with_sites(plan, plan.sites.iter(), plan.environment.weather)
     }
 
     fn plan_with_sites<'a>(
         plan: &impl Canonical,
         sites: impl Iterator<Item = (&'a String, &'a Site)>,
+        weather: Option<crate::Weather>,
     ) -> Self {
         let mut section = Self::new("plan");
         plan.feed(&mut section);
-        // Keep v1 bytes unchanged for old plans. Length-framed pairs in
-        // site ID order run to the end of this section.
+        // Length-framed pairs in site ID order. A dot cannot occur in a
+        // site ID, so the framed weather label cannot start another pair.
         for (id, site) in sites {
             if let Some(level) = &site.level {
                 id.feed(&mut section);
                 level.feed(&mut section);
             }
+        }
+        if let Some(weather) = weather {
+            "weather.v1".feed(&mut section);
+            weather.feed(&mut section);
         }
         section
     }
@@ -107,13 +116,14 @@ impl Section {
 
 impl Fingerprint {
     /// Hash the combined domain (prefix, version, "combined"), then each name and 64-character hex digest in order: plan, initializer, clock (includes tick), residents, lanes, supply, production, work, custody.
-    pub(crate) fn new(tick: u64, parts: impl IntoIterator<Item = Section>) -> Self {
+    /// Only a damaged fixture appends support. Without traffic its fingerprint is plan + support.
+    pub(crate) fn new(tick: u64, plan: String, parts: impl IntoIterator<Item = Section>) -> Self {
         let mut combined = Section::new("combined");
         let mut sections = BTreeMap::new();
-        for part in parts {
-            let name = part.0;
+        // An immutable package can supply the plan digest computed at import.
+        let digests = parts.into_iter().map(|part| (part.0, part.finish()));
+        for (name, digest) in std::iter::once(("plan", plan)).chain(digests) {
             debug_assert!(!sections.contains_key(name), "duplicate section: {name}");
-            let digest = part.finish();
             name.feed(&mut combined);
             digest.feed(&mut combined);
             sections.insert(name, digest);
@@ -165,7 +175,7 @@ macro_rules! numbers {
         }
     )+};
 }
-numbers!(u8, u16, u32, u64, i32, f32, f64);
+numbers!(u8, u16, u32, u64, i16, i32, f32, f64);
 
 impl Canonical for usize {
     fn feed(&self, out: &mut Section) {
@@ -252,9 +262,26 @@ impl Canonical for DVec3 {
 
 // A resolved input hashes like its assembled world: the wrappers for spans,
 // relief and placed sites feed only their authored fields.
-record!(crate::Plan: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
+record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites);
 record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
 record!(Relief: seed, peak, half_pass, side);
+record!(crate::Fill: toe, end, top);
+impl Canonical for Vec<crate::Fill> {
+    fn feed(&self, out: &mut Section) {
+        // Old plans go straight to hydrology's option tag (0 or 1).
+        if !self.is_empty() {
+            // Restore hashes the input before validation. Apply the
+            // same zero rule, without changing the order in inspect.
+            let mut fills = self.clone();
+            for fill in &mut fills {
+                fill.normalize_top();
+            }
+            fills.sort_unstable_by_key(|f| (f.toe, f.end, f.top.to_bits()));
+            255u8.feed(out);
+            fills.as_slice().feed(out);
+        }
+    }
+}
 record!(Hydrology: spillway, runoff_mm_day);
 record!(Spillway: id, at, release_lps);
 record!(Terrace: edge_z, stair_x, steps);
@@ -310,7 +337,7 @@ tags!(Side { North = 0, East = 1, South = 2, West = 3 });
 tags!(Landmark { Sails = 0, TwinStacks = 1, Lantern = 2 });
 tags!(Prop { Oak = 0, Fir = 1, Boulder = 2 });
 tags!(Archetype { House = 0, Mill = 1, Store = 2 });
-tags!(Roof { Gable = 0, Hip = 1 });
+tags!(Roof { Gable = 0, Hip = 1, Open = 2 });
 tags!(CrownClearance { Setback = 0, Model = 1 });
 tags!(Bay { Window = 0, Slit = 1, Solid = 2 });
 tags!(Finish { Lime = 0, Ochre = 1, Sage = 2, Chalk = 3, Tile = 4, Clay = 5, Slate = 6,

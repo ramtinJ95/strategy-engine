@@ -161,6 +161,7 @@ mod tests {
         Field {
             plan,
             grid: grid.into(),
+            fills: Vec::new(),
             base: None,
         }
     }

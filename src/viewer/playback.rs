@@ -1,6 +1,8 @@
 //! The viewer supplies time, never a variable physics delta. A trace opens
 //! paused at its recorded tick. Losing focus never queues a burst of ticks.
 mod custody;
+#[cfg(test)]
+mod slot;
 
 use super::{
     Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once,
@@ -226,7 +228,7 @@ impl Playback {
                             self.comparison = if self.comparison.is_some() {
                                 None
                             } else {
-                                Some(Comparison::pin(&editor.session.world, m))
+                                Some(Comparison::pin(&editor.session, m))
                             };
                         }
                         for (label, hint, count, cargo) in [

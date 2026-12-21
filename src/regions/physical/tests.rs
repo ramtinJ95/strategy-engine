@@ -1,3 +1,6 @@
+mod traffic;
+mod walk;
+
 use super::*;
 use crate::{
     Command, Recipe, Session, World,
@@ -129,7 +132,7 @@ fn forecast_ties_at_seam_and_corner_use_site_order() {
     for (x, width, hits) in [(0., 0.870000002768372, 2), (1., 0.80000364580426, 1)] {
         let mut cmd = order(json!({"points":[[x,46],[x,50]]}));
         cmd["width"] = json!(width);
-        let m = predict(&mut s, &mut r, cmd).unwrap();
+        let m = predict(&mut s, &mut r, cmd.clone()).unwrap();
         assert_eq!(m.position.z, 48.);
         assert_eq!(m.distance, 2.);
         assert_eq!(s.cache.worker.stats.forecast.contacts, hits);
@@ -138,6 +141,7 @@ fn forecast_ties_at_seam_and_corner_use_site_order() {
         };
         assert_eq!(hit.site, "rock1");
         assert_eq!(s.cache.worker.stats.forecast.owner, Some([4, 5]));
+        walk::check_steps(&mut s, &mut r, cmd, &m);
     }
 }
 
@@ -169,12 +173,68 @@ fn forecast_finds_cold_overhang_and_observes_save_revision() {
         unreachable!()
     };
     assert_eq!(
-        s.cache.worker.forecast(0, old).unwrap_err(),
+        s.cache.worker.prepare(0, Request::Solo(old)).unwrap_err(),
         "stale physical read"
     );
     let after = predict(&mut s, &mut r, cmd).unwrap();
     assert!(matches!(after.status, crate::MotionStatus::Arrived));
     assert_eq!(s.cache.worker.stats.forecast.owner, None);
+}
+
+#[test]
+fn stale_forecast_and_traffic_fail_before_validation_or_page_reads() {
+    let pkg = Package::new(RANGE);
+    let mut s = pkg.stream();
+    let old = s.cache.revision;
+    s.execute(Action::Save {
+        changes: vec![Change::Prop {
+            id: "tree108".into(),
+            removed: true,
+        }],
+    })
+    .unwrap();
+    let current = s.cache.revision;
+    assert_eq!(current, old + 1);
+
+    let forecast = |speed| {
+        Request::Solo(Forecast {
+            route: crate::Route::Path("plot1".into()),
+            speed,
+            width: 0.3,
+            height: 3.,
+        })
+    };
+    let traffic = |trips| {
+        Request::Traffic(
+            serde_json::from_value(json!([{
+                "from":"plot1","to":"plot2","count":1,"interval_ticks":24,"trips":trips
+            }]))
+            .unwrap(),
+        )
+    };
+
+    // Only the worker API can resubmit the old revision. A valid request
+    // would get the same refusal from the first page, but pay for a visit.
+    let worker = &mut s.cache.worker;
+    for request in [forecast(3.), traffic(1), forecast(0.), traffic(0)] {
+        assert_eq!(
+            worker.prepare(old, request).unwrap_err(),
+            "stale physical read"
+        );
+        assert_eq!((worker.stats.forecast.visits, worker.stats.reads), (0, 0));
+    }
+    // At the current revision the bad requests fail without touching a page.
+    for (request, reason) in [
+        (forecast(0.), "speed must be 0.1..120 m/s"),
+        (traffic(0), "trips must be 1..256"),
+    ] {
+        assert_eq!(worker.prepare(current, request).unwrap_err(), reason);
+        assert_eq!(worker.stats.reads, 0);
+    }
+    for request in [forecast(3.), traffic(1)] {
+        worker.prepare(current, request).unwrap();
+        assert!(worker.stats.forecast.visits > 0);
+    }
 }
 
 #[test]
@@ -740,7 +800,7 @@ fn simulation_never_changes_the_presentation_lane() {
         let mut s = pkg.stream();
         let mut trace = Vec::new();
         let mut step = |action| {
-            let reply = s.execute(action).unwrap();
+            let reply = serde_json::to_vec(&s.execute(action).unwrap()).unwrap();
             if interleave {
                 s.execute(serde_json::from_value(order(json!({"points":[[0,0],[1,48]]}))).unwrap())
                     .unwrap();
@@ -751,7 +811,7 @@ fn simulation_never_changes_the_presentation_lane() {
                 );
             }
             trace.push((
-                serde_json::to_vec(&reply).unwrap(),
+                reply,
                 s.cache.worker.pending,
                 s.cache.worker.requests,
                 serde_json::to_vec(&s.cache.window.upload).unwrap(),
@@ -811,7 +871,7 @@ fn saves_invalidate_unpublished_reads_and_partial_casts() {
     )
     .unwrap();
     assert!(sim.step(&store).unwrap().is_none());
-    sim.revision = store.save(close()).unwrap().0;
+    sim.revision = store.save(close(), None).unwrap().0;
     assert_eq!(
         sim.step(&store).unwrap_err().to_string(),
         "stale physical read"
@@ -845,6 +905,7 @@ fn disabled_and_oversize_reads_are_visible_errors() {
         "physical region exceeds site budget"
     );
     assert_eq!(s.cache.worker.stats.loads, 0);
+    assert_eq!(s.cache.worker.stats.peak_pages, 1);
     sample(&mut s, &pkg.resident().world, [96.01, 30.77]);
 }
 
@@ -871,8 +932,9 @@ fn assembled_overflow_is_not_cached_or_published() {
         s.execute(Action::Probe { query }).unwrap_err(),
         "physical region exceeds 1 MiB"
     );
-    // Only the west page completed.
+    // Count the incoming page too, even though only the west page completed.
     assert_eq!(s.cache.worker.stats.loads, 1);
+    assert_eq!(s.cache.worker.stats.peak_pages, 2);
     assert_eq!(s.cache.worker.requests, 0);
 }
 

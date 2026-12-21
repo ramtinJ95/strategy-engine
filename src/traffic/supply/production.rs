@@ -1,7 +1,6 @@
 //! Finite production jobs, independent of the carrier roster. Change the
 //! ledger only at tick boundaries, never as a side effect of reading it.
-use super::{Candidate, Stock, bin};
-use crate::World;
+use super::{Candidate, Stock, SupplyMap, bin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -32,9 +31,9 @@ pub struct Station {
     pub finished: u32,
     pub due: Option<u64>,
     #[serde(skip)]
-    inputs: Vec<usize>,
+    pub(super) inputs: Vec<usize>,
     #[serde(skip)]
-    output: usize,
+    pub(super) output: usize,
 }
 
 crate::fingerprint::record!(Station: process, finished, due, inputs, output);
@@ -50,12 +49,12 @@ pub(super) const STATION_CASES: &[crate::fingerprint::tests::Case<Station>] = cr
 
 impl Station {
     pub(super) fn compile(
-        world: &World,
+        map: &mut impl SupplyMap,
         stock: &mut Vec<Stock>,
         process: Process,
     ) -> Result<Self, String> {
         let site = &process.site;
-        if world.sites.get(site).is_none_or(|s| s.door.is_none()) {
+        if !map.building(site)? {
             return Err(format!("production requires a building at {site}"));
         }
         if !(1..=8).contains(&process.inputs.len()) || process.ticks == 0 {

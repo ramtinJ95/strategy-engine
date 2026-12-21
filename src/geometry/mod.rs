@@ -14,12 +14,15 @@ use glam::{DVec2, DVec3, Vec3};
 pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};
 use std::ops::Range;
-pub use support::SupportGroup;
+pub use support::{SupportGroup, SupportSlot, SupportState};
 
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
 pub(crate) type Paint = [u8; 4];
 const STONE: Paint = [154, 147, 132, finish::STONE];
 pub(crate) const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
+pub(crate) const LANTERN_CAP: Paint = [236, 171, 48, finish::PLAIN];
+pub(crate) const GLASS: Paint = [75, 105, 117, finish::PLAIN];
+pub(crate) const PANE_DEPTH: f32 = 0.04;
 
 // A kit choice pairs a pigment with a named atlas surface. In
 // particular, glass, canvas and metal use the untextured plain layer.
@@ -47,7 +50,7 @@ impl Finish {
             Self::Oak => painted("oak", [169, 99, 51]),
             Self::Brass => painted("plain", [224, 169, 66]),
             Self::Plank => painted("floorboards", [187, 131, 79]),
-            Self::Glass => painted("plain", [75, 105, 117]),
+            Self::Glass => GLASS,
         }
     }
 }
@@ -118,8 +121,7 @@ pub(crate) struct Section {
 
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Model {
-    // Immutable fixture data, not fingerprinted. Hash support state when it becomes mutable.
-    groups: Box<[SupportGroup]>,
+    slots: Box<[SupportSlot]>,
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,
     pub bounds: [DVec3; 2],

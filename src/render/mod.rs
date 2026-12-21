@@ -2,6 +2,7 @@
 mod atlas;
 mod buffers;
 mod camera;
+mod emission;
 mod mesh;
 #[cfg(test)]
 mod tests;
@@ -18,7 +19,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use buffers::Geometry;
 pub use buffers::StaticUpload;
 pub(crate) use buffers::{Page, RegionMeshes, Scene};
-pub use camera::Camera;
+pub use camera::{Camera, PickCamera};
+pub(crate) use emission::Emission;
 pub(crate) use mesh::Walker;
 use mesh::{BodyVertex, Mesh, Vertex};
 use serde::Serialize;
@@ -156,21 +158,10 @@ impl Frame {
         (self.light.direct != glam::Vec3::ZERO).then_some(self.light.direction)
     }
 
-    pub fn prepare(
-        &mut self,
-        world: &World,
-        trial: Option<&crate::Trial>,
-        camera: Camera,
-        floor: f32,
-    ) {
-        self.light = world.environment.sample().light;
+    pub fn prepare(&mut self, snapshot: crate::environment::Snapshot) {
+        self.light = snapshot.light;
         self.walkers.clear();
         self.loaded = 0;
-        match trial {
-            Some(crate::Trial::Solo(m)) => self.push(m.pose(world), false),
-            Some(crate::Trial::Traffic(t)) => t.poses(world, self, camera, floor),
-            None => {}
-        }
     }
 
     pub fn push(&mut self, pose: Walker, loaded: bool) {
@@ -371,6 +362,18 @@ fn pipeline(
         );
     }
     device.create_render_pipeline(&descriptor)
+}
+
+const MIXED_FIXTURES: &str = "cannot combine --emission-fixture and --wear-fixture";
+
+impl crate::Session {
+    fn reset_renderer(&mut self) {
+        // Keep the lamp selection, never the old device's vertex buffers.
+        if let Some(fixture) = &mut self.emission {
+            fixture.geometry = None;
+        }
+        self.renderer = None;
+    }
 }
 
 impl Renderer {

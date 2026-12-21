@@ -31,11 +31,22 @@ fn daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo() {
         .unwrap()
         .as_vec3();
     let mut frame = Frame::default();
-    let mut c = Camera {
+    let mut solo_camera = Camera {
         span: 8.,
         yaw: 0.,
         target_y: 1.5,
         ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    // At the ridge walker's height each shift tests just one axis.
+    // The 960 × 600 image spans 8 × 5 m. At 30° tilt, 2 m along Z
+    // projects to 1 m vertically; positive camera Z puts the walker on top.
+    let mut ridge = Camera {
+        target_y: p.y,
+        tilt: Some(30.),
+        size: [960, 600],
+        ..solo_camera
     }
     .resolve()
     .unwrap();
@@ -51,14 +62,25 @@ fn daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo() {
     ] {
         solo.execute(crate::Command::SetTime { minute }).unwrap();
         traffic.execute(crate::Command::SetTime { minute }).unwrap();
-        // 4 m half-span: first outside the eye guard, then straddling the edge.
-        for (offset, expected) in [(7., outside), (4.25, 1)] {
-            c.target = [offset, 0.];
-            solo.prepare_frame(&mut frame, c, 0.);
+        for offset in [7., 4.25] {
+            solo_camera.target = [offset, 0.];
+            solo.prepare_frame(&mut frame, solo_camera, 0.);
             assert_eq!(upload_bytes(&frame), 176, "solo at {minute}, {offset} m");
-            c.target = [p.x + offset, p.z];
-            traffic.prepare_frame(&mut frame, c, 0.);
-            assert_eq!(frame.len(), expected, "traffic at {minute}, {offset} m");
+        }
+        // Straddle the image, bracket the 2 m guard, then check far outside.
+        for (gap, expected) in [(0.25, 1), (1.99, 1), (2.01, outside), (3., outside)] {
+            let x = 4. + gap;
+            let z = 2. * (2.5 + gap);
+            for (edge, dx, dz) in [
+                ("left", x, 0.),
+                ("right", -x, 0.),
+                ("top", 0., z),
+                ("bottom", 0., -z),
+            ] {
+                ridge.target = [p.x + dx, p.z + dz];
+                traffic.prepare_frame(&mut frame, ridge, 0.);
+                assert_eq!(frame.len(), expected, "{minute}: {gap} m past {edge}");
+            }
         }
     }
 }
@@ -128,6 +150,26 @@ fn daylight_ambient_only_keeps_the_stair_boot_at_the_top_edge() {
     assert!(actual == r.readback(&target.output).unwrap());
 }
 
+// Each nonzero RGBA limit requires a response; a zero requires identical bytes.
+fn check_faint_key(minute: u16, off: &[u8], on: &[u8], max_gain: [u8; 4]) {
+    assert_eq!(off.len(), on.len());
+    let mut brighter = [0usize; 4];
+    for (i, (&a, &b)) in off.iter().zip(on).enumerate() {
+        let limit = max_gain[i % 4];
+        assert!(
+            (a..=a.saturating_add(limit)).contains(&b),
+            "{minute}: byte {i}, {a} → {b}, allowed gain 0..={limit}"
+        );
+        brighter[i % 4] += usize::from(b > a);
+    }
+    for (channel, count) in brighter.into_iter().enumerate() {
+        assert!(
+            max_gain[channel] == 0 || count >= 1000,
+            "{minute}: RGBA limits {max_gain:?}, brighter RGBA {brighter:?}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "ambient queue versus a full shadow pass; requires a wgpu adapter"]
 fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
@@ -142,15 +184,44 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
     let target = r.target(c.size);
     let floor = s.world.height_bounds()[0];
     let mut frame = Frame::default();
-    for minute in [299, 300, 330, 360, 361, 1079, 1080, 1110, 1140, 1141] {
+    // Total draws with the caster pass, including the nine eye draws.
+    for (minute, full_draws) in [
+        (299, 19),
+        (300, 19),
+        (330, 19),
+        (360, 21),
+        (361, 21),
+        (1079, 21),
+        (1080, 21),
+        (1110, 21),
+        (1140, 19),
+        (1141, 19),
+    ] {
         s.execute(crate::Command::SetTime { minute }).unwrap();
         s.prepare_frame(&mut frame, c, floor);
         let stats = r.draw(&g, c, &target, None, &frame);
+        let check_eye_only = |stats: &DrawStats| {
+            assert_eq!(stats.draw_calls, 9, "{minute}");
+            assert_eq!(stats.last_static.shadow, 0, "{minute}");
+        };
         if matches!(minute, 299 | 361 | 1079 | 1141) {
             assert!(stats.last_static.shadow > 0, "{minute}");
+            assert_eq!(stats.draw_calls, full_draws, "{minute}");
+            // Keep the same sky, direction and walkers: advancing a minute
+            // instead would also change the sky at dawn and dusk.
+            let lit = r.readback(&target.output).unwrap();
+            frame.light.direct = glam::Vec3::ZERO;
+            let off = r.draw(&g, c, &target, None, &frame);
+            check_eye_only(&off);
+            check_faint_key(
+                minute,
+                &r.readback(&target.output).unwrap(),
+                &lit,
+                [3, 3, 3, 0],
+            );
             continue;
         }
-        assert_eq!(stats.last_static.shadow, 0, "{minute}");
+        check_eye_only(&stats);
         assert_eq!(stats.dynamic_upload_bytes, 144 + 25 * 32, "{minute}");
         let pixels = r.readback(&target.output).unwrap();
         // Force a real shadow pass and caster collection without changing
@@ -162,11 +233,22 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
         control.light.direct = glam::Vec3::Y * 1e-20;
         s.traffic().unwrap().poses(&s.world, &mut control, c, floor);
         let full = r.draw(&g, c, &target, None, &control);
-        assert!(full.last_static.shadow > 0 && full.draw_calls > stats.draw_calls);
+        assert!(full.last_static.shadow > 0, "{minute}");
+        assert_eq!(full.draw_calls, full_draws, "{minute}");
         if matches!(minute, 360 | 1080) {
             assert_eq!(full.dynamic_upload_bytes, 144 + 45 * 32, "{minute}");
         }
         assert!(pixels == r.readback(&target.output).unwrap(), "{minute}");
+        // Still smaller than any authored lit minute, but visible in green.
+        control.light.direct = glam::Vec3::Y / 1024.;
+        let tiny = r.draw(&g, c, &target, None, &control);
+        assert_eq!(tiny.draw_calls, full_draws, "{minute}");
+        check_faint_key(
+            minute,
+            &pixels,
+            &r.readback(&target.output).unwrap(),
+            [0, 2, 0, 0],
+        );
     }
 }
 
