@@ -134,7 +134,7 @@ fn failed_reload_click_preserves_playback() {
         to: "mill".into(),
     };
     let trip = Motion::forecast(world, route, 2., 0.6, 1.8).unwrap();
-    let pin = Comparison::pin(world, &trip);
+    let pin = Comparison::pin(&bench.editor.session, &trip);
     let expected = to_vec(&pin).unwrap();
     bench.playback = Playback {
         lane: 1,
