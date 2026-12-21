@@ -284,22 +284,28 @@ impl Survey {
             if let Some(preview) = &roads.preview {
                 super::preview::ghost(p, rect, camera, preview);
             }
-            let pixel = |[x, z]: [f64; 2]| {
-                let v = camera.project(glam::vec3(x as f32, 0.02, z as f32));
+            let pixel = |v: glam::DVec3| {
+                let v = camera.project(v.as_vec3());
                 rect.min
                     + egui::vec2(
                         v.x * rect.width() / camera.size[0] as f32,
                         v.y * rect.height() / camera.size[1] as f32,
                     )
             };
+            // Anything drawn on a road sits on the ground its ribbon is
+            // painted on, split at the same grid lines.
+            let on_ground = |line: &[glam::DVec2]| self.live.cache.ground_line(line, 0.02);
             if let Some(id) = &roads.closed_road {
                 for edge in roads.lines[id].windows(2) {
-                    let a = pixel(edge[0].to_array());
-                    let b = pixel(edge[1].to_array());
-                    p.line_segment([a, b], egui::Stroke::new(2., INK));
+                    let Some(profile) = on_ground(edge) else {
+                        continue;
+                    };
+                    let line: Vec<_> = profile.iter().map(|&v| pixel(v)).collect();
+                    let (a, b) = (line[0], line[line.len() - 1]);
+                    p.add(egui::Shape::line(line, egui::Stroke::new(2., INK)));
                     let count = (a.distance(b) / 110.).ceil().max(1.) as usize;
                     for i in 0..count {
-                        let center = a.lerp(b, (i as f32 + 0.5) / count as f32);
+                        let center = pixel(along(&profile, (i as f64 + 0.5) / count as f64));
                         if !rect.contains(center) {
                             continue;
                         }
@@ -311,14 +317,16 @@ impl Survey {
                 }
             }
             if let Some(points) = &roads.draft {
-                for pair in points.windows(2) {
-                    p.line_segment(
-                        [pixel(pair[0]), pixel(pair[1])],
-                        egui::Stroke::new(3., GOLD),
-                    );
+                let line: Vec<glam::DVec2> = points.iter().map(|&p| p.into()).collect();
+                if let Some(profile) = on_ground(&line) {
+                    let line = profile.iter().map(|&v| pixel(v)).collect();
+                    p.add(egui::Shape::line(line, egui::Stroke::new(3., GOLD)));
                 }
-                for &point in points {
-                    let center = pixel(point);
+                for &point in &line {
+                    let Some(at) = on_ground(&[point]) else {
+                        continue;
+                    };
+                    let center = pixel(at[0]);
                     p.circle_filled(center, 6., INK);
                     p.circle_filled(center, 4., GOLD);
                 }
@@ -423,4 +431,20 @@ impl Survey {
         );
         p.galley(at, label, GOLD);
     }
+}
+
+// The point a fraction `t` of the way along a profile, by ground distance.
+fn along(profile: &[glam::DVec3], t: f64) -> glam::DVec3 {
+    use glam::Vec3Swizzles;
+    let length = |a: glam::DVec3, b: glam::DVec3| a.xz().distance(b.xz());
+    let total: f64 = profile.windows(2).map(|w| length(w[0], w[1])).sum();
+    let mut left = total * t;
+    for w in profile.windows(2) {
+        let step = length(w[0], w[1]);
+        if left <= step && step > 0. {
+            return w[0].lerp(w[1], left / step);
+        }
+        left -= step;
+    }
+    profile[profile.len() - 1]
 }

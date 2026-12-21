@@ -621,6 +621,20 @@ impl Cache {
         Ok((key, &resident.chunk.grid))
     }
 
+    /// A line `lift` metres above the resident ground, split at every grid
+    /// line and diagonal like a native ribbon's paint. None where a page
+    /// is missing: an overlay never falls back to a guessed height.
+    #[cfg(any(feature = "viewer", test))]
+    pub(crate) fn ground_line(&self, line: &[DVec2], lift: f64) -> Option<Vec<glam::DVec3>> {
+        let height = |p: DVec2| self.grid(p).map(|(_, g)| g.height(p));
+        let knots = line
+            .iter()
+            .map(|&p| Ok(glam::DVec3::new(p.x, lift + height(p)?, p.y)))
+            .collect::<Result<_, String>>()
+            .ok()?;
+        crate::terrain::Field::profile_with(knots, lift, self.side / 2, height).ok()
+    }
+
     fn settled(&self) -> bool {
         self.worker.pending.is_none() && self.missing().next().is_none()
     }

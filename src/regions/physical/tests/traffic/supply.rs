@@ -847,6 +847,34 @@ fn custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads() {
 }
 
 #[test]
+fn overlays_on_a_raised_road_sit_on_its_painted_ground() {
+    // A closure marker or draft drawn on a native road off the datum must
+    // follow the ground under the ribbon, not the graded plane at y = 0.
+    let pkg = Package::new(concat!(
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":384,"homes":4}}"#,
+        "\n",
+        r#"{"op":"road","id":"ridge","level":"native","points":[[46,-78],[53,-78]]}"#,
+    ));
+    let world = pkg.resident().world;
+    let field = world.relief.as_ref().unwrap();
+    let mut s = pkg.stream();
+    s.execute(Action::Focus {
+        at: [50., -78.],
+        pins: vec![],
+    })
+    .unwrap();
+    s.execute(Action::Settle {}).unwrap();
+    let line = &world.roads["ridge"];
+    let overlay = s.cache.ground_line(line, 0.02).expect("resident ground");
+    assert!(overlay.len() > 2, "split at grid lines");
+    for v in overlay {
+        let ground = field.height(DVec2::new(v.x, v.z));
+        assert!(ground > 1., "the ridge is raised: {ground}");
+        assert!((v.y - 0.02 - ground).abs() < 1e-4, "{v} over {ground}");
+    }
+}
+
+#[test]
 fn a_baked_cart_road_streams_like_the_resident_road() {
     let pkg = Package::new(include_str!(
         "../../../../../scenes/riverside-cart-road.jsonl"
