@@ -346,10 +346,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk. Stdin reaches the profile limit before the budgets and cannot supply a stale revision
 - [ ] Show that every generated building’s outward-swinging doors stay inside its baked navigation cover throughout opening
 - [x] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries (#177)
-- [x] Add a cargo shuttle to `profiles_are_shared_and_rejection_is_atomic` so the return-leg width shows in the profile count (in review: #192)
-- [x] Send `avoid` to a streamed lane that is not held and pin which refusal comes first (in review: #192)
+- [x] Add a cargo shuttle to `profiles_are_shared_and_rejection_is_atomic` so the return-leg width shows in the profile count (#192)
+- [x] Send `avoid` to a streamed lane that is not held and pin which refusal comes first (#192)
 - [ ] Test the page-budget, contact-budget and stale-revision refusals of streamed `traffic`
-- [x] Extend the streamed zero-allocation test with hold, release and `step_census` (in review: #192)
+- [x] Extend the streamed zero-allocation test with hold, release and `step_census` (#192)
 - [ ] Add `Traffic`, `Census` and `Resident` reply definitions to `--regions --schema`
 - [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `step_census`
 - [x] Join a road to a deck at grade without stairs (#57)
