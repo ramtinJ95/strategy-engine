@@ -1,0 +1,26 @@
+{"op":"capture"}
+{"op":"click","label":"Refit"}
+{"op":"click","label":"Refit plot3"}
+{"op":"click","label":"Door"}
+{"op":"click","label":"Door South"}
+{"op":"settle"}
+{"op":"click","label":"Commit"}
+{"op":"settle"}
+{"op":"advance","frames":38}
+{"op":"capture"}
+{"op":"click","label":"Terrace"}
+{"op":"click","label":"bakery"}
+{"op":"key","key":"L"}
+{"op":"key","key":"F6"}
+{"op":"click","label":"Dusk"}
+{"op":"key","key":"F6"}
+{"op":"advance","frames":50}
+{"op":"capture"}
+{"op":"click","label":"Live valley"}
+{"op":"capture"}
+{"op":"advance","frames":3}
+{"op":"capture"}
+{"op":"scene","scene":"terrace"}
+{"op":"capture"}
+{"op":"scene","scene":"valley"}
+{"op":"capture"}

@@ -292,9 +292,12 @@ fn prepare_layout(
             if nav.paths.len() >= 16 {
                 return Err("at most 16 streamed buildings".into());
             }
-            let seed = id.bytes().fold(recipe.seed, |seed, byte| {
-                seed.wrapping_mul(16_777_619) ^ u32::from(byte)
-            });
+            let seed = id
+                .bytes()
+                .chain(center.iter().flat_map(|x| x.to_le_bytes()))
+                .fold(recipe.seed, |seed, byte| {
+                    seed.wrapping_mul(16_777_619) ^ u32::from(byte)
+                });
             let site = new_building(nav, seed, *role, at)?;
             (id.clone(), owner(sim.side, at), Plot::Placed(site))
         }

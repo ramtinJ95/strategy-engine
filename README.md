@@ -13,6 +13,19 @@ records the technical targets, visual references and open questions for
 world generation and authoring. Use the [concepts reference](docs/concepts.md)
 to choose a question and a comparison when working on a specific system.
 
+## Play the river valley
+
+```sh
+cargo run --release --locked -- --viewer
+```
+
+The first launch prepares the [river](scenes/river.jsonl) in the user cache.
+Six carriers start the grain → flour → bread run. **P** pauses play.
+Try **Refit** on an idle building, or pan away and watch the work pins.
+**Terrace** switches to the market road editor. **Live valley** returns
+to the same delivery, edits and camera. Only the active scene advances.
+Closing the viewer ends this unsaved session.
+
 ## Shape a mountain pass
 
 ```sh
@@ -199,7 +212,7 @@ These are static architectural parts, not production or wind simulation.
 
 ### Compare a hand-drawn road
 
-Launch with just `--viewer` to open the
+Launch with `--viewer` and choose **Terrace** for the
 [market road scene](scenes/terrace.jsonl). This road is hand-drawn.
 The bakery path bends around the fountain, but dragging the fountain
 onto the road is rejected rather than moving the road.

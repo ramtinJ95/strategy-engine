@@ -17,11 +17,40 @@ bin=target/debug/strategy-engine
 "$bin" --viewer
 ```
 
-This opens the market road. Drag a building, rotate it with **R** or cancel
-a drag with **Esc**. Pan with **WASD**, orbit with **Q/E**, scroll to zoom
-and press **Home** to return. For a walk, open `"$bin" --viewer scenes/courtyard.json`,
+This launches **Live valley** with region streaming and the bread delivery
+already running. **Terrace** parks the valley and opens the market road.
+Drag a building, rotate it with **R** or cancel a drag with **Esc**.
+Choose **Live valley** to resume at the same tick, not to catch up elapsed
+time. Pan with **WASD**, orbit with **Q/E**, scroll to zoom and press **Home**
+to return. For a walk, open `"$bin" --viewer scenes/courtyard.json`,
 select **bakery → To mill** and press **P** to play or pause. **N** steps
 one tick. See the [controls](../README.md#compare-a-hand-drawn-road).
+
+### Switch scenes during a delivery
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-valley.jsonl > target/live-valley.jsonl
+jq -se '[.[] | select(.png_base64)] |
+  length == 7 and .[0].playing and (.[0].regions.pins | length) > 0 and
+  .[1].roads.last_refit.door == "south" and .[2].cutaway == "bakery" and
+  .[1].traffic == .[3].traffic and .[1].regions == .[3].regions and
+  .[1].roads == .[3].roads and .[4].traffic.tick == .[3].traffic.tick + 18' target/live-valley.jsonl
+```
+
+The trace switches by button, then by `{"op":"scene","scene":"terrace"}`
+and `{"op":"scene","scene":"valley"}`. The reply’s `scene` names the active
+view. Wait for **settle** before switching away from a pending valley edit.
+Only the built-in pair has this switch; explicit maps, packages and slots
+still open on their own.
+
+On a cache miss the viewer bakes the bundled `scenes/river.jsonl` with
+navigation. It shares the closed package read-only, not session edits.
+The directory is `strategy-engine/river-v1-<recipe-id>` under the user
+cache (`XDG_CACHE_HOME`, otherwise LocalAppData, macOS Library/Caches
+or ~/.cache). Set `XDG_CACHE_HOME` to an empty absolute directory to time
+a cold start. A mismatched recipe, missing navigation or saved changes
+fail visibly; remove the indicated cache directory to regenerate it.
+Bump the bake epoch when changing generation without changing the recipe.
 
 ### Replay a layout in the viewer
 

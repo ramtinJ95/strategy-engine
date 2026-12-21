@@ -1,0 +1,146 @@
+//! Built-in play scenes. Switching parks a whole session, not a save/load.
+use super::{Mode, Viewer, egui};
+use std::path::PathBuf;
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    PartialEq,
+    Hash,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum BuiltinScene {
+    Valley,
+    Terrace,
+}
+
+pub(super) fn cache_root() -> Result<PathBuf, String> {
+    let path = std::env::var_os("XDG_CACHE_HOME")
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::home_dir().map(|home| {
+                home.join(if cfg!(target_os = "macos") {
+                    "Library/Caches"
+                } else {
+                    ".cache"
+                })
+            })
+        })
+        .ok_or("no user cache directory for Riverside Valley")?;
+    Ok(path.join("strategy-engine"))
+}
+
+impl Viewer {
+    pub(super) fn scene(&self) -> Option<BuiltinScene> {
+        self.parked.as_ref()?;
+        Some(match self.mode {
+            Mode::Survey(_) => BuiltinScene::Valley,
+            Mode::Edit(_) => BuiltinScene::Terrace,
+        })
+    }
+
+    fn can_switch(&self) -> bool {
+        match &self.mode {
+            Mode::Survey(s) => s.ready(),
+            Mode::Edit(w) => !w.editor.dragging(),
+        }
+    }
+
+    pub(super) fn select_scene(&mut self, scene: BuiltinScene) -> Result<(), String> {
+        if self.scene() == Some(scene) {
+            return Ok(());
+        }
+        if !self.can_switch() {
+            return Err("finish the current edit or wait for the valley to settle".into());
+        }
+        let other = self
+            .parked
+            .as_mut()
+            .ok_or("scene switch requires the built-in valley")?;
+        std::mem::swap(&mut self.mode, other);
+        // Both views draw into the same target. Invalidate the picture, not
+        // either scene's geometry, camera or already resident region pages.
+        match &mut self.mode {
+            Mode::Edit(w) => {
+                w.rendered = None;
+                w.playback.advanced = None;
+            }
+            Mode::Survey(s) => {
+                s.displayed = None;
+                s.playback.advanced = None;
+            }
+        }
+        self.rebase = true;
+        Ok(())
+    }
+
+    pub(super) fn scene_controls(&mut self, ui: &mut egui::Ui) {
+        let Some(active) = self.scene() else { return };
+        ui.horizontal(|ui| {
+            for (scene, label) in [
+                (BuiltinScene::Valley, "Live valley"),
+                (BuiltinScene::Terrace, "Terrace"),
+            ] {
+                if ui
+                    .add_enabled(
+                        self.can_switch(),
+                        egui::Button::selectable(active == scene, label),
+                    )
+                    .clicked()
+                {
+                    self.select_scene(scene).expect("enabled scene switch");
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+    }
+}
+
+// Build the initial package and prepare the delivery off the UI thread.
+// The offscreen driver waits for the same Viewer::new before accepting input.
+pub(super) enum Opening {
+    Loading(std::sync::mpsc::Receiver<Result<Box<Viewer>, String>>),
+    Ready(Box<Viewer>),
+    Failed(String),
+}
+
+impl eframe::App for Opening {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Self::Loading(rx) = self {
+            match rx.try_recv() {
+                Ok(Ok(viewer)) => *self = Self::Ready(viewer),
+                Ok(Err(error)) => *self = Self::Failed(error),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    *self = Self::Failed("Valley preparation stopped".into())
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        match self {
+            Self::Ready(viewer) => viewer.ui(ui, frame),
+            state => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(super::INK))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(ui.available_height() * 0.4);
+                            ui.heading("Riverside Valley");
+                            if let Self::Failed(error) = state {
+                                ui.colored_label(super::GOLD, error.as_str());
+                            } else {
+                                ui.spinner();
+                                ui.label("Preparing terrain, roads and the first delivery…");
+                            }
+                        });
+                    });
+            }
+        }
+    }
+}

@@ -233,6 +233,47 @@ impl Bake {
     }
 }
 
+// The live viewer shares only the immutable bake. Each opening gets its
+// own read transaction, worker, resident pages and session edits.
+#[cfg(feature = "viewer")]
+pub(crate) fn valley(
+    root: &Path,
+    recipe: Recipe,
+    renderer: &crate::render::Renderer,
+) -> std::result::Result<Cache, String> {
+    let key = recipe_id(recipe);
+    // Bump this epoch when generation changes without a recipe change.
+    let dir = root.join(format!("river-v1-{key}"));
+    let path = dir.join("regions.sqlite");
+    let open = || -> Result<Cache> {
+        if !path.try_exists()? {
+            std::fs::create_dir_all(&dir)?;
+            // Publish only a closed, complete database. Concurrent starts
+            // can race to publish; neither opens the other's partial bake.
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static BAKE: AtomicU64 = AtomicU64::new(0);
+            let serial = BAKE.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!("bake-{}-{serial}.sqlite", std::process::id()));
+            super::bake(recipe, &tmp, true)?;
+            let published = std::fs::hard_link(&tmp, &path);
+            std::fs::remove_file(tmp)?;
+            if let Err(e) = published
+                && e.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(e.into());
+            }
+        }
+        let (store, header) = Store::read(read_only(&dir)?)?;
+        if recipe_id(header.recipe) != key {
+            return Err("cached recipe does not match the bundled river".into());
+        }
+        let cache = Cache::from_store(store, header, Some(renderer))?;
+        cache.worker.navigation()?;
+        Ok(cache)
+    };
+    open().map_err(|e| format!("River cache {}: {e}", path.display()))
+}
+
 pub(crate) struct Verified(Store, Header);
 
 impl Verified {

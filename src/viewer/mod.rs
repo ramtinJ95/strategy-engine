@@ -9,6 +9,8 @@ mod profiler;
 mod recording;
 #[cfg(test)]
 pub(crate) use recording::Recorder;
+mod scenes;
+pub use scenes::BuiltinScene;
 mod survey;
 use survey::Survey;
 #[cfg(test)]
@@ -41,11 +43,13 @@ const MIN_WINDOW_SIZE: [u32; 2] = [790, 590];
 type Registry = Arc<egui::epaint::mutex::RwLock<eframe::egui_wgpu::Renderer>>;
 
 enum Source {
+    Valley,
     Editor(Box<Editor>),
     Regions(std::path::PathBuf),
 }
 
 pub enum Input<'a> {
+    Terrace,
     Scene(Option<&'a Path>),
     Slot {
         root: &'a Path,
@@ -57,6 +61,7 @@ pub enum Input<'a> {
 impl Input<'_> {
     fn open(self) -> Result<Source, String> {
         match self {
+            Self::Terrace => Ok(Source::Editor(Box::new(Editor::terrace()))),
             Self::Scene(scene) => open(scene),
             Self::Slot {
                 root,
@@ -79,11 +84,12 @@ impl Input<'_> {
 }
 
 fn open(scene: Option<&Path>) -> Result<Source, String> {
+    let Some(path) = scene else {
+        return Ok(Source::Valley);
+    };
     // Selecting the script itself explicitly applies it before tick zero.
     // Opening any ordinary scene never looks for a companion file.
-    if let Some(path) = scene
-        && path.extension().is_some_and(|s| s == "luau")
-    {
+    if path.extension().is_some_and(|s| s == "luau") {
         #[cfg(not(feature = "luau-dispatch"))]
         return Err("selecting a .luau draft requires the luau-dispatch feature".into());
 
@@ -95,23 +101,16 @@ fn open(scene: Option<&Path>) -> Result<Source, String> {
             return Ok(Source::Editor(Box::new(Editor::replay(&text, session)?)));
         }
     }
-    if let Some(path) = scene
-        && path.extension().is_some_and(|s| s == "sqlite")
-    {
+    if path.extension().is_some_and(|s| s == "sqlite") {
         return Ok(Source::Regions(path.to_owned()));
     }
-    Ok(Source::Editor(Box::new(match scene {
-        Some(path) => {
-            let source =
-                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            if path.extension().is_some_and(|s| s == "json") {
-                Editor::map(&source)?
-            } else {
-                Editor::load(&source)?
-            }
-        }
-        None => Editor::terrace(),
-    })))
+    let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let editor = if path.extension().is_some_and(|s| s == "json") {
+        Editor::map(&source)?
+    } else {
+        Editor::load(&source)?
+    };
+    Ok(Source::Editor(Box::new(editor)))
 }
 
 pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String> {
@@ -144,7 +143,34 @@ fn run_native(source: Source, screenshot: Option<&Path>) -> Result<(), String> {
                 state.queue.clone(),
                 format!("{:?}", state.adapter.get_info().backend),
             )?;
-            let mut viewer = Viewer::new(source, renderer, state.renderer.clone(), 2048)?;
+            let registry = state.renderer.clone();
+            if matches!(source, Source::Valley) {
+                let (send, receive) = mpsc::channel();
+                let ctx = cc.egui_ctx.clone();
+                let screenshot = screenshot.map(|_| tx);
+                std::thread::Builder::new()
+                    .name("open-valley".into())
+                    .spawn(move || {
+                        let result = Viewer::new(source, renderer, registry, 2048);
+                        let result = match result {
+                            Ok(mut viewer) => {
+                                viewer.screenshot = screenshot;
+                                Ok(Box::new(viewer))
+                            }
+                            Err(e) => {
+                                if let Some(tx) = screenshot {
+                                    let _ = tx.send(Err(e.clone()));
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                Err(e)
+                            }
+                        };
+                        let _ = send.send(result);
+                        ctx.request_repaint();
+                    })?;
+                return Ok(Box::new(scenes::Opening::Loading(receive)));
+            }
+            let mut viewer = Viewer::new(source, renderer, registry, 2048)?;
             viewer.screenshot = screenshot.map(|_| tx);
             Ok(Box::new(viewer))
         }),
@@ -172,6 +198,8 @@ struct Viewer {
     viewport_limit: u32,
     registry: Registry,
     mode: Mode,
+    parked: Option<Mode>,
+    rebase: bool,
     daylight_panel: bool,
     profiler: Profiler,
     recording: recording::Recorder,
@@ -915,7 +943,10 @@ impl Viewer {
         registry: Registry,
         viewport_limit: u32,
     ) -> Result<Self, String> {
+        let parked = matches!(source, Source::Valley)
+            .then(|| Mode::Edit(Box::new(Workbench::new(Editor::terrace()))));
         let mode = match source {
+            Source::Valley => Mode::Survey(Box::new(Survey::valley(&renderer)?)),
             Source::Editor(editor) => Mode::Edit(Box::new(Workbench::new(*editor))),
             Source::Regions(path) => Mode::Survey(Box::new(Survey::new(&path, &renderer)?)),
         };
@@ -924,6 +955,8 @@ impl Viewer {
             viewport_limit,
             registry,
             mode,
+            parked,
+            rebase: false,
             daylight_panel: false,
             profiler: Profiler::default(),
             recording: recording::Recorder::default(),
@@ -964,6 +997,20 @@ impl Viewer {
         // the minute, so its label and the light describe the same frame.
         // A sizing pass must not reset the frame's accumulated step time.
         if ui.ctx().current_pass_index() == 0 {
+            if std::mem::take(&mut self.rebase) {
+                match &mut self.mode {
+                    Mode::Survey(s) => {
+                        if let Some(t) = s.live.cache.delivery() {
+                            s.playback.hold(ui, t.tick);
+                        }
+                    }
+                    Mode::Edit(w) => {
+                        if let Some(trial) = &w.editor.session.trial {
+                            w.playback.hold(ui, trial.clock().0);
+                        }
+                    }
+                }
+            }
             match &mut self.mode {
                 Mode::Edit(w) => w
                     .playback
@@ -979,15 +1026,18 @@ impl Viewer {
             .resizable(false)
             .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
             .show(ui, |ui| {
+                self.scene_controls(ui);
                 let mut clock = None;
                 if self.daylight_panel {
                     clock = daylight_controls(ui, &mut self.mode);
                     ui.separator();
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| match &mut self.mode {
-                    Mode::Survey(s) => s.sidebar(ui, &mut self.recording),
-                    Mode::Edit(w) => sidebar(ui, w, &mut self.recording),
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt(self.scene())
+                    .show(ui, |ui| match &mut self.mode {
+                        Mode::Survey(s) => s.sidebar(ui, &mut self.recording),
+                        Mode::Edit(w) => sidebar(ui, w, &mut self.recording),
+                    });
                 if let (Some(refresh), Mode::Edit(w)) = (clock, &self.mode) {
                     refresh(ui, w.editor.session.world.environment.minute());
                 }
@@ -1055,7 +1105,15 @@ impl Viewer {
                 self.stats,
             );
         }
-        if let Some((_, id)) = &self.surface {
+        if matches!(&self.mode, Mode::Survey(s) if s.displayed.is_none()) {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Loading nearby regions…",
+                egui::FontId::proportional(16.),
+                GOLD,
+            );
+        } else if let Some((_, id)) = &self.surface {
             ui.painter().image(
                 *id,
                 rect,

@@ -2,7 +2,7 @@
 //! the driver never calls editor actions or issues simulation commands.
 #[cfg(test)]
 use super::open;
-use super::{Input, Mode, Source, Viewer, WINDOW_SIZE};
+use super::{BuiltinScene, Input, Mode, Source, Viewer, WINDOW_SIZE};
 use crate::render::timestamps::Probes;
 use crate::{Camera, DrawStats, Motion, TICK_HZ, World, render};
 use eframe::{
@@ -16,6 +16,8 @@ use std::path::Path;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    /// Switch the built-in scene without advancing either clock.
+    Scene { scene: BuiltinScene },
     /// Begin a fresh CPU recording without repainting.
     ProfileStart {},
     /// Read retained paints with a serial greater than after (default zero).
@@ -127,6 +129,8 @@ struct ReplayState<'a> {
 #[derive(Serialize)]
 struct View<'a> {
     result: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scene: Option<BuiltinScene>,
     backend: &'a str,
     size: [u32; 2],
     frame: u64,
@@ -352,6 +356,20 @@ impl Driver {
             Mode::Edit(_) => driver.viewer.stats.last_upload.geometry_bytes(),
         };
         driver.paint(vec![])?;
+        if driver.viewer.scene() == Some(BuiltinScene::Valley) {
+            // Do not charge streaming time to the opening delivery.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while let Mode::Survey(s) = &mut driver.viewer.mode
+                && !s.ready()
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err("valley did not settle within 10 seconds".into());
+                }
+                s.stage(deadline)?;
+                driver.paint(vec![])?;
+            }
+            driver.paint(vec![])?;
+        }
         Ok(driver)
     }
 
@@ -386,7 +404,7 @@ impl Driver {
                 self.viewer.recording.start(std::time::Instant::now);
                 self.viewer.recording.initial_geometry_bytes = Some(self.initial_geometry_bytes);
                 if let Mode::Survey(s) = &self.viewer.mode {
-                    // Driver::with_renderer paints the survey twice before accepting actions.
+                    // The initial survey layout is established before accepting actions.
                     self.viewer
                         .recording
                         .start_survey(s.status.as_ref().expect("survey layout painted"));
@@ -403,6 +421,10 @@ impl Driver {
             Action::ProfileStop {} => {
                 self.viewer.recording.stop();
                 return Ok(Reply::ProfileStop { serial });
+            }
+            Action::Scene { scene } => {
+                self.viewer.select_scene(scene)?;
+                self.paint(vec![])?;
             }
             Action::Observe {} | Action::Inspect {} => {}
             Action::GpuStatus {} => gpu = Some(&self.probes),
@@ -521,6 +543,7 @@ impl Driver {
             world: edit.map(|w| &w.editor.session.world),
             view: View {
                 result: "frame",
+                scene: v.scene(),
                 backend: &v.renderer.backend,
                 size,
                 frame: self.clock.frame,
@@ -734,6 +757,7 @@ mod uploads;
 fn view_without_a_slot_omits_saved() {
     let view = View {
         result: "frame",
+        scene: None,
         backend: "test",
         size: WINDOW_SIZE,
         frame: 0,

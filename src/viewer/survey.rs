@@ -87,7 +87,8 @@ impl PlaybackTarget for Live {
 pub(super) struct Survey {
     pub live: Live,
     pub playback: Playback,
-    title: String,
+    title: RichText,
+    autoplay: bool,
     entrances: Vec<String>,
     from: usize,
     to: usize,
@@ -104,8 +105,38 @@ pub(super) struct Survey {
 }
 
 impl Survey {
+    pub fn valley(renderer: &Renderer) -> Result<Self, String> {
+        let crate::Command::Generate { recipe } =
+            serde_json::from_str(include_str!("../../scenes/river.jsonl"))
+                .map_err(|e| format!("bundled river: {e}"))?
+        else {
+            return Err("bundled river requires a generate command".into());
+        };
+        let root = super::scenes::cache_root()?;
+        let cache = crate::regions::identity::valley(&root, recipe, renderer)?;
+        let mut survey = Self::from_cache(cache, RichText::new("Riverside Valley").size(27.));
+        survey
+            .live
+            .execute(bread_delivery("plot1", "plot2", "plot3")?)?;
+        survey.stage(std::time::Instant::now() + std::time::Duration::from_secs(10))?;
+        if let Some(error) = survey.live.error.take() {
+            return Err(error);
+        }
+        // Dispatch before the first focus so actor pins participate in it.
+        survey.live.execute(Action::Step { ticks: 1 })?;
+        survey.autoplay = true;
+        Ok(survey)
+    }
+
     pub fn new(path: &Path, renderer: &Renderer) -> Result<Self, String> {
-        let live = Live::new(Cache::open(path, Some(renderer))?);
+        Ok(Self::from_cache(
+            Cache::open(path, Some(renderer))?,
+            RichText::new(package_name(path)).size(30.),
+        ))
+    }
+
+    fn from_cache(cache: Cache, title: RichText) -> Self {
+        let live = Live::new(cache);
         let entrances = live.entrances();
         let mut navigation = Navigation::survey(entrances.len() >= 2);
         if entrances.len() < 2
@@ -113,10 +144,11 @@ impl Survey {
         {
             navigation.jump(at.map(|v| v as f32));
         }
-        Ok(Self {
+        Self {
             live,
             playback: Playback::default(),
-            title: package_name(path),
+            title,
+            autoplay: false,
             entrances,
             from: 0,
             to: 1,
@@ -130,7 +162,7 @@ impl Survey {
             panel: None,
             relief: None,
             moving: false,
-        })
+        }
     }
 
     pub fn ready(&self) -> bool {
@@ -138,6 +170,12 @@ impl Survey {
     }
 
     pub fn begin_frame(&mut self, ui: &Ui, recording: &mut Recorder) {
+        if self.autoplay && self.ready() {
+            self.autoplay = false;
+            if let Some(t) = self.live.cache.delivery() {
+                self.playback.play(ui, t.tick);
+            }
+        }
         if (self.live.preparing() || self.live.roads.preview.is_some())
             && let Some(t) = self.live.cache.delivery()
         {
@@ -214,7 +252,7 @@ impl Survey {
         )?;
         status.ready &= !self.live.preparing();
         self.status = Some(status);
-        if !self.ready() {
+        if self.autoplay || !self.ready() {
             response.ctx.request_repaint();
         }
         Ok(camera)
@@ -277,16 +315,8 @@ impl Survey {
                 "STRATEGY ENGINE   /   SURVEY"
             },
         );
-        ui.add(
-            egui::Label::new(
-                RichText::new(&self.title)
-                    .size(30.)
-                    .strong()
-                    .color(Color32::WHITE),
-            )
-            .truncate(),
-        )
-        .on_hover_text(&self.title);
+        ui.add(egui::Label::new(self.title.clone().strong().color(Color32::WHITE)).truncate())
+            .on_hover_text(self.title.text());
         let Some(s) = &self.status else {
             ui.label("Opening region package…");
             return;
@@ -386,7 +416,8 @@ impl Survey {
                     ));
                 }
             }
-            self.playback.traffic_status(ui, t);
+            self.playback
+                .traffic_status(ui, t, self.live.roads.preview.is_some());
             if self.live.preparing() || self.live.roads.preview.is_some() {
                 return;
             }
