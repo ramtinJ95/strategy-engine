@@ -4185,6 +4185,17 @@ and ≥50 display luma gain on at least 1,000 pane and 50 cap pixels
 (Metal at 22:00: 2,128 and 166). Check the same thresholds at 06:00 and
 18:00. At 06:01, noon and 17:59 require identical RGBA.
 
+Check the entrance panes without a GPU:
+
+```sh
+cargo test --locked --lib emission_follows_east_and_west_entrances_near_the_map_limit
+```
+
+At `x = ±8191.00048828125` m the house straddles the change in `f32`
+spacing at 8192 m. Snapping its origin moves the panes by 1/2048 m
+relative to the saved centre. For both east and west entrances, all eight
+corners of each of the two front panes must still carry the lamp finish.
+
 #### Preview a warmer dusk
 
 Can you still pick out carriers in shade while the last sun warms the

@@ -654,8 +654,8 @@ Colour approval and the night navigation test remain open.
 - [x] Assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change (#170)
 - [x] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m (#170)
 - [x] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask (#170)
-- [ ] Give `emission_follows_east_and_west_entrances_near_the_map_limit` a position that needs the 1 cm jamb allowance or rename the test: tightening `< 0.01` to `< 1e-6` still passes every CPU emission test
-- [ ] Comment that `emission_mask_excludes_the_unfitted_sails_hub` guards the GPU test's helper, not product emission; explain the 2 mm pane tolerance and the `> 180` red threshold
+- [x] Exercise the [jamb rounding allowance](testing.md#compare-night-lamps) in `emission_follows_east_and_west_entrances_near_the_map_limit`: tightening `< 0.01` to `< 1e-6` loses both panes (#208)
+- [x] Note that `emission_mask_excludes_the_unfitted_sails_hub` checks the GPU test's helper, not lamp selection; explain the 2 mm pane tolerance and the display luma gain threshold of ≥50 (#208)
 - [ ] After #113 and #124 land, verify the wear shader excludes finish 131 from wear kinds and decide whether the two fixtures may be combined
 - [ ] Compare lamps with unlit views and find the gate, queue and crossing at night (human check)
 - [ ] Read the approach beyond the last lamp (human check)
