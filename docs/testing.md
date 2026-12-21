@@ -1855,13 +1855,16 @@ west and east ridges (centre heights 2.0658 m at tick 1,000 and 1.8777 m
 at tick 3,462). Expect 148.719677 m door to door, still moving at tick
 4,461 and arrived at **4,462**. Widening to 1.3 m fails the slope test.
 
-Only **504 cells** need testing, not the whole 102 × 102 box. In each
-one-metre row, count the columns reached by the swept square, including
-its corners, even where the rounded paint misses. The search pads the
-square by 10 nm for grazing contacts, but never expands the original
-outer bounds: `floor(min − width/2)` to `ceil(max + width/2)` on each axis.
+Only **504 cells** need testing, not all 10,404 in the 102 × 102 box.
+In each one-metre row, count the columns reached by the swept square,
+including its corners, even where the rounded paint misses. The count is
+conservative: when a grid-aligned edge lies within 10 nm of a grid line,
+the padding can include a whole extra row or column. It never extends
+beyond the old box: `floor(min − width/2)` to `ceil(max + width/2)` on each axis.
 The total must fit **2,048 cells** (4,096 terrain facets) before clipping.
 Actual paint still has a separate **4,096 triangle** limit.
+Older builds refuse a `map` plan containing a stroke that fits only under
+the swept rule, consistent with the exact-build policy for saves.
 
 On flat ground at 45°, a 1.3 m road from [100.65, 100.65] now reaches
 [144.351, 144.351] despite the 46 × 46 box. Along X from 100.65 the
