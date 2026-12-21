@@ -187,7 +187,10 @@ fn authored_verification_checks_raw_bytes_before_parsing_and_rederives_the_rest(
 #[test]
 fn authored_checks_do_not_replace_the_active_delivery() {
     let mut commands = include_str!("../../scenes/production.jsonl").lines();
-    let (dir, scenario) = fixture(commands.next().unwrap());
+    // Keep the delivery on a plan accepted by both resident and authored readers.
+    let mut map: Value = serde_json::from_str(commands.next().unwrap()).unwrap();
+    map["plan"].as_object_mut().unwrap().remove("terrace");
+    let (dir, scenario) = fixture(&map.to_string());
     let revision = dir.0.join("v1");
     fs::write(
         revision.join("manifest.json"),
