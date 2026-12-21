@@ -4630,10 +4630,27 @@ Vertical rain reaches the boards (`wet:true`); the separate `shelter` probe
 with drift hits the west wall. The falling box reaches the floor with its
 centre at 0.28 m. With `--rain-fixture 0` all three samples stay dry.
 
-In `--drive scenes/open-hall.jsonl`, select **hall** and try **L**.
-If there was no cutaway, the refusal leaves it unset. If another roof
-was lifted, it stays lifted. **Frame room** still works. There is no
-roof-toggle command: **L** changes only the view.
+Compare the same two plans in the [offscreen viewer](#drive-the-viewer-without-a-window):
+
+```sh
+jq -c '.plan.sites.hall |= (.construction.roof="gable" | .roof_rise=2)' scenes/open-hall.jsonl > target/gable-hall.jsonl
+probe='{"op":"rain_sample","at":[-2,1,0]}'
+for scene in target/gable-hall.jsonl scenes/open-hall.jsonl; do
+  printf '%s\n' '{"op":"click","label":"hall"}' "$probe" '{"op":"key","key":"L"}' "$probe" |
+    target/debug/strategy-engine --drive --rain-fixture 1 "$scene" |
+    jq -c 'if .result=="rain_sample" then [.cover.part,.wet] else [.cutaway,.editor_error] end'
+done
+```
+
+**L** lifts the gable for the camera only: both samples say `["roof",false]`.
+The open hall refuses **L** with `no roof to lift: hall`; both samples say
+`[null,true]`. With `--rain-fixture 0` the cover stays the same and all
+four samples are dry. The [test](../tests/agents/rain.rs) compares each
+sample byte for byte with the resident reply.
+
+The refusal leaves the cutaway unset, or keeps the previous roof lifted
+if there was one. **Frame room** still works. There is no roof-toggle
+command: **L** changes only the view.
 
 Save `construction.roof:"open"` on a plain `house` kit. Keep its finishes,
 including the unused tile choice. Omit `roof_rise`, `eave_lip` and
