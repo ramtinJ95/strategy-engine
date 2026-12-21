@@ -1222,7 +1222,6 @@ impl World {
         // positions and every asset seed, including across undo/reset.
         for (id, site) in &mut self.sites {
             if site.prop.is_some()
-                && !site.defence()
                 && site.owner() == super::GROUND
                 && !self
                     .spans

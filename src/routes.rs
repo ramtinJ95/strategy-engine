@@ -555,7 +555,7 @@ impl crate::Relief {
         roads: &BTreeMap<String, Road>,
     ) -> bool {
         let parcel = site.parcel(2.);
-        (site.prop.is_none() || site.defence())
+        site.prop.is_none()
             && (self.ungraded(bench, 0.).iter().any(|b| b.crowds(parcel))
                 || roads.values().any(|road| match road {
                     Road::Native {

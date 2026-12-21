@@ -92,7 +92,7 @@ impl Session {
         let mut reply = RoadClosure::gate(self.trial.as_ref(), id, action, gate)?;
         let mut world = self.world.clone();
         let mut plan = gate.plan.clone();
-        plan.gate_closed = reply.closed;
+        plan.set_gate_closed(reply.closed);
         let placed = world.assemble(&reply.id, plan);
         world.sites.insert(reply.id.clone(), placed);
         world.admit()?;
@@ -104,7 +104,7 @@ impl Session {
             Some(site),
             &mut reply,
         );
-        if reply.accepted(gate.gate_closed) {
+        if reply.accepted(gate.gate_closed()) {
             self.world = world;
         }
         Ok(reply)
@@ -132,7 +132,7 @@ impl Session {
                 leg.replan(&map)
             }
         });
-        if let Some(gate) = gate.filter(|s| s.gate_closed) {
+        if let Some(gate) = gate.filter(|s| s.gate_closed()) {
             staged.check_gate(gate, reply);
         }
         if reply.stranded.is_empty() {
@@ -146,7 +146,7 @@ impl crate::World {
     // even when the road-closure overlay itself hasn't changed.
     pub(super) fn route_policy(&self, road: Option<&str>) -> Option<String> {
         let mut key = road.map(str::to_owned);
-        for (id, _) in self.sites.iter().filter(|(_, s)| s.gate_closed) {
+        for (id, _) in self.sites.iter().filter(|(_, s)| s.gate_closed()) {
             let text = key.get_or_insert_default();
             text.push('/');
             text.push_str(id);
@@ -166,7 +166,7 @@ impl RoadClosure {
             return Err("clear the solo walk before changing a gate".into());
         }
         let closed = matches!(action, ClosureAction::Close);
-        if gate.gate_closed == closed {
+        if gate.gate_closed() == closed {
             return Err(format!("gate {id} is already in that position"));
         }
         Ok(Self::new(id, closed))

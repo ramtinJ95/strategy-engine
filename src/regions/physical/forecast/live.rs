@@ -301,7 +301,7 @@ fn prepare_layout(
         Action::GateClosure { id, action } => {
             let mut plan = (**nav.gates.get(id).ok_or("unknown gate")?).clone();
             let key = owner(sim.side, plan.center);
-            plan.gate_closed = matches!(action, crate::ClosureAction::Close);
+            plan.set_gate_closed(matches!(action, crate::ClosureAction::Close));
             (id.clone(), key, Plot::Gate(Arc::new(plan)))
         }
         Action::PlaceSite { id, role, center } => {
@@ -617,7 +617,7 @@ fn prepare_edit(
         }
         let previous = nav.gates.get(&report.id).map_or_else(
             || nav.closed.as_ref() == Some(&report.id),
-            |g| g.gate_closed,
+            |g| g.gate_closed(),
         );
         report.accepted(previous);
     }

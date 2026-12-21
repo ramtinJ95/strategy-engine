@@ -1,10 +1,12 @@
 //! Resolve a line to the same small rectangular sites used by the
-//! route solver, map editor and streamed site pages.
-use crate::{Prop, Site, World};
+//! route solver, map editor and streamed site pages. The kit decides the
+//! plot of every piece; the layout itself knows no kit by name.
+use crate::{
+    Site, World,
+    barrier::{Barrier, Kit, KitName, Piece},
+};
 use glam::DVec2;
-
-const TOWER: f64 = 4.;
-const THICKNESS: f64 = 1.5;
+use std::collections::BTreeMap;
 
 pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
     let delta = glam::IVec2::from(end).as_dvec2() - glam::IVec2::from(tower).as_dvec2();
@@ -22,10 +24,7 @@ impl crate::Road {
 
 impl Site {
     pub(crate) fn defence(&self) -> bool {
-        matches!(
-            self.prop,
-            Some(Prop::Curtain | Prop::Watchtower | Prop::Gatehouse)
-        )
+        self.barrier.is_some()
     }
 
     /// A road over this plot that no opening of it admits.
@@ -34,12 +33,26 @@ impl Site {
     }
 
     pub(crate) fn gate(&self) -> bool {
-        self.prop == Some(Prop::Gatehouse)
+        self.piece() == Some(Piece::Opening)
+    }
+
+    pub(crate) fn piece(&self) -> Option<Piece> {
+        self.barrier.as_ref().map(|b| b.piece)
+    }
+
+    pub(crate) fn gate_closed(&self) -> bool {
+        self.barrier.as_ref().is_some_and(|b| b.closed)
+    }
+
+    pub(crate) fn set_gate_closed(&mut self, closed: bool) {
+        if let Some(barrier) = &mut self.barrier {
+            barrier.closed = closed;
+        }
     }
 
     /// Ground where closed leaves physically stand, from the leaf geometry.
     pub(crate) fn closed_leaves(&self) -> Option<crate::spatial::Bounds> {
-        if !self.gate_closed {
+        if !self.gate_closed() {
             return None;
         }
         let model = crate::geometry::Model::build("", self, 0., 0.);
@@ -67,111 +80,334 @@ impl Site {
     }
 
     pub(crate) fn validate_defence(&self) -> Result<(), String> {
+        let Some(barrier) = &self.barrier else {
+            return Ok(());
+        };
+        let kit = barrier.kit.kit();
         if self.asset_seed.is_some() {
-            return Err("masonry uses the dimensions of its plot, not an asset seed".into());
+            return Err("a barrier uses the dimensions of its plot, not an asset seed".into());
         }
-        let fits = if self.gate() {
-            self.size.min_element() == 3. && self.size.max_element() == 4.
-        } else if self.prop == Some(Prop::Watchtower) {
-            self.size == DVec2::splat(TOWER)
-        } else {
-            self.size.min_element() == THICKNESS && (2.0..=5.).contains(&self.size.max_element())
+        if barrier.closed && barrier.piece != Piece::Opening {
+            return Err("only an opening has leaves to close".into());
+        }
+        let (short, long) = (self.size.min_element(), self.size.max_element());
+        let [shortest, longest] = kit.panel.length.map(f64::from);
+        let fits = match barrier.piece {
+            Piece::Opening => {
+                let (w, d) = (kit.opening.width, kit.opening.depth);
+                short == w.min(d) && long == w.max(d)
+            }
+            Piece::Tower => self.size == DVec2::splat(kit.tower.size),
+            Piece::Panel => short == kit.panel.thickness && (shortest..=longest).contains(&long),
         };
         if !fits {
-            return Err(
-                "expected a 4×3 m gate, a 4 m tower or a 1.5 m thick, 2–5 m curtain panel".into(),
-            );
+            return Err(format!(
+                "{} kit: expected a {}×{} m opening, a {} m tower or a {} m thick, {}–{} m panel",
+                barrier.kit.name(),
+                kit.opening.width,
+                kit.opening.depth,
+                kit.tower.size,
+                kit.panel.thickness,
+                shortest,
+                longest
+            ));
         }
         Ok(())
     }
 }
 
+/// A laid line: its kit, the points it was laid along and its pieces by id.
+pub struct Line {
+    pub kit: String,
+    pub points: [[i32; 2]; 3],
+    pub ids: Vec<String>,
+}
+
+/// The pieces of one line in placement order: tower, then each arm's
+/// panels and openings outward from the tower.
+fn lay(
+    kit_name: &str,
+    id: &str,
+    points: [[i32; 2]; 3],
+    openings: &[[i32; 2]],
+) -> Result<Vec<(String, Site)>, String> {
+    let name = KitName::named(kit_name)?;
+    layout(name.kit(), name, id, points, openings)
+}
+
+// Every length comes from `kit`; `name` only labels the pieces.
+fn layout(
+    kit: &Kit,
+    name: KitName,
+    id: &str,
+    points: [[i32; 2]; 3],
+    openings: &[[i32; 2]],
+) -> Result<Vec<(String, Site)>, String> {
+    let [start, tower, end] = points;
+    let corner = glam::IVec2::from(tower).as_dvec2();
+    let arms = [('a', arm(start, tower)?), ('b', arm(end, tower)?)];
+    let half_tower = kit.tower.size * 0.5;
+    let half = kit.opening.width * 0.5;
+    // Each opening is a distance along exactly one arm.
+    let mut stops = [Vec::new(), Vec::new()];
+    for &at in openings {
+        let offset = glam::IVec2::from(at).as_dvec2() - corner;
+        let arm = arms.iter().position(|&(_, delta)| {
+            let length = delta.abs().max_element();
+            let d = offset.dot(delta / length);
+            offset.perp_dot(delta) == 0. && (half_tower + half..=length - half).contains(&d)
+        });
+        let Some(arm) = arm else {
+            return Err(format!(
+                "an opening must lie on an arm, {} m from the tower and {half} m from its end",
+                half_tower + half
+            ));
+        };
+        stops[arm].push(offset.length());
+    }
+    let piece = |center: DVec2, size: DVec2, piece| {
+        let mut site = Site::new(center.to_array(), size.to_array(), None);
+        site.barrier = Some(Barrier {
+            kit: name,
+            piece,
+            closed: false,
+        });
+        site
+    };
+    let [shortest, longest] = kit.panel.length.map(f64::from);
+    let mut pieces = vec![(
+        id.to_owned(),
+        piece(corner, DVec2::splat(kit.tower.size), Piece::Tower),
+    )];
+    let mut gate = 0;
+    for ((arm, delta), mut gates) in arms.into_iter().zip(stops) {
+        let length = delta.abs().max_element();
+        let axis = delta / length;
+        let size = |width, depth| axis.abs() * width + axis.perp().abs() * depth;
+        let mut start = half_tower;
+        let mut panel = 0;
+        gates.sort_by(f64::total_cmp);
+        for stop in gates.iter().map(|d| d - half).chain([length]) {
+            if stop < start {
+                return Err(format!(
+                    "openings on one arm must be at least {} m apart",
+                    kit.opening.width
+                ));
+            }
+            let span = stop - start;
+            if span > 0. && span < shortest {
+                return Err(format!(
+                    "leave at least {shortest} m of panel or meet the opening flush"
+                ));
+            }
+            // The fewest panels no longer than the kit allows fill the span
+            // exactly; a whole-metre span keeps whole-metre panels.
+            let count = (span / longest).ceil() as usize;
+            let mark = |i: usize| {
+                if span.fract() == 0. {
+                    (span as usize * i / count) as f64
+                } else {
+                    span * i as f64 / count as f64
+                }
+            };
+            for i in 0..count {
+                let lo = start + mark(i);
+                let hi = start + mark(i + 1);
+                panel += 1;
+                pieces.push((
+                    format!("{id}-{arm}{panel}"),
+                    piece(
+                        corner + axis * ((lo + hi) * 0.5),
+                        size(hi - lo, kit.panel.thickness),
+                        Piece::Panel,
+                    ),
+                ));
+            }
+            if stop < length {
+                gate += 1;
+                pieces.push((
+                    format!("{id}-gate{gate}"),
+                    piece(
+                        corner + axis * (stop + half),
+                        size(kit.opening.width, kit.opening.depth),
+                        Piece::Opening,
+                    ),
+                ));
+                start = stop + kit.opening.width;
+            }
+        }
+    }
+    Ok(pieces)
+}
+
 impl World {
     pub(crate) fn wall(
         &mut self,
+        kit: &str,
         id: String,
         points: [[i32; 2]; 3],
         openings: &[[i32; 2]],
     ) -> Result<(), String> {
         crate::validate_id(&id)?;
-        let [start, tower, end] = points;
-        let corner = glam::IVec2::from(tower).as_dvec2();
-        let arms = [('a', arm(start, tower)?), ('b', arm(end, tower)?)];
-        // Each opening is a distance along exactly one arm.
-        let mut stops = [Vec::new(), Vec::new()];
-        for &at in openings {
-            let offset = glam::IVec2::from(at).as_dvec2() - corner;
-            let arm = arms.iter().position(|&(_, delta)| {
-                let length = delta.abs().max_element();
-                let d = offset.dot(delta / length);
-                offset.perp_dot(delta) == 0. && (4.0..=length - 2.).contains(&d)
-            });
-            let Some(arm) = arm else {
-                return Err(
-                    "an opening must lie on an arm, 4 m from the tower and 2 m from its end".into(),
-                );
-            };
-            stops[arm].push(offset.length());
-        }
-        // A failed far panel must not leave the tower or near arm behind.
+        let pieces = lay(kit, &id, points, openings)?;
+        self.relay(&[], pieces)
+    }
+
+    // A failed far panel must not leave the tower or near arm behind.
+    fn relay(&mut self, old: &[String], pieces: Vec<(String, Site)>) -> Result<(), String> {
         let mut next = self.clone();
-        let mut add = |name: String, center: DVec2, size: DVec2, kind| {
+        for id in old {
+            next.sites.remove(id);
+        }
+        for (name, site) in pieces {
             if next.sites.contains_key(&name) {
                 return Err(format!("occupied wall site {name}"));
             }
-            let mut site = Site::new(center.to_array(), size.to_array(), None);
-            site.prop = Some(kind);
             let placed = next.replacement(&name, site)?;
             next.sites.insert(name, placed);
-            Ok(())
-        };
-        add(id.clone(), corner, DVec2::splat(TOWER), Prop::Watchtower)?;
-        let mut gate = 0;
-        for ((arm, delta), mut gates) in arms.into_iter().zip(stops) {
-            let length = delta.abs().max_element();
-            let axis = delta / length;
-            let size = |width, depth| axis.abs() * width + axis.perp().abs() * depth;
-            let mut start = TOWER * 0.5;
-            let mut panel = 0;
-            gates.sort_by(f64::total_cmp);
-            for stop in gates.iter().map(|d| d - 2.).chain([length]) {
-                if stop < start {
-                    return Err("openings on one arm must be at least 4 m apart".into());
-                }
-                let span = (stop - start) as usize;
-                if span == 1 {
-                    return Err("leave at least 2 m of curtain or meet the gate flush".into());
-                }
-                let count = span.div_ceil(5);
-                for i in 0..count {
-                    let lo = start + (span * i / count) as f64;
-                    let hi = start + (span * (i + 1) / count) as f64;
-                    panel += 1;
-                    add(
-                        format!("{id}-{arm}{panel}"),
-                        corner + axis * ((lo + hi) * 0.5),
-                        size(hi - lo, THICKNESS),
-                        Prop::Curtain,
-                    )?;
-                }
-                if stop < length {
-                    gate += 1;
-                    add(
-                        format!("{id}-gate{gate}"),
-                        corner + axis * (stop + 2.),
-                        size(4., 3.),
-                        Prop::Gatehouse,
-                    )?;
-                    start = stop + 4.;
-                }
-            }
         }
         self.commit(next)
     }
 
+    /// The line a tower stands for: the points and openings that lay its
+    /// pieces again exactly, found from where the pieces stand. A line
+    /// edited piece by piece has none.
+    pub fn wall_line(&self, wall: &str) -> Result<Line, String> {
+        let not_a_line = || format!("{wall} is not the tower of a laid line");
+        let tower = self.sites.get(wall).ok_or_else(not_a_line)?;
+        let kit = match &tower.barrier {
+            Some(b) if b.piece == Piece::Tower => b.kit.name().to_owned(),
+            _ => return Err(not_a_line()),
+        };
+        let prefix = format!("{wall}-");
+        let piece_name = |suffix: &str| {
+            let digits = suffix
+                .strip_prefix("gate")
+                .or_else(|| suffix.strip_prefix(['a', 'b']))
+                .unwrap_or("");
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        };
+        let mut ids: Vec<String> = self
+            .sites
+            .range(prefix.clone()..)
+            .take_while(|(id, _)| id.starts_with(&prefix))
+            .filter(|(id, site)| site.defence() && piece_name(&id[prefix.len()..]))
+            .map(|(id, _)| id.clone())
+            .collect();
+        // Each arm runs from the tower to the far edge of its last piece.
+        let corner = tower.center;
+        let mut ends: BTreeMap<[i32; 2], f64> = BTreeMap::new();
+        for site in ids.iter().map(|id| &self.sites[id].plan) {
+            let offset = site.center - corner;
+            let axis = direction(offset);
+            let reach = offset.abs().max_element() + site.size.dot(axis.abs()) * 0.5;
+            let end = ends.entry(axis.as_ivec2().to_array()).or_default();
+            *end = end.max(reach);
+        }
+        let point = |(axis, reach): (&[i32; 2], &f64)| {
+            (corner + glam::IVec2::from(*axis).as_dvec2() * *reach)
+                .round()
+                .as_ivec2()
+                .to_array()
+        };
+        let [a, b] = <[_; 2]>::try_from(ends.iter().map(point).collect::<Vec<_>>())
+            .map_err(|_| not_a_line())?;
+        let gates: BTreeMap<[i64; 2], &String> = ids
+            .iter()
+            .filter(|id| self.sites[*id].gate())
+            .map(|id| (key(self.sites[id].center), id))
+            .collect();
+        let openings: Vec<[i32; 2]> = gates.keys().map(|&[x, z]| [x as i32, z as i32]).collect();
+        // Either arm can be the first: take the order that lays every
+        // panel under its own id and every opening where it stands.
+        let tower_at = corner.as_ivec2().to_array();
+        let points = [[a, tower_at, b], [b, tower_at, a]]
+            .into_iter()
+            .find(|&points| {
+                lay(&kit, wall, points, &openings).is_ok_and(|laid| {
+                    laid.len() == ids.len() + 1
+                        && laid.iter().all(|(name, site)| {
+                            let id = if site.gate() {
+                                gates.get(&key(site.center)).copied()
+                            } else {
+                                Some(name)
+                            };
+                            id.and_then(|id| self.sites.get(id)).is_some_and(|old| {
+                                old.center == site.center
+                                    && old.size == site.size
+                                    && old.piece() == site.piece()
+                            })
+                        })
+                })
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{wall} was edited piece by piece; lay the line again with the wall command"
+                )
+            })?;
+        ids.push(wall.to_owned());
+        Ok(Line { kit, points, ids })
+    }
+
+    /// Fit one more opening into a laid line at a whole metre on an arm.
+    /// The panels are laid again; every existing opening keeps its id and
+    /// pose, closed or open, and the new one takes the next free `id-gateN`.
+    pub(crate) fn fit_opening(&mut self, wall: &str, at: [i32; 2]) -> Result<String, String> {
+        let Line { kit, points, ids } = self.wall_line(wall)?;
+        let gates: BTreeMap<[i64; 2], &String> = ids
+            .iter()
+            .filter(|id| self.sites[*id].gate())
+            .map(|id| (key(self.sites[id].center), id))
+            .collect();
+        if gates.contains_key(&key(glam::IVec2::from(at).as_dvec2())) {
+            return Err(format!("{wall} already has an opening at {at:?}"));
+        }
+        let mut openings: Vec<[i32; 2]> =
+            gates.keys().map(|&[x, z]| [x as i32, z as i32]).collect();
+        openings.push(at);
+        let mut free = (1..).map(|n| format!("{wall}-gate{n}"));
+        let mut fitted = None;
+        let mut pieces = lay(&kit, wall, points, &openings)?;
+        for (name, site) in &mut pieces {
+            if !site.gate() {
+                continue;
+            }
+            if let Some(old) = gates.get(&key(site.center)) {
+                site.set_gate_closed(self.sites[*old].gate_closed());
+                name.clone_from(old);
+            } else {
+                *name = free
+                    .find(|id| !self.sites.contains_key(id))
+                    .expect("unbounded ids");
+                fitted = Some(name.clone());
+            }
+        }
+        self.relay(&ids, pieces)?;
+        Ok(fitted.expect("the new opening was laid"))
+    }
+}
+
+// The cardinal unit vector of an offset along one axis.
+fn direction(offset: DVec2) -> DVec2 {
+    offset.signum() * DVec2::from(offset.abs().cmpgt(DVec2::ZERO))
+}
+
+fn key(center: DVec2) -> [i64; 2] {
+    center.round().as_i64vec2().to_array()
+}
+
+impl World {
     /// Where straight, perpendicular authored roads cross a proposed line on
     /// a whole metre, so an editor can offer a gate at each crossing.
-    pub fn wall_crossings(&self, points: [[i32; 2]; 3]) -> Vec<[i32; 2]> {
+    pub fn wall_crossings(
+        &self,
+        kit: &str,
+        points: [[i32; 2]; 3],
+    ) -> Result<Vec<[i32; 2]>, String> {
+        let kit = KitName::named(kit)?.kit();
+        // An opening's centre clears the tower and the end of its arm.
+        let half = kit.opening.width * 0.5;
+        let near = kit.tower.size * 0.5 + half;
         let [start, tower, end] = points;
         let corner = glam::IVec2::from(tower).as_dvec2();
         let mut found = Vec::new();
@@ -182,7 +418,7 @@ impl World {
                 for p in road.windows(2) {
                     let d = (p[0] - corner).dot(axis);
                     let mid = corner + axis * d;
-                    if (4.0..=length - 2.).contains(&d)
+                    if (near..=length - half).contains(&d)
                         && d.fract() == 0.
                         && (p[1] - p[0]).dot(axis) == 0.
                         && (mid - p[0]).dot(mid - p[1]) < 0.
@@ -192,7 +428,7 @@ impl World {
                 }
             }
         }
-        found
+        Ok(found)
     }
 }
 
@@ -273,12 +509,12 @@ fn curtain_may_join_another_but_not_seal_off_a_house() {
         )
         .unwrap();
     world
-        .wall("w1".into(), [[20, 0], [0, 0], [0, 20]], &[])
+        .wall("stone", "w1".into(), [[20, 0], [0, 0], [0, 20]], &[])
         .unwrap();
     let approach = world.snapshot().paths["house"].clone().unwrap();
     assert!(
         world
-            .wall("w2".into(), [[1, 20], [20, 20], [20, 1]], &[])
+            .wall("stone", "w2".into(), [[1, 20], [20, 20], [20, 1]], &[])
             .is_err()
     );
     assert_eq!(world.snapshot().paths["house"].as_ref(), Some(&approach));
@@ -287,7 +523,7 @@ fn curtain_may_join_another_but_not_seal_off_a_house() {
     let mut outside = house.clone();
     outside.center.y = 31.;
     ring.place("house".into(), outside.clone()).unwrap();
-    ring.wall("w2".into(), [[1, 20], [20, 20], [20, 1]], &[])
+    ring.wall("stone", "w2".into(), [[1, 20], [20, 20], [20, 1]], &[])
         .unwrap();
     let mut scene = crate::Session {
         world: ring,
@@ -305,15 +541,19 @@ fn curtain_may_join_another_but_not_seal_off_a_house() {
     scene.world.remove("house").unwrap();
     scene
         .world
-        .wall("w2".into(), [[1, 20], [20, 20], [20, 5]], &[])
+        .wall("stone", "w2".into(), [[1, 20], [20, 20], [20, 5]], &[])
         .unwrap();
     scene.execute(place("house", house)).unwrap();
     let mut plug = Site::new([20., 3.], [1.5, 4.], None);
-    plug.prop = Some(Prop::Curtain);
+    plug.barrier = Some(Barrier {
+        kit: KitName::named("stone").unwrap(),
+        piece: Piece::Panel,
+        closed: false,
+    });
     assert!(scene.execute(place("plug", plug)).is_err());
     assert!(scene.world.snapshot().paths["house"].is_some());
     world
-        .wall("w2".into(), [[20, 0], [26, 0], [26, 12]], &[])
+        .wall("stone", "w2".into(), [[20, 0], [26, 0], [26, 12]], &[])
         .unwrap();
 }
 
@@ -335,11 +575,11 @@ fn curtain_blocks_crossings_and_turns_the_loaded_walk_around_its_end() {
     // The second arm runs into the street. Retry under the same id.
     assert!(
         world
-            .wall("watch".into(), [[-9, 0], [0, 0], [0, 8]], &[])
+            .wall("stone", "watch".into(), [[-9, 0], [0, 0], [0, 8]], &[])
             .is_err()
     );
     world
-        .wall("watch".into(), [[-9, 0], [0, 0], [0, 6]], &[])
+        .wall("stone", "watch".into(), [[-9, 0], [0, 0], [0, 6]], &[])
         .unwrap();
     let across = vec![[-4., -3.].into(), [-4., 3.].into()];
     assert!(
@@ -400,7 +640,7 @@ fn defended_layouts_are_admitted_by_state_not_edit_order() {
         action: Close,
     };
     run(&mut terrace, close).unwrap();
-    assert!(terrace.world.sites["watch-gate1"].gate_closed);
+    assert!(terrace.world.sites["watch-gate1"].gate_closed());
 
     // A gate spans one straight road, whichever was built first.
     let gate = r#"{"op":"wall","id":"watch","points":[[-14,0],[4,0],[8,0]],"openings":[[0,0]]}"#;
@@ -440,11 +680,151 @@ fn defended_layouts_are_admitted_by_state_not_edit_order() {
 
     // A deck road over a gate is judged as the deck road it resolves to.
     let ridge = r#"{"op":"map","plan":{"sites":{},"spans":{"ridge":{"center":[0,0],"size":[36,12],"height":5,"clear_height":3.25,"opening_width":5,"stair_x":-7}}}}"#;
-    let arch = r#"{"op":"site","id":"g","center":[10,0],"size":[4,3],"prop":"gatehouse"}"#;
+    let arch = r#"{"op":"site","id":"g","center":[10,0],"size":[4,3],"barrier":{"kit":"stone","piece":"opening"}}"#;
     let deck = r#"{"op":"road","id":"deck","level":"ridge","points":[[10,-4],[10,4]]}"#;
     for [first, second] in [[arch, deck], [deck, arch]] {
         let mut scene = Session::default();
         lines(&mut scene, &format!("{ridge}\n{first}")).unwrap();
         assert!(lines(&mut scene, second).is_err());
+    }
+}
+
+#[test]
+fn fit_opening_relays_a_laid_line_and_keeps_its_gates() {
+    use crate::{ClosureAction::Close, Command, Reply, Session};
+    let mut terrace = Session::default();
+    for line in include_str!("../scenes/terrace.jsonl").lines() {
+        run(&mut terrace, serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let close = Command::GateClosure {
+        id: "watch-gate1".into(),
+        action: Close,
+    };
+    run(&mut terrace, close).unwrap();
+    let fit = |wall: &str, at| Command::FitOpening {
+        wall: wall.into(),
+        at,
+    };
+    let Reply::Opening { id } = terrace.execute(fit("watch", [18, -3])).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(id, "watch-gate2");
+    run(&mut terrace, fit("watch", [18, -3])).unwrap_err();
+    // The same line laid in one command, with the first gate still shut.
+    let mut fresh = Session::default();
+    for line in include_str!("../scenes/terrace.jsonl").lines().take(5) {
+        run(&mut fresh, serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let wall =
+        r#"{"op":"wall","id":"watch","points":[[6,4],[18,4],[18,-8]],"openings":[[14,4],[18,-3]]}"#;
+    run(&mut fresh, serde_json::from_str(wall).unwrap()).unwrap();
+    let plans = |s: &Session| {
+        let mut plan = serde_json::to_value(&s.world).unwrap()["sites"].take();
+        plan["watch-gate1"]["barrier"]["closed"] = true.into();
+        plan
+    };
+    assert_eq!(plans(&terrace), plans(&fresh));
+    assert!(terrace.world.sites["watch-gate1"].gate_closed());
+    // A line edited piece by piece has to be laid again.
+    run(
+        &mut fresh,
+        Command::Remove {
+            id: "watch-b1".into(),
+        },
+    )
+    .unwrap();
+    assert!(fresh.execute(fit("watch", [18, -1])).is_err());
+
+    // Three fits on a cornered line, one of which leaves an arm all
+    // openings, give the line that one wall command lays.
+    let corner = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4]]}"#;
+    let mut fitted = Session::default();
+    run(&mut fitted, serde_json::from_str(corner).unwrap()).unwrap();
+    for at in [[-4, 0], [0, 12], [0, 18]] {
+        run(&mut fitted, fit("w", at)).unwrap();
+    }
+    let mut laid = Session::default();
+    let all = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4],[-4,0],[0,12],[0,18]]}"#;
+    run(&mut laid, serde_json::from_str(all).unwrap()).unwrap();
+    let pieces = |s: &Session| {
+        let mut pieces: Vec<_> = s
+            .world
+            .sites
+            .values()
+            .map(|p| (key(p.center), key(p.size * 10.), format!("{:?}", p.piece())))
+            .collect();
+        pieces.sort();
+        pieces
+    };
+    assert_eq!(pieces(&fitted), pieces(&laid));
+
+    // A plan saved before kits were data opens as the same stone line.
+    let mut old = serde_json::to_value(&terrace.world).unwrap();
+    for site in old["sites"].as_object_mut().unwrap().values_mut() {
+        let Some(barrier) = site.as_object_mut().unwrap().remove("barrier") else {
+            continue;
+        };
+        let prop = match barrier["piece"].as_str().unwrap() {
+            "panel" => "curtain",
+            "tower" => "watchtower",
+            _ => "gatehouse",
+        };
+        site["prop"] = prop.into();
+        if barrier["closed"] == true {
+            site["gate_closed"] = true.into();
+        }
+    }
+    let mut reopened = Session::default();
+    let plan = serde_json::from_value(old).unwrap();
+    reopened.execute(Command::Map { plan }).unwrap();
+    assert_eq!(
+        serde_json::to_value(&reopened.world).unwrap(),
+        serde_json::to_value(&terrace.world).unwrap()
+    );
+}
+
+#[test]
+fn a_kit_with_other_dimensions_lays_its_arms_without_gaps() {
+    let frame = r#"{ "frame": { "post": 0.4, "height": 4, "walk": 3, "top": [] } }"#;
+    let tower =
+        r#"{ "frame": { "post": 0.4, "deck": 3, "eave": 2, "roof": 1, "breastwork": [] } }"#;
+    let kit = |length: &str| {
+        format!(
+            r#"{{"wide": {{
+                "palette": {{ "footing": [1,1,1,"stone"], "body": [1,1,1,"stone"], "trim": [1,1,1,"stone"],
+                  "cap": [1,1,1,"stone"], "timber": [1,1,1,"timber"], "roof": [1,1,1,"tile"],
+                  "leaf": [1,1,1,"oak"], "leaf_shade": [1,1,1,"oak"] }},
+                "panel": {{ "thickness": 0.8, "length": {length} }},
+                "tower": {{ "size": 5, "form": {tower} }},
+                "opening": {{ "width": 3, "depth": 2.5, "form": {frame} }},
+                "section": [ {{ "course": {{ "y": 1, "height": 2, "depth": 0.8, "paint": "body" }} }} ]
+            }}}}"#
+        )
+    };
+    assert!(crate::barrier::load(&kit("[3, 5]")).is_err());
+    let kits = crate::barrier::load(&kit("[3, 6]")).unwrap();
+    let wide = &kits[0].1;
+    let name = KitName::named("stone").unwrap();
+    let points = [[-17, 0], [0, 0], [0, 10]];
+    let pieces = layout(wide, name, "w", points, &[[-9, 0]]).unwrap();
+    // Each arm is covered from the tower face to its end, piece to piece.
+    for (axis, end) in [(DVec2::NEG_X, 17.), (DVec2::Y, 10.)] {
+        let mut spans: Vec<_> = pieces[1..]
+            .iter()
+            .map(|(_, site)| site)
+            .filter(|site| direction(site.center).dot(axis) == 1.)
+            .map(|site| {
+                let reach = site.size.dot(axis.abs()) * 0.5;
+                let d = site.center.dot(axis);
+                if site.piece() == Some(Piece::Panel) {
+                    assert!((3. ..=6.).contains(&(reach * 2.)), "{reach}");
+                }
+                [d - reach, d + reach]
+            })
+            .collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(spans[0][0], 2.5);
+        assert!(spans.windows(2).all(|w| w[0][1] == w[1][0]), "{spans:?}");
+        assert_eq!(spans.last().unwrap()[1], end);
     }
 }

@@ -14,9 +14,14 @@ fn riverside_plan_reopens_with_a_working_grain_route() {
     walled["recipe"]["walls"] = json!([{"points":[[-20, -20], [0, -20], [0, -40]]}]);
     assert!(
         Session::default()
-            .execute(serde_json::from_value(walled).unwrap())
+            .execute(serde_json::from_value(walled.clone()).unwrap())
             .is_err()
     );
+    // A fifth wall is refused as one, not as a bare list length.
+    let mut five = walled.clone();
+    five["recipe"]["walls"] = Value::Array(vec![walled["recipe"]["walls"][0].clone(); 5]);
+    let error = serde_json::from_value::<Command>(five).unwrap_err();
+    assert!(error.to_string().contains("at most 4 walls"), "{error}");
     let plan = send(&mut Session::default(), scene)["plan"].take();
     let mut s = Session::default();
     send(&mut s, json!({"op":"map","plan":plan}));
