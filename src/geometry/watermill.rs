@@ -1,4 +1,5 @@
 //! Fitted to the doorway before the assembly moves to its parcel.
+mod yard;
 use super::{
     Model, Paint, STONE, Site, TIMBER, finish,
     house::{RoofFrame, bays},
@@ -97,6 +98,9 @@ impl Model {
                         size(bay * 0.62, 0.09, 0.05),
                         IRON,
                     );
+                }
+                if door.is_some() {
+                    self.ear_of_wheat(port + n * 0.124, n);
                 }
             } else {
                 let dir = if i < count / 2 { 1. } else { -1. };

@@ -105,6 +105,7 @@ impl Model {
             (width / bays(width) as f32).min(1.6) * 0.68
         };
         let hearth = (w.min(d) >= 3.).then(|| c - front * (depth * 0.5 - 0.55));
+        let wheel_end = site.wheel_end();
         self.section(Part::Floor, |m| {
             m.block(
                 c + UP * 0.07,
@@ -118,9 +119,11 @@ impl Model {
                 Vec3::new(w - inset, 0.04, d - inset),
                 kit.floor.paint(),
             );
+            if let Some(end) = wheel_end {
+                m.mill_yard(end, width, depth);
+            }
         });
         self.section(Part::Wall, |m| {
-            let wheel_end = site.wheel_end();
             for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                 let (length, across) = if n.x == 0. { (w, d) } else { (d, w) };
                 let entrance = n.dot(front) > 0.;
