@@ -334,6 +334,7 @@ impl Driver {
                 renderer,
                 std::sync::Arc::new(egui::epaint::mutex::RwLock::new(registry)),
                 size[0].max(size[1]),
+                super::scenes::Host::Driver,
             )?,
             ctx,
             output,

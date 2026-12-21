@@ -43,14 +43,17 @@ view. Wait for **settle** before switching away from a pending valley edit.
 Only the built-in pair has this switch; explicit maps, packages and slots
 still open on their own.
 
-On a cache miss the viewer bakes the bundled `scenes/river.jsonl` with
-navigation. It shares the closed package read-only, not session edits.
-The directory is `strategy-engine/river-v1-<recipe-id>` under the user
-cache (`XDG_CACHE_HOME`, otherwise LocalAppData, macOS Library/Caches
-or ~/.cache). Set `XDG_CACHE_HOME` to an empty absolute directory to time
-a cold start. A mismatched recipe, missing navigation or saved changes
-fail visibly; remove the indicated cache directory to regenerate it.
-Bump the bake epoch when changing generation without changing the recipe.
+The native viewer bakes the bundled `scenes/river.jsonl` with navigation.
+Only the immutable package is cached, never session edits. Its directory
+is `strategy-engine/river-<key>` under the user cache (`XDG_CACHE_HOME`,
+otherwise LocalAppData, macOS Library/Caches or ~/.cache). The key covers
+the recipe and build inputs. A damaged or incompatible package triggers
+a fresh bake behind the loading panel. Unused older builds are collected
+on launch; a running viewer keeps its package until it closes.
+
+Tests and `--drive` use fresh temporary directories. To measure a cold and
+warm launch of the driver, set `STRATEGY_DRIVE_CACHE` to an empty absolute
+directory for both runs. The driver never defaults to the desktop cache.
 
 ### Replay a layout in the viewer
 

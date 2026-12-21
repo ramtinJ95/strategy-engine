@@ -86,6 +86,8 @@ impl PlaybackTarget for Live {
 
 pub(super) struct Survey {
     pub live: Live,
+    // Drop after Live has joined the region worker.
+    _lease: Option<crate::regions::identity::valley::Lease>,
     pub playback: Playback,
     title: RichText,
     autoplay: bool,
@@ -105,16 +107,17 @@ pub(super) struct Survey {
 }
 
 impl Survey {
-    pub fn valley(renderer: &Renderer) -> Result<Self, String> {
+    pub fn valley(renderer: &Renderer, host: super::scenes::Host) -> Result<Self, String> {
         let crate::Command::Generate { recipe } =
             serde_json::from_str(include_str!("../../scenes/river.jsonl"))
                 .map_err(|e| format!("bundled river: {e}"))?
         else {
             return Err("bundled river requires a generate command".into());
         };
-        let root = super::scenes::cache_root()?;
-        let cache = crate::regions::identity::valley(&root, recipe, renderer)?;
+        let (cache, lease) =
+            crate::regions::identity::valley::open(host.cache_root()?, recipe, renderer)?;
         let mut survey = Self::from_cache(cache, RichText::new("Riverside Valley").size(27.));
+        survey._lease = Some(lease);
         survey
             .live
             .execute(bread_delivery("plot1", "plot2", "plot3")?)?;
@@ -146,6 +149,7 @@ impl Survey {
         }
         Self {
             live,
+            _lease: None,
             playback: Playback::default(),
             title,
             autoplay: false,

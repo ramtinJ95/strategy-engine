@@ -151,7 +151,8 @@ fn run_native(source: Source, screenshot: Option<&Path>) -> Result<(), String> {
                 std::thread::Builder::new()
                     .name("open-valley".into())
                     .spawn(move || {
-                        let result = Viewer::new(source, renderer, registry, 2048);
+                        let result =
+                            Viewer::new(source, renderer, registry, 2048, scenes::Host::Native);
                         let result = match result {
                             Ok(mut viewer) => {
                                 viewer.screenshot = screenshot;
@@ -170,7 +171,7 @@ fn run_native(source: Source, screenshot: Option<&Path>) -> Result<(), String> {
                     })?;
                 return Ok(Box::new(scenes::Opening::Loading(receive)));
             }
-            let mut viewer = Viewer::new(source, renderer, registry, 2048)?;
+            let mut viewer = Viewer::new(source, renderer, registry, 2048, scenes::Host::Native)?;
             viewer.screenshot = screenshot.map(|_| tx);
             Ok(Box::new(viewer))
         }),
@@ -942,11 +943,12 @@ impl Viewer {
         renderer: Renderer,
         registry: Registry,
         viewport_limit: u32,
+        host: scenes::Host,
     ) -> Result<Self, String> {
         let parked = matches!(source, Source::Valley)
             .then(|| Mode::Edit(Box::new(Workbench::new(Editor::terrace()))));
         let mode = match source {
-            Source::Valley => Mode::Survey(Box::new(Survey::valley(&renderer)?)),
+            Source::Valley => Mode::Survey(Box::new(Survey::valley(&renderer, host)?)),
             Source::Editor(editor) => Mode::Edit(Box::new(Workbench::new(*editor))),
             Source::Regions(path) => Mode::Survey(Box::new(Survey::new(&path, &renderer)?)),
         };

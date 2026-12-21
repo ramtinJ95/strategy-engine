@@ -19,7 +19,8 @@ to choose a question and a comparison when working on a specific system.
 cargo run --release --locked -- --viewer
 ```
 
-The first launch prepares the [river](scenes/river.jsonl) in the user cache.
+The first launch of each build prepares the [river](scenes/river.jsonl)
+in the user cache. Damaged packages rebuild automatically.
 Six carriers start the grain → flour → bread run. **P** pauses play.
 Try **Refit** on an idle building, or pan away and watch the work pins.
 **Terrace** switches to the market road editor. **Live valley** returns

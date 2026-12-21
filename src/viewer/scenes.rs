@@ -19,22 +19,43 @@ pub enum BuiltinScene {
     Terrace,
 }
 
-pub(super) fn cache_root() -> Result<PathBuf, String> {
-    let path = std::env::var_os("XDG_CACHE_HOME")
-        .or_else(|| std::env::var_os("LOCALAPPDATA"))
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::home_dir().map(|home| {
-                home.join(if cfg!(target_os = "macos") {
-                    "Library/Caches"
-                } else {
-                    ".cache"
+pub(super) enum Host {
+    Native,
+    Driver,
+}
+
+impl Host {
+    pub fn cache_root(self) -> Result<Option<PathBuf>, String> {
+        if cfg!(test) {
+            return Ok(None);
+        }
+        if matches!(self, Self::Driver) {
+            return std::env::var_os("STRATEGY_DRIVE_CACHE")
+                .map(|path| {
+                    let root = PathBuf::from(path);
+                    if !root.is_absolute() {
+                        return Err("STRATEGY_DRIVE_CACHE requires an absolute directory".into());
+                    }
+                    Ok(root.join("strategy-engine"))
+                })
+                .transpose();
+        }
+        let path = std::env::var_os("XDG_CACHE_HOME")
+            .or_else(|| std::env::var_os("LOCALAPPDATA"))
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                std::env::home_dir().map(|home| {
+                    home.join(if cfg!(target_os = "macos") {
+                        "Library/Caches"
+                    } else {
+                        ".cache"
+                    })
                 })
             })
-        })
-        .ok_or("no user cache directory for Riverside Valley")?;
-    Ok(path.join("strategy-engine"))
+            .ok_or("no user cache directory for Riverside Valley")?;
+        Ok(Some(path.join("strategy-engine")))
+    }
 }
 
 impl Viewer {
@@ -136,12 +157,21 @@ impl eframe::App for Opening {
                     .show(ui, |ui| {
                         ui.vertical_centered(|ui| {
                             ui.add_space(ui.available_height() * 0.4);
-                            ui.heading("Riverside Valley");
+                            ui.heading(
+                                egui::RichText::new("Riverside Valley")
+                                    .size(27.)
+                                    .color(egui::Color32::WHITE),
+                            );
+                            ui.add_space(12.);
                             if let Self::Failed(error) = state {
                                 ui.colored_label(super::GOLD, error.as_str());
                             } else {
-                                ui.spinner();
-                                ui.label("Preparing terrain, roads and the first delivery…");
+                                ui.add(egui::Spinner::new().color(super::GOLD));
+                                ui.add_space(8.);
+                                ui.colored_label(
+                                    super::MUTED,
+                                    "Preparing terrain, roads and the first delivery…",
+                                );
                             }
                         });
                     });
