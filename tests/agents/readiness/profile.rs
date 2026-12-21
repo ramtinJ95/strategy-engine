@@ -246,7 +246,7 @@ fn camera(frame: &Value, target: [f64; 2], walkers: u64) {
 #[test]
 #[ignore = "offscreen 16,384-resident delivery and convoy; run in release with a wgpu adapter"]
 fn profile_delivery_from_town_and_the_lodge_road() {
-    let dir = revision();
+    let dir = revision(PLAN);
     let (town, samples) = record(&dir, TOWN, 1, 106, 1387, &[360, 12610]);
     // P; advance; F6, Night, F6; advance; pause and 9 idle paints.
     // The prepared walker frame for the culled walkers changes on 42
