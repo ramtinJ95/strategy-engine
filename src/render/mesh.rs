@@ -942,12 +942,14 @@ mod tests {
         let center = DVec3::Y;
         let forward = (DVec3::X - DVec3::Z).normalize();
         let side = (DVec3::X + DVec3::Z).normalize();
-        // Box bottom at zero. Signed counts: -128 forward, +256 lateral,
-        // -960 vertical in the 1/1024, 1/1024, 1/2560 metre fields.
+        // Box bottom at zero. Each sign differs from the bit below it
+        // and (where present) the next field's low bit: 0x2ff, 0x100, 0xbff.
+        let counts = [-257, 256, -1025];
         let pose = crate::Pose {
             position: Some(center),
             left: crate::Foot {
-                position: -forward / 8. + side / 4. - DVec3::Y * 0.375,
+                position: (forward * counts[0] as f64 + side * counts[1] as f64) / 1024.
+                    + DVec3::Y * (counts[2] as f64 / 2560.),
                 planted: true,
             },
             right: crate::Foot {
@@ -1020,10 +1022,15 @@ mod tests {
             };
             // Shift the sign bit to bit 31 before arithmetic right shift.
             let shift = 32 - integer(count);
+            assert!(integer(offset) <= shift, "foot field {i} exceeds 32 bits");
             let signed = (walker.feet[0] << (shift - integer(offset))) as i32 >> shift;
+            assert_eq!(signed, counts[i], "foot field {i}");
             signed as f32 / scale
         });
-        assert_eq!(decoded, [-0.125, 0.25, -0.375]);
+        assert_eq!(
+            decoded,
+            [counts[0] as f32 / 1024., 0.25, counts[2] as f32 / 2560.]
+        );
     }
 
     #[test]
