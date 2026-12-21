@@ -201,7 +201,7 @@ impl Camera {
     }
 
     // The viewer host bounds its viewport. Navigation resolves it here
-    // for both drawing and selection; public pick/capture use resolve().
+    // for both drawing and selection; public pick and capture validate size first.
     pub(crate) fn resolve_view(self) -> Result<Self, &'static str> {
         let view = PickCamera::from(self).resolve_view()?;
         Ok(Self {

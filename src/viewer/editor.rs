@@ -440,9 +440,9 @@ fn wide_view_selects_the_same_roof_and_deck_point() {
                 "camera size must be 64..2048 pixels per side"
             );
             // Scene x = 2171.25, beyond the public limit. At 15/16
-            // width the ray is 14 m east of the target: x = 4 + 14.
+            // width the ray is 14 m east of the target: x = 2 + 14.
             let right = Camera {
-                target: [4., -3.],
+                target: [2., -3.],
                 ..camera
             }
             .resolve_view()
