@@ -1,32 +1,7 @@
 //! Viewer resets resume a clone, not a freshly constructed traffic trial.
 use super::{Traffic, TrafficStatus};
 use crate::Session;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
-struct Counter;
-
-#[global_allocator]
-static COUNTER: Counter = Counter;
-
-// Other library tests allocate concurrently. These trials step entirely
-// on the calling thread, so only count that thread's allocations.
-thread_local! {
-    pub(crate) static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-}
-
-// SAFETY: the counter uses constant-initialized, non-dropping TLS and
-// forwards each allocation and deallocation to System unchanged.
-unsafe impl GlobalAlloc for Counter {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.with(|n| n.set(n.get().wrapping_add(1)));
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+pub(crate) use crate::test_alloc::ALLOCATIONS;
 
 fn replay_clone(lines: &str, expected: TrafficStatus) -> Traffic {
     let mut session = Session::default();
