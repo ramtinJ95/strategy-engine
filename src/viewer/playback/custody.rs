@@ -78,6 +78,7 @@ fn rows(ui: &mut Ui, title: &str, rows: &[Row<'_>], follow_latest: bool) {
                 let ticket = e.ticket;
                 let stage = match e.stage {
                     Stage::Reserved => "reserved",
+                    Stage::Released => "released",
                     Stage::Carried => "carried",
                     Stage::AtDestination => "at destination",
                     Stage::Delivered => "delivered",

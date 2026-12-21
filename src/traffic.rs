@@ -210,16 +210,30 @@ impl Lane {
             self.trip += 1;
         }
         self.returning = !self.returning;
-        self.restart(agents, tick);
+        // A pre-pickup release can leave a hole in the outbound roster.
+        // Only the residents who reached the destination walk back.
+        self.start_leg(agents, tick, self.returning && self.delivery.is_some());
     }
 
     fn restart(&mut self, agents: &mut [Agent], tick: u64) {
+        self.start_leg(agents, tick, false);
+    }
+
+    fn start_leg(&mut self, agents: &mut [Agent], tick: u64, keep_roster: bool) {
         self.yield_to = None;
         self.started_at = tick;
         self.arrived = 0;
         self.ready_at = 0;
         for (i, a) in agents.iter_mut().enumerate() {
-            *a = self.agent(a.lane, i);
+            let mut next = self.agent(a.lane, i);
+            if keep_roster {
+                next.state = if a.state == State::Arrived {
+                    State::Queued
+                } else {
+                    State::Idle
+                };
+            }
+            *a = next;
         }
     }
 
