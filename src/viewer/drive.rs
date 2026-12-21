@@ -1560,6 +1560,27 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
 }
 
 #[test]
+#[ignore = "offscreen cart delivery; requires a wgpu adapter"]
+fn resident_cart_delivery_survives_the_relief_controls() {
+    let mut driver = Driver::at_rate(Some(Path::new("scenes/cart-road.jsonl")), 4).unwrap();
+    driver
+        .execute(Action::Key {
+            key: "P".into(),
+            hold: 0,
+        })
+        .unwrap();
+    let frame = driver.frame(Action::Advance { frames: 51 }).unwrap();
+    // The slider must not silently round the authored peak and clear supply.
+    assert_eq!(
+        frame.world.unwrap().relief.as_ref().unwrap().plan.peak,
+        1.96
+    );
+    assert!(frame.traffic.unwrap().agents[0].position.unwrap().y > 1.8);
+    let frame = driver.frame(Action::Advance { frames: 185 }).unwrap();
+    assert_eq!(frame.traffic.unwrap().census().supply.unwrap().delivered, 1);
+}
+
+#[test]
 #[ignore = "offscreen river viewer; requires a wgpu adapter"]
 fn resident_river_opens_at_the_spillway_and_frames_the_patch() {
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();

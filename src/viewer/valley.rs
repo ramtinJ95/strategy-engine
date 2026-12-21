@@ -130,6 +130,9 @@ impl Workbench {
                 .map(Some)
                 .map_err(|e| e.to_string());
         }
+        if editor.road_draft.is_some() {
+            return Err("Finish drawing the road first".into());
+        }
         let valley = editor.valley.as_mut().ok_or("Open a resident river plan")?;
         match (&valley.state, edit) {
             (State::Idle, Edit::Stage(inputs)) => {

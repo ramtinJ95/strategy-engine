@@ -194,6 +194,15 @@ a box between two `[x,y,z]` positions and returns first contact. The
 [dry landing](../scenes/dry-landing.jsonl) show a forecast and actual walk.
 Neither is a bridge over flowing water.
 
+In the resident viewer on relief without a native road, choose **Draw road**,
+click 2–32 terrain points, then **Build road**. Undo a steep turn or cancel
+with Esc. The [cart road](../scenes/cart-road.jsonl) uses the same `road`
+command with `"level":"native"`. Its 1.2 m ribbon must clear terrain, water
+and retaining walls, with at most 10% grade along each terrain facet.
+Advance 800 ticks to see a loaded carrier climbing, then 2,739 more to
+deliver grain at the forecast tick. The older two-point `native_road`
+remains a foot road without the cart grade limit.
+
 ### Cross a terrace
 
 In [hillside](../scenes/hillside.json), pin a bakery-to-mill trip with

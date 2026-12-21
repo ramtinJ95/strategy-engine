@@ -96,6 +96,67 @@ pub(super) fn recipe(
     }
 }
 
+fn cart_road(ui: &mut Ui, editor: &mut Editor, playback: &mut Playback) {
+    let world = &editor.session.world;
+    if world.spans.contains_key("native")
+        || world
+            .roads
+            .values()
+            .any(|r| matches!(r, crate::Road::Native { .. }))
+    {
+        return;
+    }
+    let Some(points) = &mut editor.road_draft else {
+        if ui
+            .button("Draw road")
+            .on_hover_text("Cart road · 1.2 m wide · 10% maximum grade")
+            .clicked()
+        {
+            playback.pause();
+            editor.error = None;
+            editor.road_draft = Some(Vec::new());
+        }
+        return;
+    };
+    ui.label(format!("Click terrain · {}/32 · 10% max", points.len()));
+    let mut build = false;
+    let mut cancel = false;
+    ui.horizontal(|ui| {
+        build = ui
+            .add_enabled(points.len() >= 2, egui::Button::new("Build road"))
+            .clicked();
+        if ui.button("Undo").clicked() {
+            points.pop();
+            editor.error = None;
+        }
+        cancel = ui.button("Cancel").clicked();
+    });
+    if build {
+        let id = (1..)
+            .map(|i| format!("cart{i}"))
+            .find(|id| {
+                !world.roads.contains_key(id)
+                    && !world.sites.contains_key(id)
+                    && !world.spans.contains_key(id)
+            })
+            .unwrap();
+        let points = points.clone();
+        editor.edit(Command::Road {
+            id,
+            level: Some("native".into()),
+            points,
+        });
+        if editor.error.is_none() {
+            playback.pause();
+            playback.comparison = None;
+            editor.road_draft = None;
+        }
+    } else if cancel {
+        editor.road_draft = None;
+        editor.error = None;
+    }
+}
+
 pub(super) fn relief(
     ui: &mut Ui,
     editor: &mut Editor,
@@ -106,7 +167,13 @@ pub(super) fn relief(
         return;
     };
     ui.add_enabled_ui(!editor.dragging(), |ui| {
-        ui.colored_label(super::GOLD, format!("Relief · seed {}", plan.seed));
+        if editor.valley.is_none() {
+            ui.colored_label(super::GOLD, format!("Relief · seed {}", plan.seed));
+        }
+        cart_road(ui, editor, playback);
+        if editor.valley.is_some() {
+            return;
+        }
         ui.horizontal(|ui| {
             if ui.button("Frame terrain").clicked() {
                 nav.frame_terrain(plan.side);
@@ -123,6 +190,8 @@ pub(super) fn relief(
         ui.add(
             egui::Slider::new(&mut plan.peak, 1.0..=16.)
                 .text("Peak (m)")
+                // Rounding an authored peak on first paint clears the delivery.
+                .clamping(egui::SliderClamping::Edits)
                 .step_by(0.5),
         );
         ui.add(egui::Slider::new(&mut plan.half_pass, 4..=18).text("Half-pass (m)"));
