@@ -314,6 +314,14 @@ and [`candidate_impact`](../tests/traces/candidate-impact.jsonl) for active
 legs. Committing a layout edit can end the trial. A connected path alone
 doesn't guarantee a loaded carrier fits.
 
+Start the route trace with just the diversion map. For the impact trace,
+load the whole scene so the convoy is already moving.
+
+```sh
+{ head -1 scenes/diversion.jsonl; cat tests/traces/candidate-route.jsonl; } | "$bin"
+cat scenes/diversion.jsonl tests/traces/candidate-impact.jsonl | "$bin"
+```
+
 ### Queue a group
 
 Replay [Send 50](../tests/traces/highroad.jsonl) with `--drive scenes/highroad.json`.
@@ -446,11 +454,13 @@ with `at:[x,y,z]` and optional horizontal `drift` per metre of fall.
 
 Only the isolated [support rig](../scenes/support.json) and
 [removable roof](../scenes/support-roof.json) exercise structural loss today.
+Open either with `"$bin" --support-fixture scenes/support.json` (or
+`scenes/support-roof.json`), not `map`; `remove_support` only works in this mode.
 `support` with `without` previews losing a slot. A group stays attached if
 any parent still supports it. `remove_support` changes the physical assembly:
 a dependent beam can settle into the path, or a removed roof can expose the
-room. Check `forecast` and `shelter` after damage. Ordinary buildings and
-walls don't yet have these controls.
+room. Check `forecast` and `shelter` after damage. Milestone A will move
+these controls into the default world.
 
 ## Saves and slots
 
