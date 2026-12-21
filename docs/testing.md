@@ -5351,6 +5351,64 @@ Refusals leave the live world and any trial untouched:
 | Solo body in the sweep | `support fall is occupied` |
 | Any other active trial, including all traffic | `remove_support requires no active trial` |
 
+## Lift or remove the same roof
+
+Can you tell inspection from damage? Pass the [fitted house](../scenes/support-roof.json)
+to the same 32 KiB fixture loader. A single `Site` object instead of a
+block array gives `rig` one root, `roof`. Use a fitted house without a
+landmark; the entire assembly must fit within ±8 m. A normal `map` of
+the same house has no removable slots.
+
+```sh
+cargo build --locked --release
+target/release/strategy-engine --support-fixture scenes/support-roof.json > target/roof.jsonl <<'EOF'
+{"op":"support","site":"rig","without":"roof"}
+{"op":"capture","camera":{"tilt":76,"yaw":0,"span":16,"size":[640,448]}}
+{"op":"pick","camera":{"tilt":76,"yaw":0,"span":16,"size":[640,448]},"pixel":[240,224]}
+{"op":"shelter","at":[-2,1,0]}
+{"op":"capture","camera":{"tilt":76,"yaw":0,"span":16,"size":[640,448]},"cutaway":"rig"}
+{"op":"pick","camera":{"tilt":76,"yaw":0,"span":16,"size":[640,448]},"pixel":[240,224],"cutaway":"rig"}
+{"op":"shelter","at":[-2,1,0]}
+{"op":"remove_support","site":"rig","slot":"roof"}
+{"op":"capture","camera":{"tilt":76,"yaw":0,"span":16,"size":[640,448]}}
+{"op":"pick","camera":{"tilt":76,"yaw":0,"span":16,"size":[640,448]},"pixel":[240,224]}
+{"op":"shelter","at":[-2,1,0]}
+{"op":"fingerprint"}
+EOF
+jq -c '.stats.last_static // del(.png_base64)' target/roof.jsonl
+jq -r 'select(.png_base64).png_base64' target/roof.jsonl |
+  for view in intact lifted removed; do
+    read -r png && printf '%s' "$png" | base64 -d > "target/$view.png"
+  done
+```
+
+At noon, check the floor at pixel `[240,224]` and the grass to the right
+of the house (columns 560–575, rows 141–151).
+
+| State | Visible and picked | Cover at `[-2,1,0]` | Grass | Camera / sun triangles |
+|---|---|---|---|---:|
+| Intact | Roof | Roof at 5.5 m | Shaded | 2528 / 2624 |
+| Cutaway | Floor | Same | Same | 2642 / 2624 |
+| Removed | Floor | None | Lit | 2642 / 2642 |
+
+A cutaway hides the roof only for that camera or pick. Removal discards
+the whole roof section, including gables and upper chimney. Both passes
+then draw the exposed room. No debris falls (`settled:null`). The fitted
+plan stays intact; `inspect.damaged_rig` and the fingerprint’s `support`
+section record the loss. Damage is not saved. Replay from the fixture,
+not the exported plan. Re-placing `rig` with the original house in a
+`site` command restores the roof and drops the support slots. Re-placing
+the block rig also drops its slots. The [same edit refusals](#drop-one-beam-and-try-the-path-again)
+apply. A cutaway after removal succeeds but hides nothing; an authored
+[open hall](../scenes/open-hall.jsonl) refuses it with `no roof to lift: hall`.
+
+| Object passed to `--support-fixture` | Load refusal |
+|---|---|
+| Missing construction, non-house kit or landmark present | `support fixture requires a plain fitted house` |
+| Side over 16 m or assembly outside ±8 m | `house outside support fixture` |
+| Building settings but no door | `building settings require a door` |
+| Open hall (the `plan.sites.hall` object, not the map command) | `support fixture requires a fitted roof` |
+
 ## Test passage and rain cover
 
 The renderer, picker and physical queries share one assembly per placed

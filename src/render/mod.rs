@@ -750,6 +750,8 @@ impl Renderer {
                 &[][..],
                 light,
                 visibility::View::Sun(room_sun),
+                // Same physical pages as the eye: a missing roof is already
+                // absent. A cutaway must never remove a caster.
                 None,
                 &mut submitted.shadow,
             ),

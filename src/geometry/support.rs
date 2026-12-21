@@ -74,6 +74,45 @@ struct Member {
 }
 
 impl Model {
+    // One explicit root, never a falling block. Its fingerprint uses the
+    // fitted section's extent; its solids remain the actual kit pieces.
+    fn attach_roof(&mut self) -> Result<(), &'static str> {
+        let roof = self
+            .sections
+            .last()
+            .filter(|s| s.part == Part::Roof)
+            .ok_or("support fixture requires a fitted roof")?;
+        let [lo, hi] = Self::extent(self.pieces[roof.range.clone()].iter().map(|p| p.0));
+        self.slots = Box::new([SupportSlot {
+            group: SupportGroup {
+                id: "roof".into(),
+                root: true,
+                parents: vec![],
+            },
+            center: ((lo + hi) * 0.5).as_vec3(),
+            size: (hi - lo).as_vec3(),
+            parents: 0,
+            state: SupportState::Attached,
+        }]);
+        Ok(())
+    }
+
+    fn without_roof(&self, slots: Box<[SupportSlot]>) -> Self {
+        // The entire terminal section goes, including gables and upper
+        // chimney. Nothing retained needs to know which slot was lost.
+        let mut model = Self {
+            slots,
+            ..Self::default()
+        };
+        for s in &self.sections[..self.sections.len() - 1] {
+            model.section(s.part, |m| {
+                m.pieces.extend_from_slice(&self.pieces[s.range.clone()])
+            });
+        }
+        model.bounds = Self::extent(model.pieces.iter().map(|p| p.0));
+        model
+    }
+
     fn rig(blocks: Vec<Member>) -> Result<Self, String> {
         if blocks.len() > MAX_GROUPS {
             return Err(format!("at most {MAX_GROUPS} support groups"));
@@ -270,13 +309,35 @@ impl Session {
         if source.len() > MAX_BYTES {
             return Err(format!("support fixture exceeds {MAX_BYTES} bytes"));
         }
-        let blocks = serde_json::from_str(source).map_err(|e| e.to_string())?;
-        let rig = PlacedSite {
-            plan: Site::new([0.; 2], [16.; 2], None),
-            model: Model::rig(blocks)?.into(),
-            support: None,
-        };
         let mut world = World::default();
+        let rig = if source.trim_start().starts_with('{') {
+            // An existing Site, not a plan extension or a magic block ID.
+            let site: Site = serde_json::from_str(source).map_err(|e| e.to_string())?;
+            if !site
+                .construction
+                .is_some_and(|c| c.archetype == crate::Archetype::House)
+                || site.landmark.is_some()
+            {
+                return Err("support fixture requires a plain fitted house".into());
+            }
+            if site.size.max_element() > 16. {
+                return Err("house outside support fixture".into());
+            }
+            let mut placed = world.prepare_site("rig", site)?;
+            let model = std::sync::Arc::get_mut(&mut placed.model).unwrap();
+            if model.bounds.iter().any(|p| p.abs().max_element() > 8.) {
+                return Err("house outside support fixture".into());
+            }
+            model.attach_roof()?;
+            placed
+        } else {
+            let blocks = serde_json::from_str(source).map_err(|e| e.to_string())?;
+            PlacedSite {
+                plan: Site::new([0.; 2], [16.; 2], None),
+                model: Model::rig(blocks)?.into(),
+                support: None,
+            }
+        };
         world.sites.insert("rig".into(), rig);
         self.world = world;
         self.clear_wear();
@@ -376,7 +437,12 @@ impl Session {
             slots[i].state = state;
         }
         let placed = self.world.sites.get_mut(site).unwrap();
-        placed.model = Model::assemble(slots).into();
+        placed.model = if placed.construction.is_some() {
+            placed.model.without_roof(slots)
+        } else {
+            Model::assemble(slots)
+        }
+        .into();
         let rig = &placed.model;
         Ok(Reply::SupportRemoved {
             site: "rig",
@@ -384,6 +450,28 @@ impl Session {
             settled: fall.map(|i| &rig.slots[i]),
         })
     }
+}
+
+#[test]
+fn roof_loss_keeps_only_the_body_ranges_and_bounds() {
+    let mut s = Session::default();
+    s.load_support_fixture(include_str!("../../scenes/support-roof.json"))
+        .unwrap();
+    let whole = s.world.sites["rig"].model.clone();
+    s.remove_support("rig", "roof").unwrap();
+    let body = s.world.sites["rig"].model.clone();
+    let (roof, kept) = whole.sections.split_last().unwrap();
+    assert_eq!(roof.part, Part::Roof);
+    assert_eq!(body.sections, kept);
+    assert_eq!(body.pieces, whole.pieces[..roof.range.start]);
+    // Chimney cap: 3 m wall + 2.5 m rise + 85 cm + 8 cm half-height.
+    assert!((whole.bounds[1].y - 6.43).abs() < 1e-6);
+    assert!((body.bounds[1].y - 3.).abs() < 1e-6);
+    // East eave: 3.5 + .03 plate + .25 lip. Sill: 3.5 - .08 + .36/2.
+    assert!((whole.bounds[1].x - 3.78).abs() < 1e-6);
+    assert!((body.bounds[1].x - 3.60).abs() < 1e-6);
+    s.remove_support("rig", "roof").unwrap_err();
+    assert!(std::sync::Arc::ptr_eq(&body, &s.world.sites["rig"].model));
 }
 
 #[test]

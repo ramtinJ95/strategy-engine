@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 use strategy_engine::Session;
 
 const RIG: &str = include_str!("../scenes/support.json");
+const ROOF: &str = include_str!("../scenes/support-roof.json");
 
 fn rig(source: &str) -> Session {
     let mut s = Session::default();
@@ -55,6 +56,121 @@ fn remove(s: &mut Session, id: &str) -> Value {
 
 fn trip(op: &str, z: f64) -> Value {
     json!({"op":op,"route":{"points":[[0,z],[0,0]]},"width":0.6,"height":1.8,"speed":2})
+}
+
+#[test]
+fn roof_loss_opens_the_room_without_replacing_the_plan() {
+    let mut s = rig(ROOF);
+    let at = |s: &mut Session, cmd: Value| serde_json::from_slice::<Value>(&reply(s, cmd)).unwrap();
+    let inspect = json!({"op":"inspect"});
+    let intact = at(&mut s, inspect.clone());
+    let slot = json!({"id":"roof","root":true,"parents":[]});
+    assert_eq!(read(&mut s, "roof")["unsupported"], json!([]));
+    assert_eq!(support(&mut s, None).unwrap()["groups"], json!([slot]));
+    assert!(s.world.snapshot().damaged_rig.is_none());
+    let pick = |cut: Option<&str>| json!({"op":"pick","camera":{"tilt":76,"yaw":0,"span":16,"size":[640,448]},"pixel":[240,224],"cutaway":cut});
+    let rain = json!({"op":"shelter","at":[-2,1,0]});
+    let drop = json!({"op":"sweep","from":[-2,7,0],"to":[-2,0,0],"size":[0.2,0.2,0.2]});
+    let cover = at(&mut s, rain.clone());
+    assert_eq!(cover["cover"]["part"], "roof");
+    assert_eq!(at(&mut s, drop.clone())["hit"]["part"], "roof");
+    assert_eq!(at(&mut s, pick(None))["part"], "roof");
+    let lifted = at(&mut s, pick(Some("rig")));
+    assert_eq!(lifted["part"], "floor");
+    assert_eq!(at(&mut s, rain.clone()), cover);
+    assert_eq!(at(&mut s, pick(None))["part"], "roof");
+    assert_eq!(at(&mut s, inspect.clone()), intact);
+
+    let edit = remove(&mut s, "roof");
+    assert_eq!(
+        edit,
+        json!({"result":"support_removed","site":"rig","slot":"roof","settled":null})
+    );
+    assert_eq!(at(&mut s, pick(None)), lifted);
+    // Unlike an authored open hall, the plan still has a roof. Asking
+    // to lift it is accepted but changes nothing in the damaged model.
+    assert_eq!(at(&mut s, pick(Some("rig"))), lifted);
+    assert!(at(&mut s, rain)["cover"].is_null());
+    let landed = at(&mut s, drop);
+    assert_eq!(landed["hit"]["part"], "floor");
+    // 18 cm boards + half the 20 cm falling box.
+    assert!((landed["hit"]["position"][1].as_f64().unwrap() - 0.28).abs() < 1e-6);
+    let mut expected = intact;
+    let mut lost = slot;
+    lost["state"] = json!({"status":"removed"});
+    expected["damaged_rig"] = json!([lost]);
+    assert_eq!(at(&mut s, inspect), expected);
+    let digest = support(&mut s, None).unwrap()["digest"].clone();
+    assert!(digest.is_string());
+    assert_eq!(
+        at(&mut s, json!({"op":"fingerprint"}))["sections"]["support"],
+        digest
+    );
+    refused(&mut s, "roof", "support group is no longer attached");
+}
+
+#[test]
+fn roof_fixture_refuses_an_open_hall_without_replacing_the_rig() {
+    let mut s = rig(ROOF);
+    let before = observe(&mut s);
+    let map: Value = serde_json::from_str(include_str!("../scenes/open-hall.jsonl")).unwrap();
+    let hall = &map["plan"]["sites"]["hall"];
+    assert_eq!(
+        s.load_support_fixture(&hall.to_string()).unwrap_err(),
+        "support fixture requires a fitted roof"
+    );
+    assert_eq!(observe(&mut s), before);
+}
+
+#[test]
+fn roof_refusals_preserve_the_live_rig() {
+    let mut s = rig(ROOF);
+    let before = observe(&mut s);
+    let plan: Value = serde_json::from_str(ROOF).unwrap();
+    let plain = "support fixture requires a plain fitted house";
+    for (field, value, reason) in [
+        ("construction", Value::Null, plain),
+        ("landmark", json!("sails"), plain),
+        ("door", Value::Null, "building settings require a door"),
+        ("size", json!([17, 6]), "house outside support fixture"),
+        // Plot fits, east eaves do not.
+        ("center", json!([4.5, 0]), "house outside support fixture"),
+    ] {
+        let mut bad = plan.clone();
+        bad[field] = value;
+        assert_eq!(
+            s.load_support_fixture(&bad.to_string()).unwrap_err(),
+            reason
+        );
+        assert_eq!(observe(&mut s), before);
+    }
+    refused(&mut s, "beam", "unknown support group");
+    let mut ordinary = Session::default();
+    reply(
+        &mut ordinary,
+        json!({"op":"map","plan":{"sites":{"rig":plan}}}),
+    );
+    refused(&mut ordinary, "roof", "site has no authored support groups");
+    let mut recording = Session::recording().unwrap();
+    recording.load_support_fixture(ROOF).unwrap();
+    refused(
+        &mut recording,
+        "roof",
+        "remove_support requires an unrecorded support fixture",
+    );
+    beside_rig(&mut s);
+    refused(&mut s, "roof", "remove_support requires no active trial");
+
+    // A block with that ID is still a block.
+    let mut blocks = rig(&graph(&[("roof", true, &[]), ("wall", true, &[])]));
+    remove(&mut blocks, "roof");
+    assert!(
+        blocks
+            .world
+            .shelter([1., 0.1, 0.], [0.; 2])
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]

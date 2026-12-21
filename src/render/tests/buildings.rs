@@ -275,6 +275,79 @@ fn building_visibility() {
 }
 
 #[test]
+#[ignore = "physical roof loss versus camera cutaway; requires a wgpu adapter"]
+fn roof_loss_keeps_the_exposed_room_and_releases_the_shadow() {
+    let mut s = crate::Session::default();
+    s.load_support_fixture(include_str!("../../../scenes/support-roof.json"))
+        .unwrap();
+    let mut r = Renderer::new().unwrap();
+    let cam = Camera {
+        size: [640, 448],
+        tilt: Some(76.),
+        span: 16.,
+        yaw: 0.,
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    let target = r.target(cam.size);
+    let pages = pair(&r, &s.world);
+    let [full, intact] = compare(&mut r, &pages, &target, cam, None);
+    let roof = r.readback(&target.output).unwrap();
+    let depth = r.readback(r.shadow.texture()).unwrap();
+    // Sealed: 8 hearth boxes + 10 furniture boxes hidden from the eye;
+    // only the latter hidden from the sun.
+    assert_eq!(full.last_static.camera - intact.last_static.camera, 18 * 12);
+    assert_eq!(full.last_static.shadow - intact.last_static.shadow, 10 * 12);
+
+    let [_, cut] = compare(&mut r, &pages, &target, cam, Some("rig"));
+    let lifted = r.readback(&target.output).unwrap();
+    assert!(
+        depth == r.readback(r.shadow.texture()).unwrap(),
+        "lift changed sun depth"
+    );
+    assert_eq!(cut.last_static.shadow, intact.last_static.shadow);
+    // Each gable half: skin 2, skirt 6, aprons 4, plaster 1, post 12,
+    // two rakes of 7. Plus two chimney boxes for the entire house.
+    let open = full.last_static.uploaded - (2 * 39 + 2 * 12);
+    assert_eq!(cut.last_static.camera, open);
+
+    s.remove_support("rig", "roof").unwrap();
+    let pages = pair(&r, &s.world);
+    let [_, gone] = compare(&mut r, &pages, &target, cam, None);
+    let exposed = r.readback(&target.output).unwrap();
+    let t = gone.last_static;
+    assert_eq!([t.uploaded, t.camera, t.shadow], [open; 3]);
+    // The floor pick at (-2, 0) stays in the west wall's shade.
+    let floor = (224 * 640 + 240) * 4;
+    assert_ne!(roof[floor..floor + 4], lifted[floor..floor + 4]);
+    assert_eq!(lifted[floor..floor + 4], exposed[floor..floor + 4]);
+
+    // The lower ceiling changes the sun matrices. Prove shadow loss
+    // on the grass, not by comparing depth bytes across those projections.
+    // Noon sun (-.65, 1, .42): project (x,h,z) to (x+.65h,z-.42h).
+    // Ridge (h=5.5, z=0, x up to 3.46) reaches (7.035,-2.31).
+    // On the south slope h=5.5-2.41z/3; z=0.12..0.35 m
+    // projects to Z=-2.15..-1.84, X beyond 6.8. No wall reaches X=6
+    // (3.6+.65*3=5.55). Sample X=6..6.4: yaw zero, 40 px/m,
+    // ground row 224+40*sin(76°)*Z. Only physical removal lights it.
+    for y in 141..152 {
+        for x in 560..576 {
+            let i = (640 * y + x) * 4;
+            assert_eq!(
+                roof[i..i + 4],
+                lifted[i..i + 4],
+                "lift changed grass at {x},{y}"
+            );
+            assert!(
+                exposed[i + 1] > lifted[i + 1].saturating_add(20),
+                "roof shadow remains at {x},{y}"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "daylight budgets; requires a wgpu adapter"]
 fn building_visibility_daylight() {
     let mut r = Renderer::new().unwrap();

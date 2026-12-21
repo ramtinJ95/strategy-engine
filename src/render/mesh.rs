@@ -541,17 +541,19 @@ impl<'a> Mesh<'a> {
     // Slide only the roof forward. Section order and vertex IDs (including
     // the moving door tail) are unchanged; rebase each tail at page end.
     fn detach_room(&mut self, first: usize, site: &crate::PlacedSite, tails: &mut [Tail; 2]) {
-        // A kit plan alone is not a seal: a partial assembly (for example
-        // an isolated door leaf) must keep its entire original draw.
-        let Some((roof, body)) = self.sections[first..].split_last_mut() else {
+        // Only a final Roof allows detachment, as before. without_roof
+        // leaves Interior last, so the room stays in the shell for eye and sun.
+        let Some((roof, body)) = self.sections[first..]
+            .split_last_mut()
+            .filter(|(last, _)| last.part == Part::Roof)
+        else {
             return;
         };
         let shell = [Part::Floor, Part::Wall, Part::Door, Part::Door];
         let Some((prefix, room)) = body.split_at_checked(shell.len()) else {
             return;
         };
-        if roof.part != Part::Roof
-            || !prefix.iter().map(|s| s.part).eq(shell)
+        if !prefix.iter().map(|s| s.part).eq(shell)
             || !(1..=tails.len()).contains(&room.len())
             || room.iter().any(|s| s.part != Part::Interior)
         {
