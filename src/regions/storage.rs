@@ -19,7 +19,7 @@ use std::{
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const MAX_BAKED_PARCEL: f64 = 5.;
+use crate::MAX_BAKED_PARCEL;
 
 // Forest windows need the ground under the entire crown, even if a
 // neighbour isn't resident. 2.5 m max radius + 1 m body, rounded up.

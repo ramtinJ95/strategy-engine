@@ -307,8 +307,22 @@ struct Trail {
     // where the trip does.
     span: (f64, f64),
     arrive: f64,
-    // Puller distance, axle, and the distance rolled along the body so far.
-    samples: Vec<(f64, DVec3, f64)>,
+    // The puller's path on this stretch, and the distance walked to each
+    // of its points.
+    path: Vec<DVec3>,
+    starts: Vec<f64>,
+    // Puller distance and where the integration stood there.
+    samples: Vec<(f64, Pull)>,
+}
+
+// Where the integration of a towed axle stands: the step last taken on a
+// leg of the puller's path, the axle and the distance it rolled so far.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pull {
+    leg: u32,
+    step: u32,
+    axle: DVec3,
+    rolled: f64,
 }
 
 // The rigid bar: the axle moves straight toward the grip until it is the
@@ -322,46 +336,70 @@ fn tow(grip: DVec3, axle: DVec3, hitch: f64) -> (DVec3, f64) {
 
 /// How far the puller walks between two steps of a towed axle.
 const TOW_STEP: f64 = 0.05;
-/// How far apart a trail keeps the axle it integrated: as before the
-/// finer step, every quarter metre of the puller's distance and every knot.
+/// How far apart a trail keeps where its integration stood: every quarter
+/// metre of the puller's distance and every knot.
 const TRAIL_SAMPLE: f64 = 0.25;
 
-/// The one integration of a towed axle. The puller walks `path` from its
-/// first point with the axle at `axle`; `visit(distance, knot, axle,
-/// rolled)` sees every step with the puller's 3-D distance walked, whether
-/// the step ends on a knot, and the signed distance rolled.
+/// The one integration of a towed axle. From `at`, the puller walks on
+/// along `path` (`starts` are the distances to its points) in steps of at
+/// most `TOW_STEP` with fixed boundaries on each leg, while the next step
+/// ends no farther than `until`. `visit(distance, knot, at)` sees every
+/// step and whether it ends on a knot. Returns where it stopped.
 fn tow_along(
     path: &[DVec3],
-    mut axle: DVec3,
+    starts: &[f64],
     hitch: f64,
-    mut visit: impl FnMut(f64, bool, DVec3, f64),
-) {
-    let (mut walked, mut rolled) = (0., 0.);
-    for leg in path.windows(2) {
-        let length = leg[0].distance(leg[1]);
+    mut at: Pull,
+    until: f64,
+    mut visit: impl FnMut(f64, bool, Pull),
+) -> Pull {
+    while (at.leg as usize) + 1 < path.len() {
+        let j = at.leg as usize;
+        let (a, b) = (path[j], path[j + 1]);
+        let length = a.distance(b);
         let steps = (length / TOW_STEP).ceil().max(1.);
-        for i in 1..=steps as usize {
-            let t = i as f64 / steps;
-            let grip = leg[0].lerp(leg[1], t);
-            let (next, roll) = tow(grip, axle, hitch);
-            (axle, rolled) = (next, rolled + roll);
-            visit(walked + length * t, i == steps as usize, axle, rolled);
+        if f64::from(at.step) >= steps {
+            at = Pull {
+                leg: at.leg + 1,
+                step: 0,
+                ..at
+            };
+            continue;
         }
-        walked += length;
+        let t = f64::from(at.step + 1) / steps;
+        let distance = starts[j] + length * t;
+        if distance > until {
+            break;
+        }
+        let (axle, roll) = tow(a.lerp(b, t), at.axle, hitch);
+        at = Pull {
+            step: at.step + 1,
+            axle,
+            rolled: at.rolled + roll,
+            ..at
+        };
+        visit(distance, f64::from(at.step) >= steps, at);
     }
+    at
 }
 
 impl Trail {
-    fn follow(&self, (_, axle, rolled): (f64, DVec3, f64), puller: DVec3) -> (f64, DVec3, f64) {
-        let (next, roll) = tow(puller, axle, self.hitch);
-        (0., next, rolled + roll)
-    }
-
-    // Returns the axle's signed rolled distance and its position.
+    // Returns the axle's signed rolled distance and its position: the same
+    // integration resumed from the last kept step, then the partial pull
+    // to the puller's actual grip.
     fn at(&self, travelled: f64, grip: DVec3) -> (f64, DVec3) {
         let k = self.samples.partition_point(|s| s.0 <= travelled).max(1) - 1;
-        let (_, axle, rolled) = self.follow(self.samples[k], grip);
-        (rolled, axle)
+        let until = travelled - self.span.0;
+        let at = tow_along(
+            &self.path,
+            &self.starts,
+            self.hitch,
+            self.samples[k].1,
+            until,
+            |_, _, _| {},
+        );
+        let (axle, roll) = tow(grip, at.axle, self.hitch);
+        (at.rolled + roll, axle)
     }
 
     fn covers(&self, at: f64) -> bool {
@@ -483,29 +521,44 @@ impl Leg {
             }
             let (a, b) = (trip.points[first - 1], trip.points[first]);
             let back = (a - b).try_normalize().unwrap_or(-trip.heading_at(first));
+            let start = self.offsets[first - 1];
+            let hitched = Pull {
+                leg: 0,
+                step: 0,
+                axle: a + back * v.hitch,
+                rolled: 0.,
+            };
             let mut trail = Trail {
                 vehicle: index,
                 hitch: v.hitch,
                 reach: v.reach,
                 clear: 0.,
                 most: usize::from(v.bed.most),
-                span: (self.offsets[first - 1], self.offsets[last]),
+                span: (start, self.offsets[last]),
                 arrive: self.offsets[self.offsets.len() - 1],
-                samples: vec![(self.offsets[first - 1], a + back * v.hitch, 0.)],
+                path: trip.points[first - 1..=last].to_vec(),
+                starts: self.offsets[first - 1..=last]
+                    .iter()
+                    .map(|o| o - start)
+                    .collect(),
+                samples: vec![(start, hitched)],
             };
-            let start = self.offsets[first - 1];
             let mut kept = 0.;
+            let mut samples = std::mem::take(&mut trail.samples);
             tow_along(
-                &trip.points[first - 1..=last],
-                a + back * v.hitch,
+                &trail.path,
+                &trail.starts,
                 v.hitch,
-                |walked, knot, axle, rolled| {
+                hitched,
+                f64::INFINITY,
+                |walked, knot, at| {
                     if knot || walked - kept >= TRAIL_SAMPLE - 1e-9 {
-                        trail.samples.push((start + walked, axle, rolled));
+                        samples.push((start + walked, at));
                         kept = walked;
                     }
                 },
             );
+            trail.samples = samples;
             trail.clear = self.clearance(trail.span, v.radius);
             trails.push(trail);
             first = last + 1;
