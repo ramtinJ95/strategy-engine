@@ -4,8 +4,11 @@ mod preview;
 mod roads;
 
 use super::{
-    Camera, Frame, GOLD, INK, MUTED, Navigation, Playback, Rect, Renderer, Target, Ui, egui,
-    heading, playback::PlaybackTarget, recording::Recorder,
+    Camera, Frame, GOLD, INK, MUTED, Navigation, Playback, Rect, Renderer, Target, Ui,
+    controls::{self, Stage},
+    egui, heading,
+    playback::PlaybackTarget,
+    recording::Recorder,
 };
 use crate::{
     DrawStats, Trial,
@@ -63,6 +66,37 @@ fn bread_delivery(store: &str, mill: &str, bakery: &str) -> Result<Action, Strin
     Ok(Action::Supply { plan })
 }
 
+impl Stage for Survey {
+    fn environment(&self) -> crate::Environment {
+        self.live.cache.environment
+    }
+    fn set_time(&mut self, minute: u16) -> Result<(), String> {
+        self.live.execute(Action::SetTime { minute })
+    }
+    fn busy(&self) -> bool {
+        false
+    }
+    fn site(&self, id: &str) -> Option<&crate::Site> {
+        self.live.cache.loaded_site(id)
+    }
+    fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+    fn cutaway(&self) -> Option<&str> {
+        self.cutaway.as_deref()
+    }
+    fn set_selected(&mut self, id: Option<String>) {
+        self.selected = id;
+    }
+    fn set_cutaway(&mut self, id: Option<String>) {
+        self.scene_dirty |= self.cutaway != id;
+        self.cutaway = id;
+    }
+    fn report(&mut self, error: Option<String>) {
+        self.live.error = error;
+    }
+}
+
 impl PlaybackTarget for Live {
     fn trial(&self) -> Option<&Trial> {
         self.cache.trial()
@@ -97,7 +131,9 @@ pub(super) struct Survey {
     bakery: usize,
     frame: Frame,
     last_frame: Frame,
-    road_dirty: bool,
+    selected: Option<String>,
+    cutaway: Option<String>,
+    scene_dirty: bool,
     navigation: Navigation,
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
@@ -159,7 +195,9 @@ impl Survey {
             bakery: 2,
             frame: Frame::default(),
             last_frame: Frame::default(),
-            road_dirty: false,
+            selected: None,
+            cutaway: None,
+            scene_dirty: false,
             navigation,
             status: None,
             displayed: None,
@@ -189,6 +227,16 @@ impl Survey {
         }
         self.live.poll();
         if std::mem::take(&mut self.live.entrances_changed) {
+            // A vacated plot keeps no selection or lifted roof.
+            if let Some(vacated) = &self.live.roads.vacancy {
+                let id = Some(vacated.id.as_str());
+                if self.selected.as_deref() == id {
+                    self.selected = None;
+                }
+                if self.cutaway.as_deref() == id {
+                    self.set_cutaway(None);
+                }
+            }
             let next = self.live.entrances();
             // Keep each selection by identity. If one disappears, use
             // an unclaimed door instead of silently aliasing two endpoints.
@@ -240,12 +288,12 @@ impl Survey {
         if response.ctx.input(|i| i.key_pressed(egui::Key::Home)) {
             self.navigation = Navigation::survey(self.entrances.len() >= 2);
         }
-        self.road_point(response);
+        self.scene_click(response);
         self.navigation.resize(size);
         self.moving = self
             .navigation
             .survey_input(response, self.live.cache.side());
-        self.road_dirty |= self
+        self.scene_dirty |= self
             .live
             .upload_road(renderer, region_bytes.as_deref_mut())?;
         let (mut status, camera) = self.live.cache.follow(
@@ -299,10 +347,10 @@ impl Survey {
         self.live.cache.prepare_frame(&mut self.frame, camera);
         self.frame
             .set_clock(self.live.cache.scene(), camera, seconds);
-        if !self.road_dirty && self.displayed == Some(camera) && self.frame == self.last_frame {
+        if !self.scene_dirty && self.displayed == Some(camera) && self.frame == self.last_frame {
             return self.held(renderer, Some(target), previous);
         }
-        self.road_dirty = false;
+        self.scene_dirty = false;
         self.displayed = Some(camera);
         std::mem::swap(&mut self.frame, &mut self.last_frame);
         recording.scene(|| {
@@ -310,7 +358,7 @@ impl Survey {
                 self.live.cache.scene(),
                 camera,
                 target,
-                None,
+                self.cutaway.as_deref(),
                 &self.last_frame,
             )
         })
@@ -335,6 +383,7 @@ impl Survey {
         );
         ui.add(egui::Label::new(self.title.clone().strong().color(Color32::WHITE)).truncate())
             .on_hover_text(self.title.text());
+        self.selection(ui);
         let Some(s) = &self.status else {
             ui.label("Opening region package…");
             return;
@@ -406,8 +455,31 @@ impl Survey {
         }
     }
 
+    // The selected building and its roof, with the same controls as the terrace.
+    fn selection(&mut self, ui: &mut Ui) {
+        let mut control = None;
+        if let Some(id) = self.selected.clone() {
+            ui.horizontal(|ui| {
+                ui.colored_label(GOLD, &id);
+                if ui.button("Dismiss").clicked() {
+                    control = Some(controls::Control::Select { id: None });
+                }
+            });
+            if self.site(&id).is_none() {
+                ui.colored_label(MUTED, "Building outside loaded area");
+            }
+            control = controls::roof_button(ui, self, &id).or(control);
+        }
+        control = controls::lower_other_roof(ui, self).or(control);
+        if let Some(control) = control {
+            controls::run(self, control);
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn camera_help(ui: &mut Ui) {
         for line in [
+            "Click building  ·  L lift roof",
             "WASD or right drag  ·  Pan",
             "Q / E or middle drag  ·  Orbit",
             "Scroll  ·  Zoom",

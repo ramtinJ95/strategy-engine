@@ -43,6 +43,63 @@ fn start(side: i32, [x, z]: Key) -> DVec2 {
     DVec2::new((x * SIDE - side / 2).into(), (z * SIDE - side / 2).into())
 }
 
+/// The ground a view needs: what it shows and what can shadow it under the
+/// current light, within the two retained rings around the target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Area {
+    min: DVec2,
+    max: DVec2,
+}
+
+impl Area {
+    fn around(at: DVec2, [lo, hi]: [DVec2; 2]) -> Self {
+        Self {
+            min: at - lo,
+            max: at + hi,
+        }
+    }
+
+    fn view(camera: Camera, bounds: [f32; 2], sun: glam::Vec3) -> Result<Self, String> {
+        let limit = DVec2::splat(f64::from(PREFETCH_LIMIT));
+        // What the eye sees must fit; a long low-sun shadow is cut at the limit.
+        let [lo, hi] = camera.region_reach(bounds, glam::Vec3::Y);
+        if lo.max(hi).as_dvec2().cmpgt(limit).any() {
+            return Err("view exceeds the region prefetch margin".into());
+        }
+        let at = DVec2::from(camera.target.map(f64::from));
+        let reach = camera.region_reach(bounds, sun);
+        Ok(Self::around(at, reach.map(|r| r.as_dvec2().min(limit))))
+    }
+
+    #[cfg(feature = "viewer")]
+    fn grow(self, by: f64) -> Self {
+        Self {
+            min: self.min - by,
+            max: self.max + by,
+        }
+    }
+
+    #[cfg(feature = "viewer")]
+    fn within(self, limit: Self) -> Self {
+        Self {
+            min: self.min.max(limit.min),
+            max: self.max.min(limit.max),
+        }
+    }
+
+    /// The first and last region keys this area touches, each region owning
+    /// its half-open span. Requesting and drawing both use this one range,
+    /// so a drawn region is always a requested one.
+    fn keys(self, side: i32) -> [Key; 2] {
+        [owner(side, self.min), owner(side, self.max)]
+    }
+
+    fn holds(self, side: i32, key: Key) -> bool {
+        let [lo, hi] = self.keys(side);
+        (0..2).all(|i| (lo[i]..=hi[i]).contains(&key[i]))
+    }
+}
+
 // Generated scenery can extend onto the level ground just beyond the
 // lattice. The nearest edge chunk owns those plots; queries stay in bounds.
 fn owner(side: i32, at: DVec2) -> Key {
@@ -250,6 +307,12 @@ pub enum Action {
         ticks: u32,
     },
     ClearMotion {},
+    /// Change the session clock without touching pages or the trial.
+    SetTime {
+        #[schemars(range(min = 0, max = 1439))]
+        #[serde(deserialize_with = "crate::environment::read_minute")]
+        minute: u16,
+    },
     /// Advance the prepared trial, without reading any region pages.
     Step {
         ticks: u32,
@@ -383,18 +446,46 @@ struct Window {
     fixed: Vec<Page>,
     bounds: [f32; 2],
     upload: StaticUpload,
+    /// Draw only regions the current view needs, so a retained region
+    /// beyond a clipped shadow reach never makes the picture depend on
+    /// where the camera has been.
+    shown: Option<BTreeSet<Key>>,
 }
+
+impl Window {
+    /// The residents this view draws; picking sees exactly these too.
+    fn drawn(&self) -> impl Iterator<Item = &Resident> {
+        self.residents
+            .iter()
+            .filter(|(key, _)| self.shown.as_ref().is_none_or(|s| s.contains(*key)))
+            .map(|(_, r)| r)
+    }
+
+    fn bytes(&self) -> u64 {
+        let residents = self.residents.values().flat_map(|r| &r.pages);
+        self.fixed.iter().chain(residents).map(Page::bytes).sum()
+    }
+}
+
 impl Scene for Window {
     fn pages(&self) -> impl Iterator<Item = &Page> {
-        self.fixed
-            .iter()
-            .chain(self.residents.values().flat_map(|r| &r.pages))
+        self.fixed.iter().chain(self.drawn().flat_map(|r| &r.pages))
     }
     fn height_bounds(&self) -> [f32; 2] {
         self.bounds
     }
     fn last_upload(&self) -> StaticUpload {
         self.upload
+    }
+    // Memory counts every resident page, drawn or not.
+    fn sizes(&self) -> (u64, u64) {
+        let residents = self.residents.values().flat_map(|r| &r.pages);
+        self.fixed
+            .iter()
+            .chain(residents)
+            .fold((0, 0), |(v, i), p| {
+                (v + p.vertex_bytes(), i + p.index_bytes())
+            })
     }
 }
 
@@ -407,6 +498,8 @@ pub(crate) struct Cache {
     worker: Worker,
     navigation_enabled: bool,
     prepared: Option<physical::Prepared>,
+    /// Session lighting. The package stays read only; reopening starts at noon.
+    pub(crate) environment: crate::Environment,
     #[cfg(feature = "viewer")]
     overview: Option<Vec<u8>>,
     #[cfg(feature = "viewer")]
@@ -478,11 +571,13 @@ impl Cache {
             spillway: header.recipe.hydrology.map(|h| h.spillway.at),
             navigation_enabled: false,
             prepared: None,
+            environment: crate::Environment::default(),
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
                 bounds: header.bounds,
                 upload,
+                shown: None,
             },
             side: header.recipe.side.into(),
             revision: header.revision,
@@ -506,7 +601,7 @@ impl Cache {
         pins.into_iter().map(|p| self.key(p.into())).collect()
     }
 
-    fn focus(&mut self, at: DVec2, pins: BTreeSet<Key>, radius: f64) -> Result<(), String> {
+    fn focus(&mut self, at: DVec2, pins: BTreeSet<Key>, area: Area) -> Result<(), String> {
         let center = self.key(at)?;
         // Rank actor chunks ahead of the visible centre and its neighbours.
         // A wider lens can also request part of the second ring.
@@ -515,8 +610,7 @@ impl Cache {
         wanted.extend(pins.iter().copied());
         let [x, z] = center;
         let edge = 0..self.side / SIDE;
-        let [left, north] = owner(self.side, at - DVec2::splat(radius));
-        let [right, south] = owner(self.side, at + DVec2::splat(radius));
+        let [[left, north], [right, south]] = area.keys(self.side);
         for key in std::iter::once(center)
             .chain((z - 1..=z + 1).flat_map(|j| (x - 1..=x + 1).map(move |i| [i, j])))
             .chain((north..=south).flat_map(|j| (left..=right).map(move |i| [i, j])))
@@ -537,6 +631,12 @@ impl Cache {
         let n = residents.len();
         residents.retain(|key, _| keep(key));
         self.evicted += (n - residents.len()) as u64;
+    }
+
+    fn show(&mut self, area: Area) {
+        let side = self.side;
+        let shown = self.window.residents.keys().copied();
+        self.window.shown = Some(shown.filter(|&key| area.holds(side, key)).collect());
     }
 
     fn missing(&self) -> impl Iterator<Item = Key> + '_ {
@@ -712,7 +812,8 @@ impl Cache {
                 if pins.len() > 4 {
                     return Err("at most four actor pins".into());
                 }
-                self.focus(at.into(), self.pin_keys(pins)?, 0.)?;
+                let at = at.into();
+                self.focus(at, self.pin_keys(pins)?, Area::around(at, [DVec2::ZERO; 2]))?;
             }
             Action::Pump {} => self.pump(renderer.as_deref(), None)?,
             Action::Settle {} => {
@@ -806,9 +907,11 @@ impl Cache {
                     return Err("step requires --regions --navigation".into());
                 }
                 let trial = &mut crate::step_trial(self.prepared.as_mut(), ticks)?.trial;
-                if let Some(census) =
-                    trial.advance(ticks, matches!(action, Action::StepCensus { .. }))?
-                {
+                // Same rule as a resident session: only accepted ticks move the clock.
+                let before = trial.clock().0;
+                let result = trial.advance(ticks, matches!(action, Action::StepCensus { .. }));
+                self.environment.advance((trial.clock().0 - before) as u32);
+                if let Some(census) = result? {
                     return Ok(Reply::Census(census));
                 }
                 return Ok(Reply::trial(trial));
@@ -825,6 +928,10 @@ impl Cache {
                     .traffic()
                     .map_err(|_| "lane_distance requires a resident traffic trial")?;
                 return t.lane_distance().map(Reply::LaneDistance);
+            }
+            Action::SetTime { minute } => {
+                self.environment.set_minute(minute)?;
+                return Ok(Reply::Applied);
             }
             Action::ClearMotion {} => {
                 if !self.navigation_enabled {
@@ -896,8 +1003,6 @@ impl Cache {
                 if !self.settled() {
                     return Err("waiting for regions; pump or settle first".into());
                 }
-                // The fixed close lens keeps both receivers and casters
-                // inside the loaded ring even at the edge of a cell.
                 let camera = Camera {
                     target: at.as_vec2().to_array(),
                     target_y: self.grid(at)?.1.height(at) as f32,
@@ -908,8 +1013,19 @@ impl Cache {
                 }
                 .resolve()?;
                 let renderer = renderer.ok_or("capture requires --regions --render")?;
-                let image =
-                    renderer.capture_scene(&self.window, camera, None, &Frame::default())?;
+                let mut frame = Frame::default();
+                frame.prepare(self.environment.sample(false));
+                // A low sun can reach past the focus ring: load what can
+                // shadow this lens before drawing exactly that.
+                let area = Area::view(camera, self.window.bounds, frame.light.direction)?;
+                let pins = self.pins.iter().copied().collect();
+                self.focus(at, pins, area)?;
+                while !self.settled() {
+                    self.worker.stage(None)?;
+                    self.pump(Some(&*renderer), None)?;
+                }
+                self.show(area);
+                let image = renderer.capture_scene(&self.window, camera, None, &frame)?;
                 return Ok(Reply::Capture(Box::new(image)));
             }
         }
@@ -933,7 +1049,7 @@ impl Cache {
             published: self.published,
             evicted: self.evicted,
             discarded: self.discarded,
-            gpu_bytes: self.window.pages().map(Page::bytes).sum(),
+            gpu_bytes: self.window.bytes(),
             sites,
         })
     }
