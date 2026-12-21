@@ -2,6 +2,7 @@ use super::{Camera, Mesh, World, load};
 use crate::{Command, Recipe, Relief, Session, Terrace};
 
 const RELIEF: Relief = Relief {
+    age: 0.,
     side: 96,
     seed: 12,
     peak: 14.,
