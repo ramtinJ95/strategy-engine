@@ -27,7 +27,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 
 ### A1. Visual quality & asset pipeline
 
-**Today:** Three building recipes, static roof landmarks, procedural 64×64 tiles and box walkers are still stand-ins. #235 softened shadows away from contact and added highlight roll-off (the basin capture contrasts a sharp rim shadow with a softer high spout). That is a lighting foundation, not a finished street.
+**Today:** #241 adds a fitted watermill to the default viewer and plot2 in new river settlements. Its instanced stone base, timber bays and wheel follow the plan when rotated. Lifting the tiled roof keeps its shadow; the wheel stands still until a millrace feeds it. The yard, bank and moving water are still missing. #235 softened shadows away from contact and added highlight roll-off (compare the basin rim and high spout). Other buildings, static roof landmarks, procedural 64×64 tiles and box walkers remain stand-ins.
 
 **To build — pipeline** (engine work; verify by loading assets and inspecting captures):
 - [ ] **Painted, modular 3D kit:** Generate painted atlases and material maps at [16 px/m](engine-direction.md#3-asset-construction-and-the-painted-surface). Fit shared, instanced parts to seeded plans: stone bases, timber bays, plaster, arched windows, chimneys and tiled roofs over rectangular, round and joined wings. Use the same parts for picking, shadows, shelter and support.

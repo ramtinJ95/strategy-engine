@@ -25,6 +25,14 @@
     "plaster": ["sage"],
     "tiles": ["slate"]
   },
+  "watermill": {
+    "wall_cm": [410, 460], "rise_cm": [215, 260],
+    "roofs": ["gable"],
+    "front_bays": ["window"],
+    "side_bays": ["slit", "window"],
+    "plaster": ["lime", "chalk"],
+    "tiles": ["tile"]
+  },
   "mill": {
     "wall_cm": [405, 535], "rise_cm": [150, 265],
     "roofs": ["gable"],
