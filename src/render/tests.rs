@@ -860,6 +860,37 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
     // the bridge; the reach upstream is in plain sight.
     assert!(!water.moves_in(view([214.34, 39.43])));
     assert!(water.moves_in(view([140., 35.])));
+
+    // A close view onto slow water near the edge of its cell's faces.
+    let world = Recipe {
+        seed: 103,
+        landscape: Landscape::Highlands,
+        side: 384,
+        homes: 4,
+        trees: 0,
+        rocks: 0,
+        hydrology: Some(crate::Hydrology {
+            spillway: crate::Spillway {
+                id: 1,
+                at: [88, 20],
+                release_lps: 1450,
+            },
+            runoff_mm_day: 20,
+        }),
+        ..Recipe::default()
+    }
+    .build()
+    .unwrap();
+    let mesh = Mesh::ground(&world, false);
+    let water = buffers::Water::of(&mesh.vertices, &mesh.indices);
+    let close = Camera {
+        target: [54.845768, 1.8888321],
+        yaw: 0.1667,
+        span: 4.,
+        tilt: Some(33.68),
+        ..Camera::default()
+    };
+    assert!(water.moves_in(close.view(world.height_bounds())));
 }
 
 #[test]

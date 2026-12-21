@@ -76,7 +76,10 @@ impl Water {
             let [a, b, c] = corners.map(|v| glam::Vec3::from(v.position).as_dvec3());
             let key = [a.x, a.z].map(|c| (c / Self::CELL).floor() as i64);
             let bounds = cells.entry(key).or_insert([a, a]);
-            *bounds = [bounds[0].min(b).min(c), bounds[1].max(b).max(c)];
+            *bounds = [
+                bounds[0].min(a).min(b).min(c),
+                bounds[1].max(a).max(b).max(c),
+            ];
         }
         water.moving = cells
             .into_values()
