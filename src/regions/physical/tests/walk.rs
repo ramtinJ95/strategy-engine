@@ -100,7 +100,8 @@ fn exact_seams_and_fractional_positions_survive_churn() {
         ),
         // #86: 3 + 9 cached models at peak; 62869 + 16 × 12 = 63061 bytes.
         // #88: level and support add 32 bytes per site; 63061 + 32 × 12 = 63445.
-        (6, 2, 63_445, 55)
+        // Rotors add 24 bytes per model; 63445 + 24 × 12 = 63733.
+        (6, 2, 63_733, 55)
     );
     assert_eq!(
         send(&mut s, &mut r, json!({"op":"step","ticks":48}))
@@ -225,7 +226,8 @@ fn view_traces_do_not_notice_a_walk_or_change_its_ticks() {
                         ),
                         // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
                         // #88: level and support add 32 bytes per site; 64808 + 32 × 15 = 65288.
-                        (2, 32, 65_288, 619)
+                        // Rotors add 24 bytes per model; 65288 + 24 × 15 = 65648.
+                        (2, 32, 65_648, 619)
                     );
                 }
             }

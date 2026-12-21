@@ -162,3 +162,23 @@ fn journal_records_daylight_and_rejects_tampered_history() {
     bad["events"] = json!([]);
     assert!(replay(&live, &bad).is_err());
 }
+
+#[test]
+fn a_fitted_opening_ends_the_trial_like_any_layout_edit_and_replays() {
+    let wall = json!({"op":"wall","id":"w","points":[[-40,-40],[-28,-40],[-28,-28]]});
+    let step = |ticks| json!({"op":"step","ticks":ticks});
+    let mut live = recording();
+    execute(&mut live, &wall).unwrap();
+    for cmd in [orders(), step(29), step(1), step(330)] {
+        execute(&mut live, &cmd).unwrap();
+    }
+    let fit = json!({"op":"fit_opening","wall":"w","at":[-34,-40]});
+    execute(&mut live, &fit).unwrap();
+    // The motion was forecast against the old line; no walker carries on.
+    assert!(execute(&mut live, &step(60)).is_err());
+    let saved = trace(&mut live);
+    assert_eq!(saved["target"]["tick"], 360);
+    let mut fresh = recording();
+    execute(&mut fresh, &wall).unwrap();
+    assert_eq!(replay(&fresh, &saved).unwrap()["target"], saved["target"]);
+}

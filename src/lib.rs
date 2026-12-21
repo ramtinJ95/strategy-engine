@@ -1,5 +1,6 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod admission;
+mod barrier;
 mod candidate;
 mod closure;
 #[cfg(feature = "luau-dispatch")]
@@ -31,6 +32,7 @@ pub mod viewer;
 mod wall;
 mod workers;
 
+pub use barrier::{Barrier, Piece};
 pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
@@ -130,6 +132,18 @@ pub enum Command {
         /// Gate centres on the arms, at least 4 m from the tower and 2 m from an end.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         openings: Vec<[i32; 2]>,
+        /// A kit from assets/barriers.json; defaults to stone.
+        #[serde(
+            default = "barrier::default_kit",
+            skip_serializing_if = "barrier::is_default_kit"
+        )]
+        kit: String,
+    },
+    /// Fit one more opening into the line laid under a tower id, at a whole
+    /// metre on one of its arms. Existing openings keep their ids and poses.
+    FitOpening {
+        wall: String,
+        at: [i32; 2],
     },
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
     Site {
@@ -342,12 +356,9 @@ pub enum Prop {
     Oak,
     Fir,
     Boulder,
-    Curtain,
-    Watchtower,
-    Gatehouse,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
     /// Dry span support: ground or a span ID for boulders; ground for a house inside an opening.
@@ -380,9 +391,9 @@ pub struct Site {
     /// Outdoor assembly instead of a basin. Incompatible with a door.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prop: Option<Prop>,
-    /// Closed leaves cut only the crossing through this gatehouse.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub gate_closed: bool,
+    /// One piece of a defensive line. Incompatible with a door or prop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub barrier: Option<Barrier>,
     /// Raise the branches over traffic and reserve only the trunk at ground level.
     /// Omit for the original full-parcel oak or fir.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -390,6 +401,72 @@ pub struct Site {
     /// Local variation, independent of placement and other assets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asset_seed: Option<u32>,
+}
+
+// Read every site through one shim so plans saved before barrier kits
+// open as stone lines. Only the current form is ever written.
+impl<'de> Deserialize<'de> for Site {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = serde_json::Value;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a site")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some((key, value)) = map.next_entry()? {
+                    fields.insert(key, value);
+                }
+                Ok(fields.into())
+            }
+        }
+        // Name the fields so a site flattened into a command claims them.
+        const FIELDS: &[&str] = &[
+            "level",
+            "center",
+            "size",
+            "door",
+            "disconnected",
+            "wall_height",
+            "roof_rise",
+            "door_angle",
+            "landmark",
+            "construction",
+            "prop",
+            "barrier",
+            "high_crown",
+            "asset_seed",
+            "gate_closed",
+        ];
+        let mut value = d.deserialize_struct("Site", FIELDS, Fields)?;
+        barrier::upgrade_site(&mut value);
+        SiteFields::deserialize(value).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "Site", deny_unknown_fields)]
+struct SiteFields {
+    level: Option<String>,
+    center: DVec2,
+    size: DVec2,
+    door: Option<Side>,
+    #[serde(default)]
+    disconnected: bool,
+    wall_height: Option<f32>,
+    roof_rise: Option<f32>,
+    door_angle: Option<f32>,
+    landmark: Option<Landmark>,
+    construction: Option<Construction>,
+    prop: Option<Prop>,
+    barrier: Option<Barrier>,
+    #[serde(default)]
+    high_crown: bool,
+    asset_seed: Option<u32>,
 }
 
 impl Site {
@@ -406,14 +483,18 @@ impl Site {
             landmark: None,
             construction: None,
             prop: None,
-            gate_closed: false,
+            barrier: None,
             high_crown: false,
             asset_seed: None,
         }
     }
 
     fn supports_cutaway(&self) -> bool {
-        self.door.is_some() || self.prop == Some(Prop::Watchtower)
+        self.door.is_some()
+            || self
+                .barrier
+                .as_ref()
+                .is_some_and(|b| b.piece == Piece::Tower)
     }
 
     fn open_roof(&self) -> bool {
@@ -711,6 +792,10 @@ pub enum Reply<'a> {
     CandidateImpact(traffic::impact::CandidateImpact),
     RoadClosure(RoadClosure),
     GateClosure(RoadClosure),
+    /// The id of a newly fitted opening.
+    Opening {
+        id: String,
+    },
     Preview {
         svg: String,
     },
@@ -780,9 +865,6 @@ fn in_bounds(point: DVec2) -> bool {
 }
 
 fn validate_site(site: &Site) -> Result<(), String> {
-    if site.gate_closed && !site.gate() {
-        return Err("only a gatehouse has gate leaves".into());
-    }
     if site.defence() {
         site.validate_defence()?;
     }
@@ -791,6 +873,9 @@ fn validate_site(site: &Site) -> Result<(), String> {
     }
     if site.prop.is_some() && site.door.is_some() {
         return Err("outdoor props cannot have a door".into());
+    }
+    if site.barrier.is_some() && (site.prop.is_some() || site.door.is_some()) {
+        return Err("a barrier piece cannot also be a prop or have a door".into());
     }
     if site.asset_seed.is_some() && site.prop.is_none() && site.door.is_none() {
         return Err("asset_seed requires a building or outdoor prop".into());
@@ -1231,6 +1316,7 @@ impl Settle {
             | Command::Road { .. }
             | Command::NativeRoad { .. }
             | Command::Wall { .. }
+            | Command::FitOpening { .. }
             | Command::Site { .. }
             | Command::Vary { .. }
             | Command::Remove { .. }
@@ -1307,17 +1393,22 @@ impl Session {
             return self.apply_edit(command);
         };
         let generated = matches!(command, Command::Generate { .. });
-        self.build(command)?;
+        let made = self.build(command)?;
         self.settle(settle);
-        Ok(if generated {
-            Reply::Generated { plan: &self.world }
-        } else {
-            Reply::Applied
+        Ok(match made {
+            _ if generated => Reply::Generated { plan: &self.world },
+            Some(id) => Reply::Opening { id },
+            None => Reply::Applied,
         })
     }
 
-    /// Commit an edit to the world alone, or refuse it with the world as it was.
-    fn build(&mut self, command: Command) -> Result<(), String> {
+    /// Commit an edit to the world alone, or refuse it with the world as it
+    /// was. Returns the id of a piece the edit named for itself.
+    fn build(&mut self, command: Command) -> Result<Option<String>, String> {
+        let made = |reply: Reply| match reply {
+            Reply::Opening { id } => Some(id),
+            _ => None,
+        };
         let named = match &command {
             Command::Site { id, .. } | Command::Vary { id, .. } | Command::Remove { id } => {
                 Some(id.clone())
@@ -1329,12 +1420,13 @@ impl Session {
             | Command::MoveStairs { .. }
             | Command::Road { .. }
             | Command::NativeRoad { .. }
-            | Command::Wall { .. } => None,
-            _ => return self.apply_edit(command).map(drop),
+            | Command::Wall { .. }
+            | Command::FitOpening { .. } => None,
+            _ => return self.apply_edit(command).map(made),
         };
         let import = matches!(&command, Command::Map { plan } if plan.cover.is_some());
         if self.world.cover.is_none() && !import {
-            return self.apply_edit(command).map(drop);
+            return self.apply_edit(command).map(made);
         }
         // Build the candidate in place: lift the cover, apply the edit (an
         // imported plan's cover arrives lifted from the map arm), plant.
@@ -1342,13 +1434,13 @@ impl Session {
         self.world.lift_cover(named.as_deref());
         let built = self
             .apply_edit(command)
-            .map(drop)
-            .and_then(|()| self.world.plant_cover());
+            .map(made)
+            .and_then(|made| self.world.plant_cover().map(|()| made));
         let mut candidate = std::mem::replace(&mut self.world, current);
-        built?;
+        let made = built?;
         // Admission judges the finished candidate before it is published.
         candidate.share_models(&self.world);
-        self.world.commit(candidate)
+        self.world.commit(candidate).map(|()| made)
     }
 
     /// What a committed edit invalidates beyond the world it replaced. A
@@ -1520,7 +1612,12 @@ impl Session {
                 id,
                 points,
                 openings,
-            } => world.wall(id, points, &openings)?,
+                kit,
+            } => world.wall(&kit, id, points, &openings)?,
+            Command::FitOpening { wall, at } => {
+                let id = world.fit_opening(&wall, at)?;
+                return Ok(Reply::Opening { id });
+            }
             Command::Site { id, site } => {
                 // Preserve validation errors and hypothetical previews. Only a
                 // valid commit that actually moves the destination is new.

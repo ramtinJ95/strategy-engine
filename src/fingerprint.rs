@@ -70,7 +70,7 @@ impl Section {
                 id.feed(&mut section);
                 level.feed(&mut section);
             }
-            if site.gate_closed {
+            if site.gate_closed() {
                 id.feed(&mut section);
                 "gate.closed".feed(&mut section);
             }
@@ -360,8 +360,61 @@ record!(Bank: length, height, link_z);
 record!(NorthSouthBank: length, height, link_x);
 record!(PlacedSite: plan; skip model, support);
 // Explicit levels are a sparse suffix of the plan section (see Section::plan).
-record!(Site: center, size, door, disconnected, wall_height, roof_rise, door_angle, landmark,
-    construction, prop, high_crown, asset_seed; skip level, gate_closed);
+impl Canonical for Site {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            level: _,
+            center,
+            size,
+            door,
+            disconnected,
+            wall_height,
+            roof_rise,
+            door_angle,
+            landmark,
+            construction,
+            prop,
+            barrier,
+            high_crown,
+            asset_seed,
+        } = self;
+        center.feed(out);
+        size.feed(out);
+        door.feed(out);
+        disconnected.feed(out);
+        wall_height.feed(out);
+        roof_rise.feed(out);
+        door_angle.feed(out);
+        landmark.feed(out);
+        construction.feed(out);
+        // A barrier piece takes the prop slot that once held it. Its pose
+        // is a sparse suffix of the plan section (see Section::plan).
+        (prop.is_some() || barrier.is_some()).feed(out);
+        if let Some(prop) = prop {
+            prop.feed(out);
+        } else if let Some(barrier) = barrier {
+            barrier.feed(out);
+        }
+        high_crown.feed(out);
+        asset_seed.feed(out);
+    }
+}
+
+// Default-kit pieces keep the v2 prop tags; any other kit is named.
+impl Canonical for crate::Barrier {
+    fn feed(&self, out: &mut Section) {
+        let tag: u8 = match self.piece {
+            crate::Piece::Panel => 3,
+            crate::Piece::Tower => 4,
+            crate::Piece::Opening => 5,
+        };
+        if !crate::barrier::is_default_kit(self.kit.name()) {
+            6u8.feed(out);
+            self.kit.name().feed(out);
+        }
+        tag.feed(out);
+    }
+}
 record!(Construction: archetype, roof, eave_lip, crown_clearance, front_bay, side_bay, plaster,
     tile);
 record!(Bounds: min, max);
@@ -370,7 +423,7 @@ record!(Hit: site, part, level, position, distance);
 tags!(SpanOrientation { EastWest = 0, NorthSouth = 1 });
 tags!(Side { North = 0, East = 1, South = 2, West = 3 });
 tags!(Landmark { Sails = 0, TwinStacks = 1, Lantern = 2 });
-tags!(Prop { Oak = 0, Fir = 1, Boulder = 2, Curtain = 3, Watchtower = 4, Gatehouse = 5 });
+tags!(Prop { Oak = 0, Fir = 1, Boulder = 2 });
 tags!(Archetype { House = 0, Mill = 1, Store = 2, Watermill = 3, Bakery = 4 });
 tags!(Roof { Gable = 0, Hip = 1, Open = 2 });
 tags!(CrownClearance { Setback = 0, Model = 1 });

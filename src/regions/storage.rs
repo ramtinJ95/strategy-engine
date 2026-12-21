@@ -301,12 +301,25 @@ fn write_package(
         )?;
         for (id, site) in &world.sites {
             let [x, z] = owner(side, site.center);
+            // A region reads its rotors' water from its own lattice. Refuse a
+            // wheel the river turns from beyond it, rather than stop it.
+            let low = start(side, [x, z]) - f64::from(halo(recipe));
+            let high = low + f64::from(SIDE + 2 * halo(recipe));
+            if site.model.rotors.iter().any(|rotor| {
+                let p = rotor.bottom();
+                (p.cmplt(low).any() || p.cmpgt(high).any())
+                    && rotor.rate(|p| Some(world.water(p))) != 0.
+            }) {
+                return Err(
+                    format!("a wheel of {id} turns in water beyond its region [{x},{z}]").into(),
+                );
+            }
             tx.execute(
                 "INSERT INTO sites VALUES(?,?,?,?)",
                 params![id, x, z, serde_json::to_string(site)?],
             )?;
             if site.gate() {
-                if site.gate_closed {
+                if site.gate_closed() {
                     return Err(format!("a bake stores openings open; open {id} first").into());
                 }
                 tx.execute("INSERT INTO openings VALUES(?)", [id])?;
@@ -667,7 +680,7 @@ impl Store {
             if owner(self.side, plan.center) != coord
                 || plan.size.max_element() > MAX_BAKED_PARCEL
                 || (plan.high_crown && self.halo < 4)
-                || plan.prop.is_some() == plan.door.is_some()
+                || (plan.prop.is_some() || plan.defence()) == plan.door.is_some()
             {
                 return Err(format!("invalid baked site {id}").into());
             }
@@ -766,7 +779,7 @@ impl Store {
 pub(super) fn baked_plan(text: &str) -> Result<Site> {
     let plan: Site = serde_json::from_str(text)?;
     crate::validate_site(&plan)?;
-    if plan.gate_closed {
+    if plan.gate_closed() {
         return Err("a baked opening must be open; close gates in a session".into());
     }
     Ok(plan)

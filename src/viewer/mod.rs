@@ -524,34 +524,56 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
     ui.add_space(10.);
     ui.separator();
     ui.add_space(6.);
-    ui.horizontal(|ui| {
-        heading(ui, "SITES");
-        let label = if editor.wall.is_some() {
-            "Cancel wall"
-        } else {
-            "Draw wall"
-        };
-        if ui
-            .add_enabled(
-                !editor.dragging() && editor.road_draft.is_none(),
-                egui::Button::new(label),
-            )
-            .clicked()
-        {
-            playback.pause();
-            editor.error = None;
-            editor.wall = editor.wall.is_none().then(Vec::new);
-        }
-    });
+    // The button sits on the heading row so the site list keeps its place.
+    let title = ui.label(heading_text("SITES"));
+    ui.add_space(6.);
+    let row = egui::Rect::from_min_max(
+        egui::pos2(ui.max_rect().right() - 96., title.rect.top() - 2.),
+        egui::pos2(ui.max_rect().right(), title.rect.bottom() + 4.),
+    );
+    let label = if editor.wall.is_some() {
+        "Cancel wall"
+    } else {
+        "Draw wall"
+    };
+    let enabled = !editor.dragging() && editor.road_draft.is_none();
+    if ui
+        .place(row, |ui: &mut Ui| {
+            ui.add_enabled(enabled, egui::Button::new(label).small())
+        })
+        .clicked()
+    {
+        playback.pause();
+        editor.error = None;
+        editor.opening = None;
+        editor.wall = editor.wall.is_none().then(Vec::new);
+    }
     if let Some(points) = &editor.wall {
         let next = ["start", "tower", "end"][points.len()];
         ui.colored_label(GOLD, format!("Click {next} · 4–82 m per arm · Esc cancels"));
         ui.checkbox(&mut editor.wall_gates, "Gates at road crossings");
-    } else if editor.session.world.sites.values().any(|site| site.gate()) {
+    } else if let Some(line) = &editor.opening {
+        ui.colored_label(
+            GOLD,
+            format!("Click a metre on an arm of {line} · Esc cancels"),
+        );
+    } else {
+        if let Some(line) = editor.selected_line()
+            && ui
+                .add_enabled(
+                    !editor.dragging(),
+                    egui::Button::new(format!("Fit opening: {line}")),
+                )
+                .clicked()
+        {
+            playback.pause();
+            editor.error = None;
+            editor.opening = Some(line);
+        }
         let mut toggle = None;
         let world = &editor.session.world;
         for (id, gate) in world.sites.iter().filter(|(_, s)| s.gate()) {
-            let (verb, action) = if gate.gate_closed {
+            let (verb, action) = if gate.gate_closed() {
                 ("Open", crate::ClosureAction::Open)
             } else {
                 ("Close", crate::ClosureAction::Close)
@@ -582,7 +604,7 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
     }
     for (id, site) in &editor.session.world.sites {
         let selected = editor.selected.as_ref() == Some(id);
-        if (large || site.prop.is_some()) && !selected {
+        if (large || site.prop.is_some() || site.defence()) && !selected {
             continue;
         }
         let button = egui::Button::new(RichText::new(id).size(16.).color(if selected {
@@ -607,7 +629,7 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
     if editor.recipe.is_some()
         || editor
             .selection()
-            .is_some_and(|(_, site)| site.prop.is_some())
+            .is_some_and(|(_, site)| site.prop.is_some() || site.defence())
     {
         village::variation(ui, editor);
     }
@@ -827,7 +849,10 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
             Vec2::new(local.x, local.y) * scale
         });
     if cancel {
-        if editor.wall.take().is_some() || editor.road_draft.take().is_some() {
+        if editor.wall.take().is_some()
+            || editor.road_draft.take().is_some()
+            || editor.opening.take().is_some()
+        {
             editor.error = None;
         }
         editor.finish(true);
@@ -1047,6 +1072,14 @@ impl Viewer {
         match &self.mode {
             Mode::Edit(w) => w.geometry.as_ref().map_or(0., Scene::surface_current),
             Mode::Survey(s) => s.live.cache.scene().surface_current(),
+        }
+    }
+
+    /// Resident rotor pieces that the uploaded water turns.
+    fn turning_pieces(&self) -> u32 {
+        match &self.mode {
+            Mode::Edit(w) => w.geometry.as_ref().map_or(0, Scene::turning_pieces),
+            Mode::Survey(s) => s.live.cache.scene().turning_pieces(),
         }
     }
 
@@ -1282,8 +1315,11 @@ impl Workbench {
     ) -> Result<crate::DrawStats, String> {
         if self.editor.dirty {
             self.rendered = None;
-            let geometry =
-                renderer.upload(self.editor.displayed_world(), self.geometry.as_ref())?;
+            let geometry = renderer.upload_at(
+                self.editor.displayed_world(),
+                self.geometry.as_ref(),
+                (seconds % crate::render::MOTION_PERIOD) as f32,
+            )?;
             if let Some(bytes) = recording.uploads() {
                 bytes.static_scene += geometry.upload.geometry_bytes();
             }

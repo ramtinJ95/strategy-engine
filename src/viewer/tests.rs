@@ -739,4 +739,26 @@ fn drawn_wall_fits_a_gate_where_it_crosses_a_road() {
     }
     assert!(editor.error.is_none(), "{:?}", editor.error);
     assert_eq!(editor.session.world.sites["watch1-gate1"].center, gate);
+    // The selected tower offers its line; the next click fits an opening.
+    assert_eq!(editor.selected_line().as_deref(), Some("watch1"));
+    editor.opening = editor.selected_line();
+    let at = input.pos(18., -3.);
+    input.send(&mut editor, Event::PointerMoved(at));
+    input.send(&mut editor, button(at, true));
+    input.send(&mut editor, button(at, false));
+    assert!(editor.error.is_none(), "{:?}", editor.error);
+    let fitted = &editor.session.world.sites["watch1-gate2"];
+    assert_eq!(fitted.center, glam::DVec2::new(18., -3.));
+    assert!(editor.opening.is_none());
+    // A fit that lays away the selected panel leaves nothing selected.
+    editor.selected = Some("watch1-a2".into());
+    editor.opening = editor.selected_line();
+    let at = input.pos(8., 4.);
+    input.send(&mut editor, Event::PointerMoved(at));
+    input.send(&mut editor, button(at, true));
+    input.send(&mut editor, button(at, false));
+    assert!(editor.error.is_none(), "{:?}", editor.error);
+    assert!(editor.session.world.sites["watch1-gate3"].gate());
+    assert!(!editor.session.world.sites.contains_key("watch1-a2"));
+    assert!(editor.selection().is_none());
 }

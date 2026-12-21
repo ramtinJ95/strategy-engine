@@ -1536,6 +1536,15 @@ mod drive {
         assert_eq!(end["camera"]["target"], json!([12., 0.]));
         assert_eq!(end["camera"]["tilt"], 74.);
         assert!((end["camera"]["yaw"].as_f64().unwrap() - 89.).abs() < 3.);
+        // Find the selected row where the sidebar laid it out this frame.
+        let mill = mid["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l[0] == "mill")
+            .expect("mill row on screen")[1][1]
+            .as_f64()
+            .unwrap() as usize;
         let mid = decode_png(mid, [1160, 740]);
         let end = decode_png(end, [1160, 740]);
         // The gold selected site, green F4 history and the blue figure at
@@ -1554,7 +1563,7 @@ mod drive {
                     .sum::<usize>()
             };
         assert!(
-            count(&mid, 100, 378, 100, 15, |r, g, b| r > 200
+            count(&mid, 100, mill - 7, 100, 15, |r, g, b| r > 200
                 && g > 160
                 && b < 155)
                 > 1000
@@ -2419,8 +2428,8 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         + 6 * 4
         + 160
         + 36 * 4 // shared building cube indices
-        + (5 * (132 + 36) + 4 * 12 + 30 + 2 * 52 + 94 + 48 + 132 + 12) * 6 * 32 // bodies, harnesses, grips, cargo and the hauler at the shafts (quads)
-        + 17_928 * 32 // one kit cart per load, its bed packed with that load
+        + (5 * (132 + 36) + 4 * 12 + 30 + 2 * 52 + 94 + 48 + 132 + 12 + 252) * 6 * 32 // bodies, harnesses, grips, cargo, the hauler at the shafts and the weapons bundle (quads)
+        + 21_384 * 32 // one kit cart per load, its bed packed with that load
         + (200 + 81) * 16 // shared oak and fir vertices
         + (200 + 68 + 132 + 54) * 6 // shared 16-bit indices, both levels
         + 100 * 7 * 8 // shared rim rotations, not a per-frame upload

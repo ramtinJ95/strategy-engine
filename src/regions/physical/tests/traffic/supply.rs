@@ -30,7 +30,7 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     same(&mut s, &mut r, gate("watch-gate2", "close")).unwrap();
     same(&mut s, &mut r, gate("watch-gate1", "close")).unwrap();
     let nav = s.navigation().unwrap();
-    assert!(nav.gates["watch-gate2"].gate_closed && !nav.gates["watch-gate1"].gate_closed);
+    assert!(nav.gates["watch-gate2"].gate_closed() && !nav.gates["watch-gate1"].gate_closed());
     step(&mut s, &mut r, 1400);
     same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
     assert_eq!(
@@ -50,7 +50,7 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
             .unwrap()
             .gates
             .values()
-            .all(|gate| gate.gate_closed)
+            .all(|gate| gate.gate_closed())
     );
     same(&mut s, &mut r, route("plot2")).unwrap_err();
     same(&mut s, &mut r, route("plot4")).unwrap();
@@ -73,13 +73,13 @@ fn baked_openings_are_a_typed_fact_and_bake_open() {
             .unwrap();
     };
     // The opening table, not the spelling of the plan, names a gate.
-    plan(r#""gatehouse""#, r#""\u0067atehouse""#);
+    plan(r#""opening""#, r#""\u006fpening""#);
     let (mut s, mut r) = (pkg.stream(), pkg.resident());
     let close = json!({"op":"gate_closure","id":"watch-gate1","action":"close"});
     same(&mut s, &mut r, close).unwrap();
     drop(s);
     // A closed pose is session state; a bake that claims one is refused.
-    plan(r#""prop":"#, r#""gate_closed":true,"prop":"#);
+    plan(r#""kit":"#, r#""closed":true,"kit":"#);
     assert!(Stream::open_with_navigation(&pkg.0).is_err());
 }
 

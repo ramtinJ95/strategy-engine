@@ -538,7 +538,7 @@ impl crate::Relief {
     }
 
     pub(crate) fn conflicts(self, site: &Site, bench: Option<crate::Bench>) -> bool {
-        (site.prop.is_none() || site.defence())
+        site.prop.is_none()
             && self
                 .ungraded(bench, 0.)
                 .iter()
