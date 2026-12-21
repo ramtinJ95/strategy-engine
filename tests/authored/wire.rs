@@ -83,6 +83,7 @@ fn authored_schema_exposes_only_read_only_operations() {
 #[test]
 fn authored_stream_describes_then_verifies_only_its_own_pins() {
     let (dir, _) = fixture(READY);
+    super::add_notes(&dir.0.join("v1"));
     let replies = run(&dir.0, DESCRIBE.as_bytes(), 0);
     assert_eq!(replies.len(), 1);
     let description = &replies[0]["description"];
