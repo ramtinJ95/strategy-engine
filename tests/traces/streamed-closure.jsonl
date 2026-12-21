@@ -18,16 +18,17 @@
 {"op":"settle"}
 {"op":"click","label":"Build road"}
 {"op":"settle"}
-{"op":"advance","frames":8}
+{"op":"advance","frames":4}
 {"op":"click","label":"Roads"}
 {"op":"click","label":"Close pass"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":35}
+{"op":"advance","frames":38}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
 {"op":"click","label":"Return to pass"}
+{"op":"key","key":"E","hold":11}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"drag","from":[144,108],"to":[144,108]}
