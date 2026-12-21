@@ -429,6 +429,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Run the calm-reach reader-bounds assertions with a wet reader (`Some(0.)`) too: the all-dry reader misses reads gated on a wet vertex, including sentinel reads
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
 - [ ] [Walk a 2 m wide road onto a retained dry landing](testing.md#walk-onto-a-dry-landing); refuse cuts, buried plots and fill over 2 m
+- [ ] Snap lip-rim picks back to the aimed face as `slab_at_aim` does for slab rims: the [95, −88 example](testing.md#walk-onto-a-dry-landing) misses by 1.42 m
+- [ ] Decide whether to accept a zero-height fill: it still blocks plots and roads across its sides
+- [ ] Bound per-tick sweep work: `fill_hit` tests every triangle of each fill whose envelope the cast reaches (about 2,400 for 16 × 64 m); `tile` scans up to all fills per face
+- [ ] (owner decision) Confirm the saved `fills` field and its limits, especially the 2 m minimum width, equal to the maximum walker width
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
