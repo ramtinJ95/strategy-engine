@@ -44,10 +44,16 @@ pub(super) struct Placed {
     wall: Paint,
 }
 
+/// How a placement moves: the hub and rate, then the axle. Zero stays put.
+#[derive(Clone, Copy, Default)]
+struct Motion {
+    spin: [f32; 4],
+    axle: [f32; 3],
+}
+
 impl Placed {
     /// World bounds of everything this placement sweeps, if it turns.
     /// `reach` bounds the part's offsets in metres along its axes.
-    #[cfg(any(test, feature = "viewer"))]
     pub(super) fn sweep(&self, reach: Vec3) -> Option<[DVec3; 2]> {
         let [hub @ .., rate] = self.spin.map(f64::from);
         let hub = DVec3::from(hub);
@@ -70,8 +76,8 @@ impl Placed {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct PartVertex {
-    anchor: [f32; 3],
-    offset: [f32; 3],
+    pub(super) anchor: [f32; 3],
+    pub(super) offset: [f32; 3],
     paint: Paint,
 }
 
@@ -144,9 +150,15 @@ pub(super) fn wrapped_rate(rate: f32) -> f32 {
     (rate * period / TAU).round() * TAU / period
 }
 
-fn placement_at(model: &crate::geometry::Model, piece: usize) -> Option<&crate::geometry::Placement> {
+fn placement_at(
+    model: &crate::geometry::Model,
+    piece: usize,
+) -> Option<&crate::geometry::Placement> {
     let i = model.placements.partition_point(|p| p.pieces.end <= piece);
-    model.placements.get(i).filter(|p| p.pieces.contains(&piece))
+    model
+        .placements
+        .get(i)
+        .filter(|p| p.pieces.contains(&piece))
 }
 
 #[derive(Default)]
@@ -155,6 +167,8 @@ pub(super) struct Blocks {
     /// Part placements, grouped by part once the page is complete. They
     /// are drawn unculled; rotor pieces are placements of the block part.
     pub placed: Vec<(crate::kit::parts::PartId, Placed)>,
+    /// World bounds each placement can occupy, for culling.
+    pub placed_bounds: Vec<[DVec3; 2]>,
     /// Placements in each site's roof, which the eye hides with the roof.
     pub placed_roofs: std::collections::BTreeMap<String, Vec<u32>>,
     pub chunks: Vec<Chunk>,
@@ -957,17 +971,9 @@ impl<'a> Mesh<'a> {
                                 paint,
                                 axes: [x, y, z].map(|v| v.to_array()),
                             };
-                            if let (Some(water), Some(rotor)) = (self.flow, rotor) {
-                                let rate = wrapped_rate(rotor.rate(water));
-                                self.blocks.placed.push((
-                                    crate::kit::parts::parts().id("block"),
-                                    Placed {
-                                        block,
-                                        spin: rotor.hub.extend(rate).to_array(),
-                                        axle: rotor.axle.to_array(),
-                                        wall: paint,
-                                    },
-                                ));
+                            if let Some(motion) = self.motion(rotor) {
+                                let block_part = crate::kit::parts::parts().id("block");
+                                self.push_placed(block_part, block, paint, motion, model.bounds);
                             } else {
                                 self.blocks.poses.push(block);
                             }
@@ -1032,13 +1038,7 @@ impl<'a> Mesh<'a> {
                 placed[3] = super::emission::EMISSIVE_PLAIN;
             }
         }
-        let (spin, axle) = match (self.flow, rotor) {
-            (Some(water), Some(rotor)) => (
-                rotor.hub.extend(wrapped_rate(rotor.rate(water))),
-                rotor.axle,
-            ),
-            _ => (glam::Vec4::ZERO, Vec3::ZERO),
-        };
+        let motion = self.motion(rotor).unwrap_or_default();
         if part == Part::Roof {
             self.blocks
                 .placed_roofs
@@ -1048,19 +1048,43 @@ impl<'a> Mesh<'a> {
         }
         let [x, y, z] = placement.units;
         let half = placement.half;
-        self.blocks.placed.push((
-            placement.part,
-            Placed {
-                block: Block {
-                    center: placement.center.to_array(),
-                    paint: placed,
-                    axes: [x * half.x, y * half.y, z * half.z].map(|v| v.to_array()),
-                },
-                spin: spin.to_array(),
-                axle: axle.to_array(),
-                wall,
-            },
-        ));
+        let pose = Block {
+            center: placement.center.to_array(),
+            paint: placed,
+            axes: [x * half.x, y * half.y, z * half.z].map(|v| v.to_array()),
+        };
+        self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
+    }
+
+    // The only reader of the rotor record: how a placement on it moves.
+    fn motion(&self, rotor: Option<&crate::geometry::Rotor>) -> Option<Motion> {
+        let (water, rotor) = self.flow.zip(rotor)?;
+        Some(Motion {
+            spin: rotor.hub.extend(wrapped_rate(rotor.rate(water))).to_array(),
+            axle: rotor.axle.to_array(),
+        })
+    }
+
+    fn push_placed(
+        &mut self,
+        part: crate::kit::parts::PartId,
+        block: Block,
+        wall: Paint,
+        Motion { spin, axle }: Motion,
+        [lo, hi]: [DVec3; 2],
+    ) {
+        let placed = Placed {
+            block,
+            spin,
+            axle,
+            wall,
+        };
+        let reach = crate::kit::parts::parts().reach(part);
+        let bounds = placed
+            .sweep(reach)
+            .map_or([lo, hi], |[a, b]| [lo.min(a), hi.max(b)]);
+        self.blocks.placed.push((part, placed));
+        self.blocks.placed_bounds.push(bounds);
     }
 
     // Group placements by part so each part draws as one instance range.
@@ -1073,6 +1097,10 @@ impl<'a> Mesh<'a> {
             moved[old as usize] = new as u32;
         }
         blocks.placed = order.iter().map(|&i| blocks.placed[i as usize]).collect();
+        blocks.placed_bounds = order
+            .iter()
+            .map(|&i| blocks.placed_bounds[i as usize])
+            .collect();
         for roof in blocks.placed_roofs.values_mut() {
             for i in roof.iter_mut() {
                 *i = moved[*i as usize];
@@ -1742,11 +1770,19 @@ mod tests {
             let mesh = Mesh::sites(&mut sites);
             // Mesh::sites sorts the input before emitting sections. Compare
             // in that order: a kit site has two distinct Door ranges.
+            // Pieces of a part placement are instanced, not streamed.
             let mut sources = sites.iter().flat_map(|(id, site)| {
-                site.model
-                    .parts()
-                    .map(move |(part, pieces)| (*id, part, pieces))
+                let model = &site.model;
+                model.parts().enumerate().map(move |(k, (part, pieces))| {
+                    let base = model.sections.get(k).map(|s| s.range.start);
+                    let streamed = pieces.enumerate().filter(move |(j, _)| {
+                        base.is_none_or(|b| placement_at(model, b + j).is_none())
+                    });
+                    (*id, part, streamed.map(|(_, piece)| piece))
+                })
             });
+            let placements: usize = sites.iter().map(|(_, s)| s.model.placements.len()).sum();
+            assert_eq!(mesh.blocks.placed.len(), placements);
             for section in &mesh.sections {
                 let (id, part, source) = sources.next().unwrap();
                 assert_eq!((id, part), (section.id, section.part));

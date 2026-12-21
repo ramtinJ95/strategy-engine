@@ -120,10 +120,38 @@ pub(super) struct BlockBatch {
 
 pub(super) struct PartBatch {
     pub instances: gpu::Buffer,
-    /// Contiguous instances of each part.
-    pub ranges: Vec<(crate::kit::parts::PartId, Range<u32>)>,
+    /// Contiguous instances of each part in one 16 m cell, with the
+    /// bounds that every pass culls them by.
+    pub ranges: Vec<(crate::kit::parts::PartId, Chunk)>,
     /// Sorted instance indices in each site's roof, hidden with it.
     pub roofs: BTreeMap<String, Vec<u32>>,
+}
+
+// Sites arrive in cell order, and placements keep that order within each
+// part, so every run of one part in one cell is contiguous.
+fn part_ranges(
+    placed: &[(crate::kit::parts::PartId, super::mesh::Placed)],
+    bounds: &[[glam::DVec3; 2]],
+) -> Vec<(crate::kit::parts::PartId, Chunk)> {
+    let cell = |[lo, hi]: [glam::DVec3; 2]| {
+        let c = (lo + hi) * 0.5;
+        ((c.z / 16.).floor() as i64, (c.x / 16.).floor() as i64)
+    };
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < placed.len() {
+        let key = (placed[start].0, cell(bounds[start]));
+        let mut end = start + 1;
+        let [mut lo, mut hi] = bounds[start];
+        while end < placed.len() && (placed[end].0, cell(bounds[end])) == key {
+            lo = lo.min(bounds[end][0]);
+            hi = hi.max(bounds[end][1]);
+            end += 1;
+        }
+        ranges.push((key.0, Chunk::new(start, end, [lo, hi])));
+        start = end;
+    }
+    ranges
 }
 
 pub(super) enum Kind {
@@ -1001,16 +1029,7 @@ impl Renderer {
                             contents: instances,
                             usage: gpu::BufferUsages::VERTEX,
                         }),
-                    ranges: mesh
-                        .blocks
-                        .placed
-                        .chunk_by(|a, b| a.0 == b.0)
-                        .scan(0, |start, run| {
-                            let range = *start..*start + run.len() as u32;
-                            *start = range.end;
-                            Some((run[0].0, range))
-                        })
-                        .collect(),
+                    ranges: part_ranges(&mesh.blocks.placed, &mesh.blocks.placed_bounds),
                     roofs: mesh.blocks.placed_roofs,
                 }),
                 chunks: mesh.blocks.chunks,

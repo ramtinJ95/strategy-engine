@@ -128,14 +128,20 @@ impl Parts {
             }
             let mut prims = Vec::new();
             for e in elements {
-                e.shape.emit(e.finish, &mut prims).map_err(|m| format!("{name}: {m}"))?;
+                e.shape
+                    .emit(e.finish, &mut prims)
+                    .map_err(|m| format!("{name}: {m}"))?;
             }
             // Anchors stay inside the frame so a sweep can bound a
             // placement from its half-extents and the largest offset.
-            if prims.iter().flat_map(Prim::corners).any(|c| {
-                c.anchor.abs().max_element() > 1. || c.offset.abs().max_element() > 1.
-            }) {
-                return Err(format!("{name}: anchors must be within ±1 and offsets within ±1 m"));
+            if prims
+                .iter()
+                .flat_map(Prim::corners)
+                .any(|c| c.anchor.abs().max_element() > 1. || c.offset.abs().max_element() > 1.)
+            {
+                return Err(format!(
+                    "{name}: anchors must be within ±1 and offsets within ±1 m"
+                ));
             }
             parts.names.push(name);
             parts.prims.push(prims);
@@ -165,9 +171,9 @@ impl Parts {
     /// half-extents, so the part fits the opening it is placed in.
     pub(crate) fn fits(&self, id: PartId, half: Vec3) -> bool {
         self.prims(id).iter().all(|p| match p {
-            Prim::Box([lo, hi], _) => {
-                (hi.anchor * half + hi.offset).cmpgt(lo.anchor * half + lo.offset).all()
-            }
+            Prim::Box([lo, hi], _) => (hi.anchor * half + hi.offset)
+                .cmpgt(lo.anchor * half + lo.offset)
+                .all(),
             Prim::Triangle(..) => true,
         })
     }

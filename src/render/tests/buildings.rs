@@ -1317,3 +1317,57 @@ fn benchmark_building_frames() {
         }
     }
 }
+
+// The renderer draws each placement from its part's shared mesh; picking,
+// probes, shelter and support read the pieces the placement expanded to.
+// Both must be the same solid, in both built-in scenes.
+#[test]
+fn part_instances_draw_the_pieces_their_placements_expand_to() {
+    let meshes = mesh::PartMeshes::build();
+    let mut placements = 0;
+    for scene in ["terrace", "river"] {
+        let world = load(scene);
+        for site in world.sites.values() {
+            for p in &site.model.placements {
+                placements += 1;
+                let range = meshes.ranges[usize::from(p.part.0)].clone();
+                let indices = &meshes.indices[range.start as usize..range.end as usize];
+                // The shader: centre + axes × anchor + unit axes × offset.
+                let drawn = |i: u32| {
+                    let v = meshes.vertices[i as usize];
+                    let [anchor, offset] = [v.anchor, v.offset].map(glam::Vec3::from);
+                    let local = anchor * p.half + offset;
+                    p.center + p.units[0] * local.x + p.units[1] * local.y + p.units[2] * local.z
+                };
+                // Boxes keep eight corners and 36 indices; triangles three.
+                let mut next = indices.iter().copied();
+                for &(shape, _) in &site.model.pieces[p.pieces.clone()] {
+                    match shape {
+                        crate::geometry::Shape::Block {
+                            center,
+                            axes: [x, y, z],
+                        } => {
+                            let base = next.next().unwrap() - mesh::CUBE[0][0];
+                            next.nth(34);
+                            for i in 0..8 {
+                                let s = |bit: u32| if i & bit != 0 { 1. } else { -1. };
+                                let expanded = center + x * s(1) + y * s(2) + z * s(4);
+                                assert!(drawn(base + i).distance(expanded) < 1e-4, "{scene}");
+                            }
+                        }
+                        crate::geometry::Shape::Triangle(points) => {
+                            for point in points {
+                                assert!(drawn(next.next().unwrap()).distance(point) < 1e-4);
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    next.next().is_none(),
+                    "{scene}: mesh and pieces differ in length"
+                );
+            }
+        }
+    }
+    assert!(placements > 40, "{placements}");
+}

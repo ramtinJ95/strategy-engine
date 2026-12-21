@@ -359,26 +359,26 @@ impl SharedParts {
         parts
             .ranges
             .iter()
-            .map(|(part, r)| self.triangles(*part) * r.len() as u32)
+            .map(|(part, chunk)| self.triangles(*part) * chunk.range().len() as u32)
             .sum()
     }
 }
 
 /// Split an instance range around sorted hidden instances.
-fn shown(range: std::ops::Range<u32>, hidden: &[u32]) -> impl Iterator<Item = std::ops::Range<u32>> {
+fn shown(
+    range: std::ops::Range<u32>,
+    hidden: &[u32],
+) -> impl Iterator<Item = std::ops::Range<u32>> {
     let start = hidden.partition_point(|&i| i < range.start);
     let end = hidden.partition_point(|&i| i < range.end);
     let cuts = &hidden[start..end];
     let mut from = range.start;
-    cuts.iter()
-        .map(Some)
-        .chain([None])
-        .filter_map(move |cut| {
-            let to = cut.map_or(range.end, |&c| c);
-            let shown = from..to;
-            from = to + 1;
-            (!shown.is_empty()).then_some(shown)
-        })
+    cuts.iter().map(Some).chain([None]).filter_map(move |cut| {
+        let to = cut.map_or(range.end, |&c| c);
+        let shown = from..to;
+        from = to + 1;
+        (!shown.is_empty()).then_some(shown)
+    })
 }
 
 pub(crate) struct Target {
@@ -967,7 +967,8 @@ impl Renderer {
                     buffers::Kind::Indexed { .. } => {
                         p.count / 3
                             + p.blocks.as_ref().map_or(0, |b| {
-                                12 * b.count + b.parts.as_ref().map_or(0, |p| self.parts.uploaded(p))
+                                12 * b.count
+                                    + b.parts.as_ref().map_or(0, |p| self.parts.uploaded(p))
                             })
                     }
                     buffers::Kind::Trees { fir, .. } => {
@@ -1096,9 +1097,16 @@ impl Renderer {
                 let hidden = skip
                     .and_then(|id| parts.roofs.get(id))
                     .map_or(&[][..], Vec::as_slice);
-                for (part, range) in &parts.ranges {
+                for (part, chunk) in &parts.ranges {
+                    #[cfg(test)]
+                    let culled = !geometry.disable_culling() && chunk.outside(matrix);
+                    #[cfg(not(test))]
+                    let culled = chunk.outside(matrix);
+                    if culled {
+                        continue;
+                    }
                     let mesh = self.parts.ranges[usize::from(part.0)].clone();
-                    for instances in shown(range.clone(), hidden) {
+                    for instances in shown(chunk.range(), hidden) {
                         *total += self.parts.triangles(*part) * instances.len() as u32;
                         stats.record(mesh.len(), instances.len() as u32);
                         pass.draw_indexed(mesh.clone(), 0, instances);

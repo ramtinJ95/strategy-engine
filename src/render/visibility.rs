@@ -26,6 +26,10 @@ impl Chunk {
         }
     }
 
+    pub(super) fn range(&self) -> Range<u32> {
+        self.range.clone()
+    }
+
     #[cfg(test)]
     pub(super) fn contains(&self, point: Vec3) -> bool {
         (point - self.center).abs().cmple(self.half).all()

@@ -224,7 +224,12 @@ impl BuildingKit {
             }
             let half = glam::Vec3::new(bay.width * 0.5, (bay.head - bay.sill) * 0.5, 1.);
             match parts::parts().find(&bay.part) {
-                None => return Err(format!("{name} part {} is not in assets/parts.json", bay.part)),
+                None => {
+                    return Err(format!(
+                        "{name} part {} is not in assets/parts.json",
+                        bay.part
+                    ));
+                }
                 Some(part) if !parts::parts().fits(part, half) => {
                     return Err(format!("{name} opening is too small for part {}", bay.part));
                 }
