@@ -316,6 +316,31 @@ jq -se 'all(.[]; .editor_error == null) and
    any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/bread.jsonl
 ```
 
+### Preview a building edit
+
+**Place**, **Move** and **Refit** stage a ghost and hold the delivery at its
+current tick. Mint means the edit fits. The outer line marks the setback;
+gold ground marks a canopy or wheel. Follow the arrow from the road dot to
+the door; the dark strip is the loaded approach. A red ghost explains the
+refusal below the scene. The checks stop at the first blocker, so a busy
+building or an overlapping plot may not yet have a path.
+
+Click another centre to reposition, or change more refit fields. **Cancel**
+discards the ghost without applying anything. **Commit** runs the checks
+again before changing the session. In a `--drive` trace, use `settle` after
+each edit, inspect `roads.preview`, then click **Commit** or **Cancel**.
+
+In `--regions --navigation`, wrap any `place_site`, `move_site` or
+`refit_site` command as the `edit`:
+
+```json
+{"op":"preview_site","edit":{"op":"refit_site","id":"plot3","door":"south","role":"store"}}
+```
+
+The reply includes the plan, reserved bounds, door path, loaded motion and
+any refusal. Nothing is pending on the engine. Send just the inner command
+to commit, or discard the reply to cancel.
+
 ### Place or vacate during play
 
 On a navigation-baked settlement, choose **Place** and a house, store, mill,
@@ -327,7 +352,7 @@ The session supports up to 16 buildings.
 **Vacate** removes a building and its approach. The last building and sites
 still referenced by the trial (including stock and pending orders) cannot
 be vacated. Choose **Place** and **Use plot4** to reuse the last vacancy at
-its actual centre with a new identity. After clearing a finished delivery,
+its actual centre, then **Commit**. After clearing a finished delivery,
 select the new site in a destination dropdown.
 
 The equivalent `--regions --navigation` operations are `vacate_site` with
@@ -340,9 +365,10 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-
 
 ### Refit a standing building
 
-Choose **Refit → Refit plot3**, then **Door**, **Size** or **Shell**. Each
-choice applies immediately if the building is idle and the new footprint,
-attachments, loaded approach and routes fit. **Done** closes the controls.
+Choose **Refit → Refit plot3**, then **Door**, **Size** or **Shell**. Stage
+one or more changes, even if an intermediate choice is blocked. **Commit**
+applies the combination if the building is idle and the new layout fits.
+**Done** closes the controls.
 The centre and site ID stay fixed. Width and depth are world X and Z in
 metres (4–6 each); changing the door side does not swap them. Placing or
 refitting a store reserves the 1.5 m loading canopy on the door side.
@@ -366,7 +392,8 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-
 ### Move a building during a streamed delivery
 
 Choose **Move → Move plot3**, then click the new centre on dry, graded
-ground. Keep the whole building in its current region. A busy door, running
+ground. Check the approach and **Commit**. Keep the whole building in its
+current region. A busy door, running
 batch, collision, blocked approach or broken route refuses the edit without
 ending the trial. Moves last for this session, including after camera eviction.
 

@@ -183,15 +183,31 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
         shot += 1;
         let s = frame.view.regions.unwrap();
         let t = frame.traffic.unwrap();
-        let fit = frame.view.roads.unwrap().last_refit.as_ref();
-        assert!(s.covered && s.ready);
-        assert_eq!(frame.view.editor_error.is_some(), shot == 1);
+        let edits = frame.view.roads.unwrap();
+        assert!(s.covered && s.ready && frame.view.editor_error.is_none());
         match shot {
-            1 => assert!(frame.view.editor_error.unwrap().contains("occupied")),
-            2 => assert_eq!(fit.unwrap().door, crate::Side::South),
-            3 => assert_eq!(fit.unwrap().size, [4., 4.]),
+            1 => assert!(
+                edits
+                    .preview
+                    .as_ref()
+                    .unwrap()
+                    .refusal
+                    .as_ref()
+                    .unwrap()
+                    .contains("occupied")
+            ),
+            2 | 3 => {
+                let plan = edits.preview.as_ref().unwrap().plan.as_ref().unwrap();
+                assert_eq!(plan.door, Some(crate::Side::South));
+                if shot == 3 {
+                    assert_eq!(plan.size, glam::DVec2::splat(4.));
+                }
+                assert!(edits.last_refit.is_none());
+            }
             4 => {
-                let fit = fit.unwrap();
+                let fit = edits.last_refit.as_ref().unwrap();
+                assert_eq!(fit.door, crate::Side::South);
+                assert_eq!(fit.size, [4., 4.]);
                 assert!(frame.view.playing && !fit.production_changed);
                 assert_eq!(fit.shell, crate::Archetype::Store);
                 assert_eq!(t.census().supply.unwrap().carried, 2);
@@ -234,6 +250,7 @@ fn streamed_vacancy_becomes_a_working_store() {
     let (mut driver, recipe, path) = live_river("plots", 10);
     let mut world = recipe.build().unwrap();
     let center = world.sites["plot4"].center.to_array();
+    let mut vacant_tick = None;
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/streamed-plots.jsonl").lines() {
         let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -242,42 +259,63 @@ fn streamed_vacancy_becomes_a_working_store() {
         }
         shot += 1;
         let s = frame.view.regions.unwrap();
-        let t = frame.traffic.unwrap();
         let edits = frame.view.roads.unwrap();
         assert!(s.covered && s.ready);
-        assert_eq!(frame.view.editor_error.is_some(), shot == 1);
+        assert_eq!(frame.view.editor_error.is_some(), shot == 2);
+        if shot == 1 {
+            let ghost = edits.preview.as_ref().unwrap();
+            assert!(ghost.refusal.as_ref().unwrap().contains("pass"));
+            continue;
+        }
+        let t = frame.traffic.unwrap();
         match shot {
-            1 => {
+            2 => {
                 assert!(edits.vacancy.is_none());
                 assert!(frame.view.editor_error.unwrap().contains("occupied"));
             }
-            2 => {
+            3 | 5 => {
                 let vacant = edits.vacancy.as_ref().unwrap();
                 assert_eq!(vacant.id, "plot4");
-                world.remove(&vacant.id).unwrap();
+                assert!(edits.preview.is_none() && edits.last_place.is_none());
+                if shot == 3 {
+                    vacant_tick = Some(t.tick);
+                    world.remove(&vacant.id).unwrap();
+                } else {
+                    assert_eq!(Some(t.tick), vacant_tick);
+                }
                 let camera = frame.view.camera.unwrap();
                 let mut poses = crate::render::Frame::default();
                 t.poses(&world, &mut poses, camera, 0.);
                 check_scene(&mut driver, &world, camera, &poses);
             }
-            3 => {
+            4 => {
+                let ghost = edits.preview.as_ref().unwrap();
+                assert!(ghost.refusal.is_none() && !ghost.path.is_empty());
+                assert!(ghost.plan.as_ref().unwrap().loading_bay());
+                assert_eq!(
+                    ghost.loaded.as_ref().unwrap().status,
+                    crate::MotionStatus::Arrived
+                );
+                assert!(edits.last_place.is_none());
+            }
+            6 => {
                 let placed = edits.last_place.as_ref().unwrap();
                 assert_eq!(placed.center, center);
                 assert_eq!(placed.role, crate::Archetype::Store);
                 assert!(frame.view.playing);
                 assert_eq!(t.census().supply.unwrap().carried, 2);
             }
-            4 | 6 => {
+            7 | 9 => {
                 let target = t.supply.as_ref().unwrap().bins(0).1;
-                assert_eq!(target.site, if shot == 4 { "plot2" } else { "site1" });
+                assert_eq!(target.site, if shot == 7 { "plot2" } else { "site1" });
                 assert_eq!(target.units, 2);
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
             }
-            5 => assert!(t.census().on_road > 0),
+            8 => assert!(t.census().on_road > 0),
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 6);
+    assert_eq!(shot, 9);
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }
@@ -295,11 +333,20 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
         shot += 1;
         let s = frame.view.regions.unwrap();
         let t = frame.traffic.unwrap();
-        let moved = frame.view.roads.unwrap().last_move.as_ref();
-        assert!(s.covered && s.ready);
-        assert_eq!(frame.view.editor_error.is_some(), shot == 2);
+        let edits = frame.view.roads.unwrap();
+        let moved = edits.last_move.as_ref();
+        assert!(s.covered && s.ready && frame.view.editor_error.is_none());
         if shot == 2 {
-            assert!(frame.view.editor_error.unwrap().contains("occupied"));
+            assert!(
+                edits
+                    .preview
+                    .as_ref()
+                    .unwrap()
+                    .refusal
+                    .as_ref()
+                    .unwrap()
+                    .contains("occupied")
+            );
         }
         match shot {
             1 | 2 => {
