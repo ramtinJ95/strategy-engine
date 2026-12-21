@@ -800,7 +800,7 @@ but cannot keep a population working across streamed regions.
 - [ ] Fix misleading `remove_support` errors across hosts: `["remove_support","rig","post"]` and a duplicate `op` report an unknown variant in plain sessions, `--scenario`, `--journal` and `--support-fixture`. `["remove_support"]` gives the fixture refusal in the first three and exposes `SupportEdit::RemoveSupport` in the fixture.
 - [ ] Catch support fingerprint mutation U8 independently of the golden digest in `only_damage_appends_the_canonical_support_section`
 - [ ] Use one rig ID instead of repeating `"rig"` in `damaged_rig`, `support_section` and the removal reply
-- [ ] S3 (local, stacked on #185): [lift or remove the same roof](testing.md#lift-or-remove-the-same-roof) and compare picking, rain cover and ground shadow
+- [x] S3: [lift or remove the same roof](testing.md#lift-or-remove-the-same-roof) and compare picking, rain cover and ground shadow (#223)
 - [ ] Owner decision: should a house whose roof was removed refuse the lift like an open hall?
 - [ ] Owner decision: is re-placing a damaged house a repair?
 - [ ] Check fixture bounds and attach the roof before wrapping the model in an `Arc`, instead of relying on `Arc::get_mut(..).unwrap()`
