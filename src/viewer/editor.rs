@@ -78,6 +78,7 @@ impl Editor {
         #[serde(tag = "op", rename_all = "snake_case")]
         enum SkippedQuery {
             CandidateRoute(serde::de::IgnoredAny),
+            CandidateImpact(serde::de::IgnoredAny),
         }
         let mut session = Session::default();
         let mut recipe = None;
@@ -95,6 +96,7 @@ impl Editor {
                 Command::Inspect {}
                     | Command::Route { .. }
                     | Command::CandidateRoute { .. }
+                    | Command::CandidateImpact { .. }
                     | Command::SupplyPlan {}
                     | Command::CustodyTrace { .. }
                     | Command::LaneDistance {}
