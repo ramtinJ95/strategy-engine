@@ -174,12 +174,16 @@ fn apply_replaces_only_a_checked_rule_between_ticks() {
         after["sections"]["initializer"],
         before["sections"]["initializer"]
     );
-    fs::remove_file(&path).unwrap(); // neither a watcher nor a per-tick reopen
+    // A valid edit without Apply must not affect the real decision at 2,228.
+    // Re-reading this rule would refuse the tick instead of sending one load.
+    fs::write(&path, "--!strict\nreturn 99\n").unwrap();
     let next = send(json!({"op":"step","ticks":1868}));
     assert_eq!(next["tick"], 2228, "{next}");
     assert_eq!(next["supply"]["requests"][0]["delivered"], 2);
     assert_eq!(next["lanes"][0]["active"], 1);
     assert_eq!(next["supply"]["requests"][0]["unclaimed"], 1);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(send(json!({"op":"step","ticks":1}))["tick"], 2229);
     assert_eq!(child.wait().unwrap().code(), Some(1)); // rejected edits
 }
 

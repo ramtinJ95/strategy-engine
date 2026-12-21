@@ -150,9 +150,12 @@ fn scripted_call_limit_counts_skips_across_crews_not_per_crew() {
             serde_json::to_value(s.execute(Command::Fingerprint {}).unwrap()).unwrap()
         };
         let fingerprint = fp(&mut s);
+        let allocations = ALLOCATIONS.get();
         let result = s.execute(Command::Step { ticks: 1 });
         if n == 32 {
             result.unwrap();
+            // Inline: 992 skips and 32 loads on the caller's thread.
+            assert_eq!(ALLOCATIONS.get(), allocations);
             assert_eq!(trial(&mut s).tick, 1);
             assert_eq!(
                 trial(&mut s).supply.as_ref().unwrap().requests[31].unclaimed,
