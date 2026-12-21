@@ -951,6 +951,14 @@ fn terrace_rim_retry_only_shortens_a_visible_join_to_the_same_landing() {
         ),
         // The shorter projection is blocked by the same house.
         (-18, json!([[-18, -9], [-15, -15]]), [-18., -9.]),
+        // 5.6 m along this elbow fits twice the 3.75 m saved.
+        // But the doorstep shifts 0.46 m down the new diagonal;
+        // that and the approach reserve exceed half the slack.
+        (
+            -17,
+            json!([[-17, -9], [-17, -10.6], [-13, -10.6]]),
+            [-17., -9.],
+        ),
         // 7-24-25: a tie does not replace the straight portal retry.
         (-33, json!([[-33, -9], [-33, -18], [-32, -16]]), [-33., -9.]),
     ] {
@@ -1022,6 +1030,33 @@ fn terrace_rim_retry_keeps_the_other_crate_on_the_way_to_the_stair() {
         assert_eq!(end["agents"][0]["arrived_at"], a_tick);
         assert_eq!(end["agents"][1]["arrived_at"], b_tick);
     }
+}
+
+#[test]
+fn terrace_rim_retry_preserves_a_second_contact_with_the_same_feeder() {
+    // h serves the stair but returns to the full retry at x=-21.
+    // Joining h at [-26,-19] instead drops that second junction:
+    // c must then go around the bend, taking 1,759 ticks instead of 1,278.
+    let mut s = Session::default();
+    let mut map = automatic_shelf();
+    let plan = &mut map["plan"];
+    plan["terrace"]["stair_x"] = json!(-36);
+    plan["sites"]["south"]["center"] = json!([-36, 9]);
+    plan["sites"]["shelf"]["size"] = json!([2, 4]);
+    plan["sites"]["c"] = json!({"center":[-25,-13],"size":[2,1],"door":"east","door_angle":90});
+    plan["roads"]["h"] =
+        json!({"level":"ground","points":[[-36,-9],[-26,-19],[-31,-10.5],[-21,-10.5],[-21,-9]]});
+    send(&mut s, map);
+    let walk = trip(json!({"between":{"from":"c","to":"south"}}), 0.4);
+    let end = super::stepped_forecast(&mut s, walk, 1800);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 1278);
+    super::near(&end["distance"], 42.6);
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"][2]["points"],
+        json!([[-8., -9.], [-36., -9.]])
+    );
 }
 
 #[test]

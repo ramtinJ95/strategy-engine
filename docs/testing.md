@@ -3467,15 +3467,26 @@ segment. A join must be visible, rim-safe, on the same level and strictly
 shorter than the straight retry. Ties keep the landing, then the first
 road in build order. Finish the full roads first so even later entrances
 compete against the same roads as before. Shorten in build order using
-only earlier roads. Keep the full road if a junction might be lost.
-If a doorstep needs a detour or could switch to a different road without
-a shared junction, keep the full roads on that level.
+only earlier roads. **Existing plans can generate different roads.**
+A feeder can touch the landing and then return to the retry elsewhere.
+Check every segment, including later roads. Keep the full retry if the
+part being removed might contain a junction, unless earlier pavement
+already covers it. In the [returning feeder test](../tests/terrain/turn.rs),
+this keeps `c`'s 42.6 m trip at tick 1,278 instead of 1,759.
 
-**Extra walking must not exceed pavement saved.** Measure from the road
-start to the chosen landing, not the whole delivery. For a direct retry
+**Extra walking must not exceed pavement saved.** For a direct retry
 of length D, a join of length J and a walk of length F along existing
-roads to the landing, require `J + F - D <= D - J`. This limits the
-detour, not the travel time of every other trip through that junction.
+roads to the landing, require `J + F - D <= D - J`. With no lost junctions
+a shortest path can replace that stretch at most once.
+
+A door can still move along the retry. Reserve half the unused allowance
+`2(D - J) - F` for each end of a trip. Charge the change in distance
+along the retry, the increase in approach length and up to 0.75 m for
+the door swing. If either projection needs a detour, changes roads away
+from a shared junction or exceeds its allowance, keep the full roads
+on that level. This bounds the extra route length for **any** door pair
+or door to landing by the total new pavement saved on the plan. It is
+a horizontal centre-line distance bound, not a guarantee about ticks or traffic.
 
 - The oblique join at `[-17,-12]` saves only 0.513 m (`10 - √90`)
   but adds 2.649 m (`√90 + √10 - 10`). Build the full 10 m instead.
@@ -3499,7 +3510,7 @@ cargo test --locked --test terrain terrace_rim_retry_
 
 On the eight-house shelf, expect five 24 m links and three 6 m links
 without overlap: at most eight routers, ten solves, seven feeder checks
-and 467 point-to-segment projections during generation. The two-house
+and 416 point-to-segment projections during generation. The two-house
 tie needs two routers, three solves, no feeder checks and 32 projections.
 
 Each retry landing classifies an earlier stroke at most once. Record
@@ -6239,7 +6250,7 @@ or normal engine builds. The movement test uses the serial schedule.
 | Town with a blocked bakery approach | 1,000 footprint clips |
 | Same town, no pinned roads, generate the network | 4,000,000 clips |
 | 96 entrances behind one 380 m wall | 400,000 clips |
-| [Eight shelf entrances with rim retries](#retry-a-terrace-landing) | 8 routers, 10 solves, 7 feeder checks, 467 projections |
+| [Eight shelf entrances with rim retries](#retry-a-terrace-landing) | 8 routers, 10 solves, 7 feeder checks, 416 projections |
 | Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
 | Regroup 1–4 disjoint lanes | 0, 1, 3 and 6 checks respectively |
 | Regroup 256 lanes on 256 separate or 128 shared streets | 8,192 endpoint comparisons and corridor checks combined |

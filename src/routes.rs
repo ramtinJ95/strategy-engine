@@ -684,10 +684,58 @@ fn mark_feeders(
     }
 }
 
+// Only claim coverage we can prove in one pass: a chain of straight
+// rim strokes already built outwards from the landing.
+fn paved(mut from: DVec2, to: DVec2, earlier: &[&[DVec2]]) -> bool {
+    if from.y != to.y {
+        return false;
+    }
+    for p in earlier.iter().flat_map(|r| r.windows(2)) {
+        if p[0].y == from.y && p[1].y == from.y && Bounds::segment(p[0], p[1]).contains(from) {
+            if Bounds::segment(p[0], p[1]).contains(to) {
+                return true;
+            }
+            from.x = if from.x < to.x {
+                p[0].x.max(p[1].x)
+            } else {
+                p[0].x.min(p[1].x)
+            };
+        }
+    }
+    false
+}
+
+// The ends stay connected. A segment leaving one end cannot meet
+// the interior again unless it runs back along the missing stretch.
+// Check *segments*, not roads: even the chosen feeder can return.
+fn risks_junction(a: DVec2, b: DVec2, p: &[DVec2]) -> bool {
+    use crate::network::EPS;
+    if !Bounds::segment(a, b)
+        .expanded(EPS)
+        .overlaps(Bounds::segment(p[0], p[1]))
+    {
+        return false;
+    }
+    for (end, other) in [(a, b), (b, a)] {
+        if let Some(i) = p.iter().position(|&q| q == end) {
+            let u = other - end;
+            let v = p[1 - i] - end;
+            return u.dot(v) > 0. && u.perp_dot(v).abs() <= EPS * u.length().max(v.length());
+        }
+    }
+    true
+}
+
 // connect() chooses the nearest visible projection when it can.
-// Keep every door on its old stroke or junction. If either approach
-// needs a detour, keep the full roads rather than run another search.
-fn same_approaches(world: &World, level: &str, old: &[&[DVec2]], new: &[&[DVec2]]) -> bool {
+// Even with every junction intact a door can switch roads. Decline
+// detours and only allow movement along the same changed retry.
+fn same_approaches(
+    world: &World,
+    level: &str,
+    old: &[&[DVec2]],
+    new: &[&[DVec2]],
+    allowances: &[(usize, f64)],
+) -> bool {
     let graph = Visibility::new(world, SETBACK, 0., level);
     world
         .sites
@@ -695,14 +743,23 @@ fn same_approaches(world: &World, level: &str, old: &[&[DVec2]], new: &[&[DVec2]
         .filter(|s| !s.disconnected && s.owner() == level)
         .filter_map(|s| s.entrance())
         .all(|(_, start)| {
-            let a = nearest(start, old).unwrap().next;
-            let b = nearest(start, new).unwrap().next;
-            !graph.blocked(start, a)
-                && !graph.blocked(start, b)
-                && old
-                    .iter()
-                    .zip(new)
-                    .any(|(r, s)| contact(r, a).is_some() && contact(s, b).is_some())
+            let a = nearest(start, old).unwrap();
+            let b = nearest(start, new).unwrap();
+            if graph.blocked(start, a.next) || graph.blocked(start, b.next) {
+                return false;
+            }
+            a.next == b.next
+                || allowances.iter().any(|&(i, budget)| {
+                    let (Some(before), Some(after)) =
+                        (contact(old[i], a.next), contact(new[i], b.next))
+                    else {
+                        return false;
+                    };
+                    // Charge the shift along the retry and any longer approach.
+                    // Extending the straight doorstep can only shorten the diagonal.
+                    (before - after).abs() + b.distance - a.distance + (DOOR_LANDING - SETBACK)
+                        <= budget
+                })
         })
 }
 
@@ -735,7 +792,19 @@ fn shorten_retries(
         .collect();
     let mut roads = old.clone();
     let mut feeders = BTreeMap::new();
-    let mut changed = false;
+    let mut allowances = Vec::new();
+    // Same-level through-links also take junctions in their interiors.
+    // Grades and flights meet this level only at a pinned portal.
+    let crossings: Vec<_> = if level == GROUND {
+        world
+            .terrace
+            .iter()
+            .map(|t| t.landings())
+            .chain(world.spans.keys().map(|id| world.spans.links(id).ground))
+            .collect()
+    } else {
+        vec![world.spans.links(level).upper]
+    };
     for retry in retries.iter_mut() {
         let index = authored + retry.index;
         let [start, landing] = retry.points;
@@ -744,6 +813,7 @@ fn shorten_retries(
         let direct = start.distance(landing);
         let mut price = direct;
         let mut end = landing;
+        let mut onward = 0.;
         for (&road, &feed) in roads.iter().zip(linked.iter()) {
             let Some(feed) = feed else { continue };
             for (p, at) in along(road, start) {
@@ -754,42 +824,41 @@ fn shorten_retries(
                 {
                     price = p.distance;
                     end = p.next;
+                    onward = feed.walk(at);
                 }
             }
         }
         if price == direct {
             continue;
         }
-        // Keep incidental junctions, including with roads built later.
-        // Overlapping bounds err on the side of keeping a full retry.
-        let bounds = Bounds::segment(start, landing).expanded(crate::network::EPS);
-        let at_risk = |road: &[DVec2]| {
-            road.windows(2)
-                .any(|p| bounds.overlaps(Bounds::segment(p[0], p[1])))
-                && contact(road, landing).is_none()
-                && contact(road, start).is_none()
-        };
-        let loses_crossing = if level == GROUND {
-            world.terrace.is_some_and(|t| at_risk(&t.landings()))
-                || world
-                    .spans
-                    .keys()
-                    .any(|id| at_risk(&world.spans.links(id).ground))
+        // A straight join keeps the prefix. Otherwise the entire old
+        // segment goes away. Protect even later roads and portal points.
+        let cut = if start.y == landing.y
+            && end.y == start.y
+            && Bounds::segment(start, landing).contains(end)
+        {
+            end
         } else {
-            at_risk(&world.spans.links(level).upper)
+            start
         };
-        let loses_road = roads
-            .iter()
-            .enumerate()
-            .any(|(j, r)| j != index && !matches!(linked.get(j), Some(Some(_))) && at_risk(r));
-        if loses_crossing || loses_road {
+        if !paved(landing, cut, &roads[..index])
+            && (roads
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != index)
+                .flat_map(|(_, r)| r.windows(2))
+                .any(|p| risks_junction(cut, landing, p))
+                || crossings.iter().any(|p| risks_junction(cut, landing, p)))
+        {
             continue;
         }
+        // A simple path replaces this stretch at most once. Split
+        // the unused walking budget between its two possible doors.
+        allowances.push((index, direct - price - onward / 2.));
         retry.points[1] = end;
         roads[index] = &retry.points;
-        changed = true;
     }
-    if changed && same_approaches(world, level, &old, &roads) {
+    if !allowances.is_empty() && same_approaches(world, level, &old, &roads, &allowances) {
         for retry in retries {
             generated[retry.index][1] = retry.points[1];
         }
@@ -1248,6 +1317,40 @@ thread_local! {
 }
 
 #[test]
+fn rim_retry_guard_counts_the_upper_crossing_between_its_portals() {
+    // Isolate substitution from the auction: supply a winning retry
+    // across the deck and a feeder that would bypass its middle.
+    let mut s = crate::Session::default();
+    let map = include_str!("../scenes/terrace-rim.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    s.execute(serde_json::from_str(map).unwrap()).unwrap();
+    let start = DVec2::new(-4., 0.);
+    let landing = DVec2::new(4., 0.);
+    let join = DVec2::new(1., 1.);
+    let feeder = [landing, join];
+    let points = [start, landing];
+    let mut roads = [points.to_vec()];
+    let mut retries = [Retry {
+        index: 0,
+        portal: 0,
+        points,
+    }];
+    shorten_retries(
+        &s.world,
+        "pass",
+        &[&feeder, &[landing; 2]],
+        1,
+        &mut roads,
+        &mut retries,
+        |_, _| true,
+    );
+    // Neither end of the upper crossing touches the retry, but [0,0] does.
+    assert_eq!(roads[0], points);
+}
+
+#[test]
 fn rim_retries_share_the_unchanged_road_set() {
     // All starts are at z=-9. The nearest portal to the four eastern
     // starts is x=-5, but reaching it would run along the rim. They
@@ -1284,7 +1387,7 @@ fn rim_retries_share_the_unchanged_road_set() {
             ][..],
             10,    // Eight first attempts and two shorter joins.
             1..=7, // One landing: classify each earlier stroke at most once.
-            467,   // Including feeder walks and both doorstep projections.
+            416,   // Including feeder walks and both doorstep projections.
         ),
         // At x=-9 the new road and the rejected portal are both 4 m
         // away. Generated roads precede portals, so the retry must expire.
