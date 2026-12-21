@@ -341,6 +341,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Align crossing and resident error wording for invalid command lines, or document deliberate differences
 - [ ] Derive the 0.22 m centre offset and the two ore deliveries at ticks 2,551 and 3,151 by hand, not just from replay pins
 - [ ] Verify the crossing plan fingerprint against the assembled pages if accepting packages without a trusted import receipt; the revision checks integrity, not authenticity
+- [ ] Close the check-then-open window in the four regular-file readers (fixtures, slots, region identity and crossing): open with `O_NONBLOCK | O_NOFOLLOW` and check the opened file
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)

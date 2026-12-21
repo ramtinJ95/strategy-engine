@@ -2722,12 +2722,30 @@ fails on its next load. This checks integrity, not authenticity. A writer
 who replaces both file and receipt can also replace the plan fingerprint;
 open does not reconstruct the plan from every page to verify it.
 
-Use regular files, not symlinks or pipes. Import validates the source,
-writes and syncs a temporary file beside the destination, then publishes
-it without replacing an existing file. Open rejects non-regular or oversized
-packages with `expected regular crossing package up to 1114124 bytes`.
+Use regular files. Like the fixture reader, import and open now refuse
+symlinks, even to regular files. A non-regular source fails with
+`expected regular crossing source`; a non-regular or oversized package
+fails with `expected regular crossing package up to 1114124 bytes`.
+A short header, index or cold page read returns `truncated crossing package`.
+Extra or missing page bytes at open give `wrong crossing package length`.
 The directory must list distinct 48 m cells in key order within the 8 × 8
-grid, with lower bounds no greater than upper bounds on each axis.
+grid, with lower bounds no greater than upper bounds on each axis. Otherwise
+open returns `invalid crossing page directory`.
+
+After validation, import reserves `NAME.staging` beside `NAME` with
+exclusive creation and normal file permissions. It writes and syncs the
+complete file before hard-linking it to `NAME`, then removes the staging
+name. The filesystem must support hard links: a link error is returned,
+never retried with a replacing rename. Cleanup cannot mask a write, sync
+or link error. No directory sync or power-loss recovery is promised.
+
+Neither name may exist, even as a dangling symlink. An occupied destination
+or staging name gives `File exists (os error 17)` on macOS. A concurrent
+import or a crash can leave `NAME.staging` occupied. There is no retry;
+verify that no import is active before removing an abandoned staging file.
+An empty path or missing parent gives `No such file or directory (os error 2)`;
+a non-writable parent gives `Permission denied (os error 13)` for an
+unprivileged user.
 
 This read-only format accepts one `map` followed only by `road` commands:
 one east–west dry span with optional stairs, no relief, water, terraces,

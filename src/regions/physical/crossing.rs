@@ -289,6 +289,10 @@ impl<'a> Reads<'a> for &mut Map<'a> {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::traffic::allocations::ALLOCATIONS;
@@ -303,10 +307,10 @@ mod tests {
         format!("{map}\n{roads}")
     }
 
-    fn crossing(input: &str) -> (tempfile::TempDir, CrossingStream) {
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("source");
-        let package = dir.path().join("package");
+    fn crossing(input: &str) -> (common::TempDir, CrossingStream) {
+        let dir = common::TempDir::new("stair-trial");
+        let source = dir.0.join("source");
+        let package = dir.0.join("package");
         std::fs::write(&source, input).unwrap();
         let receipt = import_crossing(&source, &package).unwrap();
         (dir, CrossingStream::open(&package, &receipt).unwrap())
@@ -346,6 +350,7 @@ mod tests {
             (&mut reader).sweep(cast).unwrap_err(),
             "physical sweep exceeds contact budget"
         );
+        assert_eq!(reader.cost.contacts, 4096);
     }
 
     #[test]

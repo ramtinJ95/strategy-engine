@@ -246,6 +246,103 @@ fn seventeenth_directed_leg_cannot_replace_the_first_sixteen() {
 
 #[cfg(unix)]
 #[test]
+fn existing_destinations_and_staging_files_are_never_replaced() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = Dir::new();
+    let input = dir.0.join("source");
+    let path = dir.0.join("package");
+    let staging = dir.0.join("package.staging");
+    fs::write(&input, source()).unwrap();
+    let refuse = || {
+        assert_eq!(
+            import_crossing(&input, &path).unwrap_err(),
+            "File exists (os error 17)"
+        );
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    };
+
+    fs::write(&path, b"old").unwrap();
+    refuse();
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    refuse();
+    fs::remove_dir(&path).unwrap();
+    symlink("missing", &path).unwrap();
+    refuse();
+    assert_eq!(fs::read_link(&path).unwrap(), PathBuf::from("missing"));
+    fs::remove_file(&path).unwrap();
+
+    fs::write(&staging, b"busy").unwrap();
+    refuse();
+    assert_eq!(fs::read(&staging).unwrap(), b"busy");
+    fs::remove_file(&staging).unwrap();
+    import_crossing(&input, &path).unwrap();
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    let mode = |p| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), mode(&input));
+}
+
+#[cfg(unix)]
+#[test]
+fn destination_errors_match_exclusive_creation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Dir::new();
+    let input = dir.0.join("source");
+    fs::write(&input, source()).unwrap();
+    let locked = dir.0.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    for path in [
+        PathBuf::new(),
+        PathBuf::from("/"),
+        dir.0.join("missing/out"),
+        locked.join("out"),
+    ] {
+        match fs::File::create_new(&path) {
+            Err(original) => assert_eq!(
+                import_crossing(&input, &path).unwrap_err(),
+                original.to_string()
+            ),
+            // A privileged test process can write to a 0555 directory.
+            Ok(_) if path.starts_with(&locked) => fs::remove_file(path).unwrap(),
+            Ok(_) => panic!("unexpected writable destination"),
+        }
+    }
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(fs::read_dir(&locked).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_inputs_and_directory_sources_are_refused() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let revision = dir.import(&source()).unwrap();
+    let alias = dir.0.join("alias");
+    symlink("source", &alias).unwrap();
+    let output = dir.0.join("new");
+    for path in [&dir.0, &alias] {
+        assert_eq!(
+            import_crossing(path, &output).unwrap_err(),
+            "expected regular crossing source"
+        );
+    }
+    assert!(!output.exists());
+    fs::remove_file(&alias).unwrap();
+    symlink("package", &alias).unwrap();
+    assert_eq!(
+        CrossingStream::open(&alias, &revision).err().unwrap(),
+        PACKAGE_ERROR
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn fifo_without_a_writer_is_rejected_before_open() {
     use std::{sync::mpsc, time::Duration};
 
@@ -260,14 +357,20 @@ fn fifo_without_a_writer_is_rejected_before_open() {
     );
     // Bound the open itself, not the time to launch another engine.
     let (tx, rx) = mpsc::channel();
+    let output = dir.0.join("new");
     std::thread::spawn(move || {
         tx.send(CrossingStream::open(&fifo, &"0".repeat(64)).err())
             .unwrap();
+        tx.send(import_crossing(&fifo, &output).err()).unwrap();
     });
     let error = rx
         .recv_timeout(Duration::from_secs(5))
         .expect("crossing open blocked on a FIFO");
     assert_eq!(error.as_deref(), Some(PACKAGE_ERROR));
+    let error = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("import blocked on a FIFO");
+    assert_eq!(error.as_deref(), Some("expected regular crossing source"));
 }
 
 const PACKAGE_ERROR: &str = "expected regular crossing package up to 1114124 bytes";
@@ -280,6 +383,8 @@ fn package_must_end_at_the_last_page() {
     let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
     let refusal = || CrossingStream::open(&path, &revision).err().unwrap();
     file.write_all(&[0]).unwrap();
+    assert_eq!(refusal(), "wrong crossing package length");
+    file.set_len(1_114_124).unwrap();
     assert_eq!(refusal(), "wrong crossing package length");
     file.set_len(1_114_125).unwrap();
     assert_eq!(refusal(), PACKAGE_ERROR);
@@ -298,17 +403,19 @@ fn unsupported_plans_leave_no_file_or_sidecar() {
         reject(&format!("{running}\n{ROADS}"), "progression"),
         "environment progression is not supported"
     );
+    let water = json!({"spillway":{"id":1,"at":[0,0],"release_lps":60},"runoff_mm_day":2});
+    running["plan"]["hydrology"] = water.clone();
+    assert_eq!(
+        reject(&running.to_string(), "progression"),
+        "environment progression is not supported"
+    );
     for (pointer, value, reason) in [
         (
             "relief",
             json!({"seed":2,"peak":4,"half_pass":10}),
             "relief",
         ),
-        (
-            "hydrology",
-            json!({"spillway":{"id":1,"at":[0,0],"release_lps":60},"runoff_mm_day":2}),
-            "water",
-        ),
+        ("hydrology", water, "water"),
         (
             "terrace",
             json!({"edge_z":-3,"stair_x":2,"steps":16}),

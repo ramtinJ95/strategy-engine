@@ -11,8 +11,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::File,
-    io::{Read, Seek, SeekFrom, Write},
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -234,17 +234,26 @@ pub(super) fn write(source: &Path, path: &Path) -> Result<String> {
     if index.len() > INDEX_BYTES {
         return Err("crossing index exceeds 64 KiB".into());
     }
-    // Stage alongside the destination. Drop cleans up without replacing
-    // the original write or sync error; publication must not clobber.
-    let mut file =
-        tempfile::NamedTempFile::new_in(path.parent().ok_or("missing crossing destination")?)?;
-    file.write_all(MAGIC)?;
-    file.write_all(&(index.len() as u32).to_le_bytes())?;
-    file.write_all(&index)?;
-    file.write_all(&data)?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(path).map_err(|e| e.error)?;
+    publish(path, |file| {
+        file.write_all(MAGIC)?;
+        file.write_all(&(index.len() as u32).to_le_bytes())?;
+        file.write_all(&index)?;
+        file.write_all(&data)
+    })?;
     Ok(receipt(&index))
+}
+
+// Reserve a sibling exclusively. Never reclaim a concurrent or abandoned
+// import's staging file. Unlike rename, hard_link cannot replace a winner.
+fn publish(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let staging = path.with_added_extension("staging");
+    let mut file = File::create_new(&staging)?;
+    let result = write(&mut file)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::hard_link(&staging, path));
+    drop(file);
+    // Always try to remove our name, preserving any earlier error.
+    result.and(fs::remove_file(staging))
 }
 
 impl Header {
@@ -361,13 +370,65 @@ impl Page {
     }
 }
 
+#[test]
+fn failed_write_never_publishes_or_masks_the_original_error() {
+    let dir = super::common::TempDir::new("crossing-write");
+    let path = dir.0.join("package");
+    for lose_staging in [false, true] {
+        let error = publish(&path, |file| {
+            file.write_all(MAGIC)?;
+            assert!(!path.try_exists()?);
+            // Also force a cleanup error without leaving a file behind.
+            if lose_staging {
+                fs::remove_file(dir.0.join("package.staging"))?;
+            }
+            Err(io::Error::other("write failed"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "write failed");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_sync_never_publishes() {
+    use std::os::fd::OwnedFd;
+
+    let dir = super::common::TempDir::new("crossing-sync");
+    let path = dir.0.join("package");
+    // Pipes reject fsync. Leave the staging name intact: publishing it
+    // before sync would succeed, even though the sync itself fails.
+    let (_reader, writer) = io::pipe().unwrap();
+    let pipe = File::from(OwnedFd::from(writer));
+    let expected = pipe.sync_all().unwrap_err();
+    let error = publish(&path, |file| {
+        file.write_all(MAGIC)?;
+        *file = pipe;
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(error.raw_os_error(), expected.raw_os_error());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn non_eof_read_errors_are_preserved() {
+    let dir = super::common::TempDir::new("crossing-read");
+    let mut write_only = File::create(dir.0.join("package")).unwrap();
+    let expected = write_only.read_exact(&mut [0]).unwrap_err();
+    assert_ne!(expected.kind(), io::ErrorKind::UnexpectedEof);
+    let error = read(&mut write_only, &mut [0]).unwrap_err();
+    assert_eq!(error.to_string(), expected.to_string());
+}
+
 // Supply a matching revision for each malformed directory so rejection
 // tests the directory itself, not the integrity check.
 #[test]
 fn malformed_page_directories_are_rejected_at_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("source");
-    let file = dir.path().join("package");
+    let dir = super::common::TempDir::new("crossing-directory");
+    let source = dir.0.join("source");
+    let file = dir.0.join("package");
     std::fs::write(&source, super::tests::ridge()).unwrap();
     write(&source, &file).unwrap();
     let data = std::fs::read(&file).unwrap();
@@ -375,6 +436,7 @@ fn malformed_page_directories_are_rejected_at_open() {
     for (field, invalid) in [
         ("/pages/1/key", serde_json::json!([3, 3])),
         ("/pages/1/key", serde_json::json!([2, 4])),
+        ("/pages/0/key", serde_json::json!([-1, 3])),
         ("/pages/3/key", serde_json::json!([8, 4])),
         ("/pages/0/bounds/0/1", serde_json::json!(500)),
     ] {
