@@ -8,6 +8,8 @@ use std::{
 };
 
 pub(crate) const ROAD_RADIUS: f64 = 1.0;
+pub(crate) const CART_WIDTH: f64 = 1.2;
+pub(crate) const MAX_CART_POINTS: usize = 32;
 pub(crate) const PATH_RADIUS: f64 = 0.5;
 pub(crate) const DOOR_LANDING: f64 = 1.5;
 const SETBACK: f64 = PATH_RADIUS + 0.25;
@@ -25,9 +27,12 @@ pub enum Road {
         #[schemars(with = "Vec<[f64; 2]>")]
         points: Vec<DVec2>,
     },
-    /// One straight ground stroke fitted to relief, including any retained fill.
+    /// A ground ribbon fitted to relief, including any retained fill.
     Native {
         native_width: f64,
+        /// Older two-point foot roads only promised body clearance.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cart: bool,
         #[schemars(with = "Vec<[f64; 2]>")]
         points: Vec<DVec2>,
     },
@@ -51,13 +56,15 @@ impl Road {
         }
     }
 
-    // A native road is one straight segment. Both endpoints of a ground
-    // leg must lie on it, including projections and cuts at junctions.
+    // Both endpoints must lie on the SAME segment. A plain shortcut
+    // joining different arms of a bend does not inherit the hill profile.
     pub(crate) fn native_leg(&self, a: DVec2, b: DVec2) -> bool {
         matches!(self, Self::Native { .. })
-            && [a, b]
-                .into_iter()
-                .all(|p| project(p, self).distance <= crate::network::EPS)
+            && self.windows(2).any(|segment| {
+                [a, b]
+                    .into_iter()
+                    .all(|p| project(p, segment).distance <= crate::network::EPS)
+            })
     }
 }
 

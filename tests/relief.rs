@@ -29,6 +29,48 @@ fn height(s: &Session, x: f64, z: f64) -> f64 {
 
 const HILL: &str = include_str!("../scenes/hill-road.jsonl");
 
+const CART: &str = include_str!("../scenes/cart-road.jsonl");
+
+#[test]
+fn loaded_carrier_follows_cart_bends_to_the_forecast_arrival() {
+    let mut s = Session::default();
+    let mut scene = CART
+        .lines()
+        .map(|line| send(&mut s, serde_json::from_str(line).unwrap()));
+    let [_, _, forecast, start] = std::array::from_fn(|_| scene.next().unwrap());
+    assert_eq!(start["lanes"][0]["forecast"]["points"], forecast["points"]);
+    let uphill = send(&mut s, json!({"op":"step","ticks":800}));
+    assert_eq!(uphill["lanes"][0]["manifest"]["carried"], 1);
+    let [x, y, z]: [f64; 3] =
+        serde_json::from_value(uphill["agents"][0]["position"].clone()).unwrap();
+    let lift = forecast["points"][0][1].as_f64().unwrap();
+    assert!(y > lift + 0.7 && (y - lift - height(&s, x, z)).abs() < 1e-6);
+    let ticks = forecast["tick"].as_u64().unwrap();
+    let arrival = send(&mut s, json!({"op":"step","ticks":ticks - 800}));
+    assert_eq!(arrival["agents"][0]["arrived_at"], ticks);
+    assert_eq!(arrival["supply"]["requests"][0]["delivered"], 1);
+}
+
+#[test]
+fn a_level_shortcut_over_the_crest_is_too_steep_for_a_cart() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"relief","plan":{"seed":73,"side":192,"peak":1.96,"half_pass":10}}),
+    );
+    // Both endpoints are at zero. The full ribbon clears the hill on foot.
+    let points = [[7., 8.], [98., 8.]];
+    send(
+        &mut s,
+        json!({"op":"native_road","id":"ridge","native_width":1.2,"points":points}),
+    );
+    let road = json!({"op":"road","id":"ridge","level":"native","points":points});
+    let error = s
+        .execute(serde_json::from_value(road).unwrap())
+        .unwrap_err();
+    assert!(error.contains("grade"));
+}
+
 #[test]
 fn native_road_itinerary_forecast_and_lane() {
     let mut s = Session::default();
