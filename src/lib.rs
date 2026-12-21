@@ -1276,7 +1276,8 @@ impl World {
 
 /// What an edit invalidates once committed: every edit ends the running
 /// trial; a replaced map also drops the road closure and replaced ground
-/// drops the worn paths painted on it.
+/// drops the worn paths painted on it. A road bed is ground: placing,
+/// replacing or removing one re-digs the land, so it drops wear too.
 #[derive(Clone, Copy)]
 struct Settle {
     closure: bool,
@@ -1285,18 +1286,18 @@ struct Settle {
 
 impl Settle {
     /// `None` for commands that are not edits of the world.
-    fn of(command: &Command) -> Option<Self> {
+    fn of(command: &Command, world: &World) -> Option<Self> {
+        let bed = |id: &str| world.roads.get(id).is_some_and(Road::shapes_ground);
         let (closure, wear) = match command {
             Command::Generate { .. } | Command::Map { .. } | Command::Reset {} => (true, true),
             Command::Relief { .. } | Command::Terrain { .. } => (false, true),
+            Command::Road { id, earthwork, .. } => (false, earthwork.is_some() || bed(id)),
+            Command::NativeRoad { id, .. } | Command::Remove { id } => (false, bed(id)),
             Command::Hydrology { .. }
             | Command::MoveStairs { .. }
-            | Command::Road { .. }
-            | Command::NativeRoad { .. }
             | Command::Wall { .. }
             | Command::Site { .. }
             | Command::Vary { .. }
-            | Command::Remove { .. }
             | Command::ClearMotion {} => (false, false),
             _ => return None,
         };
@@ -1366,7 +1367,7 @@ impl Session {
     /// what it invalidates (closure, wear, the running trial), so a refused
     /// command leaves the whole session exactly as it was.
     pub(crate) fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
-        let Some(settle) = Settle::of(&command) else {
+        let Some(settle) = Settle::of(&command, &self.world) else {
             return self.apply_edit(command);
         };
         let generated = matches!(command, Command::Generate { .. });
