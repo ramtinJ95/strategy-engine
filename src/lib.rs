@@ -873,7 +873,10 @@ impl World {
 
     fn remove(&mut self, id: &str) -> Result<(), String> {
         self.check_gate_road(id)?;
-        if self.sites.remove(id).is_none() && self.roads.remove(id).is_none() {
+        if self.sites.contains_key(id) {
+            return self.edit_site(id.to_owned(), None);
+        }
+        if self.roads.remove(id).is_none() {
             return Err("unknown id".into());
         }
         Ok(())
@@ -881,7 +884,44 @@ impl World {
 
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
         let placed = self.replacement(&id, site)?;
-        self.sites.insert(id, placed);
+        self.edit_site(id, Some(placed))
+    }
+
+    fn defended(&self) -> bool {
+        self.sites.values().any(|site| site.defence())
+    }
+
+    fn edit_site(&mut self, id: String, placed: Option<PlacedSite>) -> Result<(), String> {
+        // Plain layouts keep the in-place edit: no clone or path solves.
+        let stage = placed.as_ref().is_some_and(|s| s.defence()) || self.defended();
+        let mut next = stage.then(|| self.clone());
+        let sites = &mut next.as_mut().unwrap_or(self).sites;
+        if let Some(site) = placed {
+            sites.insert(id, site);
+        } else {
+            sites.remove(&id);
+        }
+        if let Some(next) = next {
+            self.commit_sites(next)?;
+        }
+        Ok(())
+    }
+
+    // Validate the complete candidate, never the transient order of sites
+    // in a map or the individual panels of a wall.
+    fn commit_sites(&mut self, next: Self) -> Result<(), String> {
+        self.check_wall_access(&next)?;
+        *self = next;
+        Ok(())
+    }
+
+    fn replace_layout(&mut self, next: Self) -> Result<(), String> {
+        // A fresh plain map does not inherit the previous map's walls,
+        // even when a recipe reuses names such as "bakery".
+        if next.defended() {
+            return self.commit_sites(next);
+        }
+        *self = next;
         Ok(())
     }
 
@@ -1219,7 +1259,7 @@ impl Session {
         let world = &mut self.world;
         match command {
             Command::Generate { recipe } => {
-                *world = recipe.build()?;
+                world.replace_layout(recipe.build()?)?;
                 self.closed_road = None;
                 self.clear_wear();
                 self.end_trial();
@@ -1262,7 +1302,7 @@ impl Session {
                         .map_err(|e| format!("site {id}: {e}"))?;
                     next.world.sites.insert(id, placed);
                 }
-                *world = next.world;
+                world.replace_layout(next.world)?;
                 self.closed_road = None;
             }
             Command::SetTime { minute } => {
@@ -1345,7 +1385,7 @@ impl Session {
                 if let (Some(old), Some(trial)) = (world.sites.get(&id), &self.trial) {
                     trial.check_destination_move(&id, old.center, placed.center)?;
                 }
-                world.sites.insert(id, placed);
+                world.edit_site(id, Some(placed))?;
             }
             Command::Vary { id, seed } => {
                 let mut site = world.sites.get(&id).ok_or("unknown site")?.plan.clone();
