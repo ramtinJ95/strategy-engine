@@ -1157,6 +1157,7 @@ Separate passing benchmarks are not a substitute.
 **Progress**
 
 - [x] [Replay the resident readiness reference](testing.md#run-the-readiness-reference-replay): deliver four bread by tick 12,610 while the timber convoy is still on the road (#130)
+- [x] [Profile the readiness delivery from two cameras](testing.md#profile-the-readiness-delivery-from-two-cameras) and compare town and road redraws through tick 12,610 (#225)
 - [x] Match all 16,380 active tickets after a fresh journal replay at tick 360 of the [readiness reference](testing.md#run-the-readiness-reference-replay), even after the custody ring wraps (#143)
 - [x] Assert `trace.events` (sequences 16,376..=16,391) and `trace.requests` in the fresh readiness replay check at tick 360; `check()` requests `limit: 16` and reads neither (#157)
 - [x] Unit-test `custody_trace` `active` order where a lower-numbered resident holds a higher-numbered request (#157)
