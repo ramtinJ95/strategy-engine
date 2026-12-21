@@ -85,10 +85,10 @@ fn lip_wall_and_native_toe_share_the_rendered_faces() {
     let east = 1.3618943691253662;
     let ne_rail = east + (2.35 - east) / 8.;
     assert!((height(&s, 95.5, -95.5) - (1.283536434173584 + ne_rail) / 2.).abs() < 1e-12);
-    for (x, y, z, yaw) in [
-        (96., 2.35, -87., 0),
-        (97., 1.5, -87., 90),
-        (96., outside, -96.5, 0),
+    for (x, y, z, yaw, face_y) in [
+        (96., 2.35, -87., 0, f64::from(2.35_f32)),
+        (97., 1.5, -87., 90, 1.5),
+        (96., outside, -96.5, 0, outside),
     ] {
         let pick = send(
             &mut s,
@@ -96,8 +96,15 @@ fn lip_wall_and_native_toe_share_the_rendered_faces() {
             "tilt":30,"span":12,"size":[100,100]},"pixel":[50,50]}),
         );
         assert_eq!(pick["terrain"], "relief");
-        assert_eq!(pick["ground"], json!([x, z]));
-        assert!((pick["elevation"].as_f64().unwrap() - y).abs() < 1e-6);
+        // The lip rounds down in the mesh. Allow for the 1 nm contact
+        // margin, but require the f64 hit to stay on the 30° centre ray.
+        let elevation = pick["elevation"].as_f64().unwrap();
+        assert!((elevation - face_y).abs() < 1e-8);
+        let along = usize::from(yaw == 0);
+        let aim = [x, z];
+        assert_eq!(pick["ground"][1 - along], aim[1 - along]);
+        let expected = aim[along] + (elevation - y) * 3_f64.sqrt();
+        assert!((pick["ground"][along].as_f64().unwrap() - expected).abs() < 1e-12);
     }
     assert_eq!(
         send(&mut s, json!({"op":"water","at":[96,-87]}))["bed_elevation"],
