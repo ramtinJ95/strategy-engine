@@ -3798,8 +3798,9 @@ compare_lamps lit --emission-fixture scenes/emission.json
 Look for a brighter rooftop tip and panes beside the doors, not a pool
 of light. In Ridge the underpass, stairs and overlying road stay dark.
 The [fixture](../scenes/emission.json) is session-wide for resident
-`capture` only. Both booleans are required; set either to false to isolate
-the other. At least one must be true. Unknown fields, duplicate keys and
+`capture` only. Both `lantern_caps` and `door_glass` are required. Set
+either to false to isolate the other. Both can be false only with the
+optional `warm_dusk` preview enabled. Unknown fields, duplicate keys and
 files over 256 bytes are errors. You cannot combine `--emission-fixture`
 with `--wear-fixture`, `--scenario` or `--support-fixture`. The library also
 rejects loading wear after emission or emission after wear. The first
@@ -3820,6 +3821,41 @@ on the CPU. At 36 m in Town, require unchanged pixels outside the masks
 and ≥50 display luma gain on at least 1,000 pane and 50 cap pixels
 (Metal at 22:00: 2,128 and 166). Check the same thresholds at 06:00 and
 18:00. At 06:01, noon and 17:59 require identical RGBA.
+
+#### Preview a warmer dusk
+
+Can you still pick out carriers in shade while the last sun warms the
+roofs? Compare the same Town queue at tick 900. Keep the camera and
+the trial fixed, and change just one setting per pair:
+
+```sh
+cargo build --locked --release
+{
+  cat scenes/town.jsonl
+  echo '{"op":"step","ticks":900}'
+  for m in 840 930 1020 1050 1079 1080 1140 1170 1320; do
+    printf '{"op":"set_time","minute":%s}\n' "$m"
+    echo '{"op":"capture","camera":{"target":[-58,-50],"target_y":1,"span":36,"yaw":-19,"tilt":45,"size":[1440,900]}}'
+  done
+} > target/dusk.jsonl
+for name in emission dusk-lit dusk-unlit; do
+  target/release/strategy-engine --emission-fixture "scenes/$name.json" < target/dusk.jsonl |
+    jq -r 'select(.result=="capture").png_base64' |
+    for time in 1400 1530 1700 1730 1759 1800 1900 1930 2200; do
+      read -r png && printf '%s' "$png" | base64 -d > "target/$time-$name.png"
+    done
+done
+```
+
+Compare `emission` with [dusk-lit](../scenes/dusk-lit.json) for colour.
+Only 14:01–17:59 changes. The proposed 17:00 linear RGB key is
+(.225, .11, .04) direct and (.19, .16, .24) ambient, interpolated from
+14:00 and back to the same 18:00 floor. Sun direction, moon and the
+ambient-only interval stay fixed. Compare `dusk-lit` with
+[dusk-unlit](../scenes/dusk-unlit.json) for lamps: identical before 18:00
+in this sequence, then lit caps and entrance panes only. The three runs
+must agree on draw counts, upload bytes and fingerprints. These are
+resident capture proposals, not approved colours or saved weather.
 
 #### Preserve the 10:00–14:00 arc
 

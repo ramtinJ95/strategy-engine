@@ -961,7 +961,14 @@ impl World {
 
 impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
-        frame.prepare(&self.world, self.trial.as_ref(), camera, floor);
+        // Resolve light once, before traffic decides which casters to submit.
+        let warm_dusk = self.emission.as_ref().is_some_and(|e| e.warm_dusk);
+        frame.prepare(self.world.environment.sample(warm_dusk));
+        match &self.trial {
+            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), false),
+            Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),
+            None => {}
+        }
     }
 
     pub fn motion(&self) -> Option<&Motion> {
