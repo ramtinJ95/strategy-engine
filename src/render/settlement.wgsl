@@ -11,12 +11,19 @@ struct Scene {
     origin: vec2f,
     // Presentation seconds, wrapped at render::MOTION_PERIOD. Never sim time.
     seconds: f32,
+    // A set bit turns off one row of render::effects::EFFECTS.
+    effects_off: u32,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var atlas: texture_2d_array<f32>;
 @group(0) @binding(4) var brush: sampler;
+
+// Whether the effect with this render::effects::EFFECTS flag is drawn.
+fn effect(flag: u32) -> bool {
+    return (scene.effects_off & flag) == 0u;
+}
 
 fn clip(projection: Projection, p: vec3f) -> vec4f {
     return vec4f((projection.columns * vec4f(p, 1.)).xyz, 1.);
@@ -625,7 +632,8 @@ fn tone_map(rgb: vec3f) -> vec3f {
     let key = lighting();
     let sun_dir = normalize(key.direction);
     var visibility = 1.;
-    if inside && any(key.direct > vec3f(0.)) {
+    // Sun shadows. Off, the shadow pass isn't encoded and its map is stale.
+    if effect(1u) && inside && any(key.direct > vec3f(0.)) {
         visibility = shadow_visibility(uv, light.z, n, sun_dir);
     }
     var rgb = s.pigment;
@@ -637,7 +645,9 @@ fn tone_map(rgb: vec3f) -> vec3f {
     let finish = s.finish_flags & 255u;
     let emitting = finish == EMISSIVE_PLAIN;
     let material = select(finish, PLAIN, emitting);
-    if material == GRASS || material == SCREE {
+    // Painted materials: terrain grain and the stroke atlas.
+    let painted = effect(2u);
+    if (material == GRASS || material == SCREE) && painted {
         let p = s.relative + vec3f(scene.origin.x, 0., scene.origin.y);
         // At regional zoom the small grass patches read as a grid.
         // Fade toward broader, rotated washes and suppress fine grain.
@@ -658,10 +668,13 @@ fn tone_map(rgb: vec3f) -> vec3f {
             rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
         }
     } else if material == WATER {
-        let surface = water(p, s.current, s.pigment.b, footprint, n);
-        rgb = surface.rgb;
-        normal = surface.normal;
-    } else if material != PLAIN {
+        // Water surface: ripples, current streaks and foam.
+        if effect(4u) {
+            let surface = water(p, s.current, s.pigment.b, footprint, n);
+            rgb = surface.rgb;
+            normal = surface.normal;
+        }
+    } else if material != PLAIN && painted {
         var m: Mapping;
         if s.finish_flags <= 255u {
             m = mapping(p, n, material);
@@ -699,7 +712,8 @@ fn tone_map(rgb: vec3f) -> vec3f {
     var lit = color * cavity * (sky + direct * key.direct);
     // Night floor red is .085; the first lit minute is above .086.
     const NIGHT_FLOOR_LIMIT = 0.086;
-    if emitting && key.ambient.r < NIGHT_FLOOR_LIMIT {
+    // Night lamps.
+    if effect(8u) && emitting && key.ambient.r < NIGHT_FLOOR_LIMIT {
         // Provisional linear swatch, not illumination of other surfaces.
         const LAMP_COLOR = vec3f(1., 0.6, 0.25);
         const LAMP_STRENGTH = 0.50;

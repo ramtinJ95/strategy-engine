@@ -2,6 +2,7 @@
 //! applied by one handler to whichever stage is shown; the sidebar, keys and
 //! `--drive` all reach it here, so a new control lands in every scene.
 use super::{GOLD, MUTED, Ui, egui};
+use crate::render::{EFFECTS, Effect, Effects, Skips};
 use crate::{Environment, Piece, Prop, Site, Trial};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -21,6 +22,8 @@ pub enum Control {
     Cutaway { id: Option<String> },
     /// Centre the shown scene's camera on one loaded site.
     Focus { id: String },
+    /// Draw or skip one presentation effect in the shown scene.
+    Effect { effect: Effect, on: bool },
 }
 
 /// A camera move a control asks of the scene that shows it. Each scene
@@ -52,12 +55,15 @@ pub(super) trait Stage {
     fn cutaway(&self) -> Option<&str>;
     fn set_selected(&mut self, id: Option<String>);
     fn set_cutaway(&mut self, id: Option<String>);
+    /// Effects this scene draws. Presentation only.
+    fn effects(&mut self) -> &mut Effects;
     fn report(&mut self, error: Option<String>);
 }
 
 /// The single handler. A refusal leaves the stage unchanged.
 pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Look>, String> {
-    if stage.busy() {
+    // Effects change only the picture, so an edit in progress can't conflict.
+    if stage.busy() && !matches!(control, Control::Effect { .. }) {
         return Err("finish the current edit first".into());
     }
     match control {
@@ -78,6 +84,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             }
             stage.set_cutaway(id);
         }
+        Control::Effect { effect, on } => stage.effects().set(effect, on),
         Control::Focus { id } => {
             let site = stage
                 .site(&id)
@@ -238,6 +245,33 @@ fn clock_heading(ui: &mut Ui, current: u16) -> impl FnOnce(&Ui, u16) + use<> {
             );
             ui.painter()
                 .set(slot, egui::Shape::galley(label.rect.min, text, GOLD));
+        }
+    }
+}
+
+/// The F8 graphics panel, identical in every scene: one switch per effect.
+pub(super) fn graphics(ui: &mut Ui, stage: &mut dyn Stage) {
+    ui.label(super::heading_text("GRAPHICS"));
+    ui.add_space(6.);
+    let effects = *stage.effects();
+    for row in &EFFECTS {
+        let mut on = effects.on(row.effect);
+        let saves = match row.skips {
+            Skips::Pass(pass) => format!("Off skips the {pass} pass"),
+            Skips::Branch => "Off skips its shader work in the camera pass".into(),
+        };
+        if ui
+            .checkbox(&mut on, row.label)
+            .on_hover_text(saves)
+            .changed()
+        {
+            run(
+                stage,
+                Control::Effect {
+                    effect: row.effect,
+                    on,
+                },
+            );
         }
     }
 }
