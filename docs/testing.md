@@ -4766,9 +4766,12 @@ insert this line before and after the edit, and again after `step`:
 {"op":"capture","camera":{"span":14,"yaw":153,"tilt":36,"target_y":1.2}}
 ```
 
-One pass over the same bounded graph predicts the loss. At most one
-block sweeps straight down, once, to the highest remaining solid or the
-ground. Side contact does not catch it; equal heights choose the smallest
+Support is authored, not inferred from contact. A block resting on the
+beam whose only parent is elsewhere stays in mid-air when the beam falls.
+One pass over the bounded graph predicts the loss. At most one block
+sweeps straight down, once, to the highest remaining solid or the ground.
+The removed post cannot obstruct the fall, even if it overlapped the beam.
+Side contact does not catch it; equal heights choose the smallest
 slot ID. Settlement is immediate. The engine rebuilds the rig once, not
 on ticks. `support` reports removed and settled slots; `without` still
 previews loss without testing whether an edit would be accepted.
@@ -4782,7 +4785,8 @@ omit it. Solo motion still has no fingerprint.
 
 `remove_support` is a fixture action, not a saved command. No slot or
 journal format changes. Repeat from the original fixture, not the parcel
-export. Refusals leave the live world and any trial untouched:
+export. A finished walker still counts as an active trial until `clear_motion`.
+Refusals leave the live world and any trial untouched:
 
 | Condition | Error |
 |---|---|
@@ -4792,7 +4796,7 @@ export. Refusals leave the live world and any trial untouched:
 | Removed or settled slot | `support group is no longer attached` |
 | More than one new fall | `cannot settle multiple support groups` |
 | A settled block’s recorded bearing would disappear or fall | `cannot wake a settled support group` |
-| Initial penetration | `fall starts inside another block` |
+| Initial penetration of a surviving block | `fall starts inside another block` |
 | Solo body in the sweep | `support fall is occupied` |
 | Any other active trial, including all traffic | `remove_support requires no active trial` |
 
