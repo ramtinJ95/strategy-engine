@@ -161,6 +161,9 @@ impl Site {
         if self.door.is_none() {
             return Err("vary requires a building or outdoor prop".into());
         }
+        if self.open_roof() {
+            return Err("cannot reroll an open hall".into());
+        }
         if let Some(c) = self.construction {
             crate::kit::kit()?.roll(self, c.archetype, seed);
             return Ok(());
