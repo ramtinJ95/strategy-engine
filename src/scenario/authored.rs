@@ -69,12 +69,12 @@ impl AuthoredSource {
         &self.source
     }
 
-    /// Minimum world X and Z in metres, not a translation of the plan.
+    /// Unvalidated minimum world X and Z in metres, not a translation of the plan.
     pub fn origin_m(&self) -> [i32; 2] {
         self.extent.origin_m
     }
 
-    /// Page counts in X and Z. Version 1 uses 48 m pages and flat dry exterior.
+    /// Unvalidated page counts in X and Z. Version 1 uses 48 m pages and flat dry exterior.
     pub fn regions(&self) -> [u32; 2] {
         self.extent.regions
     }
@@ -193,6 +193,10 @@ impl AuthoredSource {
     /// Resolve a scratch map and check placement, not render or route budgets.
     pub fn preflight(self) -> Result<AuthoredBounds, String> {
         let bounds = AuthoredBounds::new(&self.extent)?;
+        // Even an in-bounds stair leads to a shelf wider than any v1 extent.
+        if self.plan.terrace.is_some() {
+            return Err("authored source cannot contain a terrace".into());
+        }
         let mut scratch = Session::default();
         scratch.execute(Command::Map { plan: self.plan })?;
         if !bounds.fits(&scratch.world) {

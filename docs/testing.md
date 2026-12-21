@@ -168,11 +168,23 @@ Check `unsupported extent version` before `unsupported exterior generator`.
 Preflight checks both origin coordinates for 48 m alignment (`unaligned
 region origin`), then a square of 1–64 pages per axis (`invalid region
 dimensions`) and the upper corner in signed 32-bit metres (`region extent
-overflow`). The map must then pass the usual `map` checks. Keep the relief
-frame, full site parcels, resolved span footprints including banks and
-stairs, and every authored road, generated road and doorway path vertex
-inside the closed rectangle. This checks placement, not clearance, render
-overhang or assembly budgets.
+overflow`). After those checks, reject any plan terrace with
+`authored source cannot contain a terrace`. Even if its stairs fit, the
+resident shelf extends to X ±30,000 m. There is no rule yet for cutting
+that shelf into pages with a flat, dry exterior.
+
+Only then run the ordinary `map` checks in a scratch session. Finally,
+return `authored geometry outside extent` if the closed rectangle misses
+any part of the relief frame, full site parcels, resolved span footprints
+including banks and stairs, or any authored road, generated road or doorway
+path vertex. This checks placement, not clearance, render overhang or
+assembly budgets.
+
+Preflight starts no region worker. A 384 m relief bake uses the process-wide
+Rayon pool unless configured for one worker. An invalid `STRATEGY_WORKERS`
+setting can fail the scratch map. As with `inspect`, the snapshot allocates
+generated roads and paths. Storage grows with their total size, not the
+number of pages.
 
 The lodge at `[364,-2150]` belongs to page `[39,3]`. Change the origin
 to `[-1536,-1536]` and the same plan fails with `authored geometry outside
