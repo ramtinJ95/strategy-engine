@@ -172,9 +172,10 @@ pub(crate) struct Placement {
 
 impl Rotor {
     /// Ray parameter where a cast from `start` along `step` first meets
-    /// the volume this rotor sweeps as it turns: the cylinder about its
-    /// axle that holds every piece. Picking reads this volume, so a click
-    /// lands on the rotor at whatever angle it is shown.
+    /// the volume this rotor sweeps as it turns: the union of what each
+    /// piece sweeps, a cylinder about the axle spanning that piece's own
+    /// reach and length. Picking reads this volume, so a click lands on
+    /// the rotor at whatever angle it is shown and nowhere else.
     pub(crate) fn swept(
         &self,
         pieces: &[(Shape, Paint)],
@@ -182,11 +183,15 @@ impl Rotor {
         step: DVec3,
     ) -> Option<f64> {
         let (hub, axle) = (self.hub.as_dvec3(), self.axle.as_dvec3());
-        let (mut radius, mut half) = (0f64, 0f64);
+        let (o, d) = (start - hub, step);
+        let (oa, da) = (o.dot(axle), d.dot(axle));
+        let (op, dp) = (o - axle * oa, d - axle * da);
+        let mut nearest: Option<f64> = None;
         for (shape, _) in pieces {
             let Shape::Block { center, axes } = shape else {
                 continue;
             };
+            let (mut radius, mut lo, mut hi) = (0f64, f64::INFINITY, f64::NEG_INFINITY);
             for corner in 0..8 {
                 let p = (0..3).fold(center.as_dvec3() - hub, |p, k| {
                     let sign = if corner & (1 << k) == 0 { -1. } else { 1. };
@@ -194,33 +199,33 @@ impl Rotor {
                 });
                 let along = p.dot(axle);
                 radius = radius.max((p - axle * along).length());
-                half = half.max(along.abs());
+                (lo, hi) = (lo.min(along), hi.max(along));
+            }
+            let mut hits = Vec::with_capacity(4);
+            let a = dp.length_squared();
+            let b = 2. * op.dot(dp);
+            let disc = b * b - 4. * a * (op.length_squared() - radius * radius);
+            if a > 0. && disc >= 0. {
+                hits.extend(
+                    [-1., 1.]
+                        .map(|s| (-b + s * disc.sqrt()) / (2. * a))
+                        .into_iter()
+                        .filter(|t| (lo..=hi).contains(&(oa + t * da))),
+                );
+            }
+            if da != 0. {
+                hits.extend(
+                    [lo, hi]
+                        .map(|s| (s - oa) / da)
+                        .into_iter()
+                        .filter(|t| (op + dp * *t).length() <= radius),
+                );
+            }
+            for t in hits.into_iter().filter(|t| *t >= 0.) {
+                nearest = Some(nearest.map_or(t, |n| n.min(t)));
             }
         }
-        let (o, d) = (start - hub, step);
-        let (oa, da) = (o.dot(axle), d.dot(axle));
-        let (op, dp) = (o - axle * oa, d - axle * da);
-        let mut hits = Vec::with_capacity(4);
-        let a = dp.length_squared();
-        let b = 2. * op.dot(dp);
-        let disc = b * b - 4. * a * (op.length_squared() - radius * radius);
-        if a > 0. && disc >= 0. {
-            hits.extend(
-                [-1., 1.]
-                    .map(|s| (-b + s * disc.sqrt()) / (2. * a))
-                    .into_iter()
-                    .filter(|t| (oa + t * da).abs() <= half),
-            );
-        }
-        if da != 0. {
-            hits.extend(
-                [-half, half]
-                    .map(|s| (s - oa) / da)
-                    .into_iter()
-                    .filter(|t| (op + dp * *t).length() <= radius),
-            );
-        }
-        hits.into_iter().filter(|t| *t >= 0.).min_by(f64::total_cmp)
+        nearest
     }
 }
 
@@ -306,18 +311,18 @@ impl Model {
         self.shift(0, offset);
     }
 
-    // Move the pieces from `start` on, with the rotors and placements
-    // they belong to.
+    // Move the pieces from `start` on, with any rotor or placement built
+    // from them.
     fn shift(&mut self, start: usize, offset: Vec3) {
-        for rotor in self.rotors.iter_mut().filter(|r| r.pieces.start >= start) {
-            rotor.hub += offset;
+        for rotor in &mut self.rotors {
+            if rotor.pieces.start >= start {
+                rotor.hub += offset;
+            }
         }
-        for placement in self
-            .placements
-            .iter_mut()
-            .filter(|p| p.pieces.start >= start)
-        {
-            placement.center += offset;
+        for placement in &mut self.placements {
+            if placement.pieces.start >= start {
+                placement.center += offset;
+            }
         }
         for (piece, _) in &mut self.pieces[start..] {
             match piece {

@@ -2061,5 +2061,25 @@ mod tests {
                 "step {step}"
             );
         }
+
+        // A view down past the wheel onto the bank under it, where only
+        // the axle runs as far along as the ray passes: the click is the
+        // ground, not the mill.
+        let camera = Camera {
+            target: [-5., 6.],
+            target_y: 0.,
+            yaw: 0.,
+            tilt: Some(30.),
+            span: 6.,
+            size: [916, 740],
+        }
+        .resolve()
+        .unwrap();
+        let (_, cast, _, _) = camera.terrain(&world, glam::Vec2::new(458., 610.), None);
+        let id = "plot2".to_owned();
+        assert_eq!(
+            Mesh::pick_sites([(&id, mill)].into_iter(), cast, None),
+            None
+        );
     }
 }
