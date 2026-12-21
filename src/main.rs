@@ -700,7 +700,7 @@ mod tests {
     #[test]
     fn invalid_query_arguments_keep_the_decode_error() {
         // Literal --regions diagnostics from ce48ab3, with the op list extended by #167.
-        const OBJECT: &str = "unknown variant `fingerprint`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `travel`, `step`, `probe`, `route` at line 1 column 19";
+        const OBJECT: &str = "unknown variant `fingerprint`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `travel`, `step`, `traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census`, `clear_motion`, `probe`, `route` at line 1 column 19";
         const ARRAY: &str = "invalid type: sequence, expected a streamed action at line 1 column 0";
         const TAG_LAST: &str = "recursion limit exceeded at line 1 column 132";
         for (line, expected) in [

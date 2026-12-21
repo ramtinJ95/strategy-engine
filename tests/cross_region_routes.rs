@@ -595,7 +595,7 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
         let expected = [
             "invalid type: string \"bad\", expected route points at line 1 column 38",
             "invalid type: string \"bad\", expected u32",
-            "unknown variant `traffic`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `travel`, `step`, `probe`, `route` at line 1 column 15",
+            "invalid type: string \"bad\", expected a sequence",
         ];
         for (line, expected) in malformed.lines().zip(expected) {
             let error = serde_json::from_str::<Action>(line).unwrap_err();
