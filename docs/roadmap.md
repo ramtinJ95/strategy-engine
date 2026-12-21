@@ -857,7 +857,7 @@ package without invalidating genuinely dry regions.
 - [ ] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg
 - [ ] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests
 - [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
-- [ ] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills)
+- [ ] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills) (in review: #189)
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
