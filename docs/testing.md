@@ -254,6 +254,44 @@ cat scenes/river.jsonl tests/traces/river.jsonl | "$bin" |
   jq -c 'select(.result=="water") | [.at,.depth,.current,.wetness,.discharge_lps]'
 ```
 
+#### Preview the valley without replacing the settlement
+
+On a resident river (including a reopened map), drag or type a land seed,
+peak, half-pass, runoff and spillway release. **Preview valley** solves the
+combined draft in the background. A rejected fit names the obstruction or
+drainage problem. Pan or zoom the preview, then **Cancel** (Esc) or
+**Commit valley**. Preview pauses play; committing a terrain change ends
+the trial. **Undo valley** restores the last committed inputs; **Reset
+valley** restores the opening inputs. Both check the *current* sites and
+roads. **Reset layout** instead discards all edits. Baked surveys don't
+offer these controls.
+
+Scene JSONL and headless sessions can apply both inputs in one command,
+without requiring an intermediate river to fit:
+
+```json
+{"op":"terrain","relief":{"seed":111,"side":384,"peak":13,"half_pass":10},"hydrology":{"runoff_mm_day":25,"spillway":{"id":1,"at":[48,-40],"release_lps":1600}}}
+```
+
+In `--drive`, `{"op":"stage_valley","seed":111,"peak":13,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
+sets the same draft as the sidebar. Omit a field to keep its draft value.
+Click **Preview valley**, then `settle` and check `editor_error` and `valley.phase`.
+The committed `world`, `valley.draft` and original generation `recipe` are
+separate. Use `settle` after undo or reset, too.
+**Copy map JSON** returns the clipboard text on that action, without the
+trial. The [trace](../tests/traces/valley-preview.jsonl) uses the default
+window size: cancel the first preview, commit the second, copy it, then
+change the release again, undo and reset.
+
+```sh
+"$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
+jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
+  .[4].valley.phase == "preview" and .[4].world.relief.seed == 73 and
+  [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450]' target/valley.jsonl
+jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.json
+"$bin" --viewer target/plan.json  # seed 111, 13 m peak, 25 mm/day runoff, 1600 L/s
+```
+
 #### Where the river goes
 
 The relief bake traces drainage to an outlet and fits a channel to the bed.

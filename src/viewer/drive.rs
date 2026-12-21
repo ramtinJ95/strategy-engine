@@ -1,5 +1,5 @@
 //! A private, offscreen host for the real viewer. Input enters through egui;
-//! the driver never calls editor actions or issues simulation commands.
+//! named numeric drafts share the sidebar handler. Only the viewer can commit.
 #[cfg(test)]
 use super::open;
 use super::{BuiltinScene, Input, Mode, Source, Viewer, WINDOW_SIZE};
@@ -37,6 +37,15 @@ pub enum Action {
     ReplayState {},
     /// Primary click at the centre of one exact, visible text label.
     Click { label: String },
+    /// Set resident valley controls by value. Omitted values keep their draft;
+    /// use Preview valley and Commit valley to solve and publish as usual.
+    StageValley {
+        seed: Option<u32>,
+        peak: Option<f32>,
+        half_pass: Option<u8>,
+        runoff_mm_day: Option<u16>,
+        release_lps: Option<u32>,
+    },
     /// A key press and release (e.g. P, N, L, F4 or Home).
     /// Hold for up to 1200 frames for continuous input like WASD or Q/E.
     Key {
@@ -51,7 +60,7 @@ pub enum Action {
     Scroll { at: [f32; 2], delta: f32 },
     /// Run 1..1200 frames at the configured virtual display rate.
     Advance { frames: u32 },
-    /// Display more frames until the survey camera and its region queue settle.
+    /// Wait for a resident valley solve or the survey camera and region queue.
     Settle {},
     /// Read back the entire composited UI as a base64 PNG.
     Capture {},
@@ -149,6 +158,10 @@ struct View<'a> {
     saved: Option<&'a super::editor::Saved>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    valley: Option<&'a super::valley::Valley>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copied_text: Option<&'a str>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -262,7 +275,6 @@ pub struct Driver {
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
-    #[cfg(test)]
     copied: Option<String>,
 }
 
@@ -344,7 +356,6 @@ impl Driver {
             clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
-            #[cfg(test)]
             copied: None,
         };
         // Establish layout and hit regions before accepting the first click.
@@ -395,6 +406,7 @@ impl Driver {
     }
 
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
+        self.copied = None;
         let size = self.size();
         let mut png_base64 = None;
         let mut gpu = None;
@@ -451,8 +463,15 @@ impl Driver {
             Action::Settle {} => {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 loop {
+                    if let Mode::Edit(w) = &mut self.viewer.mode
+                        && w.editor.valley.is_some()
+                    {
+                        w.poll_valley(std::time::Duration::from_secs(10))?;
+                        self.advance(1)?;
+                        break;
+                    }
                     let Mode::Survey(s) = &mut self.viewer.mode else {
-                        return Err("settle requires a .sqlite survey".into());
+                        return Err("settle requires a survey or resident river plan".into());
                     };
                     s.stage(deadline)?;
                     // A wheel event at the current virtual timestamp can
@@ -473,6 +492,19 @@ impl Driver {
                 }
             }
             Action::Capture {} => png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?),
+            Action::StageValley {
+                seed,
+                peak,
+                half_pass,
+                runoff_mm_day,
+                release_lps,
+            } => {
+                let Mode::Edit(w) = &mut self.viewer.mode else {
+                    return Err("Open a resident river plan".into());
+                };
+                w.stage_valley(seed, peak, half_pass, runoff_mm_day, release_lps)?;
+                self.paint(vec![])?;
+            }
             Action::Click { label } => {
                 let mut matches = self.labels.iter().filter(|(s, _)| *s == label);
                 let (_, point) = matches
@@ -568,6 +600,8 @@ impl Driver {
                 editor_error,
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
                 recipe: edit.and_then(|w| w.editor.recipe),
+                valley: edit.and_then(|w| w.editor.valley.as_ref()),
+                copied_text: self.copied.as_deref(),
                 labels: &self.labels,
                 stats: v.stats,
                 gpu,
@@ -637,7 +671,6 @@ impl Driver {
         };
         let mut result = Ok(Rect::NOTHING);
         let mut out = self.ctx.run_ui(input, |ui| result = self.viewer.show(ui));
-        #[cfg(test)]
         for command in out.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
                 self.copied = Some(text);
@@ -779,6 +812,8 @@ fn view_without_a_slot_omits_saved() {
         editor_error: None,
         saved: None,
         recipe: None,
+        valley: None,
+        copied_text: None,
         labels: &[],
         stats: DrawStats::default(),
         gpu: None,
@@ -1509,6 +1544,50 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
             assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
         }
     }
+}
+
+#[test]
+#[ignore = "offscreen valley edits; requires a wgpu adapter"]
+fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan() {
+    let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
+    let mut scenes = Vec::new();
+    for (i, line) in include_str!("../../tests/traces/valley-preview.jsonl")
+        .lines()
+        .enumerate()
+    {
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(frame.view.editor_error, None, "step {i}");
+        let world = frame.world.unwrap();
+        let release = world.hydrology.unwrap().spillway.release_lps;
+        match i {
+            4 | 13 => assert_eq!(world.relief.as_ref().unwrap().plan.seed, 73),
+            15 => {
+                let plan = super::Editor::map(frame.view.copied_text.unwrap()).unwrap();
+                let reopened = &plan.session.world;
+                let relief = reopened.relief.as_ref().unwrap().plan;
+                assert_eq!((relief.seed, relief.peak), (111, 13.));
+                assert_eq!(reopened.hydrology.unwrap().runoff_mm_day, 25);
+                assert_eq!(reopened.hydrology, world.hydrology);
+                assert_eq!(release, 1600);
+            }
+            19 => assert_eq!(release, 1900),
+            21 => assert_eq!(release, 1600),
+            24 => assert_eq!(release, 1450),
+            _ => {}
+        }
+        if frame.view.png_base64.is_some() {
+            let viewer = &driver.viewer;
+            scenes.push(
+                viewer
+                    .renderer
+                    .png_base64(&viewer.surface.as_ref().unwrap().0.output)
+                    .unwrap(),
+            );
+        }
+    }
+    // Compare the scene, not the sidebar or the preview badge.
+    assert!(scenes[0] != scenes[1] && scenes[0] == scenes[2]);
+    assert!(scenes[0] != scenes[3] && scenes[0] == scenes[4]);
 }
 
 #[test]

@@ -74,6 +74,7 @@ pub(super) struct Editor {
     pub error: Option<String>,
     pub dirty: bool,
     pub recipe: Option<Recipe>,
+    pub valley: Option<super::valley::Valley>,
     pub road_draft: Option<Vec<[f64; 2]>>,
     initial_recipe: Option<Recipe>,
     drag: Option<Drag>,
@@ -199,6 +200,7 @@ impl Editor {
             initial_trial: session.trial.clone(),
             initial_recipe: None,
             recipe: None,
+            valley: super::valley::Valley::new(&session.world),
             session,
             selected: None,
             cutaway: None,
@@ -216,6 +218,7 @@ impl Editor {
             .clone_from(&self.initial_closed_road);
         self.session.trial.clone_from(&self.initial_trial);
         self.recipe = self.initial_recipe;
+        self.valley = super::valley::Valley::new(&self.session.world);
         self.road_draft = None;
         if self.recipe.is_some() {
             self.select_settlement();
