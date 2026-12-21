@@ -304,7 +304,7 @@ impl Model {
         self.block(
             c + Vec3::Y * 0.71,
             Vec3::new(w - 0.36, 0.04, d - 0.36),
-            [65, 157, 167, finish::WATER],
+            finish::water(glam::Vec2::ZERO, 0.),
         );
         for sign in [-1., 1.] {
             self.block(
