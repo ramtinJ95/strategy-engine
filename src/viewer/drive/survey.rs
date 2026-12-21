@@ -171,6 +171,60 @@ fn check_scene(
 }
 
 #[test]
+#[ignore = "streamed vacancy and delivery to a new store; requires a wgpu adapter"]
+fn streamed_vacancy_becomes_a_working_store() {
+    let (mut driver, recipe, path) = live_river("plots", 10);
+    let mut world = recipe.build().unwrap();
+    let center = world.sites["plot4"].center.to_array();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/streamed-plots.jsonl").lines() {
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        if frame.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let s = frame.view.regions.unwrap();
+        let t = frame.traffic.unwrap();
+        let edits = frame.view.roads.unwrap();
+        assert!(s.covered && s.ready);
+        assert_eq!(frame.view.editor_error.is_some(), shot == 1);
+        match shot {
+            1 => {
+                assert!(edits.vacancy.is_none());
+                assert!(frame.view.editor_error.unwrap().contains("occupied"));
+            }
+            2 => {
+                let vacant = edits.vacancy.as_ref().unwrap();
+                assert_eq!(vacant.id, "plot4");
+                world.remove(&vacant.id).unwrap();
+                let camera = frame.view.camera.unwrap();
+                let mut poses = crate::render::Frame::default();
+                t.poses(&world, &mut poses, camera, 0.);
+                check_scene(&mut driver, &world, camera, &poses);
+            }
+            3 => {
+                let placed = edits.last_place.as_ref().unwrap();
+                assert_eq!(placed.center, center);
+                assert_eq!(placed.role, crate::Archetype::Store);
+                assert!(frame.view.playing);
+                assert_eq!(t.census().supply.unwrap().carried, 2);
+            }
+            4 | 6 => {
+                let target = t.supply.as_ref().unwrap().bins(0).1;
+                assert_eq!(target.site, if shot == 4 { "plot2" } else { "site1" });
+                assert_eq!(target.units, 2);
+                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
+            }
+            5 => assert!(t.census().on_road > 0),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 6);
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[ignore = "live building move and reloaded door path; requires a wgpu adapter"]
 fn streamed_bakery_receives_flour_at_the_moved_door() {
     let (mut driver, recipe, path) = live_river("move", 10);
@@ -186,6 +240,9 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
         let moved = frame.view.roads.unwrap().last_move.as_ref();
         assert!(s.covered && s.ready);
         assert_eq!(frame.view.editor_error.is_some(), shot == 2);
+        if shot == 2 {
+            assert!(frame.view.editor_error.unwrap().contains("occupied"));
+        }
         match shot {
             1 | 2 => {
                 assert!(moved.is_none());

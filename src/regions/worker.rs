@@ -98,7 +98,7 @@ impl Worker {
                                 header.recipe,
                                 revision,
                             );
-                            if matches!(update, Ok(super::physical::Update::Move { .. })) {
+                            if matches!(update, Ok(super::physical::Update::Site { .. })) {
                                 layout += 1;
                             }
                             let _ = reply.send(update);

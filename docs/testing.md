@@ -316,6 +316,28 @@ jq -se 'all(.[]; .editor_error == null) and
    any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/bread.jsonl
 ```
 
+### Place or vacate during play
+
+On a navigation-baked settlement, choose **Place** and a house, store, mill,
+watermill or bakery. Click the centre of a free, dry, graded 5 m plot. The
+door faces the nearest road. The building and attachments must fit in one
+region, with room for a loaded approach and a route to another building.
+The session supports up to 16 buildings.
+
+**Vacate** removes a building and its approach. The last building and sites
+still referenced by the trial (including stock and pending orders) cannot
+be vacated. Choose **Place** and **Use plot4** to reuse the last vacancy at
+its actual centre with a new identity. After clearing a finished delivery,
+select the new site in a destination dropdown.
+
+The equivalent `--regions --navigation` operations are `vacate_site` with
+`id`, and `place_site` with a fresh `id`, `role` and `center`. The vacancy
+reply includes the centre. Neither command changes the source package.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-plots.jsonl > target/plots.jsonl
+```
+
 ### Move a building during a streamed delivery
 
 Choose **Move → Move plot3**, then click the new centre on dry, graded
