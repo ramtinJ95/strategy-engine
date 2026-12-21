@@ -134,11 +134,11 @@ fn apply_replaces_only_a_checked_rule_between_ticks() {
     let apply = json!({"op":"apply_dispatch"});
     let before = send(fingerprint.clone());
     assert_eq!(before["tick"], 360);
-    // Native initializer bytes, then two u64-LE length-prefixed strings:
-    // "dispatch.v1" and the full host-wrapped working-street module.
+    // 461 native bytes (right_of_way defaults to true), then two u64-LE
+    // length-prefixed strings: "dispatch.v1" and the 348-byte module.
     assert_eq!(
         before["sections"]["initializer"],
-        "3ea0906ce4fa1b61ac575c1bbf0b4fb1088f6acaae6ab93cf2213294ac33467e"
+        "9baeef50c9d80c9a5db3a4dce463918568836214b893ee12c6d6700204ee98db"
     );
     let guards = (10..60)
         .map(|n| format!("if delivered == {n} then return 1 end\n"))
