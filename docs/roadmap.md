@@ -348,7 +348,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Pin the original portal-only retry: a shelf house beside a shorter authored spur got the 10 m stair connection (#125)
 - [x] Assert that `generated_roads` is empty after the authored `short` road fills the gap to the spur (#139)
 - [x] [Reuse the router across rim rejections](testing.md#retry-a-terrace-landing) while the roads are unchanged; bound solves on an eight-house shelf (#171)
-- [ ] Pin that an entrance whose first solve fails is pushed back and joined later: the gated-yard layout from review 1 of #171 gives 3 roads, and 1 road when failed starts are dropped (mutation R8 survives the targeted route tests)
+- [x] Retry failed entrances after a road enters a gated yard: the two side doors join the gate road instead of being dropped (#171 review, R8)
 - [ ] Drop the `priced` flag from the route heap key or reword its comment at src/routes.rs:665: bounds are true lower bounds, so the flag only reproduces extra solves (mutation R6 is equivalent)
 - [ ] Bound the shared-router footprint clips on terrace shelves: 5 of 499 generated shelves did up to 1.74 times the clips of c6d6b06 although the total fell
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
