@@ -1,0 +1,195 @@
+//! Draw on the displayed ground plane, then submit the same region actions
+//! as the headless client. A draft can outlive a camera jump.
+use super::{Action, GOLD, INK, Rect, Survey, Ui, egui};
+use crate::ClosureAction;
+
+impl Survey {
+    pub(super) fn road_controls(&mut self, ui: &mut Ui) {
+        if self.live.preparing() {
+            ui.label("Checking routes…");
+            return;
+        }
+        let mut action = None;
+        ui.horizontal(|ui| {
+            if let Some(points) = &mut self.live.roads.draft {
+                if ui
+                    .add_enabled(points.len() >= 2, egui::Button::new("Build road"))
+                    .clicked()
+                {
+                    let id = (1..)
+                        .map(|i| format!("road{i}"))
+                        .find(|id| !self.live.roads.lines.contains_key(id))
+                        .unwrap();
+                    action = Some(Action::Road {
+                        id,
+                        level: None,
+                        points: points.clone(),
+                    });
+                }
+                if ui.button("Undo").clicked() {
+                    points.pop();
+                    self.live.clear_feedback();
+                }
+                if ui.button("Cancel").clicked() {
+                    self.live.roads.draft = None;
+                    self.live.clear_feedback();
+                }
+            } else {
+                if ui.button("Draw road").clicked() {
+                    self.live.roads.draft = Some(Vec::new());
+                    self.live.clear_feedback();
+                }
+                ui.menu_button("Roads", |ui| {
+                    let closed = self.live.roads.closed_road.as_ref();
+                    for id in self.live.roads.lines.keys() {
+                        let (verb, change) = if Some(id) == closed {
+                            ("Reopen", ClosureAction::Open)
+                        } else {
+                            ("Close", ClosureAction::Close)
+                        };
+                        if ui
+                            .add_enabled(
+                                closed.is_none() || closed == Some(id),
+                                egui::Button::new(format!("{verb} {id}")),
+                            )
+                            .clicked()
+                        {
+                            action = Some(Action::RoadClosure {
+                                id: id.clone(),
+                                action: change,
+                            });
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(action) = action {
+            self.live.error = self.live.execute(action).err();
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(super) fn road_point(&mut self, response: &egui::Response) {
+        if self.live.roads.draft.is_none()
+            || self.live.preparing()
+            || !response.clicked()
+            || !self.status.as_ref().is_some_and(|s| s.covered)
+        {
+            return;
+        }
+        let (Some(pos), Some(camera)) = (response.interact_pointer_pos(), self.displayed) else {
+            return;
+        };
+        let offset = pos - response.rect.min;
+        let pixel = glam::vec2(
+            offset.x * camera.size[0] as f32 / response.rect.width(),
+            offset.y * camera.size[1] as f32 / response.rect.height(),
+        );
+        let at = self
+            .live
+            .snap(camera.plane(pixel, 0.).as_dvec2())
+            .to_array();
+        let points = self.live.roads.draft.as_mut().unwrap();
+        if points.len() == 32 {
+            self.live.error = Some("Road limit: 32 points".into());
+        } else if points.last() != Some(&at) {
+            points.push(at);
+            self.live.clear_feedback();
+        }
+    }
+
+    pub(super) fn road_overlay(&self, p: &egui::Painter, rect: Rect) {
+        let roads = &self.live.roads;
+        if let Some(camera) = self.displayed {
+            let pixel = |[x, z]: [f64; 2]| {
+                let v = camera.project(glam::vec3(x as f32, 0.02, z as f32));
+                rect.min
+                    + egui::vec2(
+                        v.x * rect.width() / camera.size[0] as f32,
+                        v.y * rect.height() / camera.size[1] as f32,
+                    )
+            };
+            if let Some(id) = &roads.closed_road {
+                for edge in roads.lines[id].windows(2) {
+                    let a = pixel(edge[0].to_array());
+                    let b = pixel(edge[1].to_array());
+                    p.line_segment([a, b], egui::Stroke::new(2., INK));
+                    let count = (a.distance(b) / 110.).ceil().max(1.) as usize;
+                    for i in 0..count {
+                        let center = a.lerp(b, (i as f32 + 0.5) / count as f32);
+                        if !rect.contains(center) {
+                            continue;
+                        }
+                        p.circle_filled(center, 7., INK);
+                        for d in [egui::vec2(3.5, 3.5), egui::vec2(3.5, -3.5)] {
+                            p.line_segment([center - d, center + d], egui::Stroke::new(2., GOLD));
+                        }
+                    }
+                }
+            }
+            if let Some(points) = &roads.draft {
+                for pair in points.windows(2) {
+                    p.line_segment(
+                        [pixel(pair[0]), pixel(pair[1])],
+                        egui::Stroke::new(3., GOLD),
+                    );
+                }
+                for &point in points {
+                    let center = pixel(point);
+                    p.circle_filled(center, 6., INK);
+                    p.circle_filled(center, 4., GOLD);
+                }
+            }
+        }
+        let delivery = self.live.cache.delivery();
+        let note = if let Some(error) = self.live.error.as_ref().filter(|_| delivery.is_some()) {
+            error.clone()
+        } else if let Some(reply) = &roads.last_edit
+            && roads
+                .edit_tick
+                .zip(delivery)
+                .is_none_or(|(at, t)| t.tick < at + 5 * u64::from(crate::TICK_HZ))
+        {
+            if let Some(no) = reply.stranded.first() {
+                format!("{} unchanged  ·  {}", reply.id, no.error)
+            } else {
+                let moved: usize = reply.rerouted.iter().map(|g| g.ids.len()).sum();
+                let past: usize = reply.past_fork.iter().map(|g| g.ids.len()).sum();
+                let state = if roads.added {
+                    "built"
+                } else if reply.closed {
+                    "closed"
+                } else {
+                    "open"
+                };
+                format!(
+                    "{} {state}  ·  {moved} rerouted  ·  {past} past fork",
+                    reply.id
+                )
+            }
+        } else if let Some(points) = &roads.draft {
+            format!(
+                "{} points  ·  Click graded ground to draw. Snap to roads and door paths.",
+                points.len()
+            )
+        } else if let Some(id) = &roads.closed_road {
+            format!("{id} closed")
+        } else {
+            return;
+        };
+        let label = p.layout(
+            note,
+            egui::FontId::proportional(14.),
+            GOLD,
+            rect.width() - 40.,
+        );
+        let at = rect.left_bottom() + egui::vec2(20., -20. - label.size().y);
+        p.rect_filled(
+            Rect::from_min_size(at, label.size()).expand2(egui::vec2(10., 6.)),
+            5.,
+            INK,
+        );
+        p.galley(at, label, GOLD);
+    }
+}

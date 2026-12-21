@@ -185,7 +185,7 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
         let s = frame.view.regions.unwrap();
         let t = frame.traffic.unwrap();
         let roads = frame.view.roads.unwrap();
-        let change = roads.last_closure.as_ref().unwrap();
+        let change = roads.last_edit.as_ref().unwrap();
         assert!(s.covered && s.ready && s.pins.iter().all(|key| s.resident.contains(key)));
         match shot {
             1 => {
@@ -195,6 +195,8 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
             2 => {
                 assert!(s.requested[0] > 144. && !s.resident.contains(&[3, 3]));
                 assert!(frame.view.playing && change.closed && change.stranded.is_empty());
+                assert_eq!(roads.lines.len(), 2);
+                assert!(roads.draft.is_none());
                 assert_eq!(change.rerouted[0].ids, [0, 1]);
             }
             3 | 5 => {
@@ -211,9 +213,7 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
             4 => {
                 // The bypass was built while these pages were evicted.
                 let mut world = recipe.build().unwrap();
-                world
-                    .roads
-                    .insert("bypass".into(), roads.bypass.clone().unwrap());
+                world.roads.clone_from(&roads.lines);
                 let camera = frame.view.camera.unwrap();
                 let mut poses = crate::render::Frame::default();
                 t.poses(&world, &mut poses, camera, 0.);

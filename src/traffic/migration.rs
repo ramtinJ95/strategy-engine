@@ -153,14 +153,6 @@ impl Lane {
 }
 
 impl Traffic {
-    #[cfg(feature = "viewer")]
-    pub(crate) fn supply_legs(&self) -> impl Iterator<Item = &Arc<Leg>> {
-        self.supply
-            .iter()
-            .flat_map(|b| &b.requests)
-            .flat_map(|r| std::iter::once(&r.route.leg).chain(&r.route.reverse))
-    }
-
     pub(crate) fn migrate(
         &mut self,
         closed: Option<&str>,

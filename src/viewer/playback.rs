@@ -181,6 +181,17 @@ impl Playback {
             .map_or_else(|| Time::Native(ui.input(|i| i.time)), Time::Driven)
     }
 
+    // A worker is checking an edit against this exact tick. Preserve play
+    // intent, but never catch up the wall time spent preparing the edit.
+    pub fn hold(&mut self, ui: &Ui, tick: u64) {
+        self.step_time = Duration::ZERO;
+        if !ui.input(|i| i.focused) {
+            self.pause();
+        } else if self.playing() {
+            self.started = Some((self.now(ui), tick));
+        }
+    }
+
     pub fn begin_frame(
         &mut self,
         ui: &Ui,
