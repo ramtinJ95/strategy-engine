@@ -586,8 +586,7 @@ fn parallel_sessions_have_no_shared_world_and_replay_exactly() {
         .enumerate()
         .map(|(index, mut child)| {
             if index % 2 == 0 {
-                // The gate must come down before the road it spans.
-                for id in ["watch-gate", "market"] {
+                for id in ["watch-gate1", "market"] {
                     writeln!(
                         child.stdin.as_mut().unwrap(),
                         "{}",

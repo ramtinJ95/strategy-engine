@@ -715,3 +715,27 @@ fn inspector_edits_match_replay_and_survive_rotation_and_export() {
     editor.reset();
     assert_eq!(snapshot(&editor), snapshot(&Editor::map(source).unwrap()));
 }
+
+#[test]
+fn drawn_wall_fits_a_gate_where_it_crosses_a_road() {
+    let mut editor = Editor::terrace();
+    let mut input = Input::default();
+    let gate = editor.session.world.sites["watch-gate1"].center;
+    let pieces: Vec<_> = (editor.session.world.sites.keys())
+        .filter(|id| id.starts_with("watch"))
+        .cloned()
+        .collect();
+    for id in pieces {
+        editor.edit(crate::Command::Remove { id });
+        assert!(editor.error.is_none());
+    }
+    editor.wall = Some(Vec::new());
+    for [x, z] in [[6., 4.], [18., 4.], [18., -8.]] {
+        let at = input.pos(x, z);
+        input.send(&mut editor, Event::PointerMoved(at));
+        input.send(&mut editor, button(at, true));
+        input.send(&mut editor, button(at, false));
+    }
+    assert!(editor.error.is_none(), "{:?}", editor.error);
+    assert_eq!(editor.session.world.sites["watch1-gate1"].center, gate);
+}

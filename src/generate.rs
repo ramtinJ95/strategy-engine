@@ -72,15 +72,75 @@ pub struct Recipe {
     pub siting: Siting,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hydrology: Option<crate::Hydrology>,
-    /// Optional Highlands curtain: end, watchtower, end, as in the wall command.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wall: Option<[[i32; 2]; 3]>,
-    /// Fit a gate where the curtain crosses the Highlands pass.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub gate: bool,
-    /// Optional second gated line across the Highlands pass (outer-gate).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub outer_wall: Option<[[i32; 2]; 3]>,
+    /// Highlands curtains, laid in order as wall commands watch, watch2, ...
+    #[serde(skip_serializing_if = "Few::is_empty")]
+    #[schemars(with = "Vec<RecipeWall>", length(max = 4))]
+    pub walls: Few<RecipeWall, 4>,
+}
+
+/// One wall command: end, watchtower, end, with gates at the openings.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeWall {
+    pub points: [[i32; 2]; 3],
+    #[serde(default, skip_serializing_if = "Few::is_empty")]
+    #[schemars(with = "Vec<[i32; 2]>", length(max = 4))]
+    pub openings: Few<[i32; 2], 4>,
+}
+
+/// A short list that keeps a recipe `Copy`. Reads and writes a JSON array.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Few<T, const N: usize> {
+    len: u8,
+    items: [T; N],
+}
+
+impl<T: Copy + Default, const N: usize> Default for Few<T, N> {
+    fn default() -> Self {
+        Self {
+            len: 0,
+            items: [T::default(); N],
+        }
+    }
+}
+
+impl<T, const N: usize> Few<T, N> {
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl<T, const N: usize> std::ops::Deref for Few<T, N> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.items[..usize::from(self.len)]
+    }
+}
+
+impl<T: Copy + Default, const N: usize> TryFrom<&[T]> for Few<T, N> {
+    type Error = String;
+    fn try_from(items: &[T]) -> Result<Self, String> {
+        let mut few = Self::default();
+        if items.len() > N {
+            return Err(format!("at most {N} entries"));
+        }
+        few.items[..items.len()].copy_from_slice(items);
+        few.len = items.len() as u8;
+        Ok(few)
+    }
+}
+
+impl<T: Serialize, const N: usize> Serialize for Few<T, N> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        (**self).serialize(s)
+    }
+}
+
+impl<'de, T: Copy + Default + Deserialize<'de>, const N: usize> Deserialize<'de> for Few<T, N> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let items = Vec::<T>::deserialize(d)?;
+        Self::try_from(&items[..]).map_err(serde::de::Error::custom)
+    }
 }
 
 fn no_roadside(count: &u8) -> bool {
@@ -100,9 +160,7 @@ impl Default for Recipe {
             rocks: 6,
             siting: Siting::Pass,
             hydrology: None,
-            wall: None,
-            gate: false,
-            outer_wall: None,
+            walls: Few::default(),
         }
     }
 }
@@ -351,17 +409,17 @@ impl Recipe {
         if self.hydrology.is_some() && self.landscape != Landscape::Highlands {
             return Err("hydrology requires highlands".into());
         }
-        if (self.gate || self.outer_wall.is_some()) && self.wall.is_none() {
-            return Err("a gate requires a wall across the pass".into());
-        }
-        if self.wall.into_iter().chain(self.outer_wall).any(|points| {
-            self.landscape != Landscape::Highlands
+        if !self.walls.is_empty()
+            && (self.landscape != Landscape::Highlands
                 || Self::bake_only(self.side)
-                || points
-                    .into_iter()
-                    .flatten()
-                    .any(|v| v.unsigned_abs() + 2 > u32::from(self.side) / 2)
-        }) {
+                || self.walls.iter().any(|w| {
+                    w.points
+                        .iter()
+                        .chain(w.openings.iter())
+                        .flatten()
+                        .any(|v| v.unsigned_abs() + 2 > u32::from(self.side) / 2)
+                }))
+        {
             return Err("wall must fit inside a 96, 192 or 384 m Highlands map".into());
         }
         if self.siting == Siting::Riverside
@@ -373,7 +431,7 @@ impl Recipe {
         }
         // Wall points are pass coordinates. The bank street moves with the
         // river, so a recipe wall would stand away from the street it guards.
-        if self.wall.is_some() && self.siting == Siting::Riverside {
+        if !self.walls.is_empty() && self.siting == Siting::Riverside {
             return Err("a recipe wall follows the pass street, not a riverside bench".into());
         }
         if self.landscape != Landscape::Highlands && self.side != crate::Relief::default_side() {
@@ -435,9 +493,6 @@ impl Recipe {
 
     pub(crate) fn pass(self, session: &mut Session) -> Result<(), String> {
         let half = f64::from(self.side) / 2.;
-        // Leave a straight crossing beyond the last frontage for the
-        // outer line, without changing the existing single-wall recipes.
-        let end = if self.outer_wall.is_some() { 18. } else { 13. };
         let bank = (self.siting == Siting::Riverside)
             .then(|| Street::riverside(&session.world))
             .flatten();
@@ -463,8 +518,8 @@ impl Recipe {
                 vec![
                     [1., -half],
                     [-1., -29.],
-                    [0., -end],
-                    [0., end],
+                    [0., -13.],
+                    [0., 13.],
                     [1., 30.],
                     [-1., half],
                 ],
@@ -501,18 +556,15 @@ impl Recipe {
             }
             session.world.place(format!("plot{}", i + 1), plot)?;
         }
-        if let Some(points) = self.wall {
+        for (i, wall) in self.walls.iter().enumerate() {
             session.execute(Command::Wall {
-                id: "watch".into(),
-                points,
-                gate: self.gate.then(|| "pass".into()),
-            })?;
-        }
-        if let Some(points) = self.outer_wall {
-            session.execute(Command::Wall {
-                id: "outer".into(),
-                points,
-                gate: Some("pass".into()),
+                id: if i == 0 {
+                    "watch".into()
+                } else {
+                    format!("watch{}", i + 1)
+                },
+                points: wall.points,
+                openings: wall.openings.to_vec(),
             })?;
         }
         Ok(())

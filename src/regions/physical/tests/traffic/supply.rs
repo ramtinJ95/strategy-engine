@@ -15,12 +15,11 @@ fn step(s: &mut Stream, r: &mut Session, ticks: u32) {
 }
 
 #[test]
-fn two_gates_on_the_pass_leave_local_deliveries_alone() {
+fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     let mut scene: Value = serde_json::from_str(RIVER).unwrap();
-    let recipe = &mut scene["recipe"];
-    recipe["wall"] = json!([[-6, 0], [4, 0], [8, 0]]);
-    recipe["gate"] = json!(true);
-    recipe["outer_wall"] = json!([[-6, 13], [4, 13], [8, 13]]);
+    // One line, two openings: watch-gate1 spans the pass, watch-gate2 no road.
+    scene["recipe"]["walls"] =
+        json!([{"points":[[-8, 0], [4, 0], [8, 0]],"openings":[[0, 0], [-6, 0]]}]);
     let pkg = Package::new(&scene.to_string());
     let mut s = pkg.stream();
     let mut r = pkg.resident();
@@ -28,10 +27,10 @@ fn two_gates_on_the_pass_leave_local_deliveries_alone() {
     let route = |to| json!({"op":"route","from":"plot1","to":to});
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 120);
-    same(&mut s, &mut r, gate("outer-gate", "close")).unwrap();
-    same(&mut s, &mut r, gate("watch-gate", "close")).unwrap();
+    same(&mut s, &mut r, gate("watch-gate2", "close")).unwrap();
+    same(&mut s, &mut r, gate("watch-gate1", "close")).unwrap();
     let nav = s.navigation().unwrap();
-    assert!(nav.gates["outer-gate"].gate_closed && !nav.gates["watch-gate"].gate_closed);
+    assert!(nav.gates["watch-gate2"].gate_closed && !nav.gates["watch-gate1"].gate_closed);
     step(&mut s, &mut r, 1400);
     same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
     assert_eq!(
@@ -45,7 +44,7 @@ fn two_gates_on_the_pass_leave_local_deliveries_alone() {
         2
     );
     same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
-    same(&mut s, &mut r, gate("watch-gate", "close")).unwrap();
+    same(&mut s, &mut r, gate("watch-gate1", "close")).unwrap();
     assert!(
         s.navigation()
             .unwrap()
@@ -55,7 +54,7 @@ fn two_gates_on_the_pass_leave_local_deliveries_alone() {
     );
     same(&mut s, &mut r, route("plot2")).unwrap_err();
     same(&mut s, &mut r, route("plot4")).unwrap();
-    same(&mut s, &mut r, gate("watch-gate", "open")).unwrap();
+    same(&mut s, &mut r, gate("watch-gate1", "open")).unwrap();
     same(&mut s, &mut r, route("plot2")).unwrap();
 }
 

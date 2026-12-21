@@ -204,7 +204,7 @@ fn write_package(
                 super::navigation::cover(&tx, side, id, site)?;
             }
         }
-        if recipe.wall.is_some()
+        if !recipe.walls.is_empty()
             && tx
                 .prepare("SELECT 1 FROM sites GROUP BY x,z HAVING count(*) > 308")?
                 .exists([])?
@@ -357,28 +357,20 @@ impl Store {
         let Some(mut nav) = super::navigation::read(&self.db, header, &["pass"])? else {
             return Ok(None);
         };
-        for (id, fitted) in [
-            ("watch-gate", header.recipe.gate),
-            ("outer-gate", header.recipe.outer_wall.is_some()),
-        ] {
-            if fitted {
-                nav.gates
-                    .insert(id.into(), std::sync::Arc::new(self.gate(id)?));
+        // Every baked gate, however many lines the recipe laid. The text
+        // match only narrows the scan; the parsed plan decides.
+        let mut gates = self
+            .db
+            .prepare("SELECT id, plan FROM sites WHERE plan LIKE '%gatehouse%'")?;
+        let mut rows = gates.query([])?;
+        while let Some(row) = rows.next()? {
+            let plan: Site = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            crate::validate_site(&plan)?;
+            if plan.gate() {
+                nav.gates.insert(row.get(0)?, std::sync::Arc::new(plan));
             }
         }
         Ok(Some(nav))
-    }
-
-    pub(super) fn gate(&self, id: &str) -> Result<Site> {
-        let data: String = self
-            .db
-            .query_one("SELECT plan FROM sites WHERE id=?", [id], |row| row.get(0))?;
-        let plan: Site = serde_json::from_str(&data)?;
-        crate::validate_site(&plan)?;
-        if !plan.gate() {
-            return Err("invalid pass gate".into());
-        }
-        Ok(plan)
     }
 
     pub fn load(&self, coord: Key) -> Result<Chunk> {

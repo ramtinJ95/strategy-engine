@@ -227,6 +227,10 @@ impl Model {
         })
     }
 
+    pub(crate) fn footprint(pieces: impl Iterator<Item = Shape>) -> [DVec3; 2] {
+        Self::extent(pieces)
+    }
+
     // Include roof overhangs, open leaves and attachments outside
     // the parcel. Use the same double precision as the sweep.
     fn extent(pieces: impl Iterator<Item = Shape>) -> [DVec3; 2] {

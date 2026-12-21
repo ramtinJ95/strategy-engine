@@ -3,7 +3,7 @@
 use super::{Header, Result, Store, halo, write_package};
 use crate::{
     Landscape, Recipe, Site,
-    fingerprint::{Canonical, Section, tags},
+    fingerprint::{Canonical, Section, record, tags},
     regions::{Cache, SIDE, Stream, large::STEP},
 };
 use rusqlite::{Connection, OpenFlags, limits::Limit};
@@ -24,9 +24,7 @@ impl Canonical for Recipe {
             rocks,
             hydrology,
             siting,
-            wall,
-            gate,
-            outer_wall,
+            walls,
         } = self;
         seed.feed(out);
         landscape.feed(out);
@@ -39,16 +37,18 @@ impl Canonical for Recipe {
         hydrology.feed(out);
         siting.feed(out);
         // Keep the original identity for recipes without a curtain.
-        if let Some(line) = wall {
-            line.feed(out);
-            if *gate {
-                gate.feed(out);
-            }
-            if let Some(outer) = outer_wall {
-                "outer_wall.v1".feed(out);
-                outer.feed(out);
-            }
+        if !walls.is_empty() {
+            "walls.v1".feed(out);
+            walls[..].feed(out);
         }
+    }
+}
+
+record!(crate::generate::RecipeWall: points, openings);
+
+impl<T: Canonical, const N: usize> Canonical for crate::generate::Few<T, N> {
+    fn feed(&self, out: &mut Section) {
+        self[..].feed(out);
     }
 }
 

@@ -491,11 +491,14 @@ impl Session {
     }
 
     pub(super) fn execute_recorded(&mut self, command: Command) -> Result<Reply<'_>, String> {
-        if matches!(
-            command,
-            Command::RoadClosure { .. } | Command::GateClosure { .. }
-        ) {
-            return Err("road and gate closures unsupported in recorded sessions".into());
+        match command {
+            Command::RoadClosure { .. } => {
+                return Err("road_closure unsupported in recorded sessions".into());
+            }
+            Command::GateClosure { .. } => {
+                return Err("gate_closure unsupported in recorded sessions".into());
+            }
+            _ => {}
         }
         let recorder = self.recorder.as_mut().unwrap();
         let Some(pending) = recorder.prepare(&command, self.trial.as_ref(), &self.world)? else {

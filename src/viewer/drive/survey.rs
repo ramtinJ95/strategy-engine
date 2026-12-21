@@ -457,14 +457,17 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     else {
         unreachable!()
     };
-    recipe.wall = Some([[-6, 0], [4, 0], [8, 0]]);
-    recipe.gate = true;
-    recipe.outer_wall = Some([[-6, 13], [4, 13], [8, 13]]);
+    recipe.walls = [crate::RecipeWall {
+        points: [[-8, 0], [4, 0], [8, 0]],
+        openings: [[0, 0], [-6, 0]][..].try_into().unwrap(),
+    }][..]
+        .try_into()
+        .unwrap();
     let mut resident = crate::Session::default();
     resident
         .execute(crate::Command::Generate { recipe })
         .unwrap();
-    assert!(resident.world.sites["watch-gate"].gate());
+    assert!(resident.world.sites["watch-gate1"].gate());
     let path = std::env::temp_dir().join(format!("curtain-{}.sqlite", std::process::id()));
     crate::regions::bake_with_navigation(recipe, &path).unwrap();
     let mut driver = Driver::new(Some(&path)).unwrap();
@@ -473,10 +476,10 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     let camera = frame.view.camera.unwrap();
     check_scene(&mut driver, &resident.world, camera, &Default::default());
     for (id, verb, action) in [
-        ("outer-gate", "Close", crate::ClosureAction::Close),
-        ("watch-gate", "Close", crate::ClosureAction::Close),
-        ("outer-gate", "Open", crate::ClosureAction::Open),
-        ("watch-gate", "Open", crate::ClosureAction::Open),
+        ("watch-gate2", "Close", crate::ClosureAction::Close),
+        ("watch-gate1", "Close", crate::ClosureAction::Close),
+        ("watch-gate2", "Open", crate::ClosureAction::Open),
+        ("watch-gate1", "Open", crate::ClosureAction::Open),
     ] {
         for label in ["Roads", &format!("{verb} gate: {id}")] {
             driver

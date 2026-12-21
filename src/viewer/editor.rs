@@ -75,7 +75,8 @@ pub(super) struct Editor {
     pub dirty: bool,
     pub recipe: Option<Recipe>,
     pub wall: Option<Vec<[i32; 2]>>,
-    pub gate_road: Option<String>,
+    /// Fit a gate wherever the drawn line crosses an authored road.
+    pub wall_gates: bool,
     pub valley: Option<super::valley::Valley>,
     pub road_draft: Option<Vec<[f64; 2]>>,
     initial_recipe: Option<Recipe>,
@@ -203,7 +204,7 @@ impl Editor {
             initial_recipe: None,
             recipe: None,
             wall: None,
-            gate_road: None,
+            wall_gates: true,
             valley: super::valley::Valley::new(&session.world),
             session,
             selected: None,
@@ -323,10 +324,16 @@ impl Editor {
                             .any(|key| key == id || key.starts_with(&prefix))
                     })
                     .unwrap();
+                let points = [start, tower, p];
+                let openings = if self.wall_gates {
+                    world.wall_crossings(points)
+                } else {
+                    Vec::new()
+                };
                 self.edit(Command::Wall {
                     id: id.clone(),
-                    points: [start, tower, p],
-                    gate: self.gate_road.clone(),
+                    points,
+                    openings,
                 });
                 if self.error.is_none() {
                     self.selected = Some(id);

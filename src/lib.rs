@@ -33,7 +33,7 @@ pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
-pub use generate::{Landscape, Recipe, Siting};
+pub use generate::{Few, Landscape, Recipe, RecipeWall, Siting};
 pub use geometry::{Doorway, Hit, SupportGroup, SupportSlot, SupportState};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
@@ -120,13 +120,14 @@ pub enum Command {
         action: ClosureAction,
     },
     /// Two cardinal runs in metres: end, watchtower centre, end.
-    /// Adds the tower under id, and ordinary wall panels under id-a1, id-b1, ...
+    /// Adds the tower under id, wall panels under id-a1, id-b1, ...
+    /// and a gate under id-gate1, id-gate2, ... at each opening.
     Wall {
         id: String,
         points: [[i32; 2]; 3],
-        /// Fit the gate across this authored ground road.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        gate: Option<String>,
+        /// Gate centres on the arms, at least 4 m from the tower and 2 m from an end.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        openings: Vec<[i32; 2]>,
     },
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
     Site {
@@ -826,7 +827,6 @@ impl World {
         if self.sites.contains_key(&id) {
             return Err("id already used by a site".into());
         }
-        self.check_gate_road(&id)?;
         if points.len() < 2 || !points.iter().copied().all(in_bounds) {
             return Err("road requires at least two points within +/-10000 m".into());
         }
@@ -867,19 +867,17 @@ impl World {
         } else if self.relief.as_ref().is_some_and(|f| f.blocks_road(&points)) {
             return Err("road would enter an ungraded relief band".into());
         }
-        if let Some(site) = self
-            .sites
-            .values()
-            .find(|s| s.obstacle_on(level) && s.blocks(&points))
-        {
+        // An open or closed gate frees a straight crossing; its leaves
+        // cut the routing graph, never the pavement.
+        let candidate = Road::Plain(points.clone());
+        if let Some(site) = self.sites.values().find(|s| {
+            s.obstacle_on(level) && s.blocks(&points) && (native.is_some() || !s.admits(&candidate))
+        }) {
             if site.defence() {
                 if native.is_some() {
                     return Err("keep native roads clear of walls and gates".into());
                 }
-                return Err(
-                    "a road can cross a wall only at a gate; draw the road first, then fit a gate"
-                        .into(),
-                );
+                return Err("a road can cross a wall only straight through a gate".into());
             }
             return Err("road would intersect a site or its setback".into());
         }
@@ -895,19 +893,7 @@ impl World {
         Ok(())
     }
 
-    fn check_gate_road(&self, id: &str) -> Result<(), String> {
-        if self
-            .roads
-            .get(id)
-            .is_some_and(|r| self.sites.values().any(|s| s.admits(r)))
-        {
-            return Err("remove the gate before changing its road".into());
-        }
-        Ok(())
-    }
-
     fn remove(&mut self, id: &str) -> Result<(), String> {
-        self.check_gate_road(id)?;
         if self.sites.contains_key(id) {
             return self.edit_site(id.to_owned(), None);
         }
@@ -978,8 +964,8 @@ impl World {
         if self.roads.contains_key(id) {
             return Err("id already used by a road".into());
         }
-        if site.gate() && self.roads.values().filter(|r| site.admits(r)).count() != 1 {
-            return Err("a gate must span exactly one straight ground road".into());
+        if site.gate() && self.roads.values().filter(|r| site.admits(r)).count() > 1 {
+            return Err("a gate spans at most one straight ground road".into());
         }
         if let Some(level) = site.level.as_deref() {
             if site.door.is_some() && level != terrain::GROUND {
@@ -1278,17 +1264,6 @@ impl Session {
         {
             self.check_road_edit(id)?;
         }
-        if let Some(id) = &self.closed_road
-            && match &command {
-                Command::Wall {
-                    gate: Some(road), ..
-                } => road == id,
-                Command::Site { site, .. } => site.admits(&self.world.roads[id]),
-                _ => false,
-            }
-        {
-            return Err(format!("reopen road {id} before fitting a gate"));
-        }
         let replace_map = matches!(
             command,
             Command::Map { .. }
@@ -1434,7 +1409,11 @@ impl Session {
             Command::GateClosure { id, action } => {
                 return self.gate_closure(id, action).map(Reply::GateClosure);
             }
-            Command::Wall { id, points, gate } => world.wall(id, points, gate.as_deref())?,
+            Command::Wall {
+                id,
+                points,
+                openings,
+            } => world.wall(id, points, &openings)?,
             Command::Site { id, site } => {
                 // Preserve validation errors and hypothetical previews. Only a
                 // valid commit that actually moves the destination is new.
