@@ -357,9 +357,8 @@ inside SQLite is fine. Changing even one terrain sample is not.
 
 #### Format 2 bake digests
 
-The [independent reader](../tests/scenario_bake/digests.rs) checks the six
-required `manifest.bake` entries and optional `navigation` directly from
-SQLite. Each is the lowercase hex SHA-256 of the literal bytes
+`manifest.bake` holds six required entries and an optional `navigation`
+entry. Each is the lowercase hex SHA-256 of the literal bytes
 `strategy-engine/fingerprint` followed by one NUL byte, `2` as u32,
 the framed section name and the payload below.
 The name for key `recipe` is `bake/recipe`, and likewise for the other keys.
@@ -7596,7 +7595,7 @@ The default and headless builds use compiled Rust dispatch. Enabling
 uses it. Ordinary scenes, journals, published revisions and slots do not
 probe for a script or start a checker. This is not a saved controller.
 
-The [allocator tests](../tests/luau_binding/vm.rs) inject a failure at each
+The [allocator tests](../src/dispatch/vm/tests.rs) inject a failure at each
 allocation in turn, check that a failed grow keeps the original charge
 and require zero live bytes after teardown. A real cap just below the
 measured load peak must report `VM memory` during load. Reusing the heap
@@ -7818,9 +7817,12 @@ Standard verification for a PR:
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo check --locked --no-default-features
 ```
 
-When a PR changes rendering, lighting, or viewer controls, also run the relevant targeted ignored capture test (e.g. `cargo test --locked --test agents -- --ignored --test-threads=1 <filter>`) and inspect the capture. Run `--no-default-features`, release geometry sweeps, or full region/readiness stress passes only when changing those specific subsystems.
+The last line only confirms that the headless build still compiles; nothing else exercises it routinely.
+
+When a PR changes rendering, lighting, or viewer controls, also run the relevant targeted ignored capture test (e.g. `cargo test --locked --test agents -- --ignored --test-threads=1 <filter>`) and inspect the capture. Run `--no-default-features` tests, release geometry sweeps, or full region/readiness stress passes only when changing those specific subsystems.
 
 The debug tests count work on fixed scenes rather than timing them.
 Counters are local to the measuring thread, not part of release
@@ -7895,6 +7897,11 @@ cargo test --locked --release --test maps benchmark_blocked_town -- --ignored --
 ```
 
 ## Requirements for later features
+
+Every new player or editor action needs a typed engine command and an
+observable result. The viewer UI and the offscreen driver (`--drive`) call
+the same handler, so an agent can exercise any control a player can click.
+No hidden agent-only rule changes.
 
 Keep verification lean and aligned with [AGENTS.md](../AGENTS.md): add 1–3 high-signal tests per feature in existing test targets covering core behavior, key invariants, and the primary failure path. Do not add fuzzing/adversarial CLI-parser tests, exact error-wording pins, mutation-test pins, or standalone `test/*` follow-up PRs.
 

@@ -1,7 +1,7 @@
 # Engine roadmap
 
 **Current focus: Milestone A — Playable Riverside Valley.**
-We start building the game in [docs/design.md](docs/design.md) (*A siege on the river*) as soon as **a streamed riverside valley** looks painterly and readable in the default viewer, supports a working river crossing with walls/gates, placement previews, structural breaches, integrated day/night/weather/audio, worker reassignment, live valley save/reload, and hot-reloaded Luau gameplay scripts.
+We start building the game in [docs/design.md](design.md) (*A siege on the river*) as soon as **a streamed riverside valley** looks painterly and readable in the default viewer, supports a working river crossing with walls/gates, placement previews, structural breaches, integrated day/night/weather/audio, worker reassignment, live valley save/reload, and hot-reloaded Luau gameplay scripts.
 
 **Why this reset:** Earlier work built strong headless foundations (3 km region streaming, off-camera cross-region routing/traffic, save slots/checkpoints, 8,192-walker stress tests), but left the game visually bare (61 lines of JSON assets, procedural 64×64 noise tiles, flat orthographic lighting, block walkers, no bridge over water, no walls/gates, no visible rain or integrated night lamps, and no live Luau scripts). Milestone A brings every game-blocking capability together in the default viewer; non-blocking scale/caves/shipping certification move to Milestone B.
 
@@ -14,6 +14,11 @@ We start building the game in [docs/design.md](docs/design.md) (*A siege on the 
 | **A5. Live valley save/reload & Luau scripting** | **Foundations only** | Save/reload a live valley session and run hot-reloaded delivery dispatch in strict Luau |
 | **B. Scale, caves & shipping hardening** | **Deferred** | Generated caves, 16k-inhabitant scale gates, crash-safe regrowth/migration saves, hardware VRAM certification |
 
+**Build order:**
+1. **Live play on the streamed valley** (first A2 item). Resident play and streamed regions are still separate modes, and every other Milestone A item is meant to run on the streamed valley, so this lands first.
+2. **A1 pipeline items** run in parallel: they touch the renderer, not the simulation. Keep renderer changes in one sequence of PRs.
+3. A3, A4, A5 and the rest of A2 build on step 1.
+
 ---
 
 ## Milestone A — Playable Riverside Valley (Gate to start game dev)
@@ -22,14 +27,18 @@ We start building the game in [docs/design.md](docs/design.md) (*A siege on the 
 
 **Today:** `assets/` holds only two small JSON files (`buildings.json`, `finishes.json`, 61 lines total). Surfaces come from procedural 64×64 noise tiles in `src/render/atlas.rs`, buildings are three axis-aligned box recipes (`house`, `store`, `mill`), walkers are stacked solid boxes, and `settlement.wgsl` uses flat orthographic Lambert shading with a single hard shadow sample.
 
-**To build:**
+**To build — pipeline** (engine work; verify by loading assets and inspecting captures):
 - [ ] **Art & asset pipeline:** Support authored painted texture atlases / material maps and reusable 3D modular parts (architectural pieces, roofs, timber/stone trim, props, foliage) instead of hardcoded box primitives and procedural 64×64 noise alone.
-- [ ] **Painterly settlement renderer:** Upgrade the default renderer for readability and depth — warm/cool sky hemisphere lighting, soft/contact shadows, ambient occlusion, tone mapping/color grading, animated water with reflections/shoreline blending, and ground cover (grass/verges/path wear) in the default pass.
-- [ ] **Distinctive settlement & defence kit:** Make **house, store, mill, and bakery** unmistakable from all four directions with roofs on (mill cap/yard, oven yard, loading canopy), and add core defensive pieces from [docs/design.md](docs/design.md): **palisade/stone wall segments, closable gate, and watchtower**.
-- [ ] **Readable villagers & carts:** Replace solid-box walkers with readable stylized 3D villager/carrier silhouettes carrying visible loads (grain, flour, bread, timber, weapons).
 - [ ] **Part reuse / instancing:** Share building and prop part geometry cleanly so adding visual detail stays fast and memory-light.
+- [ ] **Painterly settlement renderer:** Upgrade the default renderer for readability and depth — warm/cool sky hemisphere lighting, soft/contact shadows, ambient occlusion, tone mapping/color grading, animated water with reflections/shoreline blending, and ground cover (grass/verges/path wear) in the default pass.
 
-**Exit check:** Open the valley at settlement zoom with roofs on in the default viewer. Without labels, a person can immediately identify the mill, bakery, store, houses, walls, gate, and carriers, and the scene matches the painterly miniature tone in [docs/design.md](docs/design.md).
+**To build — look** (needs an art source and a human check against a reference):
+- [ ] **Distinctive settlement & defence kit:** Make **house, store, mill, and bakery** unmistakable from all four directions with roofs on (mill cap/yard, oven yard, loading canopy), and add core defensive pieces from [docs/design.md](design.md): **palisade/stone wall segments, closable gate, and watchtower**.
+- [ ] **Readable villagers & carts:** Replace solid-box walkers with readable stylized 3D villager/carrier silhouettes carrying visible loads (grain, flour, bread, timber, weapons).
+
+**Open owner decision:** where models and textures come from (hand-authored, an existing asset pack, or generated in code), which file formats the pipeline loads, and a reference image or scene for the painterly target. The pipeline items need only the formats; the look items wait on all three.
+
+**Exit check:** Open the valley at settlement zoom with roofs on in the default viewer. Without labels, a person can immediately identify the mill, bakery, store, houses, walls, gate, and carriers, and the scene matches the painterly miniature tone in [docs/design.md](design.md).
 
 ---
 
@@ -78,11 +87,13 @@ We start building the game in [docs/design.md](docs/design.md) (*A siege on the 
 
 **Today:** Private save slots, delivery journals, checkpoints, and opt-in recovery slots work on short resident trials (#106, #140, #144, #155, #175, #189, #213, #221). Strict Luau delivery dispatch now runs in local draft sessions (#180, #209) behind an explicit Apply flow, ready to wire into live streamed valley saves and viewer play.
 
+**Already working in local draft sessions (#180, #209); do not rebuild:** a versioned dispatch module checked by a strict type checker before load, a fixed instruction budget and a 1 MiB memory cap, a reference working-street script that matches the compiled Rust dispatcher, and an explicit **Apply** that switches between ticks, keeps the running rule and shows the reason when a script is rejected. The admitted grammar is small (scalar guards, comparisons and returns for the one rule that decides how many units a crew loads), and no save records which script ran.
+
 **To build:**
 - [ ] **Save & reload live valley state:** Save and reopen a running valley session (buildings, closures, damage, active deliveries, stock, weather/time, and active script state) from both the viewer and agent sessions so agents and players can iterate fast and safely.
-- [ ] **Typed Luau dispatch API & sandbox:** Define the deterministic, versioned API (simulation state + tick only; fixed per-tick instruction/memory budgets) and run strict Luau type checking at load.
-- [ ] **Scripted working-street dispatcher:** Run the delivery dispatcher in strict Luau and match the compiled Rust behavior on the working street.
-- [ ] **Live hot-reload in the viewer:** Add an explicit **Apply** reload action that switches scripts cleanly at a tick boundary, keeping the running controller and showing the reason on any type, load, or budget error.
+- [ ] **Scripts in live valley play:** Select, edit and **Apply** a dispatch script during live play on the streamed valley in the default viewer, not only in a draft session opened on a `.luau` file.
+- [ ] **Applied script in saves:** Record the exact applied script with the save so a reload restores the same rule. Owner decision: how a published revision records its script.
+- [ ] **Grow the typed API only as needed:** Extend the versioned API and grammar as far as the exit check and the first game rules require, keeping fixed budgets and strict checking at load.
 
 **Exit check:** During a live grain→bread delivery in the viewer, edit the Luau dispatch script (e.g. switch from 2 carriers to 1), click **Apply**, save the live valley mid-delivery, reload it, and verify the same script, carrier, cargo, and final stock — plus verify a broken script edit is rejected safely without interrupting play.
 
