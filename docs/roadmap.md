@@ -378,7 +378,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Place a boulder beyond the apron on the approach, check that `forecast` names it and that removing it restores the 27 m delivery (#118)
 - [x] Keep an under-deck boulder on its own plane while dragging with the cutaway off: `camera.terrain` can jump between deck and ground, though candidates still validate atomically (#127)
 - [ ] A site grabbed by its silhouette can jump by the height difference times `cot(tilt)` on the first move whose ray lands on a surface of another height. Deck-levelled sites are unaffected
-- [ ] A ground-level drag over a deck or shoulder places the site on the hidden floor under or behind it where main refused the move (for example `[3,-3.794]` under the cap, `[8,-13.794]` behind the shoulder): decide whether to refuse, clamp or show it (owner decision)
+- [ ] [Refuse a ground-level drag over a visible deck or shoulder](testing.md#drag-under-a-visible-deck) rather than dropping the site on a hidden floor (in review)
 - [ ] `Editor::preview` stores `last` before the candidate is accepted: after a refusal, a move of less than 1 mm back to a valid point is skipped and the stale error stays
 - [ ] `bank_hit` after relief in `visible_land_hit` survives the non-viewer suites: pin the order or say why banks and raised relief cannot tie
 - [ ] Reconcile the road setback with the contact pad on authored roads, span through-links, stairs and grade links so a 2.0 m body clears a site at the minimum setback

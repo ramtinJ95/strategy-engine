@@ -12,7 +12,7 @@ enum Grab {
         id: String,
         offset: Vec2,
         original: Site,
-        last: Vec2,
+        last: Option<Vec2>,
     },
     Stairs {
         start: Vec2,
@@ -232,7 +232,7 @@ impl Editor {
                         id: id.to_owned(),
                         original: site.clone(),
                         offset: site.center.as_vec2() - anchor,
-                        last: site.center.as_vec2(),
+                        last: Some(site.center.as_vec2()),
                     }
                 } else if terrace_step {
                     // Resolve pointer motion along the projected wall. A
@@ -287,10 +287,28 @@ impl Editor {
                             .0
                     });
                 let candidate = point.xz() + *offset;
-                if candidate.distance(*last) < 0.001 {
+                if original.level.as_deref() == Some(crate::terrain::GROUND) {
+                    // A stationary grab on a silhouette can have rock behind it.
+                    let start = original.center.as_vec2();
+                    if !drag.applied && candidate.distance(start) < 0.001 {
+                        *last = Some(start);
+                        self.error = None;
+                        return;
+                    }
+                    // Check the pointer, not the offset site centre. Crossing the
+                    // lip can change visibility within the 1 mm preview threshold.
+                    if let (_, _, Some(Part::Span), level) =
+                        camera.terrain(&self.session.world, pixel, self.cutaway.as_deref())
+                    {
+                        *last = None;
+                        self.error = Some(format!("Ground hidden by span {level}"));
+                        return;
+                    }
+                }
+                if last.is_some_and(|p| candidate.distance(p) < 0.001) {
                     return;
                 }
-                *last = candidate;
+                *last = Some(candidate);
                 let mut site = original.clone();
                 site.center = candidate.as_dvec2();
                 Command::Site {
@@ -504,6 +522,7 @@ fn ground_drag_follows_the_bank_face_to_the_floor() {
         let Grab::Site { last, .. } = editor.drag.as_ref().unwrap().grab else {
             panic!("expected a site drag");
         };
+        let last = last.unwrap();
         assert!(
             last.abs_diff_eq(Vec2::new(18., 8.866025), 0.00005),
             "{last}"
@@ -521,19 +540,49 @@ fn ground_drag_follows_the_bank_face_to_the_floor() {
 }
 
 #[test]
-fn ground_drag_ignores_the_banked_spans_shoulder() {
+fn ground_drag_refuses_hidden_floor_under_cap_and_behind_shoulder() {
+    // At 24 px/m the first ray hits [3,5,4], the second [8,5,-6].
+    // Ignoring the span puts the floor 5 cot 30° farther north;
+    // the grab adds 0.5 cot 30° south. Only the cap can be lifted.
+    for (pixel, floor, lifted) in [
+        ([480., 218.46925], [3., 0., -4.660254], false),
+        ([600., 98.46925], [8., 0., -14.660254], false),
+        ([600., 98.46925], [8., 0., -14.660254], true),
+        ([480., 218.46925], [3., 0., -4.660254], true),
+    ] {
+        let (mut editor, camera) = grab_ground_rock();
+        editor.cutaway = lifted.then(|| "pass".into());
+        let hit = camera.ground_drag(&editor.session.world, pixel.into());
+        assert!(hit.abs_diff_eq(floor.into(), 0.00005), "{hit}");
+        editor.preview(camera, pixel.into());
+        editor.finish(false);
+        if lifted && pixel[0] == 480. {
+            check_ground_rock(&editor, [3., -3.794229], 0.);
+        } else {
+            assert_eq!(editor.error.as_deref(), Some("Ground hidden by span pass"));
+            assert_eq!(
+                editor.session.world.sites["low"].center.to_array(),
+                [3., 3.]
+            );
+        }
+    }
+}
+
+#[test]
+fn ground_drag_rechecks_visibility_within_a_millimetre_of_the_lip() {
     let (mut editor, camera) = grab_ground_rock();
-    // Through the shoulder at [8,5,-6], then another 5 cot 30° north
-    // to the floor. Add the grab offset of 0.5 cot 30° south.
-    let pixel = Vec2::new(600., 98.46925);
-    let hit = camera.ground_drag(&editor.session.world, pixel);
-    assert!(
-        hit.abs_diff_eq(Vec3::new(8., 0., -14.660254), 0.00005),
-        "{hit}"
-    );
-    editor.preview(camera, pixel);
+    // The lower edge [3,4.5,8] projects to row 300 + 24(2.5 - 4 cos 30°).
+    // Straddle it by 0.008 px (0.67 mm on the floor). Returning to the
+    // same valid position must not leave the refusal latched.
+    let clear = Vec2::new(480., 276.866);
+    let at = [3., 1.072167];
+    editor.preview(camera, clear);
+    check_ground_rock(&editor, at, 0.);
+    editor.preview(camera, Vec2::new(480., 276.858));
+    assert_eq!(editor.error.as_deref(), Some("Ground hidden by span pass"));
+    editor.preview(camera, clear);
     editor.finish(false);
-    check_ground_rock(&editor, [8., -13.794229], 0.);
+    check_ground_rock(&editor, at, 0.);
 }
 
 #[test]

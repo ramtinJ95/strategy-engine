@@ -647,17 +647,24 @@ fn display_time_keeps_whole_ticks_at_large_frame_numbers() {
 #[test]
 #[ignore = "offscreen site drags; requires a wgpu adapter"]
 fn drag_levelled_sites_across_the_visible_deck_outline() {
-    fn stroke(d: &mut Driver, id: &str, from: [f32; 2], step: [f32; 2], centres: [[f64; 2]; 3]) {
+    fn stroke(
+        d: &mut Driver,
+        id: &str,
+        from: [f32; 2],
+        step: [f32; 2],
+        centres: [[f64; 2]; 3],
+        lifted: bool,
+    ) {
         let button = |pos, pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
             pressed,
             modifiers: Modifiers::NONE,
         };
-        let check = |frame: Frame<'_>, expected: [f64; 2]| {
+        let check = |frame: Frame<'_>, expected: [f64; 2], error: Option<&str>| {
             assert_eq!(frame.view.selected, Some(id));
-            assert_eq!(frame.view.cutaway, None);
-            assert_eq!(frame.view.editor_error, None);
+            assert_eq!(frame.view.cutaway, lifted.then_some("pass"));
+            assert_eq!(frame.view.editor_error, error);
             let at = frame.world.unwrap().sites[id].center;
             // Allow f32 projection noise, well below the 1 mm drag threshold.
             assert!(
@@ -665,17 +672,47 @@ fn drag_levelled_sites_across_the_visible_deck_outline() {
                 "{id}: {at} vs {expected:?}"
             );
         };
+        let before = d.frame(Action::Observe {}).unwrap();
+        let world = before.world.unwrap();
+        let start = world.sites[id].center.to_array();
+        let trial = before.traffic.map(|t| t.fingerprint(world));
+        let blocked = (id == "low" && !lifted).then_some("Ground hidden by span pass");
         let mut p: Pos2 = from.into();
         d.paint(vec![Event::PointerMoved(p), button(p, true)])
             .unwrap();
-        for centre in centres {
+        for (i, centre) in centres.into_iter().enumerate() {
             p += egui::Vec2::from(step);
             d.paint(vec![Event::PointerMoved(p)]).unwrap();
-            check(d.frame(Action::Observe {}).unwrap(), centre);
+            let frame = d.frame(Action::Observe {}).unwrap();
+            assert!(frame.traffic.is_none());
+            if i > 0 && blocked.is_some() {
+                check(frame, centres[0], blocked);
+            } else {
+                check(frame, centre, None);
+            }
         }
         d.paint(vec![button(p, false)]).unwrap();
         assert!(matches!(&d.viewer.mode, Mode::Edit(w) if !w.editor.dragging()));
-        check(d.frame(Action::Inspect {}).unwrap(), centres[2]);
+        let frame = d.frame(Action::Inspect {}).unwrap();
+        if blocked.is_some() {
+            assert_eq!(
+                frame.traffic.map(|t| t.fingerprint(frame.world.unwrap())),
+                trial
+            );
+            check(frame, start, blocked);
+        } else {
+            check(frame, centres[2], None);
+        }
+    }
+
+    fn low_strokes(d: &mut Driver, from: [f32; 2], step: [f32; 2], centres: [[f64; 2]; 3]) {
+        stroke(d, "low", from, step, centres, false);
+        let click = |label: &str| Action::Click {
+            label: label.into(),
+        };
+        d.frame(click("Reveal tunnel: pass")).unwrap();
+        stroke(d, "low", from, step, centres, true);
+        d.frame(click("Restore: pass")).unwrap();
     }
 
     // For pixel step (u,v), rotate (u, v/sin(tilt)) by +22 degrees
@@ -683,9 +720,8 @@ fn drag_levelled_sites_across_the_visible_deck_outline() {
     // opening to the front face and then onto the cap in screen space.
     let mut d = Driver::at_rate(Some(Path::new("scenes/underpass-house.jsonl")), 60).unwrap();
     // span 44 m, tilt 50.48 degrees, starts [7,4] and [1.5,4].
-    stroke(
+    low_strokes(
         &mut d,
-        "low",
         [868., 420.],
         [-3., -7.],
         [
@@ -704,6 +740,7 @@ fn drag_levelled_sites_across_the_visible_deck_outline() {
             [1.559349, 3.083739],
             [1.589024, 2.625609],
         ],
+        false,
     );
 
     let mut d = Driver::at_rate(Some(Path::new("scenes/stacked-props.jsonl")), 60).unwrap();
@@ -735,9 +772,8 @@ fn drag_levelled_sites_across_the_visible_deck_outline() {
         serde_json::to_value(refused.world.unwrap()).unwrap(),
         before
     );
-    stroke(
+    low_strokes(
         &mut d,
-        "low",
         [776., 447.],
         [-4., -8.],
         [
@@ -763,6 +799,7 @@ fn drag_levelled_sites_across_the_visible_deck_outline() {
             [2.699166, 2.875818],
             [2.719169, 2.591187],
         ],
+        false,
     );
 }
 
