@@ -30,7 +30,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident time) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (private slots for short resident delivery journals) | A reproducible test of the whole engine |
-| 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
+| 7 | [Gameplay scripting](#7-gameplay-scripting) | Foundations only (binding tests) | Change game mechanics during play without recompiling the engine |
 
 **Planned** means no implementation exists yet.
 **Foundations only** means individual capabilities work in isolation.
@@ -1013,7 +1013,7 @@ establish a VRAM pass. Missing target measurements leave this gate open.
 
 ## 7. Gameplay scripting
 
-**Today:** there is no scripting runtime or chosen binding. [JSONL session
+**Today:** no gameplay rule runs in a VM. [JSONL session
 commands](../src/lib.rs) supply plans, orders and recipes. Compiled Rust
 decides [which load to dispatch](../src/traffic/supply.rs),
 [when to start a batch](../src/traffic/supply/production.rs),
@@ -1023,10 +1023,27 @@ decides [which load to dispatch](../src/traffic/supply.rs),
 [right of way](../src/traffic/priority.rs). Phase 5 has yet to test
 reassignment policy.
 
+**Owner decisions (2026-12-21):** move the delivery dispatcher first.
+Its working-street replies must match the compiled rule byte for byte.
+Engine mechanisms stay in Rust. The script chooses the dispatch and
+nothing else. A refused dispatch rolls back and reports the error.
+Never retry it with the compiled rule.
+
+Authors edit trusted local scripts beside the scenario. Published
+revisions keep immutable copies. Controllers are stateless. Load edits
+only on explicit **Apply**, not through a file watcher. Show rejected
+scripts and the reason for refusal; keep the running controller.
+
+**Binding choice (#180):** use optional `mlua-sys` with the C++
+VM bundled by Cargo. Run strict analysis in a separate
+`luck_type_checker` executable at load. The [dependency checks](testing.md#check-the-luau-dependencies)
+use only in-memory fixtures. Next, define the typed dispatch API and
+limits before connecting any script to a delivery.
+
 **Progress**
 
 - [x] Isolate the native crew load decision and [pin dispatch replies](testing.md#dispatch-from-finite-stock) before scripting (#71)
-- [x] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live (#92)
+- [x] Stage the whole dispatch and roll it back when a rule refuses a later crew, before any fallible rule runs live (#92)
 - [x] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test (#92)
 - [x] [Retry a refused production tick](testing.md#dispatch-from-finite-stock) on the next step before advancing; publish each due batch exactly once (#129)
 - [ ] Before any live rule can refuse, pause and show the error in `Playback::step` (`src/viewer/playback.rs`) instead of calling `.expect("active trial and bounded step")`
@@ -1036,12 +1053,16 @@ reassignment policy.
 - [ ] Document or align the recorded step across the 11,889-tick bound, which commits nothing on a refusal, with the unrecorded step, which commits the accepted prefix
 - [ ] Guard `space::assert_split(None, ..)` so only the avenues child process can call it: a future shared-process test would reintroduce the `JOIN_ATTEMPTS` race
 - [ ] Assert `workers_last_tick == 1` after the one-worker step in `refused_due_tick_retries_once_on_one_and_four_workers`
-- [ ] Decide whether a refused dispatch may ever retry with the compiled rule instead of returning the refusal (owner decision)
-- [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
-- [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
+- [x] Return the refusal without retrying the compiled rule (owner decision, 2026-12-21)
+- [x] Move dispatch first and keep engine mechanisms in Rust (owner decision, 2026-12-21)
+- [x] Choose the optional Rust binding, bundled C++ VM and separate strict checker after [comparing dependencies](testing.md#check-the-luau-dependencies) (#180)
+- [ ] Add fault probes for removing the GC stop (U9) and the `dispatch_load` exception boundary (U10); neither mutation failed the smoke tests
+- [ ] Preserve checker stderr in the probe, exercise actual delays and signal crashes (currently zero deadline and nonzero exit), and bound the reader’s lifetime when a descendant holds stdout open
+- [ ] Resolve non-portable arithmetic before exposing it: `%` can contract to FMA on arm64 and `^` uses platform `pow`
+- [ ] Verify the Linux link and x86_64 NaN sign
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets
 - [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau
-- [ ] Hot reload during play without recompiling; keep the old controller on type, load, migration or budget failure
+- [ ] Hot reload during play without recompiling; keep the old controller on type, load or budget failure
 - [ ] Replay and restore a delivery across a reload and match uninterrupted play
 - [ ] Meet tick-time, memory and allocation budgets with scripted controllers and 8,192 walkers
 
@@ -1062,12 +1083,10 @@ tick time and allocations against the Rust baseline, including collection
 pauses.
 
 At load, run Luau's analyzer in strict mode on every script against the
-API type definitions. Stage the replacement separately. Migrate state through
-a declared hook or restart from engine state. Reject a type error, failed
-load or migration, or budget overrun without changing the running
+API type definitions. Stage a fresh controller using only engine state.
+Reject a type error, failed load or budget overrun without changing the running
 controller or world. Switch only at a tick boundary. Journal the tick and
-script identity, retain the exact version for replay and save all script
-state that can affect later ticks.
+script identity and retain the exact version for replay.
 
 **Exit checks:**
 
@@ -1076,7 +1095,7 @@ state that can affect later ticks.
   dispatch script to send one carrier at a time. Switch at the next tick
   boundary without restarting. Both loads must arrive, then just one
   carrier must leave on the next grain trip.
-- Try a type error, a load error, a failed migration and a forbidden
+- Try a type error, a load error and a forbidden
   sandbox call, then exceed each budget separately. Report each refusal
   and match a run with no edit.
 - Replay the journal and restore from checkpoints before and after the
