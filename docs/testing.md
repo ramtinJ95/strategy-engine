@@ -11,6 +11,17 @@ experiment, replay the same prefix in two processes, then send different edits.
 
 Send one JSON object per line on stdin. Each line produces one flushed JSON
 reply in order, so an agent can read the reply before choosing its next action.
+The line limit is 2 MiB, excluding LF or CRLF. It applies to resident
+sessions, `--support-fixture`, `--emission-fixture`, `--wear-fixture` after
+its first line, `--scenario`, `--regions` (plain, `--render` or `--navigation`)
+and `--drive`.
+This is the effective size limit for a resident `map` command. As before,
+`--wear-fixture` reads its initial map line without this cap.
+
+The engine discards a line over the limit without executing it and returns
+`{"result":"error","error":"input line exceeds 2 MiB"}` once. The next line
+is still processed; the session exits with status 1.
+
 Use `--schema` for the command shapes. Coordinates are metres on the ground
 plane `[x,z]`, east and south positive. IDs use 1–64 ASCII letters, numbers,
 underscores or hyphens. Edits replace an object of the same kind and ID in full.
@@ -34,6 +45,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `inspect` | Return sites, authored roads, generated roads (if any) and paths by site ID. A door with no path has a null entry. |
 | `route` | Read a threshold-to-threshold `via` itinerary from `from` to `to` without starting a trial. |
 | `candidate_route` | [Preview a new trip](#preview-a-trip-without-changing-a-live-delivery) after replacing one site or removing one road, without applying the edit. |
+| `candidate_impact` | [Check which carriers have passed the fork](#check-which-carriers-have-passed-the-fork) by comparing active legs with one hypothetical edit. |
 | `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
@@ -360,27 +372,27 @@ tail -2 "$root/resumed" | cmp "$root/expected" -
 rc=0
 {
   play; walk
-  echo '{"op":"convoy","lane":0,"action":"hold"}'
-  echo '{"op":"save_slot","slot":"held","expected_revision":0,"checkpoint":true}'
+  echo '{"op":"set_time","minute":600}'
+  echo '{"op":"save_slot","slot":"clock","expected_revision":0,"checkpoint":true}'
 } | "$bin" --scenario "$root" > "$root/rejected" || rc=$?
 test "$rc" = 1
-test ! -e "$root/pass/saves/held.sqlite"
+test ! -e "$root/pass/saves/clock.sqlite"
 tail -1 "$root/rejected" | jq -er '.error | select(. ==
-  "cannot save slot: checkpoint does not support diversion or hold")'
+  "cannot save slot: checkpoint does not support set_time")'
 rm -r "$root"
 ```
 
-Expect `true`, a silent `cmp`, then the hold diagnostic above with no new
+Expect `true`, a silent `cmp`, then the daylight diagnostic above with no new
 slot. The two checks on open are the initialized
 trial and the checkpoint, not a resimulation of tick 20. The generation
 seal covers the whole trace and checkpoint, including skipped checks.
 
 `save_slot` defaults to journal replay. Set `checkpoint:true` to require a
-version 2 checkpoint in the same journal row. Saves are exact-build only:
-version 1 (walking only) is refused, not migrated. A different build can
-fail the manifest check first. For `traffic`, use single-trip walkers past
-tick zero with no cargo, work or recorded orders. Solo travel, shuttles, shifts,
-diversions, holds, daylight and distance orders are refused, not silently
+version 3 checkpoint in the same journal row. Saves are exact-build only:
+versions 1 and 2 are refused, not migrated. A different build can fail
+the manifest check first. Both `traffic` and `supply` support checkpoints
+from tick zero, including [holds, diversions and personal work](#resume-a-held-detour-and-personal-work).
+Solo travel, daylight changes and distance tracking are refused, not silently
 saved as replay. The ordered flows identify the routes to rebuild.
 The engine restores each resident by slot, checks lane, release, position,
 waypoint and level against the route and elapsed movement time, rebuilds
@@ -390,17 +402,18 @@ A missing or invalid checkpoint is an error, never a request to try replay.
 
 The 10 MiB checkpoint limit rounds two compact JSON budgets up separately:
 
-- Traffic (6 MiB): 16,384 walkers with 64-byte level names, 360 bytes
-  per row including a separator, plus a 168-byte envelope. Without a
-  trailing comma this totals 5,898,407 bytes.
+- Traffic (6 MiB): 16,384 walkers with 64-byte level names at 360 bytes
+  each and 256 legs with detours and work clocks at 306 bytes each. Add
+  the 178-byte envelope and omit both trailing commas: 5,976,752 bytes.
 - Freight (4 MiB): 2,816 free bins, 256 each of requests, jobs and crews,
   plus 16,384 active tickets and 4,096 history events. Replacing `null`
   adds at most 3,523,462 bytes.
 
 `checkpoint_budget_covers_the_widest_json_fields` serializes all fields
-at their widest, even mutually exclusive ones (9,421,869 bytes on 64-bit
-targets). Oversized blobs are refused before decoding. The journal limits
-still apply; this does not compact history.
+at their widest, even mutually exclusive ones (9,500,214 bytes on 64-bit
+targets). It also checks 128 detours, the most that 256 orders can set
+with a hold before each diversion. Oversized blobs are refused before
+decoding. The journal limits still apply; this does not compact history.
 
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with
@@ -461,9 +474,60 @@ on a batch due at 1,420. Both the step and fingerprint match byte for byte.
 A `supply` checkpoint can include restocks and reorders, even at tick zero.
 It restores the crews, admission order, station timers, dispatch wake and
 custody log against the original plan. Free stock must balance in each bin
-after production, deliveries and claims. A hold or diversion still requires
-journal replay: asking for a checkpoint fails with `cannot save slot:
-checkpoint does not support diversion or hold`.
+after production, deliveries and claims.
+
+### Resume a held detour and personal work
+
+The crew is holding four crates on the approach. Save after **Avoid bridge**,
+then check that opening the slot does not release the convoy.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/fork"
+head -1 scenes/diversion.jsonl > "$root/fork/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"fork"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/fork/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"fork","record":true}'; }
+finish() {
+  echo '{"op":"convoy","lane":0,"action":"release"}'
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"step","ticks":820}'
+  echo '{"op":"fingerprint"}'
+}
+{
+  play; tail -2 scenes/diversion.jsonl
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"convoy","lane":0,"action":{"avoid":"bridge"}}'
+  echo '{"op":"step","ticks":120}'
+  echo '{"op":"save_slot","slot":"held","expected_revision":0,"checkpoint":true}'
+  finish
+} | "$bin" --scenario "$root" > "$root/live"
+{
+  play; echo '{"op":"open_slot","slot":"held"}'
+  echo '{"op":"step","ticks":0}'
+  finish
+} | "$bin" --scenario "$root" > "$root/restored"
+jq -se '.[1].paused and .[1].checkpoint=={epoch:1,tick:280,last_applied_seq:2} and
+  .[2].lanes[0].held and .[2].lanes[0].detour.avoid=="bridge" and
+  .[4].agents[0].position[2]==-6 and .[5].tick==1386 and
+  .[5].work.units_done==8' "$root/restored"
+tail -4 "$root/live" > "$root/expected"
+tail -4 "$root/restored" | cmp "$root/expected" -
+rm -r "$root"
+```
+
+Expect `true` and a silent `cmp`. The crew waits from tick 160 to 280.
+At 640 the leader is on the far side of the well; the last sorting unit
+finishes at 1,386. The engine rebuilds the leg from the saved plan and
+avoided road. It does not issue a new turn order, which could be illegal
+by the time a later checkpoint is taken past the fork.
+
+A hold alone is also valid. A shuttle drops the detour when it turns
+home. Shifts and shuttles resume from their trip, departure and arrival
+clocks, including work in progress. To compare fresh-process forks of
+all four examples, run `cargo test --locked --test agents checkpoint_forks`.
 
 ## Generate an editable village
 
@@ -1778,19 +1842,35 @@ stairs or a native leg needs no such profile. Replay
 waypoints plus two indoor points arrive at tick **4,045**, unchanged
 after adding a remote hill road or a spur.
 
-**How far can one stroke reach?** The first paint budget counts the
-entire axis-aligned box, including empty corners. On each axis subtract
-`floor(min − width/2)` from `ceil(max + width/2)`. The product must not
-exceed **2,048** one-metre cells (4,096 terrain facets). The second
-budget limits actual clipped paint to **4,096 triangles**.
+**How far can one stroke reach?** Replay the
+[diagonal hill road](../scenes/diagonal-hill-road.jsonl):
 
-For example, on dry flat ground outside the field, a 1.3 m road from
-[100.65, 100.65] to [144.35, 144.35] spans 61.8 m at 45° and fits
-45 × 45 cells. Adding 1 mm to both end coordinates needs 46 × 46 and
-fails the window check. Along X from 100.65, the paint budget instead
-allows 679 m at Z = 100 or 508 m at Z = 100.5, but not another whole
-metre. These depend on grid alignment, not just length. Replay
-`cargo test --locked --test relief native_road_window` for both limits.
+```sh
+target/release/strategy-engine < scenes/diagonal-hill-road.jsonl |
+  jq -c 'select(.position) | [.result,.tick,.position,.status,.distance]'
+cargo test --locked --test relief native_road_window
+```
+
+The 1.2 m road runs from [−50, −50] to [50, 50]. The walk climbs the
+west and east ridges (centre heights 2.0658 m at tick 1,000 and 1.8777 m
+at tick 3,462). Expect 148.719677 m door to door, still moving at tick
+4,461 and arrived at **4,462**. Widening to 1.3 m fails the slope test.
+
+Only **504 cells** need testing, not all 10,404 in the 102 × 102 box.
+In each one-metre row, count the columns reached by the swept square,
+including its corners, even where the rounded paint misses. The count is
+conservative: when a grid-aligned edge lies within 10 nm of a grid line,
+the padding can include a whole extra row or column. It never extends
+beyond the old box: `floor(min − width/2)` to `ceil(max + width/2)` on each axis.
+The total must fit **2,048 cells** (4,096 terrain facets) before clipping.
+Actual paint still has a separate **4,096 triangle** limit.
+Older builds refuse a `map` plan containing a stroke that fits only under
+the swept rule, consistent with the exact-build policy for saves.
+
+On flat ground at 45°, a 1.3 m road from [100.65, 100.65] now reaches
+[144.351, 144.351] despite the 46 × 46 box. Along X from 100.65 the
+paint limit still allows 679 m at Z = 100 or 508 m at Z = 100.5, but
+not another whole metre. A 3 × 683 strip fails the cell check first.
 
 ### Compare the ridge and flat walks
 
@@ -2580,13 +2660,13 @@ EOF
 
 Expect `moving` at tick 0, `[1,1.1200000071525573,0]` on the seam at
 tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
-focus, no resident regions and zero uploads. Traffic and supply still
-require a resident session.
+focus, no resident regions and zero uploads.
 
 Without `--navigation`, the refusals are `travel requires --regions --navigation`
 and `step requires --regions --navigation`. For any unknown streamed `op`,
-the `unknown variant ..., expected one of ...` error now lists `travel` and
-`step` too.
+the `unknown variant ..., expected one of ...` error lists `travel`, `step`,
+`traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census` and
+`clear_motion` among the accepted operations.
 
 `travel` prepares the full profile and first stop under the forecast limits.
 The storage worker fetches cold pages before the command succeeds. A missing
@@ -2604,6 +2684,57 @@ whose obstacles reach the walk. While moving, a save touching any of them
 fails as a whole with `cannot save a region used by the active walk`.
 Disjoint saves do not interrupt the walk. A successful save after arrival
 or blockage clears the finished trial.
+
+### Run opposing traffic off camera
+
+Use the same unedited four-home `pass.sqlite`. Park the view far from
+the plots. The first walker crosses both the east–west and north–south
+region boundaries. The second approaches the same pass in the opposite
+direction after preparing for 360 ticks. Hold the shuttle for 30 ticks:
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" <<'EOF'
+{"op":"focus","at":[180,180]}
+{"op":"settle"}
+{"op":"traffic","flows":[{"from":"plot1","to":"plot2","count":1,"interval_ticks":24},{"from":"plot3","to":"plot4","count":1,"interval_ticks":24,"orders":[{"job":"wait","prepare_ticks":360,"unit_ticks":1,"units":1}]},{"from":"plot1","to":"plot4","count":1,"interval_ticks":24,"trips":2}]}
+{"op":"step","ticks":50}
+{"op":"convoy","lane":2,"action":"hold"}
+{"op":"step","ticks":30}
+{"op":"convoy","lane":2,"action":"release"}
+{"op":"step_census","ticks":370}
+{"op":"resident","id":1}
+{"op":"step_census","ticks":472}
+{"op":"inspect"}
+EOF
+```
+
+At tick 450, resident 1 is waiting with `wait_ticks: 21`. Expect `complete`
+with three arrivals at tick 922. The plots remain unloaded. Change
+`prepare_ticks` to 355 and the opposing walkers stall instead at tick 594.
+As in resident `traffic`, an occupied space makes a walker wait; there are
+no supply grants to keep the whole pass clear.
+
+`traffic` replaces a solo or traffic trial only after every outbound and
+return leg is ready. `step`, `step_census`, `census`, `resident`,
+`lane_distance` (single trips only), convoy hold/release and `clear_motion`
+work as in the resident session. `avoid` needs an authored-road snapshot
+and returns `avoid not supported on a streamed session yet`. Supply and
+the whole-plan `fingerprint` still require a resident session. Worker counts
+in a parallel census are scheduler telemetry, not replay state.
+
+The [forecast limits](#forecast-a-crossing-without-loading-the-view) apply
+once per setup, **not per lane**: 16,384 page visits, 4,096 contacts and
+4 MiB of workspace including up to 1 MiB for decoded flows. Allow another
+4 MiB for 16 distinct directed profiles at 256 KiB each. Equal endpoints
+in the same direction and body width share one profile, including returns.
+A seventeenth fails with `traffic exceeds shared profile budget`. These
+bounds exclude the resident engine’s lane, agent and grid storage (up to
+256 flows and 16,384 walkers). A replacement keeps the old trial live
+until it succeeds.
+
+One 512-byte mask guards the union of all lane dependencies, even during
+holds and return trips. Conflicting saves fail as for a solo walk. Disjoint
+saves leave the trial running. Ticks allocate no memory and read no pages.
 
 ## Cross a terrace
 
@@ -4972,6 +5103,25 @@ headless clock, light and nine fingerprint sections. Compare scene PNGs
 at both limits and the full viewer PNG with one worker; the sidebar shows
 how many workers actually ran, which can vary with a pool.
 
+#### Follow grain through dusk
+
+Follow resident 0 from the store to the mill on the same readiness plan.
+Start at 10:31 with rate 1,800 (one minute every two ticks). Run the
+[offscreen replay](../src/viewer/drive/night.rs) at 30 and 144 Hz:
+
+```sh
+for n in 1 4; do
+  STRATEGY_WORKERS=$n cargo test --locked --lib daylight_grain_through_dusk -- --ignored --test-threads=1
+done
+```
+
+Compare the displayed time, frame light, carrier and delivery against the
+headless replay at ticks 896/898/900 (17:59–18:01) and 1,016/1,018/1,020
+(18:59–19:01). The light is ambient only from 18:00 through 19:00. Lift
+the mill roof with L at both endpoints: the scene changes, but `shelter`
+at [232.25, 2.5, 35] still hits the same roof. At 19:01 direct moonlight
+begins and the mill receives its first grain.
+
 ### Compare two deliveries
 
 Does stopping when the second grain arrives change the mill at tick 564?
@@ -5373,8 +5523,14 @@ Match on the reply's top-level `status`:
 - `route_error` gives `error` for a valid edit but no usable route or
   forecast (here, `mill disconnected from roads`).
 - `invalid_edit` gives the live edit's `error` (here, `sites require 1.5 m
-  of clearance`). Bad arguments, inserting a site, removing a site or
-  another edit operation are ordinary command errors.
+  of clearance`). Bad arguments are ordinary command errors.
+
+`candidate_route` and `candidate_impact` share three command errors.
+For `candidate_route`, these replace the old command-specific messages:
+
+- Any other recognised operation in `edit`: `candidate edit must be site or remove`.
+- `site` with no existing site at that ID: `candidate edit requires an existing site to replace`.
+- `remove` naming a site: `candidate edit can only remove a road`.
 
 These are independent future trips, not detours for the current crew.
 Expect `[161,23]` at the end. The query consumes no tick or journal
@@ -5386,6 +5542,67 @@ on the [readiness map](#run-the-readiness-reference-replay) at tick 360
 with 16,384 residents, previewing the e-store move from z = 33 to 31
 for lodge → e-store took 2.27 ms including JSON and pipes. This is one
 sample on a shared machine, not a frame-time budget.
+
+### Check which carriers have passed the fork
+
+During a traffic or supply trial, send `candidate_impact` with the same
+`edit` as `candidate_route`. Which of the four carriers have already
+walked beyond the turn to the ridge if we remove the bridge?
+
+```json
+{"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}
+```
+
+Replay the [three observations](../tests/traces/candidate-impact.jsonl)
+with the release build:
+
+```sh
+cat scenes/diversion.jsonl tests/traces/candidate-impact.jsonl |
+  target/release/strategy-engine | jq -c '
+    select(.result=="candidate_impact") |
+    [.tick, (.lanes[0] | .extra_m, .fork_m, .before_or_at.ids, .past.ids)]'
+```
+
+The ridge adds 12 m. The fork is 7.5 m from the bakery, so the first
+carrier reaches it at tick 225 and passes it at 226. At tick 270 expect
+`[270,12.0,7.5,[2,3],[0,1]]`: two still on the common approach, two past.
+
+An `evaluated` reply gives the current `tick` and one row in `lanes` per
+active leg. The comparison uses the current direction, speed, body size
+and any road the lane already avoids. Each row gives the `lane` index,
+`affected`, units `carried` and `queued_units` for this leg only, not
+future trips. Read `route` as follows:
+
+- `unchanged`: same path and outcome, `affected:false`, no resident IDs.
+- `alternative`: `extra_m` is the signed change in length. If the current
+  leg is blocked, the baseline is the distance to the hit. A shared
+  approach that forks gives `fork_m` from the start of the leg and two
+  groups, `before_or_at` and `past`, by actual distance walked. Without
+  a shared fork (for example, a straight extension), expect only `on_road`.
+- `blocked` gives the body's `hit`; `no_connection` gives a routing or
+  forecast `error`, such as `doorway requires a building: mill`. Both
+  report `on_road` without inventing a fork.
+
+`before_or_at` and `past` count only residents on the road; residents still
+queued at the origin appear only in `queued_units`, and only on outbound
+lanes with cargo.
+Each group gives an exact `count` and up to 256 `ids` (lowest first).
+A rejected edit gives `invalid_edit` and `error` instead of lanes.
+Neither result changes the trial or records an order.
+
+These routes describe what exists under today's rules, not what will
+happen to carriers past the fork. The owner still needs to decide what
+a crossing closure covers (including access paths) and how to commit
+edits while carriers are en route.
+
+The query uses one scratch layout, at most one route solve per active
+lane and a single pass over their residents. It rebuilds the scratch graph
+when the avoid filter changes between consecutive active lanes, at worst
+once per active lane (256 builds). On the [readiness map](#run-the-readiness-reference-replay)
+at tick 12,610, removing `cross` in the preview leaves lane 3 with
+`no_connection`, 250 timber units carried and 16,128 queued. One
+provisional release sample took 6.71 ms including JSON and pipes
+(shared Apple M5 Pro, one worker, 16,384 residents, one active lane).
 
 ### Haul crates through a tight entrance
 

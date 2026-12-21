@@ -685,9 +685,6 @@ fn terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing() {
     span["height"] = json!(3.6);
     span["north_terrace_x"] = json!(1);
     map["plan"]["terrace"] = json!({"edge_z":1,"steps":20,"stair_x":-12});
-    let mut s = Session::default();
-    send(&mut s, map);
-
     // The east edge (x=6) is halfway from the landing to x=11 in either
     // direction. The skew approach from x=-5 pins the end-to-end 1e-8
     // boundary with the far endpoint inside the face. Both `cap` and `side`
@@ -697,6 +694,10 @@ fn terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing() {
         (11., false, 2e-8),
         (-5., false, 1e-8),
     ] {
+        let mut s = Session::default();
+        send(&mut s, map.clone());
+        // Every case adds a new road, never replaces an earlier lane.
+        assert_eq!(send(&mut s, json!({"op":"inspect"}))["roads"], json!({}));
         let road = |dz: f64| {
             let mut points = [[x, -dz], [1., 0.]];
             if from_landing {
