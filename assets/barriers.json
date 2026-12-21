@@ -1,4 +1,39 @@
 {
+  "palisade": {
+    "palette": {
+      "footing": [112, 98, 78, "dirt"],
+      "body": [121, 105, 86, "timber"],
+      "trim": [96, 80, 62, "timber"],
+      "cap": [146, 128, 104, "timber"],
+      "timber": [92, 72, 54, "timber"],
+      "roof": [108, 96, 82, "tile"],
+      "leaf": [124, 94, 66, "oak"],
+      "leaf_shade": [106, 80, 56, "oak"]
+    },
+    "panel": { "thickness": 1.2, "length": [2, 5] },
+    "tower": { "size": 4, "form": { "frame": {
+      "post": 0.34, "deck": 3.5, "eave": 2.0, "roof": 1.5,
+      "breastwork": [
+        { "stakes": { "spacing": 0.3, "width": 0.22, "height": 1.15, "vary": 0.12, "point": 0.25, "paint": "body", "tip": "cap" } },
+        { "course": { "y": 0.85, "height": 0.14, "depth": 0.36, "paint": "trim" } }
+      ]
+    } } },
+    "opening": { "width": 4, "depth": 3, "form": { "frame": {
+      "post": 0.5, "height": 5.0, "walk": 3.7,
+      "top": [
+        { "course": { "y": 0, "height": 0.24, "depth": 1.4, "paint": "timber" } },
+        { "stakes": { "spacing": 0.3, "width": 0.22, "height": 1.15, "vary": 0.12, "point": 0.25, "paint": "body", "tip": "cap" } },
+        { "course": { "y": 0.85, "height": 0.14, "depth": 0.36, "paint": "trim" } }
+      ]
+    } } },
+    "section": [
+      { "batter": { "toe": [0.02, 0.6], "shoulder": [0.45, 0.3], "paint": "footing" } },
+      { "course": { "y": 0.235, "height": 0.43, "depth": 0.6, "paint": "footing" } },
+      { "stakes": { "spacing": 0.3, "width": 0.26, "height": 3.4, "vary": 0.35, "point": 0.4, "paint": "body", "tip": "cap" } },
+      { "course": { "y": 1.1, "height": 0.16, "depth": 0.42, "paint": "trim" } },
+      { "course": { "y": 2.55, "height": 0.16, "depth": 0.42, "paint": "trim" } }
+    ]
+  },
   "stone": {
     "palette": {
       "footing": [113, 109, 91, "stone"],

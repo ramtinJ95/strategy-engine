@@ -784,6 +784,56 @@ fn fit_opening_relays_a_laid_line_and_keeps_its_gates() {
 }
 
 #[test]
+fn the_palisade_kit_lays_closes_and_fits_from_its_own_data() {
+    use crate::{ClosureAction::Close, Command, Session};
+    let mut terrace = Session::default();
+    for line in include_str!("../scenes/terrace.jsonl").lines() {
+        let line = line.replace(
+            r#""openings":[[14,4]]"#,
+            r#""openings":[[14,4]],"kit":"palisade""#,
+        );
+        run(&mut terrace, serde_json::from_str(&line).unwrap()).unwrap();
+    }
+    let gate = &terrace.world.sites["watch-gate1"];
+    assert_eq!(gate.barrier.as_ref().unwrap().kit.name(), "palisade");
+    let close = Command::GateClosure {
+        id: "watch-gate1".into(),
+        action: Close,
+    };
+    run(&mut terrace, close).unwrap();
+    // Closed leaves fill the 3 m between the gate posts, wider than the
+    // 2.5 m of the stone arch, so blocking follows the kit.
+    let leaves = terrace.world.sites["watch-gate1"].closed_leaves().unwrap();
+    assert!(leaves.max.x - leaves.min.x > 2.8);
+    let fit = Command::FitOpening {
+        wall: "watch".into(),
+        at: [18, -3],
+    };
+    run(&mut terrace, fit).unwrap();
+    assert!(terrace.world.sites["watch-gate1"].gate_closed());
+    // A recipe line names its kit only when it is not stone, so stone
+    // recipes keep the identity of their existing bakes.
+    let recipe = |wall: serde_json::Value| {
+        let mut recipe = crate::Recipe {
+            landscape: crate::Landscape::Highlands,
+            ..Default::default()
+        };
+        recipe.walls = [serde_json::from_value(wall).unwrap()][..]
+            .try_into()
+            .unwrap();
+        recipe
+    };
+    let points = serde_json::json!([[-20, -20], [0, -20], [0, -40]]);
+    let stone = recipe(serde_json::json!({ "points": points }));
+    let named = recipe(serde_json::json!({ "kit": "stone", "points": points }));
+    let palisade = recipe(serde_json::json!({ "kit": "palisade", "points": points }));
+    assert!(!serde_json::to_string(&named).unwrap().contains("kit"));
+    let id = crate::regions::identity::recipe_id;
+    assert_eq!(id(named).unwrap(), id(stone).unwrap());
+    assert_ne!(id(palisade).unwrap(), id(stone).unwrap());
+}
+
+#[test]
 fn a_kit_with_other_dimensions_lays_its_arms_without_gaps() {
     let frame = r#"{ "frame": { "post": 0.4, "height": 4, "walk": 3, "top": [] } }"#;
     let tower =

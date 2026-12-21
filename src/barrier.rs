@@ -41,6 +41,18 @@ impl KitName {
     }
 }
 
+impl KitName {
+    pub fn is_default(&self) -> bool {
+        is_default_kit(self.name())
+    }
+}
+
+impl Default for KitName {
+    fn default() -> Self {
+        Self::named(DEFAULT_KIT).expect("assets/barriers.json holds the default kit")
+    }
+}
+
 impl Serialize for KitName {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.name())
@@ -347,6 +359,14 @@ pub(crate) fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
         kit.check().map_err(|e| format!("kit {name}: {e}"))?;
     }
     Ok(kits.into_iter().collect())
+}
+
+/// Every kit name, in the order a picker lists them.
+pub fn kit_names() -> impl Iterator<Item = &'static str> {
+    kits()
+        .unwrap_or_default()
+        .iter()
+        .map(|(name, _)| name.as_str())
 }
 
 fn kits() -> Result<&'static [(String, Kit)], String> {
