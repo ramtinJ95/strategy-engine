@@ -371,7 +371,28 @@ fn drive_rejects_malformed_resident_queries() {
     check_resident_queries("--drive", "scenes/production.jsonl".as_ref());
 }
 
-fn check_resident_queries(mode: &str, scene: &std::path::Path) {
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "offscreen survey; requires a wgpu adapter"]
+fn survey_rain_refusals_distinguish_cli_from_driver() {
+    use strategy_engine::viewer::drive::Driver;
+
+    let pkg = Package::new(range());
+    let input = br#"{"op":"rain_sample","at":[0,1,0]}"#;
+    assert_eq!(
+        refused_queries("--drive", &pkg.0, input),
+        b"{\"result\":\"error\",\"error\":\"rain_sample requires --rain-fixture 0 or 1\"}\n"
+    );
+
+    // The CLI rejects the flag with .sqlite before opening the survey.
+    let driver = Driver::new(Some(&pkg.0)).unwrap();
+    assert_eq!(
+        driver.rain_sample([0., 1., 0.], true).unwrap_err(),
+        "rain_sample requires a resident scene"
+    );
+}
+
+fn refused_queries(mode: &str, scene: &std::path::Path, input: &[u8]) -> Vec<u8> {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -383,15 +404,15 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(include_bytes!("traces/resident-queries.jsonl"))
-        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert!(!out.status.success());
-    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&out.stdout)
+    assert_eq!(out.status.code(), Some(1));
+    out.stdout
+}
+
+fn check_resident_queries(mode: &str, scene: &std::path::Path) {
+    let output = refused_queries(mode, scene, include_bytes!("traces/resident-queries.jsonl"));
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
         .into_iter()
         .collect::<Result<_, _>>()
         .unwrap();

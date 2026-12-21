@@ -13,13 +13,51 @@ fn courtyard() -> Value {
 }
 
 fn fixture(value: &str, workers: &str) -> Child {
+    host(&["--rain-fixture", value], workers)
+}
+
+fn host(args: &[&str], workers: &str) -> Child {
     Command::new(ENGINE)
-        .args(["--rain-fixture", value])
+        .args(args)
         .env("STRATEGY_WORKERS", workers)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap()
+}
+
+#[test]
+fn rain_arrays_never_sample_with_or_without_a_fixture() {
+    let arrays = r#"["rain_sample"]
+["rain_sample",[0,1,-3.45]]
+["rain_sample",{"at":[0,1,-3.45]}]
+["rain_sample",0,1,-3.45]
+  ["rain\u005fsample",null]"#;
+    let reply = "{\"result\":\"error\",\"error\":\"rain_sample requires a JSON object\"}\n";
+    for args in [&[][..], &["--rain-fixture", "0"], &["--rain-fixture", "1"]] {
+        assert_eq!(transcript_from(host(args, "1"), arrays, 1), reply.repeat(5));
+    }
+}
+
+#[test]
+fn other_fixture_hosts_refuse_unflagged_rain() {
+    let map = include_str!("../../scenes/grade.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    for args in [
+        ["--support-fixture", "scenes/support.json"],
+        ["--wear-fixture", "scenes/wear.json"],
+        ["--emission-fixture", "scenes/emission.json"],
+    ] {
+        let replies = run(host(&args, "1"), &format!("{map}\n{STREET}"), false);
+        assert_eq!(replies[0]["result"], "applied");
+        assert_eq!(
+            replies[1],
+            json!({"result":"error","error":OFF}),
+            "{args:?}"
+        );
+    }
 }
 
 #[test]
