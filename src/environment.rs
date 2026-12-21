@@ -200,6 +200,10 @@ impl Environment {
         self.minute
     }
 
+    pub(crate) fn has_progression(self) -> bool {
+        self.progression.is_some()
+    }
+
     pub(crate) fn sample(self, warm_dusk: bool) -> Snapshot {
         Snapshot {
             light: self.scheduled_light(warm_dusk),

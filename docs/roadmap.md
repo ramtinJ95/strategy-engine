@@ -361,6 +361,14 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
 - [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
 - [x] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}` (#201)
+- [x] [Import a dry crossing](testing.md#import-a-dry-crossing) and match both levels, stair delivery and custody across a four-region corner (#212)
+- [ ] Carry a running clock through a crossing and match the resident plan fingerprint after each step; import currently requires fixed time
+- [ ] Avoid buffering non-route payloads twice in the crossing decoder (review: a 46 MB line with an unknown tag peaked at 1,283 MiB versus 58 MiB resident)
+- [ ] Align crossing and resident error wording for invalid command lines, or document deliberate differences
+- [ ] Derive the 0.22 m centre offset and the two ore deliveries at ticks 2,551 and 3,151 by hand, not just from replay pins
+- [ ] Verify the crossing plan fingerprint against the assembled pages if accepting packages without a trusted import receipt; the revision checks integrity, not authenticity
+- [ ] Close the check-then-open window in the four regular-file readers (fixtures, slots, region identity and crossing): open with `O_NONBLOCK | O_NOFOLLOW` and check the opened file
+- [ ] State the minimum Rust version: `--no-default-features` now needs 1.91 for `Path::with_added_extension`, up from 1.89; default builds already need 1.95 for `egui`. The repository declares no minimum.
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -596,8 +604,8 @@ Colour approval and the night navigation test remain open.
 - [x] Pin the 1.4 minimum traffic shadow reach at noon on both sides of the 8.968 m submission bound (#168)
 - [x] Pin literal draw counts with and without the ambient shadow pass, not just their ordering (#178)
 - [x] Check pixel output with a tiny non-zero direct light term at the ambient boundary (#178)
-- [ ] Give the lit-minute comparison in `check_faint_key` its own gain bound: 06:01 and 17:59 reach about two sRGB levels before quantization while the 1/1,024 case reaches about half a level, and both share the four-level bound
-- [ ] Assert 9 draws and `last_static.shadow == 0` on the lit-minute redraw with `direct = ZERO`, so the comparison is shown to take the pass-skipping path
+- [x] In `check_faint_key`, cap [Town queue](testing.md#check-the-queue-at-night) gains at three sRGB levels for the scheduled key and two for the 1/1,024 green control (#217)
+- [x] Assert 9 draws and `last_static.shadow == 0` when the lit minutes are redrawn with `direct = ZERO` (#217)
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
 - [x] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits) (#178)
 - [x] Advance resident time on accepted simulation ticks only when a plan opts in (#109)
@@ -869,7 +877,7 @@ package without invalidating genuinely dry regions.
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [x] [Read a strict authored extent and encode its digest](testing.md#read-an-authored-settlement-extent) without baking or replacing a session (#179)
 - [x] Reject zero region counts, compute `origin + 48 * regions` with checked or wider arithmetic, require the extent to contain the plan’s relief, sites and river, and document that `origin_m()` and `regions()` return unvalidated values (#196)
-- [ ] Strengthen the authored tests: `snapshot` only handles top-level files and would panic on a subdirectory; `"[".repeat(2048)` fails the initial `{` check and does not test nesting depth
+- [x] Check that [authored revision reads](testing.md#read-an-authored-settlement-extent) preserve nested files, empty directories and symlink targets, and reject a deeply nested coordinate in an object descriptor (#215)
 - [x] [Check the offset extent](testing.md#read-an-authored-settlement-extent) against resolved parcels, spans, relief, roads and doorway paths before binding a layout (#196)
 - [ ] Before baking, define page ownership for route nodes outside the vertex check: span crossing links with landing pads 1 m beyond the deck, door landings with no path and terrace stair links if terraces become supported
 - [ ] Before baking, define how to cut road and native-ribbon surfaces within half a width of the extent edge: a centre line on the edge leaves half the surface outside
@@ -1156,8 +1164,8 @@ Separate passing benchmarks are not a substitute.
   - [ ] Pin the driver’s `streamed: false` decoder path without a GPU; only the ignored `drive_rejects_malformed_resident_queries` checks it today
   - [ ] Compare the layout as well as the walker in the solo candidate read-only test; a layout change currently goes undetected
   - [x] [Show which lanes and cargo a candidate edit would strand and who has passed the fork](testing.md#check-which-carriers-have-passed-the-fork) (#165)
-  - [ ] Test `candidate_impact` with residents still queued on a returning lane and on a lane without cargo (mutations I3, I3b, I4 survive)
-  - [ ] Test a fork at 0 m: moving the origin door must not report every resident on the road as past (I11 survives)
+  - [x] [Check `candidate_impact` queued units](../tests/agents/candidate_impact.rs) on a returning lane and a lane without cargo: queued residents count as zero units (#211)
+  - [x] [Move the origin door](../tests/agents/candidate_impact.rs) and check that `candidate_impact` lists walkers in `on_road`, not past a fork at 0 m (#211)
   - [ ] Group active lanes by avoid filter in `candidate_impact` so the scratch graph is built once per filter, not up to once per lane
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
   - [x] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan (#197)

@@ -18,6 +18,9 @@ mod spatial;
 mod terrain;
 #[cfg(test)]
 mod test_alloc;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_common;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
@@ -1406,7 +1409,8 @@ impl Session {
                 {
                     return Ok(Reply::Fingerprint(Fingerprint::new(
                         0,
-                        [fingerprint::Section::plan(world), support],
+                        fingerprint::Section::plan(world).finish(),
+                        [support],
                     )));
                 }
                 let Some(Trial::Traffic(t)) = &self.trial else {

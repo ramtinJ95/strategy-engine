@@ -180,6 +180,30 @@ fn main() -> io::Result<ExitCode> {
             return Ok(ExitCode::from(2));
         }
     };
+    if let [flag, source, file] = args.as_slice()
+        && flag == "--import-crossing"
+    {
+        let receipt =
+            regions::import_crossing(source.as_ref(), file.as_ref()).map_err(io::Error::other)?;
+        println!(
+            "{}",
+            serde_json::json!({"result":"imported","revision":receipt})
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let [flag, mode, revision, file] = args.as_slice()
+        && flag == "--regions"
+        && mode == "--crossing"
+    {
+        let mut world =
+            regions::CrossingStream::open(file.as_ref(), revision).map_err(io::Error::other)?;
+        return lines(|line, out| {
+            let command = regions::CrossingStream::decode(line)?;
+            world
+                .execute(command)
+                .map(|reply| serde_json::to_writer(out, &reply))
+        });
+    }
     if let [flag, options @ .., scene, file] = args.as_slice()
         && flag == "--bake-regions"
         && (options.is_empty() || options == ["--navigation"])
@@ -503,6 +527,8 @@ fn main() -> io::Result<ExitCode> {
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");
         eprintln!("       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite");
+        eprintln!("       strategy-engine --import-crossing SOURCE.jsonl NEW.pkg");
+        eprintln!("       strategy-engine --regions --crossing REVISION FILE.pkg");
         eprintln!(
             "       strategy-engine --regions [--render|--navigation] REGION.sqlite or --regions --schema"
         );
