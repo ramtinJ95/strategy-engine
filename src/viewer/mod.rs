@@ -1,5 +1,8 @@
 //! Native placement workbench. egui composites the scene texture on the GPU.
 mod comparison;
+mod controls;
+pub use controls::Control;
+use controls::Stage;
 pub mod drive;
 mod editor;
 mod navigation;
@@ -215,13 +218,30 @@ enum Mode {
     Survey(Box<Survey>),
 }
 
+impl Mode {
+    /// The shown scene, as the shared view controls see it.
+    fn stage(&mut self) -> &mut dyn Stage {
+        match self {
+            Self::Edit(w) => &mut w.editor,
+            Self::Survey(s) => s.as_mut(),
+        }
+    }
+
+    fn shown(&self) -> &dyn Stage {
+        match self {
+            Self::Edit(w) => &w.editor,
+            Self::Survey(s) => s.as_ref(),
+        }
+    }
+}
+
 struct Workbench {
     editor: Editor,
     navigation: Navigation,
     probe: Probe,
     playback: Playback,
     geometry: Option<Geometry>,
-    rendered: Option<(Camera, Option<String>)>,
+    rendered: Option<(Camera, Option<String>, u16)>,
     frame: Frame,
     last_frame: Frame,
 }
@@ -233,81 +253,6 @@ fn heading_text(title: &str) -> RichText {
 fn heading(ui: &mut Ui, title: &str) {
     ui.label(heading_text(title));
     ui.add_space(6.);
-}
-
-// A single step is handled below the clock. Refresh just its text in
-// place, preserving label order without replaying input or drawing twice.
-fn clock_heading(ui: &mut Ui, current: u16) -> impl FnOnce(&Ui, u16) + use<> {
-    let title = |m: u16| heading_text(&format!("TIME   {:02}:{:02}", m / 60, m % 60));
-    let slot = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
-    let label = ui.label(title(current));
-    ui.add_space(6.);
-    move |ui, minute| {
-        if minute != current && ui.is_rect_visible(label.rect) {
-            let text = egui::WidgetText::from(title(minute)).into_galley(
-                ui,
-                None,
-                ui.available_width(),
-                egui::FontSelection::Default,
-            );
-            ui.painter()
-                .set(slot, egui::Shape::galley(label.rect.min, text, GOLD));
-        }
-    }
-}
-
-fn daylight_controls(ui: &mut Ui, mode: &mut Mode) -> Option<impl FnOnce(&Ui, u16) + use<>> {
-    use crate::{Command, Environment};
-
-    let Mode::Edit(w) = mode else {
-        ui.colored_label(GOLD, "Streamed views support noon only");
-        return None;
-    };
-    let editor = &mut w.editor;
-    let current = editor.session.world.environment.minute();
-    let mut minute = current;
-    let refresh = clock_heading(ui, current);
-    ui.add_enabled_ui(!editor.dragging() && !editor.valley_busy(), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (label, time) in [
-                ("Dawn", 420),
-                ("10:00", 600),
-                ("Noon", Environment::NOON),
-                ("14:00", 840),
-                ("Dusk", 1020),
-                ("Night", 1320),
-            ] {
-                if ui.selectable_label(current == time, label).clicked() {
-                    minute = time;
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(current > Environment::FIRST, egui::Button::new("-1m"))
-                .clicked()
-            {
-                minute -= 1;
-            }
-            ui.add(
-                egui::Slider::new(&mut minute, Environment::FIRST..=Environment::LAST)
-                    .show_value(false),
-            );
-            if ui
-                .add_enabled(current < Environment::LAST, egui::Button::new("+1m"))
-                .clicked()
-            {
-                minute += 1;
-            }
-        });
-    });
-    if minute != current {
-        editor.edit(Command::SetTime { minute });
-        // A saved minute can change under a steady moon without changing
-        // the light in Frame. Invalidate the image, not the geometry.
-        w.rendered = None;
-    }
-    Some(refresh)
 }
 
 // With the other dimensions fixed the valid steps are contiguous: a
@@ -562,11 +507,14 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         village::recipe(ui, editor, playback, nav);
     }
     village::relief(ui, editor, playback, nav);
+    let mut control = None;
     for id in editor.session.world.spans.keys() {
         let lifted = editor.cutaway.as_ref() == Some(id);
         let action = if lifted { "Restore" } else { "Reveal tunnel" };
         if ui.button(format!("{action}: {id}")).clicked() {
-            editor.cutaway = (!lifted).then(|| id.clone());
+            control = Some(Control::Cutaway {
+                id: (!lifted).then(|| id.clone()),
+            });
         }
     }
     playback.controls(ui, editor, probe, recording);
@@ -646,8 +594,9 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         })
         .min_size(egui::vec2(ui.available_width(), 32.));
         if ui.add(button).clicked() && !editor.dragging() {
-            editor.selected = Some(id.clone());
-            editor.error = None;
+            control = Some(Control::Select {
+                id: Some(id.clone()),
+            });
         }
     }
     ui.add_space(10.);
@@ -710,19 +659,8 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         });
         if supports_cutaway {
             ui.horizontal(|ui| {
-                let lifted = editor.cutaway == editor.selected;
-                if open {
-                    ui.label("Open roof");
-                } else if ui
-                    .button(if lifted {
-                        "Lower roof   L"
-                    } else {
-                        "Lift roof   L"
-                    })
-                    .clicked()
-                {
-                    editor.toggle_roof();
-                }
+                let id = editor.selected.clone().expect("selected site");
+                control = controls::roof_button(ui, editor, &id).or(control.take());
                 if let Some(diagonal) = room
                     && ui.button("Frame room").clicked()
                 {
@@ -774,12 +712,9 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
     } else {
         ui.colored_label(MUTED, "Select a site to inspect it.");
     }
-    if editor.cutaway != editor.selected
-        && let Some(id) = &editor.cutaway
-        && !editor.session.world.spans.contains_key(id)
-        && ui.button(format!("Lower roof: {id}")).clicked()
-    {
-        editor.cutaway = None;
+    control = controls::lower_other_roof(ui, editor).or(control);
+    if let Some(control) = control {
+        controls::run(editor, control);
     }
     let world = &editor.session.world;
     if !world.spans.is_empty() && !world.roads.is_empty() {
@@ -870,7 +805,7 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
         camera.size[0] as f32 / rect.width(),
         camera.size[1] as f32 / rect.height(),
     );
-    let (pos, press, down, released, cancel, rotate, lift, home) = response.ctx.input(|input| {
+    let (pos, press, down, released, cancel, rotate, home) = response.ctx.input(|input| {
         let p = &input.pointer;
         (
             p.interact_pos(),
@@ -879,7 +814,6 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
             p.primary_released(),
             !input.focused || input.key_pressed(Key::Escape),
             pressed_once(input, Key::R),
-            pressed_once(input, Key::L),
             input.key_pressed(Key::Home),
         )
     });
@@ -927,10 +861,6 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
     } else {
         if rotate {
             editor.rotate();
-            response.ctx.request_repaint();
-        }
-        if lift {
-            editor.toggle_roof();
             response.ctx.request_repaint();
         }
         if home {
@@ -1165,6 +1095,7 @@ impl Viewer {
             if ui.input(|i| pressed_once(i, Key::F6)) {
                 self.daylight_panel = !self.daylight_panel;
             }
+            controls::keys(ui, self.mode.stage());
         }
         egui::Panel::left("tools")
             .exact_size(244.)
@@ -1174,7 +1105,7 @@ impl Viewer {
                 self.scene_controls(ui);
                 let mut clock = None;
                 if self.daylight_panel {
-                    clock = daylight_controls(ui, &mut self.mode);
+                    clock = Some(controls::daylight(ui, self.mode.stage()));
                     ui.separator();
                 }
                 egui::ScrollArea::vertical()
@@ -1183,8 +1114,8 @@ impl Viewer {
                         Mode::Survey(s) => s.sidebar(ui, &mut self.recording),
                         Mode::Edit(w) => sidebar(ui, w, &mut self.recording),
                     });
-                if let (Some(refresh), Mode::Edit(w)) = (clock, &self.mode) {
-                    refresh(ui, w.editor.session.world.environment.minute());
+                if let Some(refresh) = clock {
+                    refresh(ui, self.mode.stage().environment().minute());
                 }
             });
         let (rect, response) =
@@ -1337,13 +1268,19 @@ impl Workbench {
                 .session
                 .prepare_frame(&mut self.frame, camera, geometry.height_bounds()[0]);
         }
-        if self.rendered.as_ref().is_none_or(|(last, roof)| {
-            *last != camera || roof.as_deref() != cutaway || self.frame != self.last_frame
+        // A saved minute can change under a steady moon without changing
+        // the light in Frame. Key the picture on it, not the geometry.
+        let minute = self.editor.session.world.environment.minute();
+        if self.rendered.as_ref().is_none_or(|(last, roof, shown)| {
+            *last != camera
+                || roof.as_deref() != cutaway
+                || *shown != minute
+                || self.frame != self.last_frame
         }) {
             let stats =
                 recording.scene(|| renderer.draw(geometry, camera, target, cutaway, &self.frame));
             std::mem::swap(&mut self.frame, &mut self.last_frame);
-            self.rendered = Some((camera, self.editor.cutaway.clone()));
+            self.rendered = Some((camera, self.editor.cutaway.clone(), minute));
             Ok(stats)
         } else {
             Ok(previous.cached())

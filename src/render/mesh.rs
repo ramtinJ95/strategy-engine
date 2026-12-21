@@ -802,6 +802,14 @@ impl<'a> Mesh<'a> {
     }
 
     pub fn pick(world: &'a World, cast: Cast, cutaway: Option<&str>) -> Option<(String, Part)> {
+        Self::pick_sites(world.sites.iter(), cast, cutaway)
+    }
+
+    pub fn pick_sites(
+        sites: impl Iterator<Item = (&'a String, &'a crate::PlacedSite)>,
+        cast: Cast,
+        cutaway: Option<&str>,
+    ) -> Option<(String, Part)> {
         let (origin, step) = (cast.start, cast.delta);
         let mut nearest = cast.limit;
         // Model bounds include overhangs and open leaves. Allow for f32
@@ -816,7 +824,7 @@ impl<'a> Mesh<'a> {
         // space for the same site triangles used by the colour pass.
         let mut mesh = Self::default();
         // Double-sided ray/triangle intersection, clipped to the terrain hit.
-        for (id, site) in &world.sites {
+        for (id, site) in sites {
             if site
                 .support
                 .as_ref()

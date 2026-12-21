@@ -90,6 +90,56 @@ fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
 }
 
 #[test]
+#[ignore = "built-in live valley and parked terrace; requires a wgpu adapter"]
+fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
+    use crate::viewer::BuiltinScene::{Terrace, Valley};
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shots = Vec::new();
+    for line in include_str!("../../../tests/traces/live-controls.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        let tick = f.traffic.map(|t| t.tick);
+        let view = (
+            f.view.scene,
+            f.view.minute,
+            f.view.cutaway.map(str::to_owned),
+        );
+        let v = &driver.viewer;
+        let pixels = v
+            .renderer
+            .png_base64(&v.surface.as_ref().unwrap().0.output)
+            .unwrap();
+        shots.push((view, tick, pixels));
+    }
+    let lifted = Some("plot3".to_owned());
+    let views: Vec<_> = shots.iter().map(|(view, ..)| view.clone()).collect();
+    assert_eq!(
+        views,
+        [
+            (Some(Valley), 1020, lifted.clone()),
+            // Each scene keeps its own clock and roof.
+            (Some(Terrace), 720, None),
+            (Some(Terrace), 1320, Some("bakery".into())),
+            (Some(Valley), 1020, lifted),
+            (Some(Valley), 1020, None),
+            (Some(Valley), 720, None),
+        ]
+    );
+    // Returning restores the same valley picture at the same tick; the
+    // lowered roof and the noon light each change it.
+    let [dusk, _, _, back, lowered, noon] = &shots[..] else {
+        unreachable!()
+    };
+    assert!(dusk.1.is_some() && dusk.1 == back.1 && back.1 == lowered.1);
+    assert!(dusk.2 == back.2, "wrong or stale valley after return");
+    assert!(back.2 != lowered.2, "lowering the roof changed nothing");
+    assert!(lowered.2 != noon.2, "noon light changed nothing");
+}
+
+#[test]
 #[ignore = "streamed delivery and rendered carriers; requires a wgpu adapter"]
 fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
     let (mut driver, recipe, path) = live_river("grain", 60);
@@ -496,6 +546,25 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
         assert_eq!(roads.gates[id], resident.world.sites[id].gate_closed);
         check_scene(&mut driver, &resident.world, camera, &Default::default());
     }
+    // Clicking the lookout tower's roof selects it, as in the resident
+    // scene, so L lifts it.
+    let click = [815., 174.];
+    driver
+        .execute(Action::Drag {
+            from: click,
+            to: click,
+        })
+        .unwrap();
+    let f = driver
+        .frame(Action::Key {
+            key: "L".into(),
+            hold: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        (f.view.selected, f.view.cutaway),
+        (Some("watch"), Some("watch"))
+    );
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }
@@ -568,8 +637,83 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
 }
 
 #[test]
+#[ignore = "low-sun streamed shadows; requires a wgpu adapter"]
+fn dusk_shadows_do_not_depend_on_where_the_camera_has_been() {
+    // A forest's long evening shadows reach west across region seams.
+    let scene = RANGE.replace(r#""rocks":64"#, r#""rocks":64,"forest":true"#);
+    let crate::Command::Generate { recipe } = serde_json::from_str(&scene).unwrap() else {
+        unreachable!()
+    };
+    let path = std::env::temp_dir().join(format!("survey-{}-dusk.sqlite", std::process::id()));
+    crate::regions::bake(recipe, &path).unwrap();
+    // The zoomed-out case clips the shadow reach exactly on a region seam
+    // (x = 48); the region west of it must be drawn only when requested.
+    for (size, zoom_out, clicks) in [
+        (
+            super::WINDOW_SIZE,
+            false,
+            [177., 131., 118., 131.].map(|x| [x, 245.]),
+        ),
+        (
+            [984, 740],
+            true,
+            [210., 192.47917, 188., 192.47917].map(|x| [x, 228.]),
+        ),
+    ] {
+        let source = crate::viewer::Input::Scene(Some(&path)).open().unwrap();
+        let mut driver = Driver::with_size(source, crate::TICK_HZ, false, size).unwrap();
+        driver.execute(Action::Settle {}).unwrap();
+        driver
+            .execute(Action::Control(crate::viewer::Control::SetTime {
+                minute: 1020,
+            }))
+            .unwrap();
+        let span = |d: &mut Driver| {
+            d.frame(Action::Settle {})
+                .unwrap()
+                .view
+                .camera
+                .unwrap()
+                .span
+        };
+        let mut at = span(&mut driver);
+        while zoom_out && at < crate::regions::SURVEY_MAX_SPAN {
+            driver
+                .execute(Action::Scroll {
+                    at: [600., 400.],
+                    delta: -2000.,
+                })
+                .unwrap();
+            let next = span(&mut driver);
+            assert!(next > at, "zoom out stalled at {at} m");
+            at = next;
+        }
+        let mut views = Vec::new();
+        for at in clicks {
+            driver.execute(Action::Drag { from: at, to: at }).unwrap();
+            let f = driver.frame(Action::Settle {}).unwrap();
+            let s = f.view.regions.unwrap();
+            assert!(s.ready && s.covered && f.view.minute == 1020);
+            let camera = f.view.camera.unwrap();
+            let v = &driver.viewer;
+            let pixels = v
+                .renderer
+                .png_base64(&v.surface.as_ref().unwrap().0.output)
+                .unwrap();
+            views.push((camera, pixels));
+        }
+        assert_eq!(views[1].0, views[3].0);
+        assert!(
+            views[1].1 == views[3].1,
+            "the same dusk view at {size:?} differs after visiting its western neighbour"
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[ignore = "survey daylight control; requires a wgpu adapter"]
-fn daylight_survey_is_noon_only() {
+fn daylight_sets_the_clock_of_a_package_without_navigation() {
     let (mut driver, _, path) = survey_fixture("noon", RANGE);
     driver.execute(Action::Settle {}).unwrap();
     let f = driver
@@ -578,20 +722,15 @@ fn daylight_survey_is_noon_only() {
             hold: 0,
         })
         .unwrap();
-    assert!(
-        f.view
-            .labels
-            .iter()
-            .any(|(s, _)| s == "Streamed views support noon only")
-    );
-    assert_eq!(f.view.stats.draw_calls, 0);
-    assert!(
-        driver
-            .execute(Action::Click {
-                label: "10:00".into()
-            })
-            .is_err()
-    );
+    // Opening the panel alone does not redraw the held scene.
+    assert_eq!((f.view.minute, f.view.stats.draw_calls), (720, 0));
+    let f = driver
+        .frame(Action::Click {
+            label: "10:00".into(),
+        })
+        .unwrap();
+    assert!(f.view.editor_error.is_none());
+    assert_eq!(f.view.minute, 600);
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }

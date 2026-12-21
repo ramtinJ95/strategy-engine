@@ -540,6 +540,17 @@ fn check_step_ticks(ticks: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// One rule for every scene: only a building or tower with a closed roof can lift it.
+pub(crate) fn check_roof_lift(id: &str, site: Option<&Site>) -> Result<(), String> {
+    let Some(site) = site.filter(|s| s.supports_cutaway()) else {
+        return Err(format!("cutaway requires a building: {id}"));
+    };
+    if site.open_roof() {
+        return Err(format!("no roof to lift: {id}"));
+    }
+    Ok(())
+}
+
 fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
     check_step_ticks(ticks)?;
     trial.ok_or_else(|| "start a travel or traffic trial first".into())
@@ -1102,18 +1113,12 @@ impl World {
     }
 
     fn validate_cutaway(&self, id: Option<&str>) -> Result<(), String> {
-        if id.is_some_and(|id| self.spans.contains_key(id)) {
-            return Ok(());
-        }
-        if let Some(id) = id {
-            let Some(site) = self.sites.get(id).filter(|s| s.supports_cutaway()) else {
-                return Err(format!("cutaway requires a building: {id}"));
-            };
-            if site.open_roof() {
-                return Err(format!("no roof to lift: {id}"));
+        match id {
+            Some(id) if !self.spans.contains_key(id) => {
+                check_roof_lift(id, self.sites.get(id).map(|s| &s.plan))
             }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     // The camera must already be resolved: PickCamera::ray unwraps tilt.

@@ -64,6 +64,40 @@ fn drag_point(world: &World, site: &Site, camera: Camera, pixel: Vec2) -> Option
     Some(Vec3::new(at.x, y, at.y))
 }
 
+impl super::controls::Stage for Editor {
+    fn environment(&self) -> crate::Environment {
+        self.session.world.environment
+    }
+    fn set_time(&mut self, minute: u16) -> Result<(), String> {
+        self.edit(Command::SetTime { minute });
+        self.error.take().map_or(Ok(()), Err)
+    }
+    fn busy(&self) -> bool {
+        self.dragging() || self.valley_busy()
+    }
+    fn site(&self, id: &str) -> Option<&Site> {
+        self.session.world.sites.get(id).map(|s| &s.plan)
+    }
+    fn tunnel(&self, id: &str) -> bool {
+        self.session.world.spans.contains_key(id)
+    }
+    fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+    fn cutaway(&self) -> Option<&str> {
+        self.cutaway.as_deref()
+    }
+    fn set_selected(&mut self, id: Option<String>) {
+        self.selected = id;
+    }
+    fn set_cutaway(&mut self, id: Option<String>) {
+        self.cutaway = id;
+    }
+    fn report(&mut self, error: Option<String>) {
+        self.error = error;
+    }
+}
+
 /// A move is reversible until release, including a suspended travel trial.
 pub(super) struct Editor {
     pub saved: Option<Box<Saved>>,
@@ -276,18 +310,6 @@ impl Editor {
 
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
-    }
-
-    pub fn toggle_roof(&mut self) {
-        let next = self
-            .selection()
-            .filter(|(id, site)| site.supports_cutaway() && self.cutaway.as_deref() != Some(id))
-            .map(|(id, _)| id);
-        if let Err(error) = self.session.world.validate_cutaway(next) {
-            self.error = Some(error);
-            return;
-        }
-        self.cutaway = next.map(str::to_owned);
     }
 
     pub fn wall_point(&self, camera: Camera, pixel: Vec2) -> [i32; 2] {
@@ -629,18 +651,21 @@ fn open_hall_refuses_a_lift_without_changing_the_cutaway() {
         include_str!("../../scenes/open-hall.jsonl"),
         r#"{"op":"site","id":"shop","center":[12,0],"size":[5,4],"door":"south"}"#
     );
+    use super::controls::{run, toggle_roof};
     for previous in [None, Some("shop")] {
         let mut editor = Editor::load(scene).unwrap();
         if let Some(id) = previous {
             editor.selected = Some(id.into());
-            editor.toggle_roof();
+            let toggle = toggle_roof(&editor);
+            run(&mut editor, toggle);
         }
         assert_eq!(editor.cutaway.as_deref(), previous);
         assert!(editor.error.is_none());
 
         editor.selected = Some("hall".into());
-        editor.toggle_roof();
-        assert_eq!(editor.error.as_deref(), Some("no roof to lift: hall"));
+        let toggle = toggle_roof(&editor);
+        run(&mut editor, toggle);
+        assert!(editor.error.is_some());
         assert_eq!(editor.cutaway.as_deref(), previous);
     }
 }
@@ -1020,4 +1045,37 @@ fn unlevelled_drag_tracks_relief_from_crest_to_pass() {
     assert_eq!(editor.error, None);
     let at = editor.session.world.sites["rock"].center;
     assert!(at.abs_diff_eq([8., -12.38697052].into(), 0.00005), "{at}");
+}
+
+#[test]
+fn shared_cutaway_lifts_the_tower_but_refuses_curtains_and_the_gate() {
+    use super::controls::{Control, run};
+    let mut editor = Editor::terrace();
+    run(
+        &mut editor,
+        Control::Cutaway {
+            id: Some("bakery".into()),
+        },
+    );
+    for id in ["watch-a1", "watch-gate"] {
+        run(
+            &mut editor,
+            Control::Cutaway {
+                id: Some(id.into()),
+            },
+        );
+        assert!(editor.error.is_some(), "{id}");
+        assert_eq!(editor.cutaway.as_deref(), Some("bakery"));
+    }
+    // The slate lookout roof is liftable by design.
+    run(
+        &mut editor,
+        Control::Cutaway {
+            id: Some("watch".into()),
+        },
+    );
+    assert_eq!(
+        (editor.error.as_deref(), editor.cutaway.as_deref()),
+        (None, Some("watch"))
+    );
 }
