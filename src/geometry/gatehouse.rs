@@ -1,22 +1,46 @@
 //! An opening bay. The long axis follows the line; the short axis is the
 //! road. Both leaf poses stay inside the reserved bay.
-use super::{Model, Part, Site, TIMBER, Vec3, painted};
+use super::{Cast, Model, Part, Site, TIMBER, Vec3, painted};
 use crate::barrier::{Kit, OpeningForm, OpeningFrame, Role};
+use glam::DVec3;
 use std::f32::consts::PI;
 
 const UP: Vec3 = Vec3::Y;
 const R: f32 = 1.32;
 const SPRING: f32 = 3.08;
 
+// A kit's opening, open, on a plot whose line runs along x.
+fn open(kit: &Kit) -> Model {
+    let size = [kit.opening.width, kit.opening.depth];
+    Model::gatehouse(&Site::new([0., 0.], size, None), kit, false, 0.)
+}
+
 /// How far the open leaves of a kit's opening reach along the road from
 /// the line, measured on the geometry the opening draws.
 pub(crate) fn leaf_sweep(kit: &Kit) -> f32 {
-    let size = [kit.opening.width, kit.opening.depth];
-    let site = Site::new([0., 0.], size, None);
-    let model = Model::gatehouse(&site, kit, false, 0.);
+    let model = open(kit);
     let leaves = model.parts().find(|(part, _)| *part == Part::Door);
     let [lo, hi] = Model::footprint(leaves.into_iter().flat_map(|(_, p)| p.map(|(s, _)| s)));
     lo.z.abs().max(hi.z.abs()) as f32
+}
+
+/// The first part of a kit's open opening standing in the passage the
+/// router assumes: a road's width, a resident's height above the ground
+/// clearance every moving body keeps, through the whole depth.
+pub(crate) fn blocked_passage(kit: &Kit) -> Option<Part> {
+    let height = crate::traffic::BODY.y;
+    let y = super::BODY_CLEARANCE + height * 0.5;
+    let reach = kit.opening.depth * 0.5;
+    let passage = Cast::segment(
+        DVec3::new(0., y, -reach),
+        DVec3::new(0., y, reach),
+        DVec3::new(2. * crate::routes::ROAD_RADIUS, height, 0.),
+    );
+    open(kit).parts().find_map(|(part, mut shapes)| {
+        shapes
+            .any(|(shape, _)| passage.contact(shape).is_some())
+            .then_some(part)
+    })
 }
 
 impl Model {

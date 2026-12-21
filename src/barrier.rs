@@ -325,6 +325,31 @@ impl Kit {
                 crate::MIN_SITE
             ));
         }
+        if [f64::from(long), self.tower.size, width]
+            .into_iter()
+            .any(|metres| metres > crate::MAX_BAKED_PARCEL)
+        {
+            return Err(format!(
+                "panels, towers and openings must be at most {} m long, the largest plot a streamed region reads back",
+                crate::MAX_BAKED_PARCEL
+            ));
+        }
+        // Joints along a line stay on the grid when halves of these are added.
+        let grid = 2. * crate::wall::JOINT;
+        if [self.tower.size, width]
+            .into_iter()
+            .any(|metres| (metres / grid).fract() != 0.)
+        {
+            return Err(format!(
+                "tower size and opening width must be whole multiples of {grid} m"
+            ));
+        }
+        // Pieces of both arms meet the tower's sides, not each other.
+        if thickness > self.tower.size || depth > self.tower.size {
+            return Err(
+                "a tower must be at least as wide as the panels and openings meeting it".into(),
+            );
+        }
         // A plot records no orientation: its long side is the line.
         if thickness >= f64::from(short) {
             return Err("a panel must be thinner than the shortest panel is long, so its plot shows which way the line runs".into());
@@ -356,15 +381,14 @@ impl Kit {
             {
                 return Err("a frame opening needs posts narrower than half its width and a walk below their tops".into());
             }
-            OpeningForm::Frame(OpeningFrame { post, .. })
-                if width - 2. * f64::from(*post) < 2. * crate::routes::ROAD_RADIUS =>
-            {
-                return Err(format!(
-                    "the posts of a frame opening must leave a {} m road between them",
-                    2. * crate::routes::ROAD_RADIUS
-                ));
-            }
             _ => {}
+        }
+        if let Some(part) = crate::geometry::blocked_passage(self) {
+            return Err(format!(
+                "the open opening's {part:?} stands in the {} m wide, {:.2} m high passage a road needs",
+                2. * crate::routes::ROAD_RADIUS,
+                crate::geometry::BODY_CLEARANCE + crate::traffic::BODY.y
+            ));
         }
         // The reserved depth holds the leaves the geometry swings open.
         let sweep = f64::from(crate::geometry::leaf_sweep(self));
