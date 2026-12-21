@@ -341,7 +341,7 @@ impl Camera {
             * Mat4::from_translation(-self.center())
     }
 
-    fn view(self, bounds: [f32; 2]) -> Mat4 {
+    pub(super) fn view(self, bounds: [f32; 2]) -> Mat4 {
         self.projection(
             self.direction(),
             self.span * 0.5,

@@ -1150,6 +1150,14 @@ impl Viewer {
         }
     }
 
+    /// Whether the last drawn view runs the surface clock.
+    fn surface_moves(&self) -> bool {
+        match &self.mode {
+            Mode::Edit(w) => w.last_frame.surface_moves,
+            Mode::Survey(s) => s.surface_moves(),
+        }
+    }
+
     fn set_target(&mut self, camera: Camera) {
         if self
             .surface
@@ -1297,8 +1305,9 @@ impl Viewer {
                 self.stats,
             );
         }
-        // Flowing water keeps moving between input events, paused or not.
-        if self.surface_current() > 0. && ui.input(|i| i.focused) {
+        // Flowing water in view keeps moving between input events, paused
+        // or not.
+        if self.surface_moves() && ui.input(|i| i.focused) {
             ui.ctx().request_repaint();
         }
         if matches!(&self.mode, Mode::Survey(s) if s.displayed.is_none()) {
@@ -1389,7 +1398,7 @@ impl Workbench {
                 .session
                 .prepare_frame(&mut self.frame, camera, geometry.height_bounds()[0]);
         }
-        self.frame.set_clock(geometry, seconds);
+        self.frame.set_clock(geometry, camera, seconds);
         if self.rendered.as_ref().is_none_or(|(last, roof)| {
             *last != camera || roof.as_deref() != cutaway || self.frame != self.last_frame
         }) {

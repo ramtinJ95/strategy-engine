@@ -837,6 +837,32 @@ fn water_vertices_carry_the_solved_current() {
 }
 
 #[test]
+fn surface_clock_runs_only_while_moving_water_can_be_seen() {
+    let mut session = crate::Session::default();
+    session
+        .execute(serde_json::from_str(include_str!("../../scenes/readiness.jsonl").trim()).unwrap())
+        .unwrap();
+    let mesh = Mesh::ground(&session.world, false);
+    let water = buffers::Water::of(&mesh.vertices, &mesh.indices);
+    let heights = session.world.height_bounds();
+    let view = |target| {
+        Camera {
+            target,
+            yaw: 338.,
+            span: 58.,
+            tilt: Some(56.),
+            size: [916, 740],
+            ..Camera::default()
+        }
+        .view(heights)
+    };
+    // The town view stops about a metre and a half short of the river by
+    // the bridge; the reach upstream is in plain sight.
+    assert!(!water.moves_in(view([214.34, 39.43])));
+    assert!(water.moves_in(view([140., 35.])));
+}
+
+#[test]
 #[ignore = "close camera clipping regression; requires a wgpu adapter"]
 fn high_focus_keeps_the_picked_door_visible() {
     let mut renderer = Renderer::new().unwrap();

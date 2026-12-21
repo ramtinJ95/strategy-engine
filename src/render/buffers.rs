@@ -34,9 +34,62 @@ pub(crate) struct Page {
     pub(super) count: u32,
     pub(super) chunks: Vec<Chunk>,
     pub(super) kind: Kind,
-    /// Water vertices and the sum of their solved surface speeds (m/s).
     #[cfg(any(test, feature = "viewer"))]
-    water: (u32, f32),
+    water: Water,
+}
+
+/// What the page's water shows of the solved flow.
+#[cfg(any(test, feature = "viewer"))]
+#[derive(Default)]
+pub(super) struct Water {
+    vertices: u32,
+    /// Sum of the vertices' solved surface speeds in m/s.
+    speed: f32,
+    /// World bounds of the faces that carry a current, one box per
+    /// occupied cell, so a long river never counts as in view everywhere.
+    moving: Vec<Chunk>,
+}
+
+#[cfg(any(test, feature = "viewer"))]
+impl Water {
+    /// Side of a moving-water cell, in metres.
+    const CELL: f64 = 8.;
+
+    pub(super) fn of(vertices: &[super::mesh::Vertex], indices: &[u32]) -> Self {
+        let current = |v: &super::mesh::Vertex| super::mesh::water_current(v.paint);
+        let mut water = Self::default();
+        for c in vertices.iter().filter_map(current) {
+            water.vertices += 1;
+            water.speed += c.length();
+        }
+        // Each face joins the cell of its first corner, whole, so the boxes
+        // enclose every moving face without padding.
+        let mut cells = BTreeMap::<[i64; 2], [glam::DVec3; 2]>::new();
+        for face in indices.as_chunks::<3>().0 {
+            let corners = face.map(|i| &vertices[i as usize]);
+            if !corners
+                .iter()
+                .any(|v| current(v).is_some_and(|c| c != glam::Vec2::ZERO))
+            {
+                continue;
+            }
+            let [a, b, c] = corners.map(|v| glam::Vec3::from(v.position).as_dvec3());
+            let key = [a.x, a.z].map(|c| (c / Self::CELL).floor() as i64);
+            let bounds = cells.entry(key).or_insert([a, a]);
+            *bounds = [bounds[0].min(b).min(c), bounds[1].max(b).max(c)];
+        }
+        water.moving = cells
+            .into_values()
+            .map(|bounds| Chunk::new(0, 0, bounds))
+            .collect();
+        water
+    }
+
+    /// Whether any face that carries a current can be in this world-space
+    /// view.
+    pub(super) fn moves_in(&self, view: glam::Mat4) -> bool {
+        self.moving.iter().any(|bounds| !bounds.outside(view))
+    }
 }
 
 pub(super) struct BlockBatch {
@@ -322,13 +375,18 @@ pub(crate) trait Scene {
     }
     #[cfg(any(test, feature = "viewer"))]
     /// Mean solved surface speed over the resident water in m/s, as
-    /// uploaded. Zero means nothing on the surface moves and an unchanged
-    /// frame can be reused.
+    /// uploaded.
     fn surface_current(&self) -> f32 {
-        let (count, sum) = self
-            .pages()
-            .fold((0, 0.), |(n, s), p| (n + p.water.0, s + p.water.1));
+        let (count, sum) = self.pages().fold((0, 0.), |(n, s), p| {
+            (n + p.water.vertices, s + p.water.speed)
+        });
         if count == 0 { 0. } else { sum / count as f32 }
+    }
+    #[cfg(any(test, feature = "viewer"))]
+    /// Whether any water that carries a current can be in this world-space
+    /// view. Otherwise nothing on screen moves with the surface clock.
+    fn moving_water_in(&self, view: glam::Mat4) -> bool {
+        self.pages().any(|p| p.water.moves_in(view))
     }
 }
 
@@ -803,7 +861,7 @@ impl Renderer {
             },
             count: stand.trees.len() as u32,
             #[cfg(any(test, feature = "viewer"))]
-            water: (0, 0.),
+            water: Water::default(),
         })
     }
 
@@ -848,11 +906,7 @@ impl Renderer {
                 usage: gpu::BufferUsages::INDEX,
             });
         #[cfg(any(test, feature = "viewer"))]
-        let water = mesh
-            .vertices
-            .iter()
-            .filter_map(|v| super::mesh::water_current(v.paint))
-            .fold((0, 0.), |(n, s), c| (n + 1, s + c.length()));
+        let water = Water::of(&mesh.vertices, &mesh.indices);
         Ok(Page {
             blocks,
             vertices,

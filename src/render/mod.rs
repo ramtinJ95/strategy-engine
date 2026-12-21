@@ -155,9 +155,12 @@ pub(crate) const MOTION_PERIOD: f64 = 1024.;
 pub(crate) struct Frame {
     pub light: Light,
     /// Presentation clock for moving surfaces, never simulation time.
-    /// Stays zero unless the scene has flowing water, so a still scene
-    /// keeps its cached image.
+    /// Stays zero unless flowing water can be in view, so any other
+    /// view keeps its cached image.
     pub seconds: f32,
+    /// Whether the surface clock runs for this view.
+    #[cfg(feature = "viewer")]
+    pub(crate) surface_moves: bool,
     #[cfg(test)]
     stale_room_sun: bool,
     walkers: Vec<Walker>,
@@ -169,6 +172,8 @@ impl Default for Frame {
         Self {
             light: Light::default(),
             seconds: 0.,
+            #[cfg(feature = "viewer")]
+            surface_moves: false,
             #[cfg(test)]
             stale_room_sun: false,
             walkers: Vec::new(),
@@ -184,10 +189,12 @@ impl Frame {
     }
 
     #[cfg(feature = "viewer")]
-    /// Run the surface clock only while some resident water flows, so a
-    /// still scene keeps comparing equal and reusing its last image.
-    pub(crate) fn set_clock(&mut self, scene: &impl Scene, seconds: f64) {
-        self.seconds = if scene.surface_current() > 0. {
+    /// Run the surface clock only while water that carries a current can be
+    /// in the camera's view, so every other view keeps comparing equal and
+    /// reusing its last image.
+    pub(crate) fn set_clock(&mut self, scene: &impl Scene, camera: Camera, seconds: f64) {
+        self.surface_moves = scene.moving_water_in(camera.view(scene.height_bounds()));
+        self.seconds = if self.surface_moves {
             (seconds % MOTION_PERIOD) as f32
         } else {
             0.

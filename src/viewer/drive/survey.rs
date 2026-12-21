@@ -711,10 +711,13 @@ fn survey_river_matches_resident_at_spring_seam_corner_and_pass() {
                     > 0.
             );
         }
-        // Capture the resident river at the same surface clock.
-        let mut frame = crate::render::Frame::default();
-        frame.seconds = (driver.clock.seconds() % crate::render::MOTION_PERIOD) as f32;
+        // Capture the resident river at the surface clock the survey drew.
         let v = &mut driver.viewer;
+        let super::Mode::Survey(survey) = &v.mode else {
+            unreachable!()
+        };
+        let mut frame = crate::render::Frame::default();
+        frame.seconds = survey.surface_seconds();
         let actual = v
             .renderer
             .png_base64(&v.surface.as_ref().unwrap().0.output)
