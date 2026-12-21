@@ -30,7 +30,7 @@ impl Navigation {
     }
 
     pub fn camera(&self) -> Camera {
-        self.current.resolve().expect("bounded editor camera")
+        self.current.resolve_view().expect("bounded editor camera")
     }
 
     pub fn resize(&mut self, size: [u32; 2]) {

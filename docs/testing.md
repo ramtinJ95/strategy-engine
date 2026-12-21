@@ -35,10 +35,12 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `vary` | Reroll one building or prop using `id` and `seed`, preserving its parcel. |
 | `map` | Replace the entire layout with a validated `plan`. Any failure rejects the whole edit. |
 | `set_time` | Set [resident time](#set-resident-time) by `minute` (0–1439), without advancing or clearing a trial. |
+| `set_weather` | Replace a [resident preset](#set-a-resident-weather-preset) without advancing or clearing a trial. |
 | `relief` | Rebake the [hills](#inspect-a-generated-pass) from `plan` and reseat props without rescattering them. |
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Segments must be ≥1 cm. Name the `level` at a [crossing](#put-two-roads-through-the-same-vertex). |
 | `native_road` | Set one straight [hill road](#walk-a-hill-road) on dry ground, with `native_width` in metres. |
+| `road_closure` | [Close or reopen one authored road](#close-a-road-to-new-trips) in an unrecorded resident session without a trial. |
 | `site` | Set center, size and optional midpoint door (north/east/south/west). Omit the door for an obstacle. |
 | `remove` | Remove a known ID. |
 | `reset` | Clear this world. |
@@ -80,7 +82,7 @@ Centers and road points are limited to ±10,000 m, site dimensions to 1–10,000
 Sites reserve 0.75 m on each side for 1 m wide footpaths. Roads cannot cross
 a site's footprint expanded by 1 m. These are prototype constraints.
 
-Edits other than `generate` return `{"result":"applied"}` on success.
+Layout edits other than `generate` return `{"result":"applied"}` on success.
 Failures return `{"result":"error","error":"..."}`.
 A rejected edit leaves the previous layout intact. The stream stays usable
 but exits nonzero at EOF if any command failed. Treat a missing reply or an
@@ -153,20 +155,68 @@ in a fresh revision directory. Beside it, put this `extent.json`:
 {"version":1,"origin_m":[-1536,-2304],"regions":[64,64],"exterior":"flat-dry-v1"}
 ```
 
-`Scenario::read_authored` is an opt-in Rust reader, not a new command.
-Replay the exact two-file example and the refusal cases:
+Use the separate read-only `--authored DIR` stream. It has no resident
+session, region worker or save slot. Discover the two commands with
+`--authored --schema`; neither command is added to `--scenario`. Build
+once with `cargo build --locked --release`, then try this round trip:
 
 ```sh
-cargo test --locked --test authored
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/v1"
+cp scenes/readiness.jsonl "$root/v1/plan.jsonl"
+echo '{"version":1,"origin_m":[-1536,-2304],"regions":[64,64],"exterior":"flat-dry-v1"}' > "$root/v1/extent.json"
+echo '{"op":"describe_authored","revision":"v1"}' |
+  "$bin" --authored "$root" |
+  jq -ce '{op:"verify_authored",revision:"v1",expected:.description}' |
+  "$bin" --authored "$root" |
+  jq -e '.result == "verified" and .description.authored ==
+    "3cade7cc7ff43363f29aadee8206fe22a3d00854f416c5a107babe14ae504599"'
+rm "$root/v1/extent.json" "$root/v1/plan.jsonl"
+rmdir "$root/v1" "$root"
 ```
+
+Expect `true`. `describe_authored` returns `described` and a `description`
+containing the revision, build, fingerprint version, source, layout and
+authored digests. Keep that value **outside** the revision. It is not a
+manifest. This first read cannot detect a stale edit. `verify_authored`
+takes the revision and the full `expected` description, reads both files
+again and returns `verified` with the freshly derived description.
+
+Keep the revision stable during each command: the plan and extent reads
+are not atomic together. Neither command writes files, bakes regions,
+opens a revision into play or replaces a live delivery.
+
+Verification stops at the first mismatch, in this order:
+
+1. Fingerprint version: `unsupported scenario or fingerprint version`.
+2. Revision: `scenario revision mismatch`.
+3. Executable: `scenario build mismatch`.
+4. Exact plan bytes: `plan source mismatch`. A symlink, a plan larger
+   than 1 MiB or invalid UTF-8 fails the file check first. The comparison
+   precedes JSON decoding. Once the plan decodes as a single `map`, a
+   missing or invalid `extent.json` fails before binding the layout or
+   comparing either remaining digest.
+5. Resolved layout, after map and placement checks: `plan layout mismatch`.
+6. Extent binding: `authored source mismatch`.
+
+Each UTF-8 request is one JSON object, at most 4,096 bytes excluding LF
+or CRLF. A longer line gives `authored input exceeds 4096 bytes`. Empty or
+whitespace-only lines, malformed commands, extra fields and positional
+arrays each give one `invalid authored command` reply. The stream continues
+after an error and exits with status 1 if any request failed. Replay the
+refusal and preservation tests with `cargo test --locked --test authored`
+and `cargo test --locked --test scenario_bake authored_reader`.
 
 The readiness test reads 753 sites and the original 384 m relief with
 the spillway at `[88,40]`. `origin_m` is the minimum world X,Z in metres,
 not a translation. The intended 64 × 64 pages are 48 m each, ending at
 `[1536,768]`. Beyond the relief the exterior is flat and dry with no
-extra scenery. This step only decodes the inputs; it does not establish
-that the extent fits, bind a resolved layout, bake regions or open play.
-Resident and bake-only revisions do not consult `extent.json`.
+extra scenery. The reader only decodes the inputs. Call `preflight()` on
+the returned `AuthoredSource` to resolve the map in scratch space and
+check that it fits. Neither step binds a layout, bakes regions or opens
+play. Resident and bake-only revisions do not consult `extent.json`.
 
 The plan uses the [existing file and collection limits](#open-a-named-scenario-revision)
 and must be one `map` (`authored source requires one map`). Then read one
@@ -179,16 +229,65 @@ Check `unsupported extent version` before `unsupported exterior generator`.
 JSON escapes are accepted in keys and values: `"vers\u0069on"` and
 `"flat\u002ddry-v1"` decode to `"version"` and `"flat-dry-v1"`.
 
-`digest_for_layout` takes a supplied 64-character lowercase hex layout
-digest, not a claim that the layout belongs to this plan. Use
-[fingerprint v2 section](#format-2-bake-digests) `authored/1`: feed
-the exact plan’s `source` digest and then
-`layout` as framed hex strings, followed by version, origin, counts and
-exterior in that order. Integers are little-endian. Prefix each string
-with its byte length and each pair with its count (2), both `u64`.
+Preflight checks both origin coordinates for 48 m alignment (`unaligned
+region origin`), then a square of 1–64 pages per axis (`invalid region
+dimensions`) and the upper corner in signed 32-bit metres (`region extent
+overflow`). After those checks, reject any plan terrace with
+`authored source cannot contain a terrace`. Even if its stairs fit, the
+resident shelf extends to X ±30,000 m. There is no rule yet for cutting
+that shelf into pages with a flat, dry exterior.
+
+Only then run the ordinary `map` checks in a scratch session. Finally,
+return `authored geometry outside extent` if the closed rectangle misses
+any part of the relief frame, full site parcels, resolved span footprints
+including banks and stairs, or any authored road, generated road or doorway
+path vertex. This checks placement, not clearance, render overhang or
+assembly budgets.
+
+Preflight starts no region worker. A relief larger than 96 m uses the
+process-wide Rayon pool unless configured for one worker. For these larger
+reliefs, an invalid `STRATEGY_WORKERS` setting can fail the scratch map.
+As with `inspect`, the snapshot allocates generated roads and paths.
+Storage grows with their total size, not the number of pages.
+
+The lodge at `[364,-2150]` belongs to page `[39,3]`. Change the origin
+to `[-1536,-1536]` and the same plan fails with `authored geometry outside
+extent`. `AuthoredBounds::owner` assigns interior seams to the positive
+side, the exact upper edge to the last page, and no page to points
+outside. Run `cargo test --locked --test authored preflight_` to replay
+both placements and check that neither alters the revision.
+
+To derive all three digests in one pass, use
+`scenario.read_authored("v1")?.bind()?` instead of `preflight()`. This
+runs the same checks and hashes the resolved scratch world, not the
+unresolved input or a live session. The plan and descriptor reads are
+not one atomic snapshot. `bind` uses the values already read; it does not
+reopen either file or compare against an expected identity.
+`digest_for_layout` only encodes a supplied 64-character lowercase hex
+layout digest.
+
+`layout` identifies the canonical resolved plan, not a bake across builds.
+Sites follow site-ID order, not file order. Equivalent number spellings
+(`2` and `2.0`), an explicit default of noon, and a plain road versus an
+explicit ground road on a map without spans all leave `layout` unchanged.
+The engine build and derived geometry are excluded: generated roads,
+the relief lattice, water results and site models are not hashed here.
+
+In [fingerprint v2 section](#format-2-bake-digests) `authored/1`, feed
+the exact plan’s `source` digest and then `layout` as framed hex strings,
+followed by version, origin, counts and exterior in that order. Integers
+are little-endian. Prefix each string with its byte length and each pair
+with its count (2), both `u64`.
 Descriptor spacing and key order do not matter. With the resident
 readiness layout from `b01ed11` the digest is
 `3cade7cc7ff43363f29aadee8206fe22a3d00854f416c5a107babe14ae504599`.
+
+Replay `cargo test --locked --test authored bind_`. In the small fixture
+the explicit ground road resolves to a plain road because there are no
+spans. A final plan newline changes `source` and `authored` but not
+`layout`. Turning the door west changes all three. Moving the origin
+one page west or growing the square changes only `authored`. Reordering
+the descriptor changes none.
 
 ### Verify a Highlands bake before opening
 
@@ -353,9 +452,13 @@ expected 0, actual 1` and `cannot open slot: id must be 1..64 ASCII
 letters, digits, underscores or hyphens`. Neither refusal rewinds play.
 The second process exits 1 because it received errors.
 
-- `record:true` on `open_scenario` opts into the [bounded journal](#replay-a-recorded-delivery-without-switching)
-  before starting traffic or supply. Start on the verified layout. Once a
-  recording stops, a save fails rather than keeping only the recorded prefix.
+- `record:true` on `open_scenario` starts a [bounded journal](#replay-a-recorded-delivery-without-switching)
+  for traffic or supply on the verified layout. When it fills, play can
+  continue with [checkpoint saves](#save-after-the-full-journal-fills)
+  unless the plan uses `progression` or the trial uses `set_time`,
+  `set_weather` or `track_distance`. In those cases the crossing command
+  stops recording without taking effect. Save a plain replay **before**
+  the limit. Start the trial on the unedited scenario to keep it saveable.
   Bake-only surveys cannot record. In Rust, use `Scenario::play`.
 - `save_slot` writes `DIR/REVISION/saves/NAME.sqlite`. Use `expected_revision:0`
   for a new name. To update, first open or create that slot, then supply
@@ -370,8 +473,8 @@ The second process exits 1 because it received errors.
   or [supply checkpoint](#resume-a-half-credited-supply-delivery)
   or [replays before switching](#switch-to-a-verified-delivery).
   The loaded delivery is paused at `target` until an explicit step. No time
-  passes while closed. No migration or automatic saves.
-- Each slot is SQLite `STPL` version 2. One rollback-journal transaction
+  passes while closed. No automatic saves or upgrades on open.
+- New saves use SQLite `STPL` version 2. One rollback-journal transaction
   writes the trace (up to 2 MiB), optional checkpoint (up to 10 MiB)
   and generation, with `synchronous=EXTRA` and `fullfsync=ON`. The two
   blobs share a record capped at 12,587,008 bytes (12 MiB + 4 KiB).
@@ -382,6 +485,103 @@ The second process exits 1 because it received errors.
   with the database for recovery. The interruption test forces dirty pages
   out and exits a child without unwinding during an update. It verifies the
   exact old or new generation after **process exit**, not power loss.
+
+### Save after the full journal fills
+
+Can the mill finish a batch after more than 256 clock stops? Compare a
+fresh process with the delivery that never closed. Run from the repository
+root after `cargo build --locked`.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/mill"
+head -1 scenes/production.jsonl > "$root/mill/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"mill"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/mill/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"mill","record":true}'; }
+finish() {
+  echo '{"op":"step","ticks":810}'
+  echo '{"op":"step","ticks":53}'
+  echo '{"op":"fingerprint"}'
+}
+rc=0
+{
+  play; tail -1 scenes/production.jsonl
+  echo '{"op":"reorder","request":0,"units":1}'
+  for i in {1..257}; do echo '{"op":"step_census","ticks":1}'; done
+  echo '{"op":"restock","stock":{"site":"store","good":"grain","units":1}}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0,"checkpoint":true}'
+  finish
+} | "$bin" --scenario "$root" > "$root/live" || rc=$?
+test "$rc" = 1
+jq -se '.[-5].error=="cannot save slot: full journal unavailable; save with checkpoint:true"
+  and .[-4].target=={epoch:1,tick:257,last_applied_seq:2}' "$root/live"
+{
+  play; echo '{"op":"open_slot","slot":"grain"}'
+  finish
+} | "$bin" --scenario "$root" > "$root/resumed"
+jq -se '.[1].paused and .[1].checkpoint==.[1].target and .[1].checked==2
+  and .[2].tick==1067 and .[3].tick==1120
+  and .[3].supply.production[0].finished==1' "$root/resumed"
+tail -3 "$root/live" > "$root/expected"
+tail -3 "$root/resumed" | cmp "$root/expected" -
+rm -r "$root"
+```
+
+Expect two `true` results and a silent `cmp`. The first process exits 1
+for the refused plain save. That refusal consumes neither the slot name
+nor a revision. The reopened trial matches both steps and the fingerprint.
+
+- For a checkpointable delivery, the first **accepted** command beyond
+  256 orders, 256 KiB of orders, 256 clock stops or tick 11,889 retires
+  the full journal.
+  The initializer and any single order must each fit 256 KiB. No snapshot
+  or disk write happens during play. Standalone `--journal` still freezes
+  its prefix.
+- Checkpoints cannot restore a changing environment phase. A plan with
+  `progression` gets `checkpoint does not support progression`, even at
+  tick zero. Like trials with a recorded `set_time`, `set_weather` or
+  `track_distance`, it needs plain replay. The crossing command returns
+  `recording stopped: …; command not applied`. Neither kind of save works
+  after that stop; reopen a saved prefix or start a new trial.
+- A trial started **after** a `set_time`, `set_weather` or other plan edit
+  that changed the verified layout is also replay-only and stops at the
+  same limits. The edit predates the journal, so neither save mode can
+  bind the trial to the original scenario (`journal plan mismatch`).
+  Reopen the scenario before starting a delivery you want to save.
+- Every explicit `checkpoint:true` save writes journal v2 and checkpoint
+  v3 at the current cursor. The initial check binds the initializer.
+  `folds.reordered` counts added demand per request; `folds.restocked`
+  counts external stock per bin, both in compiler order. Check demand
+  against unclaimed, outstanding and delivered units, and each bin against
+  initial stock, restocks, production, claims and deliveries. The snapshot
+  holds the timing, active tickets and newest 4,096 custody events with
+  their absolute history offset. The base check's cursor equals `target`.
+  The reserved `tail` field must be absent, even if empty or null.
+- A live trial that still has its prefix can also save a plain replay.
+  Opening a compact base cannot recover that prefix: use another checkpoint
+  or start a fresh trial. After retirement or opening a compact base,
+  these orders are refused before changing the trial so it stays saveable:
+  `checkpoint does not support set_time`, `checkpoint does not support set_weather`
+  and `checkpoint does not support track_distance`.
+- The widest compact journal is 379,821 bytes: a 2,223-byte envelope
+  including the checks and cursors, 262,144 initializer bytes, 256 u32
+  counters at 11 bytes and 2,816 u128 counters at 40 bytes, less two final
+  commas. See `compact_journal_budget_covers_the_widest_json_fields`.
+  The existing 2 MiB journal and 10 MiB checkpoint caps still apply.
+- Exact build and plan identity are required. The reader accepts legacy
+  replay containers (STPL v1), journal v1 and its checkpoint versions
+  1–3. Only an explicit save writes STPL v2. The generation seal covers
+  the slot, revision, manifest, head and, for direct resume, both raw blobs.
+  It cannot detect replacement of the entire file by an older valid copy.
+  Both [legacy fixtures](../tests/fixtures/slots) from `7096116`
+  (`--no-default-features`) are **STPL v2** with journal v1. Only
+  `grain.sqlite` has a checkpoint (format 2). Neither tests an STPL v1
+  container. Only the test supplies that binary's recorded identity;
+  another build is still refused.
 
 ### Resume a walking crowd without replaying the prefix
 
@@ -433,14 +633,13 @@ rm -r "$root"
 Expect `true`, a silent `cmp`, then the daylight diagnostic above with no new
 slot. The two checks on open are the initialized
 trial and the checkpoint, not a resimulation of tick 20. The generation
-seal covers the whole trace and checkpoint, including skipped checks.
+seal covers the whole stored journal and checkpoint.
 
 `save_slot` defaults to journal replay. Set `checkpoint:true` to require a
-version 3 checkpoint in the same journal row. Saves are exact-build only:
-versions 1 and 2 are refused, not migrated. A different build can fail
-the manifest check first. Both `traffic` and `supply` support checkpoints
+version 3 checkpoint in the same journal row as the compact base.
+Both `traffic` and `supply` support checkpoints
 from tick zero, including [holds, diversions and personal work](#resume-a-held-detour-and-personal-work).
-Solo travel, daylight changes and distance tracking are refused, not silently
+Solo travel, `set_time`, `set_weather` and distance tracking are refused, not silently
 saved as replay. The ordered flows identify the routes to rebuild.
 The engine restores each resident by slot, checks lane, release, position,
 waypoint and level against the route and elapsed movement time, rebuilds
@@ -459,9 +658,19 @@ The 10 MiB checkpoint limit rounds two compact JSON budgets up separately:
 
 `checkpoint_budget_covers_the_widest_json_fields` serializes all fields
 at their widest, even mutually exclusive ones (9,500,214 bytes on 64-bit
-targets). It also checks 128 detours, the most that 256 orders can set
-with a hold before each diversion. Oversized blobs are refused before
-decoding. The journal limits still apply; this does not compact history.
+targets). It also checks 128 detours, the most a full v1 journal can
+set with a hold before each diversion. Oversized blobs are refused before
+decoding.
+
+The default debug suite opens the same 8,192-walker Avenues checkpoint
+in separate one- and four-worker processes. At ticks 128 and 256 it
+compares full traffic replies and fingerprints with uninterrupted play.
+It checks each process's worker limit separately, not how many workers
+happened to run on the last tick. To repeat just that comparison:
+
+```sh
+cargo test --locked --test agents avenues_checkpoint_forks_match_uninterrupted_play_on_one_and_four_workers
+```
 
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with
@@ -1292,7 +1501,8 @@ median ranged from 869 to 1,962 µs. No consistent frame-time gain.
 Open `--viewer scenes/town.jsonl`, choose **Frame sites**, then press
 **P**. Click a building in the scene to inspect it. **Map settings → Town**
 stages the same generator on any recipe; **Replace map** discards current
-edits and traffic. **Reset layout** restores the file including its trial.
+edits and traffic. **Reset layout** restores the file including its trial
+and any [temporary road closure](#close-a-road-to-new-trips) in the replay.
 
 The `town` landscape lays out four market streets and three cross streets.
 Each of 16 wards gets a bakery, mill, store and 0–4 extra `homes`. The
@@ -2117,6 +2327,26 @@ the thread and the bay (both 0.802 m, no current at the far shore), then
 the channel below the sill (−0.298 m). The last two replies include
 overhead and low-angle PNGs; omit the filter to keep the image data.
 
+#### Refit a tight section on the last reference profile
+
+Can the spring serve both low and high releases without moving it?
+Run these lines through `target/release/strategy-engine`:
+
+```jsonl
+{"op":"map","plan":{"sites":{},"relief":{"seed":38,"side":192,"peak":14,"half_pass":10},"hydrology":{"spillway":{"id":1,"at":[72,40],"release_lps":1450},"runoff_mm_day":20}}}
+{"op":"water","at":[72,40]}
+{"op":"hydrology","plan":{"spillway":{"id":1,"at":[72,40],"release_lps":50},"runoff_mm_day":20}}
+{"op":"water","at":[72,40]}
+{"op":"hydrology","plan":{"spillway":{"id":1,"at":[72,40],"release_lps":8000},"runoff_mm_day":20}}
+{"op":"water","at":[72,40]}
+```
+
+The reference now fits. The three spring discharges round to 1,450, 50
+and 8,000 L/s. Low flow keeps the original bed and about 0.476 m depth,
+but the current slows. High flow fits a deeper bed, about 1.869 m here.
+This is not a blanket override: at seed 102, `[-72,20]`, the 8,000 L/s
+edit still fails near `[-77,29]` and leaves the previous flow in place.
+
 #### Where the river goes
 
 A priority flood on the 4 m grid finds an outlet and sums upstream
@@ -2136,9 +2366,11 @@ lake profiles before any drainage cut. Classify each flat once from
 submerged stations and submerged native samples within 2 m.
 Flood connected low ground beyond the usual channel
 width, then carry flow over the sill. The spillway is not a dam: backwater
-cannot rise to the source ground level. Try at most eight full profiles
-with different outlet cuts, smoothing and incision. This is a steady
-model, not erosion, a filling simulation or a viewer slider.
+cannot rise to the source ground level. Try at most eight profiles
+with different outlet cuts, smoothing and incision. The last reference
+profile can [refit one tight section](hydrology.md#over-rejected-channels)
+within its remaining budget. This is a steady model, not erosion, a
+filling simulation or a viewer slider.
 
 The closest bend may not feed a bay. Carry the saddle's stage across
 submerged ground from the level reach. Do not steal a different reach's
@@ -2566,6 +2798,26 @@ Expect one point on `pass`, none on `ground`. Raw nodes / directed arcs
 are 10 / 26 on highlands, 26 / 86 on town, 128 / 128 on avenues and
 24 / 84 on the layered ridge. Coincident endpoints count separately.
 
+Measure the [readiness layout](../scenes/readiness.jsonl) before graph
+allocation with `cargo test --locked --lib network::preflight -- --nocapture`.
+Of 720 points, 45 belong to 16 roads. The other 675 belong to 225 door
+approaches; attaching just the queried pair keeps unrelated doors from
+changing the route. Including the two ridge strokes gives 31 segments,
+56 overlapping bounding-box pairs, 72 endpoint contacts and no same-level
+interior crossings. Expect 62 nodes, 134 cuts and 206 directed arcs.
+
+On a 64-bit build, 24,552 bytes is an upper bound on cumulative heap
+requests during graph construction, not a measured peak or a package size.
+It includes the spatial index, temporary arrays, cut sorting and adjacency
+growth; it excludes decoded inputs, door paths and later route searches.
+The 280-stroke fan has a 10,466,352-byte bound and fails a 4 MiB allowance
+without allocating. These are graph tests, not authored package support.
+Navigation v1 still applies its 32-point, four-path and 4 MiB header checks
+first. With `p` points there are at most `p − 1` segments, so the bound
+stays below `2048 × p²` bytes (at most 333,264 versus 2,097,152 at 31
+segments) and a valid v1 package cannot trigger `navigation graph requires ...`.
+Resident maps retain the indexed build and the million-overlap ceiling.
+
 Bake keyed Highlands navigation and require it on open:
 
 ```sh
@@ -2712,8 +2964,9 @@ Expect `moving` at tick 0, `[1,1.1200000071525573,0]` on the seam at
 tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
 focus, no resident regions and zero uploads.
 
-Without `--navigation`, the refusals are `travel requires --regions --navigation`
-and `step requires --regions --navigation`. For any unknown streamed `op`,
+Without `--navigation`, expect `travel requires --regions --navigation`,
+`step requires --regions --navigation`, `traffic requires --regions --navigation`
+and `clear_motion requires --regions --navigation`. For any unknown streamed `op`,
 the `unknown variant ..., expected one of ...` error lists `travel`, `step`,
 `traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census` and
 `clear_motion` among the accepted operations.
@@ -2764,14 +3017,14 @@ with three arrivals at tick 922. The plots remain unloaded. Change
 As in resident `traffic`, an occupied space makes a walker wait; there are
 no supply grants to keep the whole pass clear.
 
-`traffic` replaces a solo or traffic trial only after every outbound and
+`traffic` replaces the current trial only after every outbound and
 return leg is ready. `step`, `step_census`, `census`, `resident`,
 `lane_distance` (single trips only), convoy hold/release and `clear_motion`
 work as in the resident session. `avoid` needs an authored-road snapshot
-and returns `avoid not supported on a streamed session yet`. Supply,
-`fingerprint`, `custody_trace`, `candidate_route` and `candidate_impact`
-still require a resident session. Worker counts
-in a parallel census are scheduler telemetry, not replay state.
+and returns `avoid not supported on a streamed session yet`. The whole-plan
+`fingerprint`, `candidate_route` and `candidate_impact` still require a
+resident session. Worker counts in a parallel census are scheduler telemetry,
+not replay state.
 
 The [forecast limits](#forecast-a-crossing-without-loading-the-view) apply
 once per setup, **not per lane**: 16,384 page visits, 4,096 contacts and
@@ -2784,8 +3037,56 @@ bounds exclude the resident engine’s lane, agent and grid storage (up to
 until it succeeds.
 
 One 512-byte mask guards the union of all lane dependencies, even during
-holds and return trips. Conflicting saves fail as for a solo walk. Disjoint
-saves leave the trial running. Ticks allocate no memory and read no pages.
+holds and return trips. While the trial is moving, conflicting saves fail
+as for a solo walk and disjoint saves leave it running. Once a supply trial
+is in shortage, stalled or complete, any successful save clears it, just as
+in a resident session. Ticks allocate no memory and read no pages.
+
+### Deliver stock across an unloaded pass
+
+Use the same unedited four-home `pass.sqlite`. Two crews leave opposite
+ends of the pass. One carries ore to a mill at `plot2`; the other needs
+the same road to deliver coal. No `focus` or `settle` is required.
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" < tests/terrain/pass-supply.jsonl
+```
+
+At tick 270 the ore is crossing the seam, not yet in the mill. The coal
+is reserved at `plot3` while its crew yields. Read `custody_trace` to see
+both tickets. The mill receives the ore at 540, starts work at 541 and
+finishes one bar at 561. The coal reaches `plot4` at 1,081. Both crews
+are home at 2,164. `supply_plan` now shows one bar at `plot2` and one
+coal at `plot4`. Set `right_of_way` to `false` in the plan to see both
+carriers stall at tick 258 before either delivery.
+
+`supply` prepares every loaded trip and empty return, including requests
+waiting for stock. It checks each production building on its own simulation
+page and guards that page against saves even when no carrier visits it.
+`restock`, `reorder`, `supply_plan` and `custody_trace` use the resident
+[stock rules](#dispatch-from-finite-stock). Replacing a trial starts a
+new custody log. Evicting a region does not.
+
+Without `--navigation`, `supply`, `restock`, `reorder` and `supply_plan`
+each report `<op> requires --regions --navigation`. For compatibility,
+`custody_trace` still reports
+`custody trace unsupported outside a resident session` in that mode.
+With navigation, malformed custody requests keep the streamed decoder’s error.
+
+The traffic budgets above cover the whole plan, including stations. Each
+distinct directed endpoint pair needs two profiles: loaded outbound and
+empty return. At most eight pairs fit. A ninth fails with
+`traffic exceeds shared profile budget`; too many page visits fail with
+`forecast exceeds page budget`.
+
+The plan-size checks run before any page read. More than 1 MiB of decoded
+plan storage fails with `supply exceeds setup work budget`. A bad goods ID,
+missing crew or invalid station input count can fail after earlier reads.
+The resident limits on crews, requests, stock bins, production and custody
+history still apply. The optional `track_distance` and `surface_distance`
+commands remain resident-only.
+The tests reconstruct the baked plan separately to compare all nine
+fingerprint sections; the streamed session never loads a whole plan.
 
 ## Cross a terrace
 
@@ -2962,34 +3263,42 @@ Leave the cap on. Zoom in until the lower boulder is visible through
 the opening. Drag it toward the road, then across the deck outline:
 
 ```sh
-bin=target/release/strategy-engine
+bin=target/debug/strategy-engine
 "$bin" --drive scenes/stacked-props.jsonl <<'EOF' > target/stacked-drag.jsonl
 {"op":"scroll","at":[776,380],"delta":260}
 {"op":"advance","frames":100}
 {"op":"drag","from":[776,447],"to":[754,447]}
 {"op":"drag","from":[776,447],"to":[764,423]}
+{"op":"click","label":"Reveal tunnel: pass"}
+{"op":"drag","from":[776,447],"to":[764,423]}
+{"op":"click","label":"Restore: pass"}
 {"op":"drag","from":[776,260],"to":[784,280]}
 {"op":"drag","from":[784,280],"to":[772,256]}
 EOF
 jq -c 'select(.selected) | [.selected,.editor_error,.world.sites[.selected].center]' target/stacked-drag.jsonl
 ```
 
-The first drop blocks the ground crossing and leaves **low** at
-[2.75, 2.75]. The second moves it to about [2.8100, 1.8961] on the
-ground. Move **high** clear of its own road, then repeat the same
-12 px left, 24 px up stroke. It ends at [2.7192, 2.5912] on the deck.
+The first drop would block the crossing. The second reports
+`Ground hidden by span pass`. Both leave **low** at [2.75, 2.75].
+Reveal the tunnel and repeat the second stroke: **low** moves to
+about [2.8100, 1.8961]. Restore the cap, move **high** clear of its own
+road and repeat the same 12 px left, 24 px up stroke. It ends at
+[2.7192, 2.5912] on the deck.
 
-A ground drag follows the first bank or floor hit, ignoring the deck
-and its shoulders. Across a bank rim the grab runs down the vertical
-face to the floor, not back across the top. A plot too close to the rim
-is still refused. A deck drag stays on that deck's plane even past the
-edge; the usual site checks decide whether the drop can stand there.
+For an explicit ground site, the pointer must clear the deck, its
+shoulders and the span’s stairs. Revealing the tunnel removes only the
+cap. A blocked preview leaves the last good preview in place; releasing
+there restores the original layout and trial. On visible ground the grab
+follows the first bank or floor hit, down the vertical bank face rather
+than back across the top. Deck sites stay on their own plane past the edge;
+unlevelled sites still follow visible terrain. Plot checks still apply.
 
-The same rule moves the house in `scenes/underpass-house.jsonl` from
-[7, 4] to [7.0890, 2.6256] with a drag from [868, 420] to [859, 399]
-at the initial view. Unlevelled sites still follow visible terrain.
-Run `cargo test --locked --lib drag_levelled_sites -- --ignored` to check
-three positions before release on both levels of both maps.
+At the initial view of `scenes/underpass-house.jsonl`, drag from
+[868, 420] to [859, 399]. With the cap on, the house stays at [7, 4]
+and traffic stays at tick 2432. Reveal the tunnel and repeat to move it
+to [7.0890, 2.6256]. Run `cargo test --locked --lib drag_levelled_sites
+-- --ignored` to check the opening, front face and deck before release,
+then repeat with the cap lifted on both maps.
 
 ### Deliver from a house under the deck
 
@@ -3522,6 +3831,56 @@ Only capture opens a graphics device. An unavailable adapter is an error,
 not an empty picture. In Rust, use `Session::execute` for commands and
 `session.world.snapshot()` for a GPU-independent layout.
 
+### Set a resident weather preset
+
+Can a delivery keep its place when the wind and rain settings change?
+Start with a calm, dry preset, then replace it at tick 43.
+
+```sh
+{
+  head -1 scenes/production.jsonl | jq -c '.plan.environment.weather={seed:0,wind_cm_s:[0,0],rain_permille:0}'
+  tail -n +2 scenes/production.jsonl
+  echo '{"op":"step","ticks":43}'
+  echo '{"op":"fingerprint"}'
+  echo '{"op":"set_weather","weather":{"seed":7,"wind_cm_s":[-800,800],"rain_permille":1000}}'
+  echo '{"op":"fingerprint"}'
+  echo '{"op":"inspect"}'
+  echo '{"op":"step","ticks":1}'
+} | target/release/strategy-engine | jq -s '
+  [.[] | select(.result=="fingerprint")] as [$a,$b] |
+  [$a.tick,$b.tick,($a.sections.plan!=$b.sections.plan),
+   (($a.sections|del(.plan))==($b.sections|del(.plan))),
+   .[-2].environment.weather,.[-1].tick]'
+```
+
+Expect `43, 43, true, true`, the new preset and `44`. Only the `plan`
+section and combined fingerprint change. No time passes during the edit.
+
+Opt in with a complete `environment.weather` object. `wind_cm_s` is
+`[east,south]` in centimetres per second, each integer from −800 to 800.
+`rain_permille` is an integer from 0 to 1000. `seed` is a required unsigned
+32-bit integer reserved for later variation; nothing samples it yet.
+There is no weather clock. These static settings do not yet affect
+pictures, sound, movement, shelter, river flow or the
+[host rain fixture](#sample-vertical-rain-at-a-cutaway).
+
+`set_weather` replaces all three fields or refuses the entire edit. On a
+map without a preset it returns `set_weather requires a map with environment.weather`.
+Zero wind and zero rain still count as configured. Re-sending the inspected
+plan as `map` keeps the preset. `reset`, `generate` and a new map without it
+return to unconfigured weather. Omit the field rather than passing `null`.
+`--regions` rejects resident `map` and `set_weather` commands. `--drive` has
+its own action set and rejects both commands on every input, including
+resident scenes.
+
+The saved form (field names, units and the `weather.v1` suffix) is
+provisional pending owner confirmation.
+Fingerprint v2 appends the length-prefixed label `weather.v1` after the
+plan's site-level pairs, then seed (u32), east and south (i16 each) and rain
+(u16), all little-endian. Unconfigured plans append no bytes. The command
+and journal schemas gain `weather` and `set_weather`; unknown operations
+and unknown environment fields now list the additional names.
+
 ### Set resident time
 
 Keep the roofs on. Can you follow the same road and find the mill as the
@@ -3586,7 +3945,8 @@ default environment on save. The command still requires `minute`.
 **Copy map JSON** or
 the full viewer `world` preserves the setting, not a running trial. Replay
 the commands for that. `reset` and a new `generate` start at noon;
-**Reset layout** restores the opened scene, including its time and trial.
+**Reset layout** restores the opened scene, including its time, trial
+and initial road closure, if any.
 SQLite surveys and `--regions` remain noon-only: neither protocol accepts
 `set_time` or `map`. The streamed caster coverage proof is still for noon.
 
@@ -4441,10 +4801,27 @@ Vertical rain reaches the boards (`wet:true`); the separate `shelter` probe
 with drift hits the west wall. The falling box reaches the floor with its
 centre at 0.28 m. With `--rain-fixture 0` all three samples stay dry.
 
-In `--drive scenes/open-hall.jsonl`, select **hall** and try **L**.
-If there was no cutaway, the refusal leaves it unset. If another roof
-was lifted, it stays lifted. **Frame room** still works. There is no
-roof-toggle command: **L** changes only the view.
+Compare the same two plans in the [offscreen viewer](#drive-the-viewer-without-a-window):
+
+```sh
+jq -c '.plan.sites.hall |= (.construction.roof="gable" | .roof_rise=2)' scenes/open-hall.jsonl > target/gable-hall.jsonl
+probe='{"op":"rain_sample","at":[-2,1,0]}'
+for scene in target/gable-hall.jsonl scenes/open-hall.jsonl; do
+  printf '%s\n' '{"op":"click","label":"hall"}' "$probe" '{"op":"key","key":"L"}' "$probe" |
+    target/debug/strategy-engine --drive --rain-fixture 1 "$scene" |
+    jq -c 'if .result=="rain_sample" then [.cover.part,.wet] else [.cutaway,.editor_error] end'
+done
+```
+
+**L** lifts the gable for the camera only: both samples say `["roof",false]`.
+The open hall refuses **L** with `no roof to lift: hall`; both samples say
+`[null,true]`. With `--rain-fixture 0` the cover stays the same and all
+four samples are dry. The [test](../tests/agents/rain.rs) compares each
+sample byte for byte with the resident reply.
+
+The refusal leaves the cutaway unset, or keeps the previous roof lifted
+if there was one. **Frame room** still works. There is no roof-toggle
+command: **L** changes only the view.
 
 Save `construction.roof:"open"` on a plain `house` kit. Keep its finishes,
 including the unused tile choice. Omit `roof_rise`, `eave_lip` and
@@ -4598,7 +4975,16 @@ Only a standalone resident session or `--drive [--compact]` accepts this
 flag, before the optional resident scene path. It cannot be combined with
 other fixtures, streamed regions, `--scenario` or `--journal`. Without the
 flag, the two hosts reject the probe with
-`rain_sample requires --rain-fixture 0 or 1`. Normal schemas are unchanged.
+`rain_sample requires --rain-fixture 0 or 1`. This includes sessions with
+support, wear or emission fixtures and `--drive` on a `.sqlite` survey,
+even though those hosts won't accept the flag. The survey driver's
+direct `rain_sample` call instead reports `rain_sample requires a resident scene`.
+Normal schemas are unchanged.
+
+Send an object, not a positional array. For example,
+`echo '["rain_sample",[0,1,0]]' | target/debug/strategy-engine --rain-fixture 1`
+returns `rain_sample requires a JSON object` (exit 1). The same holds for
+`["rain_sample"]`, with either flag value or no flag.
 
 ```sh
 bin=target/debug/strategy-engine
@@ -5430,9 +5816,9 @@ a checkpoint, slot, restore or rewind.
   authored plan separately. A replay requires its fingerprint and the exact
   executable, not the original process, worker count or live trial.
 - `export_journal` returns the accepted initializer, then numbered `convoy`,
-  `reorder`, `restock`, `set_time` and `track_distance` orders.
+  `reorder`, `restock`, `set_time`, `set_weather` and `track_distance` orders.
   Replay on the **initial** plan:
-  a daylight change updates later plan checks, not the starting identity.
+  time and weather edits update later plan checks, not the starting identity.
   The cursor is `(epoch, tick, last_applied_seq)`.
   Movement at a tick finishes **before** its orders. At 360 the hold is
   sequence 1 and the release is 2. At 9,840 the checks before and after
@@ -5673,6 +6059,67 @@ of static obstacles and follow the entire path already walked. Try holding
 at tick 225 instead: the leader can still turn. At 226 the order fails
 without changing the held convoy. The road remains available to other
 flows and on later legs. This is not a map edit or automatic hazard detection.
+
+### Close a road to new trips
+
+Can a grain carrier still get to the mill and come home without the bridge?
+Start with **only the layout** from the fork scene. Replay the
+[temporary closure](../tests/traces/road-closure.jsonl):
+
+```sh
+{ head -1 scenes/diversion.jsonl; cat tests/traces/road-closure.jsonl; } |
+  target/release/strategy-engine | jq -c '
+    if .result=="road_closure" then .
+    elif .result=="forecast" then [.tick,.distance]
+    elif .result=="traffic" then [.tick,.agents[0].position,.lanes[0].returning,.status]
+    else empty end'
+cargo test --locked --test agents road_closure
+```
+
+```jsonl
+{"op":"road_closure","id":"bridge","action":"close"}
+{"op":"road_closure","id":"bridge","action":"open"}
+```
+
+Closing returns `{"result":"road_closure","id":"bridge","closed":true,"rerouted":[],"past_fork":[],"stranded":[]}`.
+Opening returns the same fields with `closed:false`. The lists are empty:
+this slice changes **new trips only**. Even a stopped or completed trial
+must be explicitly cleared before either order. The replay waits for the
+crew to come home before sending `clear_motion`; that command discards the
+trial, including its stock. A refusal never clears it.
+
+The indoor endpoints are 23 m apart. The ridge adds two 6 m sides. At
+2 m/s and 60 ticks/s expect **690 → 1,050 → 690** for the three forecasts.
+The carrier crosses [0, −6] at ticks 525 and 1,576, credits one unit at
+1,050 and completes the return at 2,102, including the two turnaround ticks.
+
+- Close one authored road ID, not a span, stair, generated street or
+  physical area. `inspect.closed_road` appears only while closed. Pavement
+  and door paths remain in place. Closing `avenue1` on [avenues](../scenes/avenues.jsonl)
+  disconnects its doors; *removing* it would attach them to `avenue2`.
+  A generated street ending on a closed road stays in the network as a
+  dead end. Doors do not reconnect to another road. The preview SVG and
+  rendered scene still draw the closed road.
+- The exclusion applies in both directions to `route`, door-to-door
+  `forecast` and `travel`, candidate trips, traffic, supply and returns.
+  A convoy's `avoid` excludes an additional road. Explicit point routes
+  still test geometry, not road admission. A closure may leave no route.
+  The viewer’s **Avoid** menu still lists the closed road. Choosing it
+  for a held convoy gives `avoiding bridge does not change this route`
+  if `bridge` is already closed.
+- The policy lives in the resident session, not the exported plan or
+  the trial. It survives `clear_motion`. Reopen the ID before replacing or
+  removing it. A successful `map`, `generate` or `reset` starts with all
+  roads open. Only a present closure appends `road_closure.v1` and its ID
+  to the `lanes` fingerprint; the plan digest does not change.
+  In contrast to the protocol `reset`, the viewer’s **Reset layout**
+  restores the initial closure along with the opened scene.
+- Journal and recorded scenario sessions, including reopened slots,
+  refuse both actions with `road_closure unsupported in recorded sessions`
+  before recording anything. `--journal --schema` lists `road_closure`
+  because it describes the shared command set, not which commands the
+  recorder accepts. No slot, journal replay or checkpoint carries a closure.
+  `--regions` refuses with `road_closure unsupported outside a resident session`.
 
 ### What an edit does to a live delivery
 
@@ -5988,7 +6435,42 @@ frame. [Recording actions](#record-cpu-work-per-paint) return diagnostics.
 | `{"op":"settle"}` | SQLite survey only. Advance at least one display frame, then until motion and prefetch finish (10 s timeout). |
 | `{"op":"capture"}` | Include `png_base64` for the whole viewer without advancing or repainting. |
 
-Coordinates start at the top left of the 1,160 × 740 image. `viewport`
+The default image is 1,160 × 740. Set `STRATEGY_DRIVE_SIZE=WxH` before
+starting `--drive` to change the whole image, including the sidebar.
+Use decimal digits without leading zeros, a lowercase `x`, width 790–2560
+and height 590–1440. Invalid sizes fail before the scene opens.
+At `2560x1440`, expect `size`
+`[2560,1440]` and a `[2316,1440]` scene in `camera.size`. Check `labels`
+before reusing clicks. Scene presses use that full viewport. This does not
+change `--viewer` or the 2,048-pixel limit on session picks and captures.
+Unset `STRATEGY_DRIVE_SIZE` for `cargo test`: in-crate driver replays use
+the default layout.
+
+```sh
+# Idle reference run: 8,192 walkers on the avenues, three fresh processes.
+cargo build --locked --release
+cat scenes/avenues.jsonl > target/wide.jsonl
+echo '{"op":"step_census","ticks":3200}' >> target/wide.jsonl
+for run in 1 2 3; do
+  uptime
+  {
+    echo '{"op":"click","label":"Frame sites"}'
+    echo '{"op":"advance","frames":90}'
+    echo '{"op":"key","key":"P"}'
+    echo '{"op":"profile_start"}'
+    for batch in 1 2 3; do
+      echo '{"op":"advance","frames":160}'
+      echo '{"op":"profile_read"}'
+    done
+  } | STRATEGY_DRIVE_SIZE=2560x1440 STRATEGY_DRIVE_HZ=60 STRATEGY_WORKERS=4 STRATEGY_GPU_PROBES=0 \
+    target/release/strategy-engine --drive --compact target/wide.jsonl > "target/wide-$run.jsonl" || exit 1
+  uptime
+  jq -c 'select(.result=="profile_read") | .samples[-160:][]' "target/wide-$run.jsonl" > "target/paints-$run.jsonl"
+done
+```
+
+The `.samples[-160:]` slice assumes one paint per advanced frame.
+Coordinates start at the top left of the image. `viewport`
 gives the scene rectangle. Replies include the authored world, camera,
 selection, cutaway, playback state, motion or traffic, comparison, profiler flag and last paint's
 draw stats. An input may cause several paints at one virtual time, so the
@@ -6330,6 +6812,85 @@ filename on each run; existing files are not overwritten. Omit `--screenshot`
 to interact. The viewer previews each valid move via the same `site` command.
 An invalid drop, release outside the scene, lost focus or Escape restores
 the original record. The viewer never writes back to the input file.
+
+## Check the Luau dependencies
+
+Nothing ships yet. The default and headless tests exercise compiled
+rules, not a VM or checker. `luau-dispatch` is off by default.
+It enables a [binding test](../tests/luau_binding.rs), not a
+gameplay switch. Only that test links the small C++ exception and step
+hooks. It opens no libraries, moves one VM between threads and counts Rust
+allocations on warm calls. The 1 MiB cap covers VM allocations from
+creation, not compilation, native stacks or the checker. The step test
+counts Luau debug steps, not elapsed time. Neither is a gameplay budget.
+
+The [allocator tests](../tests/luau_binding/vm.rs) inject a failure at each
+allocation in turn, check that a failed grow keeps the original charge
+and require zero live bytes after teardown. A real cap just below the
+measured load peak must report `VM memory` during load. Reusing the heap
+with room to spare and a malformed chunk must then report `load`.
+
+Fetch once per lock file while online, including before reviewing an
+extracted source archive. Cargo still resolves optional dependencies:
+offline default builds and tests need the `mlua-sys` and `luau0-src`
+**index records** but neither crate archive nor unpacked source. The
+feature and helper builds need the fetched sources, a C++17 toolchain
+with exceptions, and for the helper specifically clang++ or clang-cl.
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path tools/dispatch-check/Cargo.toml
+
+cargo build --locked --offline
+cargo test --locked --offline
+cargo build --locked --offline --features luau-dispatch
+cargo clippy --locked --offline --features luau-dispatch --all-targets -- -D warnings
+cargo test --locked --offline --features luau-dispatch --test luau_binding
+cargo build --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
+cargo test --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
+```
+
+`mlua-sys =0.14.0` with `luau` builds `luau0-src 0.24.1+luau748`
+from Cargo, without JIT or a system install. The [checker](../tools/dispatch-check/)
+has its own workspace and lock: `luck_type_checker =0.7.0` embeds another
+VM for analysis. Never link it into the engine. Its only input here is a
+trusted in-memory fixture. Only the annotated function is checked against
+`DispatchV1`, not the module's returned value. `return 2` and a cast through
+`:: any` can pass. The VM must check that the chunk returns a function
+and each call returns exactly one actual number. The smoke client requires
+a successful exit and the exact versioned reply within ten seconds.
+The process test first checks a cold launch with a separate 60-second
+limit because macOS can delay startup before the helper runs. The
+[checker tests](../tools/dispatch-check/src/main.rs) require `missing module`
+for an empty module list or a root the host does not serve.
+A missing, mismatched, failed or slow helper returns a short refusal.
+This is not script admission or verification of a distributed binary.
+
+Both locks pin registry checksums. On upgrade, repeat this partial source
+comparison before changing either version assertion. Obtaining the upstream
+checkout requires network access, unlike the offline tests above. Set `ref`
+to a clean checkout of
+[Luau 0.748](https://github.com/luau-lang/luau/tree/3d91c9d5c280c95bfc4be63aac46012cf861d394)
+and `reg` to the unpacked crates.io source directory under Cargo's
+`registry/src`. All 13 comparisons produced no differences. They do not
+cover `Custom`, `Require` or `Inliner`:
+
+```sh
+set -e
+for d in VM Compiler Ast Bytecode Common Config; do
+  diff -qr "$ref/$d" "$reg/luau0-src-0.24.1+luau748/luau/$d"
+  diff -qr "$ref/$d" "$reg/luck_type_checker-0.7.0/luau/$d"
+done
+diff -qr "$ref/Analysis" "$reg/luck_type_checker-0.7.0/luau/Analysis"
+```
+
+Matching sources do not guarantee matching build flags. Review the VM
+shim declarations against the pinned headers and Luck's solver flags;
+leave `LUAU_CXXFLAGS` and `LUAU_INCLUDE_DIRS` unset. If distributing
+either artifact, ship the applicable MIT copyright and permission notices
+for the bindings, Luck and dependencies, including the Luau (Roblox)
+and Lua (Lua.org, PUC-Rio) notices. See `luau0-src/LICENSE` and the
+checker's `luau/LICENSE.txt` and `luau/lua_LICENSE.txt`.
 
 ## What we verify now
 

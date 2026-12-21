@@ -1,5 +1,5 @@
 //! Integrate the finished, clipped facets, not a design parabola.
-use super::{River, Work};
+use super::{FitError, River, Work};
 use glam::DVec2;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -70,7 +70,7 @@ impl River {
         half: i32,
         channel: Vec<Flow>,
         work: &mut Work,
-    ) -> Result<Transport, String> {
+    ) -> Result<Transport, FitError> {
         let ids: HashMap<_, _> = channel
             .iter()
             .enumerate()
@@ -146,23 +146,27 @@ impl River {
                     *w *= channel[id].axis.dot(normal);
                 }
                 let area = row.values().sum::<f64>();
+                let throat = |reason| FitError {
+                    reason,
+                    throat: Some(s.at),
+                };
                 if row.values().filter(|w| **w > 0.).sum::<f64>() * LIMIT < flow * 0.91 {
-                    return Err(format!(
+                    return Err(throat(format!(
                         "spillway cannot sustain a descending channel: section at [{:.2},{:.2}] cannot carry release at 5 m/s",
                         s.at.x, s.at.y
-                    ));
+                    )));
                 }
                 if flow / area >= LIMIT {
-                    return Err(format!(
+                    return Err(throat(format!(
                         "spillway cannot sustain a descending channel: wider section required near [{:.2},{:.2}]",
                         s.at.x, s.at.y
-                    ));
+                    )));
                 }
                 if area <= 0. {
                     return Err(format!(
                         "spillway cannot sustain a descending channel: opposed section near [{:.2},{:.2}]",
                         s.at.x, s.at.y
-                    ));
+                    ).into());
                 }
                 gates.push(Gate {
                     at: s.at,
@@ -174,7 +178,10 @@ impl River {
             }
         }
         let Some(last) = gates.last() else {
-            return Err("spillway cannot sustain a descending channel: no free section".into());
+            return Err(String::from(
+                "spillway cannot sustain a descending channel: no free section",
+            )
+            .into());
         };
         // At the spring lip, between transects and on the receiving
         // shelf extend the measured bulk of the nearest free section.

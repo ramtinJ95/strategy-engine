@@ -15,6 +15,7 @@ mod priority;
 mod space;
 mod supply;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
+pub(crate) use supply::{MAX_BINS, SupplyMap};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
@@ -115,10 +116,6 @@ struct Lane {
 impl Lane {
     fn carrying(&self, agent: &Agent) -> bool {
         self.flow.cargo.is_some() && !self.returning && agent.position.is_some()
-    }
-
-    fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
-        Self::compile(flow, |from, to, width| Leg::between(map, from, to, width))
     }
 
     fn compile(
@@ -503,10 +500,15 @@ impl Traffic {
         }
     }
 
-    pub(crate) fn start(world: &World, flows: Vec<Flow>) -> Result<Self, String> {
+    pub(crate) fn start(session: &crate::Session, flows: Vec<Flow>) -> Result<Self, String> {
         let mut map = None;
         Self::start_on(flows, |from, to, width| {
-            Leg::between(map.get_or_insert_with(|| world.snapshot()), from, to, width)
+            Leg::between(
+                map.get_or_insert_with(|| session.snapshot()),
+                from,
+                to,
+                width,
+            )
         })
     }
 

@@ -13,7 +13,7 @@ fn replay(path: &Path, capture: bool, record: bool) -> Vec<u8> {
     } else {
         let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
         let renderer = Renderer::with_device(device, queue, "noop".into()).unwrap();
-        Driver::with_renderer(source, 60, renderer, Probes::Disabled).unwrap()
+        Driver::with_renderer(source, 60, renderer, Probes::Disabled, super::WINDOW_SIZE).unwrap()
     };
     d.execute(Action::Settle {}).unwrap();
     if record {

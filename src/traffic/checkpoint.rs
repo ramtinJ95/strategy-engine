@@ -4,7 +4,7 @@ use super::{
     Leg, MAX_AGENTS, MAX_FLOWS, State, Traffic, TrafficStatus, Work, World, control::Detour,
     supply::checkpoint::Freight,
 };
-use crate::journal::{Cursor, bounded_named};
+use crate::journal::{Cursor, Folds, bounded_named};
 use serde::{Deserialize, Serialize};
 
 const FORMAT: u32 = 3;
@@ -43,27 +43,27 @@ pub(crate) struct Checkpoint {
 #[serde(deny_unknown_fields)]
 struct LegState {
     held: bool,
-    detour: Option<(DetourId, [DetourId; 2])>, // avoided road, original endpoints
-    shuttle: Option<(u16, bool, u64)>,         // trip, returning, start
+    detour: Option<(CheckpointId, [CheckpointId; 2])>, // avoided road, original endpoints
+    shuttle: Option<(u16, bool, u64)>,                 // trip, returning, start
     ready_at: u64,
 }
 
 #[derive(Clone, Serialize)]
-struct DetourId(String);
+struct CheckpointId(String);
 
-impl<'de> Deserialize<'de> for DetourId {
+impl<'de> Deserialize<'de> for CheckpointId {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Id;
         impl serde::de::Visitor<'_> for Id {
-            type Value = DetourId;
+            type Value = CheckpointId;
 
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
                 f.write_str("a string")
             }
 
-            fn visit_str<E: serde::de::Error>(self, id: &str) -> Result<DetourId, E> {
+            fn visit_str<E: serde::de::Error>(self, id: &str) -> Result<CheckpointId, E> {
                 crate::validate_id(id).map_err(E::custom)?;
-                Ok(DetourId(id.to_owned()))
+                Ok(CheckpointId(id.to_owned()))
             }
         }
         d.deserialize_str(Id)
@@ -91,7 +91,7 @@ struct Walker {
     elapsed: u64,
     wait: u64,
     arrived: Option<u64>,
-    level: Option<String>,
+    level: Option<CheckpointId>,
 }
 
 impl Checkpoint {
@@ -112,8 +112,8 @@ impl Checkpoint {
                     detour: l.detour.as_ref().map(|d| {
                         let route = &d.original.forecast.between;
                         (
-                            DetourId(d.avoid.clone()),
-                            route.clone().unwrap().map(DetourId),
+                            CheckpointId(d.avoid.clone()),
+                            route.clone().unwrap().map(CheckpointId),
                         )
                     }),
                     shuttle: (l.flow.trips > 1).then_some((l.trip, l.returning, l.started_at)),
@@ -132,19 +132,54 @@ impl Checkpoint {
                     elapsed: a.elapsed,
                     wait: a.wait_ticks,
                     arrived: a.arrived_at,
-                    level: a.level.clone(),
+                    level: a.level.clone().map(CheckpointId),
                 })
                 .collect(),
         }
     }
 
+    // Formats 1 and 2 predate holds, diversions, work and shuttle clocks.
+    // Only a full legacy journal can prove the missing fields are defaults.
+    pub(crate) fn validate_legacy(
+        &mut self,
+        initializer: &crate::Command,
+        convoy: bool,
+    ) -> Result<(), String> {
+        if self.format == FORMAT {
+            return Ok(());
+        }
+        let n = match (self.format, initializer) {
+            (1 | 2, crate::Command::Traffic { flows })
+                if self.cursor.tick > 0
+                    && flows
+                        .iter()
+                        .all(|f| f.trips == 1 && f.cargo.is_none() && f.orders.is_empty()) =>
+            {
+                flows.len()
+            }
+            (2, crate::Command::Supply { plan }) => plan.crews.len(),
+            _ => return Err(format!("unsupported checkpoint version {}", self.format)),
+        };
+        if convoy || !self.legs.is_empty() {
+            return Err("invalid legacy checkpoint legs".into());
+        }
+        self.legs.resize_with(n, || LegState {
+            held: false,
+            detour: None,
+            shuttle: None,
+            ready_at: 0,
+        });
+        self.format = FORMAT;
+        Ok(())
+    }
+
     // Only the freshly initialized candidate may be partially overlaid.
-    pub(crate) fn apply<'a>(
+    pub(crate) fn apply(
         self,
         t: &mut Traffic,
         world: &World,
         target: Cursor,
-        orders: impl Iterator<Item = &'a crate::Command>,
+        folds: &Folds,
     ) -> Result<(), String> {
         if self.format != FORMAT {
             return Err(format!("unsupported checkpoint version {}", self.format));
@@ -162,7 +197,9 @@ impl Checkpoint {
             return Err("checkpoint lane count mismatch".into());
         }
         if let Some(freight) = self.freight {
-            freight.apply(t, target.tick, orders)?;
+            freight.apply(t, target.tick, folds)?;
+        } else if !folds.reordered.is_empty() || !folds.restocked.is_empty() {
+            return Err("unexpected walking checkpoint folds".into());
         }
         t.arrived = 0;
         let mut people = t.agents.iter_mut().zip(self.walkers).enumerate();
@@ -183,7 +220,7 @@ impl Checkpoint {
                 }
             }
             lane.held = leg.held;
-            if let Some((DetourId(avoid), endpoints)) = leg.detour {
+            if let Some((CheckpointId(avoid), endpoints)) = leg.detour {
                 let endpoints = endpoints.map(|id| id.0);
                 if lane.leg.forecast.between.as_ref() != Some(&endpoints) {
                     return Err("checkpoint original leg mismatch".into());
@@ -273,7 +310,7 @@ impl Checkpoint {
                 if w.position.is_some_and(|p| !p.is_finite())
                     || w.position != position
                     || w.next != next
-                    || w.level.as_deref() != level
+                    || w.level.as_ref().map(|id| id.0.as_str()) != level
                 {
                     return Err(invalid());
                 }
@@ -284,7 +321,7 @@ impl Checkpoint {
                 a.position = w.position;
                 carried += u32::from(!lane.returning && position.is_some());
                 a.next = w.next;
-                a.level = w.level;
+                a.level = w.level.map(|id| id.0);
             }
             if lane.ready_at != leg.ready_at {
                 return Err("checkpoint ready_at mismatch".into());
