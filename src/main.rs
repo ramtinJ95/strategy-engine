@@ -235,8 +235,7 @@ fn viewer_error(args: &[String], error: String) -> io::Result<ExitCode> {
         eprintln!("{error}");
         Ok(ExitCode::FAILURE)
     } else {
-        // Keep existing diagnostics for scene and region inputs.
-        Err(io::Error::other(error))
+        scene_error(args.first().map(std::path::Path::new), error)
     }
 }
 
@@ -289,6 +288,24 @@ fn rain_query(
     let raining = fixture.ok_or("rain_sample requires --rain-fixture 0 or 1")?;
     let Probe::RainSample { at } = serde_json::from_str(line).map_err(|e| e.to_string())?;
     Ok((at, raining))
+}
+
+#[cfg(any(feature = "viewer", feature = "luau-dispatch"))]
+fn refused_draft(reason: impl std::fmt::Display) -> ExitCode {
+    eprintln!("{reason}");
+    ExitCode::FAILURE
+}
+
+#[cfg(feature = "viewer")]
+fn scene_error(path: Option<&std::path::Path>, reason: String) -> io::Result<ExitCode> {
+    if path
+        .and_then(std::path::Path::extension)
+        .is_some_and(|ext| ext == "luau")
+    {
+        Ok(refused_draft(reason))
+    } else {
+        Err(io::Error::other(reason))
+    }
 }
 
 #[cfg(feature = "viewer")]
@@ -656,6 +673,12 @@ fn main() -> io::Result<ExitCode> {
         }
         return Ok(status);
     }
+    #[cfg(feature = "luau-dispatch")]
+    if let [flag, file] = args.as_slice()
+        && flag == "--apply-dispatch"
+    {
+        return Ok(dispatch_draft(file.as_ref()).unwrap_or_else(refused_draft));
+    }
     let mut session = Session::default();
     if let [flag, file] = args.as_slice()
         && flag == "--support-fixture"
@@ -711,6 +734,10 @@ fn main() -> io::Result<ExitCode> {
         println!("{reply}");
     } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
+        #[cfg(feature = "luau-dispatch")]
+        eprintln!(
+            "       strategy-engine --apply-dispatch FILE.luau (runs adjacent FILE.jsonl, then stdin)"
+        );
         eprintln!("       strategy-engine --support-fixture FILE.json");
         eprintln!("       strategy-engine --rain-fixture 0|1");
         eprintln!("       strategy-engine --emission-fixture FILE.json");
@@ -956,6 +983,37 @@ fn journal() -> io::Result<ExitCode> {
         };
         Ok(serde_json::to_writer(out, &reply))
     })
+}
+
+// Only this authoring stream can re-read the explicitly selected draft.
+// It cannot record, publish a revision or open saved slots.
+#[cfg(feature = "luau-dispatch")]
+fn dispatch_draft(path: &std::path::Path) -> io::Result<ExitCode> {
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+    enum Apply {
+        ApplyDispatch {},
+    }
+    let mut session = Session::dispatch_draft(path).map_err(io::Error::other)?;
+    let scene = io::BufReader::new(std::fs::File::open(path.with_extension("jsonl"))?);
+    responses(
+        scene.lines().map(|line| line.map(|s| (s, false))).chain(
+            io::stdin()
+                .lock()
+                .lines()
+                .map(|line| line.map(|s| (s, true))),
+        ),
+        |(line, interactive), out| {
+            if interactive && serde_json::from_str::<Apply>(&line).is_ok() {
+                session.reapply_dispatch()?;
+                return Ok(serde_json::to_writer(out, &strategy_engine::Reply::Applied));
+            }
+            let cmd = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            session
+                .execute(cmd)
+                .map(|reply| serde_json::to_writer(out, &reply))
+        },
+    )
 }
 
 fn lines(

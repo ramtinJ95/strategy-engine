@@ -1074,9 +1074,10 @@ establish a VRAM pass. Missing target measurements leave this gate open.
 
 ## 7. Gameplay scripting
 
-**Today:** no gameplay rule runs in a VM. [JSONL session
-commands](../src/lib.rs) supply plans, orders and recipes. Compiled Rust
-decides [which load to dispatch](../src/traffic/supply.rs),
+**Today:** only a [local draft](testing.md#apply-a-local-dispatch-draft)
+can run the load decision in a VM. [JSONL session commands](../src/lib.rs)
+supply plans, orders and recipes. By default Rust decides
+[which load to dispatch](../src/traffic/supply.rs),
 [when to start a batch](../src/traffic/supply/production.rs),
 [who gets each order](../src/traffic.rs) and
 [when work finishes](../src/traffic/work.rs). It also governs
@@ -1098,8 +1099,10 @@ scripts and the reason for refusal; keep the running controller.
 **Binding choice (#180):** use optional `mlua-sys` with the C++
 VM bundled by Cargo. Run strict analysis in a separate
 `luck_type_checker` executable at load. The [dependency checks](testing.md#check-the-luau-dependencies)
-use only in-memory fixtures. Next, define the typed dispatch API and
-limits before connecting any script to a delivery.
+cover VM calls and the strict helper. Apply switches the rule between
+ticks. The viewer pauses on refusal. Drafts are outside recording and
+publishing. Next, agree on immutable script identity and reload events
+before changing saved forms.
 
 **Progress**
 
@@ -1107,7 +1110,7 @@ limits before connecting any script to a delivery.
 - [x] Stage the whole dispatch and roll it back when a rule refuses a later crew, before any fallible rule runs live (#92)
 - [x] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test (#92)
 - [x] [Retry a refused production tick](testing.md#dispatch-from-finite-stock) on the next step before advancing; publish each due batch exactly once (#129)
-- [ ] Before any live rule can refuse, pause and show the error in `Playback::step` (`src/viewer/playback.rs`) instead of calling `.expect("active trial and bounded step")`
+- [ ] Pause on a refused playback step and show the error ([local draft check](testing.md#apply-a-local-dispatch-draft), pending review)
 - [ ] Name the tick reached when a multi-tick `step` accepts only a prefix, and document that exception beside the testing guide’s rule that rejected commands preserve state
 - [ ] Test a session retry after a refused wake tick with all production finished, and pin the tick-2 reservation timestamp directly in `retry.rs`
 - [ ] Test a refused clock-bound probe in `Recorder::prepare`: replacing `?` with `.ok()` survives the journal tests
@@ -1121,8 +1124,13 @@ limits before connecting any script to a delivery.
 - [ ] Preserve checker stderr in the probe, exercise actual delays and signal crashes (currently zero deadline and nonzero exit), and bound the reader’s lifetime when a descendant holds stdout open
 - [ ] Resolve non-portable arithmetic before exposing it: `%` can contract to FMA on arm64 and `^` uses platform `pow`
 - [ ] Verify the Linux link and x86_64 NaN sign
-- [ ] Define the typed, versioned API, sandbox and per-tick budgets
-- [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau
+- [ ] Define the typed, versioned API, sandbox and per-tick budgets ([DispatchV1 draft](testing.md#apply-a-local-dispatch-draft), pending review)
+- [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau ([one and four workers](../tests/luau_binding.rs), pending review)
+- [ ] Run the dispatcher under a sanitizer and complete the [full local verification pass](testing.md#what-we-verify-now) before merging
+- [ ] Pin the shim's compiled bytes to optimization 1 and debug 1; the step test alone cannot distinguish O2
+- [ ] Name the missing companion `.jsonl` file in the `--apply-dispatch` error
+- [ ] Decide how a published revision records the exact script it ran (owner decision). The fingerprint includes the applied module under `dispatch.v1`, but no saved form stores it
+- [ ] Keep the viewer responsive during Apply: the synchronous checker can block the UI thread for up to 10 seconds
 - [ ] Hot reload during play without recompiling; keep the old controller on type, load or budget failure
 - [ ] Replay and restore a delivery across a reload and match uninterrupted play
 - [ ] Meet tick-time, memory and allocation budgets with scripted controllers and 8,192 walkers

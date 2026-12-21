@@ -16,7 +16,7 @@ mod priority;
 mod space;
 mod supply;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
-pub(crate) use supply::{MAX_BINS, SupplyMap};
+pub(crate) use supply::{Dispatcher, MAX_BINS, SupplyMap};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
@@ -554,13 +554,14 @@ impl Traffic {
         for flow in flows {
             lanes.push(Lane::compile(flow, &mut between)?);
         }
-        Self::with_lanes(lanes, has_orders, None)
+        Self::with_lanes(lanes, has_orders, None, &mut Dispatcher::Native)
     }
 
     fn with_lanes(
         lanes: Vec<Lane>,
         has_orders: bool,
         supply: Option<Box<Supply>>,
+        rule: &mut Dispatcher,
     ) -> Result<Self, String> {
         let mut agents = Vec::with_capacity(lanes.iter().map(|l| usize::from(l.flow.count)).sum());
         for (id, lane) in lanes.iter().enumerate() {
@@ -588,7 +589,7 @@ impl Traffic {
             agents,
         };
         traffic.reserve_names();
-        traffic.update(0, false).map_err(|e| e.to_string())?;
+        traffic.update(0, false, rule).map_err(|e| e.to_string())?;
         Ok(traffic)
     }
 
@@ -749,6 +750,14 @@ impl Traffic {
     }
 
     pub(crate) fn advance(&mut self, ticks: u32) -> Result<(), String> {
+        self.advance_using(ticks, &mut Dispatcher::Native)
+    }
+
+    pub(crate) fn advance_using(
+        &mut self,
+        ticks: u32,
+        rule: &mut Dispatcher,
+    ) -> Result<(), String> {
         if ticks == 0 || !self.moving() {
             return Ok(());
         }
@@ -757,9 +766,9 @@ impl Traffic {
         let busy =
             self.districts.len() > 1 || self.work.is_some_and(|w| w.preparing + w.working >= 2048);
         if let Some(pool) = self.pool.filter(|_| busy) {
-            pool.install(|| self.run_ticks(ticks, true))
+            pool.install(|| self.run_ticks_using(ticks, true, rule))
         } else {
-            self.run_ticks(ticks, false)
+            self.run_ticks_using(ticks, false, rule)
         }
         .map_err(|e| e.to_string())
     }
@@ -797,21 +806,36 @@ impl Traffic {
         }
     }
 
+    #[cfg(test)]
     fn run_ticks(&mut self, ticks: u32, parallel: bool) -> Result<(), supply::Refusal> {
+        self.run_ticks_using(ticks, parallel, &mut Dispatcher::Native)
+    }
+
+    fn run_ticks_using(
+        &mut self,
+        ticks: u32,
+        parallel: bool,
+        rule: &mut Dispatcher,
+    ) -> Result<(), supply::Refusal> {
         for _ in 0..ticks {
             if !self.moving() {
                 break;
             }
-            self.update(self.tick + 1, parallel)?;
+            self.update(self.tick + 1, parallel, rule)?;
         }
         Ok(())
     }
 
-    fn update(&mut self, tick: u64, parallel: bool) -> Result<(), supply::Refusal> {
+    fn update(
+        &mut self,
+        tick: u64,
+        parallel: bool,
+        rule: &mut Dispatcher,
+    ) -> Result<(), supply::Refusal> {
         // Production completes only on its exact due tick. A refused dispatch
         // must leave that tick next, even partway through a multi-tick step.
         if self.supply.is_some() {
-            self.dispatch(tick)?;
+            self.dispatch(tick, rule)?;
         }
         self.tick = tick;
         if self.supply.is_none() {

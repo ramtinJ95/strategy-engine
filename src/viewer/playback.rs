@@ -45,6 +45,41 @@ pub(super) struct Playback {
     request: usize,
 }
 
+#[test]
+fn dispatch_refusal_pauses_at_the_accepted_prefix_and_shows_the_error() {
+    let source = include_str!("../../tests/dispatch/working-street.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut editor = Editor::load(&source).unwrap();
+    editor
+        .session
+        .execute(Command::Step { ticks: 2226 })
+        .unwrap();
+    let Some(Trial::Traffic(t)) = &mut editor.session.trial else {
+        unreachable!()
+    };
+    t.supply.as_mut().unwrap().refuse_crew = Some(0);
+    let mut playback = Playback {
+        started: Some((Time::Native(0.), 2226)),
+        ..Playback::default()
+    };
+    let mut recording = Recorder::default();
+    playback.advance(&mut editor, Time::Native(0.05), &mut recording);
+    assert!(!playback.playing());
+    assert_eq!(editor.session.traffic().unwrap().tick, 2227);
+    assert_eq!(editor.error.as_deref(), Some("crew 0: rule refused"));
+
+    // Even when the fault disappears, only a new Play or Step may resume.
+    let Some(Trial::Traffic(t)) = &mut editor.session.trial else {
+        unreachable!()
+    };
+    t.supply.as_mut().unwrap().refuse_crew = None;
+    playback.advance(&mut editor, Time::Native(0.1), &mut recording);
+    assert_eq!(editor.session.traffic().unwrap().tick, 2227);
+}
+
 impl Playback {
     pub fn playing(&self) -> bool {
         self.started.is_some()
@@ -74,12 +109,13 @@ impl Playback {
     fn step(&mut self, editor: &mut Editor, before: u64, ticks: u32, recording: &mut Recorder) {
         let start = Instant::now();
         recording.step(|| {
-            editor
-                .session
-                .execute(Command::Step { ticks })
-                .expect("active trial and bounded step");
+            if let Err(error) = editor.session.execute(Command::Step { ticks }) {
+                self.pause();
+                editor.error = Some(error);
+            }
         });
         self.step_time += start.elapsed();
+        // A refusal can still have committed an earlier part of the batch.
         let (after, moving) = editor.session.trial.as_ref().unwrap().clock();
         if self.display_time.is_some() && after > before {
             self.advanced.get_or_insert([before + 1, after])[1] = after;

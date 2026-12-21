@@ -1,49 +1,19 @@
-//! Only a smoke client. No gameplay or user scripts cross this boundary.
 #![forbid(unsafe_code)]
+#[path = "../../../src/dispatch/check.rs"]
+mod client;
 
-use std::io::Read;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_dispatch-check");
 const LIMIT: Duration = Duration::from_secs(10);
 
 fn probe(cmd: &mut Command, limit: Duration) -> Result<(), &'static str> {
-    let start = Instant::now();
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "checker unavailable")?;
-    // Bound the read as well as the wait. Even a wrong executable that
-    // leaves a descendant holding stdout open must not block this client.
-    let stdout = child.stdout.take().unwrap();
-    let reply = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.take(128).read_to_end(&mut bytes)?;
-        Ok::<_, std::io::Error>(bytes)
-    });
-    let error = loop {
-        if start.elapsed() >= limit {
-            break "checker timed out";
-        }
-        match child.try_wait() {
-            Ok(Some(status)) if !status.success() => return Err("checker failed"),
-            Ok(Some(_)) if reply.is_finished() => {
-                return match reply.join() {
-                    Ok(Ok(bytes)) if bytes == b"dispatch-check/1 Luau 0.748 ok\n" => Ok(()),
-                    Ok(Ok(_)) => Err("checker mismatch"),
-                    _ => Err("checker read failed"),
-                };
-            }
-            Err(_) => break "checker wait failed",
-            _ => std::thread::sleep(Duration::from_millis(5)),
-        }
-    };
-    let _ = child.kill();
-    let _ = child.wait();
-    Err(error)
+    client::check(
+        cmd,
+        "--!strict\nlocal x: DispatchV1 = function() return 1 end\nreturn x",
+        limit,
+    )
 }
 
 #[test]
@@ -69,6 +39,14 @@ fn only_the_expected_healthy_checker_passes() {
         Ok(())
     );
     assert_eq!(probe(&mut Command::new(HELPER), LIMIT), Ok(()));
+    assert_eq!(
+        client::check(
+            &mut Command::new(HELPER),
+            "--!strict\nlocal x: DispatchV1 = false",
+            LIMIT
+        ),
+        Err("strict type check failed")
+    );
     assert_eq!(
         probe(&mut Command::new(format!("{HELPER}/missing")), LIMIT),
         Err("checker unavailable")

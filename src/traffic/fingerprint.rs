@@ -46,28 +46,33 @@ impl Canonical for Leg {
 
 impl Traffic {
     pub(crate) fn fingerprint(&self, world: &World) -> Fingerprint {
-        self.fingerprint_with_closure(world, None)
+        self.fingerprint_using(world, &super::Dispatcher::Native, None)
     }
 
-    pub(crate) fn fingerprint_with_closure(
+    /// The combined digest keeps v2 section order: dispatch.v1 extends the
+    /// supply initializer, before lanes with its optional road_closure.v1.
+    pub(crate) fn fingerprint_using(
         &self,
         world: &World,
+        rule: &super::Dispatcher,
         closed_road: Option<&str>,
     ) -> Fingerprint {
         self.fingerprint_sections(
             Section::plan(world).finish(),
+            rule,
             closed_road,
             world.support_section(),
         )
     }
 
     pub(crate) fn fingerprint_with_plan(&self, plan: String) -> Fingerprint {
-        self.fingerprint_sections(plan, None, None)
+        self.fingerprint_sections(plan, &super::Dispatcher::Native, None, None)
     }
 
     fn fingerprint_sections(
         &self,
         plan: String,
+        rule: &super::Dispatcher,
         closed_road: Option<&str>,
         support: Option<Section>,
     ) -> Fingerprint {
@@ -172,6 +177,14 @@ impl Traffic {
         }
         if let Some(board) = supply {
             board.fingerprint(&mut initializer, &mut stock, &mut production);
+            match rule {
+                super::Dispatcher::Native => {}
+                #[cfg(feature = "luau-dispatch")]
+                super::Dispatcher::Luau(draft) => {
+                    "dispatch.v1".feed(&mut initializer);
+                    draft.identity().feed(&mut initializer);
+                }
+            }
         }
 
         let mut deliveries = Section::new("custody");

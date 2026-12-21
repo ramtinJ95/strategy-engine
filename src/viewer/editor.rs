@@ -124,13 +124,16 @@ impl Editor {
     }
 
     pub fn load(source: &str) -> Result<Self, String> {
+        Self::replay(source, Session::default())
+    }
+
+    pub(super) fn replay(source: &str, mut session: Session) -> Result<Self, String> {
         #[derive(serde::Deserialize)]
         #[serde(tag = "op", rename_all = "snake_case")]
         enum SkippedQuery {
             CandidateRoute(serde::de::IgnoredAny),
             CandidateImpact(serde::de::IgnoredAny),
         }
-        let mut session = Session::default();
         let mut recipe = None;
         for (i, line) in source.lines().enumerate() {
             let cmd = match serde_json::from_str(line) {

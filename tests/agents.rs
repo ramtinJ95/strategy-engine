@@ -958,6 +958,23 @@ mod drive {
         viewer_command(args).spawn().unwrap()
     }
 
+    #[cfg(not(feature = "luau-dispatch"))]
+    #[test]
+    fn selecting_luau_names_the_missing_feature_before_opening_a_scene() {
+        for flag in ["--drive", "--viewer"] {
+            let out = Command::new(ENGINE)
+                .args([flag, "tests/dispatch/working-street.luau"])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty());
+            assert_eq!(
+                out.stderr,
+                b"selecting a .luau draft requires the luau-dispatch feature\n"
+            );
+        }
+    }
+
     #[test]
     fn profile_streaming_schema_is_optional_and_counts_paints() {
         let out = viewer_command(&["--schema"]).output().unwrap();

@@ -1,6 +1,8 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod candidate;
 mod closure;
+#[cfg(feature = "luau-dispatch")]
+mod dispatch;
 mod environment;
 mod fingerprint;
 mod generate;
@@ -520,13 +522,22 @@ impl Trial {
     }
 
     fn advance(&mut self, ticks: u32, compact: bool) -> Result<Option<traffic::Census>, String> {
+        self.advance_using(ticks, compact, &mut traffic::Dispatcher::Native)
+    }
+
+    fn advance_using(
+        &mut self,
+        ticks: u32,
+        compact: bool,
+        dispatcher: &mut traffic::Dispatcher,
+    ) -> Result<Option<traffic::Census>, String> {
         match self {
             Self::Solo(_) if compact => return Err("start a traffic trial first".into()),
             Self::Solo(m) => {
                 m.advance(ticks);
             }
             Self::Traffic(t) => {
-                t.advance(ticks)?;
+                t.advance_using(ticks, dispatcher)?;
                 if compact {
                     return Ok(Some(t.census()));
                 }
@@ -554,6 +565,7 @@ pub struct Session {
     emission: Option<Box<render::Emission>>,
     wear: Option<Vec<u8>>,
     recorder: Option<Box<journal::Recorder>>,
+    dispatcher: traffic::Dispatcher,
 }
 
 #[derive(Debug, Serialize)]
@@ -1102,7 +1114,7 @@ impl Session {
         // Count the accepted prefix even if production refuses the next
         // tick. Traffic commits its tick only after dispatch succeeds.
         let before = trial.clock().0;
-        let result = trial.advance(ticks, compact);
+        let result = trial.advance_using(ticks, compact, &mut self.dispatcher);
         let accepted = (trial.clock().0 - before) as u32;
         self.world.environment.advance(accepted);
         Ok(match result? {
@@ -1431,9 +1443,11 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &self.trial else {
                     return Err("fingerprint unsupported without resident traffic or supply".into());
                 };
-                return Ok(Reply::Fingerprint(
-                    t.fingerprint_with_closure(world, self.closed_road.as_deref()),
-                ));
+                return Ok(Reply::Fingerprint(t.fingerprint_using(
+                    world,
+                    &self.dispatcher,
+                    self.closed_road.as_deref(),
+                )));
             }
             Command::LaneDistance {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {
