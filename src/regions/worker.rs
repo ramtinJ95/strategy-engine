@@ -3,23 +3,26 @@
 //! has its own reply slot so neither can block the other on a full result.
 use super::{
     Change, Chunk, Key, Probe, Reading,
-    physical::{Simulation, Stats},
+    physical::{Owners, Prepared, Request, Simulation, Stats},
     storage::{Header, Store},
 };
 use crate::render::RegionMeshes;
 use std::{
     collections::BTreeSet,
+    sync::Arc,
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     thread,
 };
 
 type Saved = Result<(i64, BTreeSet<Key>), String>;
 type Loaded = Result<(Chunk, Option<RegionMeshes>), String>;
+type Setup = (Result<Prepared, String>, Stats);
 enum Job {
     Stop,
     Load(Key),
     Probe(i64, Probe),
-    Save(Vec<Change>, SyncSender<Saved>),
+    Prepare(i64, Request, Arc<super::Navigation>, SyncSender<Setup>),
+    Save(Vec<Change>, Option<Arc<Owners>>, SyncSender<Saved>),
 }
 
 pub(super) struct Worker {
@@ -32,7 +35,7 @@ pub(super) struct Worker {
     pub stats: Stats,
     staged: Option<Loaded>,
     pub pending: Option<(Key, i64)>,
-    pub navigation: Option<super::Navigation>,
+    pub navigation: Option<Arc<super::Navigation>>,
     #[cfg(test)]
     pub requests: u64,
 }
@@ -65,6 +68,10 @@ impl Worker {
                                 let _ = answer.send((Err(e.to_string()), sim.stats));
                             }
                         }
+                        Some(Job::Prepare(revision, request, nav, reply)) => {
+                            let result = request.run(&mut sim, &store, &nav, revision);
+                            let _ = reply.send((result, sim.stats));
+                        }
                         Some(Job::Load(key)) => {
                             let result = store
                                 .load(key)
@@ -78,8 +85,10 @@ impl Worker {
                                 break;
                             }
                         }
-                        Some(Job::Save(edits, reply)) => {
-                            let saved = store.save(edits).map_err(|e| e.to_string());
+                        Some(Job::Save(edits, active, reply)) => {
+                            let saved = store
+                                .save(edits, active.as_deref())
+                                .map_err(|e| e.to_string());
                             if let Ok((revision, _)) = &saved {
                                 sim.revision = *revision;
                             }
@@ -107,13 +116,13 @@ impl Worker {
             requests: 0,
         };
         // Opening is a barrier. On rejection Drop joins the storage owner.
-        worker.navigation = opened.recv().map_err(|e| e.to_string())??;
+        worker.navigation = opened.recv().map_err(|e| e.to_string())??.map(Arc::new);
         Ok(worker)
     }
 
     pub fn navigation(&self) -> Result<&super::Navigation, String> {
         self.navigation
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| "package has no navigation section".into())
     }
 
@@ -188,10 +197,32 @@ impl Worker {
         answer
     }
 
-    pub fn save(&self, changes: Vec<Change>) -> Saved {
+    // Tool barrier. The worker holds the only connection and this borrow
+    // excludes publication of a new save revision until the answer returns.
+    pub fn prepare(&mut self, revision: i64, request: Request) -> Result<Prepared, String> {
+        if self.probing.is_some() {
+            return Err("physical read already pending".into());
+        }
+        let nav = self
+            .navigation
+            .clone()
+            .ok_or("package has no navigation section")?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.jobs
+            .try_send(Job::Prepare(revision, request, nav, tx))
+            .map_err(|e| e.to_string())?;
+        let (result, _stats) = rx.recv().map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        {
+            self.stats = _stats;
+        }
+        result
+    }
+
+    pub fn save(&self, changes: Vec<Change>, active: Option<Arc<Owners>>) -> Saved {
         let (reply, rx) = mpsc::sync_channel(1);
         self.jobs
-            .send(Job::Save(changes, reply))
+            .send(Job::Save(changes, active, reply))
             .map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())?
     }

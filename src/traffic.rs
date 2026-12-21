@@ -3,12 +3,14 @@
 //! copy of its waypoints or a scan of every building on every tick.
 #[cfg(test)]
 pub(crate) mod allocations;
+pub(crate) mod checkpoint;
 mod control;
 pub use control::Control;
 pub mod custody;
 mod distance;
 pub use distance::{CellDistance, SurfaceDistance};
 mod fingerprint;
+pub mod impact;
 mod priority;
 mod space;
 mod supply;
@@ -116,10 +118,17 @@ impl Lane {
     }
 
     fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
+        Self::compile(flow, |from, to, width| Leg::between(map, from, to, width))
+    }
+
+    fn compile(
+        flow: Flow,
+        mut between: impl FnMut(&str, &str, f64) -> Result<Arc<Leg>, String>,
+    ) -> Result<Self, String> {
         let width = if flow.cargo.is_some() { 0.8 } else { WIDTH };
-        let leg = Leg::between(map, &flow.from, &flow.to, width)?;
+        let leg = between(&flow.from, &flow.to, width)?;
         let reverse = (flow.trips > 1)
-            .then(|| Leg::between(map, &flow.to, &flow.from, WIDTH))
+            .then(|| between(&flow.to, &flow.from, WIDTH))
             .transpose()?;
         let manifest = flow.cargo.map(|_| Manifest {
             at_source: u32::from(flow.count) * u32::from(flow.trips),
@@ -224,7 +233,7 @@ impl Lane {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
-struct Leg {
+pub(crate) struct Leg {
     forecast: Motion,
     #[serde(skip)]
     bounds: (DVec3, DVec3),
@@ -241,14 +250,25 @@ impl Leg {
         to: &str,
         width: f64,
     ) -> Result<Arc<Self>, String> {
+        Self::between_on(map.world, Some(map), from, to, width)
+    }
+
+    pub(crate) fn between_on<'a>(
+        read: impl crate::motion::Reads<'a>,
+        map: Option<&crate::Snapshot<'a>>,
+        from: &str,
+        to: &str,
+        width: f64,
+    ) -> Result<Arc<Self>, String> {
         let route = Route::Between {
             from: from.into(),
             to: to.into(),
         };
-        let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
+        let forecast = Motion::forecast_on(read, route, SPEED, width, HEIGHT, map)?;
         // A tight turn at a tunnel door can catch an open leaf even on
         // a connected path. Refuse dispatch before publishing a stuck crew.
         if let MotionStatus::Blocked { hit } = &forecast.status
+            && let Some(map) = map
             && [from, to]
                 .iter()
                 .any(|id| map.world.sites[*id].level.is_some())
@@ -339,7 +359,7 @@ impl Leg {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Idle,
@@ -369,7 +389,7 @@ pub struct Agent {
     next: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrafficStatus {
     Running,
@@ -483,6 +503,16 @@ impl Traffic {
     }
 
     pub(crate) fn start(world: &World, flows: Vec<Flow>) -> Result<Self, String> {
+        let mut map = None;
+        Self::start_on(flows, |from, to, width| {
+            Leg::between(map.get_or_insert_with(|| world.snapshot()), from, to, width)
+        })
+    }
+
+    pub(crate) fn start_on(
+        flows: Vec<Flow>,
+        mut between: impl FnMut(&str, &str, f64) -> Result<Arc<Leg>, String>,
+    ) -> Result<Self, String> {
         if !(1..=MAX_FLOWS).contains(&flows.len())
             || flows
                 .iter()
@@ -505,10 +535,9 @@ impl Traffic {
                 order.validate()?;
             }
         }
-        let map = world.snapshot();
         let mut lanes = Vec::with_capacity(flows.len());
         for flow in flows {
-            lanes.push(Lane::new(&map, flow)?);
+            lanes.push(Lane::compile(flow, &mut between)?);
         }
         Self::with_lanes(lanes, has_orders, None)
     }
@@ -544,7 +573,7 @@ impl Traffic {
             agents,
         };
         traffic.reserve_names();
-        traffic.update(false);
+        traffic.update(0, false).map_err(|e| e.to_string())?;
         Ok(traffic)
     }
 
@@ -686,19 +715,20 @@ impl Traffic {
             .filter_map(|l| Some((&l.flow, l.manifest.as_ref()?)))
     }
 
-    pub(crate) fn advance(&mut self, ticks: u32) {
+    pub(crate) fn advance(&mut self, ticks: u32) -> Result<(), String> {
         if ticks == 0 || !self.moving() {
-            return;
+            return Ok(());
         }
         // A long queue is not thousands of independent decisions. Don't
         // wake a pool for one contested lane with mostly idle residents.
         let busy =
             self.districts.len() > 1 || self.work.is_some_and(|w| w.preparing + w.working >= 2048);
         if let Some(pool) = self.pool.filter(|_| busy) {
-            pool.install(|| self.run_ticks(ticks, true));
+            pool.install(|| self.run_ticks(ticks, true))
         } else {
-            self.run_ticks(ticks, false);
+            self.run_ticks(ticks, false)
         }
+        .map_err(|e| e.to_string())
     }
 
     // Compare future-affecting state, not just public telemetry. Grid contents
@@ -734,20 +764,24 @@ impl Traffic {
         }
     }
 
-    fn run_ticks(&mut self, ticks: u32, parallel: bool) {
+    fn run_ticks(&mut self, ticks: u32, parallel: bool) -> Result<(), supply::Refusal> {
         for _ in 0..ticks {
             if !self.moving() {
                 break;
             }
-            self.tick += 1;
-            self.update(parallel);
+            self.update(self.tick + 1, parallel)?;
         }
+        Ok(())
     }
 
-    fn update(&mut self, parallel: bool) {
+    fn update(&mut self, tick: u64, parallel: bool) -> Result<(), supply::Refusal> {
+        // Production completes only on its exact due tick. A refused dispatch
+        // must leave that tick next, even partway through a multi-tick step.
         if self.supply.is_some() {
-            self.dispatch();
-        } else {
+            self.dispatch(tick)?;
+        }
+        self.tick = tick;
+        if self.supply.is_none() {
             self.turn_shuttles();
         }
         let (arrived, progress, mask) = if self.arrived == self.agents.len() {
@@ -764,7 +798,7 @@ impl Traffic {
                 .as_mut()
                 .expect("supply trial")
                 .commit(self.tick, &self.agents);
-            return;
+            return Ok(());
         }
         let mut work_mask = 0;
         if let Some(work) = &mut self.work {
@@ -777,13 +811,14 @@ impl Traffic {
             .iter()
             .any(|l| l.needs_turn() && l.arrived == l.flow.count);
         if turning {
-            return;
+            return Ok(());
         }
         if self.arrived == self.agents.len() && self.work.is_none_or(|w| w.finished == w.assigned) {
             self.status = TrafficStatus::Complete;
         } else if !progress && self.work.is_none_or(|w| w.preparing == 0 && w.working == 0) {
             self.status = TrafficStatus::Stalled;
         }
+        Ok(())
     }
 
     fn turn_shuttles(&mut self) {
@@ -818,7 +853,7 @@ impl Traffic {
         camera: crate::Camera,
         floor: f32,
     ) {
-        let visible = camera.traffic_view(floor, output.light.direction);
+        let visible = camera.traffic_view(floor, output.shadow_direction());
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;
@@ -944,6 +979,26 @@ mod scale {
     use super::*;
     use crate::Session;
 
+    impl Traffic {
+        // Exercise both schedules even on a single-worker test host.
+        pub(crate) fn compare_schedules(&self, world: &World) {
+            assert_eq!(self.districts.len(), 2);
+            let mut serial = self.clone();
+            let mut parallel = self.clone();
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .unwrap();
+            for ticks in [90, 90, 1, 120] {
+                serial.run_ticks(ticks, false).unwrap();
+                pool.install(|| parallel.run_ticks(ticks, true)).unwrap();
+                serial.assert_same_state(&parallel);
+                assert_eq!(serial.fingerprint(world), parallel.fingerprint(world));
+            }
+            assert!(serial.arrived >= 2);
+        }
+    }
+
     fn avenues_session(scene: &str) -> Session {
         let mut s = Session::default();
         for line in scene.lines() {
@@ -986,14 +1041,26 @@ mod scale {
         }
 
         let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
-        for (scene, command) in [
-            (avenues::SCENE, crate::Command::StepCensus { ticks: 1 }),
+        for (scene, command, loaded) in [
+            (
+                avenues::SCENE,
+                crate::Command::StepCensus { ticks: 1 },
+                false,
+            ),
             // Playback advances the off-camera trial with Step.
-            (&avenues::loaded(), crate::Command::Step { ticks: 1 }),
+            (&avenues::loaded(), crate::Command::Step { ticks: 1 }, true),
         ] {
             let mut s = avenues_session(scene);
-            assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+            let census = s.traffic().unwrap().census();
+            assert_eq!(census.worker_limit, limit);
+            if loaded {
+                assert!(census.cargo.is_some());
+                assert!(census.work.is_some());
+            }
             let pool = crate::workers::pool().unwrap();
+            if limit == 1 {
+                assert!(pool.is_none());
+            }
             space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
                 s.execute(command).unwrap();
             });
@@ -1010,7 +1077,7 @@ mod scale {
                 .unwrap();
             let mut t = s.traffic().unwrap().clone();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                space::assert_split(None, 0, || hidden.install(|| t.run_ticks(1, true)));
+                space::assert_split(None, 0, || hidden.install(|| t.run_ticks(1, true).unwrap()));
             }));
             assert_eq!(t.tick, 2);
             let panic = result.expect_err("missed a join inside step");
@@ -1028,9 +1095,9 @@ mod scale {
         let mut t = avenues();
         // Keep the measuring thread fixed and exercise the real movement
         // loop with a mix of queued and walking agents.
-        t.run_ticks(480, false);
+        t.run_ticks(480, false).unwrap();
         space::CANDIDATES.set(0);
-        t.run_ticks(24, false);
+        t.run_ticks(24, false).unwrap();
         let visits = space::CANDIDATES.get();
         let walkers = t.census().on_road;
         eprintln!("{walkers} walkers: {visits} bucket candidates in 24 ticks");
@@ -1063,8 +1130,8 @@ mod scale {
             .build()
             .unwrap();
         for ticks in [359, 1, 25, 360] {
-            serial.run_ticks(ticks, false);
-            pool.install(|| split.run_ticks(ticks, true));
+            serial.run_ticks(ticks, false).unwrap();
+            pool.install(|| split.run_ticks(ticks, true)).unwrap();
             serial.assert_same_state(&split);
         }
         for lane in split.agents.as_chunks::<1024>().0 {
@@ -1092,9 +1159,9 @@ mod scale {
             let mut batch = serial.clone();
             for n in [1, 29, 250, 900, 1420, 1000, 1076, 3000, 2500] {
                 for _ in 0..n {
-                    serial.run_ticks(1, false);
+                    serial.run_ticks(1, false).unwrap();
                 }
-                pool.install(|| batch.run_ticks(n, true));
+                pool.install(|| batch.run_ticks(n, true)).unwrap();
                 serial.assert_same_state(&batch);
             }
             assert!(!serial.moving());
@@ -1126,8 +1193,8 @@ mod scale {
             .build()
             .unwrap();
         for ticks in [60, 120, 240] {
-            serial.run_ticks(ticks, false);
-            pool.install(|| split.run_ticks(ticks, true));
+            serial.run_ticks(ticks, false).unwrap();
+            pool.install(|| split.run_ticks(ticks, true)).unwrap();
             serial.assert_same_state(&split);
         }
     }
@@ -1152,8 +1219,8 @@ mod scale {
             .build()
             .unwrap();
         for ticks in [1, 25, 50] {
-            serial.run_ticks(ticks, false);
-            pool.install(|| split.run_ticks(ticks, true));
+            serial.run_ticks(ticks, false).unwrap();
+            pool.install(|| split.run_ticks(ticks, true)).unwrap();
             serial.assert_same_state(&split);
         }
         assert!(split.agents[63 * 128].wait_ticks > 0);
@@ -1167,11 +1234,11 @@ mod scale {
         use std::time::Instant;
         let mut t = avenues();
         let mut serial = t.clone();
-        t.advance(3200);
+        t.advance(3200).unwrap();
         let mut samples = Vec::with_capacity(480);
         for _ in 0..480 {
             let start = Instant::now();
-            t.advance(1);
+            t.advance(1).unwrap();
             samples.push(start.elapsed());
             assert!(t.agents.iter().all(|a| a.state == State::Walking));
         }
@@ -1181,10 +1248,10 @@ mod scale {
             t.census(),
             [50, 95, 99, 100].map(|p| samples[(samples.len() * p).div_ceil(100) - 1])
         );
-        serial.run_ticks(3680, false);
+        serial.run_ticks(3680, false).unwrap();
         serial.assert_same_state(&t);
-        t.advance(5000);
-        serial.run_ticks(5000, false);
+        t.advance(5000).unwrap();
+        serial.run_ticks(5000, false).unwrap();
         assert_eq!(t.arrived, 8192);
         serial.assert_same_state(&t);
     }

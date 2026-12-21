@@ -1,22 +1,28 @@
 //! Caller-side timings only. No reads of the recording clock on the disabled path.
+use crate::render::timestamps::GpuSample;
 use serde::{Serialize, Serializer};
 use std::{collections::VecDeque, time::Instant};
 
 const CAPACITY: usize = 240;
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, schemars::JsonSchema)]
+#[schemars(rename = "ProfileSample")]
 pub(super) struct Sample {
     serial: u64,
     ticks: Option<[u64; 2]>,
     pub throttle_ns: u64,
     pub update_ns: u64,
+    /// Caller nanoseconds in accepted simulation step batches. Subset of update_ns; do not sum.
+    step_ns: u64,
     pub prepare_ns: u64,
     scene_ns: u64,
     pub ui_ns: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpu: Option<GpuSample>,
 }
 
 #[derive(Default)]
-pub(super) struct Recorder {
+pub(crate) struct Recorder {
     pub serial: u64,
     pub overrun: u64,
     samples: VecDeque<Sample>,
@@ -36,6 +42,22 @@ impl Recorder {
         self.clock = None;
     }
 
+    pub fn active_serial(&self) -> Option<u64> {
+        self.clock.map(|_| self.serial)
+    }
+
+    pub fn join(&mut self, serial: u64, result: GpuSample) -> bool {
+        if self.clock.is_none() {
+            return false; // Stop freezes pending samples too.
+        }
+        let Ok(i) = self.samples.binary_search_by_key(&serial, |p| p.serial) else {
+            return false; // Evicted or cleared by a new recording.
+        };
+        debug_assert_eq!(self.samples[i].gpu, Some(GpuSample::Pending));
+        self.samples[i].gpu = Some(result);
+        true
+    }
+
     pub fn read(&self, after: u64) -> Samples<'_> {
         Samples {
             records: &self.samples,
@@ -49,12 +71,22 @@ impl Recorder {
     }
 
     // Adjacent, non-overlapping scopes. Accumulate reruns in the same composite.
-    pub fn lap(&mut self, scope: fn(&mut Sample) -> &mut u64) {
+    pub(super) fn lap(&mut self, scope: fn(&mut Sample) -> &mut u64) {
         if let (Some(now), Some(last)) = (self.clock, &mut self.last) {
             let time = now();
             *scope(&mut self.current) += (time - *last).as_nanos() as u64;
             *last = time;
         }
+    }
+
+    // Nested in update: do not advance the adjacent scopes' lap clock.
+    pub(super) fn step(&mut self, batch: impl FnOnce()) {
+        let Some(now) = self.clock else {
+            return batch();
+        };
+        let start = now();
+        batch();
+        self.current.step_ns += (now() - start).as_nanos() as u64;
     }
 
     pub fn scene<T>(&mut self, draw: impl FnOnce() -> T) -> T {
@@ -64,7 +96,7 @@ impl Recorder {
         result
     }
 
-    pub fn finish(&mut self, ticks: Option<[u64; 2]>) {
+    pub fn finish(&mut self, ticks: Option<[u64; 2]>, gpu: Option<GpuSample>) {
         if self.clock.is_none() {
             return;
         }
@@ -72,6 +104,7 @@ impl Recorder {
         let mut sample = std::mem::take(&mut self.current);
         sample.serial = self.serial;
         sample.ticks = ticks;
+        sample.gpu = gpu;
         if self.samples.len() == CAPACITY {
             self.samples.pop_front();
             self.overrun += 1;
@@ -115,22 +148,26 @@ mod tests {
         for ticks in [Some([7, 9]), None] {
             r.begin();
             r.lap(|p| &mut p.throttle_ns);
+            if ticks.is_some() {
+                r.step(|| ());
+            }
             r.lap(|p| &mut p.update_ns);
             r.scene(|| ());
-            r.finish(ticks);
+            r.finish(ticks, None);
         }
-        assert_eq!(ALLOCATIONS.get(), before);
+        assert_eq!(ALLOCATIONS.get() - before, 0);
+        // Update spans gaps 2 + 3 + 4; only gap 3 is the batch.
         assert_eq!(
             json!(r.read(0)),
             json!([
-                {"serial":1,"ticks":[7,9],"throttle_ns":1,"update_ns":2,"prepare_ns":3,"scene_ns":4,"ui_ns":5},
-                {"serial":2,"ticks":null,"throttle_ns":7,"update_ns":8,"prepare_ns":9,"scene_ns":10,"ui_ns":11}
+                {"serial":1,"ticks":[7,9],"throttle_ns":1,"update_ns":9,"step_ns":3,"prepare_ns":5,"scene_ns":6,"ui_ns":7},
+                {"serial":2,"ticks":null,"throttle_ns":9,"update_ns":10,"step_ns":0,"prepare_ns":11,"scene_ns":12,"ui_ns":13}
             ])
         );
         let before = ALLOCATIONS.get();
         for _ in 3..=241 {
             r.begin();
-            r.finish(None);
+            r.finish(None, None);
         }
         assert_eq!(ALLOCATIONS.get(), before);
         assert_eq!(r.samples.capacity(), capacity);
@@ -140,7 +177,8 @@ mod tests {
         let calls = CALLS.get();
         r.stop();
         r.begin();
-        r.finish(None);
+        r.step(|| ());
+        r.finish(None, None);
         assert_eq!(CALLS.get(), calls);
         assert_eq!(r.samples.back().unwrap().serial, 241);
     }

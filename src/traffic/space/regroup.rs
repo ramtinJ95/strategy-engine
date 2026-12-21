@@ -3,17 +3,44 @@ use crate::{Command, Session, traffic::Traffic};
 use serde_json::json;
 
 fn disjoint() -> Traffic {
+    streets(256, 0, false)
+}
+
+// Lay 256 flows across the streets in round-robin order. At 128 streets
+// the second pass shares each route with a lane half a roster away.
+fn streets(rows: i32, stagger: i32, along_z: bool) -> Traffic {
     let mut sites = json!({});
     let mut roads = json!({});
     let mut flows = Vec::new();
-    for i in 0..256 {
-        // Odd multiplier permutes all 256 streets. Input isn't sweep order.
-        let z = ((i * 73) % 256 - 128) * 8;
-        let (a, b) = (format!("a{i}"), format!("b{i}"));
-        sites[&a] = json!({"center":[-12,z],"size":[5,5],"door":"east","door_angle":90});
-        sites[&b] = json!({"center":[12,z],"size":[5,5],"door":"west","door_angle":90});
-        roads[format!("r{i}")] = json!([[-8, z], [8, z]]);
-        flows.push(json!({"from":a,"to":b,"count":1,"interval_ticks":24}));
+    let half = if stagger == 0 { 12 } else { 1200 };
+    let (out, back) = if along_z {
+        ("south", "north")
+    } else {
+        ("east", "west")
+    };
+    for i in 0..rows {
+        // Odd multiplier permutes the power-of-two row count.
+        let across = ((i * 73) % rows - rows / 2) * 8;
+        let point = |distance| {
+            let along = (i - rows / 2) * stagger + distance;
+            if along_z {
+                [across, along]
+            } else {
+                [along, across]
+            }
+        };
+        sites[format!("a{i}")] =
+            json!({"center":point(-half),"size":[5,5],"door":out,"door_angle":90});
+        sites[format!("b{i}")] =
+            json!({"center":point(half),"size":[5,5],"door":back,"door_angle":90});
+        roads[format!("r{i}")] = json!([point(4 - half), point(half - 4)]);
+    }
+    for lane in 0..256 {
+        let i = lane % rows;
+        flows.push(json!({
+            "from": format!("a{i}"), "to": format!("b{i}"),
+            "count": 1 + lane / rows, "interval_ticks": 24
+        }));
     }
     let mut s = Session::default();
     s.execute(Command::Map {
@@ -86,6 +113,49 @@ fn regroup_matches_reference_on_avenues_and_deliveries() {
     }
 }
 
+fn cost(districts: &mut Districts, lanes: &[Lane]) -> usize {
+    use crate::traffic::allocations::ALLOCATIONS;
+    REGROUP_CHECKS.set(0);
+    ALLOCATIONS.set(0);
+    districts.partition(lanes);
+    assert_eq!(ALLOCATIONS.get(), 0, "regroup");
+    REGROUP_CHECKS.get()
+}
+
+#[test]
+fn regroup_staggered_streets_uses_the_separating_axis() {
+    // 255 × 9 m along the road exceeds 255 × 8 m between rows, yet
+    // every 2392 m road crosses the same longitudinal origin.
+    // Also cover an unstaggered layout separated only along X.
+    for (stagger, along_z) in [(9, false), (9, true), (0, true)] {
+        let mut t = streets(256, stagger, along_z);
+        let checks = cost(&mut t.districts, &t.lanes);
+        eprintln!("256 streets, stagger={stagger}, along_z={along_z}: {checks} checks");
+        assert_eq!(t.districts.len(), 256);
+        compare(&t);
+        assert!(
+            (255..=8192).contains(&checks),
+            "stagger={stagger}, along_z={along_z}: {checks} checks"
+        );
+    }
+}
+
+#[test]
+fn regroup_shared_streets_preserves_priority_and_population() {
+    let mut t = streets(128, 9, true);
+    t.districts.ids.reverse();
+    let checks = cost(&mut t.districts, &t.lanes);
+    eprintln!("128 shared streets: {checks} checks");
+    assert_eq!(t.districts.len(), 128);
+    for (i, part) in t.districts.parts.iter().enumerate() {
+        // One person in the first lane, two in its partner.
+        assert_eq!((part.lanes, part.people), (2, 3));
+        assert_eq!(t.districts.ids[2 * i..2 * i + 2], [i, i + 128]);
+    }
+    compare(&t);
+    assert!((255..=8192).contains(&checks), "{checks} checks");
+}
+
 #[test]
 fn regroup_disjoint_lanes_has_bounded_work_and_no_tick_allocations() {
     use crate::traffic::allocations::ALLOCATIONS;
@@ -94,17 +164,21 @@ fn regroup_disjoint_lanes_has_bounded_work_and_no_tick_allocations() {
     assert_eq!(t.districts.len(), 256);
     assert_eq!(t.census().worker_limit, 1);
     compare(&t);
-    REGROUP_CHECKS.set(0);
-    ALLOCATIONS.set(0);
-    t.districts.partition(&t.lanes);
-    assert_eq!(ALLOCATIONS.get(), 0, "regroup");
-    let checks = REGROUP_CHECKS.get();
+    for n in 1..=4 {
+        // Each unordered pair has one corridor per lane. No sweep or sort.
+        // Start at lane 1: the fourth row wraps, so an accidental sweep
+        // can't match six checks by sorting an already ordered slice.
+        let mut small = Districts::single(n, n);
+        assert_eq!(cost(&mut small, &t.lanes[1..=n]), n * (n - 1) / 2);
+        assert_eq!(small.len(), n);
+    }
+    let checks = cost(&mut t.districts, &t.lanes);
     // Includes endpoint comparisons in the unstable sort. Leave room for
     // different sort implementations, but not 256 × 255 / 2 corridor tests.
     assert!((255..=8192).contains(&checks), "{checks} regroup checks");
     for tick in 1..=2 {
         ALLOCATIONS.set(0);
-        t.advance(1);
+        t.advance(1).unwrap();
         assert_eq!(ALLOCATIONS.get(), 0, "tick {tick}");
         assert_eq!(t.tick, tick);
     }

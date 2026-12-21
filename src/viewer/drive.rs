@@ -53,7 +53,16 @@ pub enum Action {
     Capture {},
 }
 
-#[derive(Serialize)]
+impl Action {
+    pub fn schema() -> schemars::Schema {
+        let mut generator = schemars::SchemaGenerator::default();
+        generator.subschema_for::<Reply>();
+        generator.root_schema_for::<Self>()
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+#[schemars(rename = "ProfileReply")]
 #[serde(tag = "result", rename_all = "snake_case")]
 #[expect(clippy::large_enum_variant, reason = "do not box every ordinary frame")]
 pub enum Reply<'a> {
@@ -62,13 +71,31 @@ pub enum Reply<'a> {
     },
     ProfileRead {
         overrun: u64,
+        #[schemars(with = "Vec<super::recording::Sample>")]
         samples: super::recording::Samples<'a>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gpu: Option<&'a Probes>,
     },
     ProfileStop {
         serial: u64,
     },
     #[serde(untagged)]
+    #[schemars(skip)]
     Frame(Frame<'a>),
+}
+
+impl<'a> Reply<'a> {
+    pub(crate) fn profile_read(
+        recording: &'a super::recording::Recorder,
+        probes: &'a Probes,
+        after: u64,
+    ) -> Self {
+        Self::ProfileRead {
+            overrun: recording.overrun,
+            samples: recording.read(after),
+            gpu: (!matches!(probes, Probes::Disabled)).then_some(probes),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -269,6 +296,14 @@ impl Driver {
         Ok(frame)
     }
 
+    /// Observe the resident world, not the last image or the camera cutaway.
+    pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<crate::RainSample, String> {
+        let Mode::Edit(w) = &self.viewer.mode else {
+            return Err("rain_sample requires a resident scene".into());
+        };
+        w.editor.session.rain_sample(at, raining)
+    }
+
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
         let mut png_base64 = None;
         let mut gpu = None;
@@ -280,10 +315,11 @@ impl Driver {
                 return Ok(Reply::ProfileStart { serial });
             }
             Action::ProfileRead { after } => {
-                return Ok(Reply::ProfileRead {
-                    overrun: self.viewer.recording.overrun,
-                    samples: self.viewer.recording.read(after),
-                });
+                return Ok(Reply::profile_read(
+                    &self.viewer.recording,
+                    &self.probes,
+                    after,
+                ));
             }
             Action::ProfileStop {} => {
                 self.viewer.recording.stop();
@@ -504,7 +540,13 @@ impl Driver {
             &screen,
         );
         let view = self.output.create_view(&Default::default());
-        let timestamp_writes = self.probes.prepare(&renderer.device, &mut encoder);
+        let recording = &mut self.viewer.recording;
+        let (timestamp_writes, gpu) = self.probes.prepare(
+            &renderer.device,
+            &mut encoder,
+            recording.active_serial(),
+            |id, result| recording.join(id, result),
+        );
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("offscreen viewer"),
@@ -529,10 +571,11 @@ impl Driver {
         for id in delta.free.drain() {
             registry.free_texture(&id);
         }
-        self.viewer.recording.finish(match &self.viewer.mode {
+        let ticks = match &self.viewer.mode {
             Mode::Edit(w) => w.playback.advanced,
             Mode::Survey(_) => None,
-        });
+        };
+        recording.finish(ticks, gpu);
         self.viewport = result?;
         Ok(())
     }
@@ -552,6 +595,8 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 #[cfg(test)]
 mod custody;
 #[cfg(test)]
+mod night;
+#[cfg(test)]
 mod profile;
 #[cfg(test)]
 mod survey;
@@ -566,6 +611,7 @@ fn gpu_probe_paint_allocations() {
             driver.probes = Probes::Unsupported;
         }
         driver.advance(94).unwrap(); // Together with two layout paints, align to probe cadence.
+        driver.execute(Action::ProfileStart {}).unwrap();
         let mut counts = [0; 256];
         for count in &mut counts {
             let before = ALLOCATIONS.get();
@@ -859,6 +905,194 @@ fn daylight_changes_the_paused_image_once() {
     reopened.advance(36).unwrap();
     let reset = reopened.frame(click("Reset layout")).unwrap();
     assert_eq!(reset.world.unwrap().environment.minute(), 1320);
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn daylight_clock_matches_the_single_step_paint() {
+    use super::tests::{button, key};
+
+    for click in [false, true] {
+        let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), 60).unwrap();
+        d.paint(vec![key(Key::F6)]).unwrap();
+        // Inspect the triggering paint, before Key's release or Click's extra layout.
+        if click {
+            let pos = d.labels.iter().find(|(s, _)| s == "+1 N").unwrap().1.into();
+            d.paint(vec![Event::PointerMoved(pos), button(pos, true)])
+                .unwrap();
+            d.paint(vec![button(pos, false)]).unwrap();
+        } else {
+            d.paint(vec![key(Key::N)]).unwrap();
+        }
+        let frame = d.frame(Action::Observe {}).unwrap();
+        let tick = frame.traffic.unwrap().tick;
+        assert_eq!(tick, 1);
+        assert!(frame.view.stats.draw_calls > 0);
+        let minute = 599 + (3550 + 901 * tick) / 3600;
+        assert_eq!(u64::from(frame.world.unwrap().environment.minute()), minute);
+        let mut clocks = frame
+            .view
+            .labels
+            .iter()
+            .filter(|(s, _)| s.starts_with("TIME"));
+        assert_eq!(
+            clocks.next().unwrap().0,
+            format!("TIME   {:02}:{:02}", minute / 60, minute % 60),
+            "click={click}"
+        );
+        assert!(clocks.next().is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn daylight_clock_step_time_survives_relayout_once() {
+    use super::tests::key;
+
+    let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), 60).unwrap();
+    d.paint(vec![key(Key::F4), key(Key::P)]).unwrap();
+    d.clock.advance();
+    let Mode::Edit(w) = &mut d.viewer.mode else {
+        unreachable!()
+    };
+    w.playback.display_time = Some(d.clock);
+    let input = egui::RawInput {
+        time: Some(d.clock.seconds()),
+        focused: true,
+        ..Default::default()
+    };
+    let mut passes = Vec::new();
+    let mut out = d.ctx.run_ui(input, |ui| {
+        d.viewer.show(ui).unwrap();
+        let Mode::Edit(w) = &d.viewer.mode else {
+            unreachable!()
+        };
+        passes.push((
+            w.editor.session.traffic().unwrap().tick,
+            w.playback.step_time,
+        ));
+        if passes.len() == 1 {
+            ui.ctx().request_discard("simulate a sizing pass");
+        }
+    });
+    out.textures_delta.clear();
+    let elapsed = passes[0].1;
+    assert!(!elapsed.is_zero());
+    assert_eq!(passes, [(1, elapsed), (1, elapsed)]);
+    let suffix = format!("incl step {:.2} ms", elapsed.as_secs_f64() * 1000.);
+    assert!(
+        out.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().ends_with(&suffix))
+        )
+    );
+    d.paint(vec![]).unwrap();
+    let Mode::Edit(w) = &d.viewer.mode else {
+        unreachable!()
+    };
+    assert!(w.playback.step_time.is_zero());
+}
+
+#[test]
+#[ignore = "resident progression at two virtual display rates; requires a wgpu adapter"]
+fn daylight_progression_follows_accepted_ticks_not_paints() {
+    let key = |key: &str| Action::Key {
+        key: key.into(),
+        hold: 0,
+    };
+    let click = |label: &str| Action::Click {
+        label: label.into(),
+    };
+    for hz in [30, 144] {
+        let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), hz).unwrap();
+        let initial = d.frame(Action::Observe {}).unwrap();
+        let start = initial.world.unwrap().environment;
+        let upload = serde_json::to_value(initial.view.stats.last_upload).unwrap();
+        assert!(upload["site_bytes"].as_u64().unwrap() > 0);
+        d.execute(key("F6")).unwrap();
+        let paused = d.frame(Action::Advance { frames: 5 }).unwrap();
+        assert_eq!(paused.world.unwrap().environment, start);
+        assert_eq!(paused.view.stats.draw_calls, 0);
+        d.execute(key("P")).unwrap();
+        let mut draws = 0;
+        for frame in 1..=hz {
+            let f = d.frame(Action::Advance { frames: 1 }).unwrap();
+            let tick = frame * 60 / hz;
+            assert_eq!(f.traffic.unwrap().tick, u64::from(tick));
+            let minute = 599 + (3550 + 901 * tick) / 3600;
+            assert_eq!(u32::from(f.world.unwrap().environment.minute()), minute);
+            let label = format!("TIME   {:02}:{:02}", minute / 60, minute % 60);
+            assert!(
+                f.view.labels.iter().any(|(s, _)| s == &label),
+                "{hz} Hz frame {frame}: {label}"
+            );
+            let stats = f.view.stats;
+            assert_eq!(serde_json::to_value(stats.last_upload).unwrap(), upload);
+            if tick > (frame - 1) * 60 / hz {
+                assert!(stats.draw_calls > 0);
+                assert_eq!(stats.dynamic_upload_bytes, 144 + 32);
+                draws += 1;
+            } else {
+                assert_eq!((stats.draw_calls, stats.dynamic_upload_bytes), (0, 0));
+            }
+        }
+        assert_eq!(draws, hz.min(60));
+        d.execute(key("P")).unwrap();
+        let paused = d.frame(Action::Advance { frames: 5 }).unwrap();
+        assert_eq!(paused.view.stats.draw_calls, 0);
+        let saved = paused.world.unwrap().environment;
+        assert_eq!(
+            serde_json::to_value(saved).unwrap(),
+            serde_json::json!({"minute":615,"progression":{"rate":901,"remainder":10}})
+        );
+        d.execute(key("F6")).unwrap();
+        d.execute(click("Copy map JSON")).unwrap();
+        let mut reopened = super::Editor::map(d.copied.as_deref().unwrap()).unwrap();
+        assert_eq!(reopened.session.world.environment, saved);
+        reopened.edit(crate::Command::SetTime { minute: 0 });
+        reopened.reset();
+        assert_eq!(reopened.session.world.environment, saved);
+        let reset = d.frame(click("Reset layout")).unwrap();
+        assert_eq!(reset.world.unwrap().environment, start);
+        assert_eq!(reset.traffic.unwrap().tick, 0);
+    }
+}
+
+#[test]
+#[ignore = "advancing light with no walkers; requires a wgpu adapter"]
+fn daylight_progression_redraws_only_the_changed_light_between_departures() {
+    let source = concat!(
+        include_str!("../../tests/progression.jsonl"),
+        r#"{"op":"step","ticks":690}"#
+    );
+    let editor = super::Editor::load(source).unwrap();
+    let mut d = Driver::from_source(
+        Source::Editor(Box::new(editor)),
+        60,
+        Probes::requested().unwrap(),
+    )
+    .unwrap();
+    let upload = d.viewer.stats.last_upload;
+    assert!(upload.site_bytes > 0);
+    d.execute(Action::Key {
+        key: "P".into(),
+        hold: 0,
+    })
+    .unwrap();
+    // At tick 690 one walker arrived. No more departures until tick
+    // 3600. The minute rolls over at 692, not at every phase change.
+    for (tick, minute, bytes) in [(691, 772, 0), (692, 773, 144), (693, 773, 0)] {
+        let f = d.frame(Action::Advance { frames: 1 }).unwrap();
+        let c = f.traffic.unwrap().census();
+        assert_eq!((c.tick, c.on_road), (tick, 0));
+        assert_eq!(f.world.unwrap().environment.minute(), minute);
+        let stats = f.view.stats;
+        assert_eq!(stats.draw_calls > 0, bytes > 0);
+        assert_eq!(stats.dynamic_upload_bytes, bytes);
+        assert_eq!(
+            serde_json::to_value(stats.last_upload).unwrap(),
+            serde_json::to_value(upload).unwrap()
+        );
+    }
 }
 
 // Explicit synchronized benchmark, never a fence in the normal viewer.

@@ -110,6 +110,14 @@ profiles and document the limitation.
 comes from projecting onto the fitted course, or from the controlling
 saddle in a connected bay. It never depends on speed.
 
+The read-only [`calm_reach` query](testing.md#compare-the-crossing-with-the-spring)
+compares neighbouring wet surface elevations in a chosen window. It reports
+the first grade strictly above the [confirmed calm-reach
+limit](roadmap.md#3-terrain-water-and-navigation) of 0.15 m/m
+([`CALM_REACH_LIMIT`](../src/terrain/calm_reach.rs)). It does not change
+the solver, test terminal-basin shape or reject a site. The solver’s
+component and station checks below measure something different.
+
 Identify the moving section before solving any currents. At the projected
 station, take the fitted cut on level ground down to 2.5 cm, including
 the receiving shelf and the capacity pass. This is a half-width, not the

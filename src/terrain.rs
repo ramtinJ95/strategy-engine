@@ -1,8 +1,10 @@
 //! Terrain queries use the same treads and hillside facets as the renderer.
+mod calm_reach;
 mod hydrology;
 mod relief;
 mod span;
 use crate::{Part, World, geometry::Cast, spatial::Bounds};
+pub use calm_reach::{CalmReach, GradeContact};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 pub use hydrology::{Hydrology, Spillway};
 pub(crate) use hydrology::{River, Sample};
@@ -388,6 +390,10 @@ impl World {
         .find(|(_, _, s)| s.contains(p))
     }
 
+    fn outside_span(id: &str) -> String {
+        format!("point outside span {id} or unknown level")
+    }
+
     /// Resolve a walking surface, rejecting an unspecified ID at an overlap.
     pub fn surface_at(&self, p: DVec2, requested: Option<&str>) -> Result<Support<'_>, String> {
         let named = requested.filter(|&level| level != GROUND);
@@ -413,7 +419,7 @@ impl World {
                 }
             }
         } else if let Some(id) = named {
-            return Err(format!("point outside span {id} or unknown level"));
+            return Err(Self::outside_span(id));
         }
         let (elevation, part) = self.base_surface(p);
         Ok(Support {

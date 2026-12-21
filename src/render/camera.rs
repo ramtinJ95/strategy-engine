@@ -252,13 +252,20 @@ impl Camera {
     /// The orthographic projection can't lengthen a displacement. Bound
     /// the shadow ray down to the terrain floor by its full 3D length per metre
     /// fallen. Keep the existing noon minimum for identical pose submissions.
-    pub(crate) fn traffic_view(self, floor: f32, sun: Vec3) -> impl Fn(glam::DVec3) -> bool {
-        debug_assert!(sun.y > 0. && sun.is_finite());
-        let reach = (sun.length() / sun.y).max(1.4);
+    pub(crate) fn traffic_view(
+        self,
+        floor: f32,
+        sun: Option<Vec3>,
+    ) -> impl Fn(glam::DVec3) -> bool {
+        let reach = sun.map_or(0., |sun| {
+            debug_assert!(sun.y > 0. && sun.is_finite());
+            (sun.length() / sun.y).max(1.4)
+        });
         let view = self.view([floor, 0.]);
         let scale = Vec2::new(2. / self.span, 1. / self.half_height());
         move |p| {
             let clip = view.transform_point3(p.as_vec3());
+            // Traffic only (0.6 × 1.8 m). Larger solo walkers bypass this guard.
             // Even saturated traffic soles reach at most 0.5 m per axis
             // plus (0.069, 0.045) corners, <0.80 m after heading rounding.
             // Y is -0.9 +/- 0.8 m: hypot(0.80, 1.7) < 2, and the head
@@ -852,7 +859,7 @@ mod tests {
         }
         .resolve()
         .unwrap();
-        let visible = camera.traffic_view(-9., SUN);
+        let visible = camera.traffic_view(-9., Some(SUN));
         assert!(visible(glam::DVec3::new(1.9, -8., 0.)));
         assert!(!visible(glam::DVec3::new(10., -8., 0.)));
     }
@@ -885,7 +892,20 @@ mod tests {
         let padded = radius * 1.002 + 0.1;
         assert!(padded > side);
         let noon = camera.projection(SUN.normalize(), padded, padded, tall);
-        assert_eq!(bits(camera.matrices(tall, SUN)[1]), bits(noon));
+        let actual = camera.matrices(tall, SUN)[1];
+        assert_eq!(bits(actual), bits(noon));
+
+        // Independent metric check: the far upper corner is 10 m east and
+        // 22 + 10√2 m south. Project it onto noon's horizontal light axis,
+        // perpendicular to the authored (-0.65, 0.42), in double precision.
+        let far = 22. + 10. * std::f64::consts::SQRT_2;
+        let half = (0.42 * 10. + 0.65 * far) / 0.42_f64.hypot(0.65) * 1.002 + 0.1;
+        for axis in 0..2 {
+            let row = actual.row(axis).as_dvec4();
+            let width = row.truncate().length().recip();
+            assert!((width - half).abs() < 1e-4);
+            assert!((row.w * width).abs() < 1e-4);
+        }
 
         // Half fit: 0.3% margin. Full fit: the original 0.4%.
         for (sun, weight, scale) in [
@@ -945,8 +965,7 @@ mod tests {
             let along = Vec3::new(s, 0., c);
             let across = Vec3::new(c, 0., -s);
             let tilt = tilt.to_radians();
-            // The renderer projects all 1,440 keys: the moon replaces the
-            // sun at night and the map still runs in the ambient-only turns.
+            // Include the ambient-only turns even when no depth pass runs.
             for minute in crate::Environment::FIRST..=crate::Environment::LAST {
                 let direction = crate::Environment::new(minute)
                     .unwrap()

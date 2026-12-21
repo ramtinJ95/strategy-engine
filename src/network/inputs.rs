@@ -122,8 +122,10 @@ pub(crate) fn compare_with(
                 .paths
                 .insert(id, Some(Road::Plain(vec![original])));
             let path = Some(Road::Plain(vec![stored]));
-            nav.paths
-                .insert(id.into(), (crate::Side::West, false, path));
+            nav.paths.insert(
+                id.into(),
+                (crate::Side::West, false, path, (stored, stored)),
+            );
         }
     }
     let mut session = Session {
@@ -284,6 +286,54 @@ fn pinned_generated_terrace_then_span() {
     let world = scene(&json!({"op":"map","plan":plan}).to_string());
     assert!(!world.snapshot().generated_roads.is_empty());
     compare(&world, None);
+}
+
+#[test]
+fn start_path_keeps_its_own_level_before_the_stairs() {
+    let world = layered();
+    let snapshot = world.snapshot();
+    // Both doors are 13.5 - 2 m from the centre. Leave by 0.75 m,
+    // then join the authored deck or tunnel at its 9.25 m endpoint.
+    let east = ("east", "ridge", [[11.5, 0.], [10.75, 0.], [9.25, 0.]]);
+    let north = ("north", GROUND, [[0., -11.5], [0., -10.75], [0., -9.25]]);
+    for ((from, start, first), (to, end, last)) in [(east, north), (north, east)] {
+        let via = snapshot.between(from, to).unwrap();
+        for (p, at) in via[..3].iter().zip(first) {
+            assert_eq!((p.at.to_array(), p.level), (at, start));
+        }
+        for (p, at) in via[via.len() - 3..].iter().rev().zip(last) {
+            assert_eq!((p.at.to_array(), p.level), (at, end));
+        }
+    }
+}
+
+#[test]
+fn route_merges_cuts_exactly_ten_nanometres_apart() {
+    // Both vertical roads cross at their midpoints. With the first cut at
+    // x=0 the distance to the second is exactly its X coordinate.
+    let gap = 1e-8_f64;
+    for dx in [gap, gap.next_up()] {
+        let world = scene(
+            &json!({"op":"map","plan":{"sites":{
+                "a":{"center":[-8,0],"size":[4,4],"door":"east","door_angle":90},
+                "b":{"center":[8,0],"size":[4,4],"door":"west","door_angle":90}
+            },"roads":{
+                "main":[[-4,0],[4,0]],"s1":[[0,-1],[0,1]],"s2":[[dx,-2],[dx,2]]
+            }}})
+            .to_string(),
+        );
+        let snapshot = world.snapshot();
+        let via = snapshot.between("a", "b").unwrap();
+        let xs: Vec<_> = via.iter().map(|p| p.at.x).collect();
+        if dx == gap {
+            assert_eq!(xs, [-6., -5.25, -4., 0., 4., 5.25, 6.]);
+        } else {
+            assert_eq!(
+                xs,
+                [-6., -5.25, -4., 0., 1.0000000000000002e-8, 4., 5.25, 6.]
+            );
+        }
+    }
 }
 
 #[test]

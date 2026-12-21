@@ -22,6 +22,75 @@ fn process(workers: u32) -> Command {
     cmd
 }
 
+#[test]
+fn calm_reach_distinguishes_the_bridge_footprint_from_the_spring() {
+    let input = format!(
+        r#"{PLAN}{{"op":"calm_reach","min":[174,32],"max":[186,48]}}
+{{"op":"calm_reach","min":[88,39],"max":[89,40]}}
+{{"op":"calm_reach","min":[-192,-192],"max":[-190,-190]}}
+{{"op":"calm_reach","min":[88,40],"max":[88,40]}}
+{{"op":"calm_reach","min":[-192,-192],"max":[192,192]}}
+"#
+    );
+    let replay = |n| transcript_from(process(n).spawn().unwrap(), &input, 0);
+    let bytes = replay(1);
+    assert_eq!(bytes, replay(4));
+    let replies: Vec<_> = bytes.lines().map(parse).collect();
+    let calm = |wet, max| {
+        json!({"result":"calm_reach","wet_samples":wet,
+        "max_grade":max,"first_over_limit":null})
+    };
+    // Seed 26: independent water queries at [174,32] and [175,33]
+    // differ by 2.682209014892578e-7 m across a one-cell diagonal.
+    assert_eq!(replies[1], calm(92, 1.8966081829902314e-7));
+    // The spring square's four sides each differ by < 0.13 m.
+    // SW: (1.416216641664505 - 1.1822834312915802) / sqrt(1² + 1²)
+    // = 0.16541575939943431 m/m. The other diagonal differs by < 1 mm.
+    let mut spring = json!({"result":"calm_reach","wet_samples":4,
+        "max_grade":0.16541575939943431,"first_over_limit":{
+            "rule":"surface_grade","limit":0.15,"from":[89,39],"to":[88,40],
+            "surface_elevations":[1.1822834312915802,1.416216641664505],
+            "grade":0.16541575939943431}});
+    assert_eq!(replies[2], spring);
+    assert_eq!(replies[3], calm(0, 0.));
+    assert_eq!(replies[4], calm(1, 0.));
+    spring["wet_samples"] = json!(502);
+    assert_eq!(replies[5], spring);
+}
+
+#[test]
+fn calm_reach_preserves_plan_journal_and_fingerprint_even_on_refusal() {
+    let mut s = Session::recording().unwrap();
+    s.execute(serde_json::from_str(PLAN).unwrap()).unwrap();
+    let traffic = json!({"op":"traffic","flows":[{
+        "from":"bakery","to":"mill","count":1,"interval_ticks":24}]});
+    s.execute(serde_json::from_value(traffic).unwrap()).unwrap();
+    let state = |s: &mut Session| {
+        (
+            serde_json::to_vec(&s.world).unwrap(),
+            serde_json::to_vec(s.export_journal().unwrap()).unwrap(),
+            serde_json::to_vec(&s.execute(strategy_engine::Command::Fingerprint {}).unwrap())
+                .unwrap(),
+        )
+    };
+    let before = state(&mut s);
+    let query = |min, max| strategy_engine::Command::CalmReach { min, max };
+    s.execute(query([88, 39], [89, 40])).unwrap();
+    assert!(state(&mut s) == before);
+    for cmd in [
+        query([0, 1], [0, 0]),
+        query([1, 0], [0, 0]),
+        query([-193, 0], [0, 0]),
+        query([0, -193], [0, 0]),
+        query([0, 0], [193, 0]),
+        query([0, 0], [0, 193]),
+        query([i32::MIN; 2], [i32::MAX; 2]),
+    ] {
+        s.execute(cmd).unwrap_err();
+        assert!(state(&mut s) == before);
+    }
+}
+
 fn generated(workers: u32) -> [Value; 3] {
     let west = include_str!("../../scenes/forest.jsonl").trim();
     let east = json!({"op":"generate","recipe":{"landscape":"town","seed":18,
@@ -78,8 +147,7 @@ fn compose([west, east, river]: &[Value; 3]) -> Value {
     map
 }
 
-fn check_plan(map: &Value) {
-    let rebuilt = format!("{map}\n");
+fn check_plan(rebuilt: &str) {
     let matched = rebuilt
         .bytes()
         .zip(PLAN.bytes())
@@ -95,7 +163,7 @@ fn check_plan(map: &Value) {
 fn three_seeds_reproduce_the_saved_plan_and_pin_siting_limits() {
     let towns = generated(1);
     let mut map = compose(&towns);
-    check_plan(&map);
+    check_plan(&format!("{map}\n"));
 
     let mut s = Session::default();
     let mut refuse = |input| {
@@ -153,11 +221,11 @@ fn scenario(dir: &TempDir, workers: u32) -> std::process::Child {
         .unwrap()
 }
 
-fn revision() -> TempDir {
+fn revision(plan: &str) -> TempDir {
     let dir = TempDir::new("readiness");
     let gate = dir.0.join("gate");
     fs::create_dir(&gate).unwrap();
-    fs::write(gate.join("plan.jsonl"), PLAN).unwrap();
+    fs::write(gate.join("plan.jsonl"), plan).unwrap();
     let describe = r#"{"op":"describe_scenario","revision":"gate"}"#;
     let reply = run(scenario(&dir, 1), describe, true);
     fs::write(gate.join("manifest.json"), reply[0]["manifest"].to_string()).unwrap();
@@ -166,7 +234,7 @@ fn revision() -> TempDir {
 
 #[test]
 fn a_refused_start_cannot_restore_a_trial_after_reopen_or_edit() {
-    let dir = revision();
+    let dir = revision(PLAN);
     let mut trace = TRACE.lines();
     let open = trace.next().unwrap();
     let mut too_many = parse(trace.next().unwrap());
@@ -296,20 +364,24 @@ fn census(mut value: Value, workers: u32) -> Value {
     ignore = "two full 16,384-resident replays; run in release"
 )]
 fn food_arrives_while_the_timber_convoy_is_still_on_the_road() {
-    let replay = |workers| {
-        check_plan(&compose(&generated(workers)));
-        let dir = revision();
+    let replay = |workers, plan: &str| {
+        let dir = revision(plan);
         transcript_from(scenario(&dir, workers), TRACE, 0)
     };
-    // Independent revision directories and process-wide worker limits.
+    // Replay the rebuilt bytes, not a second copy of PLAN. The opened
+    // manifest then compares their source identity with the saved control.
     let (serial, fresh) = std::thread::scope(|scope| {
-        let fresh = scope.spawn(|| replay(4));
-        (replay(1), fresh.join().unwrap())
+        let fresh = scope.spawn(|| {
+            let plan = format!("{}\n", compose(&generated(4)));
+            check_plan(&plan);
+            replay(4, &plan)
+        });
+        (replay(1, PLAN), fresh.join().unwrap())
     });
     let mut lines = serial
         .split_inclusive('\n')
         .zip(fresh.split_inclusive('\n'));
-    // Keep at most one parsed full traffic reply between stops.
+    // At tick 360 the parsed 4.1 MB custody_trace sits beside one traffic reply.
     let mut read = |result: &str| {
         let (a, b) = lines.next().unwrap();
         let reply = parse(a);
@@ -319,11 +391,12 @@ fn food_arrives_while_the_timber_convoy_is_still_on_the_road() {
             assert_eq!(counts, census(parse(b), 4));
             return counts;
         }
-        assert!(
-            a == b,
-            "{result} wire bytes differ at tick {}",
-            reply["tick"]
-        );
+        if a != b {
+            match reply.get("tick") {
+                Some(tick) => panic!("{result} wire bytes differ at tick {tick}"),
+                None => panic!("{result} reply wire bytes differ"),
+            }
+        }
         reply
     };
     read("opened");
@@ -367,4 +440,110 @@ fn food_arrives_while_the_timber_convoy_is_still_on_the_road() {
     }
     assert_eq!(read("snapshot")["environment"]["minute"], 1320);
     assert!(lines.next().is_none());
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "two 16,384-resident trials; run in release"
+)]
+fn fresh_journal_replay_keeps_active_tickets_after_the_ring_wraps() {
+    fn check(session: &mut Session) {
+        assert_eq!(session.world.environment.minute(), 1320);
+        let query = strategy_engine::Command::CustodyTrace {
+            since: None,
+            limit: Some(16),
+        };
+        let strategy_engine::Reply::CustodyTrace(trace) = session.execute(query).unwrap() else {
+            panic!("expected custody_trace");
+        };
+        assert_eq!(trace.tick, 360);
+        assert!(trace.truncated);
+        // Two grain + 16,378 timber reservations, then 12 pickups in a 4,096-row ring.
+        assert_eq!(trace.oldest, 12_296);
+        assert_eq!(trace.active.len(), 16_380);
+
+        // Pickup (tick, sequence) in active roster order: grain R0/R1, then
+        // timber R6..R15. The last pickup is on the survey stop itself.
+        let pickups = [
+            (0, 16380),
+            (30, 16382),
+            (0, 16381),
+            (30, 16383),
+            (60, 16384),
+            (90, 16385),
+            (120, 16386),
+            (156, 16387),
+            (207, 16388),
+            (258, 16389),
+            (309, 16390),
+            (360, 16391),
+        ];
+        let expected = |i: usize| {
+            let (resident, request, unit, good, from, source_bin, to, destination_bin) = if i < 2 {
+                (i, 0, i, "grain", "store", 0, "mill", 1)
+            } else {
+                (i + 4, 3, i - 2, "timber", "lodge", 6, "e-store", 7)
+            };
+            let (tick, sequence, stage, next) = match pickups.get(i) {
+                Some(&(tick, seq)) => (tick, Some(seq), "carried", "resident"),
+                // Untouched reservations were issued in active roster order.
+                None => (0, (i >= 12_296).then_some(i), "reserved", "source"),
+            };
+            json!({
+                "resident":resident,"ticket":{"request":request,"unit":unit,"attempt":1},
+                "good":good,"quantity":1,"source":from,"source_bin":source_bin,
+                "destination":to,"destination_bin":destination_bin,
+                "tick":tick,"sequence":sequence,"stage":stage,"previous":"source","next":next
+            })
+        };
+        for (i, row) in trace.active.iter().enumerate() {
+            assert_eq!(json!(row), expected(i), "active ticket {i}");
+        }
+        // Sequences 16,376..=16,391: four untouched reservations, then
+        // grain and timber alternate at ticks 0 and 30 before timber alone.
+        let page = [
+            16_376, 16_377, 16_378, 16_379, 0, 2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+        ]
+        .map(expected);
+        assert_eq!(json!(trace.events), json!(page));
+        // Two of four grain units and all timber are claimed. Nothing has
+        // arrived, so the mill and bakery have not produced any loads.
+        assert_eq!(
+            json!(trace.requests),
+            json!([
+                {"units":4,"unclaimed":2,"delivered":0},
+                {"units":2,"unclaimed":2,"delivered":0},
+                {"units":4,"unclaimed":4,"delivered":0},
+                {"units":16378,"unclaimed":0,"delivered":0}
+            ])
+        );
+    }
+
+    let mut live = Session::recording().unwrap();
+    live.execute(serde_json::from_str(PLAN).unwrap()).unwrap();
+    // Save the resolved map before the 22:00 order, not the world at the stop.
+    let plan = serde_json::from_value(json!(live.world)).unwrap();
+    for line in TRACE.lines().skip(1).take(3) {
+        // supply, step_census, set_time
+        live.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    check(&mut live);
+    let bytes = serde_json::to_vec(live.export_journal().unwrap()).unwrap();
+    drop(live);
+
+    let mut fresh = Session::recording().unwrap();
+    let journal = serde_json::from_slice(&bytes).unwrap();
+    let report = fresh.prepare_restore(plan, journal).unwrap().publish();
+    // First trial: initializer, step to 360, then the only order (22:00).
+    assert_eq!(
+        report.target,
+        strategy_engine::journal::Cursor {
+            epoch: 1,
+            tick: 360,
+            last_applied_seq: 1
+        }
+    );
+    assert_eq!(report.checked, 3);
+    check(&mut fresh);
 }

@@ -1,6 +1,7 @@
 use super::{Action, Driver, Frame, Source};
 use crate::{Command, Reply, Session, viewer::Editor};
 
+#[track_caller]
 fn check(frame: Frame<'_>, session: &mut Session, open: bool) {
     let Reply::Fingerprint(expected) = session.execute(Command::Fingerprint {}).unwrap() else {
         unreachable!()
@@ -40,11 +41,6 @@ fn check(frame: Frame<'_>, session: &mut Session, open: bool) {
         for row in rows {
             let ticket = &row["ticket"];
             let text = |name: &str| row[name].as_str().unwrap();
-            let holder = |name| {
-                let mut role = text(name).to_owned();
-                role[..1].make_ascii_uppercase();
-                role
-            };
             wanted.push(format!(
                 "#{} · t{} · R{} · {}/{}/{} · {} {} · {}[{}] → {}[{}] · {} · {} → {}",
                 row["sequence"],
@@ -60,8 +56,8 @@ fn check(frame: Frame<'_>, session: &mut Session, open: bool) {
                 text("destination"),
                 row["destination_bin"],
                 text("stage").replace('_', " "),
-                holder("previous"),
-                holder("next")
+                text("previous"),
+                text("next")
             ));
         }
     }
@@ -80,6 +76,10 @@ fn delivery_panel_matches_session_across_pickup_and_credit() {
         key: k.into(),
         hold: 0,
     };
+    let click = |label: &str| Action::Click {
+        label: label.into(),
+    };
+    let requests = "Delivery requests";
     for tick in [30, 1119] {
         let source = format!("{street}\n{{\"op\":\"step\",\"ticks\":{}}}", tick - 1);
         let mut session = Session::default();
@@ -96,18 +96,72 @@ fn delivery_panel_matches_session_across_pickup_and_credit() {
             &mut session,
             false,
         );
-        check(
-            driver
-                .frame(Action::Click {
-                    label: "Delivery requests".into(),
-                })
-                .unwrap(),
-            &mut session,
-            true,
-        );
+        check(driver.frame(click(requests)).unwrap(), &mut session, true);
         session.execute(Command::Step { ticks: 1 }).unwrap();
         check(driver.frame(key("N")).unwrap(), &mut session, true);
         check(driver.frame(key("F7")).unwrap(), &mut session, false);
         check(driver.frame(key("F7")).unwrap(), &mut session, true);
+        let heading = format!("Delivery custody · tick {tick}");
+        check(driver.frame(click(&heading)).unwrap(), &mut session, true);
+        // The two store workers reserve in roster order at tick 0. After
+        // R1 picks up at 30, the second reservation is unique to history.
+        let row =
+            "#1 · t0 · R1 · 0/1/1 · 1 grain · store[0] → mill[1] · reserved · source → source";
+        check(driver.frame(click(row)).unwrap(), &mut session, true);
+        check(driver.frame(click(requests)).unwrap(), &mut session, false);
+        check(driver.frame(click(requests)).unwrap(), &mut session, true);
+        check(
+            driver.frame(click("STRATEGY ENGINE")).unwrap(),
+            &mut session,
+            false,
+        );
+    }
+}
+
+#[test]
+#[ignore = "offscreen delivery panel; requires a wgpu adapter"]
+fn delivery_panel_distinguishes_evicted_active_tickets() {
+    let map = include_str!("../../../scenes/supply.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    // At tick 0 every carrier reserves, then R0 picks up. Fill the 4096
+    // events exactly, then evict the first two reservations in the next run.
+    for (count, wrapped, sequence) in [(4095, false, "1"), (4097, true, "—")] {
+        let order = serde_json::json!({"op":"supply","plan":{
+            "crews":[{"home":"mill","count":count}],
+            "stock":[{"site":"mill","good":"grain","units":count}],
+            "requests":[{"from":"mill","to":"store","good":"grain","units":count}]
+        }});
+        let editor = Editor::load(&format!("{map}\n{order}")).unwrap();
+        let trace = editor
+            .session
+            .traffic()
+            .unwrap()
+            .custody_trace(None, None)
+            .unwrap();
+        assert_eq!(trace.truncated, wrapped);
+        assert_eq!(trace.active[1].event.resident, 1);
+        assert_eq!(trace.active[1].sequence, (!wrapped).then_some(1));
+        let mut driver =
+            Driver::from_source(Source::Editor(Box::new(editor)), crate::TICK_HZ, false).unwrap();
+        let frame = driver
+            .frame(Action::Click {
+                label: "Delivery requests".into(),
+            })
+            .unwrap();
+        let labels = &frame.view.labels;
+        let banner = labels
+            .iter()
+            .find(|(s, _)| s.starts_with("History truncated"))
+            .map(|(s, _)| s.as_str());
+        assert_eq!(
+            banner,
+            wrapped.then_some("History truncated · oldest retained #2")
+        );
+        let row = format!(
+            "#{sequence} · t0 · R1 · 0/1/1 · 1 grain · mill[0] → store[1] · reserved · source → source"
+        );
+        assert!(labels.iter().any(|(s, _)| s == &row), "{row}");
     }
 }

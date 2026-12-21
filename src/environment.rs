@@ -1,23 +1,90 @@
-//! Saved inputs only. Time changes by command, never by drawing a frame.
+//! Saved inputs only. Time changes by command or accepted ticks, never by drawing.
+use crate::fingerprint::{Canonical, Section};
 use glam::Vec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
+use std::num::NonZeroU16;
+
+#[cfg(test)]
+mod progression;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Environment {
-    /// Fixed civil minute since midnight. Omit the environment for noon.
+    /// Civil minute since midnight. Omit the environment for fixed noon.
     #[schemars(range(min = 0, max = 1439))]
     #[serde(deserialize_with = "read_minute")]
     minute: u16,
+    /// Omit to keep the minute fixed, even during playback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progression: Option<Progression>,
 }
 
-crate::fingerprint::record!(Environment: minute);
+const MINUTE: u64 = 60 * crate::TICK_HZ as u64;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Progression {
+    /// Civil seconds per simulated second (1 = real time).
+    rate: NonZeroU16,
+    /// Elapsed sixtieths of a civil second in this minute.
+    #[serde(default, deserialize_with = "read_remainder")]
+    #[schemars(range(min = 0, max = 3599))]
+    remainder: u16,
+}
+
+fn read_remainder<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
+    let n = u16::deserialize(input)?;
+    if u64::from(n) >= MINUTE {
+        return Err(D::Error::custom("remainder must be in 0..=3599"));
+    }
+    Ok(n)
+}
+
+impl Canonical for Environment {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            minute,
+            progression,
+        } = self;
+        if let Some(Progression { rate, remainder }) = progression {
+            // An impossible minute tags the extension. Fixed plans still
+            // feed just the original two bytes, including at midnight.
+            u16::MAX.feed(out);
+            rate.get().feed(out);
+            remainder.feed(out);
+        }
+        minute.feed(out);
+    }
+}
 
 /// Derived inputs for one instant, independent of any camera or renderer.
 #[derive(Clone, Copy)]
 pub(crate) struct Snapshot {
     pub light: Light,
+}
+
+/// Instantaneous exposure at a point, not accumulated surface water.
+#[derive(Debug, Serialize)]
+#[serde(tag = "result", rename = "rain_sample")]
+pub struct RainSample {
+    pub at: [f64; 3],
+    pub raining: bool,
+    pub cover: Option<crate::Hit>,
+    pub wet: bool,
+}
+
+impl crate::Session {
+    /// Fixture input belongs to this read, never to the saved plan or trial.
+    pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<RainSample, String> {
+        let cover = self.world.shelter(at, [0.; 2])?;
+        Ok(RainSample {
+            at,
+            raining,
+            wet: raining && cover.is_none(),
+            cover,
+        })
+    }
 }
 
 impl Environment {
@@ -33,7 +100,19 @@ impl Environment {
 
     pub(crate) fn set_minute(&mut self, minute: u16) -> Result<(), &'static str> {
         self.minute = checked_minute(minute)?;
+        if let Some(p) = &mut self.progression {
+            p.remainder = 0;
+        }
         Ok(())
+    }
+
+    pub(crate) fn advance(&mut self, accepted: u32) {
+        let Some(p) = &mut self.progression else {
+            return;
+        };
+        let phase = u64::from(p.remainder) + u64::from(accepted) * u64::from(p.rate.get());
+        p.remainder = (phase % MINUTE) as u16;
+        self.minute = ((u64::from(self.minute) + phase / MINUTE) % 1440) as u16;
     }
 
     pub fn minute(self) -> u16 {
@@ -95,7 +174,10 @@ impl Environment {
 
 impl Default for Environment {
     fn default() -> Self {
-        Self { minute: Self::NOON }
+        Self {
+            minute: Self::NOON,
+            progression: None,
+        }
     }
 }
 
@@ -247,7 +329,8 @@ fn daylight_all_minutes_follow_the_schedule_including_midnight() {
             "{m}"
         );
         assert!(actual.direct.abs_diff_eq(previous.direct, 0.00384), "{m}");
-        assert!(actual.ambient.abs_diff_eq(previous.ambient, 0.00189), "{m}");
+        // Steepest channel: morning blue rises (.58 − .15) / 240 ≈ .001792.
+        assert!(actual.ambient.abs_diff_eq(previous.ambient, 0.0018), "{m}");
         let turn = actual
             .direction
             .angle_between(previous.direction)

@@ -250,6 +250,26 @@ fn street_tickets_balance_every_tick() {
 }
 
 #[test]
+fn active_tickets_follow_residents_not_request_numbers() {
+    let mut s = street();
+    // R0 lives at the store (request 1), R1 at the mill (request 0).
+    let supply = json!({"op":"supply","plan":{
+        "crews":[{"home":"store","count":1},{"home":"mill","count":1}],
+        "stock":[{"site":"store","good":"grain","units":1},{"site":"mill","good":"flour","units":1}],
+        "requests":[{"from":"mill","to":"bakery","good":"flour","units":1},
+                    {"from":"store","to":"mill","good":"grain","units":1}]
+    }});
+    s.execute(serde_json::from_value(supply).unwrap()).unwrap();
+    let trace = s.traffic().unwrap().custody_trace(None, None).unwrap();
+    let assignments: Vec<_> = trace
+        .active
+        .iter()
+        .map(|row| (row.event.resident, row.event.ticket.request))
+        .collect();
+    assert_eq!(assignments, [(0, 1), (1, 0)]);
+}
+
+#[test]
 fn holes_and_rollover_preserve_active_slots_without_allocation() {
     let mut s = street();
     let crew = &mut trial(&mut s).agents;
@@ -305,11 +325,13 @@ fn holes_and_rollover_preserve_active_slots_without_allocation() {
         assert_eq!(json!(sequences("active")), json!([null, 1, 2]));
         assert_eq!(json!(sequences("events")), json!(expected));
     }
+    let before = s.traffic().unwrap().fingerprint(&s.world);
     for limit in [0, 257] {
         assert_eq!(
             page(&mut s, None, limit).unwrap_err(),
             "custody trace limit must be 1 to 256"
         );
+        assert_eq!(s.traffic().unwrap().fingerprint(&s.world), before);
     }
 }
 
@@ -334,8 +356,11 @@ fn trace_is_advertised_but_requires_supply() {
         }
         assert_eq!(s.traffic().map(|t| t.lanes[0].flow.trips), trips);
         let before = json!(s.trial.as_ref().unwrap().reply());
+        let fingerprint = |s: &Session| s.traffic().map(|t| t.fingerprint(&s.world));
+        let hidden = fingerprint(&s);
         assert_eq!(s.execute(read()).unwrap_err(), error);
         assert_eq!(json!(s.trial.as_ref().unwrap().reply()), before);
+        assert_eq!(fingerprint(&s), hidden);
     }
 }
 
@@ -469,8 +494,8 @@ fn simultaneous_pickups_match_on_one_and_four_workers() {
         .unwrap();
     crate::traffic::space::assert_split(Some(&pool), 2, || {
         for _ in 0..60 {
-            one.run_ticks(1, false);
-            pool.install(|| four.run_ticks(1, true));
+            one.run_ticks(1, false).unwrap();
+            pool.install(|| four.run_ticks(1, true)).unwrap();
             assert_eq!(one.workers_last_tick, 1);
             assert!((1..=4).contains(&four.workers_last_tick));
         }
