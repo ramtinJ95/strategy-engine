@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 
 pub const TICK_HZ: u32 = 60;
 
+#[cfg(test)]
+thread_local! { pub(crate) static LEG_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Waypoint {
@@ -417,6 +420,13 @@ impl Levels {
 }
 
 impl Motion {
+    pub(crate) fn body(speed: f64, width: f64, height: f64) -> Result<(DVec3, f64), String> {
+        if !(0.1..=120.).contains(&speed) {
+            return Err("speed must be 0.1..120 m/s".into());
+        }
+        geometry::body(width, height)
+    }
+
     pub(crate) fn start(
         world: &World,
         route: Route,
@@ -427,7 +437,7 @@ impl Motion {
         Self::start_on(world, route, speed, width, height, None)
     }
 
-    fn start_on<'a>(
+    pub(crate) fn start_on<'a>(
         mut read: impl Reads<'a>,
         route: Route,
         speed: f64,
@@ -435,10 +445,7 @@ impl Motion {
         height: f64,
         map: Option<&crate::Snapshot<'a>>,
     ) -> Result<Self, String> {
-        if !(0.1..=120.).contains(&speed) {
-            return Err("speed must be 0.1..120 m/s".into());
-        }
-        let (size, y) = geometry::body(width, height)?;
+        let (size, y) = Self::body(speed, width, height)?;
         let mut between = None;
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
@@ -570,10 +577,14 @@ impl Motion {
         height: f64,
         map: Option<&crate::Snapshot<'a>>,
     ) -> Result<Self, String> {
-        let mut trip = Self::start_on(read, route, speed, width, height, map)?;
+        Self::start_on(read, route, speed, width, height, map).map(Self::into_forecast)
+    }
+
+    pub(crate) fn into_forecast(self) -> Self {
+        let mut trip = self;
         if trip.moving() {
             trip.advance_to(f64::INFINITY);
-            let estimate = (trip.distance * f64::from(TICK_HZ) / speed).ceil() as u64;
+            let estimate = (trip.distance * f64::from(TICK_HZ) / trip.speed).ceil() as u64;
             // At a tick boundary the inverse can round either way.
             trip.tick = if estimate > 0 && trip.goal(estimate - 1) >= trip.distance {
                 estimate - 1
@@ -583,7 +594,7 @@ impl Motion {
                 estimate
             };
         }
-        Ok(trip)
+        trip
     }
 
     #[cfg(feature = "viewer")]
@@ -627,6 +638,8 @@ impl Motion {
 
     fn advance_to(&mut self, goal: f64) {
         loop {
+            #[cfg(test)]
+            LEG_CHECKS.set(LEG_CHECKS.get() + 1);
             // Never cast a new chord between interpolated tick positions:
             // rounding can move it to the other side of a grazing corner.
             if let Some(stop) = self.stop.take_if(|stop| {

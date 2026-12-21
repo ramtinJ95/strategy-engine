@@ -1,4 +1,5 @@
 //! The same command surface is available in-process and over JSON Lines.
+mod candidate;
 mod environment;
 mod fingerprint;
 mod generate;
@@ -14,11 +15,14 @@ mod routes;
 pub mod scenario;
 mod spatial;
 mod terrain;
+#[cfg(test)]
+mod test_alloc;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
 mod workers;
 
+pub use candidate::{CandidateEdit, CandidateRoute};
 pub use environment::Environment;
 pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
@@ -109,6 +113,15 @@ pub enum Command {
     Route {
         from: String,
         to: String,
+    },
+    /// Preview a new trip after replacing one site or removing one road, without editing the session.
+    CandidateRoute {
+        edit: CandidateEdit,
+        from: String,
+        to: String,
+        speed: f64,
+        width: f64,
+        height: f64,
     },
     /// Return a top-down SVG of the same geometry used by inspect.
     Preview {},
@@ -444,6 +457,18 @@ enum Trial {
     Traffic(Traffic),
 }
 
+fn check_step_ticks(ticks: u32) -> Result<(), String> {
+    if ticks > 3600 {
+        return Err("step requires 0..3600 ticks".into());
+    }
+    Ok(())
+}
+
+fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
+    check_step_ticks(ticks)?;
+    trial.ok_or_else(|| "start a travel or traffic trial first".into())
+}
+
 impl Trial {
     #[cfg(feature = "viewer")]
     fn clock(&self) -> (u64, bool) {
@@ -528,6 +553,7 @@ pub enum Reply<'a> {
     Route {
         via: Vec<RoutePoint<'a>>,
     },
+    CandidateRoute(CandidateRoute),
     Preview {
         svg: String,
     },
@@ -709,6 +735,13 @@ impl World {
             None => self.polyline(level, points),
         };
         self.roads.insert(id, road);
+        Ok(())
+    }
+
+    fn remove(&mut self, id: &str) -> Result<(), String> {
+        if self.sites.remove(id).is_none() && self.roads.remove(id).is_none() {
+            return Err("unknown id".into());
+        }
         Ok(())
     }
 
@@ -1073,11 +1106,7 @@ impl Session {
                 }
                 world.place(id, site)?;
             }
-            Command::Remove { id } => {
-                if world.sites.remove(&id).is_none() && world.roads.remove(&id).is_none() {
-                    return Err("unknown id".into());
-                }
-            }
+            Command::Remove { id } => world.remove(&id)?,
             Command::Reset {} => *world = World::default(),
             Command::Inspect {} => return Ok(Reply::Snapshot(self.world.snapshot())),
             Command::Support { site, without } => {
@@ -1087,6 +1116,18 @@ impl Session {
                 use network::Routing;
                 let via = self.world.snapshot().route(&from, &to)?;
                 return Ok(Reply::Route { via });
+            }
+            Command::CandidateRoute {
+                edit,
+                from,
+                to,
+                speed,
+                width,
+                height,
+            } => {
+                return world
+                    .candidate_route(edit, from, to, speed, width, height)
+                    .map(Reply::CandidateRoute);
             }
             Command::Surface { at, level } => {
                 if !in_bounds(at.into()) {
@@ -1237,9 +1278,7 @@ impl Session {
                     .map(Reply::Forecast);
             }
             Command::Step { ticks } | Command::StepCensus { ticks } => {
-                if ticks > 3600 {
-                    return Err("step requires 0..3600 ticks".into());
-                }
+                check_step_ticks(ticks)?;
                 return self.step(ticks, matches!(command, Command::StepCensus { .. }));
             }
             Command::ClearMotion {} => {}

@@ -134,6 +134,14 @@ enum Operation {
         width: f64,
         height: f64,
     },
+    Travel {
+        speed: f64,
+        width: f64,
+        height: f64,
+    },
+    Step {
+        ticks: u32,
+    },
     Probe {
         query: Probe,
     },
@@ -149,7 +157,7 @@ impl<'de> Deserialize<'de> for Action {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let (op, route) = d.deserialize_map(Message)?;
         let op = op.map_err(D::Error::custom)?;
-        if route.is_some() && !matches!(op, Operation::Forecast { .. }) {
+        if route.is_some() && !matches!(op, Operation::Forecast { .. } | Operation::Travel { .. }) {
             return Err(D::Error::custom("unexpected route outside forecast"));
         }
         Ok(match op {
@@ -165,12 +173,25 @@ impl<'de> Deserialize<'de> for Action {
                 speed,
                 width,
                 height,
-            } => Self::Forecast(Forecast {
-                route: route.ok_or_else(|| D::Error::missing_field("route"))?,
+            }
+            | Operation::Travel {
                 speed,
                 width,
                 height,
-            }),
+            } => {
+                let request = Forecast {
+                    route: route.ok_or_else(|| D::Error::missing_field("route"))?,
+                    speed,
+                    width,
+                    height,
+                };
+                if matches!(op, Operation::Travel { .. }) {
+                    Self::Travel(request)
+                } else {
+                    Self::Forecast(request)
+                }
+            }
+            Operation::Step { ticks } => Self::Step { ticks },
             Operation::Probe { query } => Self::Probe { query },
             Operation::Route { from, to } => Self::Route { from, to },
         })
@@ -371,5 +392,44 @@ mod tests {
             let err = serde_json::from_str::<Action>(line).unwrap_err();
             assert!(err.to_string().starts_with(reason), "{err}");
         }
+    }
+
+    fn check_envelope(op: &str, index: usize) {
+        let numeric = format!(r#"{{"op":{index}}}"#);
+        let err = serde_json::from_str::<Action>(&numeric).unwrap_err();
+        assert!(
+            err.to_string().contains("expected variant identifier"),
+            "{err}"
+        );
+
+        let long = format!(
+            r#"{{"op":"{op}","route":{{"points":[{}not_json"#,
+            "[1,2],".repeat(4097)
+        );
+        let err = serde_json::from_str::<Action>(&long).unwrap_err();
+        assert_eq!(Action::forecast_limit(&err), Some(Route::LIMIT), "{op}");
+
+        let duplicate = format!(r#"{{"op":"{op}","route":{{"path":"plot1"}},"route":not_json"#);
+        let err = serde_json::from_str::<Action>(&duplicate).unwrap_err();
+        assert!(
+            err.to_string().starts_with("duplicate field `route`"),
+            "{op}: {err}"
+        );
+    }
+
+    #[test]
+    fn solo_actions_use_the_bounded_envelope() {
+        check_envelope("travel", 9);
+        check_envelope("step", 10);
+        let travel =
+            r#"{"route":{"path":"plot1"},"op":"travel","speed":3,"width":0.3,"height":1.8}"#;
+        assert!(matches!(
+            serde_json::from_str(travel),
+            Ok(Action::Travel(_))
+        ));
+        assert!(matches!(
+            serde_json::from_str(r#"{"op":"step","ticks":7}"#),
+            Ok(Action::Step { ticks: 7 })
+        ));
     }
 }
