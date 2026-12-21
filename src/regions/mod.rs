@@ -481,8 +481,12 @@ impl Window {
     fn drawn(&self) -> impl Iterator<Item = &Resident> {
         self.residents
             .iter()
-            .filter(|(key, _)| self.shown.as_ref().is_none_or(|s| s.contains(*key)))
+            .filter(|(key, _)| self.draws(**key))
             .map(|(_, r)| r)
+    }
+
+    fn draws(&self, key: Key) -> bool {
+        self.residents.contains_key(&key) && self.shown.as_ref().is_none_or(|s| s.contains(&key))
     }
 
     fn bytes(&self) -> u64 {

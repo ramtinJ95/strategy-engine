@@ -901,6 +901,20 @@ fn overlays_on_a_raised_road_sit_on_its_painted_ground() {
             "{picked}"
         );
     }
+    // Level ground is the datum plane, as in the resident pick; a page
+    // that is not loaded gives no point.
+    for (at, loaded) in [(DVec2::new(5., -60.), true), (DVec2::new(0., 170.), false)] {
+        let camera = crate::Camera {
+            target: at.as_vec2().to_array(),
+            ..camera
+        };
+        let pixel = camera.project(at.extend(0.).xzy().as_vec3()).as_dvec2();
+        let picked = s.cache.ground_pick(camera, pixel);
+        assert_eq!(picked.is_some(), loaded, "{at}");
+        if let Some(p) = picked {
+            assert!(p.y == 0. && DVec2::new(p.x, p.z).distance(at) < 0.05, "{p}");
+        }
+    }
 }
 
 #[test]

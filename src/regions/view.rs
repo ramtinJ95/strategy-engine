@@ -328,11 +328,19 @@ impl Cache {
         crate::render::pick_sites(sites, ray, cutaway).map(|(id, _)| id)
     }
 
-    /// The drawn ground under a pixel, on the same region lattices that
-    /// `ground_line` reads. No point where the ray meets no drawn page.
+    /// The drawn ground under a pixel, by the resident pick's rule: the
+    /// relief the ray meets first, else the level datum, which lattices
+    /// leave to the plane y = 0. Only a drawn page answers; elsewhere
+    /// there is no point rather than a guessed one.
     pub(crate) fn ground_pick(&self, camera: Camera, pixel: DVec2) -> Option<DVec3> {
         let ray = camera.ray(pixel, self.window.bounds);
-        self.ground_depth(ray).map(|t| ray.start + ray.delta * t)
+        if let Some(t) = self.ground_depth(ray) {
+            return Some(ray.start + ray.delta * t);
+        }
+        let p = ray.start + ray.delta * (-ray.start.y / ray.delta.y);
+        let key = super::owner(self.side, p.xz());
+        (super::check_point(self.side, p.xz()).is_ok() && self.window.draws(key))
+            .then_some(DVec3::new(p.x, 0., p.z))
     }
 
     fn ground_depth(&self, ray: crate::geometry::Cast) -> Option<f64> {
