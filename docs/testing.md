@@ -2181,6 +2181,9 @@ the raised ground. `pick`, `sweep` and `shelter` see the rendered faces,
 including the walls. A pick normally matches the `f32` mesh. Aim a
 pixel exactly at `top` on either side of the level lip or its far end
 and the pick keeps that exact point, unless something closer hides it.
+In the viewer, the `f32` camera can aim exactly at the rim only with
+exactly representable values; the editor drag preview and navigation
+zoom anchor use the same rule.
 After the first line of the scene, compare these two requests:
 
 ```jsonl

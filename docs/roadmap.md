@@ -454,7 +454,9 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Check [calm-reach reader bounds](../src/terrain/calm_reach.rs) with dry and wet (`Some(0.)`) readers: each vertex once, neither sentinel read (#193)
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
 - [x] [Walk a 2 m wide road onto a retained dry landing](testing.md#walk-onto-a-dry-landing); refuse cuts, buried plots and fill over 2 m (#203)
-- [x] Keep the [exact pixel aim on the rim of a level lip](testing.md#walk-onto-a-dry-landing) without picking through a nearer hill or landing
+- [x] Keep the [exact pixel aim on the rim of a level lip](testing.md#walk-onto-a-dry-landing) without picking through a nearer hill or landing (#226)
+- [ ] Pin unchanged `sweep` and `shelter` results when a cast ends exactly on the rim: catch `land_hit` treating `cast.start + cast.delta` as a camera aim
+- [ ] Test a steep taper hiding its own join from the toe side, alongside the nearer hill in `tests/relief/landing.rs`
 - [ ] Decide whether to accept a zero-height fill: it still blocks plots and roads across its sides
 - [ ] Bound per-tick sweep work: `Field::hit` tests every triangle of each fill whose envelope the cast reaches (about 2,400 for 16 × 64 m); `tile` scans up to all fills per face
 - [ ] (owner decision) Confirm the saved `fills` field and its limits, especially the 2 m minimum width, equal to the maximum walker width
