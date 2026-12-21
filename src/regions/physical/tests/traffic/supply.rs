@@ -126,9 +126,11 @@ fn moving_an_idle_door_keeps_the_load_and_rolls_back_an_island() {
     .unwrap();
 }
 
+// Use the open frontage for both spur tests. On the river pass the x=1
+// stroke hits the canopy setback before the connectivity check can run.
 #[test]
 fn detached_spur_cannot_take_an_idle_door() {
-    let pkg = Package::new(RIVER);
+    let pkg = Package::new(HIGHLANDS);
     let mut s = pkg.stream();
     let mut r = pkg.resident();
     let spur = json!({"op":"road","id":"spur","points":[[1,-7],[1,-5]]});
@@ -140,12 +142,12 @@ fn detached_spur_cannot_take_an_idle_door() {
 
 #[test]
 fn a_new_approach_must_keep_the_active_load_connected() {
-    let pkg = Package::new(RIVER);
+    let pkg = Package::new(HIGHLANDS);
     let mut s = pkg.stream();
     let mut r = pkg.resident();
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 40);
-    // The isolated stroke attracts the store's door but strands its grain.
+    // The isolated stroke attracts plot1's door but strands its grain.
     let island = json!({"op":"road","id":"spur","points":[[1,-7],[1,-5]]});
     let Reply::Road(no) = s.execute(action(island)).unwrap() else {
         unreachable!()
