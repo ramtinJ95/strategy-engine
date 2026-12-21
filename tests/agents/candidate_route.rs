@@ -63,6 +63,24 @@ fn committed(layout: &str, query: &str, status: &str) -> Value {
 }
 
 #[test]
+fn open_hall_preview_matches_the_accepted_edit_and_landmark_refusal() {
+    let mut query = parse(QUERIES.lines().nth(1).unwrap());
+    let hall = parse(include_str!("../../scenes/open-hall.jsonl"));
+    let mut edit = hall["plan"]["sites"]["hall"].clone();
+    edit["op"] = json!("site");
+    edit["id"] = json!("mill");
+    edit["center"] = json!([16, 0]);
+    query["edit"] = edit;
+    committed(map(), &query.to_string(), "routed");
+    query["edit"]["landmark"] = json!("sails");
+    let refused = committed(map(), &query.to_string(), "invalid_edit");
+    assert_eq!(
+        refused["error"],
+        "open roof requires a plain house without a landmark"
+    );
+}
+
+#[test]
 fn candidate_route_matches_committed_trips_and_refusals() {
     let [bridge, moved, shut, disconnected, invalid]: [&str; 5] =
         QUERIES.lines().collect::<Vec<_>>().try_into().unwrap();
