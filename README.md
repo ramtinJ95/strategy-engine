@@ -116,21 +116,20 @@ Open `--viewer scenes/highroad.json`. Select **bakery**, choose **To mill**,
 then **Send 50** and **P**. Watch the line compress on the approach to each
 turn and spread out again. The first walker arrives at tick 2,610, the last
 at 4,619. [Replay the traffic trial](docs/testing.md#queue-a-group) or
-[measure completed frames](docs/testing.md#measure-completed-viewer-frames).
+[inspect frame counters](docs/testing.md#read-frame-and-renderer-counters).
 
 ![A queue of 50 walkers taking the switchback](scenes/highroad.jpg)
 
 For a capacity test, open `--viewer scenes/avenues.jsonl`, choose
 **Frame sites** and press **P**. Watch 8,192 walkers depart on 64
 independent streets. **Home** zooms back in without pausing anyone.
-[Compare one worker with four](docs/testing.md#measure-thousands-of-walkers).
 
 ### See when work actually finishes
 
 Open `--viewer scenes/shift.jsonl` and press **P**. Twelve people take
 the stairs to the mill. At tick 1,800 everyone is inside but eight are
 still working. The last job finishes at 2,337.
-[Inspect a resident or benchmark 8,192 assignments](docs/testing.md#follow-individual-work-orders).
+[Inspect a resident's order](docs/testing.md#follow-individual-work-orders).
 
 In `--viewer scenes/shuttle.jsonl`, four carriers make three deliveries
 each. Press **P** and watch the red packs go up the stairs and the same
@@ -222,12 +221,12 @@ onto the road is rejected rather than moving the road.
 
 With **F4** open, compare the still view, a walk and a site drag. A cached
 view needs no settlement draws. Walking updates a small separate vertex
-buffer. Dragging updates nearby [site buffers](docs/testing.md#measure-the-static-mesh)
-and recalculates paths, without re-uploading unchanged terrain. The memory estimate covers the
-renderer resources listed in the testing guide, not total VRAM.
+buffer. Dragging updates nearby [site buffers](docs/testing.md#read-frame-and-renderer-counters)
+and recalculates paths, without re-uploading unchanged terrain. The memory
+estimate covers renderer resources, not total VRAM.
 
 On the town map, choose **Frame sites** and zoom back into one street.
-**Last mesh** compares how much [static geometry](docs/testing.md#compare-static-geometry-at-different-zoom-levels)
+**Last mesh** compares how much [static geometry](docs/testing.md#read-frame-and-renderer-counters)
 the camera and shadow passes submit. An offscreen roof can still shade the road.
 
 Use the site list and **Focus** to find a hidden building. **Reset layout**
