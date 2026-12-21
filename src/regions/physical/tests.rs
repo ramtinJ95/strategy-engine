@@ -152,7 +152,8 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
         // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
         // #88: level and support add 32 bytes per site; 64808 + 32 × 15 = 65288.
         // Rotors add 24 bytes per model; 65288 + 24 × 15 = 65648.
-        (2, 32, 65_648)
+        // A tower top adds 8 bytes per site; 65648 + 8 × 15 = 65768.
+        (2, 32, 65_768)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -818,7 +819,8 @@ fn revisits_pin_cache_and_work() {
         // #86: 4 + 6 cached models at peak; 63414 + 16 × 10 = 63574 bytes.
         // #88: level and support add 32 bytes per site; 63574 + 32 × 10 = 63894.
         // Rotors add 24 bytes per model; 63894 + 24 × 10 = 64134.
-        (12, 64_134, 527_216)
+        // A tower top adds 8 bytes per site; 64134 + 8 × 10 = 64214.
+        (12, 64_214, 527_216)
     );
 }
 

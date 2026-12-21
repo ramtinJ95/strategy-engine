@@ -93,6 +93,9 @@ pub struct RecipeWall {
     #[serde(default, skip_serializing_if = "KitName::is_default")]
     #[schemars(with = "Option<String>")]
     pub kit: KitName,
+    /// The tower's top; the kit's when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<crate::barrier::Top>,
     pub points: [[i32; 2]; 3],
     #[serde(
         default,
@@ -629,6 +632,7 @@ impl Recipe {
                 points: wall.points,
                 openings: wall.openings.to_vec(),
                 kit: wall.kit.name().into(),
+                top: wall.top,
             })?;
         }
         Ok(())
