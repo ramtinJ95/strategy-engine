@@ -138,13 +138,13 @@ fn main() -> io::Result<ExitCode> {
                     return reason.into();
                 }
                 if line.trim_start().starts_with('[') {
-                    return resident_query_error(line, e, navigation);
+                    return query_error(line, e, navigation);
                 }
                 let Ok(tag) = serde_json::from_str::<Operation>(line) else {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
-                    "fingerprint" | "custody_trace" => resident_query_error(line, e, navigation),
+                    "fingerprint" | "custody_trace" => query_error(line, e, navigation),
                     _ => e.to_string(),
                 }
             })?;
@@ -391,9 +391,14 @@ fn main() -> io::Result<ExitCode> {
     })
 }
 
+#[cfg(any(feature = "viewer", test))]
+fn resident_query_error(line: &str, e: serde_json::Error) -> String {
+    query_error(line, e, false)
+}
+
 // Classify unsupported queries even when their arguments are wrong.
 // A navigation stream accepts custody, so preserve its own decode errors.
-fn resident_query_error(line: &str, e: serde_json::Error, navigation: bool) -> String {
+fn query_error(line: &str, e: serde_json::Error, navigation: bool) -> String {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
     // IgnoredAny skips JSON number, surrogate and depth checks. Walk the
@@ -512,8 +517,7 @@ fn action_stream<C: serde::de::DeserializeOwned>(
     mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
 ) -> io::Result<ExitCode> {
     lines(|line, out| {
-        let action =
-            serde_json::from_str(line).map_err(|e| resident_query_error(line, e, false))?;
+        let action = serde_json::from_str(line).map_err(|e| resident_query_error(line, e))?;
         send(action, out)
     })
 }
@@ -658,7 +662,7 @@ mod tests {
         let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
         LIVE.set(0);
         PEAK.set(0);
-        let reply = resident_query_error(line, error, false);
+        let reply = resident_query_error(line, error);
         let bytes = PEAK.get();
         eprintln!("{} input bytes, {bytes} peak additional bytes", line.len());
         assert_eq!(reply, expected);
@@ -773,7 +777,7 @@ mod tests {
             ),
         ] {
             let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-            assert_eq!(resident_query_error(line, error, false), expected, "{line}");
+            assert_eq!(resident_query_error(line, error), expected, "{line}");
         }
     }
 
@@ -788,7 +792,7 @@ mod tests {
         ] {
             let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
             let expected = error.to_string();
-            assert_eq!(resident_query_error(line, error, false), expected, "{line}");
+            assert_eq!(resident_query_error(line, error), expected, "{line}");
         }
     }
 }
