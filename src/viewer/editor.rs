@@ -439,6 +439,19 @@ fn wide_view_selects_the_same_roof_and_deck_point() {
                 editor.session.execute(command).unwrap_err(),
                 "camera size must be 64..2048 pixels per side"
             );
+            // Scene x = 2171.25, beyond the public limit. At 15/16
+            // width the ray is 14 m east of the target: x = 4 + 14.
+            let right = Camera {
+                target: [4., -3.],
+                ..camera
+            }
+            .resolve_view()
+            .unwrap();
+            editor.select(right, Vec2::new(w * 15. / 16., pixel.y));
+            assert_eq!(editor.error, None);
+            assert_eq!(editor.selected.as_deref(), Some("east"));
+            assert!(editor.dragging());
+            editor.finish(false);
         } else {
             assert!(matches!(editor.session.execute(command).unwrap(),
                 Reply::Pick { site: Some(id), part: Some(Part::Roof), .. } if id == "west"));

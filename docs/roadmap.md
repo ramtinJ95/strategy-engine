@@ -924,7 +924,8 @@ package without invalidating genuinely dry regions.
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
 - [ ] Match viewer and agent reports for the same save and camera stops
 - [x] Record bounded per-paint CPU samples from the viewer driver without changing replies (#102)
-- [ ] [Choose the offscreen viewer size](testing.md#drive-the-viewer-without-a-window) and check a 2560 × 1440 capture (in review: #184). Next: repeat the timing run on an idle reference Mac.
+- [x] [Choose the offscreen viewer size](testing.md#drive-the-viewer-without-a-window) and check a 2560 × 1440 capture (#184)
+- [ ] Repeat the 2560 × 1440 timing run on an idle reference Mac
 - [x] Record [caller time in accepted step batches](testing.md#record-cpu-work-per-paint) as a subset of each paint’s update time (#160)
 - [ ] In `profile_preserves_frames_captures_and_fingerprints`, check every real `Viewer::show` paint: `0 < step_ns <= update_ns` with ticks, `step_ns == 0` without. Resetting `step_ns` inside `show` or passing a throwaway recorder to `begin_frame` survives today.
 - [ ] Pin that `Recorder::step` reads no clock when recording is off, including no fallback to the wall clock

@@ -950,9 +950,9 @@ impl World {
         Ok(())
     }
 
-    // Navigation and public commands resolve their camera at different
-    // size limits. Use the actual image coordinates for both, without
-    // rounding a pointer or a viewport to a second grid.
+    // The camera must already be resolved: PickCamera::ray unwraps tilt.
+    // Navigation and public commands enforce different size limits, but
+    // both pick in actual image coordinates without rounding to a new grid.
     fn pick_resolved(
         &self,
         camera: PickCamera,
