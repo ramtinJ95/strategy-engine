@@ -783,19 +783,24 @@ fn terrace_rim_retry_joins_the_authored_spur() {
 #[test]
 fn terrace_rim_retry_only_shortens_a_visible_join_to_the_same_landing() {
     // At (-8,-9) the nearest portal (-5,-9) is forbidden. Project onto
-    // (-18,-9) + t(3,-9): t=1/3. The second segment ends closer but the
-    // line to it cuts the house. Reversing the stroke changes neither.
+    // (-13.25,-9.5) + t(0.25,-1): t=13/17. The last segment ends
+    // closer but the line to it cuts the house. Try both directions.
+    let join = [-13.25 + 0.25 * 13. / 17., -9.5 - 13. / 17.];
     for (stair, points, end) in [
         (
             -18,
-            json!([[-18, -9], [-15, -18], [-13, -14]]),
-            [-17., -12.],
+            json!([[-18, -9], [-13.25, -9.5], [-13, -10.5], [-12, -11]]),
+            join,
         ),
         (
             -18,
-            json!([[-13, -14], [-15, -18], [-18, -9]]),
-            [-17., -12.],
+            json!([[-12, -11], [-13, -10.5], [-13.25, -9.5], [-18, -9]]),
+            join,
         ),
+        // (-17,-12) would save only 10 - sqrt(90) m and leave
+        // sqrt(10) m to the stair. Not worth the extra walk.
+        (-18, json!([[-18, -9], [-15, -18], [-13, -14]]), [-18., -9.]),
+        (-18, json!([[-13, -14], [-15, -18], [-18, -9]]), [-18., -9.]),
         // A feeder can itself end at the forbidden portal. Recheck
         // the join, not just the legality of the authored stroke.
         (
@@ -842,6 +847,75 @@ fn terrace_rim_retry_does_not_strand_the_delivery_on_a_detached_spur() {
 }
 
 #[test]
+fn terrace_rim_retry_keeps_the_other_crate_on_the_way_to_the_stair() {
+    // At -18 the long feeder fails the walking bound. At -30 it fits:
+    // 31.5 m along f is less than twice (22 - hypot(3, 1.5)).
+    // Both shortcuts would miss d, the only way out for b.
+    for (stair, a_tick, b_tick) in [(-18, 986, 776), (-30, 1346, 1136)] {
+        let mut s = Session::default();
+        let mut map = automatic_shelf();
+        let plan = &mut map["plan"];
+        plan["terrace"]["stair_x"] = json!(stair);
+        plan["sites"] = json!({
+            "a":{"center":[-8,-12.25],"size":[2,2],"door":"south","door_angle":90},
+            "b":{"center":[-15,-12.25],"size":[2,2],"door":"south","door_angle":90},
+            "south":{"center":[stair,9],"size":[5,4],"door":"north","door_angle":90}
+        });
+        plan["roads"] = json!({
+            "d":{"level":"ground","points":[[-16,-9],[-14,-9]]},
+            "f":{"level":"ground","points":[[stair,-9],[stair,-16],[-11,-16],[-11,-10.5]]}
+        });
+        send(&mut s, map);
+        // Same stairs and door approaches as the 986-tick guide. Starting
+        // seven metres farther west saves b 210 ticks. Moving the stairs
+        // and destination 12 m west costs both carriers 360 ticks.
+        let walk = trip(json!({"between":{"from":"b","to":"south"}}), 0.8);
+        let b = super::stepped_forecast(&mut s, walk, 1400);
+        assert_eq!(b["tick"], b_tick);
+        let flows = ["a", "b"].map(
+            |from| json!({"from":from,"to":"south","count":1,"interval_ticks":24,"cargo":"crate"}),
+        );
+        send(&mut s, json!({"op":"traffic","flows":flows}));
+        let end = send(&mut s, json!({"op":"step","ticks":1400}));
+        assert_eq!(end["status"], "complete");
+        assert_eq!(end["agents"][0]["arrived_at"], a_tick);
+        assert_eq!(end["agents"][1]["arrived_at"], b_tick);
+    }
+}
+
+#[test]
+fn terrace_rim_retry_never_spends_more_walking_than_it_saves_in_road() {
+    // A U from the stair to x=-13 saves 5 m of road. Its two sides
+    // cost 5 m of extra walking at equality (150 more ticks), then
+    // 2 mm too much. A tall U must not impose a walk round the shelf.
+    for (z, x, tick) in [(-11.5, -13., 1136), (-11.501, -18., 986), (-39., -18., 986)] {
+        for reverse in [false, true] {
+            let mut s = Session::default();
+            let mut map = automatic_shelf();
+            let plan = &mut map["plan"];
+            plan["terrace"]["stair_x"] = json!(-18);
+            plan["sites"]["south"]["center"] = json!([-18, 9]);
+            let mut points = [[-18., -9.], [-18., z], [-13., z], [-13., -9.]];
+            if reverse {
+                points.reverse();
+            }
+            plan["roads"]["spur"] = json!({"level":"ground","points":points});
+            send(&mut s, map);
+            let view = send(&mut s, json!({"op":"inspect"}));
+            assert_eq!(
+                view["generated_roads"][1]["points"],
+                json!([[-8., -9.], [x, -9.]]),
+                "{points:?}"
+            );
+            let walk = trip(json!({"between":{"from":"shelf","to":"south"}}), 0.8);
+            let end = super::stepped_forecast(&mut s, walk, 1200);
+            assert_eq!(end["status"], "arrived");
+            assert_eq!(end["tick"], tick);
+        }
+    }
+}
+
+#[test]
 fn terrace_rim_retry_does_not_preempt_the_road_to_the_other_landing() {
     // At x=-7 the 7 m shortcut east runs along the rim. A 9 m road
     // from x=-15 to the stair wins before the 17 m retry. Promoting
@@ -862,6 +936,11 @@ fn terrace_rim_retry_does_not_preempt_the_road_to_the_other_landing() {
         plan["sites"][id] = json!({"center":[x,z],"size":[4,4],"door":"south","door_angle":90});
     }
     send(&mut s, map);
+    let view = send(&mut s, json!({"op":"inspect"}));
+    let roads = &view["generated_roads"];
+    assert_eq!(roads[0]["points"], json!([[-15., -9.], [-24., -9.]]));
+    assert_eq!(roads[1]["points"][0], json!([-7., -18.])); // back before shelf
+    assert_eq!(roads[2]["points"][0], json!([-7., -9.]));
     let walk = trip(json!({"between":{"from":"shelf","to":"far"}}), 0.6);
     let end = super::stepped_forecast(&mut s, walk, 600);
     assert_eq!(end["status"], "arrived");
@@ -884,6 +963,22 @@ fn terrace_rim_retry_checks_visibility_and_competes_at_its_real_length() {
         json!([
             {"level":"ground","points":[[-20.,7.75],[-20.,3.]]},
             {"level":"ground","points":[[-8.,-9.],[-20.,-9.]]}
+        ])
+    );
+
+    // With a spur already present at the time of rejection, the 4 m
+    // join would beat the 4.75 m southern road. Keep pricing the full
+    // 12 m until the retry wins, then build just its missing part.
+    send(
+        &mut s,
+        json!({"op":"road","id":"spur","level":"ground","points":[[-20,-9],[-12,-9]]}),
+    );
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"],
+        json!([
+            {"level":"ground","points":[[-20.,7.75],[-20.,3.]]},
+            {"level":"ground","points":[[-8.,-9.],[-12.,-9.]]}
         ])
     );
 

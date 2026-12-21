@@ -628,25 +628,171 @@ pub(super) fn generate(world: &World) -> Vec<Road> {
         .collect()
 }
 
-// A cheaper join must not strand the house on a detached road. For
-// each legal retry landing, mark same-level strokes touching it and
-// generated branches ending on those strokes, once in build order.
-// This is a sufficient proof, not another road graph search.
-fn mark_feeders(landing: DVec2, roads: &[&[DVec2]], authored: usize, linked: &mut Vec<bool>) {
-    let touches = |point, road: &[DVec2]| {
-        road.windows(2)
-            .any(|p| project(point, p).distance <= crate::network::EPS)
-    };
+// A witness along a single stroke, not a shortest-path search. Walk
+// to this offset, then follow earlier branches to the same landing.
+#[derive(Clone, Copy)]
+struct Feeder {
+    offset: f64,
+    onward: f64,
+}
+
+impl Feeder {
+    fn walk(self, from: f64) -> f64 {
+        (from - self.offset).abs() + self.onward
+    }
+}
+
+fn along(road: &[DVec2], point: DVec2) -> impl Iterator<Item = (Link, f64)> {
+    road.windows(2).scan(0., move |prefix, pair| {
+        let p = project(point, pair);
+        let at = *prefix + pair[0].distance(p.next);
+        *prefix += pair[0].distance(pair[1]);
+        Some((p, at))
+    })
+}
+
+fn contact(road: &[DVec2], point: DVec2) -> Option<f64> {
+    along(road, point).find_map(|(p, at)| (p.distance <= crate::network::EPS).then_some(at))
+}
+
+// Classify each earlier stroke once per landing, after any shortening.
+// Authored roads must touch the landing; a generated branch can end
+// on an earlier feeder. Don't chase arbitrary chains of pinned roads.
+fn mark_feeders(
+    landing: DVec2,
+    roads: &[&[DVec2]],
+    authored: usize,
+    linked: &mut Vec<Option<Feeder>>,
+) {
     for &road in &roads[linked.len()..] {
         #[cfg(test)]
         FEEDER_CHECKS.set(FEEDER_CHECKS.get() + 1);
-        let feeds = touches(landing, road)
-            || (linked.len() >= authored
-                && roads
+        let direct = contact(road, landing).map(|offset| Feeder { offset, onward: 0. });
+        let feeder = direct.or_else(|| {
+            if linked.len() < authored {
+                return None;
+            }
+            let end = *road.last().unwrap();
+            let onward = roads
+                .iter()
+                .zip(linked.iter())
+                .find_map(|(&parent, &feed)| Some(feed?.walk(contact(parent, end)?)))?;
+            let offset = road.windows(2).map(|p| p[0].distance(p[1])).sum();
+            Some(Feeder { offset, onward })
+        });
+        linked.push(feeder);
+    }
+}
+
+// connect() chooses the nearest visible projection when it can.
+// Keep every door on its old stroke or junction. If either approach
+// needs a detour, keep the full roads rather than run another search.
+fn same_approaches(world: &World, level: &str, old: &[&[DVec2]], new: &[&[DVec2]]) -> bool {
+    let graph = Visibility::new(world, SETBACK, 0., level);
+    world
+        .sites
+        .values()
+        .filter(|s| !s.disconnected && s.owner() == level)
+        .filter_map(|s| s.entrance())
+        .all(|(_, start)| {
+            let a = nearest(start, old).unwrap().next;
+            let b = nearest(start, new).unwrap().next;
+            !graph.blocked(start, a)
+                && !graph.blocked(start, b)
+                && old
                     .iter()
-                    .zip(linked.iter())
-                    .any(|(&other, &feeds)| feeds && touches(*road.last().unwrap(), other)));
-        linked.push(feeds);
+                    .zip(new)
+                    .any(|(r, s)| contact(r, a).is_some() && contact(s, b).is_some())
+        })
+}
+
+// Decide all full roads first: shortening a winning retry must not
+// change any later auction. Then substitute in build order, so only
+// earlier, already final strokes can serve as feeders.
+struct Retry {
+    index: usize,
+    portal: usize,
+    points: [DVec2; 2],
+}
+
+fn shorten_retries(
+    world: &World,
+    level: &str,
+    pinned: &[&[DVec2]],
+    authored: usize,
+    generated: &mut [Vec<DVec2>],
+    retries: &mut [Retry],
+    legal: impl Fn(DVec2, DVec2) -> bool,
+) {
+    if retries.is_empty() {
+        return;
+    }
+    let old: Vec<_> = pinned[..authored]
+        .iter()
+        .copied()
+        .chain(generated.iter().map(Vec::as_slice))
+        .chain(pinned[authored..].iter().copied())
+        .collect();
+    let mut roads = old.clone();
+    let mut feeders = BTreeMap::new();
+    let mut changed = false;
+    for retry in retries.iter_mut() {
+        let index = authored + retry.index;
+        let [start, landing] = retry.points;
+        let linked = feeders.entry(retry.portal).or_default();
+        mark_feeders(landing, &roads[..index], authored, linked);
+        let direct = start.distance(landing);
+        let mut price = direct;
+        let mut end = landing;
+        for (&road, &feed) in roads.iter().zip(linked.iter()) {
+            let Some(feed) = feed else { continue };
+            for (p, at) in along(road, start) {
+                // join + onward - direct <= direct - join.
+                if p.distance < price
+                    && feed.walk(at) <= 2. * (direct - p.distance)
+                    && legal(start, p.next)
+                {
+                    price = p.distance;
+                    end = p.next;
+                }
+            }
+        }
+        if price == direct {
+            continue;
+        }
+        // Keep incidental junctions, including with roads built later.
+        // Overlapping bounds err on the side of keeping a full retry.
+        let bounds = Bounds::segment(start, landing).expanded(crate::network::EPS);
+        let at_risk = |road: &[DVec2]| {
+            road.windows(2)
+                .any(|p| bounds.overlaps(Bounds::segment(p[0], p[1])))
+                && contact(road, landing).is_none()
+                && contact(road, start).is_none()
+        };
+        let loses_crossing = if level == GROUND {
+            world.terrace.is_some_and(|t| at_risk(&t.landings()))
+                || world
+                    .spans
+                    .keys()
+                    .any(|id| at_risk(&world.spans.links(id).ground))
+        } else {
+            at_risk(&world.spans.links(level).upper)
+        };
+        let loses_road = roads
+            .iter()
+            .enumerate()
+            .any(|(j, r)| j != index && !matches!(linked.get(j), Some(Some(_))) && at_risk(r));
+        if loses_crossing || loses_road {
+            continue;
+        }
+        retry.points[1] = end;
+        roads[index] = &retry.points;
+        changed = true;
+    }
+    if changed && same_approaches(world, level, &old, &roads) {
+        for retry in retries {
+            generated[retry.index][1] = retry.points[1];
+        }
     }
 }
 
@@ -699,28 +845,9 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
     }
     let mut paths: Vec<Option<Connection>> = (0..anchors.len()).map(|_| None).collect();
 
-    let mut feeders = BTreeMap::new();
+    let mut retries = Vec::new();
     let legal =
         |start, end| !graph.blocked(start, end) && world.rim_conflict(&[start, end]).is_none();
-    let mut shorten = |portal: usize, start: DVec2, roads: &[&[DVec2]]| {
-        let mut end = portals[portal][0];
-        let linked = feeders.entry(portal).or_default();
-        mark_feeders(end, roads, authored, linked);
-        let mut price = start.distance(end);
-        for (&road, &feeds) in roads.iter().zip(linked.iter()) {
-            if !feeds {
-                continue;
-            }
-            for pair in road.windows(2) {
-                let p = project(start, pair);
-                if p.distance < price && legal(start, p.next) {
-                    price = p.distance;
-                    end = p.next;
-                }
-            }
-        }
-        end
-    };
 
     'build: while !pending.is_empty() {
         let roads: Vec<_> = pinned[..authored]
@@ -760,9 +887,13 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
                     // Price the full route to the landing until it wins.
                     // Promoting a short join sooner can divert a different
                     // house away from its only connection to another landing.
-                    let strokes = &roads[..authored + generated.len()];
-                    let end = shorten(portal, start, strokes);
-                    break vec![start, end];
+                    let points = [start, portals[portal][0]];
+                    retries.push(Retry {
+                        index: generated.len(),
+                        portal,
+                        points,
+                    });
+                    break points.to_vec();
                 }
             };
             if world.rim_conflict(&road).is_none() {
@@ -804,6 +935,15 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         pending = BinaryHeap::from(keys);
         generated.push(road);
     }
+    shorten_retries(
+        world,
+        level,
+        &pinned,
+        authored,
+        &mut generated,
+        &mut retries,
+        legal,
+    );
     generated
 }
 
@@ -1041,6 +1181,8 @@ fn projections(from: DVec2, roads: &[&[DVec2]]) -> impl Iterator<Item = Link> {
 }
 
 fn project(from: DVec2, pair: &[DVec2]) -> Link {
+    #[cfg(test)]
+    PROJECTIONS.set(PROJECTIONS.get() + 1);
     let delta = pair[1] - pair[0];
     let t = if delta == DVec2::ZERO {
         0.
@@ -1102,6 +1244,7 @@ thread_local! {
     static ROUTERS: Cell<usize> = const { Cell::new(0) };
     static SOLVES: Cell<usize> = const { Cell::new(0) };
     static FEEDER_CHECKS: Cell<usize> = const { Cell::new(0) };
+    static PROJECTIONS: Cell<usize> = const { Cell::new(0) };
 }
 
 #[test]
@@ -1121,7 +1264,7 @@ fn rim_retries_share_the_unchanged_road_set() {
     plan.roads.clear();
     plan.sites.clear();
     plan.spans.get_mut("pass").unwrap().north_terrace_x = Some(-5.);
-    for (stair, width, starts, expected, max_solves, feeder_checks) in [
+    for (stair, width, starts, expected, max_solves, feeder_checks, max_projections) in [
         (
             -146.,
             4.,
@@ -1141,6 +1284,7 @@ fn rim_retries_share_the_unchanged_road_set() {
             ][..],
             10,    // Eight first attempts and two shorter joins.
             1..=7, // One landing: classify each earlier stroke at most once.
+            467,   // Including feeder walks and both doorstep projections.
         ),
         // At x=-9 the new road and the rejected portal are both 4 m
         // away. Generated roads precede portals, so the retry must expire.
@@ -1151,6 +1295,7 @@ fn rim_retries_share_the_unchanged_road_set() {
             &[[-13., -19.], [-9., -13.]][..],
             3,
             0..=0, // A new primary, not a shortened retry.
+            32,
         ),
     ] {
         let mut plan = plan.clone();
@@ -1165,6 +1310,7 @@ fn rim_retries_share_the_unchanged_road_set() {
         ROUTERS.set(0);
         SOLVES.set(0);
         FEEDER_CHECKS.set(0);
+        PROJECTIONS.set(0);
         let roads = generate_on(&session.world, GROUND);
         assert_eq!(roads.len(), expected.len());
         for (road, pair) in roads.iter().zip(expected) {
@@ -1172,13 +1318,15 @@ fn rim_retries_share_the_unchanged_road_set() {
         }
         let (routers, solves) = (ROUTERS.get(), SOLVES.get());
         let checks = FEEDER_CHECKS.get();
+        let projections = PROJECTIONS.get();
         eprintln!(
-            "{} starts: {routers} routers, {solves} solves, {checks} feeder checks",
+            "{} starts: {routers} routers, {solves} solves, {checks} feeder checks, {projections} projections",
             starts.len()
         );
         assert!((1..=roads.len()).contains(&routers), "{routers} routers");
         assert!((1..=max_solves).contains(&solves), "{solves} solves");
         assert!(feeder_checks.contains(&checks), "{checks} feeder checks");
+        assert!(projections <= max_projections, "{projections} projections");
     }
 }
 
