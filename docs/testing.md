@@ -35,6 +35,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `vary` | Reroll one building or prop using `id` and `seed`, preserving its parcel. |
 | `map` | Replace the entire layout with a validated `plan`. Any failure rejects the whole edit. |
 | `set_time` | Set [resident time](#set-resident-time) by `minute` (0–1439), without advancing or clearing a trial. |
+| `set_weather` | Replace a [resident preset](#set-a-resident-weather-preset) without advancing or clearing a trial. |
 | `relief` | Rebake the [hills](#inspect-a-generated-pass) from `plan` and reseat props without rescattering them. |
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Segments must be ≥1 cm. Name the `level` at a [crossing](#put-two-roads-through-the-same-vertex). |
@@ -482,7 +483,7 @@ version 3 checkpoint in the same journal row. Saves are exact-build only:
 versions 1 and 2 are refused, not migrated. A different build can fail
 the manifest check first. Both `traffic` and `supply` support checkpoints
 from tick zero, including [holds, diversions and personal work](#resume-a-held-detour-and-personal-work).
-Solo travel, daylight changes and distance tracking are refused, not silently
+Solo travel, `set_time`, `set_weather` and distance tracking are refused, not silently
 saved as replay. The ordered flows identify the routes to rebuild.
 The engine restores each resident by slot, checks lane, release, position,
 waypoint and level against the route and elapsed movement time, rebuilds
@@ -504,6 +505,16 @@ at their widest, even mutually exclusive ones (9,500,214 bytes on 64-bit
 targets). It also checks 128 detours, the most that 256 orders can set
 with a hold before each diversion. Oversized blobs are refused before
 decoding. The journal limits still apply; this does not compact history.
+
+The default debug suite opens the same 8,192-walker Avenues checkpoint
+in separate one- and four-worker processes. At ticks 128 and 256 it
+compares full traffic replies and fingerprints with uninterrupted play.
+It checks each process's worker limit separately, not how many workers
+happened to run on the last tick. To repeat just that comparison:
+
+```sh
+cargo test --locked --test agents avenues_checkpoint_forks_match_uninterrupted_play_on_one_and_four_workers
+```
 
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with
@@ -2159,6 +2170,26 @@ the thread and the bay (both 0.802 m, no current at the far shore), then
 the channel below the sill (−0.298 m). The last two replies include
 overhead and low-angle PNGs; omit the filter to keep the image data.
 
+#### Refit a tight section on the last reference profile
+
+Can the spring serve both low and high releases without moving it?
+Run these lines through `target/release/strategy-engine`:
+
+```jsonl
+{"op":"map","plan":{"sites":{},"relief":{"seed":38,"side":192,"peak":14,"half_pass":10},"hydrology":{"spillway":{"id":1,"at":[72,40],"release_lps":1450},"runoff_mm_day":20}}}
+{"op":"water","at":[72,40]}
+{"op":"hydrology","plan":{"spillway":{"id":1,"at":[72,40],"release_lps":50},"runoff_mm_day":20}}
+{"op":"water","at":[72,40]}
+{"op":"hydrology","plan":{"spillway":{"id":1,"at":[72,40],"release_lps":8000},"runoff_mm_day":20}}
+{"op":"water","at":[72,40]}
+```
+
+The reference now fits. The three spring discharges round to 1,450, 50
+and 8,000 L/s. Low flow keeps the original bed and about 0.476 m depth,
+but the current slows. High flow fits a deeper bed, about 1.869 m here.
+This is not a blanket override: at seed 102, `[-72,20]`, the 8,000 L/s
+edit still fails near `[-77,29]` and leaves the previous flow in place.
+
 #### Where the river goes
 
 A priority flood on the 4 m grid finds an outlet and sums upstream
@@ -2178,9 +2209,11 @@ lake profiles before any drainage cut. Classify each flat once from
 submerged stations and submerged native samples within 2 m.
 Flood connected low ground beyond the usual channel
 width, then carry flow over the sill. The spillway is not a dam: backwater
-cannot rise to the source ground level. Try at most eight full profiles
-with different outlet cuts, smoothing and incision. This is a steady
-model, not erosion, a filling simulation or a viewer slider.
+cannot rise to the source ground level. Try at most eight profiles
+with different outlet cuts, smoothing and incision. The last reference
+profile can [refit one tight section](hydrology.md#over-rejected-channels)
+within its remaining budget. This is a steady model, not erosion, a
+filling simulation or a viewer slider.
 
 The closest bend may not feed a bay. Carry the saddle's stage across
 submerged ground from the level reach. Do not steal a different reach's
@@ -2608,6 +2641,26 @@ Expect one point on `pass`, none on `ground`. Raw nodes / directed arcs
 are 10 / 26 on highlands, 26 / 86 on town, 128 / 128 on avenues and
 24 / 84 on the layered ridge. Coincident endpoints count separately.
 
+Measure the [readiness layout](../scenes/readiness.jsonl) before graph
+allocation with `cargo test --locked --lib network::preflight -- --nocapture`.
+Of 720 points, 45 belong to 16 roads. The other 675 belong to 225 door
+approaches; attaching just the queried pair keeps unrelated doors from
+changing the route. Including the two ridge strokes gives 31 segments,
+56 overlapping bounding-box pairs, 72 endpoint contacts and no same-level
+interior crossings. Expect 62 nodes, 134 cuts and 206 directed arcs.
+
+On a 64-bit build, 24,552 bytes is an upper bound on cumulative heap
+requests during graph construction, not a measured peak or a package size.
+It includes the spatial index, temporary arrays, cut sorting and adjacency
+growth; it excludes decoded inputs, door paths and later route searches.
+The 280-stroke fan has a 10,466,352-byte bound and fails a 4 MiB allowance
+without allocating. These are graph tests, not authored package support.
+Navigation v1 still applies its 32-point, four-path and 4 MiB header checks
+first. With `p` points there are at most `p − 1` segments, so the bound
+stays below `2048 × p²` bytes (at most 333,264 versus 2,097,152 at 31
+segments) and a valid v1 package cannot trigger `navigation graph requires ...`.
+Resident maps retain the indexed build and the million-overlap ceiling.
+
 Bake keyed Highlands navigation and require it on open:
 
 ```sh
@@ -2754,8 +2807,9 @@ Expect `moving` at tick 0, `[1,1.1200000071525573,0]` on the seam at
 tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
 focus, no resident regions and zero uploads.
 
-Without `--navigation`, the refusals are `travel requires --regions --navigation`
-and `step requires --regions --navigation`. For any unknown streamed `op`,
+Without `--navigation`, expect `travel requires --regions --navigation`,
+`step requires --regions --navigation`, `traffic requires --regions --navigation`
+and `clear_motion requires --regions --navigation`. For any unknown streamed `op`,
 the `unknown variant ..., expected one of ...` error lists `travel`, `step`,
 `traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census` and
 `clear_motion` among the accepted operations.
@@ -2806,14 +2860,14 @@ with three arrivals at tick 922. The plots remain unloaded. Change
 As in resident `traffic`, an occupied space makes a walker wait; there are
 no supply grants to keep the whole pass clear.
 
-`traffic` replaces a solo or traffic trial only after every outbound and
+`traffic` replaces the current trial only after every outbound and
 return leg is ready. `step`, `step_census`, `census`, `resident`,
 `lane_distance` (single trips only), convoy hold/release and `clear_motion`
 work as in the resident session. `avoid` needs an authored-road snapshot
-and returns `avoid not supported on a streamed session yet`. Supply,
-`fingerprint`, `custody_trace`, `candidate_route` and `candidate_impact`
-still require a resident session. Worker counts
-in a parallel census are scheduler telemetry, not replay state.
+and returns `avoid not supported on a streamed session yet`. The whole-plan
+`fingerprint`, `candidate_route` and `candidate_impact` still require a
+resident session. Worker counts in a parallel census are scheduler telemetry,
+not replay state.
 
 The [forecast limits](#forecast-a-crossing-without-loading-the-view) apply
 once per setup, **not per lane**: 16,384 page visits, 4,096 contacts and
@@ -2826,8 +2880,56 @@ bounds exclude the resident engine’s lane, agent and grid storage (up to
 until it succeeds.
 
 One 512-byte mask guards the union of all lane dependencies, even during
-holds and return trips. Conflicting saves fail as for a solo walk. Disjoint
-saves leave the trial running. Ticks allocate no memory and read no pages.
+holds and return trips. While the trial is moving, conflicting saves fail
+as for a solo walk and disjoint saves leave it running. Once a supply trial
+is in shortage, stalled or complete, any successful save clears it, just as
+in a resident session. Ticks allocate no memory and read no pages.
+
+### Deliver stock across an unloaded pass
+
+Use the same unedited four-home `pass.sqlite`. Two crews leave opposite
+ends of the pass. One carries ore to a mill at `plot2`; the other needs
+the same road to deliver coal. No `focus` or `settle` is required.
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" < tests/terrain/pass-supply.jsonl
+```
+
+At tick 270 the ore is crossing the seam, not yet in the mill. The coal
+is reserved at `plot3` while its crew yields. Read `custody_trace` to see
+both tickets. The mill receives the ore at 540, starts work at 541 and
+finishes one bar at 561. The coal reaches `plot4` at 1,081. Both crews
+are home at 2,164. `supply_plan` now shows one bar at `plot2` and one
+coal at `plot4`. Set `right_of_way` to `false` in the plan to see both
+carriers stall at tick 258 before either delivery.
+
+`supply` prepares every loaded trip and empty return, including requests
+waiting for stock. It checks each production building on its own simulation
+page and guards that page against saves even when no carrier visits it.
+`restock`, `reorder`, `supply_plan` and `custody_trace` use the resident
+[stock rules](#dispatch-from-finite-stock). Replacing a trial starts a
+new custody log. Evicting a region does not.
+
+Without `--navigation`, `supply`, `restock`, `reorder` and `supply_plan`
+each report `<op> requires --regions --navigation`. For compatibility,
+`custody_trace` still reports
+`custody trace unsupported outside a resident session` in that mode.
+With navigation, malformed custody requests keep the streamed decoder’s error.
+
+The traffic budgets above cover the whole plan, including stations. Each
+distinct directed endpoint pair needs two profiles: loaded outbound and
+empty return. At most eight pairs fit. A ninth fails with
+`traffic exceeds shared profile budget`; too many page visits fail with
+`forecast exceeds page budget`.
+
+The plan-size checks run before any page read. More than 1 MiB of decoded
+plan storage fails with `supply exceeds setup work budget`. A bad goods ID,
+missing crew or invalid station input count can fail after earlier reads.
+The resident limits on crews, requests, stock bins, production and custody
+history still apply. The optional `track_distance` and `surface_distance`
+commands remain resident-only.
+The tests reconstruct the baked plan separately to compare all nine
+fingerprint sections; the streamed session never loads a whole plan.
 
 ## Cross a terrace
 
@@ -3571,6 +3673,56 @@ while submitting commands: a PNG reply can exceed the OS pipe buffer.
 Only capture opens a graphics device. An unavailable adapter is an error,
 not an empty picture. In Rust, use `Session::execute` for commands and
 `session.world.snapshot()` for a GPU-independent layout.
+
+### Set a resident weather preset
+
+Can a delivery keep its place when the wind and rain settings change?
+Start with a calm, dry preset, then replace it at tick 43.
+
+```sh
+{
+  head -1 scenes/production.jsonl | jq -c '.plan.environment.weather={seed:0,wind_cm_s:[0,0],rain_permille:0}'
+  tail -n +2 scenes/production.jsonl
+  echo '{"op":"step","ticks":43}'
+  echo '{"op":"fingerprint"}'
+  echo '{"op":"set_weather","weather":{"seed":7,"wind_cm_s":[-800,800],"rain_permille":1000}}'
+  echo '{"op":"fingerprint"}'
+  echo '{"op":"inspect"}'
+  echo '{"op":"step","ticks":1}'
+} | target/release/strategy-engine | jq -s '
+  [.[] | select(.result=="fingerprint")] as [$a,$b] |
+  [$a.tick,$b.tick,($a.sections.plan!=$b.sections.plan),
+   (($a.sections|del(.plan))==($b.sections|del(.plan))),
+   .[-2].environment.weather,.[-1].tick]'
+```
+
+Expect `43, 43, true, true`, the new preset and `44`. Only the `plan`
+section and combined fingerprint change. No time passes during the edit.
+
+Opt in with a complete `environment.weather` object. `wind_cm_s` is
+`[east,south]` in centimetres per second, each integer from −800 to 800.
+`rain_permille` is an integer from 0 to 1000. `seed` is a required unsigned
+32-bit integer reserved for later variation; nothing samples it yet.
+There is no weather clock. These static settings do not yet affect
+pictures, sound, movement, shelter, river flow or the
+[host rain fixture](#sample-vertical-rain-at-a-cutaway).
+
+`set_weather` replaces all three fields or refuses the entire edit. On a
+map without a preset it returns `set_weather requires a map with environment.weather`.
+Zero wind and zero rain still count as configured. Re-sending the inspected
+plan as `map` keeps the preset. `reset`, `generate` and a new map without it
+return to unconfigured weather. Omit the field rather than passing `null`.
+`--regions` rejects resident `map` and `set_weather` commands. `--drive` has
+its own action set and rejects both commands on every input, including
+resident scenes.
+
+The saved form (field names, units and the `weather.v1` suffix) is
+provisional pending owner confirmation.
+Fingerprint v2 appends the length-prefixed label `weather.v1` after the
+plan's site-level pairs, then seed (u32), east and south (i16 each) and rain
+(u16), all little-endian. Unconfigured plans append no bytes. The command
+and journal schemas gain `weather` and `set_weather`; unknown operations
+and unknown environment fields now list the additional names.
 
 ### Set resident time
 
@@ -5480,9 +5632,9 @@ a checkpoint, slot, restore or rewind.
   authored plan separately. A replay requires its fingerprint and the exact
   executable, not the original process, worker count or live trial.
 - `export_journal` returns the accepted initializer, then numbered `convoy`,
-  `reorder`, `restock`, `set_time` and `track_distance` orders.
+  `reorder`, `restock`, `set_time`, `set_weather` and `track_distance` orders.
   Replay on the **initial** plan:
-  a daylight change updates later plan checks, not the starting identity.
+  time and weather edits update later plan checks, not the starting identity.
   The cursor is `(epoch, tick, last_applied_seq)`.
   Movement at a tick finishes **before** its orders. At 360 the hold is
   sequence 1 and the release is 2. At 9,840 the checks before and after

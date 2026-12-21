@@ -72,6 +72,44 @@ fn terrace_attachment_precedes_span_orientation() {
 }
 
 #[test]
+fn weather_suffix_follows_level_pairs_only_when_configured() {
+    let line = include_str!("../../scenes/stacked-props.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let crate::Command::Map { mut plan } = serde_json::from_str(line).unwrap() else {
+        unreachable!()
+    };
+    let expected = || {
+        let mut section = Section::new("plan");
+        plan.feed(&mut section);
+        for name in ["beside", "ground", "high", "pass", "low", "ground"] {
+            name.feed(&mut section);
+        }
+        section
+    };
+    let plain = expected().finish();
+    let mut configured = expected();
+    // Framed ASCII label, seed 0x12345678, X = -800, Z = 799, rain = 1000.
+    configured
+        .1
+        .update(b"\x0a\0\0\0\0\0\0\0weather.v1\x78\x56\x34\x12\xe0\xfc\x1f\x03\xe8\x03");
+    let mut s = Session::default();
+    s.execute(crate::Command::Map { plan: plan.clone() })
+        .unwrap();
+    assert_eq!(Section::resolved_plan(&plan).finish(), plain);
+    assert_eq!(Section::plan(&s.world).finish(), plain);
+    plan.environment = serde_json::from_str(
+        r#"{"weather":{"seed":305419896,"wind_cm_s":[-800,799],"rain_permille":1000}}"#,
+    )
+    .unwrap();
+    let digest = configured.finish();
+    assert_eq!(Section::resolved_plan(&plan).finish(), digest);
+    s.execute(crate::Command::Map { plan }).unwrap();
+    assert_eq!(Section::plan(&s.world).finish(), digest);
+}
+
+#[test]
 fn open_hall_appends_one_roof_tag() {
     assert_eq!(
         encode!(Roof::Gable, Roof::Hip, Roof::Open),

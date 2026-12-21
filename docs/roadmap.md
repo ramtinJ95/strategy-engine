@@ -258,7 +258,8 @@ The survey is read-only. Walkers cannot cross the channel.
 An opt-in Highlands package can return an itinerary before the camera
 loads either endpoint. The itinerary alone does not check clearance.
 Solo walks and traffic lanes check the route once. A held shuttle and
-opposing walkers can finish with the camera elsewhere.
+opposing walkers can finish with the camera elsewhere. Delivery crews
+keep their cargo and right of way when both endpoints leave the view.
 
 At a region edge, walk on the deck and query flow beneath it at the same
 point. The pass still assumes dry, level ground at zero.
@@ -298,6 +299,10 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
 - [x] Bake and reopen [keyed Highlands navigation](testing.md#compare-resident-and-streamed-routes) (#81)
+- [x] Bound [keyed graph construction](testing.md#compare-resident-and-streamed-routes) before allocation (#188); next, round-trip authored roads and door paths without changing route order
+- [ ] Test the spatial index charge independently of the 64-bit byte pins in `network::preflight` (G2)
+- [ ] Check arithmetic in `Counts::bytes` before a future format can exceed the 32-bit range
+- [ ] Pin the explicit reserve in `push_id` even when standard vector growth gives the same result
 - [x] Pin the `sites.plan` type guard even though a missing site and a wrong-type plan both return `missing navigation site` (#154)
 - [ ] `navigation_site_plan_filters_blob_before_lookup` relies on the owner-cover check running after the `nav_lines` loop: if cover were checked first the duplicate would give the same message without reaching the `sites.plan` type guard
 - [ ] Compare `navigation.recipe` with `source.recipe` under `COLLATE BINARY`
@@ -335,7 +340,6 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Make adding an `Action` variant without updating the streamed `Operation` decoder a compile-time error
 - [ ] State the 64-byte ID and 2..4,096 point limits for `forecast.route` in `--regions --schema`
 - [ ] Test or remove the early revision check in `Forecast::run`: `Simulation::page` cannot catch a stale forecast rejected before the first page read
-- [ ] Explain why `supply` needs a resident session instead of returning an unknown variant from the streamed decoder
 - [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
 - [ ] Name a test in `tests/cross_region_routes.rs` so the `forecast` filter runs the streamed comparison
 - [ ] Include the `Motion` reply definition in `--regions --schema`
@@ -343,15 +347,20 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Test that a failed save after arrival keeps the finished walk and a later successful save clears it (#177)
 - [x] Test that `step` refuses a `route` field in either field order (#177)
 - [ ] Decide whether `unexpected route outside forecast` should also name `travel`
-- [ ] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk. Stdin reaches the profile limit before the budgets and cannot supply a stale revision
+- [x] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk (#199). Stdin reaches the profile limit before the budgets and cannot supply a stale revision
 - [ ] Show that every generated building’s outward-swinging doors stay inside its baked navigation cover throughout opening
 - [x] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries (#177)
-- [ ] Add a cargo shuttle to `profiles_are_shared_and_rejection_is_atomic` so the return-leg width shows in the profile count (mutation Y6 is caught only by `tests/shuttle.rs`)
-- [ ] Send `avoid` to a streamed lane that is not held and pin which refusal comes first (Y8b survives)
+- [x] Add a cargo shuttle to `profiles_are_shared_and_rejection_is_atomic` so the return-leg width shows in the profile count (#192)
+- [x] Send `avoid` to a streamed lane that is not held and pin which refusal comes first (#192)
 - [ ] Test the page-budget, contact-budget and stale-revision refusals of streamed `traffic`
-- [ ] Extend the streamed zero-allocation test with hold, release and `step_census`
+- [x] Extend the streamed zero-allocation test with hold, release and `step_census` (#192)
 - [ ] Add `Traffic`, `Census` and `Resident` reply definitions to `--regions --schema`
-- [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `step_census`
+- [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `lane_distance`; name `step_census` rather than `step` in its refusal
+- [x] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial (#191)
+- [ ] Test `restock` and `reorder` with no trial and during a solo walk (Z7 survives)
+- [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
+- [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
+- [ ] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}`
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -411,6 +420,8 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Generate a bent deck road beside a deck-level boulder on a shoulder so `round_bends(world, GROUND, ..)` in `generate_on` fails a test (#122)
 - [ ] Read the cached `self.spans.links(id)` in `check_support` like `road_level` and `rim_conflict`, and expand the reservation as `Site::parcel(ROAD_RADIUS)` does (one ULP apart for non-dyadic sizes)
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
+- [x] [Reclaim 15 lake-free channels on the last reference profile](testing.md#refit-a-tight-section-on-the-last-reference-profile) without changing accepted courses (#174)
+- [ ] Consider guarding the last reference retry with `Bed::Channel` instead of a run-time assertion and finding the last profile with `enumerate()` instead of counting work attempts
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [x] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the wet-footprint test (#90)
 - [x] Sample the lattice directly in the remaining hydrology unit tests (varied shores, conservation, fitted profile, the ignored sweeps and the survey closures) and assert the frame bound there in release builds, where the lattice only debug-asserts (#98)
@@ -437,9 +448,8 @@ point. The pass still assumes dry, level ground at zero.
 **Next check:** fit the approaches to graded relief before carrying a road
 over water between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
-terrain. For streamed routes, compare stock and deliveries with the resident
-map while both endpoints are off camera. Then take a layered
-crossing across a region boundary without adding a junction. Phase 4 owns smoother
+terrain. For streamed routes, import a dry layered crossing and take it
+across a region boundary without adding a junction. Phase 4 owns smoother
 wet banks (interpolate the pigment, not the finish ID) and streaks that
 follow the current instead of the world axes.
 
@@ -486,10 +496,10 @@ or per contact, not by the steepest single segment touching a whole bay.
 Keep the settlement reach at or below 0.15 m/m. Site the bridge and
 mill on that reach, away from cascades.
 
-Reclaim [over-rejected channels and seven lost or smaller lakes](hydrology.md#over-rejected-channels).
-Zeroing dry corners reduces effective transport area and the bulk-speed
-seed can reject the resulting throat. Widen it in `Bank::capacity` or
-seed below the speed limit. Keep dry corners still.
+The [last-profile refit](hydrology.md#over-rejected-channels) recovers
+15 lake-free channels without changing accepted courses. Before retrying
+earlier profiles to restore the seven lost or smaller lakes, decide
+whether existing worlds can change on regeneration. Keep dry corners still.
 
 The river must also read as a river, not a canal. Check bends, downhill
 reaches and the length of impoundments, not just seam continuity.
@@ -555,6 +565,10 @@ A saved [open hall](testing.md#load-an-open-hall) admits vertical rain.
 A separate `shelter` probe with drift still hits the west wall.
 The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests
 vertical exposure only. It does not simulate weather.
+Resident plans can opt in to a [manual wind and rain preset](testing.md#set-a-resident-weather-preset).
+The settings survive delivery replay but do not yet affect the view or probes.
+There is no wind sampler yet. Once one exists, compare its output at the
+same accepted tick before and after a replay.
 
 **Next check:** repeat the CLI comparison of a lifted gable and an open
 hall in the viewer. Compare the [dusk colours](testing.md#preview-a-warmer-dusk)
@@ -621,6 +635,8 @@ Colour approval and the night navigation test remain open.
 - [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
 - [ ] `rain_sample` without the flag replies `requires --rain-fixture 0 or 1` on hosts that refuse the flag (`--support-fixture`, `--wear-fixture`, `--emission-fixture`, `--drive` on a `.sqlite`), and `rain_sample requires a resident scene` is unreachable from the CLI
 - [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
+- [ ] Before confirming the saved form, decide whether weather type errors should keep Serde's messages or use one range message per field, as `minute` does (owner decision)
+- [x] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock (#194)
 - [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
 - [ ] Show rain on the street but not under cover in matched night captures
 - [ ] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190)
@@ -897,19 +913,19 @@ package without invalidating genuinely dry regions.
 - [ ] Reseal a walking checkpoint as `Complete` with residents still en route and assert the status refusal
 - [x] [Resume a half-credited supply delivery without replaying the prefix](testing.md#resume-a-half-credited-supply-delivery) (#155)
 - [ ] Restore and step past 4,096 custody events without allocations and verify the wrapped ring's oldest index (resetting it to zero survives)
-- [ ] Count allocations after the second mid-trial supply restore, not just the first
+- [x] Count allocations after the second mid-trial supply restore, not just the first (#198)
 - [ ] Reject a wrong supply checkpoint status by name before the final clock fingerprint comparison
 - [ ] Report `unsupported checkpoint order` (not `walking`) for a tampered supply trace with a non-order event in `Trace::require_checkpoint`
 - [ ] Name the list in bounded decode errors for freight and custody lists instead of `journal entries`
 - [ ] Derive the slot limit test's `10_485_761` and `10485760` literals from `MAX_CHECKPOINT`, or say why they are a tripwire
-- [ ] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one
+- [x] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one (#198)
 - [x] [Resume a held detour, shift or shuttle at its checkpoint](testing.md#resume-a-held-detour-and-personal-work) (#175)
 - [ ] In `Checkpoint::apply`, reject a blocked detour or one that avoids an unused existing road (`same_path`) before the final `lanes` fingerprint
 - [ ] Limit the original-position exception to pre-fork ticks instead of relying on the `residents` fingerprint
-- [ ] Measure allocations across a resumed traffic shuttle turn (`trips > 1`)
-- [ ] Compare checkpoint forks with 1 and 4 workers on a scene with at least 2,048 agents
-- [ ] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg
-- [ ] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests
+- [x] Measure allocations across a resumed traffic shuttle turn (`trips > 1`) (#198)
+- [x] Compare checkpoint forks with 1 and 4 workers on a scene with at least 2,048 agents (#198)
+- [x] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg (#198)
+- [x] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests (#198)
 - [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart

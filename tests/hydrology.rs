@@ -282,6 +282,70 @@ fn rejected_changes_keep_world_and_trial() {
 }
 
 #[test]
+fn final_throats_preserve_the_live_map_and_walk_on_refusal() {
+    let map = |side, seed| {
+        json!({"op":"map","plan":{
+            "sites":{},"relief":{"seed":seed,"side":side,"peak":14,"half_pass":10}
+        }})
+    };
+    let plan = |at, q| {
+        json!({
+            "spillway":{"id":1,"at":at,"release_lps":q},"runoff_mm_day":20
+        })
+    };
+    let mut s = Session::default();
+    for (seed, at) in [(38, [72, 40]), (102, [-72, 20])] {
+        let mut wet = map(192, seed);
+        wet["plan"]["hydrology"] = plan(at, 1450);
+        send(&mut s, wet);
+        let probe = json!({"op":"water","at":at});
+        let reference = send(&mut s, probe.clone());
+        send(&mut s, map(192, seed));
+        for q in [1450, 50, 8000] {
+            let edit = json!({"op":"hydrology","plan":plan(at,q)});
+            if seed == 102 && q == 8000 {
+                let before = send(&mut s, json!({"op":"inspect"}));
+                let low = send(&mut s, probe.clone());
+                let trial = send(
+                    &mut s,
+                    json!({"op":"travel","route":{"points":[[0,0],[0,6]]},"speed":1,"width":0.5,"height":1.8}),
+                );
+                assert_eq!(
+                    reject(&mut s, edit),
+                    "spillway cannot sustain a descending channel: unconnected channel sections near [-77,29]"
+                );
+                assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
+                assert_eq!(send(&mut s, probe.clone()), low);
+                assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), trial);
+                continue;
+            }
+            send(&mut s, edit);
+            let water = send(&mut s, probe.clone());
+            assert!(water["depth"].as_f64().unwrap() > 0.);
+            assert!((water["discharge_lps"].as_f64().unwrap() - f64::from(q)).abs() < 0.01);
+            if q == 1450 {
+                assert_eq!(water, reference);
+            }
+        }
+    }
+
+    let mut blocked = map(384, 37);
+    send(&mut s, blocked.clone());
+    let spring = plan([-52, 0], 1450);
+    blocked["plan"]["hydrology"] = spring.clone();
+    for candidate in [blocked, json!({"op":"hydrology","plan":spring})] {
+        assert_eq!(
+            reject(&mut s, candidate),
+            "spillway cannot sustain a descending channel: section at [-46.00,-2.00] cannot carry release at 5 m/s"
+        );
+        assert_eq!(
+            send(&mut s, json!({"op":"water","at":[-52,0]}))["depth"],
+            0.
+        );
+    }
+}
+
+#[test]
 fn rejected_crest_cuts_keep_the_old_relief_and_live_walk() {
     for (seed, peak, at, release, runoff, reason) in [
         (8, 14, [24, 24], 1450, 20, "escape over the bank"),
