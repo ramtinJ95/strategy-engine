@@ -319,7 +319,8 @@ pub struct Site {
     /// Optional roof kit, for buildings at least 4 m on both sides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landmark: Option<Landmark>,
-    /// Resolved street kit. Requires a door, explicit heights and a 4 m minimum side.
+    /// Resolved street kit. Requires a door, wall height and a 4 m minimum side.
+    /// Supply roof_rise unless the roof is open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub construction: Option<Construction>,
     /// Outdoor assembly instead of a basin. Incompatible with a door.
@@ -353,7 +354,14 @@ impl Site {
         }
     }
 
+    fn open_roof(&self) -> bool {
+        self.construction.is_some_and(|c| c.roof == Roof::Open)
+    }
+
     pub fn rise(&self) -> f32 {
+        if self.open_roof() {
+            return 0.;
+        }
         // A landmark's ridge follows the facade through a quarter turn.
         let depth = match (self.landmark, self.door) {
             (Some(_), Some(Side::East | Side::West)) => self.size.x,
@@ -905,10 +913,13 @@ impl World {
         if id.is_some_and(|id| self.spans.contains_key(id)) {
             return Ok(());
         }
-        if let Some(id) = id
-            && self.sites.get(id).and_then(|s| s.door).is_none()
-        {
-            return Err(format!("cutaway requires a building: {id}"));
+        if let Some(id) = id {
+            let Some(site) = self.sites.get(id).filter(|s| s.door.is_some()) else {
+                return Err(format!("cutaway requires a building: {id}"));
+            };
+            if site.open_roof() {
+                return Err(format!("no roof to lift: {id}"));
+            }
         }
         Ok(())
     }

@@ -201,10 +201,15 @@ impl Editor {
     }
 
     pub fn toggle_roof(&mut self) {
-        self.cutaway = self
+        let next = self
             .selection()
             .filter(|(id, site)| site.door.is_some() && self.cutaway.as_deref() != Some(id))
-            .map(|(id, _)| id.to_owned());
+            .map(|(id, _)| id);
+        if let Err(error) = self.session.world.validate_cutaway(next) {
+            self.error = Some(error);
+            return;
+        }
+        self.cutaway = next.map(str::to_owned);
     }
 
     pub fn select(&mut self, camera: Camera, pixel: Vec2) {
