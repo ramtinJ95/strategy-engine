@@ -85,8 +85,61 @@ struct ErrorReply<'a> {
     error: &'a str,
 }
 
+#[cfg(feature = "viewer")]
+const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [--rain-fixture 0|1] [MAP.json|SCENE.jsonl|MAP.sqlite] (rain excludes .sqlite) or --drive --schema";
+
+// Keep the fixture in the host, not in a session that can be saved or restored.
+fn rain_fixture(args: &mut Vec<String>) -> Result<Option<bool>, &'static str> {
+    let Some(i) = args.iter().position(|s| s == "--rain-fixture") else {
+        return Ok(None);
+    };
+    let raining = match args.get(i + 1).map(String::as_str) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => return Err("--rain-fixture requires 0 or 1"),
+    };
+    let drive = args[..i] == ["--drive"] || args[..i] == ["--drive", "--compact"];
+    let allowed = match &args[i + 2..] {
+        [] => i == 0 || drive,
+        [scene] => drive && !scene.starts_with('-') && !scene.ends_with(".sqlite"),
+        _ => false,
+    };
+    if !allowed {
+        return Err("--rain-fixture is only for a standalone session or resident --drive");
+    }
+    args.drain(i..i + 2);
+    Ok(Some(raining))
+}
+
+// Try ordinary commands first: no second parse on the normal path and
+// no changes to either schema or to other malformed-command diagnostics.
+fn rain_query(
+    line: &str,
+    fixture: Option<bool>,
+    error: String,
+) -> Result<([f64; 3], bool), String> {
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+    enum Probe {
+        RainSample { at: [f64; 3] },
+    }
+    if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| tag.op == "rain_sample") {
+        return Err(error);
+    }
+    let raining = fixture.ok_or("rain_sample requires --rain-fixture 0 or 1")?;
+    let Probe::RainSample { at } = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    Ok((at, raining))
+}
+
 fn main() -> io::Result<ExitCode> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let rain = match rain_fixture(&mut args) {
+        Ok(rain) => rain,
+        Err(e) => {
+            eprintln!("{e}");
+            return Ok(ExitCode::from(2));
+        }
+    };
     if let [flag, options @ .., scene, file] = args.as_slice()
         && flag == "--bake-regions"
         && (options.is_empty() || options == ["--navigation"])
@@ -170,14 +223,23 @@ fn main() -> io::Result<ExitCode> {
             }
             [file] if !file.starts_with('-') => Some(std::path::Path::new(file)),
             _ => {
-                eprintln!(
-                    "usage: strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite] or --drive --schema"
-                );
+                eprintln!("usage: {DRIVE_USAGE}");
                 return Ok(ExitCode::from(2));
             }
         };
         let mut driver = Driver::new(path).map_err(io::Error::other)?;
-        return action_stream(|action, out| {
+        return lines(|line, out| {
+            let action = match serde_json::from_str(line) {
+                Ok(action) => action,
+                Err(error) => {
+                    let error = resident_query_error(line, error, false);
+                    let (at, raining) = rain_query(line, rain, error)?;
+                    return Ok(serde_json::to_writer(
+                        out,
+                        &driver.rain_sample(at, raining)?,
+                    ));
+                }
+            };
             let summary = compact && !matches!(action, Action::Inspect {});
             let reply = driver.execute(action)?;
             Ok(if summary && let Reply::Frame(frame) = &reply {
@@ -365,6 +427,7 @@ fn main() -> io::Result<ExitCode> {
     } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --support-fixture FILE.json");
+        eprintln!("       strategy-engine --rain-fixture 0|1");
         eprintln!("       strategy-engine --emission-fixture FILE.json");
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
@@ -378,14 +441,21 @@ fn main() -> io::Result<ExitCode> {
             "       strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
         );
         #[cfg(feature = "viewer")]
-        eprintln!(
-            "       strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite] or --drive --schema"
-        );
+        eprintln!("       {DRIVE_USAGE}");
         return Ok(ExitCode::from(2));
     }
 
     lines(|line, out| {
-        let cmd = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let cmd = match serde_json::from_str(line) {
+            Ok(cmd) => cmd,
+            Err(error) => {
+                let (at, raining) = rain_query(line, rain, error.to_string())?;
+                return Ok(serde_json::to_writer(
+                    out,
+                    &session.rain_sample(at, raining)?,
+                ));
+            }
+        };
         session
             .execute(cmd)
             .map(|reply| serde_json::to_writer(out, &reply))
@@ -514,17 +584,6 @@ fn resident_query_error(line: &str, e: serde_json::Error, streamed: bool) -> Str
         }
         _ => e.to_string(),
     }
-}
-
-#[cfg(feature = "viewer")]
-fn action_stream<C: serde::de::DeserializeOwned>(
-    mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
-) -> io::Result<ExitCode> {
-    lines(|line, out| {
-        let action =
-            serde_json::from_str(line).map_err(|e| resident_query_error(line, e, false))?;
-        send(action, out)
-    })
 }
 
 const LINE_LIMIT: usize = 2 << 20;

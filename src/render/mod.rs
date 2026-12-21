@@ -19,7 +19,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use buffers::Geometry;
 pub use buffers::StaticUpload;
 pub(crate) use buffers::{Page, RegionMeshes, Scene};
-pub use camera::Camera;
+pub use camera::{Camera, PickCamera};
 pub(crate) use emission::Emission;
 pub(crate) use mesh::Walker;
 use mesh::{BodyVertex, Mesh, Vertex};
