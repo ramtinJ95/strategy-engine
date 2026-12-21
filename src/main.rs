@@ -190,13 +190,15 @@ fn main() -> io::Result<ExitCode> {
                     return reason.into();
                 }
                 if line.trim_start().starts_with('[') {
-                    return resident_query_error(line, e);
+                    return resident_query_error(line, e, true);
                 }
                 let Ok(tag) = serde_json::from_str::<Operation>(line) else {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
-                    "fingerprint" | "custody_trace" => resident_query_error(line, e),
+                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact" => {
+                        resident_query_error(line, e, true)
+                    }
                     _ => e.to_string(),
                 }
             })?;
@@ -230,7 +232,7 @@ fn main() -> io::Result<ExitCode> {
             let action = match serde_json::from_str(line) {
                 Ok(action) => action,
                 Err(error) => {
-                    let error = resident_query_error(line, error);
+                    let error = resident_query_error(line, error, false);
                     let (at, raining) = rain_query(line, rain, error)?;
                     return Ok(serde_json::to_writer(
                         out,
@@ -462,7 +464,7 @@ fn main() -> io::Result<ExitCode> {
 
 // Only the survey and viewer lack resident queries. Identify the operation
 // even when its arguments are wrong, without changing resident diagnostics.
-fn resident_query_error(line: &str, e: serde_json::Error) -> String {
+fn resident_query_error(line: &str, e: serde_json::Error, streamed: bool) -> String {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
     // IgnoredAny skips JSON number, surrogate and depth checks. Walk the
@@ -531,6 +533,8 @@ fn resident_query_error(line: &str, e: serde_json::Error) -> String {
     enum Query {
         Fingerprint,
         CustodyTrace,
+        CandidateRoute,
+        CandidateImpact,
         #[serde(other)]
         Other,
     }
@@ -571,6 +575,12 @@ fn resident_query_error(line: &str, e: serde_json::Error) -> String {
         Ok(Some(Query::Fingerprint)) => "fingerprint unsupported outside a resident session".into(),
         Ok(Some(Query::CustodyTrace)) => {
             "custody trace unsupported outside a resident session".into()
+        }
+        Ok(Some(Query::CandidateRoute)) if streamed => {
+            "candidate route unsupported outside a resident session".into()
+        }
+        Ok(Some(Query::CandidateImpact)) if streamed => {
+            "candidate impact unsupported outside a resident session".into()
         }
         _ => e.to_string(),
     }
@@ -716,45 +726,53 @@ mod tests {
         let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
         LIVE.set(0);
         PEAK.set(0);
-        let reply = resident_query_error(line, error);
+        let reply = resident_query_error(line, error, true);
         let bytes = PEAK.get();
         eprintln!("{} input bytes, {bytes} peak additional bytes", line.len());
         assert_eq!(reply, expected);
         assert!(bytes < 4096, "query classification used {bytes} bytes");
     }
 
+    const QUERIES: [(&str, &str); 3] = [
+        (
+            "custody_trace",
+            "custody trace unsupported outside a resident session",
+        ),
+        (
+            "candidate_route",
+            "candidate route unsupported outside a resident session",
+        ),
+        (
+            "candidate_impact",
+            "candidate impact unsupported outside a resident session",
+        ),
+    ];
+
     #[test]
     fn resident_query_peak_array() {
-        let line = format!(r#"["custody_trace",{}1]"#, "1,".repeat(1_000_000));
-        check_peak(
-            &line,
-            "custody trace unsupported outside a resident session",
-        );
+        let items = "1,".repeat(1_000_000);
+        for (op, expected) in QUERIES {
+            check_peak(&format!(r#"["{op}",{items}1]"#), expected);
+        }
     }
 
     #[test]
     fn resident_query_peak_object_tag_last() {
-        let line = format!(
-            r#"{{"extra":[{}1],"op":"custody_trace"}}"#,
-            "1,".repeat(1_000_000)
-        );
-        check_peak(
-            &line,
-            "custody trace unsupported outside a resident session",
-        );
+        let items = "1,".repeat(1_000_000);
+        for (op, expected) in QUERIES {
+            check_peak(&format!(r#"{{"extra":[{items}1],"op":"{op}"}}"#), expected);
+        }
     }
 
     #[test]
     fn resident_query_peak_deep_nesting() {
-        let line = format!(
-            r#"["custody_trace",{}0{}]"#,
-            "[".repeat(1_000_000),
-            "]".repeat(1_000_000)
-        );
-        check_peak(
-            &line,
-            "invalid type: sequence, expected a streamed action at line 1 column 0",
-        );
+        let nested = format!("{}0{}", "[".repeat(1_000_000), "]".repeat(1_000_000));
+        for (op, _) in QUERIES {
+            check_peak(
+                &format!(r#"["{op}",{nested}]"#),
+                "invalid type: sequence, expected a streamed action at line 1 column 0",
+            );
+        }
     }
 
     #[test]
@@ -767,6 +785,8 @@ mod tests {
             (r#"{"op":"fingerprint","x":1e999}"#, OBJECT),
             (r#"{"op":"fingerprint","x":-1e400}"#, OBJECT),
             (r#"["custody_trace",1e999]"#, ARRAY),
+            (r#"["candidate_route",1e999]"#, ARRAY),
+            (r#"["candidate_impact","\ud800"]"#, ARRAY),
             (r#"{"op":"fingerprint","x":"\ud800"}"#, OBJECT),
             (r#"["fingerprint","\udc00x"]"#, ARRAY),
             (
@@ -831,7 +851,7 @@ mod tests {
             ),
         ] {
             let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-            assert_eq!(resident_query_error(line, error), expected, "{line}");
+            assert_eq!(resident_query_error(line, error, true), expected, "{line}");
         }
     }
 
@@ -839,6 +859,8 @@ mod tests {
     fn ambiguous_or_incomplete_queries_keep_the_decode_error() {
         for line in [
             r#"{"op":"fingerprint","op":"custody_trace"}"#,
+            r#"{"op":"candidate_route","op":"candidate_impact"}"#,
+            r#"["candidate_impact",1,]"#,
             r#"["custody_trace",1,]"#,
             r#"{"op":"fingerprint","extra":[}"#,
             r#"["custody_trace"] false"#,
@@ -846,7 +868,7 @@ mod tests {
         ] {
             let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
             let expected = error.to_string();
-            assert_eq!(resident_query_error(line, error), expected, "{line}");
+            assert_eq!(resident_query_error(line, error, true), expected, "{line}");
         }
     }
 }
