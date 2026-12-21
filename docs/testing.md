@@ -2802,12 +2802,12 @@ about [2.8100, 1.8961]. Restore the cap, move **high** clear of its own
 road and repeat the same 12 px left, 24 px up stroke. It ends at
 [2.7192, 2.5912] on the deck.
 
-For an explicit ground site, the pointer must clear the deck and
-its shoulders. Revealing the tunnel removes only the cap. A blocked
-preview leaves the last good preview in place; releasing there restores
-the original layout and trial. On visible ground the grab follows the
-first bank or floor hit, down the vertical bank face rather than back
-across the top. Deck sites stay on their own plane past the edge;
+For an explicit ground site, the pointer must clear the deck, its
+shoulders and the span’s stairs. Revealing the tunnel removes only the
+cap. A blocked preview leaves the last good preview in place; releasing
+there restores the original layout and trial. On visible ground the grab
+follows the first bank or floor hit, down the vertical bank face rather
+than back across the top. Deck sites stay on their own plane past the edge;
 unlevelled sites still follow visible terrain. Plot checks still apply.
 
 At the initial view of `scenes/underpass-house.jsonl`, drag from
