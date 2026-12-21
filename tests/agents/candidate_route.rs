@@ -63,6 +63,24 @@ fn committed(layout: &str, query: &str, status: &str) -> Value {
 }
 
 #[test]
+fn open_hall_preview_matches_the_accepted_edit_and_landmark_refusal() {
+    let mut query = parse(QUERIES.lines().nth(1).unwrap());
+    let hall = parse(include_str!("../../scenes/open-hall.jsonl"));
+    let mut edit = hall["plan"]["sites"]["hall"].clone();
+    edit["op"] = json!("site");
+    edit["id"] = json!("mill");
+    edit["center"] = json!([16, 0]);
+    query["edit"] = edit;
+    committed(map(), &query.to_string(), "routed");
+    query["edit"]["landmark"] = json!("sails");
+    let refused = committed(map(), &query.to_string(), "invalid_edit");
+    assert_eq!(
+        refused["error"],
+        "open roof requires a plain house without a landmark"
+    );
+}
+
+#[test]
 fn candidate_route_matches_committed_trips_and_refusals() {
     let [bridge, moved, shut, disconnected, invalid]: [&str; 5] =
         QUERIES.lines().collect::<Vec<_>>().try_into().unwrap();
@@ -164,6 +182,173 @@ fn candidate_route_preserves_delivery_and_journal_bytes_even_after_refusal() {
         }
     }
     assert!(control.next().is_none());
+}
+
+#[test]
+fn candidate_commands_share_the_three_edit_errors() {
+    let mut input = include_str!("../../scenes/diversion.jsonl").to_owned();
+    let mut expected = Vec::new();
+    for (edit, reason) in [
+        (
+            json!({"op":"reset"}),
+            "candidate edit must be site or remove",
+        ),
+        (
+            json!({"op":"remove","id":"mill"}),
+            "candidate edit can only remove a road",
+        ),
+        (
+            json!({"op":"site","id":"new","center":[90,90],"size":[3,3]}),
+            "candidate edit requires an existing site to replace",
+        ),
+    ] {
+        let mut route = parse(QUERIES.lines().next().unwrap());
+        route["edit"] = edit.clone();
+        let impact = json!({"op":"candidate_impact","edit":edit});
+        for query in [route, impact] {
+            input.push_str(&format!("{query}\n"));
+            expected.push(json!({"result":"error","error":reason}));
+        }
+    }
+    let out = run(engine(), &input, false);
+    assert_eq!(&out[3..], expected);
+}
+
+#[test]
+fn candidate_route_reports_bad_endpoints_as_route_errors() {
+    for (field, id, reason) in [
+        ("from", "missing", "no connected path for missing"),
+        ("to", "missing", "no connected path for missing"),
+        ("to", "bakery", "choose two different buildings"),
+    ] {
+        let mut query = parse(QUERIES.lines().next().unwrap());
+        query[field] = json!(id);
+        let reply = committed(map(), &query.to_string(), "route_error");
+        assert_eq!(reply["error"], reason);
+    }
+}
+
+// Each probe gets a fresh copy of the exact control prefix. Compare bytes
+// through the next step, including the newline and any refusal diagnostics.
+fn read_only(start: &str, query: &Value, resume: &str, exit: i32) -> Value {
+    let follow = format!(
+        r#"{{"op":"fingerprint"}}
+{{"op":"export_journal"}}
+{resume}{{"op":"step","ticks":1}}
+"#
+    );
+    let control = journal(&format!("{start}{follow}"), exit);
+    let actual = journal(&format!("{start}{query}\n{follow}"), exit);
+    if exit == 1 {
+        let mut tail = control.lines().skip(start.lines().count()).map(parse);
+        assert_eq!(
+            tail.next().unwrap()["error"],
+            "fingerprint unsupported without resident traffic or supply"
+        );
+        assert_eq!(tail.next().unwrap()["stopped"], "recorded trial ended");
+        assert_eq!(tail.next().unwrap()["tick"], 1);
+    }
+    let mut expected = control.split_inclusive('\n');
+    let mut replies = actual.split_inclusive('\n');
+    for cmd in start.lines() {
+        assert!(
+            expected.next().unwrap() == replies.next().unwrap(),
+            "before {query}: {cmd}"
+        );
+    }
+    let reply = parse(replies.next().unwrap());
+    assert_eq!(reply["result"], query["op"]);
+    for cmd in follow.lines() {
+        assert!(
+            expected.next().unwrap() == replies.next().unwrap(),
+            "wire mismatch on {cmd} after {query}"
+        );
+    }
+    assert!(expected.next().is_none() && replies.next().is_none());
+    reply
+}
+
+#[test]
+fn candidate_route_preserves_plain_traffic_and_a_held_diversion() {
+    let traffic = include_str!("../../scenes/diversion.jsonl");
+    let held = format!(
+        r#"{traffic}{{"op":"convoy","lane":0,"action":"hold"}}
+{{"op":"convoy","lane":0,"action":{{"avoid":"bridge"}}}}
+"#
+    );
+    let release = r#"{"op":"convoy","lane":0,"action":"release"}
+"#;
+    let query = parse(QUERIES.lines().next().unwrap());
+    let impact = json!({"op":"candidate_impact","edit":query["edit"]});
+    for (start, resume, route) in [
+        (traffic, "", "alternative"),
+        (held.as_str(), release, "unchanged"),
+    ] {
+        let trip = read_only(start, &query, resume, 0);
+        assert_eq!(trip["forecast"]["distance"], 35.);
+        let row = read_only(start, &impact, resume, 0);
+        assert_eq!(row["lanes"][0]["route"], route);
+    }
+}
+
+#[test]
+fn candidate_route_preserves_solo_travel_and_the_frozen_delivery_journal() {
+    // Solo travel has no traffic fingerprint; its refusal and the frozen
+    // journal of the preceding traffic trial must also be byte-identical.
+    let start = format!(
+        r#"{}{{"op":"travel","route":{{"between":{{"from":"bakery","to":"mill"}}}},"speed":2,"width":0.8,"height":1.8}}
+"#,
+        include_str!("../../scenes/diversion.jsonl")
+    );
+    let query = parse(QUERIES.lines().next().unwrap());
+    let trip = read_only(&start, &query, "", 1);
+    assert_eq!(trip["forecast"]["distance"], 35.);
+}
+
+#[test]
+fn candidate_route_preserves_a_delivery_across_two_levels() {
+    let map = include_str!("../../scenes/ridge.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let start = format!(
+        "{map}\n{}{}{{\"op\":\"step\",\"ticks\":1600}}\n",
+        include_str!("../terrain/layered-roads.jsonl"),
+        include_str!("../terrain/stair-delivery.jsonl")
+    );
+    let query = json!({"op":"candidate_route","edit":{"op":"remove","id":"approach"},
+        "from":"north","to":"east","speed":2,"width":0.8,"height":1.8});
+    let trip = read_only(&start, &query, "", 0);
+    // The span's stairs run from (-7,21) on ground to (-7,5) on ridge.
+    assert!(
+        trip["via"]
+            .as_array()
+            .unwrap()
+            .windows(2)
+            .any(|p| p[0] == json!({"at":[-7.,21.],"level":"ground"})
+                && p[1] == json!({"at":[-7.,5.],"level":"ridge"}))
+    );
+    assert_eq!(trip["forecast"]["status"], "arrived");
+    let impact = json!({"op":"candidate_impact","edit":query["edit"]});
+    assert_eq!(
+        read_only(&start, &impact, "", 0)["lanes"][0]["route"],
+        "alternative"
+    );
+}
+
+#[test]
+fn candidate_route_keeps_the_native_road_profile() {
+    let line = include_str!("../../scenes/hill-road.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let mut edit = parse(line)["plan"]["sites"]["east"].take();
+    edit["op"] = json!("site");
+    edit["id"] = json!("east");
+    let query = json!({"op":"candidate_route","edit":edit,
+        "from":"west","to":"east","speed":2,"width":0.6,"height":1.8});
+    let reply = committed(line, &query.to_string(), "routed");
+    assert_eq!(reply["forecast"]["status"], "arrived");
 }
 
 #[test]

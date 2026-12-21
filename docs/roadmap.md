@@ -358,7 +358,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] [Walk from a terrace onto a deck](testing.md#walk-from-a-terrace-onto-a-deck) through a declared north rim (#80)
 - [x] Remove `f32` inverse-matrix drift from pick rays so exact picks match `surface`, `shelter` and `sweep` at grade rims, turned rims, terrace edges and terrace rims (#100)
 - [x] Keep `pick` aim and ground in `f64`: an aim exactly at a shared rim (`t = 1`) names the `surface` owner; [aims just above or below the top](testing.md#walk-from-a-terrace-onto-a-deck) can still name the other owner at the rounded point (#150)
-- [ ] Add `scenes/crossing.jsonl`'s standalone terrace edge to `pixel_rays_respect_closed_edges_at_adjacent_floats`
+- [x] Check `pick`, `sweep`, `surface` and `shelter` at the standalone terrace edge in `scenes/crossing.jsonl` and the [adjacent floats](../src/render/camera.rs) on either side of `z = -3`
 - [ ] Move `Camera::plane` (pan, zoom, minimap) onto the analytic `f64` ray or document why it keeps the `f32` inverse
 - [x] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5` (#112)
 - [ ] [Shorten straight rim retries](testing.md#retry-a-terrace-landing) without losing a junction. Existing plans can generate different roads; extra walking for any door pair or door to landing must not exceed the pavement saved (in review: #186)
@@ -425,7 +425,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [x] [Report wet surface grades](testing.md#compare-the-crossing-with-the-spring) in a resident crossing window without rejecting the site (#147)
 - [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
-- [ ] Run the calm-reach reader-bounds assertions with a wet reader (`Some(0.)`) too: the all-dry reader misses reads gated on a wet vertex, including sentinel reads
+- [x] Check [calm-reach reader bounds](../src/terrain/calm_reach.rs) with dry and wet (`Some(0.)`) readers: each vertex once, neither sentinel read
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
@@ -551,10 +551,14 @@ Noon remains the default. Dusk and night colours are provisional.
 The [room guard](testing.md#building-visibility)
 uses the current light without moving geometry. Streamed views stay at noon.
 Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
-The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests exposure
-at a point. It does not simulate weather.
+A saved [open hall](testing.md#load-an-open-hall) admits vertical rain.
+A separate `shelter` probe with drift still hits the west wall.
+The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests
+vertical exposure only. It does not simulate weather.
 
-**Next check:** follow a carrier through dusk as time advances. Inspect
+**Next check:** repeat the CLI comparison of a lifted gable and an open
+hall in the viewer. Compare the [dusk colours](testing.md#preview-a-warmer-dusk)
+with lamps on and off, then follow a carrier as time advances. Inspect
 foliage and roof edges in motion. [Queue contrast](testing.md#check-the-queue-at-night) measures
 still images, not whether a person can follow a carrier through town.
 Colour approval and the night navigation test remain open.
@@ -605,16 +609,27 @@ Colour approval and the night navigation test remain open.
 - [x] Pin the 11:00 midpoint bits as literals in `daylight_snapshot_matches_authored_keys_and_midpoint`; `(morning + noon) / 2` matches bit for bit only with the current interpolation (#110)
 - [x] Restrict crate-wide access to `Environment::light` to tests; `sample` is the only production entry point (#110)
 - [ ] Light the settlement through day and night and add rain
+- [ ] Decide whether to validate the whole `rain_sample` line before refusing a missing `--rain-fixture`: an ignored field nested 200 levels deep or containing `\ud800` or `1e999` gets the flag refusal instead of the JSON error (`src/main.rs:126`)
+- [ ] Give array forms of `rain_sample` a public diagnostic: even with the flag set no array yields a sample, and `["rain_sample"]` exposes `Probe::RainSample`
+- [ ] Check the `--drive` diagnostic with both `--rain-fixture 0` and `1` without requiring an adapter; `tests/agents/rain.rs:206` covers only `1` with an adapter
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
+- [x] Load a [plain hall without a roof](testing.md#load-an-open-hall) and match its exposed room to the full draw, picks, collision and shelter (#190)
+- [ ] Say in the `Construction.tile` schema description that the tile is required but unused for an open hall
+- [ ] Stop painting the open hall with the roof colour in the SVG preview (`src/preview.rs:172`)
+- [ ] Remove the unreachable `Roof::Open => return 0.` arm in `kit.rs`'s `lip()`
 - [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
 - [ ] `rain_sample` without the flag replies `requires --rain-fixture 0 or 1` on hosts that refuse the flag (`--support-fixture`, `--wear-fixture`, `--emission-fixture`, `--drive` on a `.sqlite`), and `rain_sample requires a resident scene` is unreachable from the CLI
 - [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
 - [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
 - [ ] Show rain on the street but not under cover in matched night captures
-- [ ] Keep rain out under a cutaway but let it through a physically missing roof
+- [ ] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190)
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
+- [x] Preview a warmer 17:00 key with and without night lamps on the same queue (#181)
+- [ ] Load both lamps without `warm_dusk` and check that `prepare_frame` gives `Environment::light()` at minute 930: using `emission.is_some()` to select the preview survives every adapter-free test
+- [ ] In `emission_fixture_rejects_partial_updates`, check that `warm_dusk` as well as `lamps` stays unchanged, reject a duplicate `warm_dusk` key and pin the all-false error text
+- [ ] Check draw counts, uploads and fingerprints at Town tick 900 as in the [dusk replay](testing.md#preview-a-warmer-dusk); the GPU test compares a nearby state at tick 600
 - [ ] Word the mixed-fixture error without CLI flag names: the library path returns `cannot combine --emission-fixture and --wear-fixture` although the CLI never reaches it
 - [x] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (#170)
 - [ ] Check the opposing fixture before reading the file in `load_*_fixture_file`, so a bad path with the other fixture loaded reports the mixed-fixture refusal
@@ -1068,11 +1083,14 @@ Separate passing benchmarks are not a substitute.
   - [x] End `refused` in `tests/agents/closure.rs` with a check that both transcripts are exhausted, as `tests/agents.rs` does (#156)
   - [ ] Compare whole `agents[id]` objects in the spaced loop of `only_the_diverted_lane_takes_the_ridge` and name the resident in the 8 m assertion
   - [x] [Preview a new trip after a site move or road removal without changing the live delivery](testing.md#preview-a-trip-without-changing-a-live-delivery) (#159)
-  - [ ] Check the existing-site and road-only conditions before cloning the world in `candidate_route`
-  - [ ] Refuse `candidate_route` on a streamed session with a resident-only message like `fingerprint` does, and say in the testing guide that it is resident-only
-  - [ ] Pin that `candidate_route` builds one snapshot for both the route and the forecast
-  - [ ] Automate the read-only checks on plain traffic, solo travel, a held diversion, a scenario slot session and a route with a level change
-  - [ ] Say in the testing guide that an unknown `from`/`to` or `from == to` is a `route_error` and an absent road id an `invalid_edit`
+  - [x] Check the existing-site and road-only conditions before cloning the world in `candidate_route` (#187)
+  - [x] Refuse `candidate_route` on a streamed session with a resident-only message like `fingerprint` does, and say in the testing guide that it is resident-only (#187)
+  - [x] Pin that `candidate_route` builds one snapshot for both the route and the forecast (#187)
+  - [x] Automate the read-only checks on plain traffic, solo travel, a held diversion, a scenario slot session and a route with a level change (#187)
+  - [x] Say in the testing guide that an unknown `from`/`to` or `from == to` is a `route_error` and an absent road id an `invalid_edit` (#187)
+  - [ ] Reach the 4,096-point and ±10,000 m route limits through `candidate_route`: removing `check_route` in `candidate::trip` still passes (K5)
+  - [ ] Pin the driver’s `streamed: false` decoder path without a GPU; only the ignored `drive_rejects_malformed_resident_queries` checks it today
+  - [ ] Compare the layout as well as the walker in the solo candidate read-only test; a layout change currently goes undetected
   - [x] [Show which lanes and cargo a candidate edit would strand and who has passed the fork](testing.md#check-which-carriers-have-passed-the-fork) (#165)
   - [ ] Test `candidate_impact` with residents still queued on a returning lane and on a lane without cargo (mutations I3, I3b, I4 survive)
   - [ ] Test a fork at 0 m: moving the origin door must not report every resident on the road as past (I11 survives)

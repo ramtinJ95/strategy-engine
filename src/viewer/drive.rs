@@ -861,7 +861,7 @@ fn daylight_changes_the_paused_image_once() {
         };
         assert_eq!(
             w.last_frame.light,
-            crate::Environment::new(minute).unwrap().sample().light
+            crate::Environment::new(minute).unwrap().light()
         );
         let f = driver.frame(Action::Advance { frames: 1 }).unwrap();
         assert_eq!(f.world.unwrap().environment.minute(), minute);
