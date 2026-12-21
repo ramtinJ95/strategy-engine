@@ -307,6 +307,29 @@ fn street_loads_follow_pickup_and_handoff() {
         s.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
         assert_eq!((frame.len(), frame.counts[load as usize]), (people, people));
     }
+    let timber = load_lines(include_str!("../../../scenes/supply.jsonl"));
+    timber.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
+    assert_eq!(frame.counts[Load::Timber as usize], 1);
+}
+
+#[test]
+fn missing_page_preserves_the_other_residents_outfits() {
+    let mut s = load_lines(include_str!("../../../scenes/shuttle.jsonl"));
+    s.execute(Command::Step { ticks: 640 }).unwrap();
+    let camera = Camera::default().resolve().unwrap();
+    let mut full = Frame::default();
+    s.prepare_frame(&mut full, camera, 0.);
+    assert_eq!(full.len(), 4);
+    // Simulate the first carrier's page being absent from the stream.
+    let traffic = s.traffic().unwrap();
+    let mut partial = Frame::default();
+    traffic.poses_on(
+        |p| (Some(p) != traffic.agents[0].position).then_some(&s.world),
+        &mut partial,
+        camera,
+        0.,
+    );
+    assert!(partial.walkers == full.walkers[1..]);
 }
 
 #[test]
@@ -456,7 +479,7 @@ fn walker_budget_and_visible_order() {
         assert_eq!(stats.dynamic_upload_bytes, 144 + 32 * n as u64);
         assert_eq!(stats.draw_calls, draws);
         let triangles = r.bodies[Load::Empty as usize].len() / 3;
-        assert_eq!(stats.triangles, 2 * (triangles * n + 60 * loaded) as u64);
+        assert_eq!(stats.triangles, 2 * (triangles * n + 132 * loaded) as u64);
         if loaded == 0 {
             let g = r.upload(&s.world, None).unwrap();
             let total = r.draw(&g, c, &target, None, &frame);

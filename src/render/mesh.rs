@@ -76,9 +76,10 @@ pub(super) fn quad_indices([a, b, c, d]: [u32; 4]) -> [u32; 6] {
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(crate) struct Walker {
     center: [f32; 3],
-    width: f32,
+    // 0.1 mm units cover the 2 m by 3 m body limit with room to spare.
+    size: [u16; 2],
     forward: [i16; 2],
-    height: f32,
+    outfit: u32,
     feet: [u32; 2],
 }
 
@@ -159,13 +160,19 @@ fn pack_foot(forward: f64, lateral: f64, y: f64) -> u32 {
 }
 
 impl Walker {
-    pub(crate) fn pose(position: DVec3, size: DVec3, heading: DVec3, pose: crate::Pose) -> Self {
+    pub(crate) fn pose(
+        id: usize,
+        position: DVec3,
+        size: DVec3,
+        heading: DVec3,
+        pose: crate::Pose,
+    ) -> Self {
         let side = DVec3::new(-heading.z, 0., heading.x);
         Self {
             center: position.as_vec3().to_array(),
-            width: size.x as f32,
+            size: [size.x, size.y].map(|v| (v * 10_000.).round() as u16),
             forward: [heading.x, heading.z].map(|v| (v * 32767.).round() as i16),
-            height: size.y as f32,
+            outfit: crate::kit::villagers::VILLAGERS.roll_outfit(id),
             // At a turn an anchor can already be on the next segment.
             // A loaded walk also has wider foot spacing, not a wider body.
             feet: [pose.left, pose.right].map(|foot| {
@@ -930,6 +937,39 @@ impl<'a> Mesh<'a> {
         self.block_faces(center, x, y, z, paint);
     }
 
+    // Join clipped-corner sections with quads, like the faces of a kit
+    // block. Offset the centres to lean the profile to one side.
+    fn turned(&mut self, origin: Vec3, rows: &[[f32; 5]], paint: Paint) {
+        let ring = |[x, y, z, w, d]: [f32; 5]| {
+            [
+                (-0.55, -1.),
+                (0.55, -1.),
+                (1., -0.55),
+                (1., 0.55),
+                (0.55, 1.),
+                (-0.55, 1.),
+                (-1., 0.55),
+                (-1., -0.55),
+            ]
+            .map(|(u, v)| origin + Vec3::new(x + u * w, y, z + v * d))
+        };
+        assert!(rows.len() >= 2);
+        let mut lower = ring(rows[0]);
+        for row in &rows[1..] {
+            let upper = ring(*row);
+            for i in 0..8 {
+                let j = (i + 1) % 8;
+                self.quad([lower[i], lower[j], upper[j], upper[i]], paint);
+            }
+            lower = upper;
+        }
+        for cap in [ring(rows[0]), lower] {
+            for i in [1, 3, 5] {
+                self.quad([cap[0], cap[i], cap[i + 1], cap[i + 2]], paint);
+            }
+        }
+    }
+
     fn block_faces(&mut self, center: Vec3, x: Vec3, y: Vec3, z: Vec3, paint: Paint) {
         let axes = [x, y, z, -x, -y, -z];
         for face in BLOCK_FACES {
@@ -999,7 +1039,7 @@ mod tests {
                 planted: true,
             },
         };
-        let walker = Walker::pose(center, DVec3::new(0.6, 2., 0.6), forward, pose);
+        let walker = Walker::pose(0, center, DVec3::new(0.6, 2., 0.6), forward, pose);
         // 32767 / sqrt(2) = 23169.768 before rounding to signed normalised i16.
         assert_eq!(walker.forward, [23170, -23170]);
 

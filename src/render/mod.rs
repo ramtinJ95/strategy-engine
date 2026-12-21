@@ -310,7 +310,7 @@ fn pipeline(
         Some(gpu::VertexBufferLayout {
             array_stride: size_of::<Walker>() as u64,
             step_mode: gpu::VertexStepMode::Instance,
-            attributes: &gpu::vertex_attr_array![3=>Float32x4,4=>Snorm16x2,5=>Float32,6=>Uint32x2],
+            attributes: &gpu::vertex_attr_array![3=>Float32x3,4=>Uint16x2,5=>Snorm16x2,6=>Uint32,7=>Uint32x2],
         }),
     ];
     let descriptor = gpu::RenderPipelineDescriptor {
