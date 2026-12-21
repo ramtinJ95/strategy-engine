@@ -331,9 +331,23 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
 fn refused_plans_leave_claims_and_custody_intact() {
     let pkg = Package::new(RANGE);
     let mut plain = Stream::open(&pkg.0, false).unwrap();
+    for request in [
+        supply(),
+        json!({"op":"restock","stock":{"site":"plot1","good":"ore","units":1}}),
+        json!({"op":"reorder","request":0,"units":1}),
+        json!({"op":"supply_plan"}),
+    ] {
+        let expected = format!(
+            "{} requires --regions --navigation",
+            request["op"].as_str().unwrap()
+        );
+        assert_eq!(plain.execute(action(request)).unwrap_err(), expected);
+    }
     assert_eq!(
-        plain.execute(action(supply())).unwrap_err(),
-        "supply requires --regions --navigation"
+        plain
+            .execute(action(json!({"op":"custody_trace"})))
+            .unwrap_err(),
+        "custody trace unsupported outside a resident session"
     );
     drop(plain);
     let mut s = pkg.stream();

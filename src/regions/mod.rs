@@ -540,16 +540,25 @@ impl Cache {
                 return self.start_trial(physical::Request::Supply(plan));
             }
             Action::Restock { stock } => {
+                if !self.navigation_enabled {
+                    return Err("restock requires --regions --navigation".into());
+                }
                 let t = self.supply_trial()?;
                 t.restock(stock)?;
                 return Ok(Reply::Traffic(t));
             }
             Action::Reorder { request, units } => {
+                if !self.navigation_enabled {
+                    return Err("reorder requires --regions --navigation".into());
+                }
                 let t = self.supply_trial()?;
                 t.reorder(request, units)?;
                 return Ok(Reply::Traffic(t));
             }
             Action::SupplyPlan {} => {
+                if !self.navigation_enabled {
+                    return Err("supply_plan requires --regions --navigation".into());
+                }
                 return Ok(Reply::SupplyPlan {
                     plan: self.supply_trial()?.supply_plan()?,
                 });
