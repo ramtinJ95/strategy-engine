@@ -880,6 +880,41 @@ fn overlays_on_a_raised_road_sit_on_its_painted_ground() {
     assert!(s.cache.ground_line(&[], 0.02).is_empty());
     let far = s.cache.ground_line(&[line[0], DVec2::new(46., 180.)], 0.02);
     assert!(far.first().unwrap().1.is_some() && far.last().unwrap().1.is_none());
+    // A click on the drawn ribbon picks the ribbon's point on that ground.
+    let camera = crate::Camera {
+        target: [49.5, -78.],
+        target_y: field.height(DVec2::new(49.5, -78.)) as f32,
+        span: 30.,
+        size: [1024, 768],
+        ..Default::default()
+    }
+    .resolve()
+    .unwrap();
+    for end in [line[0], line[1]] {
+        let at = end.extend(field.height(end)).xzy().as_vec3();
+        let picked = s
+            .cache
+            .ground_pick(camera, camera.project(at).as_dvec2())
+            .unwrap();
+        assert!(
+            DVec2::new(picked.x, picked.z).distance(end) < 0.05,
+            "{picked}"
+        );
+    }
+    // Level ground is the datum plane, as in the resident pick; a page
+    // that is not loaded gives no point.
+    for (at, loaded) in [(DVec2::new(5., -60.), true), (DVec2::new(0., 170.), false)] {
+        let camera = crate::Camera {
+            target: at.as_vec2().to_array(),
+            ..camera
+        };
+        let pixel = camera.project(at.extend(0.).xzy().as_vec3()).as_dvec2();
+        let picked = s.cache.ground_pick(camera, pixel);
+        assert_eq!(picked.is_some(), loaded, "{at}");
+        if let Some(p) = picked {
+            assert!(p.y == 0. && DVec2::new(p.x, p.z).distance(at) < 0.05, "{p}");
+        }
+    }
 }
 
 #[test]
@@ -916,6 +951,15 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
         nav.roads().find(|(id, _)| *id == "bank_loop").unwrap().1,
         &road
     );
+    // A closed cart road carries nothing, here as in the resident world.
+    let ribbon = |s: &Stream| {
+        use crate::network::Routing;
+        s.navigation().unwrap().ribbon(road[0], road[1])
+    };
+    assert_eq!(ribbon(&s), crate::routes::Ribbon::Cart);
+    same(&mut s, &mut r, closure_of("bank_loop", "close")).unwrap();
+    assert_eq!(ribbon(&s), crate::routes::Ribbon::Graded);
+    same(&mut s, &mut r, closure_of("bank_loop", "open")).unwrap();
 
     // Closing the street leaves only the climb over the bank, across the
     // z = -48 seam. Forecast, profile and delivery tick must all agree.

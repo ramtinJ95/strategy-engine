@@ -169,8 +169,8 @@ impl<'a> Routing<'a> for Map<'a> {
     fn has_grades(&self) -> bool {
         false
     }
-    fn native_leg(&self, _: DVec2, _: DVec2) -> bool {
-        false // Crossing imports exclude relief and native roads.
+    fn ribbon(&self, _: DVec2, _: DVec2) -> crate::routes::Ribbon {
+        crate::routes::Ribbon::Graded // Crossing imports exclude relief and native roads.
     }
 }
 
@@ -246,7 +246,11 @@ impl<'a> Reads<'a> for &mut Map<'a> {
             .tagged(&self.index.layers)
             .collect())
     }
-    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, bool)>, String> {
+    fn between(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<(RoutePoint<'a>, crate::routes::Ribbon)>, String> {
         Routing::between_with(*self, from, to, |p, native| (p, native))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'a>, String> {

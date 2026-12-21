@@ -101,6 +101,7 @@ fn fingerprint_tracks_each_delivery_field() {
                 *v = other;
             },
             offsets ["lanes"] => v[1] += 0.01,
+            ; skip trails
         }),
     );
     p.check(

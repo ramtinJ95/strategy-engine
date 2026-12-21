@@ -1,7 +1,7 @@
 //! Route on the actual road centre lines. Pavement overlap alone does not
 //! authorize a shortcut. Share junctions across queries on one snapshot.
 use crate::spatial::{Bounds, Index};
-use crate::{Crossing, Road, Snapshot, World, terrain::GROUND};
+use crate::{Crossing, Road, Snapshot, World, routes::Ribbon, terrain::GROUND};
 use glam::DVec2;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
@@ -172,8 +172,11 @@ impl<'a> Routing<'a> for Snapshot<'a> {
         self.crossings.values().any(|c| c.grades().next().is_some())
     }
 
-    fn native_leg(&self, a: DVec2, b: DVec2) -> bool {
-        self.world.relief.is_some() && self.roads().any(|r| r.native_leg(a, b))
+    fn ribbon(&self, a: DVec2, b: DVec2) -> Ribbon {
+        if self.world.relief.is_none() {
+            return Ribbon::Graded;
+        }
+        Ribbon::under(self.roads(), a, b)
     }
 }
 
@@ -191,8 +194,9 @@ pub(crate) trait Routing<'a> {
     fn level(&self, path: &Road) -> &'a str;
     fn graph(&self) -> Result<&Network<'a>, String>;
     fn has_grades(&self) -> bool;
-    /// Whether a ground leg lies along one segment of a native road.
-    fn native_leg(&self, a: DVec2, b: DVec2) -> bool;
+    /// What a ground leg rides on: the ribbon of any native road with
+    /// one segment holding both ends.
+    fn ribbon(&self, a: DVec2, b: DVec2) -> Ribbon;
 
     fn path(&self, id: &str) -> Result<&Road, String> {
         self.connection(id)
@@ -214,7 +218,7 @@ pub(crate) trait Routing<'a> {
         &self,
         from: &str,
         to: &str,
-        mut resolve: impl FnMut(RoutePoint<'a>, bool) -> T,
+        mut resolve: impl FnMut(RoutePoint<'a>, Ribbon) -> T,
     ) -> Result<Vec<T>, String> {
         if from == to {
             return Err("choose two different buildings".into());
@@ -253,22 +257,25 @@ pub(crate) trait Routing<'a> {
         // of EPS joins can leave the retained point off the next stroke.
         // The first graph point is already the end of the start path.
         let legs = road.windows(2).map(|p| {
-            let follows =
-                p[0].level == GROUND && p[1].level == GROUND && self.native_leg(p[0].at, p[1].at);
-            (p[1], follows)
+            let ribbon = if p[0].level == GROUND && p[1].level == GROUND {
+                self.ribbon(p[0].at, p[1].at)
+            } else {
+                Ribbon::Graded
+            };
+            (p[1], ribbon)
         });
         let mut route = Vec::with_capacity(start.len() + road.len() + end.len());
         let mut last: Option<RoutePoint<'a>> = None;
-        for (p, follows) in start
+        for (p, ribbon) in start
             .on_level(a.level)
-            .map(|p| (p, false))
+            .map(|p| (p, Ribbon::Graded))
             .chain(legs)
-            .chain(end.on_level(b.level).rev().map(|p| (p, false)))
+            .chain(end.on_level(b.level).rev().map(|p| (p, Ribbon::Graded)))
         {
             if last.is_some_and(|q| p.level == q.level && p.at.distance(q.at) <= EPS) {
                 continue;
             }
-            route.push(resolve(p, follows));
+            route.push(resolve(p, ribbon));
             last = Some(p);
         }
         Ok(route)

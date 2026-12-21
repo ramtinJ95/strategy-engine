@@ -36,6 +36,7 @@ impl Canonical for Leg {
             bounds: (lo, hi),
             corridor: _, // District broad phase derived from forecast and bounds.
             offsets,
+            trails: _, // Towed paths derived from the forecast and the vehicle kit.
         } = self;
         forecast.feed(out);
         lo.feed(out);

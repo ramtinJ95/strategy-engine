@@ -1,5 +1,5 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
-use super::{Action, Cache, Key, Renderer, Reply, SIDE, Scene, start, worker::LiveResult};
+use super::{Action, Cache, Key, Renderer, Reply, SIDE, Scene, worker::LiveResult};
 use crate::{Camera, Road, RoadClosure, Trial, render::Frame, traffic::Traffic};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use serde::Serialize;
@@ -152,6 +152,10 @@ impl Live {
     }
 
     pub fn execute(&mut self, action: Action) -> Result<(), String> {
+        // Light never waits for a route check: it changes no page or trial.
+        if let Action::SetTime { .. } = action {
+            return self.cache.execute(action, None).map(|_| ());
+        }
         if self.preparing() {
             return Err("checking routes".into());
         }
@@ -299,6 +303,53 @@ impl crate::motion::Footing for super::Lattice {
 }
 
 impl Cache {
+    pub(crate) fn loaded_site(&self, id: &str) -> Option<&crate::Site> {
+        self.window
+            .residents
+            .values()
+            .find_map(|r| r.chunk.sites.get(id))
+            .map(|s| &s.plan)
+    }
+
+    // Only the drawn window can be picked, by the same rule as the resident
+    // scene: any site under the pointer. Clip at the nearest drawn terrain
+    // surface, not a single plane through the pass.
+    pub(crate) fn pick_site(
+        &self,
+        camera: Camera,
+        pixel: DVec2,
+        cutaway: Option<&str>,
+    ) -> Option<String> {
+        let mut ray = camera.ray(pixel, self.window.bounds);
+        if let Some(depth) = self.ground_depth(ray) {
+            ray.limit = ray.limit.min(depth);
+        }
+        let sites = self.window.drawn().flat_map(|r| r.chunk.sites.iter());
+        crate::render::pick_sites(sites, ray, cutaway).map(|(id, _)| id)
+    }
+
+    /// The drawn ground under a pixel, by the resident pick's rule: the
+    /// relief the ray meets first, else the level datum, which lattices
+    /// leave to the plane y = 0. Only a drawn page answers; elsewhere
+    /// there is no point rather than a guessed one.
+    pub(crate) fn ground_pick(&self, camera: Camera, pixel: DVec2) -> Option<DVec3> {
+        let ray = camera.ray(pixel, self.window.bounds);
+        if let Some(t) = self.ground_depth(ray) {
+            return Some(ray.start + ray.delta * t);
+        }
+        let p = ray.start + ray.delta * (-ray.start.y / ray.delta.y);
+        let key = super::owner(self.side, p.xz());
+        (super::check_point(self.side, p.xz()).is_ok() && self.window.draws(key))
+            .then_some(DVec3::new(p.x, 0., p.z))
+    }
+
+    fn ground_depth(&self, ray: crate::geometry::Cast) -> Option<f64> {
+        self.window
+            .drawn()
+            .filter_map(|r| r.chunk.grid.hit(ray).map(|(t, ..)| t))
+            .min_by(f64::total_cmp)
+    }
+
     pub(crate) fn trial(&self) -> Option<&Trial> {
         self.prepared.as_ref().map(|p| &p.trial)
     }
@@ -311,7 +362,7 @@ impl Cache {
     }
 
     pub(crate) fn prepare_frame(&self, frame: &mut Frame, camera: Camera) {
-        frame.prepare(crate::Environment::default().sample(false));
+        frame.prepare(self.environment.sample(false));
         if let Some(t) = self.delivery() {
             // Coverage guarantees all on-camera pages. A distant pin can
             // still be in flight; never wait for it to present this view.
@@ -358,14 +409,13 @@ impl Cache {
         region_bytes: Option<&mut u64>,
     ) -> Result<(Status, Option<Camera>), String> {
         let at = DVec2::from(camera.target.map(f64::from));
-        let radius = f64::from(camera.region_radius(self.window.bounds));
-        // A below-datum receiver can extend the shadow footprint. Trim
+        // Coverage follows the light that draws this frame. A below-datum
+        // receiver or a low sun can extend the shadow footprint. Trim
         // speculative prefetch, never coverage or the two-ring limit.
-        let limit = f64::from(super::PREFETCH_LIMIT);
-        let prefetch = (radius + 8.).min(limit);
-        if radius > limit {
-            return Err("view exceeds the region prefetch margin".into());
-        }
+        let sun = self.environment.sample(false).light.direction;
+        let area = super::Area::view(camera, self.window.bounds, sun)?;
+        let limit = super::Area::around(at, [DVec2::splat(f64::from(super::PREFETCH_LIMIT)); 2]);
+        let prefetch = area.grow(8.).within(limit);
         let mut pins = self.pin_keys(self.delivery().map_or_else(Vec::new, Traffic::actor_pins))?;
         if let Some(board) = self.delivery().and_then(|t| t.supply.as_ref()) {
             // A working station can have no carrier nearby. Pin the building
@@ -378,18 +428,15 @@ impl Cache {
         self.focus(at, pins, prefetch)?;
         self.pump(Some(renderer), region_bytes)?;
         let missing: Vec<_> = self.missing().collect();
-        let covered = missing.iter().all(|&key| {
-            let min = start(self.side, key);
-            let max = min + DVec2::splat(f64::from(SIDE));
-            (at - at.clamp(min, max)).abs().max_element() > radius
-        });
+        let covered = missing.iter().all(|&key| !area.holds(self.side, key));
+        self.show(area);
         let shown = if covered {
             camera.target_y = self.grid(at)?.1.height(at) as f32;
             Some(camera)
         } else {
             None
         };
-        let gpu_bytes: u64 = self.window.pages().map(super::Page::bytes).sum();
+        let gpu_bytes = self.window.bytes();
         Ok((
             Status {
                 side: self.side,

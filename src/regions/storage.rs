@@ -417,7 +417,8 @@ impl Store {
             size: [1024; 2],
             ..Default::default()
         };
-        if widest.region_radius(header.bounds) > super::PREFETCH_LIMIT {
+        let noon = widest.region_reach(header.bounds, crate::environment::Light::NOON.direction);
+        if noon[0].max(noon[1]).max_element() > super::PREFETCH_LIMIT {
             return Err("region height range exceeds survey prefetch at maximum span".into());
         }
         Ok((

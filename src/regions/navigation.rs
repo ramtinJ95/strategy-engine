@@ -87,8 +87,14 @@ impl crate::network::Routing<'static> for Navigation {
         false
     }
 
-    fn native_leg(&self, a: DVec2, b: DVec2) -> bool {
-        self.inputs.roads.iter().any(|r| r.native_leg(a, b))
+    // A closed road keeps its line for reopening but carries nothing,
+    // as in the resident world.
+    fn ribbon(&self, a: DVec2, b: DVec2) -> crate::routes::Ribbon {
+        let open = self
+            .roads()
+            .filter(|(id, _)| self.closed.as_deref() != Some(*id))
+            .map(|(_, road)| road);
+        crate::routes::Ribbon::under(open, a, b)
     }
 }
 

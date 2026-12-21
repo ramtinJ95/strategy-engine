@@ -12,7 +12,7 @@ mod trees;
 mod visibility;
 mod wear;
 
-use crate::{Part, World, environment::Light};
+use crate::{Part, World, environment::Light, kit::vehicles::VEHICLES};
 pub use atlas::{AtlasStats, finish_code};
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(any(feature = "viewer", test))]
@@ -22,7 +22,7 @@ pub(crate) use buffers::{Page, RegionMeshes, Scene};
 pub use camera::{Camera, PickCamera};
 pub(crate) use emission::Emission;
 use mesh::{BodyVertex, Mesh, Vertex};
-pub(crate) use mesh::{Load, Walker};
+pub(crate) use mesh::{Load, Rigid, Walker, measure_vehicle};
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 use wgpu::{self as gpu, util::DeviceExt};
@@ -149,6 +149,8 @@ pub(crate) struct Frame {
     stale_room_sun: bool,
     walkers: Vec<Walker>,
     counts: Vec<usize>,
+    carts: Vec<Rigid>,
+    cart_counts: Vec<usize>,
 }
 
 impl Default for Frame {
@@ -158,7 +160,9 @@ impl Default for Frame {
             #[cfg(test)]
             stale_room_sun: false,
             walkers: Vec::new(),
-            counts: vec![0; Load::count()],
+            counts: vec![0; Load::hauling(VEHICLES.len()).0],
+            carts: Vec::new(),
+            cart_counts: vec![0; VEHICLES.len() * Load::count()],
         }
     }
 }
@@ -173,23 +177,57 @@ impl Frame {
         self.light = snapshot.light;
         self.walkers.clear();
         self.counts.fill(0);
+        self.carts.clear();
+        self.cart_counts.fill(0);
     }
 
     pub fn push(&mut self, pose: Walker, load: Load) {
-        let end = self.walkers.len();
-        self.walkers.push(pose);
-        // Move only the first pose of each subsequent run to make room.
-        let mut start = end;
-        for &count in self.counts[load.0 + 1..].iter().rev() {
-            self.walkers.swap(start - count, start);
-            start -= count;
-        }
-        self.counts[load.0] += 1;
+        insert_run(&mut self.walkers, &mut self.counts, pose, load);
+    }
+
+    /// A towed vehicle, by its kit index, carrying a load.
+    pub fn push_towed(&mut self, pose: Rigid, vehicle: usize, load: Load) {
+        let run = Load(vehicle * Load::count() + load.0);
+        insert_run(&mut self.carts, &mut self.cart_counts, pose, run);
     }
 
     pub fn len(&self) -> usize {
         self.walkers.len()
     }
+}
+
+fn insert_run<T>(items: &mut Vec<T>, counts: &mut [usize], item: T, load: Load) {
+    let end = items.len();
+    items.push(item);
+    // Move only the first pose of each subsequent run to make room.
+    let mut start = end;
+    for &count in counts[load.0 + 1..].iter().rev() {
+        items.swap(start - count, start);
+        start -= count;
+    }
+    counts[load.0] += 1;
+}
+
+// Instances of each run sit together, so each run is one draw.
+fn draw_runs(
+    pass: &mut gpu::RenderPass<'_>,
+    stats: &mut DrawStats,
+    instances: &gpu::Buffer,
+    stride: usize,
+    runs: &[std::ops::Range<u32>],
+    counts: &[usize],
+) -> usize {
+    let mut first = 0;
+    for (vertices, &count) in runs.iter().zip(counts) {
+        if count > 0 {
+            let offset = (first * stride) as u64;
+            pass.set_vertex_buffer(1, instances.slice(offset..));
+            stats.record(vertices.len(), count as u32);
+            pass.draw(vertices.clone(), 0..count as u32);
+            first += count;
+        }
+    }
+    first
 }
 
 struct Batch {
@@ -211,6 +249,7 @@ enum Input {
     Blocks,
     Trees,
     Walkers,
+    Rigid,
 }
 
 struct Pass {
@@ -218,6 +257,7 @@ struct Pass {
     blocks: Batch,
     trees: Batch,
     walkers: Batch,
+    rigid: Batch,
 }
 
 pub(crate) struct Renderer {
@@ -233,11 +273,13 @@ pub(crate) struct Renderer {
     uniform: gpu::Buffer,
     template: gpu::Buffer,
     bodies: Vec<std::ops::Range<u32>>,
+    carts: Vec<std::ops::Range<u32>>,
     cube: gpu::Buffer,
     trees: [trees::Template; 2],
     #[cfg(test)]
     tree_draws: [Vec<trees::Submission>; 2],
     instances: gpu::Buffer,
+    cart_poses: gpu::Buffer,
     wear_bytes: u64,
     wear_upload: u64,
 }
@@ -247,6 +289,15 @@ pub(crate) struct Target {
     depth: gpu::TextureView,
     resolved: gpu::TextureView,
     pub output: gpu::Texture,
+}
+
+#[cfg(feature = "viewer")]
+pub(crate) fn pick_sites<'a>(
+    sites: impl Iterator<Item = (&'a String, &'a crate::PlacedSite)>,
+    ray: crate::geometry::Cast,
+    cutaway: Option<&str>,
+) -> Option<(String, Part)> {
+    Mesh::pick_sites(sites, ray, cutaway)
 }
 
 pub(crate) fn pick(
@@ -299,6 +350,8 @@ fn pipeline(
         (false, Input::Blocks) => "block_project",
         (true, Input::Walkers) => "body_shadow",
         (false, Input::Walkers) => "body_project",
+        (true, Input::Rigid) => "rigid_shadow",
+        (false, Input::Rigid) => "rigid_project",
         (true, Input::Trees) => "tree_shadow",
         (false, Input::Trees) => "tree_project",
     };
@@ -325,6 +378,18 @@ fn pipeline(
             attributes: &gpu::vertex_attr_array![3=>Float32x3,4=>Uint16x2,5=>Snorm16x2,6=>Uint32,7=>Uint32x2],
         }),
     ];
+    let rigid_layout = [
+        Some(gpu::VertexBufferLayout {
+            array_stride: size_of::<BodyVertex>() as u64,
+            step_mode: gpu::VertexStepMode::Vertex,
+            attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x2,8=>Float32x2],
+        }),
+        Some(gpu::VertexBufferLayout {
+            array_stride: size_of::<Rigid>() as u64,
+            step_mode: gpu::VertexStepMode::Instance,
+            attributes: &gpu::vertex_attr_array![3=>Float32x3,4=>Snorm16x4,5=>Float32,6=>Uint32],
+        }),
+    ];
     let descriptor = gpu::RenderPipelineDescriptor {
         label: Some(entry),
         layout: None,
@@ -344,6 +409,7 @@ fn pipeline(
                 Input::Blocks => &block_layout,
                 Input::Trees => &tree_layout,
                 Input::Walkers => &body_layout,
+                Input::Rigid => &rigid_layout,
             },
         },
         primitive: Default::default(),
@@ -585,6 +651,7 @@ impl Renderer {
                 blocks: batch(Input::Blocks),
                 trees: batch(Input::Trees),
                 walkers: batch(Input::Walkers),
+                rigid: batch(Input::Rigid),
             }
         };
         let sun = make_pass(true);
@@ -594,14 +661,16 @@ impl Renderer {
             contents: bytemuck::cast_slice(&*mesh::CUBE),
             usage: gpu::BufferUsages::INDEX,
         });
-        let (vertices, bodies) = Walker::templates();
+        let (mut vertices, bodies) = Walker::templates();
+        let carts = Rigid::templates(&mut vertices);
         let template = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("shared walker"),
             contents: bytemuck::cast_slice(&vertices),
             usage: gpu::BufferUsages::VERTEX,
         });
         let trees = [false, true].map(|fir| trees::Template::new(&device, fir));
-        let instances = Self::pose_buffer(&device, INITIAL_WALKERS);
+        let instances = Self::pose_buffer(&device, INITIAL_WALKERS * size_of::<Walker>());
+        let cart_poses = Self::pose_buffer(&device, 8 * size_of::<Rigid>());
         if let Some(err) = pollster::block_on(scope.pop()) {
             return Err(err.to_string());
         }
@@ -614,6 +683,8 @@ impl Renderer {
             paint,
             template,
             bodies,
+            carts,
+            cart_poses,
             cube,
             trees,
             #[cfg(test)]
@@ -659,10 +730,10 @@ impl Renderer {
         }
     }
 
-    fn pose_buffer(device: &gpu::Device, count: usize) -> gpu::Buffer {
+    fn pose_buffer(device: &gpu::Device, bytes: usize) -> gpu::Buffer {
         device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("walker poses"),
-            size: (count * size_of::<Walker>()) as u64,
+            label: Some("instance poses"),
+            size: bytes as u64,
             usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
@@ -703,7 +774,8 @@ impl Renderer {
                     .iter()
                     .map(|t| t.vertices.size() + t.indices.size())
                     .sum::<u64>()
-                + self.instances.size(),
+                + self.instances.size()
+                + self.cart_poses.size(),
             ..DrawStats::default()
         }
     }
@@ -717,7 +789,12 @@ impl Renderer {
         frame: &Frame,
     ) -> DrawStats {
         if (frame.len() * size_of::<Walker>()) as u64 > self.instances.size() {
-            self.instances = Self::pose_buffer(&self.device, frame.len().next_power_of_two());
+            let bytes = frame.len().next_power_of_two() * size_of::<Walker>();
+            self.instances = Self::pose_buffer(&self.device, bytes);
+        }
+        let cart_bytes = size_of_val(frame.carts.as_slice());
+        if cart_bytes as u64 > self.cart_poses.size() {
+            self.cart_poses = Self::pose_buffer(&self.device, cart_bytes.next_power_of_two());
         }
         let mut stats = self.resident_stats(geometry, Some(target));
         if self.wear_bytes != 0 {
@@ -729,6 +806,11 @@ impl Renderer {
             stats.dynamic_upload_bytes += bytes.len() as u64;
             #[cfg(test)]
             submitted_bytes(bytes.len());
+        }
+        if !frame.carts.is_empty() {
+            let bytes = bytemuck::cast_slice(&frame.carts);
+            self.queue.write_buffer(&self.cart_poses, 0, bytes);
+            stats.dynamic_upload_bytes += bytes.len() as u64;
         }
         // Centre both passes on the same whole atlas repeat. This retains
         // low bits for interpolation and derivatives at the 10 km limit.
@@ -929,17 +1011,30 @@ impl Renderer {
             if !frame.walkers.is_empty() {
                 batches.walkers.bind(&mut pass, &mut stats);
                 pass.set_vertex_buffer(0, self.template.slice(..));
-                let mut first = 0;
-                for (vertices, count) in self.bodies.iter().zip(frame.counts.iter().copied()) {
-                    if count > 0 {
-                        let offset = (first * size_of::<Walker>()) as u64;
-                        pass.set_vertex_buffer(1, self.instances.slice(offset..));
-                        stats.record(vertices.len(), count as u32);
-                        pass.draw(vertices.clone(), 0..count as u32);
-                        first += count;
-                    }
-                }
-                debug_assert_eq!(first, frame.len());
+                let (stride, runs) = (size_of::<Walker>(), &self.bodies);
+                let drawn = draw_runs(
+                    &mut pass,
+                    &mut stats,
+                    &self.instances,
+                    stride,
+                    runs,
+                    &frame.counts,
+                );
+                debug_assert_eq!(drawn, frame.len());
+            }
+            if !frame.carts.is_empty() {
+                batches.rigid.bind(&mut pass, &mut stats);
+                pass.set_vertex_buffer(0, self.template.slice(..));
+                let (stride, runs) = (size_of::<Rigid>(), &self.carts);
+                let poses = &self.cart_poses;
+                draw_runs(
+                    &mut pass,
+                    &mut stats,
+                    poses,
+                    stride,
+                    runs,
+                    &frame.cart_counts,
+                );
             }
         }
         stats.last_static = submitted;

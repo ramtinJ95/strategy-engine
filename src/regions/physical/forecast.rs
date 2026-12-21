@@ -293,7 +293,11 @@ impl Reads<'static> for &mut Map<'_> {
             .map(|&at| RoutePoint { at, level: GROUND })
             .collect())
     }
-    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'static>, bool)>, String> {
+    fn between(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<(RoutePoint<'static>, crate::routes::Ribbon)>, String> {
         self.nav.between_with(from, to, |p, native| (p, native))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'static>, String> {
