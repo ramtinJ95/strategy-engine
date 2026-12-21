@@ -2952,11 +2952,27 @@ north of the rim. `pick` reports `ground`/`terrace` at elevation
 `3.599999999999998`, but even `f64` rounds the reported Z back to −8.
 `surface` at that point returns `pass`/`span`.
 
-An aim just beyond the shelf can also hit a vertical face later:
-a reported X of `6.000000000000014` can fall outside the wall at X = 6.
-Use the pick for the ray and `surface` for walking support. For example,
-the toe of a stair is ground, even when the ray hits its front riser
-above the floor.
+A ray just beyond the shelf can hit a vertical face later. A stair
+also has a visible front face above its walkable toe. Compare each
+pick with `surface` at the reported point:
+
+```sh
+{
+  head -1 scenes/terrace-rim.jsonl
+  echo '{"op":"pick","camera":{"target":[6.0000000000002665,-7.999999999999998],"target_y":3.5999999999999996,"yaw":95,"tilt":30,"span":44,"size":[100,100]},"pixel":[50,50]}'
+  echo '{"op":"surface","at":[6.000000000000014,-7.999999999999975]}'
+  head -1 scenes/ridge.jsonl
+  echo '{"op":"pick","camera":{"target":[-7,20],"target_y":0.1,"yaw":0,"tilt":30,"span":44,"size":[100,100]},"pixel":[50,50]}'
+  echo '{"op":"surface","at":[-7,20]}'
+} | target/debug/strategy-engine
+```
+
+The first ray hits `pass`/`span` just after the aim (`t ≈ 1.0000000000000027`).
+The reported X of `6.000000000000014` falls outside the wall at X = 6,
+where `surface` returns `ground`. In the second case the two queries
+intentionally name different owners: `pick` sees `ridge`/`stairs` at
+0.1 m on the riser; `surface` gives the walking support at the toe,
+`ground` at 0 m.
 
 ### Retry a terrace landing
 
