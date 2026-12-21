@@ -45,6 +45,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `inspect` | Return sites, authored roads, generated roads (if any) and paths by site ID. A door with no path has a null entry. |
 | `route` | Read a threshold-to-threshold `via` itinerary from `from` to `to` without starting a trial. |
 | `candidate_route` | [Preview a new trip](#preview-a-trip-without-changing-a-live-delivery) after replacing one site or removing one road, without applying the edit. |
+| `candidate_impact` | [Check which carriers have passed the fork](#check-which-carriers-have-passed-the-fork) by comparing active legs with one hypothetical edit. |
 | `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
@@ -5479,8 +5480,14 @@ Match on the reply's top-level `status`:
 - `route_error` gives `error` for a valid edit but no usable route or
   forecast (here, `mill disconnected from roads`).
 - `invalid_edit` gives the live edit's `error` (here, `sites require 1.5 m
-  of clearance`). Bad arguments, inserting a site, removing a site or
-  another edit operation are ordinary command errors.
+  of clearance`). Bad arguments are ordinary command errors.
+
+`candidate_route` and `candidate_impact` share three command errors.
+For `candidate_route`, these replace the old command-specific messages:
+
+- Any other recognised operation in `edit`: `candidate edit must be site or remove`.
+- `site` with no existing site at that ID: `candidate edit requires an existing site to replace`.
+- `remove` naming a site: `candidate edit can only remove a road`.
 
 These are independent future trips, not detours for the current crew.
 Expect `[161,23]` at the end. The query consumes no tick or journal
@@ -5492,6 +5499,67 @@ on the [readiness map](#run-the-readiness-reference-replay) at tick 360
 with 16,384 residents, previewing the e-store move from z = 33 to 31
 for lodge → e-store took 2.27 ms including JSON and pipes. This is one
 sample on a shared machine, not a frame-time budget.
+
+### Check which carriers have passed the fork
+
+During a traffic or supply trial, send `candidate_impact` with the same
+`edit` as `candidate_route`. Which of the four carriers have already
+walked beyond the turn to the ridge if we remove the bridge?
+
+```json
+{"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}
+```
+
+Replay the [three observations](../tests/traces/candidate-impact.jsonl)
+with the release build:
+
+```sh
+cat scenes/diversion.jsonl tests/traces/candidate-impact.jsonl |
+  target/release/strategy-engine | jq -c '
+    select(.result=="candidate_impact") |
+    [.tick, (.lanes[0] | .extra_m, .fork_m, .before_or_at.ids, .past.ids)]'
+```
+
+The ridge adds 12 m. The fork is 7.5 m from the bakery, so the first
+carrier reaches it at tick 225 and passes it at 226. At tick 270 expect
+`[270,12.0,7.5,[2,3],[0,1]]`: two still on the common approach, two past.
+
+An `evaluated` reply gives the current `tick` and one row in `lanes` per
+active leg. The comparison uses the current direction, speed, body size
+and any road the lane already avoids. Each row gives the `lane` index,
+`affected`, units `carried` and `queued_units` for this leg only, not
+future trips. Read `route` as follows:
+
+- `unchanged`: same path and outcome, `affected:false`, no resident IDs.
+- `alternative`: `extra_m` is the signed change in length. If the current
+  leg is blocked, the baseline is the distance to the hit. A shared
+  approach that forks gives `fork_m` from the start of the leg and two
+  groups, `before_or_at` and `past`, by actual distance walked. Without
+  a shared fork (for example, a straight extension), expect only `on_road`.
+- `blocked` gives the body's `hit`; `no_connection` gives a routing or
+  forecast `error`, such as `doorway requires a building: mill`. Both
+  report `on_road` without inventing a fork.
+
+`before_or_at` and `past` count only residents on the road; residents still
+queued at the origin appear only in `queued_units`, and only on outbound
+lanes with cargo.
+Each group gives an exact `count` and up to 256 `ids` (lowest first).
+A rejected edit gives `invalid_edit` and `error` instead of lanes.
+Neither result changes the trial or records an order.
+
+These routes describe what exists under today's rules, not what will
+happen to carriers past the fork. The owner still needs to decide what
+a crossing closure covers (including access paths) and how to commit
+edits while carriers are en route.
+
+The query uses one scratch layout, at most one route solve per active
+lane and a single pass over their residents. It rebuilds the scratch graph
+when the avoid filter changes between consecutive active lanes, at worst
+once per active lane (256 builds). On the [readiness map](#run-the-readiness-reference-replay)
+at tick 12,610, removing `cross` in the preview leaves lane 3 with
+`no_connection`, 250 timber units carried and 16,128 queued. One
+provisional release sample took 6.71 ms including JSON and pipes
+(shared Apple M5 Pro, one worker, 16,384 residents, one active lane).
 
 ### Haul crates through a tight entrance
 

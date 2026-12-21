@@ -1049,7 +1049,10 @@ Separate passing benchmarks are not a substitute.
   - [ ] Pin that `candidate_route` builds one snapshot for both the route and the forecast
   - [ ] Automate the read-only checks on plain traffic, solo travel, a held diversion, a scenario slot session and a route with a level change
   - [ ] Say in the testing guide that an unknown `from`/`to` or `from == to` is a `route_error` and an absent road id an `invalid_edit`
-  - [ ] Show which lanes and cargo a candidate edit would strand and who has passed the fork
+  - [x] [Show which lanes and cargo a candidate edit would strand and who has passed the fork](testing.md#check-which-carriers-have-passed-the-fork) (#165)
+  - [ ] Test `candidate_impact` with residents still queued on a returning lane and on a lane without cargo (mutations I3, I3b, I4 survive)
+  - [ ] Test a fork at 0 m: moving the origin door must not report every resident on the road as past (I11 survives)
+  - [ ] Group active lanes by avoid filter in `candidate_impact` so the scratch graph is built once per filter, not up to once per lane
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
   - [ ] Choose the scope of a crossing closure and what happens to access paths (owner decision)
   - [ ] Decide how to commit a move or closure while carriers are en route (owner decision)
