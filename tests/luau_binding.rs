@@ -230,6 +230,19 @@ fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
     assert!(result.stdout.is_empty());
     assert!(String::from_utf8_lossy(&result.stderr).contains("checker unavailable"));
 
+    for relative in ["dispatch-check", "./dispatch-check"] {
+        let result = draft(path)
+            .env("STRATEGY_DISPATCH_CHECK", relative)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .contains("STRATEGY_DISPATCH_CHECK must be an absolute path")
+        );
+    }
+
     let dir = TempDir::new("refused-dispatch");
     let script = dir.0.join("bad.luau");
     fs::write(&script, "--!strict\nreturn 99\n").unwrap();

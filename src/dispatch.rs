@@ -84,6 +84,9 @@ impl Draft {
         }
         let module = module(text)?;
         let helper = std::env::var_os("STRATEGY_DISPATCH_CHECK").ok_or("checker unavailable")?;
+        if !Path::new(&helper).is_absolute() {
+            return Err("STRATEGY_DISPATCH_CHECK must be an absolute path");
+        }
         check::check(&mut Command::new(helper), &module, Duration::from_secs(10))?;
         Self::prepare(path, module)
     }
