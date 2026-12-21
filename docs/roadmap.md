@@ -340,7 +340,13 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Decide whether `unexpected route outside forecast` should also name `travel`
 - [ ] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk. Stdin reaches the profile limit before the budgets and cannot supply a stale revision
 - [ ] Show that every generated building’s outward-swinging doors stay inside its baked navigation cover throughout opening
-- [ ] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries (in review: #177)
+- [x] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries (#177)
+- [ ] Add a cargo shuttle to `profiles_are_shared_and_rejection_is_atomic` so the return-leg width shows in the profile count (mutation Y6 is caught only by `tests/shuttle.rs`)
+- [ ] Send `avoid` to a streamed lane that is not held and pin which refusal comes first (Y8b survives)
+- [ ] Test the page-budget, contact-budget and stale-revision refusals of streamed `traffic`
+- [ ] Extend the streamed zero-allocation test with hold, release and `step_census`
+- [ ] Add `Traffic`, `Census` and `Resident` reply definitions to `--regions --schema`
+- [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `step_census`
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)

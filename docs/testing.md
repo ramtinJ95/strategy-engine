@@ -2647,8 +2647,9 @@ focus, no resident regions and zero uploads.
 
 Without `--navigation`, the refusals are `travel requires --regions --navigation`
 and `step requires --regions --navigation`. For any unknown streamed `op`,
-the `unknown variant ..., expected one of ...` error now lists `travel` and
-`step` too.
+the `unknown variant ..., expected one of ...` error lists `travel`, `step`,
+`traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census` and
+`clear_motion` among the accepted operations.
 
 `travel` prepares the full profile and first stop under the forecast limits.
 The storage worker fetches cold pages before the command succeeds. A missing
