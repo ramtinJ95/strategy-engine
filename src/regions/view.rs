@@ -6,7 +6,8 @@ use serde::Serialize;
 
 const PINS: &[[f64; 2]] = &[];
 pub(crate) const MAX_MISSING: usize = {
-    // Focus adds at most two rings around the camera cell and no actor cells.
+    // `follow` clamps prefetch with `.min(limit)` before calling `focus`:
+    // at most two rings around the camera cell, with no extra cells from pins.
     assert!(super::PREFETCH_LIMIT < (2 * SIDE) as f32);
     assert!(PINS.is_empty());
     5 * 5
