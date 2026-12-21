@@ -362,7 +362,7 @@ impl Bounds {
 }
 
 impl Site {
-    fn padded(&self, margin: f64) -> Bounds {
+    pub(crate) fn padded(&self, margin: f64) -> Bounds {
         if self.high_crown {
             return self.trunk().expanded(margin);
         }
