@@ -184,7 +184,12 @@ impl Site {
             return Err("cannot reroll an open hall".into());
         }
         if let Some(c) = self.construction {
-            crate::kit::kit()?.roll(self, c.archetype, seed);
+            let kit = crate::kit::kit()?;
+            if self.loading_bay() {
+                kit.loading_store(self, seed);
+            } else {
+                kit.roll(self, c.archetype, seed);
+            }
             return Ok(());
         }
         // Keep the original stream and ranges for recipes and plans without a kit.
@@ -453,6 +458,10 @@ impl Recipe {
             // Fit the default bread route's workshops at generation, not
             // when a player assigns a delivery to an existing building.
             match (self.hydrology, i) {
+                (Some(_), 0) => {
+                    plot.landmark = Some(Landmark::Lantern);
+                    crate::kit::kit()?.loading_store(&mut plot, seed);
+                }
                 (Some(_), 1) => crate::kit::kit()?.roll(&mut plot, Archetype::Watermill, seed),
                 (Some(_), 2) => crate::kit::kit()?.roll(&mut plot, Archetype::Bakery, seed),
                 _ => plot.vary_building(seed)?,

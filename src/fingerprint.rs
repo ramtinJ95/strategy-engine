@@ -351,7 +351,7 @@ tags!(Prop { Oak = 0, Fir = 1, Boulder = 2 });
 tags!(Archetype { House = 0, Mill = 1, Store = 2, Watermill = 3, Bakery = 4 });
 tags!(Roof { Gable = 0, Hip = 1, Open = 2 });
 tags!(CrownClearance { Setback = 0, Model = 1 });
-tags!(Bay { Window = 0, Slit = 1, Solid = 2 });
+tags!(Bay { Window = 0, Slit = 1, Solid = 2, Loading = 3 });
 tags!(Finish { Lime = 0, Ochre = 1, Sage = 2, Chalk = 3, Tile = 4, Clay = 5, Slate = 6,
     Timber = 7, Stone = 8, Oak = 9, Brass = 10, Plank = 11, Glass = 12 });
 tags!(Part { Floor = 0, Wall = 1, Roof = 2, Door = 3, Interior = 4, Basin = 5, Trunk = 6,

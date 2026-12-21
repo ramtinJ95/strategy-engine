@@ -603,7 +603,10 @@ fn parallel_sessions_have_no_shared_world_and_replay_exactly() {
     assert_eq!(results[1], results[3]);
     let last =
         |i: usize| serde_json::from_str::<Value>(results[i].lines().last().unwrap()).unwrap();
-    assert_eq!(last(0)["paths"], json!({"mill":null, "bakery":null}));
+    assert_eq!(
+        last(0)["paths"],
+        json!({"mill":null, "bakery":null, "store":null})
+    );
     assert_eq!(last(1)["paths"]["bakery"].as_array().unwrap().len(), 5);
     assert_eq!(last(1)["paths"]["mill"].as_array().unwrap().len(), 3);
 }
@@ -665,10 +668,17 @@ fn scene_preview_uses_inspected_paths_and_edits_reconnect() {
 {"op":"inspect"}"#
     );
     let replies = run(engine(), &input, true);
-    let preview = replies[5]["svg"].as_str().unwrap();
+    let n = SCENE.lines().count();
+    let preview = replies[n - 1]["svg"].as_str().unwrap();
     assert_eq!(preview, include_str!("../scenes/terrace.svg").trim_end());
-    assert_eq!(replies[7]["paths"]["bakery"].as_array().unwrap().len(), 3);
-    assert_eq!(replies[4]["paths"]["mill"], replies[7]["paths"]["mill"]);
+    assert_eq!(
+        replies[n + 1]["paths"]["bakery"].as_array().unwrap().len(),
+        3
+    );
+    assert_eq!(
+        replies[n - 2]["paths"]["mill"],
+        replies[n + 1]["paths"]["mill"]
+    );
 }
 
 #[test]
@@ -823,14 +833,15 @@ fn rejected_cameras_leave_the_layout_available_without_a_gpu() {
 {"op":"inspect"}"#
     );
     let replies = run(engine(), &input, false);
-    for reply in &replies[6..12] {
+    let n = SCENE.lines().count();
+    for reply in &replies[n..n + 6] {
         assert_eq!(reply["result"], "error");
         assert!(
             reply["error"].as_str().unwrap().contains("camera")
                 || reply["error"].as_str().unwrap().contains("fov")
         );
     }
-    assert_eq!(replies[4], replies[12]);
+    assert_eq!(replies[n - 2], replies[n + 6]);
 }
 
 #[test]
@@ -2521,8 +2532,9 @@ fn capture_follows_rerouting_and_orbit_without_changing_the_world() {
         input.push_str(&command.to_string());
     }
     let replies = run(engine(), &input, true);
-    assert_eq!(replies[4], replies[8]);
-    let [before, rotated, after] = [6, 7, 10].map(|i| decode_png(&replies[i], [321, 241]));
+    let n = SCENE.lines().count();
+    assert_eq!(replies[n - 2], replies[n + 2]);
+    let [before, rotated, after] = [0, 1, 4].map(|i| decode_png(&replies[n + i], [321, 241]));
     assert!(
         before
             .iter()

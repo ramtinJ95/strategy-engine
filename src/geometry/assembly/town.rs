@@ -105,6 +105,7 @@ fn planted_wards() {
                 Bay::Window => 0,
                 Bay::Slit => 1,
                 Bay::Solid => 2,
+                Bay::Loading => unreachable!("loading bays fit the entrance only"),
             };
             bays[role][bay] += 1;
             let bounds = projection(site.model.bounds);

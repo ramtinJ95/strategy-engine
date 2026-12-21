@@ -197,6 +197,29 @@ fn loaded_walker_reaches_the_watermill_across_its_landing() {
 }
 
 #[test]
+fn loaded_walker_reaches_the_store_under_the_canopy_but_roads_clear_its_posts() {
+    let mut world = World::default();
+    let mut store = Site::new([0., 0.], [5., 5.], Some(Side::South));
+    kit().unwrap().loading_store(&mut store, 73);
+    store.door_angle = Some(90.);
+    world.place("store".into(), store).unwrap();
+    let lane = |z| vec![[1., z].into(), [5., z].into()];
+    assert!(
+        world
+            .place_road("lane".into(), None, lane(4.), None)
+            .is_err()
+    );
+    world
+        .place_road("lane".into(), None, lane(5.), None)
+        .unwrap();
+    let cover = world.shelter([0., 2.02, 3.5], [0.; 2]).unwrap().unwrap();
+    assert_eq!(cover.part, Part::Wall);
+    assert!(world.doorway("store", 0.8, 1.8).unwrap().hit.is_none());
+    let trip = Motion::forecast(&world, Route::Path("store".into()), 2., 0.8, 1.8).unwrap();
+    assert_eq!(trip.status, MotionStatus::Arrived);
+}
+
+#[test]
 fn invalid_parts_and_edits_have_named_errors() {
     let mut s = street(5);
     s.execute(Command::Travel {
