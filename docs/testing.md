@@ -266,6 +266,16 @@ valley** restores the opening inputs. Both check the *current* sites and
 roads. **Reset layout** instead discards all edits. Baked surveys don't
 offer these controls.
 
+Edits apply in layer order: land, then water, then the authored sites and
+roads, then generated cover. Each layer is a function of the layers above
+it plus its own inputs. A land or water edit keeps every authored site and
+road, refuses a change that would put them in the river or a relief band,
+and replants the recipe's generated trees and rocks around the result. Each
+cover slot keeps its own random stream, so undo and reset return the same
+planting. Editing a tree or rock (by command or in the exported JSON) makes
+it authored: the inspector shows it as kept, and later land edits leave it
+in place. The plan's `cover` section lists the slots still generated.
+
 Scene JSONL and headless sessions can apply both inputs in one command,
 without requiring an intermediate river to fit:
 
@@ -275,7 +285,8 @@ without requiring an intermediate river to fit:
 
 In `--drive`, `{"op":"stage_valley","seed":111,"peak":13,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
 sets the same draft as the sidebar. Omit a field to keep its draft value.
-Click **Preview valley**, then `settle` and check `editor_error` and `valley.phase`.
+Click **Preview valley**, then `settle` and check `editor_error`, `valley.phase`
+and `valley.cover` (generated slots and how many moved).
 The committed `world`, `valley.draft` and original generation `recipe` are
 separate. Use `settle` after undo or reset, too.
 **Copy map JSON** returns the clipboard text on that action, without the
@@ -287,6 +298,7 @@ change the release again, undo and reset.
 "$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
 jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
   .[4].valley.phase == "preview" and .[4].world.relief.seed == 73 and
+  .[4].valley.cover.moved > 0 and .[24].world.sites == .[0].world.sites and
   [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450]' target/valley.jsonl
 jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.json
 "$bin" --viewer target/plan.json  # seed 111, 13 m peak, 25 mm/day runoff, 1600 L/s

@@ -1,9 +1,13 @@
 //! Settlement recipes. Output is an ordinary plan, not a second
-//! world representation. Regeneration is always an explicit whole-map edit.
+//! world representation. Regenerating the map is an explicit edit; land and
+//! water edits re-derive only the generated cover (see `cover`).
 use crate::{Archetype, Command, Landmark, Prop, Session, Side, Site, Terrace, World};
 use glam::{DVec2, IVec2};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+mod cover;
+pub use cover::Cover;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,7 +166,7 @@ impl Site {
             return false;
         }
         // Avoid growing a second storey of trunk during generation.
-        // Later terrain edits preserve the planting and refit its head.
+        // Terrain edits keep an authored planting and refit its head.
         if grid.crown_rise(self, h as f32) > 3. {
             return false;
         }
@@ -375,6 +379,10 @@ impl Recipe {
             _ => self.village(&mut session)?,
         }
         self.scatter(&mut session.world)?;
+        if self.landscape == Landscape::Highlands {
+            let cover = Cover::generated(self, &session.world);
+            session.world.cover = Some(Box::new(cover));
+        }
         Ok(session.world)
     }
 
@@ -640,6 +648,10 @@ impl Recipe {
     }
 
     fn scatter(self, world: &mut World) -> Result<(), String> {
+        self.scatter_where(world, |_| true)
+    }
+
+    fn scatter_where(self, world: &mut World, slot: impl Fn(&str) -> bool) -> Result<(), String> {
         // Protect the initial lane, stair approaches and footpaths. Later
         // manual edits use normal routing around the placed objects.
         let snapshot = world.snapshot();
@@ -659,16 +671,19 @@ impl Recipe {
         };
         // In roomy wet forests keep a 16 m clearing around the spillway
         // and group the scatter into stands. This reserves open banks
-        // for settlement without giving later water edits any right to
-        // move a root or rock. Dry scenery keeps its original streams.
+        // for settlement. Every slot keeps its own stream, so a later land
+        // or water edit moves only the slots it displaces.
         let wet_forest = self.hydrology.filter(|_| self.forest && self.side >= 192);
         for (prefix, count, first) in [("tree", self.trees, 100), ("rock", self.rocks, rock_seed)] {
             for i in 0..count {
+                let id = format!("{prefix}{}", i + 1);
+                if !slot(&id) {
+                    continue;
+                }
                 let mut roll = Stream::new(self.seed, first + u32::from(i));
                 let roadside = prefix == "tree" && i < self.roadside;
                 let mut site = roll.scenery(prefix == "rock", self.forest || roadside);
                 let prop = site.prop.unwrap();
-                let id = format!("{prefix}{}", i + 1);
                 let market = roadside.then(|| world.roads[&format!("market-{}", i % 4 + 1)][0].y);
                 let link = roadside.then(|| &world.roads[&format!("link-{}", i % 3 + 1)]);
                 // Bounded rejection, expanding into the outskirts on dense maps.

@@ -32,7 +32,7 @@ pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
-pub use generate::{Landscape, Recipe, Siting};
+pub use generate::{Cover, Landscape, Recipe, Siting};
 pub use geometry::{Doorway, Hit, SupportGroup, SupportSlot, SupportState};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
@@ -428,6 +428,10 @@ pub struct Plan {
     #[serde(default)]
     pub roads: BTreeMap<String, Road>,
     pub sites: BTreeMap<String, Site>,
+    /// Generated trees and rocks, re-derived after land and water edits.
+    /// Sites not owned here are authored and never regenerated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<Box<Cover>>,
 }
 
 /// Publish validated plan and derived geometry together. Only the plan is
@@ -497,6 +501,8 @@ pub struct World {
     auto_roads: bool,
     roads: BTreeMap<String, Road>,
     sites: BTreeMap<String, PlacedSite>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover: Option<Box<Cover>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1236,6 +1242,10 @@ impl Session {
                         .map_err(|e| format!("site {id}: {e}"))?;
                     next.world.sites.insert(id, placed);
                 }
+                if let Some(cover) = plan.cover {
+                    cover.check(&next.world)?;
+                    next.world.cover = Some(cover);
+                }
                 *world = next.world;
                 self.closed_road = None;
             }
@@ -1252,15 +1262,17 @@ impl Session {
                 *preset = weather;
                 return Ok(Reply::Applied);
             }
-            Command::Relief { plan } => world.set_terrain(plan, world.hydrology)?,
-            Command::Terrain { relief, hydrology } => world.set_terrain(relief, Some(hydrology))?,
+            Command::Relief { plan } => *world = world.rebuild_from_land(plan, world.hydrology)?,
+            Command::Terrain { relief, hydrology } => {
+                *world = world.rebuild_from_land(relief, Some(hydrology))?;
+            }
             Command::Hydrology { plan } => {
                 let relief = world
                     .relief
                     .as_ref()
                     .ok_or("hydrology requires relief")?
                     .plan;
-                world.set_terrain(relief, Some(plan))?;
+                *world = world.rebuild_from_land(relief, Some(plan))?;
             }
             Command::MoveStairs { x } => {
                 let mut next = world.terrace.ok_or("moving stairs requires a terrace")?;
