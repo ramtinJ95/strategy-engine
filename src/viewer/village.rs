@@ -108,7 +108,10 @@ fn cart_road(ui: &mut Ui, editor: &mut Editor, playback: &mut Playback) {
     }
     let Some(points) = &mut editor.road_draft else {
         if ui
-            .button("Draw road")
+            .add_enabled(
+                !editor.dragging() && editor.wall.is_none(),
+                egui::Button::new("Draw road"),
+            )
             .on_hover_text("Cart road · 1.2 m wide · 10% maximum grade")
             .clicked()
         {
@@ -209,7 +212,7 @@ pub(super) fn variation(ui: &mut Ui, editor: &mut Editor) {
     let Some((id, site)) = editor.selection() else {
         return;
     };
-    if site.open_roof() || (site.prop.is_none() && site.door.is_none()) {
+    if site.defence() || site.open_roof() || (site.prop.is_none() && site.door.is_none()) {
         return;
     }
     let id = id.to_owned();

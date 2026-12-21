@@ -85,7 +85,7 @@ impl Change {
                 site.door_angle = Some(*angle);
                 Ok(true)
             }
-            Self::Prop { removed, .. } if site.prop.is_some() => Ok(!removed),
+            Self::Prop { removed, .. } if site.prop.is_some() && !site.defence() => Ok(!removed),
             _ => Err(format!("invalid change for {}", self.id())),
         }
     }
