@@ -429,6 +429,42 @@ fn no_cycles_and_each_confluence_and_outlet_conserves_runoff() {
 }
 
 #[test]
+fn winding_channels_leave_the_drainage_grid() {
+    for seed in [72, 73, 82] {
+        let input = Recipe { seed, ..recipe() };
+        let land = input.highland_relief().bake().unwrap();
+        let height = lattice_height(&land);
+        let graph = land.plan.drainage(|p| height(p) as f32);
+        let water = input.hydrology.unwrap();
+        let river = graph.river(water, seed, height).unwrap();
+        let [x, z] = water.spillway.at;
+        assert_eq!(river.path[0].at, DVec2::new(x.into(), z.into()));
+
+        // Weight by metres, not sample count. Include near-straights:
+        // a tiny perturbation of a lattice run should not count as a bend.
+        let mut total = 0.;
+        let mut aligned = 0.;
+        for pair in river.path.windows(2) {
+            let d = pair[1].at - pair[0].at;
+            let angle = d.to_angle().to_degrees();
+            total += d.length();
+            if (angle - 45. * (angle / 45.).round()).abs() <= 3. {
+                aligned += d.length();
+            }
+        }
+        let share = aligned / total;
+        println!("seed {seed}: {share:.6} near grid");
+        assert!(share < 0.21, "seed {seed}: {share:.3} near grid");
+        // Seed 82's full reverse bend fits at reference flow but its
+        // high-flow sections disconnect. The default scene edits to 2600.
+        let mut edit = water;
+        edit.spillway.release_lps = if seed == 73 { 2600 } else { 8000 };
+        let edited = graph.river(edit, seed, height).unwrap();
+        assert!(river.stations().eq(edited.stations()));
+    }
+}
+
+#[test]
 fn fitted_profile_conserves_release_and_water_stays_above_the_cut() {
     let recipe = recipe();
     let relief = recipe.highland_relief();
