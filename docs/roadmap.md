@@ -30,7 +30,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident time) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (private slots for short resident delivery journals) | A reproducible test of the whole engine |
-| 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned (binding tests in review) | Change game mechanics during play without recompiling the engine |
+| 7 | [Gameplay scripting](#7-gameplay-scripting) | Foundations only (binding tests) | Change game mechanics during play without recompiling the engine |
 
 **Planned** means no implementation exists yet.
 **Foundations only** means individual capabilities work in isolation.
@@ -989,7 +989,7 @@ revisions keep immutable copies. Controllers are stateless. Load edits
 only on explicit **Apply**, not through a file watcher. Show rejected
 scripts and the reason for refusal; keep the running controller.
 
-**Binding proposal (in review: #180):** use optional `mlua-sys` with the C++
+**Binding choice (#180):** use optional `mlua-sys` with the C++
 VM bundled by Cargo. Run strict analysis in a separate
 `luck_type_checker` executable at load. The [dependency checks](testing.md#check-the-luau-dependencies)
 use only in-memory fixtures. Next, define the typed dispatch API and
@@ -1010,7 +1010,7 @@ limits before connecting any script to a delivery.
 - [ ] Assert `workers_last_tick == 1` after the one-worker step in `refused_due_tick_retries_once_on_one_and_four_workers`
 - [x] Return the refusal without retrying the compiled rule (owner decision, 2026-12-21)
 - [x] Move dispatch first and keep engine mechanisms in Rust (owner decision, 2026-12-21)
-- [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load (in review: #180)
+- [x] Choose the optional Rust binding, bundled C++ VM and separate strict checker after [comparing dependencies](testing.md#check-the-luau-dependencies) (#180)
 - [ ] Add fault probes for removing the GC stop (U9) and the `dispatch_load` exception boundary (U10); neither mutation failed the smoke tests
 - [ ] Preserve checker stderr in the probe, exercise actual delays and signal crashes (currently zero deadline and nonzero exit), and bound the reader’s lifetime when a descendant holds stdout open
 - [ ] Resolve non-portable arithmetic before exposing it: `%` can contract to FMA on arm64 and `^` uses platform `pow`

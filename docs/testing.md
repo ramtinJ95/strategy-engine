@@ -6113,6 +6113,12 @@ allocations on warm calls. The 1 MiB cap covers VM allocations from
 creation, not compilation, native stacks or the checker. The step test
 counts Luau debug steps, not elapsed time. Neither is a gameplay budget.
 
+The [allocator tests](../tests/luau_binding/vm.rs) inject a failure at each
+allocation in turn, check that a failed grow keeps the original charge
+and require zero live bytes after teardown. A real cap just below the
+measured load peak must report `VM memory` during load. Reusing the heap
+with room to spare and a malformed chunk must then report `load`.
+
 Fetch once per lock file while online, including before reviewing an
 extracted source archive. Cargo still resolves optional dependencies:
 offline default builds and tests need the `mlua-sys` and `luau0-src`
@@ -6142,6 +6148,10 @@ trusted in-memory fixture. Only the annotated function is checked against
 `:: any` can pass. The VM must check that the chunk returns a function
 and each call returns exactly one actual number. The smoke client requires
 a successful exit and the exact versioned reply within ten seconds.
+The process test first checks a cold launch with a separate 60-second
+limit because macOS can delay startup before the helper runs. The
+[checker tests](../tools/dispatch-check/src/main.rs) require `missing module`
+for an empty module list or a root the host does not serve.
 A missing, mismatched, failed or slow helper returns a short refusal.
 This is not script admission or verification of a distributed binary.
 
