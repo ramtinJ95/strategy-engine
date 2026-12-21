@@ -60,6 +60,24 @@ valley, click a building to select it. Each scene keeps its own clock and
 lifted roof while the other is shown; the reply's `minute` is the shown
 scene's.
 
+### Finish the bread order with the camera away
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-away.jsonl > target/live-away.jsonl
+jq -se '[.[] | select(.png_base64)] | length == 5 and
+  ([.[1:4][] | .regions.requested[0] > 144] | all) and
+  .[2].traffic.status == "shortage" and .[3].traffic.status == "complete" and
+  (.[3].traffic.supply.stock[] | select(.site == "plot1" and .good == "bread")
+    | .units == 4) and .[4].regions.requested == [0,0]' target/live-away.jsonl
+```
+
+The trace clicks the overview 160 m east of the pass and never brings the
+camera back until the order is done. Regions around the pass are evicted;
+the carriers' and the working bakery's regions stay pinned, so grain, flour
+and bread keep moving across the seam and the clock never pauses for
+streaming. When the bakery runs out of fuel, **Add 1 fuel at plot3** and
+**P** resume it from the same distant view.
+
 The native viewer bakes the bundled `scenes/river.jsonl` with navigation.
 Only the immutable package is cached, never session edits. Its directory
 is `strategy-engine/river-<key>` under the user cache (`XDG_CACHE_HOME`,
