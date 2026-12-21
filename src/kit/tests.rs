@@ -171,6 +171,32 @@ fn walker_reaches_home_past_the_waterwheel() {
 }
 
 #[test]
+fn loaded_walker_reaches_the_watermill_across_its_landing() {
+    let mut world = World::default();
+    let mut mill = Site::new([0., 0.], [5., 5.], Some(Side::East));
+    kit().unwrap().roll(&mut mill, Archetype::Watermill, 73);
+    mill.door_angle = Some(90.);
+    world.place("mill".into(), mill).unwrap();
+    world
+        .place_road(
+            "lane".into(),
+            None,
+            vec![[5., -4.].into(), [5., 4.].into()],
+            None,
+        )
+        .unwrap();
+    // Beyond the original narrow sill, the walkable deck is also
+    // real geometry for inspection and sweeps.
+    let deck = world
+        .sweep([3.1, 1., 0.], [3.1, 0.1, 0.], [0.02; 3])
+        .unwrap()
+        .unwrap();
+    assert_eq!(deck.part, Part::Floor);
+    let trip = Motion::forecast(&world, Route::Path("mill".into()), 2., 0.8, 1.8).unwrap();
+    assert_eq!(trip.status, MotionStatus::Arrived);
+}
+
+#[test]
 fn invalid_parts_and_edits_have_named_errors() {
     let mut s = street(5);
     s.execute(Command::Travel {
