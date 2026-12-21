@@ -356,9 +356,10 @@ impl Drainage {
         }
         // Try both lake profiles before any drainage cut. Only the
         // last-resort sill depth depends on the original hollow.
-        // Then vary bend smoothing, vertical
-        // fit and sill depth. Never move an endpoint or drop a receiver.
+        // Then vary bend smoothing, vertical fit and sill depth. Never
+        // move an endpoint or drop a receiver.
         let deep = path.iter().any(|s| s.head - height(s.at) > 2.3);
+        let meander = !deep && Self::room_for_bends(&path);
         let path_end_high =
             path.last().unwrap().at.abs().max_element() == f64::from(self.half - STEP);
         let mut candidate = path.clone();
@@ -389,9 +390,23 @@ impl Drainage {
                     .at
                     .lerp((path[j - 1].at + path[j + 1].at) / 2., bend);
             }
+            // Only bend the early profiles. Leave the tight fallback
+            // cuts on the receivers if the banks cannot contain a bend.
+            let winding = meander && (wander || matches!(outlet, Lake(_)));
+            if winding {
+                work.walk(candidate.len())?;
+                self.meander(&mut candidate, seed, &height);
+            }
             let fit = |bed, work: &mut Work| -> Result<_, FitError> {
-                let mut river =
-                    River::fit(candidate.clone(), seed, &height, cap, wander, outlet, work)?;
+                let mut river = River::fit(
+                    candidate.clone(),
+                    seed,
+                    &height,
+                    cap,
+                    wander && !winding,
+                    outlet,
+                    work,
+                )?;
                 if retry {
                     river.apply_release(change, outlet_flow);
                 }
@@ -492,6 +507,47 @@ impl Drainage {
             reason.push_str("; no low terminal basin fits on the outer flank");
         }
         Err(reason)
+    }
+
+    // Allow two typical wavelengths within two metres of base level.
+    // Keep valleys that already take a circuitous route to the outlet.
+    fn room_for_bends(path: &[Station]) -> bool {
+        let mut length = 0.;
+        let mut lowland = 0.;
+        for pair in path.windows(2) {
+            let d = pair[0].at.distance(pair[1].at);
+            length += d;
+            if pair[0].head <= 2. {
+                lowland += d;
+            }
+        }
+        lowland >= 80. && length < 1.6 * path[0].at.distance(path.last().unwrap().at)
+    }
+
+    fn meander(&self, path: &mut [Station], seed: u32, height: &impl Fn(DVec2) -> f64) {
+        let source = path[0].at;
+        let outlet = path.last().unwrap().at;
+        let mut phase = noise(seed, source, 17.);
+        let mut prev = path[0];
+        for i in 1..path.len() - 1 {
+            let here = path[i];
+            let at = here.at;
+            let next = path[i + 1];
+            // One half-turn per 14–26 m along the unshifted valley.
+            phase += at.distance(prev.at) / (20. + 6. * noise(seed ^ 0x7d13, at, 19.));
+            let chord = next.at - prev.at;
+            let grade = (prev.head - next.head) / chord.length();
+            let bend = 2. * smooth((phase.rem_euclid(2.) - 1.).abs()) - 1.;
+            // Fade into steep reaches and the fixed spring and outlet.
+            let inset = f64::from(self.half - STEP) - at.abs().max_element();
+            let room = inset.min(at.distance(source)).min(at.distance(outlet));
+            let width = 3.5 * smooth(room / 16.) * (1. - smooth(grade * 5.));
+            let offset = chord.normalize().perp() * (bend * width);
+            // Don't force the outside bank through a rising valley wall.
+            let rise = height(at + offset) - height(at);
+            path[i].at += offset * (1. - smooth(rise / 1.5));
+            prev = here;
+        }
     }
 }
 
@@ -772,8 +828,6 @@ impl River {
         work: &mut Work,
     ) -> Result<Self, String> {
         work.walk(4 * path.len())?;
-        // Break up straight runs on gentle ground, then cut corners
-        // twice (quadratic B-spline, roughly one sample per metre).
         let mut curve = path.clone();
         if wander {
             for (i, p) in path.windows(3).enumerate() {
@@ -783,6 +837,7 @@ impl River {
                 curve[i + 1].at += chord.normalize().perp() * wander;
             }
         }
+        // Cut corners twice (quadratic B-spline, about one sample per metre).
         for _ in 0..2 {
             path.clear();
             path.push(curve[0]);

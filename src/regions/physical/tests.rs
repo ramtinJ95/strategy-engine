@@ -551,11 +551,11 @@ fn cold_samples_and_vertical_casts_match_resident_bits() {
         if source == RIVER {
             for [x, z] in [
                 [82., -76.],
-                [82., -74.],
+                [82., -70.],
                 [95.75, -76.],
                 [96., -76.],
                 [144., -48.],
-                [144.1, -48.1],
+                [144.05, -48.05],
             ] {
                 let (_, water) = sample(&mut s, &world, [x, z]);
                 if x == 82. {

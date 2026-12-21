@@ -342,11 +342,11 @@ fn wet_forest_refits_after_a_release_without_moving_roots_into_water() {
     session.execute(Command::Hydrology { plan }).unwrap();
     let release = session.world.clone();
     let mut relief = recipe.highland_relief();
-    relief.peak = 13.;
+    relief.peak = 15.;
     session.execute(Command::Relief { plan: relief }).unwrap();
     let peak = session.world.clone();
     assert_eq!(peak.relief.as_ref().unwrap().plan, relief);
-    relief.seed = 75;
+    relief.seed = 78;
     session.execute(Command::Relief { plan: relief }).unwrap();
     let reseeded = &session.world;
     assert_eq!(reseeded.relief.as_ref().unwrap().plan, relief);

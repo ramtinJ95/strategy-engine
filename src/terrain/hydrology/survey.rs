@@ -259,7 +259,8 @@ fn final_throat_measures_the_bonus_and_its_reach_on_the_finished_bed() {
 fn final_throat_low_flow_uses_the_width_of_the_actual_bed() {
     for (side, seed, at, reuse, sections) in [
         (192, 20, [68, -4], true, 797),
-        (384, 124, [-52, 28], true, 1533),
+        // The winding course now fits its own low-flow bed here.
+        (384, 124, [-52, 28], false, 1533),
         (384, 43, [64, 20], false, 1053),
     ] {
         let land = highlands(side, seed);
