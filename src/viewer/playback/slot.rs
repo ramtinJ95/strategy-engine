@@ -25,12 +25,13 @@ fn slot_open_and_reload_match_recorded_play_before_and_after_the_turn() {
     let mut editor = Editor::slot(scenario.clone(), "mill", "grain").unwrap();
     // A replay, an explicit checkpoint with the prefix still available,
     // then a checkpoint after the full journal was retired.
-    for (revision, tick) in [(1, 240), (2, 300), (3, 540)] {
+    for (revision, epoch, tick) in [(1, 1, 240), (2, 1, 300), (3, 2, 540)] {
         let mut opened = Editor::slot(scenario.clone(), "mill", "grain").unwrap();
         editor = editor.saved.as_ref().unwrap().reload().unwrap();
         let mut play = scenario.play("mill").unwrap();
         let (actual, report) = play.open_slot("grain").unwrap();
         assert_eq!((actual, report.target.tick), (revision, tick));
+        assert_eq!(report.target.epoch, epoch, "revision {revision}");
         assert_eq!(report.checkpoint.is_some(), revision != 1);
         for view in [&opened, &editor] {
             let saved = view.saved.as_ref().unwrap();
@@ -146,9 +147,29 @@ fn failed_reload_click_preserves_playback() {
         Some("cannot open slot: slot busy: another writer")
     );
     let p = &bench.playback;
+    // step_time pins the early return even if falling through would change nothing visible.
     assert_eq!(
         (p.lane, p.request, p.step_time),
         (1, 2, Duration::from_millis(7))
     );
     assert_eq!(to_vec(p.comparison.as_ref().unwrap()).unwrap(), expected);
+
+    // Release the lock and retry the same button against a newer save.
+    writer.execute(Command::Step { ticks: 60 }).unwrap();
+    writer.save_checkpoint("grain", 1).unwrap();
+    drop(writer);
+    let home = bench.navigation.camera();
+    bench.navigation.jump([13.25, -7.375]);
+    frame(&mut bench, vec![button(pos, true)]);
+    assert_ne!(bench.navigation.camera(), home);
+    bench.playback.advanced = Some([241, 242]);
+    frame(&mut bench, vec![button(pos, false)]);
+    assert!(bench.editor.error.is_none());
+    assert_eq!(bench.editor.saved.as_ref().unwrap().revision, 2);
+    assert_eq!(bench.editor.session.traffic().unwrap().tick, 300);
+    assert_eq!(bench.navigation.camera(), home);
+    let p = &bench.playback;
+    assert!(!p.playing());
+    assert_eq!((p.lane, p.request), (0, 0));
+    assert!(p.comparison.is_none() && p.advanced.is_none());
 }

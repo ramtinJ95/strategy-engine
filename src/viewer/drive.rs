@@ -603,6 +603,33 @@ mod profile;
 mod survey;
 
 #[test]
+fn view_without_a_slot_omits_saved() {
+    let view = View {
+        result: "frame",
+        backend: "test",
+        size: WINDOW_SIZE,
+        frame: 0,
+        viewport: [[0.; 2]; 2],
+        camera: Some(Camera::default()),
+        regions: None,
+        selected: None,
+        cutaway: None,
+        playing: false,
+        profiler: false,
+        editor_error: None,
+        saved: None,
+        recipe: None,
+        labels: &[],
+        stats: DrawStats::default(),
+        gpu: None,
+        replay_state: None,
+        png_base64: None,
+    };
+    let frame = serde_json::to_value(view).unwrap();
+    assert!(!frame.as_object().unwrap().contains_key("saved"));
+}
+
+#[test]
 #[ignore = "offscreen allocation probe; requires a wgpu adapter"]
 fn gpu_probe_paint_allocations() {
     use crate::traffic::allocations::ALLOCATIONS;
