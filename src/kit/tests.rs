@@ -118,6 +118,36 @@ fn each_resolved_choice_edits_geometry_without_rerolling_the_street() {
 }
 
 #[test]
+fn open_hall_omits_only_the_roof_section_at_each_orientation() {
+    let Command::Map { plan } =
+        serde_json::from_str(include_str!("../../scenes/open-hall.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    let mut site = plan.sites["hall"].clone();
+    site.center = [87., -35.].into();
+    for side in [Side::North, Side::East, Side::South, Side::West] {
+        site.door = Some(side);
+        assert_eq!(site.rise(), 0.);
+        let mut closed = site.clone();
+        closed.construction.as_mut().unwrap().roof = Roof::Gable;
+        closed.roof_rise = Some(2.);
+        let mut w = World::default();
+        w.place("hall".into(), closed).unwrap();
+        let full = w.sites["hall"].model.clone();
+        let (roof, rooms) = full.sections.split_last().unwrap();
+        assert_eq!(roof.part, Part::Roof);
+        w.place("hall".into(), site.clone()).unwrap();
+        let open = &w.sites["hall"].model;
+        assert_eq!(open.sections, rooms);
+        assert_eq!(open.pieces, full.pieces[..roof.range.start]);
+        // The 16 cm plate tops out at 3 m. Bounds add its f32 centre
+        // and half-height in f64 rather than rounding their sum.
+        assert_eq!(open.bounds[1].y, f64::from(2.92_f32) + f64::from(0.08_f32));
+    }
+}
+
+#[test]
 fn invalid_parts_and_edits_have_named_errors() {
     let mut s = street(5);
     s.execute(Command::Travel {
@@ -144,6 +174,7 @@ fn invalid_parts_and_edits_have_named_errors() {
         ("/gable/overhang", json!(0.8), "overhang"),
         ("/gable/overhang", json!(0.33), "sails"),
         ("/house/rise_cm", json!([105, 400]), "eaves"),
+        ("/house/roofs", json!(["gable", "open"]), "cannot generate"),
         ("/house/wall_cm", json!([490, 300]), "wall_cm"),
         ("/mill/tiles", json!([]), "mill.tiles"),
         ("/store/side_bays", json!([]), "store.side_bays"),

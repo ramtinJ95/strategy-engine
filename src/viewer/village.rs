@@ -156,7 +156,7 @@ pub(super) fn variation(ui: &mut Ui, editor: &mut Editor) {
     let Some((id, site)) = editor.selection() else {
         return;
     };
-    if site.prop.is_none() && site.door.is_none() {
+    if site.open_roof() || (site.prop.is_none() && site.door.is_none()) {
         return;
     }
     let id = id.to_owned();

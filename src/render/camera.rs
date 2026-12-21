@@ -720,74 +720,74 @@ mod tests {
 
     #[test]
     fn pixel_rays_respect_closed_edges_at_adjacent_floats() {
-        use crate::{Command, Part, Reply, Session};
+        use crate::{Command, Part, Reply};
         const GRADE: &str = include_str!("../../scenes/grade.jsonl");
         const TURNED: &str = include_str!("../../scenes/turned-grade.jsonl");
         const SHELF: &str = include_str!("../../scenes/terrace-rim.jsonl");
+        const CROSSING: &str = include_str!("../../scenes/crossing.jsonl");
         let deck = ("pass", Some(Part::Span));
         let shelf = ("ground", Some(Part::Terrace));
+        let lone_edge = [shelf, shelf, ("ground", None)];
         for (scene, axis, target, height, owners) in [
             (GRADE, 0, [-8., 0.], 5., [shelf, deck, deck]),
             (TURNED, 1, [0., -8.], 5., [shelf, deck, deck]),
-            (SHELF, 1, [9., -8.], 3.6, [shelf, shelf, ("ground", None)]),
-            (SHELF, 1, [1., -8.], 3.6, [shelf, deck, deck]),
+            (SHELF, 1, [9., -8.], 20. * 0.18, lone_edge),
+            (SHELF, 1, [1., -8.], 20. * 0.18, [shelf, deck, deck]),
+            (CROSSING, 1, [9., -3.], 16. * 0.18, lone_edge),
         ] {
-            let mut session = Session::default();
-            session
-                .execute(serde_json::from_str(scene.lines().next().unwrap()).unwrap())
-                .unwrap();
-            // Look along the edge: 3.6 as f32 isn't the exact shelf height.
-            // Screen right is -X or -Z; 32 px at 0.25 m/px is exactly 8 m.
+            let mut session = load_map(scene.lines().next().unwrap());
+            // Screen right is -X or -Z. Scale both neighbours of the centre
+            // pixel to the adjacent f64s at the edge: 48/16 = 3, 32/4 = 8.
+            let (size, span) = if scene == CROSSING {
+                (96, 6.)
+            } else {
+                (64, 16.)
+            };
             let camera = Camera {
                 target,
-                target_y: height,
-                size: [64; 2],
-                span: 16.,
+                target_y: height as f32,
+                size: [size; 2],
+                span,
                 yaw: if axis == 0 { 180. } else { 90. },
                 tilt: Some(75.),
             };
-            let edge = -8_f64;
-            let center = 32_f64;
-            let target = -8_f32;
+            let center = f64::from(size) / 2.;
+            let aim = target[axis];
+            let edge = f64::from(aim);
             let samples = [
-                (center.next_up(), edge.next_down(), target.next_down()),
-                (center, edge, target),
-                (center.next_down(), edge.next_up(), target.next_up()),
+                (center.next_up(), edge.next_down(), aim.next_down()),
+                (center, edge, aim),
+                (center.next_down(), edge.next_up(), aim.next_up()),
             ];
             for ((owner, part), (p, coord, input)) in owners.into_iter().zip(samples) {
-                let mut public = camera;
-                public.target[axis] = input;
-                let reply = session
-                    .execute(Command::Pick {
-                        camera: public.into(),
-                        pixel: [32.; 2],
-                        cutaway: None,
-                    })
-                    .unwrap();
-                let Reply::Pick {
-                    ground,
-                    elevation,
-                    terrain,
-                    level,
-                    ..
-                } = reply
-                else {
-                    panic!()
-                };
-                assert_eq!((level, terrain), (Some(owner), part));
-                assert_eq!(ground[axis], f64::from(input));
-                // The terrace top is 20 binary rises, not the rounded camera height.
-                let y = if part.is_none() {
-                    0.
-                } else if scene == SHELF {
-                    20. * 0.18
-                } else {
-                    5.
-                };
-                assert!((elevation - y).abs() < 1e-12);
+                // With no spans the surface is still ground, but hits omit the level.
+                let tag = (scene != CROSSING).then_some(owner);
+                let mut shifted = camera;
+                shifted.target[axis] = input;
+                for (cam, x, at) in [(camera, p, coord), (shifted, center, f64::from(input))] {
+                    let reply = session
+                        .execute(Command::Pick {
+                            camera: cam.into(),
+                            pixel: [x, center],
+                            cutaway: None,
+                        })
+                        .unwrap();
+                    let Reply::Pick {
+                        ground,
+                        elevation,
+                        terrain,
+                        level,
+                        ..
+                    } = reply
+                    else {
+                        panic!()
+                    };
+                    assert_eq!((level, terrain), (tag, part), "{cam:?} at {at}");
+                    assert_eq!(ground[axis], at);
+                    let y = if part.is_some() { height } else { 0. };
+                    assert!((elevation - y).abs() < 1e-12);
 
-                let world = &session.world;
-                for (cam, x, at) in [(camera, p, coord), (public, center, f64::from(input))] {
+                    let world = &session.world;
                     let ray = cam.ray(DVec2::new(x, center), world.height_bounds());
                     let hit = world.sweep_cast(ray);
                     let point = hit.as_ref().map_or_else(
@@ -798,12 +798,13 @@ mod tests {
                     assert_eq!(pos[axis], at);
                     let support = world.surface_at(pos, None).unwrap();
                     assert_eq!((support.level, support.part), (owner, part));
+                    assert_eq!(support.elevation, y);
                     assert!((support.elevation - point.y).abs() < 1e-12);
                     let cover = world.shelter([point.x, 1., point.z], [0.; 2]).unwrap();
                     for probe in [hit.map(|(_, h)| h), cover] {
                         assert_eq!(
                             probe.as_ref().map(|h| (h.level.as_deref(), h.part)),
-                            part.map(|kind| (Some(owner), kind))
+                            part.map(|kind| (tag, kind))
                         );
                     }
                 }
