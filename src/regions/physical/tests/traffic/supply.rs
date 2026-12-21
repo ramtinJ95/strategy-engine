@@ -67,13 +67,50 @@ fn live_pass_edits_match_resident_admission_and_custody() {
     same(&mut s, &mut r, closure("pass", "close")).unwrap();
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 340);
-    assert!(s.cache.traffic().unwrap().agents[0].position.unwrap().x < -3.);
+    let at = s.cache.traffic().unwrap().agents[0].position.unwrap();
+    assert!(at.x < -3.);
+    let parcel = crate::Site::new([at.x, at.z], [5., 5.], None);
     same(&mut s, &mut r, closure("pass", "open")).unwrap();
+    // The carrier is still on the old detour even though the next trip
+    // has switched to the pass. Only the unfinished leg reserves ground.
+    let traffic = s.cache.traffic().unwrap();
+    assert!(traffic.check_retained_paths(&parcel).is_err());
     step(&mut s, &mut r, 2200);
-    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+    let traffic = s.cache.traffic().unwrap();
+    traffic.check_retained_paths(&parcel).unwrap();
+    assert_eq!(traffic.status, TrafficStatus::Complete);
     same(&mut s, &mut r, closure("west", "close")).unwrap();
     assert_eq!(s.navigation().unwrap().closed.as_deref(), Some("west"));
     same(&mut s, &mut r, closure("west", "open")).unwrap();
+}
+
+#[test]
+fn a_new_store_cannot_take_an_island_or_an_occupied_plot() {
+    let pkg = Package::new(RIVER);
+    let mut stream = pkg.stream();
+    let mut resident = pkg.resident();
+    let site = &resident.world.sites["plot4"];
+    let place = json!({"op":"place_site","id":"store","role":"store","center":site.center});
+    assert!(stream.execute(action(place.clone())).is_err());
+    let (door, outside) = site.entrance().unwrap();
+    let forward = (outside - door).normalize();
+    let mid = door + forward * 1.3;
+    let across = forward.perp() * 0.5;
+    let vacate = json!({"op":"vacate_site","id":"plot4"});
+    stream.execute(action(vacate)).unwrap();
+    resident.world.remove("plot4").unwrap();
+    // An unconnected stroke in front of the former door must not become
+    // the new store's only way out, even before anyone has orders.
+    let road = json!({"op":"road","id":"stub","points":[mid-across,mid+across]});
+    stream.execute(action(road)).unwrap();
+    assert!(stream.execute(action(place)).is_err());
+    assert!(!stream.navigation().unwrap().paths.contains_key("store"));
+    same(
+        &mut stream,
+        &mut resident,
+        json!({"op":"route","from":"plot1","to":"plot2"}),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -126,9 +163,11 @@ fn moving_an_idle_door_keeps_the_load_and_rolls_back_an_island() {
     .unwrap();
 }
 
+// Use the open frontage for both spur tests. On the river pass the x=1
+// stroke hits the canopy setback before the connectivity check can run.
 #[test]
 fn detached_spur_cannot_take_an_idle_door() {
-    let pkg = Package::new(RIVER);
+    let pkg = Package::new(HIGHLANDS);
     let mut s = pkg.stream();
     let mut r = pkg.resident();
     let spur = json!({"op":"road","id":"spur","points":[[1,-7],[1,-5]]});
@@ -140,12 +179,12 @@ fn detached_spur_cannot_take_an_idle_door() {
 
 #[test]
 fn a_new_approach_must_keep_the_active_load_connected() {
-    let pkg = Package::new(RIVER);
+    let pkg = Package::new(HIGHLANDS);
     let mut s = pkg.stream();
     let mut r = pkg.resident();
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 40);
-    // The isolated stroke attracts the store's door but strands its grain.
+    // The isolated stroke attracts plot1's door but strands its grain.
     let island = json!({"op":"road","id":"spur","points":[[1,-7],[1,-5]]});
     let Reply::Road(no) = s.execute(action(island)).unwrap() else {
         unreachable!()

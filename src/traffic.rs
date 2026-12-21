@@ -762,6 +762,18 @@ impl Traffic {
         self.status == TrafficStatus::Running
     }
 
+    // Even an idle depot can hold stock or an outstanding request. Removing
+    // its identity would orphan the board; moving that identity is safe.
+    pub(crate) fn references_site(&self, id: &str) -> bool {
+        self.lanes
+            .iter()
+            .any(|lane| lane.flow.from == id || lane.flow.to == id)
+            || self
+                .supply
+                .as_ref()
+                .is_some_and(|board| board.stock.iter().any(|bin| bin.site == id))
+    }
+
     pub(crate) fn site_in_use(&self, id: &str) -> bool {
         self.lanes.iter().any(|lane| {
             (lane.flow.from == id || lane.flow.to == id)

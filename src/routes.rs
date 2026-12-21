@@ -367,10 +367,15 @@ impl Site {
             return self.trunk().expanded(margin);
         }
         let mut b = self.parcel(margin);
-        // Paths may touch the padded edge. Measure their clearance (and
-        // that of roads and neighbouring sites) from the wheel, not the wall.
-        if let Some(end) = self.wheel_end() {
-            let reach = end.xz().as_dvec2() * Self::WHEEL_REACH;
+        // Measure clearance for paths, roads and neighbouring sites from
+        // the projecting structure rather than the wall behind it.
+        let projection = if self.loading_bay() {
+            Some((self.jamb().0, Self::LOADING_REACH))
+        } else {
+            self.wheel_end().map(|end| (end, Self::WHEEL_REACH))
+        };
+        if let Some((end, distance)) = projection {
+            let reach = end.xz().as_dvec2() * distance;
             b.min += reach.min(DVec2::ZERO);
             b.max += reach.max(DVec2::ZERO);
         }
@@ -407,9 +412,12 @@ impl Site {
         }
     }
 
-    // The first short segment leaves the door perpendicular to the wall.
+    // The sill stays on the wall; only turn once clear of the posts.
     pub(super) fn entrance(&self) -> Option<(DVec2, DVec2)> {
-        Some((self.approach(0.)?, self.approach(SETBACK)?))
+        Some((
+            self.door_on(self.parcel(0.))?,
+            self.door_on(self.padded(SETBACK))?,
+        ))
     }
 
     fn door_apron(&self) -> Option<Bounds> {
@@ -418,8 +426,7 @@ impl Site {
         Some(Bounds::segment(door, end).expanded(PATH_RADIUS))
     }
 
-    fn approach(&self, margin: f64) -> Option<DVec2> {
-        let b = self.parcel(margin);
+    fn door_on(&self, b: Bounds) -> Option<DVec2> {
         Some(match self.door? {
             Side::North => DVec2::new(self.center.x, b.min.y),
             Side::East => DVec2::new(b.max.x, self.center.y),
@@ -893,7 +900,7 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         // request exactly the same seed point and produce no road at all.
         if let Some(p) = [2.25, 1.5, ROAD_RADIUS]
             .into_iter()
-            .filter_map(|margin| site.approach(margin))
+            .filter_map(|margin| site.door_on(site.padded(margin)))
             .find(|&p| !graph.blocked(p, p) && anchors.iter().all(|a| a.distance(p) >= 0.01))
         {
             anchors.push(p);
