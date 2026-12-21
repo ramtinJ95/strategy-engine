@@ -416,8 +416,9 @@ fn main() -> io::Result<ExitCode> {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
-                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact"
-                    | "road_closure" => resident_query_error(line, e, source),
+                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact" => {
+                        resident_query_error(line, e, source)
+                    }
                     _ => e.to_string(),
                 }
             })?;
@@ -795,9 +796,6 @@ fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -
         Some(Query::CandidateImpact) if streamed => {
             "candidate impact unsupported outside a resident session".into()
         }
-        Some(Query::RoadClosure) if streamed => {
-            "road_closure unsupported outside a resident session".into()
-        }
         _ => e.to_string(),
     }
 }
@@ -810,7 +808,6 @@ enum Query {
     CandidateRoute,
     CandidateImpact,
     RainSample,
-    RoadClosure,
     #[serde(other)]
     Other,
 }
@@ -1126,7 +1123,7 @@ mod tests {
         assert!(bytes < 4096, "query classification used {bytes} bytes");
     }
 
-    const QUERIES: [(&str, &str); 4] = [
+    const QUERIES: [(&str, &str); 3] = [
         (
             "custody_trace",
             "custody trace unsupported outside a resident session",
@@ -1138,10 +1135,6 @@ mod tests {
         (
             "candidate_impact",
             "candidate impact unsupported outside a resident session",
-        ),
-        (
-            "road_closure",
-            "road_closure unsupported outside a resident session",
         ),
     ];
 

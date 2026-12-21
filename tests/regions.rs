@@ -495,11 +495,8 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
         );
         assert_eq!(replies[10], replies[12]);
         assert_eq!(replies[11], replies[13]);
-        assert_eq!(
-            replies[14]["error"],
-            "road_closure unsupported outside a resident session"
-        );
-        assert_eq!(replies[14], replies[15]);
+        // Road closures are region actions but require navigation.
+        assert!(replies[14..=15].iter().all(|r| r["result"] == "error"));
     } else {
         for reply in &replies[10..=15] {
             assert!(
