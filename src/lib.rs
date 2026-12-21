@@ -910,6 +910,19 @@ impl World {
         Ok(())
     }
 
+    /// Keep the earlier geometry of every site that was rebuilt to the
+    /// same model, so the renderer reuploads only what actually changed.
+    fn share_models(&mut self, before: &World) {
+        for (id, site) in &mut self.sites {
+            if let Some(old) = before.sites.get(id)
+                && !Arc::ptr_eq(&old.model, &site.model)
+                && old.model == site.model
+            {
+                site.model = old.model.clone();
+            }
+        }
+    }
+
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
         let placed = self.replacement(&id, site)?;
         self.edit_site(id, Some(placed))
@@ -1293,6 +1306,7 @@ impl Session {
             self.world = before;
             return Err(reason);
         }
+        self.world.share_models(&before);
         Ok(Reply::Applied)
     }
 
