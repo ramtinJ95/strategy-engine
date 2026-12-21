@@ -967,9 +967,6 @@ impl World {
         if let Some((width, cart)) = native {
             let field = self.relief.as_ref().ok_or("native road requires relief")?;
             field.check_native(&points, width, cart)?;
-            if cart {
-                routes::check_tow(field, &self.roads, &id, &points)?;
-            }
             if self.bank_at(points[0]).is_some() {
                 return Err("native road cannot lie on a span bank".into());
             }

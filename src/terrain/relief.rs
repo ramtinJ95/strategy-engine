@@ -1197,9 +1197,6 @@ impl World {
                 terrain
                     .check_native(road, *native_width, *cart)
                     .map_err(|e| format!("road {id}: {e}"))?;
-                if *cart {
-                    crate::routes::check_tow(&terrain, &self.roads, id, road)?;
-                }
             } else if terrain.blocks_road(road) {
                 return Err("relief would intersect a road".into());
             }

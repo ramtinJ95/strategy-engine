@@ -446,19 +446,6 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     };
     s.prepare_frame(&mut frame, camera.resolve().unwrap(), 0.);
     assert_eq!(frame.carts.len(), 1);
-    // A hairpin would swing the axle off the ribbon on its rigid hitch, so
-    // the road is refused by the same tow the trail follows.
-    let bend = scene.replace("[[7,8],[19,8],", "[[7,8],[15,8],[15,14],[19,8],");
-    let mut s = Session::default();
-    let refused = bend.lines().find_map(|line| {
-        s.execute(serde_json::from_str(line).unwrap())
-            .err()
-            .map(|e| e.to_string())
-    });
-    assert!(
-        refused.as_ref().is_some_and(|e| e.contains("towed axle")),
-        "{refused:?}"
-    );
     // Through a short jog the cart stays on the ribbon, and its axle backs
     // up for a while as the puller turns back and round.
     let jog = scene.replace("[[7,8],[19,8],", "[[7,8],[9,8],[8.5,8.5],[9.5,8],[19,8],");

@@ -797,36 +797,3 @@ fn dense_recipes_are_repeatable_and_keep_approaches_clear() {
         }
     }
 }
-
-#[test]
-fn a_cart_bend_is_refused_where_its_towed_axle_leaves_the_ribbon() {
-    let fresh = || {
-        let mut s = Session::default();
-        send(
-            &mut s,
-            json!({"op":"relief","plan":{"seed":73,"side":96,"peak":5,"half_pass":10}}),
-        );
-        s
-    };
-    let road = |id: &str, points: Value| -> Command {
-        serde_json::from_value(json!({"op":"road","id":id,"level":"native","points":points}))
-            .unwrap()
-    };
-    // A hairpin swings the towed axle off the ribbon driven either way.
-    for points in [
-        json!([[-4, -7], [-4, 0], [-3, 0]]),
-        json!([[-3, 0], [-4, 0], [-4, -7]]),
-    ] {
-        let error = fresh().execute(road("hairpin", points)).unwrap_err();
-        assert!(error.starts_with("road hairpin: bend near"), "{error}");
-    }
-    // The same bend split over three joined cart roads is the same bend,
-    // whichever road closes it.
-    let line = json!([[-7, 0], [0, 0], [1, 1], [1, 8]]);
-    assert!(fresh().execute(road("one", line)).is_err());
-    let mut s = fresh();
-    s.execute(road("a", json!([[-7, 0], [0, 0]]))).unwrap();
-    s.execute(road("c", json!([[1, 1], [1, 8]]))).unwrap();
-    let error = s.execute(road("b", json!([[0, 0], [1, 1]]))).unwrap_err();
-    assert!(error.contains("through joined road a, c"), "{error}");
-}
