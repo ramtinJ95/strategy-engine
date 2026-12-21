@@ -104,6 +104,38 @@ fn scripted_working_street_matches_every_native_byte() {
 }
 
 #[test]
+fn fingerprint_uses_the_canonical_module_not_file_bytes_or_path() {
+    let dir = TempDir::new("dispatch-identity");
+    let street = STREET.lines().take(5).collect::<Vec<_>>().join("\n");
+    let fingerprint = |name: &str, body: &str| {
+        let path = dir.0.join(name);
+        fs::write(&path, body).unwrap();
+        fs::write(
+            path.with_extension("jsonl"),
+            format!("{street}\n{}\n", json!({"op":"fingerprint"})),
+        )
+        .unwrap();
+        let out = draft(&path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let replies = String::from_utf8(out.stdout).unwrap();
+        let reply: Value = serde_json::from_str(replies.lines().last().unwrap()).unwrap();
+        assert_eq!(reply["tick"], 360);
+        assert!(reply["sections"]["initializer"].is_string());
+        reply
+    };
+    let spaced = REFERENCE.replace(' ', "\t  ").replace('\n', "\r\n\n");
+    assert_ne!(REFERENCE, spaced);
+    assert_eq!(
+        fingerprint("original.luau", REFERENCE),
+        fingerprint("spaced.luau", &spaced)
+    );
+}
+
+#[test]
 fn apply_replaces_only_a_checked_rule_between_ticks() {
     let dir = TempDir::new("apply-dispatch");
     let path = dir.0.join("street.luau");
@@ -134,8 +166,8 @@ fn apply_replaces_only_a_checked_rule_between_ticks() {
     let apply = json!({"op":"apply_dispatch"});
     let before = send(fingerprint.clone());
     assert_eq!(before["tick"], 360);
-    // 461 native bytes (right_of_way defaults to true), then two u64-LE
-    // length-prefixed strings: "dispatch.v1" and the 348-byte module.
+    // 836 bytes: 461 native (right_of_way defaults to true), u64-LE 11,
+    // "dispatch.v1", u64-LE 348, then the 348-byte canonical module.
     assert_eq!(
         before["sections"]["initializer"],
         "9baeef50c9d80c9a5db3a4dce463918568836214b893ee12c6d6700204ee98db"
@@ -245,7 +277,7 @@ fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
         assert_eq!(out.stderr, result.stderr);
     }
 
-    for relative in ["dispatch-check", "./dispatch-check"] {
+    for relative in ["", "dispatch-check", "./dispatch-check"] {
         let result = draft(path)
             .env("STRATEGY_DISPATCH_CHECK", relative)
             .output()
