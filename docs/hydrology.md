@@ -260,21 +260,31 @@ individual native footprints at the reference release, not total wet area:
 | 384 / 151 | [−88,4] | 1,268 → 880 |
 
 The last (eighth) **reference** profile now gets one more fit only if
-its first failing transect lacks positive transport capacity or would
-need a starting speed of at least 5 m/s. `Bank::capacity` raises the
+the first failing transect's positive-direction capacity at 5 m/s is
+below 91% of its flow, or its starting speed would be at least 5 m/s.
+An opposed section alone is not a retry site. `Bank::capacity` raises the
 target depth by up to 0.20 m at that transect, tapering smoothly to
 zero 4 m away, before the usual cross-channel taper. This is a target,
 not extra permission to cut. Discard the failed corridor and rebuild
 from the same stations within the remaining profile and solve budgets.
-Keep the original refusal if it still fails; report exhaustion if the
-work runs out. No retry on earlier profiles, a successful reference,
-or a cut sized for an edited release. No change to the speed seed.
+Keep the original refusal if the refit fails within budget. The work
+limit can instead stop the extra path walk, the refit itself, or the
+later drained-crest diagnosis. That diagnosis starts a new attempt but
+inherits the reduced whole-solve budget: near the limit it can report
+`fit work limit exceeded` instead of the earlier capacity refusal.
+No retry on earlier profiles, a successful reference, or a cut sized for
+an edited release. No change to the speed seed.
 
-On the [paired sites](#paired-sites), 15 more lake-free channels fit
+At 1,450 L/s on the [paired sites](#paired-sites), 15 more lake-free channels fit
 (1 / 5 / 9 by side). The 1,448 prior fits match `c3491c3` byte for byte
 in station positions, heads, discharges, lake flags and every sparse bed
 and water record. All 1,609 remaining refusals retain the same text.
 Both 192 m examples above now fit; 384/37 still fails at [−46,−2].
+These refusal comparisons do not extend to other releases on the 15 gains.
+For example, the failure text changed for 192/102 at 8,000 L/s and for
+96/125 and 384/45 at 3,000 L/s. Release pricing uses the ordinary
+`Bed::Channel` targets, not the deepening bonus, so a larger increase can
+fit when a smaller one fails: 96/125 refuses 3,000 but accepts 8,000 L/s.
 All 15 accept 50, 200 and 800 L/s; three accept 8,000 L/s. Across
 52,595 independently integrated sections on these references and edits,
 the worst flux error was 8.930% and peak stored speed 4.549714 m/s

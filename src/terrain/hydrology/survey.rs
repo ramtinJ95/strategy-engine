@@ -185,6 +185,77 @@ fn final_throat_refits_share_one_profile_and_leave_room_for_the_edit() {
 }
 
 #[test]
+fn final_throat_opposed_transport_has_no_retry_site() {
+    // Use the real eighth candidate of 192/38, before deepening. Force
+    // counterflow on one side of the spring, without changing its bed,
+    // stations, moving mask or discharge. Transport must distinguish a
+    // negative net area from too little positive-direction capacity.
+    let land = highlands(192, 38);
+    let height = lattice_height(&land);
+    let graph = land.plan.drainage(|p| height(p) as f32);
+    let course = graph.course(plan([72, 40], 1450, 20), &height).unwrap();
+    let mut work = Work::new(graph.half);
+    let mut river = River::fit(
+        course,
+        38,
+        height,
+        2.4,
+        false,
+        Outlet::Channel(2.5),
+        &mut work,
+    )
+    .unwrap();
+    let mut channel = river
+        .contain(height, graph.half, graph.pass, Bed::Channel, &mut work)
+        .unwrap()
+        .unwrap();
+    for flow in &mut channel {
+        if flow.key.0 <= 40 {
+            flow.axis = -flow.axis;
+        }
+    }
+    let error = river.transport(graph.half, channel, &mut work).unwrap_err();
+    assert_eq!(
+        error.reason,
+        "spillway cannot sustain a descending channel: opposed section near [72.00,40.00]"
+    );
+    assert_eq!(error.throat, None);
+}
+
+#[test]
+fn final_throat_measures_the_bonus_and_its_reach_on_the_finished_bed() {
+    let land = highlands(192, 102);
+    let height = lattice_height(&land);
+    let graph = land.plan.drainage(|p| height(p) as f32);
+    let spring = plan([-72, 20], 1450, 20);
+    let course = graph.course(spring, &height).unwrap();
+    let mut work = Work::new(graph.half);
+    let mut before = River::fit(
+        course,
+        102,
+        height,
+        2.4,
+        false,
+        Outlet::Channel(2.5),
+        &mut work,
+    )
+    .unwrap();
+    let error = before
+        .complete(&height, graph.half, graph.pass, Bed::Channel, &mut work)
+        .unwrap_err();
+    assert_eq!(error.throat, Some(DVec2::new(-75., 23.)));
+    let after = graph.river(spring, 102, height).unwrap();
+    let extra = |x, z| f64::from(before.corridor[&(z, x)].0) - f64::from(after.corridor[&(z, x)].0);
+    // These three thread vertices accept the entire target. At sqrt(8)
+    // metres the cubic taper leaves 0.04142136 m; sqrt(18) is outside.
+    assert!((extra(-75, 23) - 0.20).abs() < 1e-6);
+    assert!((extra(-73, 21) - 0.04142136).abs() < 1e-6);
+    assert_eq!(extra(-72, 20), 0.);
+    // The bonus also receives the ordinary cross-channel taper here.
+    assert!((extra(-73, 20) - 0.00463343).abs() < 1e-6);
+}
+
+#[test]
 fn final_throat_low_flow_uses_the_width_of_the_actual_bed() {
     for (side, seed, at, reuse, sections) in [
         (192, 20, [68, -4], true, 797),

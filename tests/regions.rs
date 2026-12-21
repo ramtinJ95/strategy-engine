@@ -174,8 +174,13 @@ fn final_throat_matches_the_baked_channel_across_the_reopened_seam() {
     for z in [47., 49.] {
         let mut stream = pkg.open();
         focus(&mut stream, [-88., z]);
-        for (z, row) in [(47.75, 2), (48., 3), (48.25, 3)] {
-            let at = [-88., z];
+        // Include the failed reference transect, not just the downstream seam.
+        for (at, row) in [
+            ([-75., 23.], 2),
+            ([-88., 47.75], 2),
+            ([-88., 48.], 3),
+            ([-88., 48.25], 3),
+        ] {
             let mut wet = send(&mut stream, json!({"op":"water","at":at}));
             assert_eq!(
                 wet.as_object_mut().unwrap().remove("owner"),

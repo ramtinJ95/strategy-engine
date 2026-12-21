@@ -954,3 +954,38 @@ impl River {
         Ok(Some(channel))
     }
 }
+
+#[test]
+fn final_throat_bonus_is_capped_before_trying_smaller_cones() {
+    // Isolate one wet spring vertex with no tighter neighbour constraints.
+    // 3.95 m to the stage + 0.4759 m ordinary target + 0.20 m exceeds
+    // 4.5 m. An uncapped first trial would fail and pick a smaller cut.
+    let cut = |bed| {
+        let mut points = [Bank {
+            at: IVec2::ZERO,
+            links: [0; 8],
+            native: 4.,
+            slope: 0.,
+            stage: 0.05,
+            along: 0.,
+            segment: 0,
+            t: 0.,
+            flat: false,
+            edge: 10.,
+            margin: 4.,
+            distance: 0.,
+            desired: 0.,
+            cut: 3.975,
+            bank: 0.05,
+            wet: true,
+            sample: Sample {
+                discharge_lps: 1450.,
+                ..Sample::default()
+            },
+        }];
+        Bank::capacity(&mut points, 32., -0.06, bed, &mut Work::new(48)).unwrap();
+        points[0].cut
+    };
+    assert!((cut(Bed::Channel) - 4.4259).abs() < 1e-12);
+    assert_eq!(cut(Bed::Deepen(DVec2::ZERO)), 4.5);
+}

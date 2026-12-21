@@ -15,6 +15,7 @@ use std::{
 const STEP: i32 = 4;
 const ABSENT: u32 = u32::MAX;
 const UNSEEN: u32 = ABSENT - 1;
+const PROFILE_COUNT: usize = 8;
 pub(super) const MARGIN: f64 = 10.;
 // Ten micrometres: enough for a signed bed and a depth rounded to f32.
 const TOLERANCE: f64 = 1e-5;
@@ -98,7 +99,8 @@ impl Work {
     }
 
     fn attempt(&mut self) -> Result<(), String> {
-        if self.attempts == 9 {
+        // Reserve one additional attempt for release pricing or crest diagnosis.
+        if self.attempts == PROFILE_COUNT + 1 {
             return Err(EXHAUSTED.into());
         }
         if self.attempts != 0 {
@@ -365,7 +367,7 @@ impl Drainage {
         // can try the remaining cuts, but cannot create a new lake.
         let mut retry = false;
         use Outlet::{Channel, Lake};
-        for (bend, cap, outlet, wander) in [
+        let profiles: [_; PROFILE_COUNT] = [
             (0.65, 1.8, Lake(1.4), false),
             (0.65, 1.8, Lake(1.85), false),
             (0., 1.8, Channel(2.5), true),
@@ -376,7 +378,10 @@ impl Drainage {
             // Last resort in a deep hollow: lower the sill instead
             // of allowing a perched flood to engulf the side valley.
             (0., 2.4, Channel(if deep { 3.5 } else { 2.5 }), false),
-        ] {
+        ];
+        // Deepen is a channel bed; it must never bypass the lake requirement.
+        assert!(matches!(profiles.last(), Some((_, _, Channel(_), _))));
+        for (bend, cap, outlet, wander) in profiles {
             work.attempt()?;
             work.walk(path.len())?;
             for j in 1..path.len() - 1 {
@@ -405,7 +410,7 @@ impl Drainage {
                 Err(FitError {
                     throat: Some(at),
                     reason,
-                }) if !retry && work.attempts == 8 => {
+                }) if !retry && work.attempts == profiles.len() => {
                     work.walk(path.len())?;
                     match fit(Bed::Deepen(at), work) {
                         Ok(Some(fit)) => Ok(Some(fit)),

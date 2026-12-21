@@ -367,6 +367,7 @@ fn spillway_survey() {
                 let reason = match fit {
                     Ok(river) => {
                         if new {
+                            assert!(river.footprint(&height).is_empty(), "{side}/{seed} {p}");
                             additions.check(&river, &land);
                         } else {
                             coverage.check(&river, &land);
