@@ -182,6 +182,62 @@ fn forecast_finds_cold_overhang_and_observes_save_revision() {
 }
 
 #[test]
+fn stale_forecast_and_traffic_fail_before_validation_or_page_reads() {
+    let pkg = Package::new(RANGE);
+    let mut s = pkg.stream();
+    let old = s.cache.revision;
+    s.execute(Action::Save {
+        changes: vec![Change::Prop {
+            id: "tree108".into(),
+            removed: true,
+        }],
+    })
+    .unwrap();
+    let current = s.cache.revision;
+    assert_eq!(current, old + 1);
+
+    let forecast = |speed| {
+        Request::Solo(Forecast {
+            route: crate::Route::Path("plot1".into()),
+            speed,
+            width: 0.3,
+            height: 3.,
+        })
+    };
+    let traffic = |trips| {
+        Request::Traffic(
+            serde_json::from_value(json!([{
+                "from":"plot1","to":"plot2","count":1,"interval_ticks":24,"trips":trips
+            }]))
+            .unwrap(),
+        )
+    };
+
+    // Only the worker API can resubmit the old revision. A valid request
+    // would get the same refusal from the first page, but pay for a visit.
+    let worker = &mut s.cache.worker;
+    for request in [forecast(3.), traffic(1), forecast(0.), traffic(0)] {
+        assert_eq!(
+            worker.prepare(old, request).unwrap_err(),
+            "stale physical read"
+        );
+        assert_eq!((worker.stats.forecast.visits, worker.stats.reads), (0, 0));
+    }
+    // At the current revision the bad requests fail without touching a page.
+    for (request, reason) in [
+        (forecast(0.), "speed must be 0.1..120 m/s"),
+        (traffic(0), "trips must be 1..256"),
+    ] {
+        assert_eq!(worker.prepare(current, request).unwrap_err(), reason);
+        assert_eq!(worker.stats.reads, 0);
+    }
+    for request in [forecast(3.), traffic(1)] {
+        worker.prepare(current, request).unwrap();
+        assert!(worker.stats.forecast.visits > 0);
+    }
+}
+
+#[test]
 fn streamed_op_must_be_a_string_before_execution() {
     let pkg = Package::new(RANGE);
     let mut s = pkg.stream();
@@ -849,6 +905,7 @@ fn disabled_and_oversize_reads_are_visible_errors() {
         "physical region exceeds site budget"
     );
     assert_eq!(s.cache.worker.stats.loads, 0);
+    assert_eq!(s.cache.worker.stats.peak_pages, 1);
     sample(&mut s, &pkg.resident().world, [96.01, 30.77]);
 }
 
@@ -875,8 +932,9 @@ fn assembled_overflow_is_not_cached_or_published() {
         s.execute(Action::Probe { query }).unwrap_err(),
         "physical region exceeds 1 MiB"
     );
-    // Only the west page completed.
+    // Count the incoming page too, even though only the west page completed.
     assert_eq!(s.cache.worker.stats.loads, 1);
+    assert_eq!(s.cache.worker.stats.peak_pages, 2);
     assert_eq!(s.cache.worker.requests, 0);
 }
 

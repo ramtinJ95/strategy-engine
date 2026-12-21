@@ -82,18 +82,27 @@ impl Traffic {
     }
 
     fn impact<'a>(&'a self, mut map: Snapshot<'a>) -> CandidateImpact {
-        let mut lanes = Vec::new();
+        // Keep the original resident ranges, including gaps left by finished lanes.
+        let mut work = arrayvec::ArrayVec::<_, { super::MAX_FLOWS }>::new();
         let mut offset = 0;
         for (index, lane) in self.lanes.iter().enumerate() {
             let first = offset;
             offset += usize::from(lane.flow.count);
-            if lane.arrived == lane.active {
-                continue;
+            if lane.arrived != lane.active {
+                let avoid = lane.detour.as_ref().map(|d| d.avoid.as_str());
+                work.push((avoid, index, first..offset));
             }
+        }
 
-            // Compare like for like: don't cancel an existing avoid just
-            // because the edit was elsewhere. The graph depends on this filter.
-            let avoid = lane.detour.as_ref().map(|d| d.avoid.as_str());
+        // The closure is shared by the whole query. Only the avoided road
+        // varies, so finish each filter before dropping its scratch graph.
+        let reorder = !work.is_sorted_by_key(|w| w.0);
+        if reorder {
+            work.sort_unstable_by_key(|w| w.0);
+        }
+        let mut lanes = Vec::with_capacity(work.len());
+        for (avoid, index, ids) in work {
+            let lane = &self.lanes[index];
             if map.avoid_road != avoid {
                 map.network.take();
                 map.avoid_road = avoid;
@@ -119,7 +128,7 @@ impl Traffic {
                 .iter()
                 .map(|t| t.leg.as_deref().map(&mut add))
                 .collect();
-            for id in first..offset {
+            for id in ids {
                 let agent = &self.agents[id];
                 if agent.state == State::Queued && !lane.returning && lane.flow.cargo.is_some() {
                     // Manifest.at_source can include future shuttle trips.
@@ -137,6 +146,10 @@ impl Traffic {
                         .on_road(id, motion.goal(agent.elapsed).min(motion.distance));
                 }
             }
+        }
+        if reorder {
+            // Stable: a split lane reports its current group before its retained legs.
+            lanes.sort_by_key(|row| row.lane);
         }
         CandidateImpact::Evaluated {
             tick: self.tick,

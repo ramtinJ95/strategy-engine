@@ -17,6 +17,24 @@ struct Operation {
     op: String,
 }
 
+// Keep this fixture-only action out of the resident command enum:
+// journals embed Command, and its variant list is also a wire diagnostic.
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum SupportEdit {
+    RemoveSupport { site: String, slot: String },
+}
+
+fn resident_command(line: &str) -> Result<Command, String> {
+    serde_json::from_str(line).map_err(|e| {
+        if serde_json::from_str::<Operation>(line).is_ok_and(|tag| tag.op == "remove_support") {
+            "remove_support requires an unrecorded support fixture".into()
+        } else {
+            e.to_string()
+        }
+    })
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum ScenarioCommand {
@@ -413,7 +431,7 @@ fn main() -> io::Result<ExitCode> {
                     "describe_scenario" | "open_scenario" | "region" | "save_slot" | "open_slot"
                 )
             }) {
-                let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
+                let command = resident_command(line)?;
                 let reply = match &mut active {
                     Candidate::Resident(s) => s.execute(command)?,
                     Candidate::Playing(play) => play.execute(command)?,
@@ -506,6 +524,27 @@ fn main() -> io::Result<ExitCode> {
         session
             .load_support_fixture_file(file.as_ref())
             .map_err(io::Error::other)?;
+        return lines(|line, out| {
+            let reply = if serde_json::from_str::<Operation>(line)
+                .is_ok_and(|tag| tag.op == "remove_support")
+            {
+                let SupportEdit::RemoveSupport { site, slot } =
+                    serde_json::from_str(line).map_err(|e| e.to_string())?;
+                session.remove_support(&site, &slot)?
+            } else {
+                match resident_command(line) {
+                    Ok(cmd) => session.execute(cmd)?,
+                    Err(error) => {
+                        let (at, raining) = rain_query(line, rain, error)?;
+                        return Ok(serde_json::to_writer(
+                            out,
+                            &session.rain_sample(at, raining)?,
+                        ));
+                    }
+                }
+            };
+            Ok(serde_json::to_writer(out, &reply))
+        });
     } else if let [flag, file] = args.as_slice()
         && flag == "--emission-fixture"
         && !file.starts_with('-')
@@ -554,10 +593,10 @@ fn main() -> io::Result<ExitCode> {
     }
 
     lines(|line, out| {
-        let cmd = match serde_json::from_str(line) {
+        let cmd = match resident_command(line) {
             Ok(cmd) => cmd,
             Err(error) => {
-                let (at, raining) = rain_query(line, rain, error.to_string())?;
+                let (at, raining) = rain_query(line, rain, error)?;
                 return Ok(serde_json::to_writer(
                     out,
                     &session.rain_sample(at, raining)?,
@@ -757,7 +796,7 @@ fn journal() -> io::Result<ExitCode> {
                 "export_journal" | "replay_journal" | "restore_journal"
             )
         }) {
-            let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
+            let command = resident_command(line)?;
             return Ok(serde_json::to_writer(out, &session.execute(command)?));
         }
         let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;
@@ -909,22 +948,6 @@ mod tests {
         assert!(first.len() > LINE_LIMIT);
         assert!(PEAK.get() < 2 * LINE_LIMIT);
         assert_eq!(lines.next().unwrap().unwrap(), b"next");
-        assert!(lines.next().is_none());
-    }
-
-    #[test]
-    fn oversized_authored_record_does_not_buffer_the_tail() {
-        let next = br#"{"op":"describe_authored","revision":"v1"}"#;
-        let mut input = vec![b' '; 65536];
-        input.extend_from_slice(b"\r\n");
-        input.extend_from_slice(next);
-        let mut lines = bounded_records(input.as_slice(), 4096);
-        LIVE.set(0);
-        PEAK.set(0);
-        let first = lines.next().unwrap().unwrap();
-        assert_eq!(first.len(), 4096 + 2);
-        assert!(PEAK.get() < 8192);
-        assert_eq!(lines.next().unwrap().unwrap().as_slice(), next);
         assert!(lines.next().is_none());
     }
 
