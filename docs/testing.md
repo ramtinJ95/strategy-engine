@@ -75,6 +75,11 @@ but exits nonzero at EOF if any command failed. Treat a missing reply or an
 unexpected exit as a failure. A client should bound waits and retain the failing
 input rather than retry silently.
 
+A failed multi-tick `step` or `step_census` can still commit an earlier
+prefix. In a [local dispatch draft](#apply-a-local-dispatch-draft),
+read `{"op":"step","ticks":0}` to learn the last accepted tick. The
+refused tick itself changes neither the trial nor the clock.
+
 ### Open a named scenario revision
 
 Use `--scenario DIR` for a **headless** session. Discover the revision
@@ -4759,8 +4764,7 @@ Taking two returns `crew 1: load exceeds stock, demand or crew capacity`;
 taking zero returns `crew 1: cannot skip the last eligible request`.
 Neither refusal publishes the batch, stock changes, turns or tickets.
 The traffic reply, custody log and fingerprint match a run stopped just
-before dispatch. The live rule is still compiled Rust; the test retries
-explicitly, never by automatic fallback.
+before dispatch. The test retries explicitly, never by automatic fallback.
 
 Replay the session boundary with `cargo test --locked --lib traffic::supply::retry`.
 The tests inject a refusal, not a new JSON command. A four-tick `step`
@@ -5749,14 +5753,10 @@ the original record. The viewer never writes back to the input file.
 
 ## Check the Luau dependencies
 
-The engine still runs only compiled rules. The default and headless tests
-exercise those rules, not a VM or checker. `luau-dispatch` is off by
-default. It enables a [binding test](../tests/luau_binding.rs), not a
-gameplay switch. Only that test links the small C++ exception and step
-hooks. It opens no libraries, moves one VM between threads and counts Rust
-allocations on warm calls. The 1 MiB cap covers VM allocations from
-creation, not compilation, native stacks or the checker. The step test
-counts Luau debug steps, not elapsed time. Neither is a gameplay budget.
+The default and headless builds use compiled Rust dispatch. Enabling
+`luau-dispatch` also links a VM; only explicitly selecting a local draft
+uses it. Ordinary scenes, journals, published revisions and slots do not
+probe for a script or start a checker. This is not a saved controller.
 
 Fetch once per lock file while online, including before reviewing an
 extracted source archive. Cargo still resolves optional dependencies:
@@ -5773,20 +5773,23 @@ cargo build --locked --offline
 cargo test --locked --offline
 cargo build --locked --offline --features luau-dispatch
 cargo clippy --locked --offline --features luau-dispatch --all-targets -- -D warnings
-cargo test --locked --offline --features luau-dispatch --test luau_binding
 cargo build --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
 cargo test --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
+export STRATEGY_DISPATCH_CHECK="$PWD/tools/dispatch-check/target/debug/dispatch-check"
+cargo test --locked --offline --features luau-dispatch --lib -- dispatch::vm retry::scripted
+cargo test --locked --offline --features luau-dispatch --test luau_binding
 ```
 
 `mlua-sys =0.14.0` with `luau` builds `luau0-src 0.24.1+luau748`
 from Cargo, without JIT or a system install. The [checker](../tools/dispatch-check/)
 has its own workspace and lock: `luck_type_checker =0.7.0` embeds another
-VM for analysis. Never link it into the engine. Its only input here is a
-trusted in-memory fixture. Tests check strict mode, definitions, parameter
-and return types. The smoke client requires a successful exit and the
-exact versioned reply within ten seconds. Missing, mismatched, failed
-or slow helpers return a short refusal. This is not script admission or
-verification of a distributed binary.
+VM for analysis. Never link it into the engine. Supply a trusted helper
+path. It checks one bounded, host-wrapped module on stdin against
+`DispatchV1`, with no filesystem resolver. The client requires a
+successful exit and the exact protocol-2 reply within ten seconds.
+Missing, mismatched, failed or slow helpers refuse the edit. The timeout
+bounds authoring only, not a simulation decision. It does not authenticate
+the helper or sandbox its process.
 
 Both locks pin registry checksums. On upgrade, repeat the source comparison
 before changing either version assertion. Set `ref` to a clean checkout of
@@ -5810,6 +5813,83 @@ either artifact, ship the applicable MIT copyright and permission notices
 for the bindings, Luck and dependencies, including the Luau (Roblox)
 and Lua (Lua.org, PUC-Rio) notices. See `luau0-src/LICENSE` and the
 checker's `luau/LICENSE.txt` and `luau/lua_LICENSE.txt`.
+
+### Apply a local dispatch draft
+
+Can we send one carrier next trip without losing the two loads in flight?
+Build and export the helper above. Select a trusted `.luau` file, not
+the adjacent `.jsonl`. This is the initial explicit Apply, before tick 0.
+The [test street](../tests/dispatch/working-street.jsonl) is also the
+[compiled reply fixture](../tests/dispatch/working-street.stdout.jsonl):
+
+```sh
+bin=target/debug/strategy-engine
+tmp=$(mktemp -d)
+for n in 1 4; do
+  STRATEGY_WORKERS=$n "$bin" --apply-dispatch tests/dispatch/working-street.luau </dev/null > "$tmp/$n"
+  cmp tests/dispatch/working-street.stdout.jsonl "$tmp/$n"
+done
+head -5 tests/dispatch/working-street.jsonl > "$tmp/street.jsonl"
+cp tests/dispatch/working-street.luau "$tmp/street.luau"
+echo "$tmp"
+"$bin" --apply-dispatch "$tmp/street.luau"
+```
+
+At tick 360 both carriers have grain. In a second terminal replace the
+draft in the printed directory with two lines: `--!strict` then
+`return 1`. Nothing watches the file. Send these lines to the first process:
+
+```jsonl
+{"op":"apply_dispatch"}
+{"op":"step","ticks":1868}
+```
+
+Expect `applied`, then tick 2,228: two grain delivered, one carrier active
+on lane 0 and one grain unclaimed. Apply is a draft-only stdin operation,
+not an ordinary command or a saved scene edit. `--viewer FILE.luau` and
+`--drive FILE.luau` use the same adjacent scene and **Apply dispatch**
+button. Apply pauses playback. A failed initial load stops startup; a
+rejected edit keeps the old controller and reports the reason. Expand
+**Rejected script (rule kept)** for the rejected source.
+Changing the controller changes the supply fingerprint's initializer,
+not existing reservations, loads or tickets. The working-street byte
+comparison covers the ten pinned replies, not a scripted fingerprint.
+
+**DispatchV1.** A UTF-8 regular file (≤4,096 bytes) starts with `--!strict`.
+Write zero or more `if CONDITION then return VALUE end` lines and one
+final `return VALUE`, separating tokens with spaces. See the [reference
+rule](../tests/dispatch/working-street.luau). The host supplies the typed
+function; numbers are `crew`, `capacity`, `request`, `source`, `target`,
+`free`, `unclaimed`, `delivered`. Crew, request and stock-bin indices
+are zero based. `last_eligible` is boolean. Use these names, unsigned
+32-bit literals, `true`, `false`, comparisons and `and`, `or`, `not`.
+No locals, writes, captures, calls, tables, libraries or imported bytecode.
+The result must be one integer between zero and the least of candidate
+stock, unclaimed demand and crew capacity. Zero skips a request unless
+it is the last eligible one. Each crew sees earlier tentative claims.
+
+**Limits.** One owned interpreter per draft, no collection during play.
+The 1 MiB cap covers VM allocations from creation, not compiler, checker
+or native stacks. Stage the module under 1,024 Luau debug steps, then
+prewarm on a zero row. Allow 32 debug steps per call, including prewarm,
+and 1,024 decisions per tick including skips. Calls run serially before
+movement, not per walker. A warm successful call must make no positive
+VM allocation request. Formatting a refusal can allocate. Exceeding a
+runtime limit or returning an illegal load refuses the tick; the engine
+neither retries nor switches to Rust. A valid Apply can still fail later
+on a different row. [Rollback tests](../src/traffic/supply/retry/scripted.rs)
+inject faults after admission to reach otherwise forbidden VM errors.
+
+```sh
+cargo test --locked --offline --features luau-dispatch --test luau_binding -- --include-ignored --test-threads=1
+```
+
+The ignored case drives the actual offscreen viewer and needs an adapter.
+Try `return false` to reject a type error. Then Apply `return 99` just
+before tick 2,228: playback stops at 2,227 with `crew 0: load exceeds
+stock, demand or crew capacity`. Apply `return 1` and press **N** to
+commit the next tick. No published script copy, journal event or restore
+path exists for these local drafts.
 
 ## What we verify now
 

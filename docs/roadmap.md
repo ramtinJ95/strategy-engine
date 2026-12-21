@@ -30,7 +30,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident time) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (private slots for short resident delivery journals) | A reproducible test of the whole engine |
-| 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned (binding tests in review) | Change game mechanics during play without recompiling the engine |
+| 7 | [Gameplay scripting](#7-gameplay-scripting) | Foundations only (local dispatch drafts) | Change game mechanics during play without recompiling the engine |
 
 **Planned** means no implementation exists yet.
 **Foundations only** means individual capabilities work in isolation.
@@ -911,9 +911,10 @@ establish a VRAM pass. Missing target measurements leave this gate open.
 
 ## 7. Gameplay scripting
 
-**Today:** no gameplay rule runs in a VM. [JSONL session
-commands](../src/lib.rs) supply plans, orders and recipes. Compiled Rust
-decides [which load to dispatch](../src/traffic/supply.rs),
+**Today:** only a [local draft](testing.md#apply-a-local-dispatch-draft)
+can run the load decision in a VM. [JSONL session commands](../src/lib.rs)
+supply plans, orders and recipes. By default Rust decides
+[which load to dispatch](../src/traffic/supply.rs),
 [when to start a batch](../src/traffic/supply/production.rs),
 [who gets each order](../src/traffic.rs) and
 [when work finishes](../src/traffic/work.rs). It also governs
@@ -935,8 +936,10 @@ scripts and the reason for refusal; keep the running controller.
 **Binding choice:** use the optional `mlua-sys` binding with the C++
 VM bundled by Cargo. Run strict analysis in a separate
 `luck_type_checker` executable at load. The [dependency checks](testing.md#check-the-luau-dependencies)
-use only in-memory fixtures. Next, define the typed dispatch API and
-limits before connecting any script to a delivery.
+cover VM calls and the strict helper. Apply switches the rule between
+ticks. The viewer pauses on refusal. Drafts are outside recording and
+publishing. Next, agree on immutable script identity and reload events
+before changing saved forms.
 
 **Progress**
 
@@ -944,7 +947,7 @@ limits before connecting any script to a delivery.
 - [x] Stage the whole dispatch and roll it back when a rule refuses a later crew, before any fallible rule runs live (#92)
 - [x] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test (#92)
 - [x] [Retry a refused production tick](testing.md#dispatch-from-finite-stock) on the next step before advancing; publish each due batch exactly once (#129)
-- [ ] Before any live rule can refuse, pause and show the error in `Playback::step` (`src/viewer/playback.rs`) instead of calling `.expect("active trial and bounded step")`
+- [ ] Pause on a refused playback step and show the error ([local draft check](testing.md#apply-a-local-dispatch-draft), pending review)
 - [ ] Name the tick reached when a multi-tick `step` accepts only a prefix, and document that exception beside the testing guide’s rule that rejected commands preserve state
 - [ ] Test a session retry after a refused wake tick with all production finished, and pin the tick-2 reservation timestamp directly in `retry.rs`
 - [ ] Test a refused clock-bound probe in `Recorder::prepare`: replacing `?` with `.ok()` survives the journal tests
@@ -954,8 +957,8 @@ limits before connecting any script to a delivery.
 - [x] Return the refusal without retrying the compiled rule (owner decision, 2026-12-21)
 - [x] Move dispatch first and keep engine mechanisms in Rust (owner decision, 2026-12-21)
 - [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load (in review: #180)
-- [ ] Define the typed, versioned API, sandbox and per-tick budgets
-- [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau
+- [ ] Define the typed, versioned API, sandbox and per-tick budgets ([DispatchV1 draft](testing.md#apply-a-local-dispatch-draft), pending review)
+- [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau ([one and four workers](../tests/luau_binding.rs), pending review)
 - [ ] Hot reload during play without recompiling; keep the old controller on type, load or budget failure
 - [ ] Replay and restore a delivery across a reload and match uninterrupted play
 - [ ] Meet tick-time, memory and allocation budgets with scripted controllers and 8,192 walkers
