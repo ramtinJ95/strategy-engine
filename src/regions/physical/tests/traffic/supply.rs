@@ -328,6 +328,47 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
 }
 
 #[test]
+fn restock_and_reorder_require_supply_and_leave_a_solo_walk_intact() {
+    fn walker(s: &mut Stream) -> &crate::Motion {
+        let Reply::Motion(m) = s.execute(Action::Step { ticks: 0 }).unwrap() else {
+            unreachable!()
+        };
+        m
+    }
+
+    let pkg = Package::new(RANGE);
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let edits = [
+        json!({"op":"restock","stock":{"site":"plot1","good":"ore","units":1}}),
+        json!({"op":"reorder","request":0,"units":1}),
+    ];
+    const REFUSED: &str = "start a supply trial first";
+    for cmd in &edits {
+        assert_eq!(same(&mut s, &mut r, cmd.clone()).unwrap_err(), REFUSED);
+        assert!(s.cache.prepared.is_none());
+    }
+
+    let walk = json!({"op":"travel","route":{"between":{"from":"plot1","to":"plot2"}},
+                      "speed":2,"width":0.6,"height":1.8});
+    same(&mut s, &mut r, walk).unwrap();
+    step(&mut s, &mut r, 270);
+    let before = walker(&mut s).clone();
+    assert!(before.moving());
+    assert_eq!(before.tick, 270);
+    for cmd in edits {
+        assert_eq!(same(&mut s, &mut r, cmd).unwrap_err(), REFUSED);
+        assert_eq!(walker(&mut s), &before);
+    }
+    for _ in 270..540 {
+        step(&mut s, &mut r, 1);
+    }
+    let end = walker(&mut s);
+    assert_eq!(end.tick, 540);
+    assert!(matches!(end.status, crate::MotionStatus::Arrived));
+}
+
+#[test]
 fn refused_plans_leave_claims_and_custody_intact() {
     let pkg = Package::new(RANGE);
     let mut plain = Stream::open(&pkg.0, false).unwrap();

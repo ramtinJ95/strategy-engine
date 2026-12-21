@@ -393,3 +393,154 @@ fn preflight_checks_every_resolved_road_and_path_vertex() {
         );
     }
 }
+
+const DOOR_MAP: &str = concat!(
+    r#"{"op":"map","plan":{"sites":{"h":{"center":[2,1],"size":[4,6],"door":"east"}},"#,
+    r#""roads":{"r":{"level":"ground","points":[[12,-8],[12,8]]}}}}"#
+);
+const SMALL: &str =
+    r#"{"version":1,"origin_m":[-48,-96],"regions":[3,3],"exterior":"flat-dry-v1"}"#;
+
+#[test]
+fn bind_pins_exact_source_resolved_layout_and_extent() {
+    // Independent Python hashlib + struct.pack vectors, including layout:
+    // this map has no spans, so the ground road resolves to a plain road.
+    let (dir, scenario) = fixture(DOOR_MAP);
+    let revision = dir.0.join("v1");
+    let bind = |plan: &str, descriptor: &str| {
+        fs::write(revision.join("plan.jsonl"), plan).unwrap();
+        fs::write(revision.join("extent.json"), descriptor).unwrap();
+        let before = snapshot(&revision);
+        let id = scenario.read_authored("v1").unwrap().bind().unwrap();
+        assert_eq!(snapshot(&revision), before);
+        [id.source, id.layout, id.authored]
+    };
+    let source = "ef1c9098222d507de6b66bfb8a981abd410548139c268d77f0f0679e226cf3dd";
+    let layout = "73aa8dd11178ce863902f36baa3ad37ff0d7209b49b90c350e333a2733cb0b5a";
+    let original = bind(DOOR_MAP, SMALL);
+    assert_eq!(
+        original,
+        [
+            source,
+            layout,
+            "453b862666fc2df6258a64a5f12f7aad98dafa4d23e6640c6dd35e1996bab2af"
+        ]
+    );
+    let reordered =
+        r#" { "regions":[3,3],"exterior":"flat-dry-v1","origin_m":[-48,-96],"version":1 }"#;
+    assert_eq!(bind(DOOR_MAP, reordered), original);
+    assert_eq!(
+        bind(&format!("{DOOR_MAP}\n"), SMALL),
+        [
+            "04f249fb878a189d476acec12cc3327846bc79eed3756ec3fabaeec7db23ef62",
+            layout,
+            "f60a11f490d77fb47bd330c7c8479f83001fed4907a990ea1dc7d99e173021ca",
+        ]
+    );
+    assert_eq!(
+        bind(&DOOR_MAP.replace("east", "west"), SMALL),
+        [
+            "a0f3b756312e7530234112607ba044ae27e67fe4813e1358496ab0469cc403d9",
+            "2647f7ece31747fa148434f23f8528d8a73b47f18a81761115519c8358825144",
+            "16a0004bb8d64a39ba7082b08e6a8d14f88c394187390a20ca038168f71a4aa8",
+        ]
+    );
+    assert_eq!(
+        bind(DOOR_MAP, &SMALL.replace("-48", "-96")),
+        [
+            source,
+            layout,
+            "5f88e4eae695f17270c490ff993f054b4e0ba531364c09c8f77962b1bf3f13da",
+        ]
+    );
+    assert_eq!(
+        bind(DOOR_MAP, &SMALL.replace("3,3", "4,4")),
+        [
+            source,
+            layout,
+            "ae874cc98a6a9a71ecf969cd711a850d1b2492647c9877375fb928489d02f39f",
+        ]
+    );
+}
+
+#[test]
+fn bind_uses_one_read_of_the_readiness_revision() {
+    let (dir, scenario) = fixture(READY);
+    let input = scenario.read_authored("v1").unwrap();
+    let revision = dir.0.join("v1");
+    fs::write(revision.join("plan.jsonl"), MAP).unwrap();
+    fs::write(revision.join("extent.json"), SMALL).unwrap();
+    let before = snapshot(&revision);
+    let id = input.bind().unwrap();
+    assert_eq!(
+        id.source,
+        "dd373eb378439da509e80d5c638dee2287786781068f041e773853f96d1407fe"
+    );
+    assert_eq!(id.layout, LAYOUT);
+    assert_eq!(
+        id.authored,
+        "3cade7cc7ff43363f29aadee8206fe22a3d00854f416c5a107babe14ae504599"
+    );
+    assert_eq!(snapshot(&revision), before);
+}
+
+#[test]
+fn bind_refuses_unresolved_or_out_of_bounds_inputs() {
+    let (dir, scenario) = fixture(DOOR_MAP);
+    let revision = dir.0.join("v1");
+    let refuse = |descriptor: &str, expected: &str| {
+        fs::write(revision.join("extent.json"), descriptor).unwrap();
+        let before = snapshot(&revision);
+        assert_eq!(
+            scenario
+                .read_authored("v1")
+                .and_then(|input| input.bind())
+                .unwrap_err(),
+            expected
+        );
+        assert_eq!(snapshot(&revision), before);
+    };
+    refuse(
+        &SMALL.replace("flat-dry-v1", "flat-dry-v2"),
+        "unsupported exterior generator",
+    );
+    refuse(&SMALL.replace("-48", "-47"), "unaligned region origin");
+    refuse(&SMALL.replace("-48", "48"), OUTSIDE);
+    fs::write(
+        revision.join("plan.jsonl"),
+        DOOR_MAP.replace("[4,6]", "[0,6]"),
+    )
+    .unwrap();
+    refuse(
+        SMALL,
+        "site h: site center must be within +/-10000 m and dimensions in 1..10000 m",
+    );
+}
+
+fn assert_terrace_not_bound(plan: serde_json::Value) {
+    let (dir, scenario) = fixture(&plan.to_string());
+    let revision = dir.0.join("v1");
+    fs::write(
+        revision.join("extent.json"),
+        r#"{"version":1,"origin_m":[-48,-48],"regions":[2,2],"exterior":"flat-dry-v1"}"#,
+    )
+    .unwrap();
+    let before = snapshot(&revision);
+    let input = scenario.read_authored("v1").unwrap();
+    assert_eq!(input.bind().unwrap_err(), TERRACE);
+    assert_eq!(snapshot(&revision), before);
+}
+
+#[test]
+fn bind_refuses_the_whole_terrace_even_when_the_stairs_fit() {
+    for x in [5000, 0] {
+        assert_terrace_not_bound(terraced(x));
+    }
+}
+
+#[test]
+fn bind_refuses_a_terrace_before_scratch_map_errors() {
+    let mut plan = terraced(0);
+    plan["plan"]["sites"]["h"] = serde_json::json!({"center":[200,200],"size":[0,1]});
+    assert_terrace_not_bound(plan);
+}

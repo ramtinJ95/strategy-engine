@@ -216,11 +216,11 @@ impl Editor {
 
     pub fn select(&mut self, camera: Camera, pixel: Vec2) {
         self.error = None;
-        let reply = self.session.execute(Command::Pick {
-            camera: camera.into(),
-            pixel: pixel.as_dvec2().into(),
-            cutaway: self.cutaway.clone(),
-        });
+        let reply = self.session.world.pick_resolved(
+            camera.into(),
+            pixel.as_dvec2().into(),
+            self.cutaway.as_deref(),
+        );
         match reply {
             Ok(Reply::Pick {
                 site,
@@ -400,6 +400,68 @@ impl Editor {
             Side::West => Side::North,
         });
         self.apply(id.to_owned(), rotated);
+    }
+}
+
+#[test]
+fn wide_view_selects_the_same_roof_and_deck_point() {
+    let mut editor = Editor::load(include_str!("../../scenes/underpass-house.jsonl")).unwrap();
+    // Aim off-centre at west: -1/4 span in X and +1/16 span down
+    // the screen. At y=7 the ray hits (-18, 7, -3+2√2-3).
+    let mut reference = None;
+    for size in [[2048, 1440], [2316, 1440], [1158, 720]] {
+        let camera = Camera {
+            size,
+            target: [-10., -3.],
+            target_y: 10.,
+            span: 32.,
+            yaw: 0.,
+            tilt: Some(45.),
+        }
+        .resolve_view()
+        .unwrap();
+        let [w, h] = size.map(|n| n as f32);
+        let pixel = Vec2::new(w / 4., h / 2. + w / 16.);
+        editor.selected = None;
+        editor.select(camera, pixel);
+        assert_eq!(editor.error, None, "{size:?}");
+        assert_eq!(editor.selected.as_deref(), Some("west"));
+        assert!(editor.dragging());
+        editor.finish(false);
+
+        let command = Command::Pick {
+            camera: camera.into(),
+            pixel: pixel.as_dvec2().into(),
+            cutaway: None,
+        };
+        if size[0] > 2048 {
+            assert_eq!(
+                editor.session.execute(command).unwrap_err(),
+                "camera size must be 64..2048 pixels per side"
+            );
+            // Scene x = 2171.25, beyond the public limit. At 15/16
+            // width the ray is 14 m east of the target: x = 2 + 14.
+            let right = Camera {
+                target: [2., -3.],
+                ..camera
+            }
+            .resolve_view()
+            .unwrap();
+            editor.select(right, Vec2::new(w * 15. / 16., pixel.y));
+            assert_eq!(editor.error, None);
+            assert_eq!(editor.selected.as_deref(), Some("east"));
+            assert!(editor.dragging());
+            editor.finish(false);
+        } else {
+            assert!(matches!(editor.session.execute(command).unwrap(),
+                Reply::Pick { site: Some(id), part: Some(Part::Roof), .. } if id == "west"));
+        }
+        let (_, ray, _, _) = camera.terrain(&editor.session.world, pixel, None);
+        let hit = ray.start + ray.delta * ray.limit;
+        let expected = glam::DVec3::new(-18., 7., 2. * 2f64.sqrt() - 6.);
+        // Allow f64 roundoff in the clip depth and ray-plane intersection.
+        assert!(hit.distance(expected) < 1e-12, "{size:?} {hit}");
+        assert!(hit.distance(*reference.get_or_insert(hit)) < 1e-12);
     }
 }
 
