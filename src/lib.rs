@@ -959,6 +959,41 @@ impl World {
         Ok(())
     }
 
+    // The camera must already be resolved: PickCamera::ray unwraps tilt.
+    // Navigation and public commands enforce different size limits, but
+    // both pick in actual image coordinates without rounding to a new grid.
+    fn pick_resolved(
+        &self,
+        camera: PickCamera,
+        pixel: [f64; 2],
+        cutaway: Option<&str>,
+    ) -> Result<Reply<'_>, String> {
+        self.validate_cutaway(cutaway)?;
+        if !pixel
+            .iter()
+            .zip(camera.size)
+            .all(|(&p, limit)| (0.0..f64::from(limit)).contains(&p))
+        {
+            return Err("pixel is outside the camera image".into());
+        }
+        let pixel = pixel.into();
+        let (ground, ray, terrain, level) = camera.terrain(self, pixel, cutaway);
+        let (site, part) = render::pick(self, ray, cutaway).unzip();
+        let level = site
+            .as_ref()
+            .map(|id| &self.sites[id])
+            .filter(|s| s.level.is_some())
+            .map_or(level, PlacedSite::owner);
+        Ok(Reply::Pick {
+            site,
+            part,
+            ground: [ground.x, ground.z],
+            elevation: ground.y,
+            terrain,
+            level: self.level_tag(level),
+        })
+    }
+
     pub fn snapshot(&self) -> Snapshot<'_> {
         #[cfg(test)]
         candidate::tests::SNAPSHOTS.set(candidate::tests::SNAPSHOTS.get() + 1);
@@ -1359,33 +1394,9 @@ impl Session {
                 pixel,
                 cutaway,
             } => {
-                let world = &self.world;
-                let camera = camera.resolve()?;
-                world.validate_cutaway(cutaway.as_deref())?;
-                if !pixel
-                    .iter()
-                    .zip(camera.size)
-                    .all(|(&p, limit)| (0.0..f64::from(limit)).contains(&p))
-                {
-                    return Err("pixel is outside the camera image".into());
-                }
-                let pixel = pixel.into();
-                let (ground, ray, terrain, level) =
-                    camera.terrain(world, pixel, cutaway.as_deref());
-                let (site, part) = render::pick(world, ray, cutaway.as_deref()).unzip();
-                let level = site
-                    .as_ref()
-                    .map(|id| &world.sites[id])
-                    .filter(|s| s.level.is_some())
-                    .map_or(level, PlacedSite::owner);
-                return Ok(Reply::Pick {
-                    site,
-                    part,
-                    ground: [ground.x, ground.z],
-                    elevation: ground.y,
-                    terrain,
-                    level: world.level_tag(level),
-                });
+                return self
+                    .world
+                    .pick_resolved(camera.resolve()?, pixel, cutaway.as_deref());
             }
             Command::Capture { camera, cutaway } => {
                 let world = &self.world;

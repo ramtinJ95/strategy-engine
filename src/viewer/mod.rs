@@ -37,6 +37,7 @@ const MUTED: Color32 = Color32::from_rgb(162, 181, 180);
 const GOLD: Color32 = Color32::from_rgb(248, 204, 120);
 
 const WINDOW_SIZE: [u32; 2] = [1160, 740];
+const MIN_WINDOW_SIZE: [u32; 2] = [790, 590];
 type Registry = Arc<egui::epaint::mutex::RwLock<eframe::egui_wgpu::Renderer>>;
 
 enum Source {
@@ -70,7 +71,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(WINDOW_SIZE.map(|n| n as f32))
-            .with_min_inner_size([790., 590.]),
+            .with_min_inner_size(MIN_WINDOW_SIZE.map(|n| n as f32)),
         ..Default::default()
     };
     eframe::run_native(
@@ -87,7 +88,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
                 state.queue.clone(),
                 format!("{:?}", state.adapter.get_info().backend),
             )?;
-            let mut viewer = Viewer::new(source, renderer, state.renderer.clone())?;
+            let mut viewer = Viewer::new(source, renderer, state.renderer.clone(), 2048)?;
             viewer.screenshot = screenshot.map(|_| tx);
             Ok(Box::new(viewer))
         }),
@@ -112,6 +113,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
 
 struct Viewer {
     renderer: Renderer,
+    viewport_limit: u32,
     registry: Registry,
     mode: Mode,
     daylight_panel: bool,
@@ -638,10 +640,11 @@ fn sidebar(
 }
 
 /// Map the logical egui viewport to the physical texture, including high DPI
-/// and downsampling when either side exceeds the capture resolution limit.
-fn viewport_size(rect: Rect, pixels_per_point: f32) -> [u32; 2] {
-    let scale = pixels_per_point.min(2048. / rect.width().max(rect.height()));
-    [rect.width(), rect.height()].map(|n| (n * scale).round().clamp(64., 2048.) as u32)
+/// and downsampling when either side exceeds the host's resolution limit.
+fn viewport_size(rect: Rect, pixels_per_point: f32, limit: u32) -> [u32; 2] {
+    let limit = limit as f32;
+    let scale = pixels_per_point.min(limit / rect.width().max(rect.height()));
+    [rect.width(), rect.height()].map(|n| (n * scale).round().clamp(64., limit) as u32)
 }
 
 fn pressed_once(input: &egui::InputState, wanted: Key) -> bool {
@@ -802,7 +805,12 @@ fn overlay(
 }
 
 impl Viewer {
-    fn new(source: Source, renderer: Renderer, registry: Registry) -> Result<Self, String> {
+    fn new(
+        source: Source,
+        renderer: Renderer,
+        registry: Registry,
+        viewport_limit: u32,
+    ) -> Result<Self, String> {
         let mode = match source {
             Source::Editor(editor) => Mode::Edit(Box::new(Workbench {
                 navigation: Navigation::for_world(&editor.session.world),
@@ -818,6 +826,7 @@ impl Viewer {
         };
         Ok(Self {
             renderer,
+            viewport_limit,
             registry,
             mode,
             daylight_panel: false,
@@ -899,7 +908,7 @@ impl Viewer {
             self.recording.lap(|p| &mut p.update_ns);
             return Ok(rect);
         }
-        let size = viewport_size(rect, ui.ctx().pixels_per_point());
+        let size = viewport_size(rect, ui.ctx().pixels_per_point(), self.viewport_limit);
         let camera = match &mut self.mode {
             Mode::Edit(w) => {
                 w.navigation.resize(size);

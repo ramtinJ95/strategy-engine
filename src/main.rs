@@ -141,12 +141,33 @@ fn rain_query(
     enum Probe {
         RainSample { at: [f64; 3] },
     }
+    // Operation also accepts a one-element sequence. Reject all tagged
+    // arrays before the fixture check or the private Probe decoder.
+    if line.trim_start().starts_with('[') {
+        return Err(match query_tag(line) {
+            Some(Query::RainSample) => "rain_sample requires a JSON object".into(),
+            _ => error,
+        });
+    }
     if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| tag.op == "rain_sample") {
         return Err(error);
     }
     let raining = fixture.ok_or("rain_sample requires --rain-fixture 0 or 1")?;
     let Probe::RainSample { at } = serde_json::from_str(line).map_err(|e| e.to_string())?;
     Ok((at, raining))
+}
+
+#[cfg(feature = "viewer")]
+fn drive_probe(
+    line: &str,
+    rain: Option<bool>,
+    error: serde_json::Error,
+) -> Result<([f64; 3], bool), String> {
+    rain_query(
+        line,
+        rain,
+        resident_query_error(line, error, QuerySource::Viewer),
+    )
 }
 
 fn main() -> io::Result<ExitCode> {
@@ -256,8 +277,7 @@ fn main() -> io::Result<ExitCode> {
             let action = match serde_json::from_str(line) {
                 Ok(action) => action,
                 Err(error) => {
-                    let error = resident_query_error(line, error, QuerySource::Viewer);
-                    let (at, raining) = rain_query(line, rain, error)?;
+                    let (at, raining) = drive_probe(line, rain, error)?;
                     return Ok(serde_json::to_writer(
                         out,
                         &driver.rain_sample(at, raining)?,
@@ -514,8 +534,39 @@ enum QuerySource {
     Navigation,
 }
 
+// Classify unsupported queries even when their arguments are wrong.
 // Navigation accepts custody queries. Keep their original decode errors.
 fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -> String {
+    let streamed = matches!(source, QuerySource::Survey | QuerySource::Navigation);
+    let navigation = matches!(source, QuerySource::Navigation);
+    match query_tag(line) {
+        Some(Query::Fingerprint) => "fingerprint unsupported outside a resident session".into(),
+        Some(Query::CustodyTrace) if !navigation => {
+            "custody trace unsupported outside a resident session".into()
+        }
+        Some(Query::CandidateRoute) if streamed => {
+            "candidate route unsupported outside a resident session".into()
+        }
+        Some(Query::CandidateImpact) if streamed => {
+            "candidate impact unsupported outside a resident session".into()
+        }
+        _ => e.to_string(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum Query {
+    Fingerprint,
+    CustodyTrace,
+    CandidateRoute,
+    CandidateImpact,
+    RainSample,
+    #[serde(other)]
+    Other,
+}
+
+fn query_tag(line: &str) -> Option<Query> {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
     // IgnoredAny skips JSON number, surrogate and depth checks. Walk the
@@ -579,17 +630,6 @@ fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -
         Other,
     }
 
-    #[derive(Deserialize)]
-    #[serde(field_identifier, rename_all = "snake_case")]
-    enum Query {
-        Fingerprint,
-        CustodyTrace,
-        CandidateRoute,
-        CandidateImpact,
-        #[serde(other)]
-        Other,
-    }
-
     struct Tag;
     impl<'de> Visitor<'de> for Tag {
         type Value = Option<Query>;
@@ -620,23 +660,9 @@ fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -
     }
 
     let mut input = serde_json::Deserializer::from_str(line);
-    let query = serde::Deserializer::deserialize_any(&mut input, Tag)
-        .and_then(|op| input.end().map(|()| op));
-    let streamed = matches!(source, QuerySource::Survey | QuerySource::Navigation);
-    let navigation = matches!(source, QuerySource::Navigation);
-    match query {
-        Ok(Some(Query::Fingerprint)) => "fingerprint unsupported outside a resident session".into(),
-        Ok(Some(Query::CustodyTrace)) if !navigation => {
-            "custody trace unsupported outside a resident session".into()
-        }
-        Ok(Some(Query::CandidateRoute)) if streamed => {
-            "candidate route unsupported outside a resident session".into()
-        }
-        Ok(Some(Query::CandidateImpact)) if streamed => {
-            "candidate impact unsupported outside a resident session".into()
-        }
-        _ => e.to_string(),
-    }
+    let query = serde::Deserializer::deserialize_any(&mut input, Tag).ok()?;
+    input.end().ok()?;
+    query
 }
 
 const LINE_LIMIT: usize = 2 << 20;
@@ -760,6 +786,33 @@ fn responses<T>(
 mod tests {
     use super::*;
     use test_alloc::{LIVE, PEAK};
+
+    #[cfg(feature = "viewer")]
+    #[test]
+    fn drive_rain_fixture_preserves_resident_query_errors() {
+        use strategy_engine::viewer::drive::Action;
+        for flag in ["0", "1"] {
+            let mut args = vec!["--drive".into(), "--rain-fixture".into(), flag.into()];
+            let rain = rain_fixture(&mut args).unwrap();
+            assert_eq!(rain, Some(flag == "1"));
+            let line = r#"{"op":"fingerprint","unexpected":true}"#;
+            let error = serde_json::from_str::<Action>(line).unwrap_err();
+            assert_eq!(
+                drive_probe(line, rain, error).unwrap_err(),
+                "fingerprint unsupported outside a resident session"
+            );
+        }
+    }
+
+    #[test]
+    fn navigation_refuses_resident_candidate_routes() {
+        let line = r#"{"op":"candidate_route"}"#;
+        let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
+        assert_eq!(
+            resident_query_error(line, error, QuerySource::Navigation),
+            "candidate route unsupported outside a resident session"
+        );
+    }
 
     #[test]
     fn oversized_record_does_not_buffer_the_tail() {

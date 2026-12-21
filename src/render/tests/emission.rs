@@ -15,6 +15,16 @@ fn grade_map() -> Command {
 }
 
 #[test]
+fn both_lamps_without_warm_dusk_keep_the_normal_afternoon_light() {
+    let mut s = Session::default();
+    s.load_emission_fixture(BOTH).unwrap();
+    s.execute(Command::SetTime { minute: 930 }).unwrap();
+    let mut frame = Frame::default();
+    s.prepare_frame(&mut frame, Camera::default(), 0.);
+    assert_eq!(frame.light, crate::Environment::new(930).unwrap().light());
+}
+
+#[test]
 fn daylight_warm_dusk_tracks_the_two_colour_segments_only() {
     // Linear RGB at 14:00, 17:00 and 18:00. Evaluate each minute from
     // integer weights in f64, independently of the f32 light interpolation.
@@ -150,20 +160,43 @@ fn emission_capture_survives_refused_wear_and_renderer_reset() {
 
 #[test]
 fn emission_fixture_rejects_partial_updates() {
-    let mut s = Session::default();
-    s.load_emission_fixture(PANES).unwrap();
-    let original = s.emission.as_ref().unwrap().lamps;
-    for bad in [
-        r#"{"lantern_caps":true}"#,
-        r#"{"lantern_caps":true,"door_glass":0}"#,
-        r#"{"lantern_caps":true,"door_glass":false,"radius":1}"#,
-        r#"{"lantern_caps":true,"door_glass":true,"warm_dusk":1}"#,
-        r#"{"lantern_caps":true,"door_glass":true,"door_glass":false}"#,
-        r#"{"lantern_caps":false,"door_glass":false}"#,
-        "[true,false]",
-    ] {
-        assert!(s.load_emission_fixture(bad).is_err(), "{bad}");
-        assert_eq!(s.emission.as_ref().unwrap().lamps, original);
+    let settings = |s: &Session| {
+        let e = s.emission.as_ref().unwrap();
+        (e.lamps, e.warm_dusk)
+    };
+    let warm = include_str!("../../../scenes/dusk-lit.json");
+    for (initial, expected_warmth) in [(PANES, false), (warm, true)] {
+        let mut s = Session::default();
+        s.load_emission_fixture(initial).unwrap();
+        let original = settings(&s);
+        assert_eq!(original.1, expected_warmth);
+        let mut reject = |bad: &str| {
+            let error = s.load_emission_fixture(bad).expect_err(bad);
+            assert_eq!(settings(&s), original, "{bad}");
+            error
+        };
+        for bad in [
+            r#"{"lantern_caps":true}"#,
+            r#"{"lantern_caps":true,"door_glass":0}"#,
+            r#"{"lantern_caps":true,"door_glass":false,"radius":1}"#,
+            r#"{"lantern_caps":true,"door_glass":true,"warm_dusk":1}"#,
+            r#"{"lantern_caps":true,"door_glass":true,"door_glass":false}"#,
+            "[true,false]",
+        ] {
+            reject(bad);
+        }
+        let duplicate =
+            r#"{"lantern_caps":true,"door_glass":true,"warm_dusk":true,"warm_dusk":false}"#;
+        assert!(reject(duplicate).starts_with("duplicate field `warm_dusk`"));
+        for empty in [
+            r#"{"lantern_caps":false,"door_glass":false}"#,
+            r#"{"lantern_caps":false,"door_glass":false,"warm_dusk":false}"#,
+        ] {
+            assert_eq!(
+                reject(empty),
+                "emission fixture needs a cap or pane selection"
+            );
+        }
     }
 }
 

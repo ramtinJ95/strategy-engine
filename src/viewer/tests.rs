@@ -23,7 +23,7 @@ impl Input {
         let mut output = self.ctx.run_ui(input, |ui| {
             let (rect, response) =
                 ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-            self.nav.resize(viewport_size(rect, 2.));
+            self.nav.resize(viewport_size(rect, 2., 2048));
             interact(&response, editor, &mut self.nav);
         });
         output.textures_delta.clear(); // No painter in the input harness.

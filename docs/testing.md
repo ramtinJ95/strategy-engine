@@ -209,16 +209,37 @@ side, the exact upper edge to the last page, and no page to points
 outside. Run `cargo test --locked --test authored preflight_` to replay
 both placements and check that neither alters the revision.
 
-`digest_for_layout` takes a supplied 64-character lowercase hex layout
-digest, not a claim that the layout belongs to this plan. Use
-[fingerprint v2 section](#format-2-bake-digests) `authored/1`: feed
-the exact plan’s `source` digest and then
-`layout` as framed hex strings, followed by version, origin, counts and
-exterior in that order. Integers are little-endian. Prefix each string
-with its byte length and each pair with its count (2), both `u64`.
+To derive all three digests in one pass, use
+`scenario.read_authored("v1")?.bind()?` instead of `preflight()`. This
+runs the same checks and hashes the resolved scratch world, not the
+unresolved input or a live session. The plan and descriptor reads are
+not one atomic snapshot. `bind` uses the values already read; it does not
+reopen either file or compare against an expected identity.
+`digest_for_layout` only encodes a supplied 64-character lowercase hex
+layout digest.
+
+`layout` identifies the canonical resolved plan, not a bake across builds.
+Sites follow site-ID order, not file order. Equivalent number spellings
+(`2` and `2.0`), an explicit default of noon, and a plain road versus an
+explicit ground road on a map without spans all leave `layout` unchanged.
+The engine build and derived geometry are excluded: generated roads,
+the relief lattice, water results and site models are not hashed here.
+
+In [fingerprint v2 section](#format-2-bake-digests) `authored/1`, feed
+the exact plan’s `source` digest and then `layout` as framed hex strings,
+followed by version, origin, counts and exterior in that order. Integers
+are little-endian. Prefix each string with its byte length and each pair
+with its count (2), both `u64`.
 Descriptor spacing and key order do not matter. With the resident
 readiness layout from `b01ed11` the digest is
 `3cade7cc7ff43363f29aadee8206fe22a3d00854f416c5a107babe14ae504599`.
+
+Replay `cargo test --locked --test authored bind_`. In the small fixture
+the explicit ground road resolves to a plain road because there are no
+spans. A final plan newline changes `source` and `authored` but not
+`layout`. Turning the door west changes all three. Moving the origin
+one page west or growing the square changes only `authored`. Reordering
+the descriptor changes none.
 
 ### Verify a Highlands bake before opening
 
@@ -4856,7 +4877,16 @@ Only a standalone resident session or `--drive [--compact]` accepts this
 flag, before the optional resident scene path. It cannot be combined with
 other fixtures, streamed regions, `--scenario` or `--journal`. Without the
 flag, the two hosts reject the probe with
-`rain_sample requires --rain-fixture 0 or 1`. Normal schemas are unchanged.
+`rain_sample requires --rain-fixture 0 or 1`. This includes sessions with
+support, wear or emission fixtures and `--drive` on a `.sqlite` survey,
+even though those hosts won't accept the flag. The survey driver's
+direct `rain_sample` call instead reports `rain_sample requires a resident scene`.
+Normal schemas are unchanged.
+
+Send an object, not a positional array. For example,
+`echo '["rain_sample",[0,1,0]]' | target/debug/strategy-engine --rain-fixture 1`
+returns `rain_sample requires a JSON object` (exit 1). The same holds for
+`["rain_sample"]`, with either flag value or no flag.
 
 ```sh
 bin=target/debug/strategy-engine
@@ -6246,7 +6276,42 @@ frame. [Recording actions](#record-cpu-work-per-paint) return diagnostics.
 | `{"op":"settle"}` | SQLite survey only. Advance at least one display frame, then until motion and prefetch finish (10 s timeout). |
 | `{"op":"capture"}` | Include `png_base64` for the whole viewer without advancing or repainting. |
 
-Coordinates start at the top left of the 1,160 × 740 image. `viewport`
+The default image is 1,160 × 740. Set `STRATEGY_DRIVE_SIZE=WxH` before
+starting `--drive` to change the whole image, including the sidebar.
+Use decimal digits without leading zeros, a lowercase `x`, width 790–2560
+and height 590–1440. Invalid sizes fail before the scene opens.
+At `2560x1440`, expect `size`
+`[2560,1440]` and a `[2316,1440]` scene in `camera.size`. Check `labels`
+before reusing clicks. Scene presses use that full viewport. This does not
+change `--viewer` or the 2,048-pixel limit on session picks and captures.
+Unset `STRATEGY_DRIVE_SIZE` for `cargo test`: in-crate driver replays use
+the default layout.
+
+```sh
+# Idle reference run: 8,192 walkers on the avenues, three fresh processes.
+cargo build --locked --release
+cat scenes/avenues.jsonl > target/wide.jsonl
+echo '{"op":"step_census","ticks":3200}' >> target/wide.jsonl
+for run in 1 2 3; do
+  uptime
+  {
+    echo '{"op":"click","label":"Frame sites"}'
+    echo '{"op":"advance","frames":90}'
+    echo '{"op":"key","key":"P"}'
+    echo '{"op":"profile_start"}'
+    for batch in 1 2 3; do
+      echo '{"op":"advance","frames":160}'
+      echo '{"op":"profile_read"}'
+    done
+  } | STRATEGY_DRIVE_SIZE=2560x1440 STRATEGY_DRIVE_HZ=60 STRATEGY_WORKERS=4 STRATEGY_GPU_PROBES=0 \
+    target/release/strategy-engine --drive --compact target/wide.jsonl > "target/wide-$run.jsonl" || exit 1
+  uptime
+  jq -c 'select(.result=="profile_read") | .samples[-160:][]' "target/wide-$run.jsonl" > "target/paints-$run.jsonl"
+done
+```
+
+The `.samples[-160:]` slice assumes one paint per advanced frame.
+Coordinates start at the top left of the image. `viewport`
 gives the scene rectangle. Replies include the authored world, camera,
 selection, cutaway, playback state, motion or traffic, comparison, profiler flag and last paint's
 draw stats. An input may cause several paints at one virtual time, so the
@@ -6548,6 +6613,85 @@ filename on each run; existing files are not overwritten. Omit `--screenshot`
 to interact. The viewer previews each valid move via the same `site` command.
 An invalid drop, release outside the scene, lost focus or Escape restores
 the original record. The viewer never writes back to the input file.
+
+## Check the Luau dependencies
+
+Nothing ships yet. The default and headless tests exercise compiled
+rules, not a VM or checker. `luau-dispatch` is off by default.
+It enables a [binding test](../tests/luau_binding.rs), not a
+gameplay switch. Only that test links the small C++ exception and step
+hooks. It opens no libraries, moves one VM between threads and counts Rust
+allocations on warm calls. The 1 MiB cap covers VM allocations from
+creation, not compilation, native stacks or the checker. The step test
+counts Luau debug steps, not elapsed time. Neither is a gameplay budget.
+
+The [allocator tests](../tests/luau_binding/vm.rs) inject a failure at each
+allocation in turn, check that a failed grow keeps the original charge
+and require zero live bytes after teardown. A real cap just below the
+measured load peak must report `VM memory` during load. Reusing the heap
+with room to spare and a malformed chunk must then report `load`.
+
+Fetch once per lock file while online, including before reviewing an
+extracted source archive. Cargo still resolves optional dependencies:
+offline default builds and tests need the `mlua-sys` and `luau0-src`
+**index records** but neither crate archive nor unpacked source. The
+feature and helper builds need the fetched sources, a C++17 toolchain
+with exceptions, and for the helper specifically clang++ or clang-cl.
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path tools/dispatch-check/Cargo.toml
+
+cargo build --locked --offline
+cargo test --locked --offline
+cargo build --locked --offline --features luau-dispatch
+cargo clippy --locked --offline --features luau-dispatch --all-targets -- -D warnings
+cargo test --locked --offline --features luau-dispatch --test luau_binding
+cargo build --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
+cargo test --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
+```
+
+`mlua-sys =0.14.0` with `luau` builds `luau0-src 0.24.1+luau748`
+from Cargo, without JIT or a system install. The [checker](../tools/dispatch-check/)
+has its own workspace and lock: `luck_type_checker =0.7.0` embeds another
+VM for analysis. Never link it into the engine. Its only input here is a
+trusted in-memory fixture. Only the annotated function is checked against
+`DispatchV1`, not the module's returned value. `return 2` and a cast through
+`:: any` can pass. The VM must check that the chunk returns a function
+and each call returns exactly one actual number. The smoke client requires
+a successful exit and the exact versioned reply within ten seconds.
+The process test first checks a cold launch with a separate 60-second
+limit because macOS can delay startup before the helper runs. The
+[checker tests](../tools/dispatch-check/src/main.rs) require `missing module`
+for an empty module list or a root the host does not serve.
+A missing, mismatched, failed or slow helper returns a short refusal.
+This is not script admission or verification of a distributed binary.
+
+Both locks pin registry checksums. On upgrade, repeat this partial source
+comparison before changing either version assertion. Obtaining the upstream
+checkout requires network access, unlike the offline tests above. Set `ref`
+to a clean checkout of
+[Luau 0.748](https://github.com/luau-lang/luau/tree/3d91c9d5c280c95bfc4be63aac46012cf861d394)
+and `reg` to the unpacked crates.io source directory under Cargo's
+`registry/src`. All 13 comparisons produced no differences. They do not
+cover `Custom`, `Require` or `Inliner`:
+
+```sh
+set -e
+for d in VM Compiler Ast Bytecode Common Config; do
+  diff -qr "$ref/$d" "$reg/luau0-src-0.24.1+luau748/luau/$d"
+  diff -qr "$ref/$d" "$reg/luck_type_checker-0.7.0/luau/$d"
+done
+diff -qr "$ref/Analysis" "$reg/luck_type_checker-0.7.0/luau/Analysis"
+```
+
+Matching sources do not guarantee matching build flags. Review the VM
+shim declarations against the pinned headers and Luck's solver flags;
+leave `LUAU_CXXFLAGS` and `LUAU_INCLUDE_DIRS` unset. If distributing
+either artifact, ship the applicable MIT copyright and permission notices
+for the bindings, Luck and dependencies, including the Luau (Roblox)
+and Lua (Lua.org, PUC-Rio) notices. See `luau0-src/LICENSE` and the
+checker's `luau/LICENSE.txt` and `luau/lua_LICENSE.txt`.
 
 ## What we verify now
 
