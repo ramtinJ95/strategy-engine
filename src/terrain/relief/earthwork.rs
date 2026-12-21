@@ -33,8 +33,6 @@ pub struct Earthwork {
     pub fill_slope: f64,
     /// Level shoulder beyond each edge of the ribbon, metres.
     pub shoulder: f64,
-    /// Tightest bend the bed may take, metres.
-    pub min_radius: f64,
 }
 
 impl Default for Earthwork {
@@ -46,7 +44,6 @@ impl Default for Earthwork {
             cut_slope: 1.,
             fill_slope: 0.67,
             shoulder: 0.5,
-            min_radius: 6.,
         }
     }
 }
@@ -70,11 +67,10 @@ impl Earthwork {
             && within(self.cut_slope, 0.2, 2.)
             && within(self.fill_slope, 0.2, 2.)
             && within(self.shoulder, 0., 2.)
-            && within(self.min_radius, 0., 50.)
         {
             Ok(())
         } else {
-            Err("earthwork needs grade 0.01..0.10, cut and fill 0..4 m, side slopes 0.2..2, shoulder 0..2 m and radius 0..50 m".into())
+            Err("earthwork needs grade 0.01..0.10, cut and fill 0..4 m, side slopes 0.2..2 and shoulder 0..2 m".into())
         }
     }
 
@@ -91,25 +87,6 @@ impl Earthwork {
         points.windows(2).any(|s| reserved.cuts(s[0], s[1]))
     }
 
-    // The largest arc tangent to both legs within half of each leg.
-    fn check_bends(&self, points: &[DVec2]) -> Result<(), String> {
-        for w in points.windows(3) {
-            let (u, v) = (w[1] - w[0], w[2] - w[1]);
-            let turn = u.angle_to(v).abs();
-            if turn < 1e-9 {
-                continue;
-            }
-            let radius = u.length().min(v.length()) * 0.5 / (turn * 0.5).tan();
-            if radius < self.min_radius {
-                return Err(format!(
-                    "bend at [{:.1},{:.1}] is tighter than its {:.0} m radius",
-                    w[1].x, w[1].y, self.min_radius
-                ));
-            }
-        }
-        Ok(())
-    }
-
     // Between the highest grade-limited line below the ground and the
     // lowest one above it, halfway, with both ends joining the ground.
     // Each line, their mean and the end cones all respect the grade, and
@@ -120,7 +97,6 @@ impl Earthwork {
         points: &'a [DVec2],
         width: f64,
     ) -> Result<Bed<'a>, String> {
-        self.check_bends(points)?;
         let knots = points
             .iter()
             .map(|&p| DVec3::new(p.x, field.height(p), p.y))
@@ -308,6 +284,49 @@ impl Field {
 mod zz_probe {
     use super::Earthwork;
     use crate::{Command, Session};
+
+    #[test]
+    #[ignore]
+    fn lines() {
+        let scene = include_str!("../../../scenes/riverside-cart-road.jsonl");
+        let mut base = Session::default();
+        base.execute(serde_json::from_str(scene.lines().next().unwrap()).unwrap())
+            .unwrap();
+        println!(
+            "PASS {:?}",
+            base.world.roads["pass"].iter().collect::<Vec<_>>()
+        );
+        for (id, site) in &base.world.sites {
+            if site.prop.is_none() {
+                println!("SITE {id} {} {:?}", site.center, site.size);
+            }
+        }
+        let path = std::env::var("PROBE_LINES").unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        for line in text.lines() {
+            let points: Vec<[f64; 2]> = serde_json::from_str(line).unwrap();
+            let mut s = Session::default();
+            s.world = base.world.clone();
+            let r = s.execute(Command::Road {
+                id: "bank_loop".into(),
+                level: Some("native".into()),
+                points: points.clone(),
+                earthwork: None,
+            });
+            let why = r.err().unwrap_or_default();
+            let near: Vec<_> = s
+                .world
+                .sites
+                .iter()
+                .filter(|(_, site)| {
+                    let line: Vec<glam::DVec2> = points.iter().map(|&p| p.into()).collect();
+                    site.blocks(&line)
+                })
+                .map(|(id, site)| (id.clone(), site.center))
+                .collect();
+            println!("PROBE {} {why} {near:?}", points.len());
+        }
+    }
 
     #[test]
     #[ignore]

@@ -777,6 +777,22 @@ impl Field {
             return Err("native cart roads require a 1.2 m ribbon".into());
         }
         self.native_ribbon(points, width, |_| {})?;
+        // The vehicle towed on this road kind cuts its bends: its axle must
+        // stay on the ribbon, by the same tow its trail follows.
+        let kind = if cart {
+            crate::routes::Ribbon::Cart
+        } else {
+            crate::routes::Ribbon::Native
+        };
+        if let Some((_, vehicle)) = crate::kit::vehicles::VEHICLES.on(kind) {
+            let (off, at) = crate::traffic::straying(points, vehicle.hitch);
+            if off > width * 0.5 {
+                return Err(format!(
+                    "bend near [{:.1},{:.1}] swings a towed axle {off:.2} m off the road centre; ease the bend",
+                    at.x, at.y
+                ));
+            }
+        }
         if cart {
             // Use the walker's actual cuts at grid lines and diagonals.
             // Endpoint grades alone miss short ramps on either side of a crest.

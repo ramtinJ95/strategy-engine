@@ -305,9 +305,41 @@ struct Trail {
     samples: Vec<(f64, DVec3, f64)>,
 }
 
+// The rigid bar: the axle moves straight toward the grip until it is the
+// hitch away again.
+fn tow(grip: DVec3, axle: DVec3, hitch: f64) -> DVec3 {
+    grip - (grip - axle).normalize() * hitch
+}
+
+/// The farthest an axle towed on `hitch` strays from a road's centreline,
+/// and where its puller is then, as the puller walks the whole line. The
+/// axle starts straight behind the first point, as a trail does.
+pub(crate) fn straying(points: &[glam::DVec2], hitch: f64) -> (f64, glam::DVec2) {
+    let flat = |p: glam::DVec2| DVec3::new(p.x, 0., p.y);
+    let lead = points[0] + (points[0] - points[1]).normalize() * hitch;
+    let line: Vec<_> = std::iter::once(lead)
+        .chain(points.iter().copied())
+        .collect();
+    let mut axle = flat(lead);
+    let mut worst = (0., points[0]);
+    for leg in points.windows(2) {
+        let steps = (leg[0].distance(leg[1]) / 0.05).ceil().max(1.);
+        for i in 1..=steps as usize {
+            let grip = leg[0].lerp(leg[1], i as f64 / steps);
+            axle = tow(flat(grip), axle, hitch);
+            let at = glam::DVec2::new(axle.x, axle.z);
+            let off = crate::routes::closest(at, &line).distance(at);
+            if off > worst.0 {
+                worst = (off, grip);
+            }
+        }
+    }
+    worst
+}
+
 impl Trail {
     fn follow(&self, (_, axle, rolled): (f64, DVec3, f64), puller: DVec3) -> (f64, DVec3, f64) {
-        let next = puller - (puller - axle).normalize() * self.hitch;
+        let next = tow(puller, axle, self.hitch);
         // Rolling is signed along the body: backing up turns the wheels back.
         let forward = (puller - next) / self.hitch;
         (0., next, rolled + (next - axle).dot(forward))

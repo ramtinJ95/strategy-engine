@@ -392,7 +392,6 @@ impl Canonical for Road {
                         e.cut_slope,
                         e.fill_slope,
                         e.shoulder,
-                        e.min_radius,
                     ] {
                         limit.feed(out);
                     }

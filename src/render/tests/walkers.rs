@@ -355,10 +355,9 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
         r
     };
     // Tick by tick the wheels turn by the axle's travel along the body:
-    // continuous through every bend, and backwards while the axle backs up.
+    // continuous through every bend.
     let roll = |s: &mut Session, frame: &mut Frame, ticks: u32| {
         let mut last: Option<(Vec3, f32)> = None;
-        let mut backed = 0.;
         for _ in 0..ticks {
             s.execute(Command::Step { ticks: 1 }).unwrap();
             let puller = look(s, frame);
@@ -368,11 +367,9 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
             if let Some((before, rolled)) = last {
                 let along = (axle - before).dot((puller - axle - Vec3::Y * 0.9).normalize());
                 assert!((r - rolled - along).abs() < 1e-3, "{rolled} {r} {along}");
-                backed += along.min(0.);
             }
             last = Some((axle, r));
         }
-        backed
     };
     let mut s = load_lines(scene);
     // Leaving the store door the grain is still on the carrier's back.
@@ -403,12 +400,19 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     };
     s.prepare_frame(&mut frame, camera.resolve().unwrap(), 0.);
     assert_eq!(frame.carts.len(), 1);
-    // Through a hairpin the cart cuts the corner on its rigid hitch, and
-    // its axle backs up for a while as the puller swings round.
+    // A hairpin would swing the axle off the ribbon on its rigid hitch, so
+    // the road is refused by the same tow the trail follows.
     let bend = scene.replace("[[7,8],[19,8],", "[[7,8],[15,8],[15,14],[19,8],");
-    let mut s = load_lines(&bend);
-    s.execute(Command::Step { ticks: 500 }).unwrap();
-    assert!(roll(&mut s, &mut frame, 120) < -0.1);
+    let mut s = Session::default();
+    let refused = bend.lines().find_map(|line| {
+        s.execute(serde_json::from_str(line).unwrap())
+            .err()
+            .map(|e| e.to_string())
+    });
+    assert!(
+        refused.as_ref().is_some_and(|e| e.contains("towed axle")),
+        "{refused:?}"
+    );
 }
 
 #[test]
