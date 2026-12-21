@@ -3357,6 +3357,22 @@ house, set `stair_x` to −18 and add a ground road `[[-18,-9],[-13,-9]]`.
 The retry builds all 10 m to the stair, overlapping the spur for 5 m.
 An explicit road from `[-8,-9]` to `[-13,-9]` is legal and needs only 5 m.
 
+The router now keeps its reverse search and corner budget until a road
+is added. A new segment farther from a house than its rejected shortcut
+cannot change that first choice, even if it is closer than the retry.
+An equal distance can: generated roads come before portals. Run:
+
+```sh
+cargo test --locked --lib rim_retries_share_the_unchanged_road_set -- --nocapture
+```
+
+On the eight-house shelf, four 24 m links win before a long retry.
+Expect the same eight roads with at most eight routers and ten solves
+(previously 17 and 15). The two-house case checks the equal-distance
+join. In general there is at most one router per added road plus a final
+unsuccessful round. Each remaining entrance can be solved once and
+retried once per round, so total solves can still be quadratic.
+
 ### Decimal terrace faces
 
 An exact binary match still wins. If the centre Z and length are both
@@ -6014,6 +6030,7 @@ or normal engine builds. The movement test uses the serial schedule.
 | Town with a blocked bakery approach | 1,000 footprint clips |
 | Same town, no pinned roads, generate the network | 4,000,000 clips |
 | 96 entrances behind one 380 m wall | 400,000 clips |
+| [Eight shelf entrances with rim retries](#retry-a-terrace-landing) | 8 routers, 10 solves |
 | Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
 | Regroup 1–4 disjoint lanes | 0, 1, 3 and 6 checks respectively |
 | Regroup 256 lanes on 256 separate or 128 shared streets | 8,192 endpoint comparisons and corridor checks combined |
