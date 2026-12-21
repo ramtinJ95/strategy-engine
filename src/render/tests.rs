@@ -5,6 +5,7 @@ mod native;
 mod night;
 mod vegetation;
 mod walkers;
+mod water;
 mod wear;
 use super::*;
 use crate::{Landscape, Recipe};

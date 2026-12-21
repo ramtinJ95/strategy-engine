@@ -422,7 +422,10 @@ fn streaks(q: vec2f, along: vec2f) -> f32 {
 
 // Two layers carry the painted water finish and the streaks downstream at
 // the solved surface velocity, each restarting half a cycle apart and
-// faded out at its restart. Still water does not move.
+// faded out at its restart. Everything that moves samples continuous
+// horizontal coordinates, so neighbouring faces agree along their shared
+// edges; each face's own frame only orients the relief for lighting.
+// Where the solver says still, nothing depends on the clock.
 fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Water {
     // Swatches are sRGB, like vertex paint.
     const WATER_SHALLOW = vec3f(0.40, 0.52, 0.46);
@@ -436,12 +439,14 @@ fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Wate
     const RACING = 1.4;
     // Seconds per advection cycle. Divides render::MOTION_PERIOD.
     const FLOW_CYCLE = 2.;
+    // Below STILL (m/s) the layers ease to an even, unchanging blend.
+    const STILL = 0.02;
     let world = p.xz + scene.origin;
     let speed = length(current);
     let agitation = smoothstep(CALM, RACING, speed);
     let along = select(vec2f(0.), current / speed, speed > 1e-4);
     let phase = fract(scene.seconds / FLOW_CYCLE + vec2f(0., 0.5));
-    let weight = 1. - abs(1. - 2. * phase.x);
+    let weight = mix(0.5, 1. - abs(1. - 2. * phase.x), smoothstep(0., STILL, speed));
     let m = mapping(p, n, WATER);
     var tint = vec4f(0.);
     var relief = vec4f(0.);
@@ -449,7 +454,7 @@ fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Wate
     for (var i = 0; i < 2; i++) {
         let travel = current * (phase[i] * FLOW_CYCLE);
         let shift = vec2f(0.37, 0.61) * f32(i);
-        let mark = stroke(m.texels + (shift - travel) * 16., i32(WATER) * 2, footprint);
+        let mark = stroke((p.xz + shift - travel) * 16., i32(WATER) * 2, footprint);
         let w = select(1. - weight, weight, i == 0);
         tint += mark.tint * w;
         relief += mark.relief * w;
