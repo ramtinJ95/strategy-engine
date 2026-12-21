@@ -146,6 +146,34 @@ fn bakery_instances_keep_the_silhouette_and_cutaway_shadow() {
     workshop_instances("plot3");
 }
 
+#[test]
+fn turned_store_keeps_its_loading_canopy_when_the_roof_is_lifted() {
+    let mut store = load("river").sites["plot1"].plan.clone();
+    assert!(store.loading_bay());
+    store.center = glam::DVec2::ZERO;
+    store.door = Some(crate::Side::South);
+    store.vary_building(19).unwrap();
+    let mut w = World::default();
+    w.place("store".into(), store).unwrap();
+    // Over the approach, a metre beyond the south wall and outside
+    // both the eaves and the old west-facing canopy.
+    let ray = crate::geometry::Cast::segment(
+        [0., 6., 3.5].into(),
+        [0., 2., 3.5].into(),
+        glam::DVec3::ZERO,
+    );
+    assert_eq!(
+        Mesh::pick(&w, ray, Some("store")),
+        Some(("store".into(), Part::Wall))
+    );
+}
+
+#[test]
+#[ignore = "instanced store and expanded assembly in both passes; requires a wgpu adapter"]
+fn store_instances_keep_the_silhouette_and_cutaway_shadow() {
+    workshop_instances("plot1");
+}
+
 fn workshop_instances(id: &str) {
     let mut r = Renderer::new().unwrap();
     let site = load("river").sites[id].plan.clone();
