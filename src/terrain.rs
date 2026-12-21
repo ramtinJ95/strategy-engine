@@ -260,6 +260,36 @@ impl Support<'static> {
     }
 }
 
+impl crate::geometry::Rotor {
+    /// Plan position of the rotor's lowest point, where it meets water.
+    pub(crate) fn bottom(&self) -> DVec2 {
+        DVec2::new(self.hub.x.into(), self.hub.z.into())
+    }
+
+    /// Turning rate in rad/s from the water at the rotor's lowest point:
+    /// the rim runs at a fixed fraction of the current across the wheel,
+    /// in proportion to the paddles' immersion up to full dip. Positive
+    /// turns right-handed about the axle. A query with no data at the
+    /// paddles (outside a region's lattice) is no water.
+    pub(crate) fn rate(&self, water: impl Fn(DVec2) -> Option<Water>) -> f32 {
+        let bottom = self.hub - glam::Vec3::Y * self.radius;
+        let Some(water) = water(self.bottom()) else {
+            return 0.;
+        };
+        let Some(surface) = water.surface_elevation else {
+            return 0.;
+        };
+        let immersion = (surface as f32 - bottom.y).clamp(0., self.dip) / self.dip;
+        // At the bottom the rim moves along UP x axle for a positive rate.
+        let across = glam::Vec3::Y.cross(self.axle);
+        let current = water
+            .current
+            .as_vec2()
+            .dot(glam::Vec2::new(across.x, across.z));
+        self.rim_ratio * current * immersion / self.radius
+    }
+}
+
 impl World {
     pub fn water(&self, p: DVec2) -> Water {
         // A bank replaces the ground, unlike a deck over a passage.
