@@ -311,6 +311,31 @@ fn street_loads_follow_pickup_and_handoff() {
     let timber = load_lines(include_str!("../../../scenes/supply.jsonl"));
     timber.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
     assert_eq!(frame.counts[Load::for_good("timber").0], 1);
+    // A good is data: weapons need only their recipe to leave the forge on
+    // a carrier's back, ride the cart road in a bed and reach the store.
+    let weapons = Load::for_good("weapons");
+    assert_ne!(weapons, Load::UNKNOWN);
+    let mut s = load_lines(include_str!("../../../scenes/armoury.jsonl"));
+    let look = |s: &Session, frame: &mut Frame| {
+        let p = s.traffic().unwrap().agents[0].position.unwrap().as_vec3();
+        let camera = Camera {
+            target: [p.x, p.z],
+            target_y: p.y,
+            span: 40.,
+            ..Camera::default()
+        };
+        s.prepare_frame(frame, camera.resolve().unwrap(), 0.);
+    };
+    while s.traffic().unwrap().agents[0].position.is_none() {
+        s.execute(Command::Step { ticks: 1 }).unwrap();
+    }
+    look(&s, &mut frame);
+    assert_eq!(frame.counts[weapons.0], 1);
+    s.execute(Command::Step { ticks: 800 }).unwrap();
+    look(&s, &mut frame);
+    assert_eq!((frame.carts.len(), frame.cart_counts[weapons.0]), (1, 1));
+    s.execute(Command::Step { ticks: 3600 }).unwrap();
+    assert_eq!(s.traffic().unwrap().census().supply.unwrap().delivered, 1);
 }
 
 #[test]
