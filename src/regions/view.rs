@@ -4,6 +4,14 @@ use crate::Camera;
 use glam::DVec2;
 use serde::Serialize;
 
+const PINS: &[[f64; 2]] = &[];
+pub(crate) const MAX_MISSING: usize = {
+    // Focus adds at most two rings around the camera cell and no actor cells.
+    assert!(super::PREFETCH_LIMIT < (2 * SIDE) as f32);
+    assert!(PINS.is_empty());
+    5 * 5
+};
+
 #[derive(Serialize)]
 pub(crate) struct Status {
     pub side: i32,
@@ -66,7 +74,7 @@ impl Cache {
         if radius > limit {
             return Err("view exceeds the region prefetch margin".into());
         }
-        self.focus(at, vec![], prefetch)?;
+        self.focus(at, PINS.to_vec(), prefetch)?;
         self.pump(Some(renderer), region_bytes)?;
         let missing: Vec<_> = self.missing().collect();
         let covered = missing.iter().all(|&key| {

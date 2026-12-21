@@ -818,6 +818,7 @@ package without invalidating genuinely dry regions.
 - [x] Record bounded per-paint CPU samples from the viewer driver without changing replies (#102)
 - [ ] Record [caller time in accepted step batches](testing.md#record-cpu-work-per-paint) as a subset of each paint’s update time (in review: #160)
 - [ ] Pin the exact set of `View` keys in a driver test
+- [ ] [Distinguish a held survey image from prefetch](testing.md#distinguish-a-held-survey-image-from-prefetch) and count reloads per paint
 - [ ] Reset `Recorder.current` and undo the `Recorder.serial` increment from a failed throttle poll when restarting a profile
 - [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)
 - [x] Say in the testing guide that `ui_ns` includes GPU probe polling and preparation when `STRATEGY_GPU_PROBES=1` (#136)
@@ -827,6 +828,7 @@ package without invalidating genuinely dry regions.
 - [ ] Assert 240 retained samples and the slot serials after the poll in `one_poll_joins_both_the_oldest_and_a_newer_sample`
 - [ ] Remove the redundant `end <= start` check if `ns > 0.` already rejects non-increasing GPU timestamps
 - [ ] Describe `gpu` as optional but not nullable in the profile schema; the driver omits the key when probes are off
+- [ ] Require `Streaming.pending` in the profile schema: the driver always writes the key, even when its value is null
 - [ ] Measure scene-pass GPU time separately; the UI probe does not cover scene passes
 - [ ] Cover the opt-in from `Probes::requested()` to `Probes::open` in the default suite: forcing `true` in `Driver::at_rate` fails only the ignored GPU test
 - [ ] Test an exhausted ring: eight retired slots keep `pending` at zero and increment `dropped` every eighth paint
