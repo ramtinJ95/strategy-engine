@@ -409,6 +409,60 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     let mut s = load_lines(&bend);
     s.execute(Command::Step { ticks: 500 }).unwrap();
     assert!(roll(&mut s, &mut frame, 120) < -0.1);
+    // A crew of three hauls three sacks in one cart: one pulls, two walk
+    // beside it clear of its wheels. A crew of four needs two carts, whose
+    // pullers walk closer than a cart length: the second drops back to stay
+    // clear, also while the crew is held.
+    let crew = |n: u32| {
+        let scene = scene.replace(r#""count":1}"#, &format!(r#""count":{n}}}"#));
+        load_lines(&scene.replace(r#""units":1}"#, &format!(r#""units":{n}}}"#)))
+    };
+    // Nobody stands inside a cart's bed or shafts, and carts never touch.
+    let clear = |frame: &Frame| {
+        let flat = |b: &[u8]| {
+            let [x, _, z]: [f32; 3] = bytemuck::pod_read_unaligned(&b[..12]);
+            Vec2::new(x, z)
+        };
+        let bodies: Vec<_> = (frame.carts.iter())
+            .map(|c| {
+                let b = bytemuck::bytes_of(c);
+                let [fx, _, fz, _]: [i16; 4] = bytemuck::pod_read_unaligned(&b[12..20]);
+                let f = Vec2::new(fx.into(), fz.into()).normalize();
+                (0..=10).map(move |k| flat(b) + f * (k as f32 * 0.2 - 0.8))
+            })
+            .collect();
+        for w in &frame.walkers {
+            let w = flat(bytemuck::bytes_of(w));
+            assert!(
+                bodies
+                    .iter()
+                    .flat_map(|b| b.clone())
+                    .all(|p| p.distance(w) > 0.5)
+            );
+        }
+        for (i, a) in bodies.iter().enumerate() {
+            for b in &bodies[i + 1..] {
+                assert!(a.clone().all(|p| b.clone().all(|q| p.distance(q) > 1.)));
+            }
+        }
+    };
+    let mut s = crew(3);
+    s.execute(Command::Step { ticks: 1200 }).unwrap();
+    look(&s, &mut frame);
+    let counts = |f: &Frame| [f.carts.len(), f.counts[Load::hauling(cart).0], f.counts[0]];
+    assert_eq!(counts(&frame), [1, 1, 2]);
+    clear(&frame);
+    let mut s = crew(4);
+    s.execute(Command::Step { ticks: 1200 }).unwrap();
+    send(&mut s, json!({"op":"convoy","lane":0,"action":"hold"}));
+    s.execute(Command::Step { ticks: 300 }).unwrap();
+    look(&s, &mut frame);
+    assert_eq!(counts(&frame), [2, 2, 2]);
+    clear(&frame);
+    let held = (frame.walkers.clone(), frame.carts.clone());
+    s.execute(Command::Step { ticks: 60 }).unwrap();
+    look(&s, &mut frame);
+    assert!(held == (frame.walkers.clone(), frame.carts.clone()));
 }
 
 #[test]

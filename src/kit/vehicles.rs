@@ -15,12 +15,20 @@ pub(crate) struct Vehicle {
     pub hitch: f64,
     /// The villager hold that grips the shafts.
     pub hold: String,
+    /// Where each puller stands, [across, along] the body in metres from
+    /// the hitch point. A crew fills these before anyone walks alongside.
+    pub grips: Vec<[f64; 2]>,
+    /// How far from the road centre the rest of a crew walks beside it.
+    pub beside: f64,
     pub parts: Vec<Part>,
     pub bed: Bed,
     /// Farthest any vertex reaches from the grip, measured from the built
     /// body and every packed load at kit load.
     #[serde(skip)]
     pub reach: f32,
+    /// How far its body trails behind the puller, measured the same way.
+    #[serde(skip)]
+    pub length: f64,
 }
 
 /// Loads are packed in rows and layers on the bed, never past its edges.
@@ -53,16 +61,21 @@ impl Vehicles {
             .map(|(name, mut v)| {
                 check_parts(&name, &v.parts)?;
                 VILLAGERS.check_arms(&name, &Arms::Hold(v.hold.clone()))?;
-                if !(v.hitch > 0. && v.bed.most > 0 && v.bed.size.iter().all(|s| *s > 0.)) {
+                if !(v.hitch > 0.
+                    && v.beside > 0.
+                    && !v.grips.is_empty()
+                    && v.bed.most > 0
+                    && v.bed.size.iter().all(|s| *s > 0.))
+                {
                     return Err(format!(
-                        "{name} needs a hitch and a bed that holds something"
+                        "{name} needs a hitch, a grip, room beside it and a bed that holds something"
                     ));
                 }
                 if roads.contains(&v.road) {
                     return Err(format!("{name} shares its road kind with another vehicle"));
                 }
                 roads.push(v.road);
-                v.reach = crate::render::measure_vehicle(&name, &v)?;
+                (v.reach, v.length) = crate::render::measure_vehicle(&name, &v)?;
                 Ok((name, v))
             })
             .collect::<Result<_, String>>()?;
@@ -72,6 +85,13 @@ impl Vehicles {
     /// The vehicle towed on this road kind, and its template index.
     pub(crate) fn on(&self, road: Ribbon) -> Option<(usize, &Vehicle)> {
         self.0.values().enumerate().find(|(_, v)| v.road == road)
+    }
+
+    pub(crate) fn get(&self, index: usize) -> &Vehicle {
+        self.0
+            .values()
+            .nth(index)
+            .expect("a vehicle index from this kit")
     }
 
     pub(crate) fn len(&self) -> usize {

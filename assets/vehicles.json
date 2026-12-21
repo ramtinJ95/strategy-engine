@@ -3,6 +3,8 @@
     "road": "cart",
     "hitch": 1.75,
     "hold": "shafts",
+    "grips": [[0, 0]],
+    "beside": 0.9,
     "parts": [
       {"at": [0,0.42,0], "size": [1.14,0.07,0.07], "paint": {"timber": [86,66,52]}},
       {"hub": [-0.53,0.42,0], "width": 0.06, "rim": 0.06, "spokes": 8, "paint": {"timber": [112,86,64]}},

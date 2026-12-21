@@ -299,8 +299,10 @@ struct Trail {
     vehicle: usize,
     hitch: f64,
     reach: f32,
-    // The segments, by end point, that this vehicle's road covers.
+    // The segments, by end point, that this vehicle's road covers, and
+    // the puller distances where that road starts and ends.
     segments: std::ops::RangeInclusive<usize>,
+    span: (f64, f64),
     // Puller distance, axle, and the distance rolled along the body so far.
     samples: Vec<(f64, DVec3, f64)>,
 }
@@ -403,6 +405,7 @@ impl Leg {
                 hitch,
                 reach,
                 segments: first..=last,
+                span: (self.offsets[first - 1], self.offsets[last]),
                 samples: vec![(self.offsets[first - 1], a + back * hitch, 0.)],
             };
             let mut at = self.offsets[first - 1];
@@ -417,6 +420,23 @@ impl Leg {
             first = last + 1;
         }
         trails
+    }
+
+    // The same stride as `pose`, but at another point of this leg.
+    fn pose_at(
+        &self,
+        ground: &impl crate::motion::Footing,
+        a: &Agent,
+        distance: f64,
+        position: DVec3,
+    ) -> crate::Pose {
+        self.forecast.foot_pose(
+            ground,
+            Some(position),
+            distance,
+            (a.state == State::Walking).then_some(a.elapsed),
+            |d| self.point(d),
+        )
     }
 
     fn pose(&self, ground: &impl crate::motion::Footing, a: &Agent) -> crate::Pose {
@@ -1092,19 +1112,12 @@ impl Traffic {
         floor: f32,
     ) {
         let visible = camera.reaching_view(floor, output.shadow_direction());
-        for (id, a) in self.agents.iter().enumerate() {
-            let Some(p) = a.position else { continue };
+        for (id, (a, role)) in self.agents.iter().zip(self.formation()).enumerate() {
+            let Some(sim) = a.position else { continue };
             let lane = &self.lanes[a.lane];
             let leg = lane.leg_for(a);
             let trip = &leg.forecast;
-            // The road kind is all the simulation knows of a vehicle: a crew
-            // with cargo tows the one its road kind names, on that road's trail.
-            let trail = (lane.flow.cargo.as_ref())
-                .and_then(|_| leg.trails.iter().find(|t| t.segments.contains(&a.next)));
-            if !visible(p, trail.map_or(0., |t| t.reach)) {
-                continue;
-            }
-            let Some(ground) = footing(p) else { continue };
+            let heading = trip.heading_at(a.next);
             let load = if !lane.carrying(a) {
                 Load::EMPTY
             } else if let Some(delivery) = &lane.delivery {
@@ -1113,33 +1126,159 @@ impl Traffic {
             } else {
                 Load::UNKNOWN
             };
-            let heading = trip.heading_at(a.next);
-            let Some(trail) = trail else {
-                output.push(
-                    Walker::pose(id, p, BODY, heading, leg.pose(ground, a)),
-                    load,
-                );
-                continue;
-            };
-            // The body points from its axle to the grip, the puller faces
-            // along the shafts, and the wheels roll as far as the axle went.
-            let travelled = trip.goal(a.elapsed).min(trip.distance);
-            let (rolled, axle) = trail.at(travelled, p);
-            let shafts = p - axle;
-            let facing = DVec3::new(shafts.x, 0., shafts.z)
-                .try_normalize()
-                .unwrap_or(heading);
-            let under = axle - DVec3::Y * (trip.size.y * 0.5);
-            let outfit = VILLAGERS.roll_outfit(id);
-            output.push_towed(
-                Rigid::pose(under, shafts, rolled, outfit),
-                trail.vehicle,
-                load,
-            );
-            let pose = Walker::pose(id, p, BODY, facing, leg.pose(ground, a));
-            output.push(pose, Load::hauling(trail.vehicle));
+            match role {
+                Role::Walk => {
+                    if !visible(sim, 0.) {
+                        continue;
+                    }
+                    let Some(ground) = footing(sim) else { continue };
+                    let pose = Walker::pose(id, sim, BODY, heading, leg.pose(ground, a));
+                    output.push(pose, load);
+                }
+                Role::Pull { trail, at, grip } => {
+                    // The body points from its axle to the hitch, its pullers
+                    // face along the shafts at their grips, and the wheels
+                    // roll as far as the axle went.
+                    let travelled = trip.goal(a.elapsed).min(trip.distance);
+                    let hitch = if at == travelled {
+                        sim
+                    } else {
+                        leg.point(at).0
+                    };
+                    let (rolled, axle) = trail.at(at, hitch);
+                    let shafts = hitch - axle;
+                    let facing = DVec3::new(shafts.x, 0., shafts.z)
+                        .try_normalize()
+                        .unwrap_or(heading);
+                    let [across, along] = VEHICLES.get(trail.vehicle).grips[grip];
+                    let offset = DVec3::new(-facing.z, 0., facing.x) * across + facing * along;
+                    if grip == 0 && visible(hitch, trail.reach) {
+                        let under = axle - DVec3::Y * (trip.size.y * 0.5);
+                        let pose = Rigid::pose(under, shafts, rolled, VILLAGERS.roll_outfit(id));
+                        output.push_towed(pose, trail.vehicle, load);
+                    }
+                    let p = hitch + offset;
+                    if !visible(p, 0.) {
+                        continue;
+                    }
+                    let Some(ground) = footing(p) else { continue };
+                    let pose = shifted(leg.pose_at(ground, a, at, hitch), offset);
+                    let pose = Walker::pose(id, p, BODY, facing, pose);
+                    output.push(pose, Load::hauling(trail.vehicle));
+                }
+                Role::Beside { trail, side } => {
+                    // Step out to the side over the road's first metre and
+                    // back in over its last, so nobody jumps at its ends.
+                    let travelled = trip.goal(a.elapsed).min(trip.distance);
+                    let ease = (travelled - trail.span.0)
+                        .min(trail.span.1 - travelled)
+                        .clamp(0., 1.);
+                    let out = side * VEHICLES.get(trail.vehicle).beside * ease;
+                    let offset = DVec3::new(-heading.z, 0., heading.x) * out;
+                    let p = sim + offset;
+                    if !visible(p, 0.) {
+                        continue;
+                    }
+                    let Some(ground) = footing(p) else { continue };
+                    let pose = shifted(leg.pose(ground, a), offset);
+                    // Their load rides in the vehicle they walk beside.
+                    output.push(Walker::pose(id, p, BODY, heading, pose), Load::EMPTY);
+                }
+            }
         }
     }
+
+    // Who pulls which vehicle and who walks beside it. A crew with cargo on
+    // a vehicle's road forms as many vehicles as its beds need, from its
+    // departure order: the first of each group take the grips, the rest
+    // walk beside. Each puller stays a vehicle length and a body behind the
+    // vehicle ahead, even when the crew is held or bunched. Only the route,
+    // the kit and the simulation state decide this, so it is the same after
+    // a reload.
+    fn formation(&self) -> Vec<Role<'_>> {
+        let mut roles = Vec::with_capacity(self.agents.len());
+        let mut member = 0;
+        // The vehicle ahead on this lane, then the current group's vehicle.
+        let mut ahead: Option<(&Trail, f64)> = None;
+        let mut group: Option<(&Trail, f64, usize)> = None;
+        for (id, a) in self.agents.iter().enumerate() {
+            if id == 0 || self.agents[id - 1].lane != a.lane {
+                (member, ahead, group) = (0, None, None);
+            }
+            let i = member;
+            member += 1;
+            let lane = &self.lanes[a.lane];
+            let leg = lane.leg_for(a);
+            let trail = (lane.flow.cargo.as_ref())
+                .filter(|_| a.position.is_some())
+                .and_then(|_| leg.trails.iter().find(|t| t.segments.contains(&a.next)));
+            let Some(trail) = trail else {
+                roles.push(Role::Walk);
+                continue;
+            };
+            let vehicle = VEHICLES.get(trail.vehicle);
+            let crew = usize::from(lane.active).max(1);
+            let most = usize::from(vehicle.bed.most);
+            let size = crew.div_ceil(crew.div_ceil(most));
+            let (j, rank) = (i / size, i % size);
+            if rank == 0 {
+                let travelled = leg.forecast.goal(a.elapsed).min(leg.forecast.distance);
+                let at = match ahead {
+                    // The next puller stands clear of the vehicle ahead.
+                    Some((t, s)) if std::ptr::eq(t, trail) => {
+                        let gap = VEHICLES.get(trail.vehicle).length + BODY.x;
+                        travelled.min(s - gap).max(trail.span.0)
+                    }
+                    _ => travelled,
+                };
+                ahead = Some((trail, at));
+                group = Some((trail, at, j));
+            }
+            roles.push(match group {
+                Some((t, at, g)) if g == j && std::ptr::eq(t, trail) => {
+                    if rank < vehicle.grips.len() {
+                        Role::Pull {
+                            trail,
+                            at,
+                            grip: rank,
+                        }
+                    } else {
+                        let side = if (rank - vehicle.grips.len()).is_multiple_of(2) {
+                            1.
+                        } else {
+                            -1.
+                        };
+                        Role::Beside { trail, side }
+                    }
+                }
+                _ => Role::Walk,
+            });
+        }
+        roles
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Role<'a> {
+    Walk,
+    // Hold a grip of a vehicle whose hitch is `at` along the route.
+    Pull {
+        trail: &'a Trail,
+        at: f64,
+        grip: usize,
+    },
+    // Walk beside a vehicle, to the right (+1) or left (-1).
+    Beside {
+        trail: &'a Trail,
+        side: f64,
+    },
+}
+
+fn shifted(mut pose: crate::Pose, by: DVec3) -> crate::Pose {
+    pose.position = pose.position.map(|p| p + by);
+    pose.left.position += by;
+    pose.right.position += by;
+    pose
 }
 
 fn move_agents(

@@ -27,16 +27,22 @@ impl Rigid {
     }
 }
 
-/// Refuse a vehicle whose bed cannot hold a load, and return the farthest
-/// any of its vertices can reach from the puller.
-pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<f32, String> {
-    let mut far = body(vehicle).iter().map(distance).fold(0., f32::max);
+/// Refuse a vehicle whose bed cannot hold a load. Return the farthest any
+/// of its vertices can reach from the puller, and how far it trails behind
+/// the puller along its body.
+pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<(f32, f64), String> {
+    let mut vertices = body(vehicle);
     for (good, recipe) in VILLAGERS.recipes() {
-        let load = packed(vehicle, recipe).map_err(|e| format!("{name}: {good} {e}"))?;
-        far = load.iter().map(distance).fold(far, f32::max);
+        vertices.extend(packed(vehicle, recipe).map_err(|e| format!("{name}: {good} {e}"))?);
     }
+    let far = vertices.iter().map(distance).fold(0., f32::max);
+    let rear = vertices
+        .iter()
+        .map(|v| -v.vertex.position[2])
+        .fold(0., f32::max);
     // The axle is a hitch from the puller's centre, half a body above ground.
-    Ok(vehicle.hitch as f32 + crate::traffic::BODY.y as f32 * 0.5 + far)
+    let reach = vehicle.hitch as f32 + crate::traffic::BODY.y as f32 * 0.5 + far;
+    Ok((reach, vehicle.hitch + f64::from(rear)))
 }
 
 fn distance(v: &BodyVertex) -> f32 {
