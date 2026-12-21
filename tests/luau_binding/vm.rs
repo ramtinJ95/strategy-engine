@@ -128,6 +128,25 @@ fn failing_each_scalar_allocation_releases_the_entire_heap() {
 }
 
 #[test]
+fn cap_during_load_reports_memory_and_reusing_the_heap_clears_the_refusal() {
+    // Bootstrap needs less than loading MIN. Stop one byte short of the
+    // measured load peak rather than assuming a platform-specific layout.
+    let mut baseline = Heap::new(super::CAP);
+    drop(Vm::load(&mut baseline, super::MIN).unwrap());
+    assert_eq!(baseline.live, 0);
+
+    let mut heap = Heap::new(baseline.peak - 1);
+    assert_eq!(Vm::load(&mut heap, super::MIN).err(), Some("VM memory"));
+    assert!(heap.denied);
+    assert_eq!(heap.live, 0);
+
+    heap.cap = super::CAP;
+    assert_eq!(Vm::load(&mut heap, "return (").err(), Some("load"));
+    assert!(!heap.denied);
+    assert_eq!(heap.live, 0);
+}
+
+#[test]
 fn failed_grow_keeps_the_old_block_and_exact_charge() {
     let mut heap = Heap::new(super::CAP);
     heap.fail_at = Some(2);
@@ -139,7 +158,7 @@ fn failed_grow_keeps_the_old_block_and_exact_charge() {
         assert!(!block.is_null());
         let grown = reserve(ud, block, 32, 96);
         assert!(grown.is_null());
-        let charge = (heap.live, heap.peak);
+        let charge = ((*ud.cast::<Heap>()).live, (*ud.cast::<Heap>()).peak);
         reserve(ud, block, 32, 0);
         assert_eq!(charge, (32, 32));
     }

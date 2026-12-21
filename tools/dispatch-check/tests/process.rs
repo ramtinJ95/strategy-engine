@@ -62,6 +62,12 @@ fn reported_luau_version_requires_the_compared_checker_sources() {
 
 #[test]
 fn only_the_expected_healthy_checker_passes() {
+    // On a loaded Mac the first launch spent over 10 s in dyld before
+    // main. Require a valid cold reply too, then test the normal deadline.
+    assert_eq!(
+        probe(&mut Command::new(HELPER), Duration::from_secs(60)),
+        Ok(())
+    );
     assert_eq!(probe(&mut Command::new(HELPER), LIMIT), Ok(()));
     assert_eq!(
         probe(&mut Command::new(format!("{HELPER}/missing")), LIMIT),
