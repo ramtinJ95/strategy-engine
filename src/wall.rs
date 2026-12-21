@@ -161,7 +161,7 @@ impl World {
                 }
             }
         }
-        self.commit_sites(next)
+        self.commit(next)
     }
 
     /// Where straight, perpendicular authored roads cross a proposed line on
@@ -189,41 +189,6 @@ impl World {
         }
         found
     }
-
-    pub(super) fn check_wall_access(&self, next: &Self) -> Result<(), String> {
-        use crate::network::Routing;
-        // Joints may seal a circuit even when no individual panel
-        // overlaps anything. A new landing on an isolated road is not
-        // a substitute for access to the original network.
-        let before = self.snapshot();
-        let after = next.snapshot();
-        fn landing(path: &crate::Road) -> crate::RoutePoint<'_> {
-            crate::RoutePoint {
-                at: *path.last().expect("connected path"),
-                level: path.level(),
-            }
-        }
-        for (&id, path) in &after.paths {
-            let old = before.connection(id).map(landing);
-            if let Some(new) = path.as_ref().map(landing) {
-                if let Some(old) = old
-                    && (old.level != new.level || old.at != new.at)
-                    && after.graph()?.shortest(old, new).is_none()
-                {
-                    return Err(format!(
-                        "would cut {id} off from its road; leave an opening or fit a road gate"
-                    ));
-                }
-                continue;
-            }
-            if old.is_some() || !next.sites[id].disconnected {
-                return Err(format!(
-                    "{id} needs a road approach; leave an opening or fit a road gate"
-                ));
-            }
-        }
-        Ok(())
-    }
 }
 
 #[test]
@@ -240,7 +205,7 @@ fn gate_reroutes_a_crate_but_cannot_shut_on_a_committed_carrier() {
 {"op":"site","id":"plot2","center":[5,9],"size":[5,5],"door":"west","door_angle":90}
 {"op":"wall","id":"watch","points":[[-14,0],[4,0],[8,0]],"openings":[[0,0],[-10,0]]}
 {"op":"traffic","flows":[{"from":"plot1","to":"plot2","count":1,"interval_ticks":24,"cargo":"crate"}]}"#.lines() {
-        scene.execute(serde_json::from_str(line).unwrap()).unwrap();
+        run(&mut scene, serde_json::from_str(line).unwrap()).unwrap();
     }
     let close = |s: &mut Session| s.gate_closure("watch-gate1".into(), Close).unwrap();
     let pass = |s: &Session| {
@@ -393,4 +358,54 @@ fn curtain_blocks_crossings_and_turns_the_loaded_walk_around_its_end() {
     let detour = Motion::forecast(&world, Route::Path("house".into()), 2., 0.8, 1.8).unwrap();
     assert!(detour.points.iter().any(|p| p.x < -9.));
     assert_eq!(detour.status, MotionStatus::Arrived);
+}
+
+/// Execute a command and require that any world it accepts reopens from
+/// its own exported plan.
+#[cfg(test)]
+pub(crate) fn run(scene: &mut crate::Session, command: crate::Command) -> Result<(), String> {
+    scene.execute(command).map(drop)?;
+    let plan = serde_json::from_value(serde_json::to_value(&scene.world).unwrap()).unwrap();
+    crate::Session::default()
+        .execute(crate::Command::Map { plan })
+        .map(drop)
+        .map_err(|e| format!("accepted world does not reopen: {e}"))
+        .unwrap();
+    Ok(())
+}
+
+#[test]
+fn defended_layouts_are_admitted_by_state_not_edit_order() {
+    use crate::{ClosureAction::Close, Command, Session};
+    let lines = |scene: &mut Session, text: &str| {
+        for line in text.lines() {
+            run(scene, serde_json::from_str(line).unwrap())?;
+        }
+        Ok::<_, String>(())
+    };
+    let mut terrace = Session::default();
+    lines(&mut terrace, include_str!("../scenes/terrace.jsonl")).unwrap();
+    // Removing the only road would strand the buildings behind the wall.
+    let remove = Command::Remove {
+        id: "market".into(),
+    };
+    assert!(run(&mut terrace, remove).is_err());
+    let close = Command::GateClosure {
+        id: "watch-gate1".into(),
+        action: Close,
+    };
+    run(&mut terrace, close).unwrap();
+    assert!(terrace.world.sites["watch-gate1"].gate_closed);
+
+    // A gate spans one straight road, whichever was built first.
+    let gate = r#"{"op":"wall","id":"watch","points":[[-14,0],[4,0],[8,0]],"openings":[[0,0]]}"#;
+    let roads = r#"{"op":"road","id":"pass","points":[[0,-12],[0,12]]}
+{"op":"road","id":"pass2","points":[[0,-11],[0,11]]}"#;
+    let mut wall_first = Session::default();
+    lines(&mut wall_first, gate).unwrap();
+    assert!(lines(&mut wall_first, roads).is_err());
+    assert!(wall_first.world.roads.contains_key("pass"));
+    let mut roads_first = Session::default();
+    lines(&mut roads_first, roads).unwrap();
+    assert!(lines(&mut roads_first, gate).is_err());
 }

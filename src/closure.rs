@@ -95,7 +95,7 @@ impl Session {
         plan.gate_closed = reply.closed;
         let placed = world.assemble(&reply.id, plan);
         world.sites.insert(reply.id.clone(), placed);
-        self.world.check_wall_access(&world)?;
+        world.admit()?;
         let site = &world.sites[&reply.id];
         Self::migrate_layout(
             &world,

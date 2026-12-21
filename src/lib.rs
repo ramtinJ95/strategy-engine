@@ -1,4 +1,5 @@
 //! The same command surface is available in-process and over JSON Lines.
+mod admission;
 mod candidate;
 mod closure;
 #[cfg(feature = "luau-dispatch")]
@@ -889,18 +890,23 @@ impl World {
             },
             None => self.polyline(level, points),
         };
-        self.roads.insert(id, road);
-        Ok(())
+        self.stage(false, |next| {
+            next.roads.insert(id, road);
+            Ok(())
+        })
     }
 
     fn remove(&mut self, id: &str) -> Result<(), String> {
         if self.sites.contains_key(id) {
             return self.edit_site(id.to_owned(), None);
         }
-        if self.roads.remove(id).is_none() {
+        if !self.roads.contains_key(id) {
             return Err("unknown id".into());
         }
-        Ok(())
+        self.stage(false, |next| {
+            next.roads.remove(id);
+            Ok(())
+        })
     }
 
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
@@ -908,41 +914,16 @@ impl World {
         self.edit_site(id, Some(placed))
     }
 
-    fn defended(&self) -> bool {
-        self.sites.values().any(|site| site.defence())
-    }
-
     fn edit_site(&mut self, id: String, placed: Option<PlacedSite>) -> Result<(), String> {
-        // Plain layouts keep the in-place edit: no clone or path solves.
-        let stage = placed.as_ref().is_some_and(|s| s.defence()) || self.defended();
-        let mut next = stage.then(|| self.clone());
-        let sites = &mut next.as_mut().unwrap_or(self).sites;
-        if let Some(site) = placed {
-            sites.insert(id, site);
-        } else {
-            sites.remove(&id);
-        }
-        if let Some(next) = next {
-            self.commit_sites(next)?;
-        }
-        Ok(())
-    }
-
-    // Validate the complete candidate, never the transient order of sites
-    // in a map or the individual panels of a wall.
-    fn commit_sites(&mut self, next: Self) -> Result<(), String> {
-        self.check_wall_access(&next)?;
-        *self = next;
-        Ok(())
-    }
-
-    fn replace_layout(&mut self, next: Self) -> Result<(), String> {
-        // Replacement maps have their own roads and site identities.
-        if next.defended() {
-            Self::default().check_wall_access(&next)?;
-        }
-        *self = next;
-        Ok(())
+        let defence = placed.as_ref().is_some_and(|s| s.defence());
+        self.stage(defence, |next| {
+            if let Some(site) = placed {
+                next.sites.insert(id, site);
+            } else {
+                next.sites.remove(&id);
+            }
+            Ok(())
+        })
     }
 
     fn replacement(&self, id: &str, site: Site) -> Result<PlacedSite, String> {
@@ -963,9 +944,6 @@ impl World {
         }
         if self.roads.contains_key(id) {
             return Err("id already used by a road".into());
-        }
-        if site.gate() && self.roads.values().filter(|r| site.admits(r)).count() > 1 {
-            return Err("a gate spans at most one straight ground road".into());
         }
         if let Some(level) = site.level.as_deref() {
             if site.door.is_some() && level != terrain::GROUND {
@@ -1286,7 +1264,7 @@ impl Session {
         }
         match command {
             Command::Generate { recipe } => {
-                world.replace_layout(recipe.build()?)?;
+                world.commit(recipe.build()?)?;
                 self.closed_road = None;
                 self.clear_wear();
                 self.end_trial();
@@ -1336,7 +1314,7 @@ impl Session {
                         .map_err(|e| format!("site {id}: {e}"))?;
                     next.world.sites.insert(id, placed);
                 }
-                world.replace_layout(next.world)?;
+                world.commit(next.world)?;
                 self.closed_road = None;
             }
             Command::SetTime { minute } => {
