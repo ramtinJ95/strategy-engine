@@ -1,4 +1,5 @@
 //! The same command surface is available in-process and over JSON Lines.
+mod candidate;
 mod environment;
 mod fingerprint;
 mod generate;
@@ -14,11 +15,14 @@ mod routes;
 pub mod scenario;
 mod spatial;
 mod terrain;
+#[cfg(test)]
+mod test_alloc;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
 mod workers;
 
+pub use candidate::{CandidateEdit, CandidateRoute};
 pub use environment::Environment;
 pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
@@ -109,6 +113,15 @@ pub enum Command {
     Route {
         from: String,
         to: String,
+    },
+    /// Preview a new trip after replacing one site or removing one road, without editing the session.
+    CandidateRoute {
+        edit: CandidateEdit,
+        from: String,
+        to: String,
+        speed: f64,
+        width: f64,
+        height: f64,
     },
     /// Return a top-down SVG of the same geometry used by inspect.
     Preview {},
@@ -438,19 +451,46 @@ pub struct World {
     sites: BTreeMap<String, PlacedSite>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Trial {
     Solo(Motion),
     Traffic(Traffic),
 }
 
+fn check_step_ticks(ticks: u32) -> Result<(), String> {
+    if ticks > 3600 {
+        return Err("step requires 0..3600 ticks".into());
+    }
+    Ok(())
+}
+
+fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
+    check_step_ticks(ticks)?;
+    trial.ok_or_else(|| "start a travel or traffic trial first".into())
+}
+
 impl Trial {
-    #[cfg(feature = "viewer")]
     fn clock(&self) -> (u64, bool) {
         match self {
             Self::Solo(m) => (m.tick, m.moving()),
             Self::Traffic(t) => (t.tick, t.moving()),
         }
+    }
+
+    fn advance(&mut self, ticks: u32, compact: bool) -> Result<Option<traffic::Census>, String> {
+        match self {
+            Self::Solo(_) if compact => return Err("start a traffic trial first".into()),
+            Self::Solo(m) => {
+                m.advance(ticks);
+            }
+            Self::Traffic(t) => {
+                t.advance(ticks)?;
+                if compact {
+                    return Ok(Some(t.census()));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn reply(&self) -> Reply<'_> {
@@ -467,6 +507,7 @@ pub struct Session {
     pub world: World,
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
+    emission: Option<Box<render::Emission>>,
     wear: Option<Vec<u8>>,
     recorder: Option<Box<journal::Recorder>>,
 }
@@ -527,6 +568,7 @@ pub enum Reply<'a> {
     Route {
         via: Vec<RoutePoint<'a>>,
     },
+    CandidateRoute(CandidateRoute),
     Preview {
         svg: String,
     },
@@ -708,6 +750,13 @@ impl World {
             None => self.polyline(level, points),
         };
         self.roads.insert(id, road);
+        Ok(())
+    }
+
+    fn remove(&mut self, id: &str) -> Result<(), String> {
+        if self.sites.remove(id).is_none() && self.roads.remove(id).is_none() {
+            return Err("unknown id".into());
+        }
         Ok(())
     }
 
@@ -930,20 +979,13 @@ impl Session {
             .ok_or("start a travel or traffic trial first")?;
         // Count the accepted prefix even if production refuses the next
         // tick. Traffic commits its tick only after dispatch succeeds.
-        let (accepted, result) = match trial {
-            Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-            Trial::Solo(m) => (m.advance(ticks), Ok(())),
-            Trial::Traffic(t) => {
-                let before = t.tick;
-                let result = t.advance(ticks);
-                ((t.tick - before) as u32, result)
-            }
-        };
+        let before = trial.clock().0;
+        let result = trial.advance(ticks, compact);
+        let accepted = (trial.clock().0 - before) as u32;
         self.world.environment.advance(accepted);
-        result?;
-        Ok(match trial {
-            Trial::Traffic(t) if compact => Reply::Census(t.census()),
-            _ => trial.reply(),
+        Ok(match result? {
+            Some(census) => Reply::Census(census),
+            None => trial.reply(),
         })
     }
 
@@ -1072,11 +1114,7 @@ impl Session {
                 }
                 world.place(id, site)?;
             }
-            Command::Remove { id } => {
-                if world.sites.remove(&id).is_none() && world.roads.remove(&id).is_none() {
-                    return Err("unknown id".into());
-                }
-            }
+            Command::Remove { id } => world.remove(&id)?,
             Command::Reset {} => *world = World::default(),
             Command::Inspect {} => return Ok(Reply::Snapshot(self.world.snapshot())),
             Command::Support { site, without } => {
@@ -1086,6 +1124,18 @@ impl Session {
                 use network::Routing;
                 let via = self.world.snapshot().route(&from, &to)?;
                 return Ok(Reply::Route { via });
+            }
+            Command::CandidateRoute {
+                edit,
+                from,
+                to,
+                speed,
+                width,
+                height,
+            } => {
+                return world
+                    .candidate_route(edit, from, to, speed, width, height)
+                    .map(Reply::CandidateRoute);
             }
             Command::Surface { at, level } => {
                 if !in_bounds(at.into()) {
@@ -1179,7 +1229,7 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
                     return Err("start a traffic trial first".into());
                 };
-                t.control(world, lane, action)?;
+                t.control(Some(world), lane, action)?;
                 return Ok(Reply::Traffic(t));
             }
             Command::Resident { id } => {
@@ -1236,9 +1286,7 @@ impl Session {
                     .map(Reply::Forecast);
             }
             Command::Step { ticks } | Command::StepCensus { ticks } => {
-                if ticks > 3600 {
-                    return Err("step requires 0..3600 ticks".into());
-                }
+                check_step_ticks(ticks)?;
                 return self.step(ticks, matches!(command, Command::StepCensus { .. }));
             }
             Command::ClearMotion {} => {}
@@ -1287,9 +1335,14 @@ impl Session {
                         .renderer
                         .insert(render::Renderer::for_capture(self.wear.as_deref())?),
                 };
-                return renderer
-                    .capture(world, camera, cutaway, &frame)
-                    .map(Reply::Capture);
+                let capture = match &mut self.emission {
+                    Some(fixture) => {
+                        let geometry = fixture.upload(renderer, world)?;
+                        renderer.capture_scene(geometry, camera, cutaway, &frame)
+                    }
+                    None => renderer.capture(world, camera, cutaway, &frame),
+                };
+                return capture.map(Reply::Capture);
             }
         }
         // Only committed layout edits and clear_motion reach here. A trial
