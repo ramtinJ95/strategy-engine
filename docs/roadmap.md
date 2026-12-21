@@ -923,16 +923,16 @@ reassignment policy.
 
 **Owner decisions (2026-12-21):** move the delivery dispatcher first.
 Its working-street replies must match the compiled rule byte for byte.
-Rust keeps the clock, movement, routing and the application of each
-dispatch. A refused dispatch rolls back and reports the error. Never
-retry it with the compiled rule.
+Engine mechanisms stay in Rust. The script chooses the dispatch and
+nothing else. A refused dispatch rolls back and reports the error.
+Never retry it with the compiled rule.
 
 Authors edit trusted local scripts beside the scenario. Published
 revisions keep immutable copies. Controllers are stateless. Load edits
 only on explicit **Apply**, not through a file watcher. Show rejected
 scripts and the reason for refusal; keep the running controller.
 
-**Binding choice:** use the optional `mlua-sys` binding with the C++
+**Binding proposal (in review: #180):** use optional `mlua-sys` with the C++
 VM bundled by Cargo. Run strict analysis in a separate
 `luck_type_checker` executable at load. The [dependency checks](testing.md#check-the-luau-dependencies)
 use only in-memory fixtures. Next, define the typed dispatch API and
@@ -954,6 +954,10 @@ limits before connecting any script to a delivery.
 - [x] Return the refusal without retrying the compiled rule (owner decision, 2026-12-21)
 - [x] Move dispatch first and keep engine mechanisms in Rust (owner decision, 2026-12-21)
 - [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load (in review: #180)
+- [ ] Add fault probes for removing the GC stop (U9) and the `dispatch_load` exception boundary (U10); neither mutation failed the smoke tests
+- [ ] Preserve checker stderr in the probe, exercise actual delays and signal crashes (currently zero deadline and nonzero exit), and bound the reader’s lifetime when a descendant holds stdout open
+- [ ] Resolve non-portable arithmetic before exposing it: `%` can contract to FMA on arm64 and `^` uses platform `pow`
+- [ ] Verify the Linux link and x86_64 NaN sign
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets
 - [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau
 - [ ] Hot reload during play without recompiling; keep the old controller on type, load or budget failure

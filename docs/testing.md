@@ -5749,9 +5749,9 @@ the original record. The viewer never writes back to the input file.
 
 ## Check the Luau dependencies
 
-The engine still runs only compiled rules. The default and headless tests
-exercise those rules, not a VM or checker. `luau-dispatch` is off by
-default. It enables a [binding test](../tests/luau_binding.rs), not a
+Nothing ships yet. The default and headless tests exercise compiled
+rules, not a VM or checker. `luau-dispatch` is off by default.
+It enables a [binding test](../tests/luau_binding.rs), not a
 gameplay switch. Only that test links the small C++ exception and step
 hooks. It opens no libraries, moves one VM between threads and counts Rust
 allocations on warm calls. The 1 MiB cap covers VM allocations from
@@ -5782,17 +5782,22 @@ cargo test --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
 from Cargo, without JIT or a system install. The [checker](../tools/dispatch-check/)
 has its own workspace and lock: `luck_type_checker =0.7.0` embeds another
 VM for analysis. Never link it into the engine. Its only input here is a
-trusted in-memory fixture. Tests check strict mode, definitions, parameter
-and return types. The smoke client requires a successful exit and the
-exact versioned reply within ten seconds. Missing, mismatched, failed
-or slow helpers return a short refusal. This is not script admission or
-verification of a distributed binary.
+trusted in-memory fixture. Only the annotated function is checked against
+`DispatchV1`, not the module's returned value. `return 2` and a cast through
+`:: any` can pass. The VM must check that the chunk returns a function
+and each call returns exactly one actual number. The smoke client requires
+a successful exit and the exact versioned reply within ten seconds.
+A missing, mismatched, failed or slow helper returns a short refusal.
+This is not script admission or verification of a distributed binary.
 
-Both locks pin registry checksums. On upgrade, repeat the source comparison
-before changing either version assertion. Set `ref` to a clean checkout of
+Both locks pin registry checksums. On upgrade, repeat this partial source
+comparison before changing either version assertion. Obtaining the upstream
+checkout requires network access, unlike the offline tests above. Set `ref`
+to a clean checkout of
 [Luau 0.748](https://github.com/luau-lang/luau/tree/3d91c9d5c280c95bfc4be63aac46012cf861d394)
 and `reg` to the unpacked crates.io source directory under Cargo's
-`registry/src`. All 13 comparisons produced no differences:
+`registry/src`. All 13 comparisons produced no differences. They do not
+cover `Custom`, `Require` or `Inliner`:
 
 ```sh
 set -e
