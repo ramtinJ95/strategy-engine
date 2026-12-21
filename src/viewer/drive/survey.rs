@@ -610,6 +610,46 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
 }
 
 #[test]
+#[ignore = "low-sun streamed shadows; requires a wgpu adapter"]
+fn dusk_shadows_do_not_depend_on_where_the_camera_has_been() {
+    // A forest's long evening shadows reach west across region seams.
+    let scene = RANGE.replace(r#""rocks":64"#, r#""rocks":64,"forest":true"#);
+    let (mut driver, _, path) = survey_fixture("dusk", &scene);
+    driver.execute(Action::Settle {}).unwrap();
+    driver
+        .execute(Action::Control(crate::viewer::Control::SetTime {
+            minute: 1020,
+        }))
+        .unwrap();
+    let mut views = Vec::new();
+    for x in [177., 131., 118., 131.] {
+        driver
+            .execute(Action::Drag {
+                from: [x, 245.],
+                to: [x, 245.],
+            })
+            .unwrap();
+        let f = driver.frame(Action::Settle {}).unwrap();
+        let s = f.view.regions.unwrap();
+        assert!(s.ready && s.covered && f.view.minute == 1020);
+        let camera = f.view.camera.unwrap();
+        let v = &driver.viewer;
+        let pixels = v
+            .renderer
+            .png_base64(&v.surface.as_ref().unwrap().0.output)
+            .unwrap();
+        views.push((camera, pixels));
+    }
+    assert_eq!(views[1].0, views[3].0);
+    assert!(
+        views[1].1 == views[3].1,
+        "the same dusk view differs after visiting its western neighbour"
+    );
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[ignore = "survey daylight control; requires a wgpu adapter"]
 fn daylight_sets_the_clock_of_a_package_without_navigation() {
     let (mut driver, _, path) = survey_fixture("noon", RANGE);

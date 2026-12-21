@@ -1,5 +1,5 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
-use super::{Action, Cache, Key, Renderer, Reply, SIDE, Scene, start, worker::LiveResult};
+use super::{Action, Cache, Key, Renderer, Reply, SIDE, Scene, worker::LiveResult};
 use crate::{Camera, Road, RoadClosure, Trial, render::Frame, traffic::Traffic};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use serde::Serialize;
@@ -393,14 +393,13 @@ impl Cache {
         region_bytes: Option<&mut u64>,
     ) -> Result<(Status, Option<Camera>), String> {
         let at = DVec2::from(camera.target.map(f64::from));
-        let radius = f64::from(camera.region_radius(self.window.bounds));
-        // A below-datum receiver can extend the shadow footprint. Trim
+        // Coverage follows the light that draws this frame. A below-datum
+        // receiver or a low sun can extend the shadow footprint. Trim
         // speculative prefetch, never coverage or the two-ring limit.
-        let limit = f64::from(super::PREFETCH_LIMIT);
-        let prefetch = (radius + 8.).min(limit);
-        if radius > limit {
-            return Err("view exceeds the region prefetch margin".into());
-        }
+        let sun = self.environment.sample(false).light.direction;
+        let area = super::Area::view(camera, self.window.bounds, sun)?;
+        let limit = super::Area::around(at, [DVec2::splat(f64::from(super::PREFETCH_LIMIT)); 2]);
+        let prefetch = area.grow(8.).within(limit);
         let mut pins = self.pin_keys(self.delivery().map_or_else(Vec::new, Traffic::actor_pins))?;
         if let Some(board) = self.delivery().and_then(|t| t.supply.as_ref()) {
             // A working station can have no carrier nearby. Pin the building
@@ -413,18 +412,15 @@ impl Cache {
         self.focus(at, pins, prefetch)?;
         self.pump(Some(renderer), region_bytes)?;
         let missing: Vec<_> = self.missing().collect();
-        let covered = missing.iter().all(|&key| {
-            let min = start(self.side, key);
-            let max = min + DVec2::splat(f64::from(SIDE));
-            (at - at.clamp(min, max)).abs().max_element() > radius
-        });
+        let covered = missing.iter().all(|&key| !area.holds(self.side, key));
+        self.show(area);
         let shown = if covered {
             camera.target_y = self.grid(at)?.1.height(at) as f32;
             Some(camera)
         } else {
             None
         };
-        let gpu_bytes: u64 = self.window.pages().map(super::Page::bytes).sum();
+        let gpu_bytes = self.window.bytes();
         Ok((
             Status {
                 side: self.side,

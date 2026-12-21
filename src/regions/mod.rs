@@ -43,6 +43,57 @@ fn start(side: i32, [x, z]: Key) -> DVec2 {
     DVec2::new((x * SIDE - side / 2).into(), (z * SIDE - side / 2).into())
 }
 
+/// The ground a view needs: what it shows and what can shadow it under the
+/// current light, within the two retained rings around the target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Area {
+    min: DVec2,
+    max: DVec2,
+}
+
+impl Area {
+    fn around(at: DVec2, [lo, hi]: [DVec2; 2]) -> Self {
+        Self {
+            min: at - lo,
+            max: at + hi,
+        }
+    }
+
+    fn view(camera: Camera, bounds: [f32; 2], sun: glam::Vec3) -> Result<Self, String> {
+        let limit = DVec2::splat(f64::from(PREFETCH_LIMIT));
+        // What the eye sees must fit; a long low-sun shadow is cut at the limit.
+        let [lo, hi] = camera.region_reach(bounds, glam::Vec3::Y);
+        if lo.max(hi).as_dvec2().cmpgt(limit).any() {
+            return Err("view exceeds the region prefetch margin".into());
+        }
+        let at = DVec2::from(camera.target.map(f64::from));
+        let reach = camera.region_reach(bounds, sun);
+        Ok(Self::around(at, reach.map(|r| r.as_dvec2().min(limit))))
+    }
+
+    #[cfg(feature = "viewer")]
+    fn grow(self, by: f64) -> Self {
+        Self {
+            min: self.min - by,
+            max: self.max + by,
+        }
+    }
+
+    #[cfg(feature = "viewer")]
+    fn within(self, limit: Self) -> Self {
+        Self {
+            min: self.min.max(limit.min),
+            max: self.max.min(limit.max),
+        }
+    }
+
+    fn holds(self, side: i32, key: Key) -> bool {
+        let min = start(side, key);
+        let max = min + DVec2::splat(f64::from(SIDE));
+        min.cmple(self.max).all() && max.cmpge(self.min).all()
+    }
+}
+
 // Generated scenery can extend onto the level ground just beyond the
 // lattice. The nearest edge chunk owns those plots; queries stay in bounds.
 fn owner(side: i32, at: DVec2) -> Key {
@@ -389,12 +440,26 @@ struct Window {
     fixed: Vec<Page>,
     bounds: [f32; 2],
     upload: StaticUpload,
+    /// Draw only regions the current view needs, so a retained region
+    /// beyond a clipped shadow reach never makes the picture depend on
+    /// where the camera has been.
+    shown: Option<BTreeSet<Key>>,
 }
+
+impl Window {
+    fn bytes(&self) -> u64 {
+        let residents = self.residents.values().flat_map(|r| &r.pages);
+        self.fixed.iter().chain(residents).map(Page::bytes).sum()
+    }
+}
+
 impl Scene for Window {
     fn pages(&self) -> impl Iterator<Item = &Page> {
-        self.fixed
+        let shown = self
+            .residents
             .iter()
-            .chain(self.residents.values().flat_map(|r| &r.pages))
+            .filter(|(key, _)| self.shown.as_ref().is_none_or(|s| s.contains(*key)));
+        self.fixed.iter().chain(shown.flat_map(|(_, r)| &r.pages))
     }
     fn height_bounds(&self) -> [f32; 2] {
         self.bounds
@@ -492,6 +557,7 @@ impl Cache {
                 fixed,
                 bounds: header.bounds,
                 upload,
+                shown: None,
             },
             side: header.recipe.side.into(),
             revision: header.revision,
@@ -515,7 +581,7 @@ impl Cache {
         pins.into_iter().map(|p| self.key(p.into())).collect()
     }
 
-    fn focus(&mut self, at: DVec2, pins: BTreeSet<Key>, radius: f64) -> Result<(), String> {
+    fn focus(&mut self, at: DVec2, pins: BTreeSet<Key>, area: Area) -> Result<(), String> {
         let center = self.key(at)?;
         // Rank actor chunks ahead of the visible centre and its neighbours.
         // A wider lens can also request part of the second ring.
@@ -524,8 +590,8 @@ impl Cache {
         wanted.extend(pins.iter().copied());
         let [x, z] = center;
         let edge = 0..self.side / SIDE;
-        let [left, north] = owner(self.side, at - DVec2::splat(radius));
-        let [right, south] = owner(self.side, at + DVec2::splat(radius));
+        let [left, north] = owner(self.side, area.min);
+        let [right, south] = owner(self.side, area.max);
         for key in std::iter::once(center)
             .chain((z - 1..=z + 1).flat_map(|j| (x - 1..=x + 1).map(move |i| [i, j])))
             .chain((north..=south).flat_map(|j| (left..=right).map(move |i| [i, j])))
@@ -546,6 +612,12 @@ impl Cache {
         let n = residents.len();
         residents.retain(|key, _| keep(key));
         self.evicted += (n - residents.len()) as u64;
+    }
+
+    fn show(&mut self, area: Area) {
+        let side = self.side;
+        let shown = self.window.residents.keys().copied();
+        self.window.shown = Some(shown.filter(|&key| area.holds(side, key)).collect());
     }
 
     fn missing(&self) -> impl Iterator<Item = Key> + '_ {
@@ -721,7 +793,8 @@ impl Cache {
                 if pins.len() > 4 {
                     return Err("at most four actor pins".into());
                 }
-                self.focus(at.into(), self.pin_keys(pins)?, 0.)?;
+                let at = at.into();
+                self.focus(at, self.pin_keys(pins)?, Area::around(at, [DVec2::ZERO; 2]))?;
             }
             Action::Pump {} => self.pump(renderer.as_deref(), None)?,
             Action::Settle {} => {
@@ -911,8 +984,6 @@ impl Cache {
                 if !self.settled() {
                     return Err("waiting for regions; pump or settle first".into());
                 }
-                // The fixed close lens keeps both receivers and casters
-                // inside the loaded ring even at the edge of a cell.
                 let camera = Camera {
                     target: at.as_vec2().to_array(),
                     target_y: self.grid(at)?.1.height(at) as f32,
@@ -925,6 +996,16 @@ impl Cache {
                 let renderer = renderer.ok_or("capture requires --regions --render")?;
                 let mut frame = Frame::default();
                 frame.prepare(self.environment.sample(false));
+                // A low sun can reach past the focus ring: load what can
+                // shadow this lens before drawing exactly that.
+                let area = Area::view(camera, self.window.bounds, frame.light.direction)?;
+                let pins = self.pins.iter().copied().collect();
+                self.focus(at, pins, area)?;
+                while !self.settled() {
+                    self.worker.stage(None)?;
+                    self.pump(Some(&*renderer), None)?;
+                }
+                self.show(area);
                 let image = renderer.capture_scene(&self.window, camera, None, &frame)?;
                 return Ok(Reply::Capture(Box::new(image)));
             }
@@ -949,7 +1030,7 @@ impl Cache {
             published: self.published,
             evicted: self.evicted,
             discarded: self.discarded,
-            gpu_bytes: self.window.pages().map(Page::bytes).sum(),
+            gpu_bytes: self.window.bytes(),
             sites,
         })
     }

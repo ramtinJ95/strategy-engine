@@ -345,6 +345,14 @@ Click the overview to jump, or replay the [survey](../tests/traces/survey.jsonl)
 The old view can remain on screen while the requested regions load. Check
 the capture **after** `settle` as well as the transition.
 
+A view is covered when every region it shows, or that can shadow it under
+the current light, is loaded. Casters stand sunward of their shadows, so a
+low evening sun extends the requirement west, not east. The reach stops at
+the second ring of regions (95 m from the target); at the widest zoom under
+a very low sun, casters in regions beyond it cast no shadow into the view; the
+viewer draws only the required regions so the picture never depends on
+where the camera has been.
+
 Use `"$bin" --regions --schema` for the package protocol. In `--regions`,
 `focus` requests a neighbourhood and replaces any explicit actor `pins`.
 For example, `{"op":"focus","at":[96,-96],"pins":[[-8,-1.75]]}` keeps
