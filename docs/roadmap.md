@@ -244,6 +244,9 @@ stairs into the landing fails without stopping the delivery. Other bases
 still need more than 0.5 m of separation. A rim cannot yet meet relief.
 A single [141 m diagonal road](testing.md#walk-a-hill-road) can cross
 both dry ridges. The walker and a reloaded traffic lane arrive on tick 4,462.
+A [retained dry approach](testing.md#walk-onto-a-dry-landing) can now
+raise a level landing by up to 2 m without cutting the hill or moving
+plots. The next check is a dry crossing on two fitted end seats.
 
 A [resident river](testing.md#follow-a-spillway-downstream) cuts
 below the hills. [Lake bays](../scenes/river-lake.jsonl) share the level
@@ -324,7 +327,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Include `Reading` and `Impact` reply definitions in `--regions --schema`
 - [ ] Preserve the cached page when a replacement exceeds its budget, or document why a failed load evicts it
 - [ ] Check the cell index bounds with `debug_assert!` in `mark`
-- [ ] Assert `stats.peak_pages` in both failed-load tests so counting only after publication fails
+- [x] Count the incoming page in `stats.peak_pages` even when site decoding or assembly fails (#218)
 - [x] Pin that a streamed sweep with exactly 4,096 contacts succeeds (#154)
 - [x] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans (#154)
 - [ ] Count aborted decodes in `peak_bytes` and refused visits in `peak_work`, or document why not
@@ -339,7 +342,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Add a field-before-`op` case to `ambiguous_or_incomplete_queries_keep_the_decode_error` (draining after the first unknown field is caught only by the peak test)
 - [ ] Make adding an `Action` variant without updating the streamed `Operation` decoder a compile-time error
 - [ ] State the 64-byte ID and 2..4,096 point limits for `forecast.route` in `--regions --schema`
-- [ ] Test or remove the early revision check in `Forecast::run`: `Simulation::page` cannot catch a stale forecast rejected before the first page read
+- [x] Reject a stale forecast in `Request::compile` before checking speed or visiting the first page (#218)
 - [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
 - [ ] Name a test in `tests/cross_region_routes.rs` so the `forecast` filter runs the streamed comparison
 - [ ] Include the `Motion` reply definition in `--regions --schema`
@@ -352,15 +355,24 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries (#177)
 - [x] Add a cargo shuttle to `profiles_are_shared_and_rejection_is_atomic` so the return-leg width shows in the profile count (#192)
 - [x] Send `avoid` to a streamed lane that is not held and pin which refusal comes first (#192)
-- [ ] Test the page-budget, contact-budget and stale-revision refusals of streamed `traffic`
+- [x] Reject stale streamed `traffic` before checking trip counts or visiting the first page (#218)
+- [ ] Test the page-budget and contact-budget refusals of streamed `traffic`
 - [x] Extend the streamed zero-allocation test with hold, release and `step_census` (#192)
 - [ ] Add `Traffic`, `Census` and `Resident` reply definitions to `--regions --schema`
 - [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `lane_distance`; name `step_census` rather than `step` in its refusal
 - [x] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial (#191)
 - [x] Test `restock` and `reorder` with no trial and during a solo walk (#201)
 - [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
-- [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
+- [x] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder` (#214)
 - [x] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}` (#201)
+- [x] [Import a dry crossing](testing.md#import-a-dry-crossing) and match both levels, stair delivery and custody across a four-region corner (#212)
+- [ ] Carry a running clock through a crossing and match the resident plan fingerprint after each step; import currently requires fixed time
+- [ ] Avoid buffering non-route payloads twice in the crossing decoder (review: a 46 MB line with an unknown tag peaked at 1,283 MiB versus 58 MiB resident)
+- [ ] Align crossing and resident error wording for invalid command lines, or document deliberate differences
+- [ ] Derive the 0.22 m centre offset and the two ore deliveries at ticks 2,551 and 3,151 by hand, not just from replay pins
+- [ ] Verify the crossing plan fingerprint against the assembled pages if accepting packages without a trusted import receipt; the revision checks integrity, not authenticity
+- [ ] Close the check-then-open window in the four regular-file readers (fixtures, slots, region identity and crossing): open with `O_NONBLOCK | O_NOFOLLOW` and check the opened file
+- [ ] State the minimum Rust version: `--no-default-features` now needs 1.91 for `Path::with_added_extension`, up from 1.89; default builds already need 1.95 for `egui`. The repository declares no minimum.
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -379,6 +391,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Explain that the route heap prices equal bounds first to preserve eager solves, not to choose the right winner (#186)
 - [x] Pin ten solves on the eight-house shelf: invalidating on the full landing price alone (M6) takes fifteen solves for the same roads (#186)
 - [ ] Bound the shared-router footprint clips on terrace shelves: 5 of 499 generated shelves did up to 1.74 times the clips of c6d6b06 although the total fell
+- [ ] Check whether shortening rim retries during the auction instead of afterwards (N9) repeats work on the eight-house shelf even when the roads match; pin the extra work if reproduced
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
 - [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`
 - [x] Test an unattached east–west span beside a terrace when its north face matches `edge_z` in whole-centimetre arithmetic (#163)
@@ -440,6 +453,11 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
 - [x] Check [calm-reach reader bounds](../src/terrain/calm_reach.rs) with dry and wet (`Some(0.)`) readers: each vertex once, neither sentinel read (#193)
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
+- [x] [Walk a 2 m wide road onto a retained dry landing](testing.md#walk-onto-a-dry-landing); refuse cuts, buried plots and fill over 2 m (#203)
+- [ ] Snap lip-rim picks back to the aimed face as `slab_at_aim` does for slab rims: the [95, −88 example](testing.md#walk-onto-a-dry-landing) misses by 1.42 m
+- [ ] Decide whether to accept a zero-height fill: it still blocks plots and roads across its sides
+- [ ] Bound per-tick sweep work: `fill_hit` tests every triangle of each fill whose envelope the cast reaches (about 2,400 for 16 × 64 m); `tile` scans up to all fills per face
+- [ ] (owner decision) Confirm the saved `fills` field and its limits, especially the 2 m minimum width, equal to the maximum walker width
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [x] [Close and reopen one authored road for new trips](testing.md#close-a-road-to-new-trips); keep the access paths and report a detour or blockage (#197)
@@ -481,9 +499,9 @@ code still assumes a ridge in these places:
 - Dry openings accept a ground house with a supported apron. Its model,
   entry line, approach and hit reports use the placed support. Deck doors
   inside an opening and sites above water still need their own rules.
-- Only the opt-in straight hill road clips its paint to native facets.
+- Only the opt-in straight hill road clips its paint to relief and retained fill.
   Other roads and paths still draw at the first point's elevation plus
-  an offset. A level landing and tapered fill still need terrain support.
+  an offset. Landing fills are dry and have no deck connection yet.
   `inspect` exposes the fixed pair, stairs and grade links as
   `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
 - A bridge over water needs hydrology. Do not treat water as walkable
@@ -596,8 +614,8 @@ Colour approval and the night navigation test remain open.
 - [x] Pin the 1.4 minimum traffic shadow reach at noon on both sides of the 8.968 m submission bound (#168)
 - [x] Pin literal draw counts with and without the ambient shadow pass, not just their ordering (#178)
 - [x] Check pixel output with a tiny non-zero direct light term at the ambient boundary (#178)
-- [ ] Give the lit-minute comparison in `check_faint_key` its own gain bound: 06:01 and 17:59 reach about two sRGB levels before quantization while the 1/1,024 case reaches about half a level, and both share the four-level bound
-- [ ] Assert 9 draws and `last_static.shadow == 0` on the lit-minute redraw with `direct = ZERO`, so the comparison is shown to take the pass-skipping path
+- [x] In `check_faint_key`, cap [Town queue](testing.md#check-the-queue-at-night) gains at three sRGB levels for the scheduled key and two for the 1/1,024 green control (#217)
+- [x] Assert 9 draws and `last_static.shadow == 0` when the lit minutes are redrawn with `direct = ZERO` (#217)
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
 - [x] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits) (#178)
 - [x] Advance resident time on accepted simulation ticks only when a plan opts in (#109)
@@ -866,7 +884,7 @@ package without invalidating genuinely dry regions.
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [x] [Read a strict authored extent and encode its digest](testing.md#read-an-authored-settlement-extent) without baking or replacing a session (#179)
 - [x] Reject zero region counts, compute `origin + 48 * regions` with checked or wider arithmetic, require the extent to contain the plan’s relief, sites and river, and document that `origin_m()` and `regions()` return unvalidated values (#196)
-- [ ] Strengthen the authored tests: `snapshot` only handles top-level files and would panic on a subdirectory; `"[".repeat(2048)` fails the initial `{` check and does not test nesting depth
+- [x] Check that [authored revision reads](testing.md#read-an-authored-settlement-extent) preserve nested files, empty directories and symlink targets, and reject a deeply nested coordinate in an object descriptor (#215)
 - [x] [Check the offset extent](testing.md#read-an-authored-settlement-extent) against resolved parcels, spans, relief, roads and doorway paths before binding a layout (#196)
 - [ ] Before baking, define page ownership for route nodes outside the vertex check: span crossing links with landing pads 1 m beyond the deck, door landings with no path and terrace stair links if terraces become supported
 - [ ] Before baking, define how to cut road and native-ribbon surfaces within half a width of the extent edge: a centre line on the edge leaves half the surface outside
@@ -937,9 +955,15 @@ package without invalidating genuinely dry regions.
 - [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
 - [x] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills) (#189)
 - [ ] Carry the environment phase in compact checkpoints so plans with `progression` can resume
-- [ ] Owner: after a journal has filled, `set_time` and `track_distance` are refused so the delivery stays saveable; carrying the clock in the checkpoint would remove the refusal. `set_weather` also needs the edited preset.
+- [ ] Owner: after a journal has filled, `set_time`, `set_weather` and `track_distance` are refused so the delivery stays saveable. Should checkpoints carry the clock and the edited weather preset to allow these orders?
 - [ ] Diagnose a nested list in a compact journal instead of reporting `slot journal reordered exceeds 0 entries`
 - [ ] Owner: keep or remove the legacy slot readers that the exact-build CLI cannot reach?
+- [ ] [Compare a paused resident delivery in the viewer and agent at two camera stops](testing.md#compare-a-resumed-delivery-in-the-viewer-and-agent)
+- [ ] Decide how `--slot` should open existing revision and slot IDs starting with `-` without treating options as IDs.
+- [ ] Strengthen the detached-view recording check: only `recorder.is_none()` detects recording after checkpoint history retires; ticks 541–1,420 have no orders
+- [ ] Check whether returning early on Reload resets sidebar scroll (inferred from egui, not observed)
+- [ ] Decide when to clear a reload error that stays in the banner through play, steps and camera moves
+- [ ] Measure and address Reload blocking the UI thread (0.8 s in debug for a 9,000-tick journal)
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions

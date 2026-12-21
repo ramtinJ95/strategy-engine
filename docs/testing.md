@@ -567,6 +567,14 @@ nor a revision. The reopened trial matches both steps and the fingerprint.
   these orders are refused before changing the trial so it stays saveable:
   `checkpoint does not support set_time`, `checkpoint does not support set_weather`
   and `checkpoint does not support track_distance`.
+  **Changed reply:** After retirement, even on a map without a weather
+  preset, `set_weather` now returns `checkpoint does not support set_weather`
+  instead of `set_weather requires a map with environment.weather`. The
+  checkpoint check runs before the command checks for a preset.
+- When opening a slot file, a recorded `wind_cm_s` with a third entry
+  reports `slot journal wind_cm_s exceeds 2 entries`. A fractional
+  component reports `expected i16`; an integer that fits in `i16` but
+  exceeds the wind limit reports `wind_cm_s components must be in -800..=800`.
 - The widest compact journal is 379,821 bytes: a 2,223-byte envelope
   including the checks and cursors, 262,144 initializer bytes, 256 u32
   counters at 11 bytes and 2,816 u128 counters at 40 bytes, less two final
@@ -732,6 +740,85 @@ A `supply` checkpoint can include restocks and reorders, even at tick zero.
 It restores the crews, admission order, station timers, dispatch wake and
 custody log against the original plan. Free stock must balance in each bin
 after production, deliveries and claims.
+
+### Compare a resumed delivery in the viewer and agent
+
+Open a resident save with `--viewer --slot DIR REV SLOT` or
+`--drive [--compact] --slot DIR REV SLOT`. Use the **same executable**
+as the saving process. Both hosts verify the scenario and open the slot
+exactly as `--scenario` does, including temporary exclusive access and
+normal SQLite crash recovery. Close the writer first. The viewer releases
+the lock before presenting a paused, private copy. No save runs on a tick,
+edit or exit.
+
+None of the three `--slot` arguments may start with `-`. For a directory
+such as `-saves`, use `./-saves`. For revision or slot IDs starting with
+`-` (for example, `-grain`), use `--scenario` to reopen the save. Neither
+`--viewer` nor `--drive` accepts those IDs with `--slot`.
+
+Try the mill at tick 540 with the default build and a graphics adapter.
+One grain has arrived and the second is still being carried. Compare a
+second of playback at two display rates, then discard the local progress.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/mill"
+head -1 scenes/production.jsonl > "$root/mill/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"mill"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/mill/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"mill","record":true}'; }
+{
+  play; tail -1 scenes/production.jsonl
+  echo '{"op":"step","ticks":540}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0,"checkpoint":true}'
+} | "$bin" --scenario "$root" > "$root/saved"
+{
+  play; echo '{"op":"open_slot","slot":"grain"}'
+  echo '{"op":"step","ticks":60}'
+  echo '{"op":"fingerprint"}'
+} | "$bin" --scenario "$root" > "$root/agent"
+for hz in 30 120; do
+  {
+    echo '{"op":"replay_state"}'
+    echo '{"op":"key","key":"P"}'
+    printf '{"op":"advance","frames":%d}\n' "$hz"
+    echo '{"op":"key","key":"P"}'
+    echo '{"op":"replay_state"}'
+    echo '{"op":"click","label":"Reload slot"}'
+  } | STRATEGY_DRIVE_HZ=$hz "$bin" --drive --compact --slot "$root" mill grain |
+    jq -se --slurpfile a "$root/agent" '
+      .[0].playing==false and .[0].census.tick==540 and
+      (.[0].saved|del(.scenario_revision))==($a[1]|del(.result,.paused)) and
+      .[0].replay_state.fingerprint==$a[1].fingerprint and
+      .[4].census.tick==600 and .[4].census.returning==2 and
+      .[4].replay_state.fingerprint==($a[3]|del(.result)) and
+      .[5].playing==false and .[5].census.tick==540 and .[5].editor_error==null'
+done
+rm -r "$root"
+```
+
+Expect `true` twice. Tick 600 has two returning carriers; **Reload slot**
+returns to tick 540. To try it in a window, before cleanup run
+`"$bin" --viewer --slot "$root" mill grain`. Press P to play or pause and
+N to step once. The sidebar distinguishes the saved tick from the live
+tick. While paused, Reload slot synchronously verifies the latest revision,
+then resets the camera and playback clock. A busy or invalid slot leaves
+the current view and work in place and shows `editor_error` (up to 160
+bytes of the diagnostic plus an ellipsis). **Reset layout** instead uses
+the in-memory copy from the last successful open.
+
+Only slot-backed frames include `saved`: `scenario_revision`, `slot`,
+numeric `revision`, `target`, `checked`, optional `checkpoint` and the
+**original** `fingerprint`. Use `replay_state` for the **current**
+fingerprint and stock, or `inspect` for the full trial. Neither camera
+nor display time enters the fingerprint.
+
+Run `cargo test --locked --test agents scenario::slots::viewer:: -- --include-ignored --test-threads=1`
+to compare the street and mill views against headless captures, check
+the next step after a busy reload, and switch from replay to a compact
+checkpoint after rejecting damaged data.
 
 ### Resume a held detour and personal work
 
@@ -2132,6 +2219,89 @@ On flat ground at 45°, a 1.3 m road from [100.65, 100.65] now reaches
 paint limit still allows 679 m at Z = 100 or 508 m at Z = 100.5, but
 not another whole metre. A 3 × 683 strip fails the cell check first.
 
+### Walk onto a dry landing
+
+How much ground has to be raised to reach a level lip? On the [dry
+approach](../scenes/dry-landing.jsonl), seed 73 starts the centre rail
+at 1.361894 m. The road climbs to elevation 2.35 m. That is not
+2.35 m of fill: the largest increase is 1.781714 m at `[97,-86]`.
+
+```sh
+cargo build --locked
+target/debug/strategy-engine < scenes/dry-landing.jsonl |
+  jq -c '[.result,.elevation,.tick,.distance,.status]'
+cargo test --locked --test relief landing::
+```
+
+The 2 m wide walker and forecast cover 8.053192 m and arrive at tick
+**242**. The first four lines leave the walker at the toe end of the road.
+To see the masonry, frame the terrain, zoom into the northeast quarter
+and orbit before starting the walk:
+
+```sh
+scene=$(mktemp -d)
+head -4 scenes/dry-landing.jsonl > "$scene/start.jsonl"
+target/debug/strategy-engine --drive "$scene/start.jsonl" <<'EOF' | jq -r 'select(.png_base64) | .png_base64' | base64 -d > "$scene/landing.png"
+{"op":"click","label":"Frame terrain"}
+{"op":"advance","frames":100}
+{"op":"scroll","at":[926,219],"delta":865}
+{"op":"advance","frames":100}
+{"op":"key","key":"E","hold":38}
+{"op":"advance","frames":60}
+{"op":"key","key":"P"}
+{"op":"advance","frames":118}
+{"op":"capture"}
+EOF
+```
+
+`fills` is an optional saved plan field, provisional pending owner
+confirmation. For example, `[{"toe":[95,-96],"end":[97,-86],"top":2.35}]`
+runs from the west corner of the toe to the east corner of the opposite
+end on the metre grid. Each X rail tapers north or south from native
+ground to the level last 2 m. Check every metre vertex, not just the
+corners: a bump inside the rectangle can require a cut.
+
+The upper surface owns its closed edges. A walker may enter over the
+toe and use the full width on top. Crossing a retained side is refused
+even where its wall is zero metres high. `surface` and dry `water` use
+the raised ground. `pick`, `sweep` and `shelter` see the rendered faces,
+including the walls. A pick matches the `f32` face, not necessarily
+`top` bit for bit. A ray aimed exactly at the rim can miss the lip:
+after the first line of the scene, compare these two requests.
+
+```jsonl
+{"op":"surface","at":[95,-88]}
+{"op":"pick","camera":{"target":[95,-88],"target_y":2.35,"yaw":37,"tilt":30,"span":12,"size":[100,100]},"pixel":[50,50]}
+```
+
+`surface` reports 2.35 m; the centre pick hits native ground at about
+0.9267 m. The landing provides no deck seat, crossing link or water
+clearance. Use a resident map: baked and streamed scenarios with fills
+are refused. A rejected map or relief edit keeps the original walk.
+If two fills fail for different reasons, the refusal reports the first
+failing fill in authored order.
+
+| Request | Refusal (example IDs `stone` and `rise`) |
+| --- | --- |
+| Missing relief or hydrology present | `retained fill requires dry relief` |
+| More than 16 fills | `at most 16 retained fills per resident map` |
+| Invalid rectangle, band or nonfinite top | `fill needs a 2..16 m eastward width and 3..64 m length in one relief band` |
+| Change relief so an existing fill no longer fits | `relief change leaves a retained fill outside its band` |
+| Touch another fill or a span base | `retained fill intersects a structure` |
+| Cut any native vertex | `retained fill would cut native ground` |
+| Raise any vertex by more than 2 m | `retained fill exceeds 2 m above native ground` |
+| Map covers a plot or its setback | `site stone: retained fill would displace a plot` |
+| Place a site on a fill | `retained fill would displace a plot` |
+| Walk through a side | `walking footprint crosses a retained side` |
+| Paint a native road through a side | `road rise: native road crosses a retained side` |
+| Reuse the native scenario bake | `invalid scenario bake: bake incompatible with authored plan` |
+
+`inspect` keeps the authored order and stores either sign of zero as
+`0.0` for `top`. Only a nonempty list adds bytes to the `plan` fingerprint:
+after relief and before the hydrology flag, tag 255, count, then `toe`,
+`end` (i32 pairs) and `top` (f64) for each fill. Sort by `toe`, then
+`end`, then `top` bits. Reordering the same fills preserves the digest.
+
 ### Compare the ridge and flat walks
 
 Can a walker on the native crest reach the same XZ at the same tick
@@ -3087,6 +3257,106 @@ history still apply. The optional `track_distance` and `surface_distance`
 commands remain resident-only.
 The tests reconstruct the baked plan separately to compare all nine
 fingerprint sections; the streamed session never loads a whole plan.
+
+### Import a dry crossing
+
+Can a carrier cross the four-region corner on the lower road without
+jumping to the deck? Import the ridge and its road commands once. The
+first line of `stair-delivery.jsonl` adds the bypass; the replay contains
+the supply order, not a live edit.
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+{
+  head -1 scenes/ridge.jsonl
+  cat tests/terrain/layered-roads.jsonl
+  head -1 tests/terrain/stair-delivery.jsonl
+} > "$dir/plan"
+rev=$("$bin" --import-crossing "$dir/plan" "$dir/ridge.pkg" | jq -er .revision)
+replay=tests/terrain/crossing-replay.jsonl
+cat "$dir/plan" "$replay" | "$bin" | tail -n +5 > "$dir/resident"
+for n in 1 4; do
+  STRATEGY_WORKERS=$n "$bin" --regions --crossing "$rev" "$dir/ridge.pkg" \
+    < "$replay" > "$dir/stream-$n"
+  cmp "$dir/resident" "$dir/stream-$n"
+done
+jq -c 'select(.result=="custody_trace") | [.tick,.requests[0].delivered]' "$dir/stream-1"
+```
+
+Skip only the resident’s four `applied` replies. All 20 replay replies
+match byte for byte: traffic, steps, route, forecast, supply, all nine
+fingerprint sections and custody traces. At 360 both walkers are at
+`[0,0]`, one on `ridge` and one on `ground`; both arrive at 720 without
+waiting. The north-to-east route changes level only from `[-7,21]` to
+`[-7,5]`. The forecast arrives at 2,551. The two-carrier order credits
+its first ore on that tick. Expect `[360,0]`, `[720,0]`, `[2551,1]`,
+`[3151,2]`. These small trials do not force parallel dispatch.
+
+Keep the revision returned at import separately from the package. It
+binds the source bytes and the index, including every page digest. A
+different revision or a Highlands package fails on open; a changed page
+fails on its next load. This checks integrity, not authenticity. A writer
+who replaces both file and receipt can also replace the plan fingerprint;
+open does not reconstruct the plan from every page to verify it.
+
+Use regular files. Like the fixture reader, import and open now refuse
+symlinks, even to regular files. A non-regular source fails with
+`expected regular crossing source`; a non-regular or oversized package
+fails with `expected regular crossing package up to 1114124 bytes`.
+A short header, index or cold page read returns `truncated crossing package`.
+Extra or missing page bytes at open give `wrong crossing package length`.
+The directory must list distinct 48 m cells in key order within the 8 × 8
+grid, with lower bounds no greater than upper bounds on each axis. Otherwise
+open returns `invalid crossing page directory`.
+
+After validation, import reserves `NAME.staging` beside `NAME` with
+exclusive creation and normal file permissions. It writes and syncs the
+complete file before hard-linking it to `NAME`, then removes the staging
+name. The filesystem must support hard links: a link error is returned,
+never retried with a replacing rename. Cleanup cannot mask a write, sync
+or link error. No directory sync or power-loss recovery is promised.
+
+Neither name may exist, even as a dangling symlink. An occupied destination
+or staging name gives `File exists (os error 17)` on macOS. A concurrent
+import or a crash can leave `NAME.staging` occupied. There is no retry;
+verify that no import is active before removing an abandoned staging file.
+
+If the link succeeds but removing `NAME.staging` fails (for example, in
+an append-only directory), import exits 1 with the OS error and prints no
+receipt. `NAME` is complete and `NAME.staging` still points to it. A retry
+gives `File exists (os error 17)`. Once no import is active and you can
+delete files, remove **both** names and import again to get a receipt.
+
+An empty path or missing parent gives `No such file or directory (os error 2)`.
+For an unprivileged user, a non-writable parent now gives
+`Permission denied (os error 13)` before `File exists (os error 17)`,
+even when `NAME` already exists. The existing file is untouched.
+On macOS, allow eight bytes for `.staging`: with a 255-byte filename
+limit, a destination name of 248–255 bytes fails with
+`File name too long (os error 63)` and creates neither file.
+
+This read-only format accepts one `map` followed only by `road` commands:
+one east–west dry span with optional stairs, no relief, water, terraces,
+banks or explicit site levels. A fixed `environment.minute` is fine. A
+running clock fails import with `environment progression is not supported`:
+the plan fingerprint is fixed at import. Keep IDs within 64 ASCII bytes,
+site and span centres and road points within ±192 m, and at most 64 sites
+up to 8 m per side. Source and index are each limited to 64 KiB. Allow 26
+road points (including generated roads), plus 32 doorway path points.
+
+The span and connections stay indexed. The cache holds at most two owner
+pages of site plans (16 KiB encoded, 1 MiB assembled per page). Each
+setup allows 16,384 page visits including cache hits, 4,096 contacts (best
+terrain contact per cast plus site contacts), and 16 distinct legs by
+direction and width. These limits do not bound process RSS or demonstrate
+whole-map streaming.
+
+Ticks do not read pages. In addition to the replay commands, `resident`,
+`census`, `supply_plan` and `clear_motion` are available. This is not a
+save format or a Highlands session. There is no rendering, editing or
+crossing schema flag; `--regions --schema` describes Highlands.
 
 ## Cross a terrace
 
@@ -4160,10 +4430,18 @@ At 320 × 200 the eye takes 9 draws. With the forced pass, expect 19
 total at 05:00, 05:30 and 19:00, and 21 at 06:00, 18:00 and 18:30.
 The test also pins 19 draws at 04:59 and 19:01 and 21 at 06:01 and 17:59.
 Raise only the direct green term from zero to 1/1,024: at least 1,000
-pixels must brighten in green alone. At 04:59, 06:01, 17:59 and 19:01,
-compare the scheduled key with the same frame and direct light removed.
-Require at least 1,000 brighter pixels per RGB channel. Neither comparison
-allows darkening or a gain above four sRGB levels (two observed on Metal).
+pixels must brighten in green alone, by at most **two sRGB levels**.
+At 04:59, 06:01, 17:59 and 19:01, redraw the same frame with direct light
+removed. Keep the sky and walkers fixed. The redraw must use **9 draws
+and zero static shadow triangles**. With the scheduled key, at least
+1,000 pixels per RGB channel must brighten, by at most **three levels**.
+Neither comparison allows darkening or a change in alpha.
+
+For scale, take a white surface at the night floor (.085 red, .108 green)
+and use the shader's minimum sky factor (.68) and maximum sun factor
+(1.06). The 17:59 red term (.88/240) would add about 2.25 sRGB levels
+before rounding, versus 0.53 for the green control. Both comparisons
+peaked at two levels on Metal after the multisample resolve.
 
 Check the traffic guard without a GPU:
 
@@ -5054,8 +5332,8 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
 Use `--rain-fixture 1` for steady vertical rain or `0` for a dry control.
 Only a standalone resident session or `--drive [--compact]` accepts this
 flag, before the optional resident scene path. It cannot be combined with
-other fixtures, streamed regions, `--scenario` or `--journal`. Without the
-flag, the two hosts reject the probe with
+other fixtures, streamed regions, `--slot`, `--scenario` or `--journal`.
+Without the flag, the two hosts reject the probe with
 `rain_sample requires --rain-fixture 0 or 1`. This includes sessions with
 support, wear or emission fixtures and `--drive` on a `.sqlite` survey,
 even though those hosts won't accept the flag. The survey driver's
@@ -6565,7 +6843,7 @@ Use the ordinary JSONL commands for world rules. Use `--drive` to test
 whether the controls work and the viewer shows the result. It needs the
 default build and a wgpu adapter, but creates no desktop window. The same
 viewer receives egui input and renders the 3D scene, inspector and overlays
-into a private texture. No OS mouse, keyboard, clipboard or files are changed.
+into a private texture. It does not use the OS mouse, keyboard or clipboard.
 Run one process per independent trial.
 
 ```sh
@@ -6589,7 +6867,8 @@ The closed-door test uses the hinge slider to block the same route.
 
 The optional startup file is a map, engine command trace or
 [SQLite survey](#survey-a-streaming-map-in-the-viewer), as for
-`--viewer`. With no file the driver opens the terrace. Send **viewer**
+`--viewer`. Both also accept a [resident save](#compare-a-resumed-delivery-in-the-viewer-and-agent)
+instead of a file. With no input the driver opens the terrace. Send **viewer**
 actions on stdin, one JSON object per line. The following actions return a
 frame. [Recording actions](#record-cpu-work-per-paint) return diagnostics.
 
