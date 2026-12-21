@@ -254,7 +254,8 @@ match the resident field at every station and across a four-region corner
 at both releases. A reopened lake also matches on both sides of a seam.
 The survey is read-only. Walkers cannot cross the channel.
 An opt-in Highlands package can return an itinerary before the camera
-loads either endpoint. It does not check body clearance or start a walk.
+loads either endpoint. The itinerary alone does not check clearance.
+A solo walk checks the route once and can finish with the camera elsewhere.
 
 At a region edge, walk on the deck and query flow beneath it at the same
 point. The pass still assumes dry, level ground at zero.
@@ -329,6 +330,11 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
 - [ ] Name a test in `tests/cross_region_routes.rs` so the `forecast` filter runs the streamed comparison
 - [ ] Include the `Motion` reply definition in `--regions --schema`
+- [x] [Step one walker across unloaded regions](testing.md#step-a-walker-across-unloaded-regions) on the same ticks as the resident walk and refuse conflicting saves (#167)
+- [ ] Test that a failed save after arrival keeps the finished walk and a later successful save clears it; mutation X4 cleared the walk before the save succeeded and still passed
+- [ ] Test that `step` refuses a `route` field (mutation X9 accepted it and still passed) and decide whether `unexpected route outside forecast` should also name `travel`
+- [ ] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk. Stdin reaches the profile limit before the budgets and cannot supply a stale revision
+- [ ] Show that every generated building’s outward-swinging doors stay inside its baked navigation cover throughout opening
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -341,7 +347,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] [Shorten straight rim retries](testing.md#retry-a-terrace-landing) on authored and generated roads serving the chosen landing; preserve the delivery beside a detached spur
 - [x] Pin the original portal-only retry: a shelf house beside a shorter authored spur got the 10 m stair connection (#125)
 - [x] Assert that `generated_roads` is empty after the authored `short` road fills the gap to the spur (#139)
-- [ ] [Reuse the router across rim rejections](testing.md#retry-a-terrace-landing) while the roads are unchanged; bound solves on an eight-house shelf (in review: #171)
+- [x] [Reuse the router across rim rejections](testing.md#retry-a-terrace-landing) while the roads are unchanged; bound solves on an eight-house shelf (#171)
+- [ ] Pin that an entrance whose first solve fails is pushed back and joined later: the gated-yard layout from review 1 of #171 gives 3 roads, and 1 road when failed starts are dropped (mutation R8 survives the targeted route tests)
+- [ ] Drop the `priced` flag from the route heap key or reword its comment at src/routes.rs:665: bounds are true lower bounds, so the flag only reproduces extra solves (mutation R6 is equivalent)
+- [ ] Bound the shared-router footprint clips on terrace shelves: 5 of 499 generated shelves did up to 1.74 times the clips of c6d6b06 although the total fell
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
 - [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`
 - [ ] Test an unattached east–west span beside a terrace when its north face matches `edge_z` in whole-centimetre arithmetic
@@ -395,7 +404,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] When streamed regions gain spans or banks, apply the same bank rule to `Action::Water` and `Action::Surface` in `src/regions/mod.rs` (both read the grid directly)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [x] [Report wet surface grades](testing.md#compare-the-crossing-with-the-spring) in a resident crossing window without rejecting the site (#147)
-- [ ] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0
+- [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
+- [ ] Run the calm-reach reader-bounds assertions with a wet reader (`Some(0.)`) too: the all-dry reader misses reads gated on a wet vertex, including sentinel reads
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing, and confirm 0.15 m/m as the calm-reach limit before using it to reject a site
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
@@ -407,7 +417,7 @@ point. The pass still assumes dry, level ground at zero.
 **Next check:** fit the approaches to graded relief before carrying a road
 over water between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
-terrain. For streamed routes, compare terrain, water and the first obstacle
+terrain. For streamed routes, compare opposing walkers and their waits
 with the resident map while both endpoints are off camera. Then take a layered
 crossing across a region boundary without adding a junction. Phase 4 owns smoother
 wet banks (interpolate the pigment, not the finish ID) and streaks that
@@ -539,10 +549,10 @@ Colour approval and the night navigation test remain open.
 - [x] Include a string minute in the refusal table for both `map` and `set_time` (#110)
 - [x] Send a string minute through the command path to `Session::execute` during a running trial and check that the plan and trial survive rejection, as for 1440 (#116)
 - [x] Skip the shadow pass and caster-only walkers under ambient light without changing pixels (Town queue at 18:00: 68,702 → 0 shadow triangles, 45 → 25 walkers) (#116)
-- [ ] Check ambient traffic culling at the right, top and bottom image edges as well as the left edge
-- [ ] Probe ambient traffic culling just outside the 2 m guard (for example 6.25 m at a 4 m half-span): at 7 m a guard widened to 2.8 m survives the CPU night tests
-- [ ] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the 4.25 m case isolates the left edge
-- [ ] Pin the narrow 1.34–1.4 range of minimum traffic shadow reach at noon
+- [x] Check [ambient traffic culling](testing.md#check-the-queue-at-night) at all four image edges (#168)
+- [x] Probe just inside and outside the 2 m traffic guard at 1.99 and 2.01 m past each edge (#168)
+- [x] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the “0.25 m past left” case isolates the left edge (#168)
+- [x] Pin the 1.4 minimum traffic shadow reach at noon on both sides of the 8.968 m submission bound (#168)
 - [ ] Pin literal draw counts with and without the ambient shadow pass, not just their ordering
 - [ ] Check pixel output with a tiny non-zero direct light term at the ambient boundary
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
@@ -617,9 +627,12 @@ but cannot keep a population working across streamed regions.
 - [x] Test loaded clearance at a tight entrance (#20)
 - [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
 - [x] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district (#128)
-- [ ] Revisit choosing the sweep axis by lower-bound spread: on 256 parallel streets staggered in X it can double the checks (65,535 against 32,640)
-- [ ] Gate the direct-path check count for four lanes or fewer and cover an X-spread layout and shared districts on the sweep path
-- [ ] Drop the unused `y` coordinates from the sweep’s `spans` array (about 14 KB of stack in total)
+- [x] Choose the [regroup sweep axis](testing.md#measure-thousands-of-walkers) by mean coverage to avoid testing every pair on staggered streets (#172)
+- [x] Gate the direct-path check count for four lanes or fewer and cover an X-spread layout and shared districts on the sweep path (#172)
+- [x] Drop the unused `y` coordinates from the sweep’s `spans` array (14 to 10 KiB of entries on 64-bit builds) (#172)
+- [ ] Pin or improve the sweep estimate on an outlier layout: 245 short east–west streets 8 m apart, ten 2.2 km north–south avenues east of them and one 5 km east–west highway. It picks X (61,356 checks) over Z (7,301); candidate pairs are still bounded by all pairs.
+- [ ] Pin `last.max(hi)` against `last.max(lo)` in the sweep extent with lanes sharing a lower bound, or document that the extent affects only work
+- [ ] Assert the check count at exactly five lanes beside the one-to-four loop so raising the direct cutoff to five fails
 - [x] Replay two seconds at [30, 59, 60, 120 and 144 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (#79)
 - [ ] Report the virtual display rate in driver replies so a trace records its own cadence
 - [x] Compare captures at matching ticks inside the cross-rate replay test (#123)
@@ -643,8 +656,8 @@ but cannot keep a population working across streamed regions.
 - [x] Try a malformed array such as `["custody_trace","bad"]` in `tests/traces/resident-queries.jsonl`; line 7 is valid on the resident engine and misses the fallback decoder (#135)
 - [ ] Adopt one inclusive notation across range refusals; only `custody trace limit must be 1 to 256` does not use `..`
 - [x] Rename `survey_explicitly_rejects_resident_fingerprint` to reflect all ten lines in the resident query trace (#135)
-- [ ] Click a scroll row and the `Delivery requests` label while the custody panel is open in `delivery_panel_matches_session_across_pickup_and_credit`
-- [ ] Pin `replies[3]` and `replies[5]` of the resident query trace as literals too
+- [x] Click a scroll row and the `Delivery requests` label while the custody panel is open in `delivery_panel_matches_session_across_pickup_and_credit` (#157)
+- [x] Pin `replies[3]` and `replies[5]` of the resident query trace as literals too (#157)
 - [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations on the live return path
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [x] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (#87)
@@ -838,6 +851,10 @@ package without invalidating genuinely dry regions.
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
 - [ ] Match viewer and agent reports for the same save and camera stops
 - [x] Record bounded per-paint CPU samples from the viewer driver without changing replies (#102)
+- [x] Record [caller time in accepted step batches](testing.md#record-cpu-work-per-paint) as a subset of each paint’s update time (#160)
+- [ ] In `profile_preserves_frames_captures_and_fingerprints`, check every real `Viewer::show` paint: `0 < step_ns <= update_ns` with ticks, `step_ns == 0` without. Resetting `step_ns` inside `show` or passing a throwaway recorder to `begin_frame` survives today.
+- [ ] Pin that `Recorder::step` reads no clock when recording is off, including no fallback to the wall clock
+- [ ] Check without a GPU that only `profile_read.samples[]` carries the recorded `step_ns`, not `View`; only the ignored adapter test guards that omission today
 - [ ] Pin the exact set of `View` keys in a driver test
 - [ ] Reset `Recorder.current` and undo the `Recorder.serial` increment from a failed throttle poll when restarting a profile
 - [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)
@@ -982,15 +999,16 @@ Separate passing benchmarks are not a substitute.
 
 - [x] [Replay the resident readiness reference](testing.md#run-the-readiness-reference-replay): deliver four bread by tick 12,610 while the timber convoy is still on the road (#130)
 - [x] Match all 16,380 active tickets after a fresh journal replay at tick 360 of the [readiness reference](testing.md#run-the-readiness-reference-replay), even after the custody ring wraps (#143)
-- [ ] Assert `trace.events` (sequences 16,376..=16,391) and `trace.requests` in the fresh readiness replay check at tick 360; `check()` requests `limit: 16` and reads neither
-- [ ] Unit-test `custody_trace` `active` order where a lower-numbered resident holds a higher-numbered request or a retried unit: at tick 360 of the readiness reference, ticket order equals roster order, so sorting by ticket survives
-- [ ] Assert the `Comparison` returned by `publish()` (`target`, `checked`) in the fresh readiness replay test
+- [x] Assert `trace.events` (sequences 16,376..=16,391) and `trace.requests` in the fresh readiness replay check at tick 360; `check()` requests `limit: 16` and reads neither (#157)
+- [x] Unit-test `custody_trace` `active` order where a lower-numbered resident holds a higher-numbered request (#157)
+- [ ] Check active-ticket order for a retried unit (`attempt > 1`) once a live cancellation or retry path exists
+- [x] Assert the `Comparison` returned by `publish()` (`target`, `checked`) in the fresh readiness replay test (#157)
 - [x] List the release-only readiness replay (`cargo test --locked --release --test agents readiness::`) under 'What we verify now' (#149)
 - [x] Say in the testing guide that the east town lies 209 m beyond the 384 m relief and that 2.19 km is the straight leg of the approach (2,201 m with the spur) (#149)
 - [x] Fix the readiness test comment: the parsed 4.1 MB `custody_trace` is held beside one traffic reply at tick 360 (#149)
 - [x] Give tick-less replies a name in the readiness wire-bytes mismatch message instead of `tick null` (#149)
 - [x] Stop `replay(1)` repeating `generated(1)` and `check_plan` (#149)
-- [ ] Guard the four-worker `check_plan` in `food_arrives_while_the_timber_convoy_is_still_on_the_road`: removing it lets a four-worker-only generation change pass the readiness selection
+- [x] Guard the four-worker `check_plan` in `food_arrives_while_the_timber_convoy_is_still_on_the_road`: removing it lets a four-worker-only generation change pass the readiness selection (#157)
 - [ ] Approach the riverside settlement through kilometres of forest
 - [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
   - [x] [Pin what an edit and a held diversion do to a live delivery](testing.md#what-an-edit-does-to-a-live-delivery) (#152)
