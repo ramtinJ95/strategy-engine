@@ -43,6 +43,41 @@ pub(in crate::regions) enum Update {
 }
 
 impl Map<'_> {
+    /// The ground this package was baked on after its road beds were dug:
+    /// the same final ground the resident world judges edits against.
+    fn dug(&mut self, recipe: Recipe) -> Result<Option<Arc<crate::terrain::Field>>, String> {
+        if let Some(ground) = &self.sim.ground {
+            return Ok(ground.clone());
+        }
+        let roads = self.nav.layout();
+        let ground = if roads.values().any(crate::Road::shapes_ground) {
+            let mut field = recipe.build()?.relief.ok_or("road beds need relief")?;
+            field.dig(&roads)?;
+            Some(Arc::new(field))
+        } else {
+            None
+        };
+        self.sim.ground = Some(ground.clone());
+        Ok(ground)
+    }
+
+    // Refuse a streamed edit standing on ground a road bed moved.
+    fn on_dug(
+        &mut self,
+        recipe: Recipe,
+        what: &str,
+        line: &[DVec2],
+        reach: f64,
+    ) -> Result<(), String> {
+        match self
+            .dug(recipe)?
+            .and_then(|f| f.moved_near(line, reach).map(str::to_owned))
+        {
+            Some(bed) => Err(crate::admission::moved_under(&bed, what)),
+            None => Ok(()),
+        }
+    }
+
     fn bench(&self, recipe: Recipe) -> Option<crate::Bench> {
         self.nav
             .roads()
@@ -112,6 +147,19 @@ impl Map<'_> {
         if path.iter().any(|p| p.distance(center) > 16.) {
             return Err("building needs a nearby road".into());
         }
+        let parcel = site.parcel(2.);
+        if let Some(bed) = self
+            .dug(recipe)?
+            .and_then(|f| f.moved_in(parcel).map(str::to_owned))
+        {
+            return Err(crate::admission::moved_under(&bed, &format!("site {id}")));
+        }
+        self.on_dug(
+            recipe,
+            &format!("the road approach to {id}"),
+            &path,
+            routes::PATH_RADIUS,
+        )?;
         let mut paths = self.nav.paths.clone();
         paths.insert(
             id.into(),
@@ -161,6 +209,7 @@ impl Map<'_> {
         {
             return Err("road would enter an ungraded relief band".into());
         }
+        self.on_dug(recipe, &format!("road {id}"), &line, routes::ROAD_RADIUS)?;
         let mut edit = Session::default();
         edit.world.roads = self.nav.layout();
         edit.world
@@ -217,6 +266,10 @@ impl Map<'_> {
             for (name, path) in
                 routes::connect_where(&edit.world, &[], |name| affected.contains_key(name))
             {
+                if let Some(path) = &path {
+                    let what = format!("the road approach to {name}");
+                    self.on_dug(recipe, &what, path, routes::PATH_RADIUS)?;
+                }
                 paths.get_mut(name).expect("known entrance").road = path;
             }
         }

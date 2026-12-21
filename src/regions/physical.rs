@@ -286,6 +286,9 @@ pub(super) struct Simulation {
     pages: VecDeque<Page>,
     active: Option<Query>,
     pub stats: Stats,
+    /// The baked ground after its road beds were dug, rebuilt once from the
+    /// recipe when a live edit first needs it (None: no beds).
+    ground: Option<Option<std::sync::Arc<crate::terrain::Field>>>,
 }
 
 impl Simulation {
@@ -296,6 +299,7 @@ impl Simulation {
             pages: VecDeque::with_capacity(ENTRIES),
             active: None,
             stats: Stats::default(),
+            ground: None,
         }
     }
 

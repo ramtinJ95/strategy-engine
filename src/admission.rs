@@ -26,11 +26,7 @@ impl World {
         let Some(field) = self.relief.as_ref().filter(|_| self.dug()) else {
             return Ok(());
         };
-        let refuse = |bed: &str, what: String| {
-            Err(format!(
-                "the bed of road {bed} would move the ground under {what}"
-            ))
-        };
+        let refuse = |bed: &str, what: String| Err(moved_under(bed, &what));
         for (id, road) in &self.roads {
             if !matches!(road, crate::Road::Native { .. })
                 && road.level() == crate::terrain::GROUND
@@ -144,4 +140,9 @@ impl World {
         }
         Ok(())
     }
+}
+
+/// The one refusal for anything standing on ground a road bed moved.
+pub(crate) fn moved_under(bed: &str, what: &str) -> String {
+    format!("the bed of road {bed} would move the ground under {what}")
 }
