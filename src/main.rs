@@ -1,3 +1,4 @@
+mod authored;
 #[cfg(test)]
 mod test_alloc;
 
@@ -223,9 +224,8 @@ fn main() -> io::Result<ExitCode> {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
-                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact" => {
-                        resident_query_error(line, e, source)
-                    }
+                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact"
+                    | "road_closure" => resident_query_error(line, e, source),
                     _ => e.to_string(),
                 }
             })?;
@@ -310,6 +310,11 @@ fn main() -> io::Result<ExitCode> {
     }
     if args == ["--journal"] {
         return journal();
+    }
+    if let [flag, rest @ ..] = args.as_slice()
+        && flag == "--authored"
+    {
+        return authored::run(rest);
     }
     if args == ["--scenario", "--schema"] {
         serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(ScenarioCommand))?;
@@ -495,6 +500,7 @@ enum QuerySource {
     Navigation,
 }
 
+// Classify unsupported queries even when their arguments are wrong.
 // Navigation accepts custody queries. Keep their original decode errors.
 fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -> String {
     let streamed = matches!(source, QuerySource::Survey | QuerySource::Navigation);
@@ -510,6 +516,9 @@ fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -
         Some(Query::CandidateImpact) if streamed => {
             "candidate impact unsupported outside a resident session".into()
         }
+        Some(Query::RoadClosure) if streamed => {
+            "road_closure unsupported outside a resident session".into()
+        }
         _ => e.to_string(),
     }
 }
@@ -522,6 +531,7 @@ enum Query {
     CandidateRoute,
     CandidateImpact,
     RainSample,
+    RoadClosure,
     #[serde(other)]
     Other,
 }
@@ -627,19 +637,26 @@ fn query_tag(line: &str) -> Option<Query> {
 
 const LINE_LIMIT: usize = 2 << 20;
 
+fn records(input: impl BufRead) -> impl Iterator<Item = io::Result<Vec<u8>>> {
+    bounded_records(input, LINE_LIMIT)
+}
+
 // Allow room for CRLF. On overflow retain only the bounded prefix and
 // drain the rest, so one physical line still produces exactly one reply.
-fn records(mut input: impl BufRead) -> impl Iterator<Item = io::Result<Vec<u8>>> {
+fn bounded_records(
+    mut input: impl BufRead,
+    limit: usize,
+) -> impl Iterator<Item = io::Result<Vec<u8>>> {
     use std::io::Read;
     std::iter::from_fn(move || {
         let mut line = Vec::new();
         match input
             .by_ref()
-            .take(LINE_LIMIT as u64 + 2)
+            .take(limit as u64 + 2)
             .read_until(b'\n', &mut line)
         {
             Ok(0) => None,
-            Ok(n) if n > LINE_LIMIT && !line.ends_with(b"\n") => {
+            Ok(n) if n > limit && !line.ends_with(b"\n") => {
                 Some(input.skip_until(b'\n').map(|_| line))
             }
             Ok(_) => Some(Ok(line)),
@@ -787,6 +804,22 @@ mod tests {
         assert!(lines.next().is_none());
     }
 
+    #[test]
+    fn oversized_authored_record_does_not_buffer_the_tail() {
+        let next = br#"{"op":"describe_authored","revision":"v1"}"#;
+        let mut input = vec![b' '; 65536];
+        input.extend_from_slice(b"\r\n");
+        input.extend_from_slice(next);
+        let mut lines = bounded_records(input.as_slice(), 4096);
+        LIVE.set(0);
+        PEAK.set(0);
+        let first = lines.next().unwrap().unwrap();
+        assert_eq!(first.len(), 4096 + 2);
+        assert!(PEAK.get() < 8192);
+        assert_eq!(lines.next().unwrap().unwrap().as_slice(), next);
+        assert!(lines.next().is_none());
+    }
+
     fn check_peak(line: &str, expected: &str) {
         // Measure the fallback alone, not input storage or the original decoder.
         let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
@@ -799,7 +832,7 @@ mod tests {
         assert!(bytes < 4096, "query classification used {bytes} bytes");
     }
 
-    const QUERIES: [(&str, &str); 3] = [
+    const QUERIES: [(&str, &str); 4] = [
         (
             "custody_trace",
             "custody trace unsupported outside a resident session",
@@ -811,6 +844,10 @@ mod tests {
         (
             "candidate_impact",
             "candidate impact unsupported outside a resident session",
+        ),
+        (
+            "road_closure",
+            "road_closure unsupported outside a resident session",
         ),
     ];
 

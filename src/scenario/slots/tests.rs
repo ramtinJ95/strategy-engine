@@ -244,6 +244,104 @@ fn fixture(plan: &str) -> (common::TempDir, Scenario) {
 }
 
 #[test]
+fn legacy_journal_from_main_opens_without_rewriting_either_slot() {
+    // Both SQLite files and the expected replies came from 7096116's CLI.
+    // Supply the recorded identity only here, never in the production reader.
+    let temp = common::TempDir::new("legacy");
+    let dir = temp.0.join("mill");
+    fs::create_dir_all(dir.join("saves")).unwrap();
+    let plan = include_str!("../../../scenes/production.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    fs::write(dir.join("plan.jsonl"), format!("{plan}\n")).unwrap();
+    let manifest = include_str!("../../../tests/fixtures/slots/manifest.json");
+    fs::write(dir.join("manifest.json"), manifest).unwrap();
+    let slots = [
+        (
+            "plain",
+            include_bytes!("../../../tests/fixtures/slots/plain.sqlite").as_slice(),
+        ),
+        (
+            "grain",
+            include_bytes!("../../../tests/fixtures/slots/grain.sqlite").as_slice(),
+        ),
+    ];
+    let path = |name| dir.join(format!("saves/{name}.sqlite"));
+    for (name, bytes) in slots {
+        fs::write(path(name), bytes).unwrap();
+    }
+    let mut scenario = Scenario::new(&temp.0).unwrap();
+    assert_eq!(
+        scenario.play("mill").err().unwrap(),
+        "scenario build mismatch"
+    );
+    scenario.build = serde_json::from_str::<Manifest>(manifest).unwrap().build;
+    let mut play = scenario.play("mill").unwrap();
+    let mut replies = include_str!("../../../tests/fixtures/slots/replies.jsonl").lines();
+    for (slot, _) in slots {
+        let (revision, report) = play.open_slot(slot).unwrap();
+        let mut reply = serde_json::json!({
+            "result":"loaded","slot":slot,"revision":revision,"paused":true,
+            "target":report.target,"checked":report.checked,"fingerprint":report.fingerprint
+        });
+        if let Some(cursor) = report.checkpoint {
+            reply["checkpoint"] = serde_json::json!(cursor);
+        }
+        assert_eq!(reply.to_string(), replies.next().unwrap());
+    }
+    for cmd in [Command::Step { ticks: 53 }, Command::Fingerprint {}] {
+        let reply = play.execute(cmd).unwrap();
+        assert_eq!(
+            serde_json::to_string(&reply).unwrap(),
+            replies.next().unwrap()
+        );
+    }
+    assert_eq!(replies.next(), None);
+    drop(play);
+    for (name, bytes) in slots {
+        assert!(fs::read(path(name)).unwrap() == bytes, "rewrote {name}");
+    }
+}
+
+#[test]
+fn v1_slot_keeps_its_journal_until_an_explicit_save() {
+    let mut lines = include_str!("../../../scenes/production.jsonl").lines();
+    let (temp, scenario) = fixture(lines.next().unwrap());
+    let mut play = scenario.play("mill").unwrap();
+    step(&mut play, lines.next().unwrap());
+    play.save_slot("grain", 0).unwrap();
+    drop(play);
+    let path = temp.0.join("mill/saves/grain.sqlite");
+    let (name, revision, manifest, seal, bytes, _) = tuple(&path);
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE journal; DROP TABLE generation; PRAGMA user_version=1;")
+        .unwrap();
+    db.execute_batch(OLD_GENERATION).unwrap();
+    db.execute_batch(OLD_JOURNAL).unwrap();
+    db.execute(
+        "INSERT INTO generation VALUES(1,?,?,?,?)",
+        params![name, revision, manifest, seal],
+    )
+    .unwrap();
+    db.execute("INSERT INTO journal VALUES(1,?)", [bytes])
+        .unwrap();
+    drop(db);
+
+    let before = fs::read(&path).unwrap();
+    let mut play = scenario.play("mill").unwrap();
+    assert_eq!(play.open_slot("grain").unwrap().0, 1);
+    assert!(play.save_checkpoint("grain", 0).is_err());
+    assert!(fs::read(&path).unwrap() == before);
+    step(&mut play, r#"{"op":"step","ticks":43}"#);
+    let (revision, cursor) = play.save_checkpoint("grain", 1).unwrap();
+    drop(play);
+    assert_eq!(revision, 2);
+    let (loaded, report) = scenario.play("mill").unwrap().open_slot("grain").unwrap();
+    assert_eq!((loaded, report.checkpoint), (2, Some(cursor)));
+}
+
+#[test]
 fn checkpoint_full_crowd_and_both_blob_limits_round_trip() {
     let level = "r".repeat(64);
     let plan = include_str!("../../../scenes/ridge.jsonl")
@@ -291,7 +389,7 @@ fn checkpoint_full_crowd_and_both_blob_limits_round_trip() {
     let mut bytes = checkpoint.unwrap();
     assert!(bytes.len() > 3 << 20);
     eprintln!("16,384 walkers: {} checkpoint bytes", bytes.len());
-    let head = serde_json::from_slice::<Trace>(&trace).unwrap().head;
+    let head = SlotTrace::decode(&trace).unwrap().head().to_owned();
     trace.resize(MAX_TRACE, b' ');
     bytes.resize(MAX_CHECKPOINT, b' ');
     let mut slot = Slot::connect(&path, "grain").unwrap();

@@ -41,12 +41,32 @@ pub struct AuthoredSource {
     extent: Extent,
 }
 
+/// A portable comparison value, not a manifest or permission to open a save.
+#[derive(Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoredDescription {
+    revision: String,
+    build: String,
+    fingerprint_version: u32,
+    source: String,
+    layout: String,
+    authored: String,
+}
+
 impl Scenario {
     /// Read one map and its explicit extent without executing the map, opening
     /// a package or consulting any play state.
     pub fn read_authored(&self, revision: &str) -> Result<AuthoredSource, String> {
+        self.authored_input(revision, None)
+    }
+
+    fn authored_input(
+        &self,
+        revision: &str,
+        expected_source: Option<&str>,
+    ) -> Result<AuthoredSource, String> {
         let dir = self.directory(revision)?;
-        let (command, source) = load(&dir, None)?;
+        let (command, source) = load(&dir, expected_source)?;
         let Command::Map { plan } = command else {
             return Err("authored source requires one map".into());
         };
@@ -55,6 +75,57 @@ impl Scenario {
             plan,
             source,
             extent,
+        })
+    }
+
+    /// Resolve and bind this revision, without writing a manifest.
+    pub fn describe_authored(&self, revision: &str) -> Result<AuthoredDescription, String> {
+        self.authored_description(revision, None)
+    }
+
+    /// Check the caller's pins, then compare the exact plan before parsing it.
+    /// Always return a freshly derived description, never the supplied value.
+    pub fn verify_authored(
+        &self,
+        revision: &str,
+        expected: &AuthoredDescription,
+    ) -> Result<AuthoredDescription, String> {
+        if expected.fingerprint_version != super::VERSION {
+            return Err("unsupported scenario or fingerprint version".into());
+        }
+        if expected.revision != revision {
+            return Err("scenario revision mismatch".into());
+        }
+        if expected.build != self.build {
+            return Err("scenario build mismatch".into());
+        }
+        let current = self.authored_description(revision, Some(&expected.source))?;
+        if expected.layout != current.layout {
+            return Err("plan layout mismatch".into());
+        }
+        if expected.authored != current.authored {
+            return Err("authored source mismatch".into());
+        }
+        Ok(current)
+    }
+
+    fn authored_description(
+        &self,
+        revision: &str,
+        expected_source: Option<&str>,
+    ) -> Result<AuthoredDescription, String> {
+        let AuthoredIdentity {
+            source,
+            layout,
+            authored,
+        } = self.authored_input(revision, expected_source)?.bind()?;
+        Ok(AuthoredDescription {
+            revision: revision.into(),
+            build: self.build.clone(),
+            fingerprint_version: super::VERSION,
+            source,
+            layout,
+            authored,
         })
     }
 }
@@ -89,20 +160,66 @@ impl AuthoredSource {
         {
             return None;
         }
+        Some(self.extent.digest(&self.source, layout))
+    }
+
+    /// Resolve a scratch map and check placement, not render or route budgets.
+    pub fn preflight(self) -> Result<AuthoredBounds, String> {
+        self.extent.resolve(self.plan).map(|(bounds, _)| bounds)
+    }
+
+    /// Bind the exact bytes read to the resolved, contained layout. No
+    /// second read, caller-supplied digest or live session participates.
+    pub fn bind(self) -> Result<AuthoredIdentity, String> {
+        let (_, world) = self.extent.resolve(self.plan)?;
+        let layout = Section::plan(&world).finish();
+        let authored = self.extent.digest(&self.source, &layout);
+        Ok(AuthoredIdentity {
+            source: self.source,
+            layout,
+            authored,
+        })
+    }
+}
+
+/// Content digests, independent of revision name and executable build.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AuthoredIdentity {
+    pub source: String,
+    pub layout: String,
+    pub authored: String,
+}
+
+impl Extent {
+    fn digest(&self, source: &str, layout: &str) -> String {
         let Extent {
             version,
             origin_m,
             regions,
             exterior,
-        } = &self.extent;
+        } = self;
         let mut section = Section::new("authored/1");
-        self.source.feed(&mut section);
+        source.feed(&mut section);
         layout.feed(&mut section);
         version.feed(&mut section);
         origin_m.feed(&mut section);
         regions.feed(&mut section);
         exterior.feed(&mut section);
-        Some(section.finish())
+        section.finish()
+    }
+
+    fn resolve(&self, plan: Plan) -> Result<(AuthoredBounds, World), String> {
+        let bounds = AuthoredBounds::new(self)?;
+        // Even an in-bounds stair leads to a shelf wider than any v1 extent.
+        if plan.terrace.is_some() {
+            return Err("authored source cannot contain a terrace".into());
+        }
+        let mut scratch = Session::default();
+        scratch.execute(Command::Map { plan })?;
+        if !bounds.fits(&scratch.world) {
+            return Err("authored geometry outside extent".into());
+        }
+        Ok((bounds, scratch.world))
     }
 }
 
@@ -186,22 +303,5 @@ impl AuthoredBounds {
         view.roads()
             .chain(view.paths.values().flatten())
             .all(|road| road.iter().copied().all(inside))
-    }
-}
-
-impl AuthoredSource {
-    /// Resolve a scratch map and check placement, not render or route budgets.
-    pub fn preflight(self) -> Result<AuthoredBounds, String> {
-        let bounds = AuthoredBounds::new(&self.extent)?;
-        // Even an in-bounds stair leads to a shelf wider than any v1 extent.
-        if self.plan.terrace.is_some() {
-            return Err("authored source cannot contain a terrace".into());
-        }
-        let mut scratch = Session::default();
-        scratch.execute(Command::Map { plan: self.plan })?;
-        if !bounds.fits(&scratch.world) {
-            return Err("authored geometry outside extent".into());
-        }
-        Ok(bounds)
     }
 }
