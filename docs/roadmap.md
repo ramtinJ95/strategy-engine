@@ -349,7 +349,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Assert that `generated_roads` is empty after the authored `short` road fills the gap to the spur (#139)
 - [x] [Reuse the router across rim rejections](testing.md#retry-a-terrace-landing) while the roads are unchanged; bound solves on an eight-house shelf (#171)
 - [x] Retry failed entrances after a road enters a gated yard: the two side doors join the gate road instead of being dropped (#171 review, R8)
-- [ ] Drop the `priced` flag from the route heap key or reword its comment at src/routes.rs:665: bounds are true lower bounds, so the flag only reproduces extra solves (mutation R6 is equivalent)
+- [x] Explain that the route heap prices equal bounds first to preserve eager solves, not to choose the right winner (#171 review, R6)
 - [ ] Bound the shared-router footprint clips on terrace shelves: 5 of 499 generated shelves did up to 1.74 times the clips of c6d6b06 although the total fell
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
 - [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`

@@ -684,9 +684,10 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         .collect();
     let authored = pinned.len() - portals.len() - usize::from(seed.is_some());
 
-    // A lower bound competes with priced paths. Resolve all equal bounds
-    // before picking the winning path, then break ties by original site
-    // order. Nonnegative distances sort by their bits, as in Network.
+    // A bound cannot become cheaper when solved. Site order alone
+    // would break ties correctly; putting unpriced bounds first keeps
+    // the old eager solves at equal cost. Nonnegative distances sort
+    // by their bits, as in Network.
     let mut pending: BinaryHeap<_> = anchors
         .iter()
         .enumerate()
