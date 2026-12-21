@@ -531,7 +531,7 @@ impl<'a> Mesh<'a> {
                 site,
                 Some(&mut moving),
                 lamps,
-                !REFERENCE && site.workshop(),
+                !REFERENCE && (site.workshop() || site.defence()),
             );
             if !REFERENCE && site.door.is_some() {
                 // Only fitted shells have the closed envelope and glazed
@@ -757,8 +757,13 @@ impl<'a> Mesh<'a> {
         for (part, pieces) in model.parts() {
             let block_start = self.blocks.poses.len();
             let start = self.indices.len();
+            // Gate poses replace the entire model on a closure; they never
+            // use the continuously hinged door vertex buffer.
+            let instance_blocks = instance_shell
+                && (matches!(part, Part::Floor | Part::Wall | Part::Roof) || site.gate());
             for (shape, paint) in pieces {
                 if part == Part::Door
+                    && !instance_blocks
                     && let Some(leaf) = moving.as_deref_mut()
                 {
                     let Shape::Block {
@@ -785,9 +790,7 @@ impl<'a> Mesh<'a> {
                     } => {
                         // Keep hinged quads, room tails and tagged lamp panes
                         // on their existing paths. Only static solids repeat.
-                        if instance_shell
-                            && matches!(part, Part::Floor | Part::Wall | Part::Roof)
-                            && !(lamps.is_some() && paint == crate::geometry::GLASS)
+                        if instance_blocks && !(lamps.is_some() && paint == crate::geometry::GLASS)
                         {
                             super::atlas::check_code(paint[3]);
                             self.blocks.poses.push(Block {

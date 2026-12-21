@@ -586,12 +586,15 @@ fn parallel_sessions_have_no_shared_world_and_replay_exactly() {
         .enumerate()
         .map(|(index, mut child)| {
             if index % 2 == 0 {
-                writeln!(
-                    child.stdin.as_mut().unwrap(),
-                    "{}",
-                    json!({"op":"remove","id":"market"})
-                )
-                .unwrap();
+                // The gate must come down before the road it spans.
+                for id in ["watch-gate", "market"] {
+                    writeln!(
+                        child.stdin.as_mut().unwrap(),
+                        "{}",
+                        json!({"op":"remove","id":id})
+                    )
+                    .unwrap();
+                }
             }
             writeln!(child.stdin.as_mut().unwrap(), "{}", json!({"op":"inspect"})).unwrap();
             let out = child.wait_with_output().unwrap();

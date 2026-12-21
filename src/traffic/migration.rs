@@ -155,9 +155,9 @@ impl Lane {
 impl Traffic {
     // Migration recompiles the current routes, but a carrier past the fork
     // can still be walking a door approach no longer in the road graph.
-    pub(crate) fn check_retained_paths(&self, site: &crate::Site) -> Result<(), String> {
+    fn retained_carrier(&self, site: &crate::Site) -> Option<usize> {
         use glam::Vec3Swizzles;
-        for a in &self.agents {
+        for (i, a) in self.agents.iter().enumerate() {
             let (Some(_), Some(at)) = (a.tail, a.position) else {
                 continue;
             };
@@ -165,12 +165,38 @@ impl Traffic {
             let mut start = at.xz();
             for end in &leg.forecast.points[a.next..] {
                 if site.obstructs(&[start, end.xz()], crate::routes::PATH_RADIUS) {
-                    return Err("building would block a carrier still on the old route".into());
+                    return Some(i);
                 }
                 start = end.xz();
             }
         }
+        None
+    }
+
+    pub(crate) fn check_retained_paths(&self, site: &crate::Site) -> Result<(), String> {
+        if self.retained_carrier(site).is_some() {
+            return Err("building would block a carrier still on the old route".into());
+        }
         Ok(())
+    }
+
+    pub(crate) fn check_gate(&self, gate: &crate::Site, reply: &mut RoadClosure) {
+        if reply.stranded.is_empty()
+            && let Some(i) = self.retained_carrier(gate)
+        {
+            let index = self.agents[i].lane;
+            let lane = &self.lanes[index];
+            reply.stranded.push(Stranded {
+                lane: Some(index),
+                request: lane.delivery.as_ref().map(|d| d.request),
+                returning: lane.returning,
+                error: format!("wait for carrier {i} to clear the gate"),
+                tickets: self
+                    .custody
+                    .as_ref()
+                    .map_or_else(Vec::new, |c| c.tickets(i..i + 1)),
+            });
+        }
     }
 
     pub(crate) fn migrate(

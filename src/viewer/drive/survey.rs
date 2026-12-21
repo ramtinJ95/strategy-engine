@@ -450,6 +450,49 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
 }
 
 #[test]
+#[ignore = "streamed curtain colour and shadows; requires a wgpu adapter"]
+fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
+    let crate::Command::Generate { mut recipe } =
+        serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    recipe.wall = Some([[-6, 0], [4, 0], [8, 0]]);
+    recipe.gate = true;
+    let mut resident = crate::Session::default();
+    resident
+        .execute(crate::Command::Generate { recipe })
+        .unwrap();
+    assert!(resident.world.sites["watch-gate"].gate());
+    let path = std::env::temp_dir().join(format!("curtain-{}.sqlite", std::process::id()));
+    crate::regions::bake_with_navigation(recipe, &path).unwrap();
+    let mut driver = Driver::new(Some(&path)).unwrap();
+    let frame = driver.frame(Action::Settle {}).unwrap();
+    assert!(frame.view.regions.unwrap().covered);
+    let camera = frame.view.camera.unwrap();
+    check_scene(&mut driver, &resident.world, camera, &Default::default());
+    for (label, action) in [
+        ("Close pass", crate::ClosureAction::Close),
+        ("Reopen pass", crate::ClosureAction::Open),
+    ] {
+        for label in ["Roads", label] {
+            driver
+                .frame(Action::Click {
+                    label: label.into(),
+                })
+                .unwrap();
+        }
+        let frame = driver.frame(Action::Settle {}).unwrap();
+        assert!(frame.view.regions.unwrap().covered);
+        resident.road_closure("pass".into(), action).unwrap();
+        assert_eq!(frame.view.roads.unwrap().closed_road, resident.closed_road);
+        check_scene(&mut driver, &resident.world, camera, &Default::default());
+    }
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[ignore = "live road edits and reloaded pass; requires a wgpu adapter"]
 fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
     let (mut driver, recipe, path) = live_river("closure", 10);
