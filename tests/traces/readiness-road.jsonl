@@ -1,0 +1,12 @@
+{"op":"key","key":"A","hold":253}
+{"op":"key","key":"W","hold":809}
+{"op":"advance","frames":25}
+{"op":"profile_start"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":170}
+{"op":"profile_read","after":0}
+{"op":"advance","frames":170}
+{"op":"profile_read","after":1233}
+{"op":"replay_state"}
+{"op":"capture"}
+{"op":"profile_stop"}
