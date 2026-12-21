@@ -58,11 +58,35 @@ fn check_point(side: i32, p: DVec2) -> Result<(), &'static str> {
 }
 
 pub fn bake(recipe: Recipe, path: &Path) -> Result<usize, String> {
-    storage::bake(recipe, path, false).map_err(|e| e.to_string())
+    storage::bake(recipe, &[], path, false).map_err(|e| e.to_string())
 }
 
 pub fn bake_with_navigation(recipe: Recipe, path: &Path) -> Result<usize, String> {
-    storage::bake(recipe, path, true).map_err(|e| e.to_string())
+    storage::bake(recipe, &[], path, true).map_err(|e| e.to_string())
+}
+
+/// Bake a scene: one highlands generate line, then road lines of any kind
+/// (plain or native) laid on the generated world before it is baked.
+pub fn bake_scene(scene: &str, path: &Path, navigation: bool) -> Result<usize, String> {
+    let (recipe, roads) = scene_source(scene)?;
+    storage::bake(recipe, &roads, path, navigation).map_err(|e| e.to_string())
+}
+
+pub(crate) fn scene_source(scene: &str) -> Result<(Recipe, Vec<crate::Command>), String> {
+    let mut lines = scene.lines().filter(|line| !line.trim().is_empty());
+    let first = lines
+        .next()
+        .ok_or("expected one highlands generate command")?;
+    let Ok(crate::Command::Generate { recipe }) = serde_json::from_str(first) else {
+        return Err("expected one highlands generate command".into());
+    };
+    let roads = lines
+        .map(|line| match serde_json::from_str(line) {
+            Ok(road @ crate::Command::Road { .. }) => Ok(road),
+            _ => Err("a bake scene adds only road lines after generate".to_owned()),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((recipe, roads))
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]

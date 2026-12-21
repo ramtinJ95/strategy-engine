@@ -358,11 +358,28 @@ impl Levels {
                 || world.terrace.is_some()
                 || input[1..].iter().any(|p| p.follow != follow)
         }) else {
-            let input = input.into_iter().map(|p| p.pos).collect();
-            let path = if follow {
-                read.profile(input, lift)?
+            let path = if input[1..].iter().any(|p| p.follow != follow) {
+                // A region map has one ground level. Follow relief only on
+                // native legs, under the same rule as the resident walk.
+                let mut path = vec![input[0].pos];
+                for leg in input.windows(2) {
+                    let pair = [leg[0].pos, leg[1].pos];
+                    if leg[1].follow {
+                        let leg = read.profile(pair.to_vec(), lift)?;
+                        path.extend_from_slice(&leg[1..leg.len() - 1]);
+                    } else if pair[0].y != pair[1].y {
+                        return Err(unsupported(GROUND));
+                    }
+                    path.push(pair[1]);
+                    if path.len() > *Route::POINT_COUNTS.end() {
+                        return Err("terrain profile exceeds 4096 points".into());
+                    }
+                }
+                path
+            } else if follow {
+                read.profile(input.into_iter().map(|p| p.pos).collect(), lift)?
             } else {
-                input
+                input.into_iter().map(|p| p.pos).collect()
             };
             let stop = sweep_legs(read, &path, 1, size, None)?;
             return Ok((path, stop));

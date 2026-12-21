@@ -4,7 +4,7 @@ mod walk;
 use super::*;
 use crate::{
     Command, Recipe, Session, World,
-    regions::{Action, Change, Reply, Stream, bake_with_navigation},
+    regions::{Action, Change, Reply, Stream},
 };
 use serde_json::json;
 use std::{
@@ -16,27 +16,29 @@ const RANGE: &str = include_str!("../../../scenes/range.jsonl");
 const HIGHLANDS: &str = include_str!("../../../scenes/highlands.jsonl");
 const RIVER: &str = include_str!("../../../scenes/river.jsonl");
 
-struct Package(PathBuf, Recipe);
+struct Package(PathBuf, Recipe, Vec<Command>);
 
 impl Package {
+    // A scene: one generate line, then any road lines to bake with it.
     fn new(source: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let Command::Generate { mut recipe } = serde_json::from_str(source).unwrap() else {
-            unreachable!()
-        };
+        let (mut recipe, roads) = crate::regions::scene_source(source).unwrap();
         recipe.homes = 4;
         let path = std::env::temp_dir().join(format!(
             "physical-{}-{}.sqlite",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        bake_with_navigation(recipe, &path).unwrap();
-        Self(path, recipe)
+        crate::regions::storage::bake(recipe, &roads, &path, true).unwrap();
+        Self(path, recipe, roads)
     }
 
     fn resident(&self) -> Session {
         let mut s = Session::default();
         s.execute(Command::Generate { recipe: self.1 }).unwrap();
+        for road in &self.2 {
+            s.execute(road.clone()).unwrap();
+        }
         s
     }
 

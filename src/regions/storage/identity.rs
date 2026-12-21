@@ -183,11 +183,22 @@ impl Bake {
             Ok([r.get(0)?, r.get(1)?])
         })?;
         bounds.feed(&mut routes);
-        for group in [&header.roads, &header.paths] {
-            group.len().feed(&mut routes);
-            for points in group {
-                points.feed(&mut routes);
+        // Plain roads keep their original identity; native ribbons add their kind.
+        header.roads.len().feed(&mut routes);
+        for road in &header.roads {
+            if let crate::Road::Native {
+                native_width, cart, ..
+            } = road
+            {
+                "native.v1".feed(&mut routes);
+                native_width.feed(&mut routes);
+                cart.feed(&mut routes);
             }
+            road[..].feed(&mut routes);
+        }
+        header.paths.len().feed(&mut routes);
+        for points in &header.paths {
+            points.feed(&mut routes);
         }
 
         let mut sites = Section::new("bake/sites");
@@ -307,7 +318,7 @@ pub(crate) fn verify(
     } else {
         // Never bless arbitrary rows at authoring time. Rebuild once with
         // this executable, in memory, and compare the logical sections.
-        let (db, world) = write_package(recipe, None, actual.navigation.is_some())?;
+        let (db, world) = write_package(recipe, &[], None, actual.navigation.is_some())?;
         let (reference, source) = Store::read(db)?;
         actual.check(&Bake::walk(&reference, &source)?)?;
         Some(world)

@@ -169,8 +169,8 @@ impl<'a> Routing<'a> for Map<'a> {
     fn has_grades(&self) -> bool {
         false
     }
-    fn native_road(&self) -> Option<&Road> {
-        None // Crossing imports exclude relief and native roads.
+    fn native_leg(&self, _: DVec2, _: DVec2) -> bool {
+        false // Crossing imports exclude relief and native roads.
     }
 }
 

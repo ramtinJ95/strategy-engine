@@ -159,7 +159,7 @@ fn package(
             }
             reader.try_lock()?;
             let tmp = dir.join("bake-next.sqlite");
-            super::super::bake(recipe, &tmp, true)?;
+            super::super::bake(recipe, &[], &tmp, true)?;
             let digest = seal(&tmp, &key)?;
             for name in [
                 "regions.sqlite-journal",

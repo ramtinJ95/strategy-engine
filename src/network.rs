@@ -172,11 +172,8 @@ impl<'a> Routing<'a> for Snapshot<'a> {
         self.crossings.values().any(|c| c.grades().next().is_some())
     }
 
-    fn native_road(&self) -> Option<&Road> {
-        self.world
-            .relief
-            .as_ref()
-            .and_then(|_| self.roads().find(|r| matches!(r, Road::Native { .. })))
+    fn native_leg(&self, a: DVec2, b: DVec2) -> bool {
+        self.world.relief.is_some() && self.roads().any(|r| r.native_leg(a, b))
     }
 }
 
@@ -194,7 +191,8 @@ pub(crate) trait Routing<'a> {
     fn level(&self, path: &Road) -> &'a str;
     fn graph(&self) -> Result<&Network<'a>, String>;
     fn has_grades(&self) -> bool;
-    fn native_road(&self) -> Option<&Road>;
+    /// Whether a ground leg lies along one segment of a native road.
+    fn native_leg(&self, a: DVec2, b: DVec2) -> bool;
 
     fn path(&self, id: &str) -> Result<&Road, String> {
         self.connection(id)
@@ -254,11 +252,9 @@ pub(crate) trait Routing<'a> {
         // Classify each original pair before coalescing junctions. A chain
         // of EPS joins can leave the retained point off the next stroke.
         // The first graph point is already the end of the start path.
-        let native = self.native_road();
         let legs = road.windows(2).map(|p| {
-            let follows = p[0].level == GROUND
-                && p[1].level == GROUND
-                && native.is_some_and(|r| r.native_leg(p[0].at, p[1].at));
+            let follows =
+                p[0].level == GROUND && p[1].level == GROUND && self.native_leg(p[0].at, p[1].at);
             (p[1], follows)
         });
         let mut route = Vec::with_capacity(start.len() + road.len() + end.len());

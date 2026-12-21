@@ -193,7 +193,7 @@ impl Live {
             return Ok(changed);
         }
         let nav = self.cache.worker.navigation()?;
-        let roads: Vec<_> = nav.roads().map(|(_, r)| r.to_vec()).collect();
+        let roads: Vec<_> = nav.roads().map(|(_, r)| r.clone()).collect();
         let paths: Vec<_> = nav
             .paths()
             .filter_map(|(.., r)| r.map(|p| p.to_vec()))

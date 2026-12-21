@@ -30,7 +30,8 @@ pub(super) fn halo(recipe: Recipe) -> i32 {
 pub(super) struct Header {
     pub recipe: Recipe,
     pub bounds: [f32; 2],
-    pub roads: Vec<Vec<DVec2>>,
+    /// Every baked road keeps its kind: plain graded strips or native ribbons.
+    pub roads: Vec<crate::Road>,
     pub paths: Vec<Vec<DVec2>>,
     pub revision: i64,
 }
@@ -115,14 +116,21 @@ fn read_water(bytes: &[u8], stride: usize) -> Result<Vec<Sample>> {
         .collect()
 }
 
-pub(super) fn bake(recipe: Recipe, path: &Path, navigation: bool) -> Result<usize> {
-    write_package(recipe, Some(path), navigation)?;
+pub(super) fn bake(
+    recipe: Recipe,
+    roads: &[crate::Command],
+    path: &Path,
+    navigation: bool,
+) -> Result<usize> {
+    write_package(recipe, roads, Some(path), navigation)?;
     Ok((usize::from(recipe.side) / SIDE as usize).pow(2))
 }
 
 // Scenario authors compare with the same baker in memory, never a second file.
+// Road commands are laid on the generated world exactly as a resident would.
 fn write_package(
     recipe: Recipe,
+    roads: &[crate::Command],
     path: Option<&Path>,
     navigation: bool,
 ) -> Result<(Connection, crate::World)> {
@@ -130,13 +138,45 @@ fn write_package(
         return Err("only highlands recipes support region baking".into());
     }
     let (world, wide) = if Recipe::bake_only(recipe.side) {
+        if !roads.is_empty() {
+            return Err("baked road lines need resident relief, not a bake-only side".into());
+        }
         recipe.validate()?;
         let land = super::large::prepare(recipe)?;
         let mut session = crate::Session::default();
         recipe.pass(&mut session)?;
         (session.world, Some(land))
     } else {
-        (recipe.build()?, None)
+        let mut session = crate::Session {
+            world: recipe.build()?,
+            ..Default::default()
+        };
+        for road in roads {
+            let crate::Command::Road { id, points, .. } = road else {
+                return Err("a bake scene adds only road lines after generate".into());
+            };
+            // The generated layout (and the bench fitted to it) stays as baked.
+            if session.world.roads.contains_key(id) {
+                return Err(
+                    format!("road {id}: a bake scene cannot replace a generated road").into(),
+                );
+            }
+            // Publish only lines that a streamed reader can reopen.
+            if points.len() > crate::routes::MAX_CART_POINTS
+                || points
+                    .iter()
+                    .any(|&p| super::check_point(recipe.side.into(), p.into()).is_err())
+            {
+                return Err(format!(
+                    "road {id}: a baked road needs at most 32 points inside the terrain"
+                )
+                .into());
+            }
+            session
+                .execute(road.clone())
+                .map_err(|e| format!("road {id}: {e}"))?;
+        }
+        (session.world, None)
     };
     let map = world.snapshot();
     let roads: Vec<_> = map.roads().collect();
@@ -310,7 +350,8 @@ impl Store {
             || header
                 .roads
                 .iter()
-                .chain(&header.paths)
+                .map(|r| &r[..])
+                .chain(header.paths.iter().map(Vec::as_slice))
                 .any(|p| p.len() < 2 || !p.iter().copied().all(crate::in_bounds))
         {
             return Err("invalid region geometry".into());
@@ -353,8 +394,7 @@ impl Store {
     }
 
     pub fn navigation(&self, header: &Header) -> Result<Option<super::Navigation>> {
-        // Generated Highlands has exactly one authored road key.
-        super::navigation::read(&self.db, header, &["pass"])
+        super::navigation::read(&self.db, header)
     }
 
     // Both physical forecasts and rendering must see the same leaf pose.
