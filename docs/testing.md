@@ -2982,9 +2982,20 @@ Neither name may exist, even as a dangling symlink. An occupied destination
 or staging name gives `File exists (os error 17)` on macOS. A concurrent
 import or a crash can leave `NAME.staging` occupied. There is no retry;
 verify that no import is active before removing an abandoned staging file.
-An empty path or missing parent gives `No such file or directory (os error 2)`;
-a non-writable parent gives `Permission denied (os error 13)` for an
-unprivileged user.
+
+If the link succeeds but removing `NAME.staging` fails (for example, in
+an append-only directory), import exits 1 with the OS error and prints no
+receipt. `NAME` is complete and `NAME.staging` still points to it. A retry
+gives `File exists (os error 17)`. Once no import is active and you can
+delete files, remove **both** names and import again to get a receipt.
+
+An empty path or missing parent gives `No such file or directory (os error 2)`.
+For an unprivileged user, a non-writable parent now gives
+`Permission denied (os error 13)` before `File exists (os error 17)`,
+even when `NAME` already exists. The existing file is untouched.
+On macOS, allow eight bytes for `.staging`: with a 255-byte filename
+limit, a destination name of 248–255 bytes fails with
+`File name too long (os error 63)` and creates neither file.
 
 This read-only format accepts one `map` followed only by `road` commands:
 one east–west dry span with optional stairs, no relief, water, terraces,
