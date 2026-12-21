@@ -223,9 +223,15 @@ fn authored_checks_do_not_replace_the_active_delivery() {
 fn authored_stream_is_bounded_strict_and_recovers_after_each_bad_line() {
     let (dir, _) = fixture(MAP);
     let valid = format!("{DESCRIBE:4096}");
-    let mut input = format!("{valid}\r\n{valid} \n{}\n", "x".repeat(65536)).into_bytes();
+    let mut input = format!(
+        "{valid}\r\n{valid} \r\n{valid} \n{}\n{DESCRIBE}\n",
+        "x".repeat(65536)
+    )
+    .into_bytes();
     input.extend([0xff, b'\n']);
     for bad in [
+        "",
+        " \t",
         r#"{"op":"map","plan":{"sites":{}}}"#,
         r#"{"op":"describe_authored","revision":"v1","extra":0}"#,
         r#"{"op":"describe_authored","revision":"v1","revision":"v1"}"#,
@@ -243,12 +249,17 @@ fn authored_stream_is_bounded_strict_and_recovers_after_each_bad_line() {
     assert_eq!(replies.len(), input.split(|&v| v == b'\n').count());
     assert_eq!(replies[0]["result"], "described");
     assert_eq!(replies.last(), Some(&replies[0]));
-    for (i, reply) in replies[1..replies.len() - 1].iter().enumerate() {
-        let reason = if i < 2 {
-            "authored input exceeds 4096 bytes"
-        } else {
-            "invalid authored command"
-        };
-        assert_eq!(reply, &json!({"result":"error","error":reason}));
+    for reply in &replies[1..4] {
+        assert_eq!(
+            reply,
+            &json!({"result":"error","error":"authored input exceeds 4096 bytes"})
+        );
+    }
+    assert_eq!(replies[4], replies[0]);
+    for reply in &replies[5..replies.len() - 1] {
+        assert_eq!(
+            reply,
+            &json!({"result":"error","error":"invalid authored command"})
+        );
     }
 }

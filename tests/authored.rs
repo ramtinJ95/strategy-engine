@@ -87,19 +87,28 @@ fn descriptor_encoding_distinguishes_axis_order_sign_and_width() {
     }
 }
 
-fn snapshot(path: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut files: Vec<_> = fs::read_dir(path)
+#[derive(Debug, PartialEq)]
+struct Snapshot {
+    directory: std::time::SystemTime,
+    files: std::collections::BTreeMap<std::ffi::OsString, (std::time::SystemTime, Vec<u8>)>,
+}
+
+fn snapshot(path: &Path) -> Snapshot {
+    let files = fs::read_dir(path)
         .unwrap()
         .map(|entry| {
             let entry = entry.unwrap();
+            let modified = entry.metadata().unwrap().modified().unwrap();
             (
-                entry.file_name().into_string().unwrap(),
-                fs::read(entry.path()).unwrap(),
+                entry.file_name(),
+                (modified, fs::read(entry.path()).unwrap()),
             )
         })
         .collect();
-    files.sort();
-    files
+    Snapshot {
+        directory: path.metadata().unwrap().modified().unwrap(),
+        files,
+    }
 }
 
 #[test]
