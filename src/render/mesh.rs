@@ -10,6 +10,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec2, Vec3};
 use std::f32::consts::TAU;
 
+mod villager;
+pub(crate) use villager::Load;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Vertex {
@@ -92,8 +95,10 @@ pub(super) struct BodyVertex {
 #[derive(Clone, Copy)]
 pub(super) enum Socket {
     Torso,
+    Sleeve(f32),
     Hand(f32),
     Leg(f32),
+    Boot(f32),
 }
 
 impl Socket {
@@ -107,8 +112,9 @@ impl Socket {
     ) {
         let (origin, leg, arm) = match self {
             Self::Torso => ([0., 0.51, 0.], 0., 0.),
-            Self::Hand(side) => ([0.34 * f64::from(side), 0.39, 0.], 0., side),
+            Self::Hand(side) | Self::Sleeve(side) => ([0.34 * f64::from(side), 0.39, 0.], 0., side),
             Self::Leg(side) => ([0.16 * f64::from(side), 0.18, 0.], side, 0.),
+            Self::Boot(side) => ([0.; 3], side, 0.),
         };
         // Round only the final rest position, as for the original rigid mesh.
         let offset = (DVec3::from(origin) + DVec3::from(local)).as_vec3();
@@ -121,13 +127,22 @@ impl Socket {
         );
         vertices.extend(mesh.indices.drain(..).map(|index| {
             let mut vertex = mesh.vertices[index as usize];
-            // Only the bottom four corners move. Keep the hip attached.
-            let ankle = if leg != 0. && vertex.position[1] < offset.y - 0.5 {
+            // A boot follows the foot as a whole; only the trouser hem
+            // follows the foot. The hip and shoulder stay on the torso.
+            let top = vertex.position[1] > offset.y - 0.5;
+            let ankle = if matches!(self, Self::Boot(_)) {
+                leg
+            } else if leg != 0. && !top {
                 vertex.position[0] -= offset.x;
-                vertex.position[2] = vertex.position[2].signum() * crate::motion::BOOT_HALF as f32;
+                vertex.position[2] = vertex.position[2].signum() * 0.04;
                 leg
             } else {
                 0.
+            };
+            let arm = if matches!(self, Self::Sleeve(_)) && top {
+                0.
+            } else {
+                arm
             };
             BodyVertex { vertex, ankle, arm }
         }));
@@ -158,46 +173,6 @@ impl Walker {
                 pack_foot(d.dot(heading), d.dot(side), d.y + size.y * 0.5)
             }),
         }
-    }
-
-    pub(super) const VERTICES: usize = 9 * 36;
-    pub(super) const PACKED_VERTICES: usize = Self::VERTICES + 5 * 36;
-
-    pub(super) fn template() -> Vec<BodyVertex> {
-        let mut mesh = Mesh::default();
-        let mut vertices = Vec::with_capacity(Self::PACKED_VERTICES);
-        let mut block = |socket: Socket, local, size, paint| {
-            socket.block(&mut mesh, &mut vertices, local, size, paint);
-        };
-        let blue = [31, 123, 184, finish::PLAIN];
-        let leather = [65, 43, 41, finish::PLAIN];
-        let ochre = [255, 178, 49, finish::PLAIN];
-        for side in [-1., 1.] {
-            block(Socket::Leg(side), [0.; 3], [0.23, 0.36, 0.31], leather);
-            block(Socket::Hand(side), [0., 0.15, 0.], [0.15, 0.30, 0.22], blue);
-        }
-        let mut block = |local, size, paint| block(Socket::Torso, local, size, paint);
-        block([0.; 3], [0.62, 0.42, 0.44], blue);
-        block([0., -0.06, 0.], [0.65, 0.045, 0.47], leather);
-        block([0., 0.22, 0.], [0.73, 0.09, 0.55], ochre);
-        block([0., 0.35, 0.], [0.54, 0.28, 0.58], ochre);
-        block(
-            [0., 0.33, 0.28],
-            [0.38, 0.13, 0.12],
-            [230, 160, 113, finish::PLAIN],
-        );
-        // A strapped delivery chest. The whole rotating load fits within
-        // the carrier's 0.4 m horizontal clearance radius, including trim.
-        let red = [193, 46, 31, finish::PLAIN];
-        let canvas = [255, 232, 161, finish::PLAIN];
-        block([0., 0.09, -0.35], [0.79, 0.32, 0.25], red);
-        block([0., 0.255, -0.35], [0.81, 0.035, 0.27], red);
-        for side in [-1., 1.] {
-            block([side * 0.245, 0.10, -0.35], [0.088, 0.36, 0.29], canvas);
-        }
-        block([0., 0.11, -0.49], [0.78, 0.032, 0.035], leather);
-        assert_eq!(vertices.len(), Self::PACKED_VERTICES);
-        vertices
     }
 }
 
@@ -1105,7 +1080,7 @@ mod tests {
 
     #[test]
     fn socket_offsets_round_once_before_the_face_extents() {
-        let body = Walker::template();
+        let (body, _) = Walker::templates();
         // Blocks 1 and 3: hand .39 + .15. Block 8: torso .51 + .33.
         // Subtract the half-body origin, then half the local block height.
         // Faces 5 and 4 start at vertices 30 (bottom) and 24 (top).

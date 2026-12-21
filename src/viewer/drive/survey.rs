@@ -26,6 +26,70 @@ fn live_river(name: &str, hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf
 }
 
 #[test]
+#[ignore = "built-in live valley and parked terrace; requires a wgpu adapter"]
+fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
+    use crate::viewer::BuiltinScene::{Terrace, Valley};
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    let mut parked = None;
+    let mut scene = None;
+    for line in include_str!("../../../tests/traces/live-valley.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none());
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        if matches!(shot, 3 | 6) {
+            assert_eq!(f.view.scene, Some(Terrace));
+            assert_eq!(f.view.cutaway, Some("bakery"));
+            assert_eq!(f.world.unwrap().environment.minute(), 1020);
+            continue;
+        }
+        let t = f.traffic.unwrap();
+        let s = f.view.regions.unwrap();
+        assert_eq!(f.view.scene, Some(Valley));
+        assert!(f.view.playing && s.ready && s.covered);
+        assert!(!s.pins.is_empty() && s.pins.iter().all(|key| s.resident.contains(key)));
+        let at = t.agents[0].position.unwrap();
+        if shot == 1 {
+            assert_eq!(t.agents.len(), 6);
+            continue;
+        }
+        let fit = f.view.roads.unwrap().last_refit.as_ref().unwrap();
+        assert_eq!(fit.door, crate::Side::South);
+        let state = (
+            t.tick,
+            at,
+            s.resident.clone(),
+            s.pins.clone(),
+            s.published,
+            s.evicted,
+        );
+        let v = &driver.viewer;
+        let pixels = v
+            .renderer
+            .png_base64(&v.surface.as_ref().unwrap().0.output)
+            .unwrap();
+        if matches!(shot, 2 | 5) {
+            let now = state.0;
+            if let Some((tick, before, _, _, _, _)) = parked.replace(state) {
+                assert_eq!(now, tick + 18);
+                assert_ne!(before, at);
+            }
+            scene = Some(pixels);
+        } else {
+            assert_eq!(parked.as_ref(), Some(&state));
+            assert!(
+                scene.as_ref() == Some(&pixels),
+                "wrong or stale scene after return"
+            );
+        }
+    }
+    assert_eq!(shot, 7);
+}
+
+#[test]
 #[ignore = "streamed delivery and rendered carriers; requires a wgpu adapter"]
 fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
     let (mut driver, recipe, path) = live_river("grain", 60);

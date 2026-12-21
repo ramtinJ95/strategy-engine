@@ -131,6 +131,10 @@ impl Playback {
         self.started.is_some()
     }
 
+    pub fn play(&mut self, ui: &Ui, tick: u64) {
+        self.started = Some((self.now(ui), tick));
+    }
+
     pub fn pause(&mut self) {
         self.started = None;
     }
@@ -361,7 +365,7 @@ impl Playback {
                     });
                 }
             }
-            Trial::Traffic(t) => self.traffic_status(ui, t),
+            Trial::Traffic(t) => self.traffic_status(ui, t, false),
         }
         if let Some(flow) = dispatch {
             editor.error = editor
@@ -442,13 +446,14 @@ impl Playback {
         }
     }
 
-    pub fn traffic_status(&self, ui: &mut Ui, t: &crate::traffic::Traffic) {
+    pub fn traffic_status(&self, ui: &mut Ui, t: &crate::traffic::Traffic, preview: bool) {
         let tick = t.tick;
         let c = t.census();
         let label = match t.status {
             TrafficStatus::Complete => "Complete",
             TrafficStatus::Shortage => "Out of stock",
             TrafficStatus::Stalled => "Stalled",
+            TrafficStatus::Running if preview => "Held for preview",
             TrafficStatus::Running if self.playing() => "Running",
             TrafficStatus::Running => "Paused",
         };
@@ -559,7 +564,11 @@ impl Playback {
                     self.step(target, tick, 1, recording);
                     ui.ctx().request_repaint();
                 } else if moving && enabled && (toggle || play) {
-                    self.started = self.started.is_none().then(|| (self.now(ui), tick));
+                    if self.playing() {
+                        self.pause();
+                    } else {
+                        self.play(ui, tick);
+                    }
                 }
             });
         });

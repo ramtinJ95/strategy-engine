@@ -17,11 +17,43 @@ bin=target/debug/strategy-engine
 "$bin" --viewer
 ```
 
-This opens the market road. Drag a building, rotate it with **R** or cancel
-a drag with **Esc**. Pan with **WASD**, orbit with **Q/E**, scroll to zoom
-and press **Home** to return. For a walk, open `"$bin" --viewer scenes/courtyard.json`,
+This launches **Live valley** with region streaming and the bread delivery
+already running. **Terrace** parks the valley and opens the market road.
+Drag a building, rotate it with **R** or cancel a drag with **Esc**.
+Choose **Live valley** to resume at the same tick, not to catch up elapsed
+time. Pan with **WASD**, orbit with **Q/E**, scroll to zoom and press **Home**
+to return. For a walk, open `"$bin" --viewer scenes/courtyard.json`,
 select **bakery → To mill** and press **P** to play or pause. **N** steps
 one tick. See the [controls](../README.md#compare-a-hand-drawn-road).
+
+### Switch scenes during a delivery
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-valley.jsonl > target/live-valley.jsonl
+jq -se '[.[] | select(.png_base64)] |
+  length == 7 and .[0].playing and (.[0].regions.pins | length) > 0 and
+  .[1].roads.last_refit.door == "south" and .[2].cutaway == "bakery" and
+  .[1].traffic == .[3].traffic and .[1].regions == .[3].regions and
+  .[1].roads == .[3].roads and .[4].traffic.tick == .[3].traffic.tick + 18' target/live-valley.jsonl
+```
+
+The trace switches by button, then by `{"op":"scene","scene":"terrace"}`
+and `{"op":"scene","scene":"valley"}`. The reply’s `scene` names the active
+view. Wait for **settle** before switching away from a pending valley edit.
+Only the built-in pair has this switch; explicit maps, packages and slots
+still open on their own.
+
+The native viewer bakes the bundled `scenes/river.jsonl` with navigation.
+Only the immutable package is cached, never session edits. Its directory
+is `strategy-engine/river-<key>` under the user cache (`XDG_CACHE_HOME`,
+otherwise LocalAppData, macOS Library/Caches or ~/.cache). The key covers
+the recipe and build inputs. A damaged or incompatible package triggers
+a fresh bake behind the loading panel. Unused older builds are collected
+on launch; a running viewer keeps its package until it closes.
+
+Tests and `--drive` use fresh temporary directories. To measure a cold and
+warm launch of the driver, set `STRATEGY_DRIVE_CACHE` to an empty absolute
+directory for both runs. The driver never defaults to the desktop cache.
 
 ### Replay a layout in the viewer
 
@@ -220,6 +252,44 @@ Open [river](../scenes/river.jsonl) and follow the spring east. The
 ```sh
 cat scenes/river.jsonl tests/traces/river.jsonl | "$bin" |
   jq -c 'select(.result=="water") | [.at,.depth,.current,.wetness,.discharge_lps]'
+```
+
+#### Preview the valley without replacing the settlement
+
+On a resident river (including a reopened map), drag or type a land seed,
+peak, half-pass, runoff and spillway release. **Preview valley** solves the
+combined draft in the background. A rejected fit names the obstruction or
+drainage problem. Pan or zoom the preview, then **Cancel** (Esc) or
+**Commit valley**. Preview pauses play; committing a terrain change ends
+the trial. **Undo valley** restores the last committed inputs; **Reset
+valley** restores the opening inputs. Both check the *current* sites and
+roads. **Reset layout** instead discards all edits. Baked surveys don't
+offer these controls.
+
+Scene JSONL and headless sessions can apply both inputs in one command,
+without requiring an intermediate river to fit:
+
+```json
+{"op":"terrain","relief":{"seed":111,"side":384,"peak":13,"half_pass":10},"hydrology":{"runoff_mm_day":25,"spillway":{"id":1,"at":[48,-40],"release_lps":1600}}}
+```
+
+In `--drive`, `{"op":"stage_valley","seed":111,"peak":13,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
+sets the same draft as the sidebar. Omit a field to keep its draft value.
+Click **Preview valley**, then `settle` and check `editor_error` and `valley.phase`.
+The committed `world`, `valley.draft` and original generation `recipe` are
+separate. Use `settle` after undo or reset, too.
+**Copy map JSON** returns the clipboard text on that action, without the
+trial. The [trace](../tests/traces/valley-preview.jsonl) uses the default
+window size: cancel the first preview, commit the second, copy it, then
+change the release again, undo and reset.
+
+```sh
+"$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
+jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
+  .[4].valley.phase == "preview" and .[4].world.relief.seed == 73 and
+  [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450]' target/valley.jsonl
+jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.json
+"$bin" --viewer target/plan.json  # seed 111, 13 m peak, 25 mm/day runoff, 1600 L/s
 ```
 
 #### Where the river goes

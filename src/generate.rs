@@ -1,6 +1,7 @@
 //! Settlement recipes. Output is an ordinary plan, not a second
 //! world representation. Regeneration is always an explicit whole-map edit.
 use crate::{Archetype, Command, Landmark, Prop, Session, Side, Site, Terrace, World};
+use glam::{DVec2, IVec2};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,21 @@ impl Landscape {
             Self::Town | Self::Highlands => (240, 64),
             Self::Hillside | Self::Meadow | Self::Street => (28, 10),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Siting {
+    #[default]
+    Pass,
+    /// Seek a dry mill street on a calm bank; fall back to the pass if none fits.
+    Riverside,
+}
+
+impl Siting {
+    fn is_pass(&self) -> bool {
+        *self == Self::Pass
     }
 }
 
@@ -52,6 +68,8 @@ pub struct Recipe {
     /// 0..10, or 0..64 in towns and highlands (per 384 m square for large bakes).
     #[schemars(range(max = 64))]
     pub rocks: u8,
+    #[serde(skip_serializing_if = "Siting::is_pass")]
+    pub siting: Siting,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hydrology: Option<crate::Hydrology>,
     /// Optional Highlands curtain: end, watchtower, end, as in the wall command.
@@ -80,6 +98,7 @@ impl Default for Recipe {
             forest: false,
             roadside: 0,
             rocks: 6,
+            siting: Siting::Pass,
             hydrology: None,
             wall: None,
             gate: false,
@@ -199,6 +218,122 @@ impl Site {
     }
 }
 
+// Local +X is the mill door normal; +Z is the wheel end. Keep the
+// four plots and their street in this frame, including on the dry pass.
+#[derive(Clone, Copy)]
+struct Street {
+    center: IVec2,
+    right: IVec2,
+    doors: [Side; 2],
+}
+
+impl crate::Bench {
+    // The pinned street is part of the bake, even when closed. Its endpoints
+    // determine the same grade without regenerating the river on a live edit.
+    fn along([a, b]: [IVec2; 2]) -> Self {
+        let margin = if a.x == b.x {
+            IVec2::new(10, 1)
+        } else {
+            IVec2::new(1, 10)
+        };
+        Self {
+            min: (a.min(b) - margin).to_array(),
+            max: (a.max(b) + margin).to_array(),
+        }
+    }
+}
+
+impl Street {
+    const HALF_LENGTH: i32 = 10;
+
+    fn at(self, x: i32, z: i32) -> IVec2 {
+        self.center + self.right * x + self.right.perp() * z
+    }
+
+    fn ends(self) -> [IVec2; 2] {
+        [-Self::HALF_LENGTH, Self::HALF_LENGTH].map(|z| self.at(0, z))
+    }
+
+    fn bench(self) -> crate::Bench {
+        crate::Bench::along(self.ends())
+    }
+
+    // Measure the cut to the street datum, including one untouched dry
+    // ring. A steep cut or water on that ring rules out this orientation.
+    fn mean_square_cut(self, field: &crate::terrain::Field) -> Option<f64> {
+        let bench = self.bench();
+        if !bench.fits(field.plan) {
+            return None;
+        }
+        let mut cut = 0.;
+        let mut count = 0.;
+        for z in bench.min[1] - 1..=bench.max[1] + 1 {
+            for x in bench.min[0] - 1..=bench.max[0] + 1 {
+                let (h, w) = field.grid.sample(DVec2::new(x.into(), z.into()));
+                if w?.depth > 0. || h.abs() > 3. {
+                    return None;
+                }
+                cut += f64::from(h).powi(2);
+                count += 1.;
+            }
+        }
+        Some(cut / count)
+    }
+
+    fn riverside(world: &World) -> Option<Self> {
+        let field = world.relief.as_ref()?;
+        let grid = &field.grid;
+        let mut best = None;
+        let mut cost = f64::INFINITY;
+        // The seeded lattice gives a stable ordering, including equal scores.
+        // Look along the wheel axis from the first wet sample on each bank.
+        for (i, sample) in grid.water.as_ref()?.iter().enumerate() {
+            if sample.depth <= 0. || sample.current.length() < 0.1 {
+                continue;
+            }
+            let p = grid.vertex(i);
+            let head = f64::from(p.y + sample.depth);
+            if !(-0.75..=0.).contains(&head) {
+                continue;
+            }
+            let water = IVec2::new(p.x as i32, p.z as i32);
+            let mut calm = None;
+            for (right, doors) in [
+                (IVec2::X, [Side::West, Side::East]),
+                (IVec2::Y, [Side::North, Side::South]),
+                (-IVec2::X, [Side::East, Side::West]),
+                (-IVec2::Y, [Side::South, Side::North]),
+            ] {
+                // The mill is at (-5, 6). Put the first wet sample 7 m
+                // along its wheel axis, two metres beyond the level edge.
+                let center = water + right * 5 - right.perp() * 13;
+                let street = Self {
+                    center,
+                    right,
+                    doors,
+                };
+                let Some(cut) = street.mean_square_cut(field) else {
+                    continue;
+                };
+                if !*calm.get_or_insert_with(|| {
+                    world
+                        .calm_reach((water - 5).to_array(), (water + 5).to_array())
+                        .is_ok_and(|r| r.wet_samples >= 12 && r.first_over_limit.is_none())
+                }) {
+                    break;
+                }
+                // Prefer less grading and less lift from the reach.
+                let score = cut + head * head;
+                if score < cost {
+                    cost = score;
+                    best = Some(street);
+                }
+            }
+        }
+        best
+    }
+}
+
 impl Recipe {
     pub(crate) fn bake_only(side: u16) -> bool {
         matches!(side, 768 | 1536 | 3072)
@@ -228,6 +363,18 @@ impl Recipe {
                     .any(|v| v.unsigned_abs() + 2 > u32::from(self.side) / 2)
         }) {
             return Err("wall must fit inside a 96, 192 or 384 m Highlands map".into());
+        }
+        if self.siting == Siting::Riverside
+            && (self.hydrology.is_none() || self.homes < 2 || Self::bake_only(self.side))
+        {
+            return Err(
+                "riverside needs hydrology and at least two plots on resident relief".into(),
+            );
+        }
+        // Wall points are pass coordinates. The bank street moves with the
+        // river, so a recipe wall would stand away from the street it guards.
+        if self.wall.is_some() && self.siting == Siting::Riverside {
+            return Err("a recipe wall follows the pass street, not a riverside bench".into());
         }
         if self.landscape != Landscape::Highlands && self.side != crate::Relief::default_side() {
             return Err("only highlands support changing terrain side".into());
@@ -270,30 +417,74 @@ impl Recipe {
         }
     }
 
+    pub(crate) fn baked_bench(self, pass: &[DVec2]) -> Option<crate::Bench> {
+        // A river without a suitable bench has the original through road.
+        let [a, b] = pass else { return None };
+        let extent = (*a - *b).abs();
+        if self.siting != Siting::Riverside
+            || a.round() != *a
+            || b.round() != *b
+            || extent.min_element() != 0.
+            || extent.max_element() != f64::from(2 * Street::HALF_LENGTH)
+        {
+            return None;
+        }
+        let bench = crate::Bench::along([a.as_ivec2(), b.as_ivec2()]);
+        bench.fits(self.highland_relief()).then_some(bench)
+    }
+
     pub(crate) fn pass(self, session: &mut Session) -> Result<(), String> {
         let half = f64::from(self.side) / 2.;
         // Leave a straight crossing beyond the last frontage for the
         // outer line, without changing the existing single-wall recipes.
         let end = if self.outer_wall.is_some() { 18. } else { 13. };
+        let bank = (self.siting == Siting::Riverside)
+            .then(|| Street::riverside(&session.world))
+            .flatten();
+        let (street, points) = if let Some(street) = bank {
+            session
+                .world
+                .relief
+                .as_mut()
+                .unwrap()
+                .grade(street.bench())?;
+            (
+                street,
+                street.ends().map(|p| p.as_dvec2().to_array()).to_vec(),
+            )
+        } else {
+            // Dry recipes and rivers without a suitable bench keep the pass.
+            (
+                Street {
+                    center: IVec2::ZERO,
+                    right: IVec2::X,
+                    doors: [Side::West, Side::East],
+                },
+                vec![
+                    [1., -half],
+                    [-1., -29.],
+                    [0., -end],
+                    [0., end],
+                    [1., 30.],
+                    [-1., half],
+                ],
+            )
+        };
         session.execute(Command::Road {
             id: "pass".into(),
             level: None,
-            points: vec![
-                [1., -half],
-                [-1., -29.],
-                [0., -end],
-                [0., end],
-                [1., 30.],
-                [-1., half],
-            ],
+            points,
         })?;
         for i in 0..self.homes {
             let east = i % 2 == 0;
-            let z = [-6., 6., 6., -6.][i as usize];
+            let z = [-6, 6, 6, -6][i as usize];
             let mut plot = Site::new(
-                [if east { 5. } else { -5. }, z],
+                street
+                    .at(if east { 5 } else { -5 }, z)
+                    .as_dvec2()
+                    .to_array(),
                 [5., 5.],
-                Some(if east { Side::West } else { Side::East }),
+                Some(street.doors[usize::from(!east)]),
             );
             plot.door_angle = Some(90.);
             let seed = Stream::new(self.seed, u32::from(i) + 1).next();
@@ -573,7 +764,10 @@ impl Recipe {
                         return false;
                     }
                     if let Some(field) = &world.relief
-                        && !site.on_slope(prop, &field.grid, |p| field.height(p))
+                        && (field
+                            .bench
+                            .is_some_and(|b| b.bounds().expanded(3.).overlaps(site.setback()))
+                            || !site.on_slope(prop, &field.grid, |p| field.height(p)))
                     {
                         return false;
                     }

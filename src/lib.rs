@@ -33,7 +33,7 @@ pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
-pub use generate::{Landscape, Recipe};
+pub use generate::{Landscape, Recipe, Siting};
 pub use geometry::{Doorway, Hit, SupportGroup, SupportSlot, SupportState};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
@@ -47,7 +47,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, CalmReach, Crossing, Fill, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
+    Bank, Bench, CalmReach, Crossing, Fill, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
     SpanOrientation, Spillway, Support, Terrace, Water,
 };
 use traffic::{Flow, Traffic};
@@ -86,6 +86,11 @@ pub enum Command {
     /// Replace the authored spillway and runoff on an existing relief.
     Hydrology {
         plan: Hydrology,
+    },
+    /// Validate new relief and drainage together, without fitting either intermediate river.
+    Terrain {
+        relief: Relief,
+        hydrology: Hydrology,
     },
     /// Slide the terrace flight along its edge to this x coordinate.
     MoveStairs {
@@ -436,6 +441,9 @@ pub struct Plan {
     pub spans: BTreeMap<String, Span>,
     pub terrace: Option<Terrace>,
     pub relief: Option<Relief>,
+    /// A dry, level building terrace cut after drainage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bench: Option<Bench>,
     /// Retained dry approaches on native relief. At most 16 non-touching rectangles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 16))]
@@ -856,11 +864,7 @@ impl World {
             if self.bank_at(points[0]).is_some() {
                 return Err("native road cannot lie on a span bank".into());
             }
-        } else if self
-            .relief
-            .as_ref()
-            .is_some_and(|f| f.plan.blocks_road(&points))
-        {
+        } else if self.relief.as_ref().is_some_and(|f| f.blocks_road(&points)) {
             return Err("road would enter an ungraded relief band".into());
         }
         if let Some(site) = self
@@ -1120,7 +1124,7 @@ impl World {
         if self.spans.values().any(|r| r.conflicts(site)) {
             return Err("site too close to a span edge, crossing or stairs".into());
         }
-        if self.relief.as_ref().is_some_and(|f| f.plan.conflicts(site)) {
+        if self.relief.as_ref().is_some_and(|f| f.conflicts(site)) {
             return Err("rigid plots require level ground outside the relief bands".into());
         }
         if self
@@ -1223,7 +1227,7 @@ impl Session {
         let warm_dusk = self.emission.as_ref().is_some_and(|e| e.warm_dusk);
         frame.prepare(self.world.environment.sample(warm_dusk));
         match &self.trial {
-            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), false),
+            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), render::Load::Empty),
             Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),
             None => {}
         }
@@ -1287,11 +1291,24 @@ impl Session {
         }
         let replace_map = matches!(
             command,
-            Command::Map { .. } | Command::Reset {} | Command::Relief { .. }
+            Command::Map { .. }
+                | Command::Reset {}
+                | Command::Relief { .. }
+                | Command::Terrain { .. }
         );
         // Borrow returned data from self.world directly so this mutable
         // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
+        if let Command::Hydrology { plan }
+        | Command::Terrain {
+            hydrology: plan, ..
+        } = &command
+            && world
+                .hydrology
+                .is_some_and(|h| h.spillway.id != plan.spillway.id)
+        {
+            return Err("spillway id does not match the current control".into());
+        }
         match command {
             Command::Generate { recipe } => {
                 world.replace_layout(recipe.build()?)?;
@@ -1310,8 +1327,14 @@ impl Session {
                 next.world.spans = terrain::Spans::new(plan.spans, plan.terrace)?;
                 next.world.auto_roads = plan.auto_roads;
                 if let Some(relief) = plan.relief {
-                    next.world
-                        .set_terrain_with_fills(relief, plan.hydrology, plan.fills)?;
+                    next.world.set_terrain_with_fills(
+                        relief,
+                        plan.hydrology,
+                        plan.fills,
+                        plan.bench,
+                    )?;
+                } else if plan.bench.is_some() {
+                    return Err("a bench requires relief".into());
                 } else if !plan.fills.is_empty() {
                     return Err("retained fill requires dry relief".into());
                 } else if plan.hydrology.is_some() {
@@ -1355,18 +1378,13 @@ impl Session {
                 return Ok(Reply::Applied);
             }
             Command::Relief { plan } => world.set_terrain(plan, world.hydrology)?,
+            Command::Terrain { relief, hydrology } => world.set_terrain(relief, Some(hydrology))?,
             Command::Hydrology { plan } => {
                 let relief = world
                     .relief
                     .as_ref()
                     .ok_or("hydrology requires relief")?
                     .plan;
-                if world
-                    .hydrology
-                    .is_some_and(|h| h.spillway.id != plan.spillway.id)
-                {
-                    return Err("spillway id does not match the current control".into());
-                }
                 world.set_terrain(relief, Some(plan))?;
             }
             Command::MoveStairs { x } => {
