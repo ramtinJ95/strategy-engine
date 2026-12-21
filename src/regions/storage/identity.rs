@@ -11,7 +11,17 @@ use serde::{Deserialize, Serialize};
 use std::{fs::File, io::Read, path::Path};
 
 tags!(Landscape { Hillside = 0, Meadow = 1, Street = 2, Town = 3, Highlands = 4 });
-record!(Recipe: seed, landscape, side, homes, trees, forest, roadside, rocks, hydrology);
+record!(Recipe: seed, landscape, side, homes, trees, forest, roadside, rocks, hydrology, siting);
+
+impl Canonical for crate::Siting {
+    fn feed(&self, out: &mut Section) {
+        // Keep pre-bank recipe and navigation identities unchanged.
+        match self {
+            Self::Pass => {}
+            Self::Riverside => "riverside.v1".feed(out),
+        }
+    }
+}
 
 pub(crate) fn recipe_id(recipe: Recipe) -> String {
     let mut section = Section::new("recipe");

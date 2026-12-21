@@ -162,6 +162,7 @@ mod tests {
             plan,
             grid: grid.into(),
             fills: Vec::new(),
+            bench: None,
             base: None,
         }
     }

@@ -32,7 +32,7 @@ pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
-pub use generate::{Landscape, Recipe};
+pub use generate::{Landscape, Recipe, Siting};
 pub use geometry::{Doorway, Hit, SupportGroup, SupportSlot, SupportState};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
@@ -46,7 +46,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, CalmReach, Crossing, Fill, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
+    Bank, Bench, CalmReach, Crossing, Fill, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
     SpanOrientation, Spillway, Support, Terrace, Water,
 };
 use traffic::{Flow, Traffic};
@@ -410,6 +410,9 @@ pub struct Plan {
     pub spans: BTreeMap<String, Span>,
     pub terrace: Option<Terrace>,
     pub relief: Option<Relief>,
+    /// A dry, level building terrace cut after drainage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bench: Option<Bench>,
     /// Retained dry approaches on native relief. At most 16 non-touching rectangles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 16))]
@@ -822,11 +825,7 @@ impl World {
             if self.bank_at(points[0]).is_some() {
                 return Err("native road cannot lie on a span bank".into());
             }
-        } else if self
-            .relief
-            .as_ref()
-            .is_some_and(|f| f.plan.blocks_road(&points))
-        {
+        } else if self.relief.as_ref().is_some_and(|f| f.blocks_road(&points)) {
             return Err("road would enter an ungraded relief band".into());
         }
         if self
@@ -1006,7 +1005,7 @@ impl World {
         if self.spans.values().any(|r| r.conflicts(site)) {
             return Err("site too close to a span edge, crossing or stairs".into());
         }
-        if self.relief.as_ref().is_some_and(|f| f.plan.conflicts(site)) {
+        if self.relief.as_ref().is_some_and(|f| f.conflicts(site)) {
             return Err("rigid plots require level ground outside the relief bands".into());
         }
         if self
@@ -1185,8 +1184,14 @@ impl Session {
                 next.world.spans = terrain::Spans::new(plan.spans, plan.terrace)?;
                 next.world.auto_roads = plan.auto_roads;
                 if let Some(relief) = plan.relief {
-                    next.world
-                        .set_terrain_with_fills(relief, plan.hydrology, plan.fills)?;
+                    next.world.set_terrain_with_fills(
+                        relief,
+                        plan.hydrology,
+                        plan.fills,
+                        plan.bench,
+                    )?;
+                } else if plan.bench.is_some() {
+                    return Err("a bench requires relief".into());
                 } else if !plan.fills.is_empty() {
                     return Err("retained fill requires dry relief".into());
                 } else if plan.hydrology.is_some() {
