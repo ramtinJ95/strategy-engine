@@ -242,6 +242,8 @@ A grade link can also reach the [plan terrace](testing.md#walk-from-a-terrace-on
 at a declared flush north face. The deck owns the shared edge. Moving the
 stairs into the landing fails without stopping the delivery. Other bases
 still need more than 0.5 m of separation. A rim cannot yet meet relief.
+A single [141 m diagonal road](testing.md#walk-a-hill-road) can cross
+both dry ridges. The walker and a reloaded traffic lane arrive on tick 4,462.
 
 A [resident river](testing.md#follow-a-spillway-downstream) cuts
 below the hills. [Lake bays](../scenes/river-lake.jsonl) share the level
@@ -276,9 +278,12 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Pin the inclusive `<= EPS` merge boundary in `Routing::between_with` with two route cuts exactly 10 nm apart (#137)
 - [ ] Make `native_road_compares_close_cuts_to_the_last_retained_waypoint` fail on its own when a cut is kept for being far from either neighbour; only `route_merges_cuts_exactly_ten_nanometres_apart` catches that today
 - [ ] Remove or test the `p.level == q.level` guard in the `between_with` merge loop: stair and grade landings are at least 2 m apart, so no committed route reaches it
-- [ ] Test a 2,049-cell hill-road window (3 × 683) and the paint budget at exactly 4,096 and 4,097 triangles
+- [ ] Test the hill-road paint budget at exactly 4,096 and 4,097 triangles
 - [ ] Wire `Navigation::native_road()` when a navigation version carries native roads or supports streamed motion
-- [ ] Raise the 2,048-cell paint window before larger maps
+- [x] [Count swept cells instead of the bounding box](testing.md#walk-a-hill-road) for diagonal hill roads; test the 2,048/2,049 boundary and a 3 × 683 strip (#176)
+- [ ] Make the row oracle in `native_road_rows_match_a_separating_axis_over_the_entire_box` use the same open boundary as `road_rows`, or comment why closed is safe (202 of 200,000 fuzzed strokes at width 1 - 2e-8 on integer 45 degree strokes disagree harmlessly)
+- [ ] Comment why the `expect` in `road_rows` is unreachable (1e-8 padding against about 2e-12 rounding at 10 km) and add a work counter so painting the old full box instead of the rows fails a test (mutation G9 is caught only by cost)
+- [ ] Check the 2,048-cell and 4,096-triangle limits on longer routes before moving hill roads to larger maps
 - [ ] Carry a road over water between sloping banks
 - [x] [Find a dry crest](testing.md#find-a-dry-crest) and its uninterrupted cover on generated relief (#95)
 - [x] Resolve [overlap owners and complete landing pairs](testing.md#deliver-across-a-level-rim) for walking from the same crossing data as the graph (#117)

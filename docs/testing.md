@@ -1841,19 +1841,35 @@ stairs or a native leg needs no such profile. Replay
 waypoints plus two indoor points arrive at tick **4,045**, unchanged
 after adding a remote hill road or a spur.
 
-**How far can one stroke reach?** The first paint budget counts the
-entire axis-aligned box, including empty corners. On each axis subtract
-`floor(min − width/2)` from `ceil(max + width/2)`. The product must not
-exceed **2,048** one-metre cells (4,096 terrain facets). The second
-budget limits actual clipped paint to **4,096 triangles**.
+**How far can one stroke reach?** Replay the
+[diagonal hill road](../scenes/diagonal-hill-road.jsonl):
 
-For example, on dry flat ground outside the field, a 1.3 m road from
-[100.65, 100.65] to [144.35, 144.35] spans 61.8 m at 45° and fits
-45 × 45 cells. Adding 1 mm to both end coordinates needs 46 × 46 and
-fails the window check. Along X from 100.65, the paint budget instead
-allows 679 m at Z = 100 or 508 m at Z = 100.5, but not another whole
-metre. These depend on grid alignment, not just length. Replay
-`cargo test --locked --test relief native_road_window` for both limits.
+```sh
+target/release/strategy-engine < scenes/diagonal-hill-road.jsonl |
+  jq -c 'select(.position) | [.result,.tick,.position,.status,.distance]'
+cargo test --locked --test relief native_road_window
+```
+
+The 1.2 m road runs from [−50, −50] to [50, 50]. The walk climbs the
+west and east ridges (centre heights 2.0658 m at tick 1,000 and 1.8777 m
+at tick 3,462). Expect 148.719677 m door to door, still moving at tick
+4,461 and arrived at **4,462**. Widening to 1.3 m fails the slope test.
+
+Only **504 cells** need testing, not all 10,404 in the 102 × 102 box.
+In each one-metre row, count the columns reached by the swept square,
+including its corners, even where the rounded paint misses. The count is
+conservative: when a grid-aligned edge lies within 10 nm of a grid line,
+the padding can include a whole extra row or column. It never extends
+beyond the old box: `floor(min − width/2)` to `ceil(max + width/2)` on each axis.
+The total must fit **2,048 cells** (4,096 terrain facets) before clipping.
+Actual paint still has a separate **4,096 triangle** limit.
+Older builds refuse a `map` plan containing a stroke that fits only under
+the swept rule, consistent with the exact-build policy for saves.
+
+On flat ground at 45°, a 1.3 m road from [100.65, 100.65] now reaches
+[144.351, 144.351] despite the 46 × 46 box. Along X from 100.65 the
+paint limit still allows 679 m at Z = 100 or 508 m at Z = 100.5, but
+not another whole metre. A 3 × 683 strip fails the cell check first.
 
 ### Compare the ridge and flat walks
 
