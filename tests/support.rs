@@ -177,6 +177,22 @@ fn perch(top: f32) -> String {
 }
 
 #[test]
+fn a_catcher_before_the_removed_slot_still_stops_the_beam() {
+    let mut blocks: Vec<Value> = serde_json::from_str(RIG).unwrap();
+    // Last in the file, first among the roots. Its top is at 1 m.
+    blocks.push(json!({
+        "group":{"id":"a","root":true,"parents":[]},
+        "center":[0.5,0.5,-2],"size":[0.25,1,0.25]
+    }));
+    let mut s = rig(&Value::Array(blocks).to_string());
+    let edit = remove(&mut s, "post");
+    assert_eq!(
+        edit["settled"]["state"],
+        json!({"status":"settled","center":[0.,1.25,-2.],"on":"a"})
+    );
+}
+
+#[test]
 fn highest_contact_then_stable_id_and_no_wake() {
     refused(
         &mut rig(&perch(2.75)),
