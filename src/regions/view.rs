@@ -73,6 +73,12 @@ pub(crate) struct Live {
     pub error: Option<String>,
 }
 
+impl AsMut<Cache> for Live {
+    fn as_mut(&mut self) -> &mut Cache {
+        &mut self.cache
+    }
+}
+
 impl Live {
     pub fn new(mut cache: Cache) -> Self {
         cache.navigation_enabled = cache.worker.navigation.is_some();
@@ -102,6 +108,21 @@ impl Live {
             },
             error: None,
         }
+    }
+
+    /// This session on baked land. Each session edit is taken again through
+    /// the same finish as when it was made, so the drawn roads, the routes
+    /// and the menus agree on the new land.
+    pub fn on_land(&self, land: super::Land, renderer: Option<&Renderer>) -> Result<Self, String> {
+        let mut next = self
+            .cache
+            .on_land(land, renderer, Self::new, |live, edit| {
+                let result = live.cache.request_live(edit)?.recv();
+                live.finish(result.map_err(|e| e.to_string())?);
+                live.error.take().map_or(Ok(()), Err)
+            })?;
+        next.clear_feedback();
+        Ok(next)
     }
 
     pub fn new_site_id(&self) -> String {

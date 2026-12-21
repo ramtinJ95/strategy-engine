@@ -141,12 +141,12 @@ impl Survey {
             Err(mpsc::RecvTimeoutError::Disconnected) => Err("Valley worker stopped".into()),
         };
         let current = Inputs::of(self.live.cache.land.expect("river land"));
-        let next = land.and_then(|land| self.live.cache.on_land(land, Some(renderer)));
+        let next = land.and_then(|land| self.live.on_land(land, Some(renderer)));
         let valley = self.valley.as_mut().unwrap();
         valley.state = State::Idle;
         match next {
             Ok(cache) => {
-                let previous = self.take_live(Live::new(cache));
+                let previous = self.take_live(cache);
                 let valley = self.valley.as_mut().unwrap();
                 match action {
                     Solve::Preview => {

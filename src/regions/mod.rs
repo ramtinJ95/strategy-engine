@@ -631,6 +631,12 @@ impl Stream {
     }
 }
 
+impl AsMut<Cache> for Cache {
+    fn as_mut(&mut self) -> &mut Cache {
+        self
+    }
+}
+
 impl Cache {
     pub(crate) fn open(path: &Path, renderer: Option<&Renderer>) -> Result<Self, String> {
         let (store, header) = storage::Store::open(path).map_err(|e| e.to_string())?;
@@ -922,7 +928,12 @@ impl Cache {
         renderer: Option<&Renderer>,
     ) -> Result<(), String> {
         let land = self.bake_land(relief, hydrology)?()?;
-        *self = self.on_land(land, renderer)?;
+        *self = self.on_land(
+            land,
+            renderer,
+            |cache| cache,
+            |cache, edit| cache.execute(edit, None).map(drop),
+        )?;
         Ok(())
     }
 
@@ -958,22 +969,36 @@ impl Cache {
         })
     }
 
-    /// This session on baked land: its edits taken again in order, its
-    /// clock and view kept, its trial ended. Fails if any edit no longer fits.
-    pub(crate) fn on_land(&self, land: Land, renderer: Option<&Renderer>) -> Result<Self, String> {
+    /// This session on baked land: its view and clock kept, its trial
+    /// ended, and its edits taken again in order by `take`, the way the
+    /// session finishes any edit. Fails if any edit no longer fits.
+    pub(crate) fn on_land<S: AsMut<Self>>(
+        &self,
+        land: Land,
+        renderer: Option<&Renderer>,
+        session: impl FnOnce(Self) -> S,
+        mut take: impl FnMut(&mut S, Action) -> Result<(), String>,
+    ) -> Result<S, String> {
         let mut next = Self::open(&land.0.0.join("regions.sqlite"), renderer)?;
         next.scratch = Some(land.0);
         next.navigation_enabled = true;
-        for (n, edit) in self.edits.iter().enumerate() {
-            let edit = edit.replay().expect("only replayable edits are kept");
-            next.execute(edit, None)
-                .map_err(|e| format!("session edit {} no longer fits: {e}", n + 1))?;
-        }
         if let Some(at) = self.focus {
             let pins = self.pins.iter().copied().collect();
             next.focus(at, pins, Area::around(at, [DVec2::ZERO; 2]))?;
         }
         next.environment = self.environment;
+        let mut next = session(next);
+        for (n, edit) in self.edits.iter().enumerate() {
+            let edit = edit.replay().expect("only replayable edits are kept");
+            take(&mut next, edit)
+                .and_then(|()| {
+                    // A route check that strands a building keeps no edit.
+                    (next.as_mut().edits.len() == n + 1)
+                        .then_some(())
+                        .ok_or_else(|| "it would leave a building without a road".to_owned())
+                })
+                .map_err(|e| format!("session edit {} no longer fits: {e}", n + 1))?;
+        }
         Ok(next)
     }
 

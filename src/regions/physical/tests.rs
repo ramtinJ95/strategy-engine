@@ -1123,4 +1123,26 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
     run(&mut s, edge).unwrap();
     let narrowed = s.execute(terrain(74, 10, 14.)).unwrap_err();
     assert!(narrowed.contains("ungraded"), "{narrowed}");
+    // The viewer takes the edits again through its own finish: the closed
+    // lane stays closed, so the Roads menu offers to reopen it.
+    let mut live = crate::regions::view::Live::new(s.cache);
+    let close = json!({"op":"road_closure","id":"lane","action":"close"});
+    live.execute(serde_json::from_value(close).unwrap())
+        .unwrap();
+    live.stage(std::time::Instant::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    let Action::Terrain { relief, hydrology } = terrain(74, 12, 13.) else {
+        unreachable!()
+    };
+    let land = live.cache.bake_land(relief, hydrology).unwrap()().unwrap();
+    let mut live = live.on_land(land, None).unwrap();
+    assert_eq!(live.roads.closed_road.as_deref(), Some("lane"));
+    assert!(live.roads.lines.contains_key("edge"));
+    let reopen = json!({"op":"road_closure","id":"lane","action":"open"});
+    live.execute(serde_json::from_value(reopen).unwrap())
+        .unwrap();
+    live.stage(std::time::Instant::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(live.error, None);
+    assert_eq!(live.roads.closed_road, None);
 }
