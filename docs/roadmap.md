@@ -1,44 +1,48 @@
 # Engine roadmap
 
 **Current focus: Milestone A — Playable Riverside Valley.**
-We start building the game in [docs/design.md](design.md) (*A siege on the river*) as soon as **a streamed riverside valley** looks painterly and readable in the default viewer, supports a working river crossing with walls/gates, placement previews, structural breaches, integrated day/night/weather/audio, worker reassignment, live valley save/reload, and hot-reloaded Luau gameplay scripts.
+We start building [*A siege on the river*](design.md) when we can **shape, play and reopen one streamed valley** in the default viewer. The valley must read as a painted miniature and be reshaped in place, with light, water, weather and live controls to match. It must also carry real deliveries through gate closures, breaches, worker reassignment and live Luau rule changes.
 
-**Why this reset:** Earlier work built strong headless foundations (3 km region streaming, off-camera cross-region routing/traffic, save slots/checkpoints, 8,192-walker stress tests), but left the game visually bare (61 lines of JSON assets, procedural 64×64 noise tiles, flat orthographic lighting, block walkers, no bridge over water, no walls/gates, no visible rain or integrated night lamps, and no live Luau scripts). Milestone A brings every game-blocking capability together in the default viewer; non-blocking scale/caves/shipping certification move to Milestone B.
+**First playable view:** With roofs on, follow the road from a busy mill yard across a stone arch, up the terraces to a defended gate. Zoom in to see the wheel turn and a carrier take the steps. Pull back, move a building and watch the lane reconnect. The edited street is the one the carrier walks.
 
 | Milestone | Status | Goal |
 | --- | --- | --- |
-| **A1. Visual quality & asset pipeline** | **Not started** | Replace block placeholders and flat lighting with a real painterly 3D look and authoring pipeline |
-| **A2. Streamed river valley, bridge & placement controls** | **In progress** | Active multi-km streaming, natural river reach, walkable bridge over water, placement previews, and clickable controls |
-| **A3. Integrated day/night, weather & audio** | **Foundations only** | Real night lamps, visible rain/wind, and shelter/river audio in the default viewer (retire `--*-fixture` flags) |
+| **A1. Visual quality & asset pipeline** | **Foundations only** | Painted 3D architecture, market yards, seasonal foliage and moving water, readable from the whole gorge to one doorstep |
+| **A2. Streamed river valley, bridge & placement controls** | **In progress** | Play and edit a terraced river town with walkable crossings, generated lanes, field overlays and vegetation tools |
+| **A3. Integrated day/night, weather & audio** | **Foundations only** | Tune the clock, light, atmosphere and ambient life live; follow a lamplit route through rain by sight and sound |
 | **A4. Living settlement, breaches & reassignment** | **Foundations only** | Reassign working carriers (precursor to mustering the levy) and support breachable/collapsible structures |
 | **A5. Live valley save/reload & Luau scripting** | **Foundations only** | Save/reload a live valley session and run hot-reloaded delivery dispatch in strict Luau |
 | **B. Scale, caves & shipping hardening** | **Deferred** | Generated caves, 16k-inhabitant scale gates, crash-safe regrowth/migration saves, hardware VRAM certification |
 
 **Build order:**
-1. **Live play on the streamed valley** (first A2 item). Resident play and streamed regions are still separate modes, and every other Milestone A item is meant to run on the streamed valley, so this lands first.
-2. **A1 pipeline items** run in parallel: they touch the renderer, not the simulation. Keep renderer changes in one sequence of PRs.
-3. A3, A4, A5 and the rest of A2 build on step 1.
+1. **Extend streamed play** (first A2 item). Start from #234’s cross-seam delivery, bringing resident editing and production into the streamed viewer rather than building another stand-alone trial.
+2. **Build the A1 mill frontage in parallel** in one sequence of renderer and art PRs. Start with a roof, working yard, wheel, bank and water at settlement zoom. Judge them together before expanding the kit.
+3. **Connect that frontage to the upper gate** with A2 roads, steps and a bridge. Extend the editor, A3, A4 and A5 on that same streamed delivery route.
 
 ---
 
 ## Milestone A — Playable Riverside Valley (Gate to start game dev)
 
+*Target: stone bridges and stairs connect a terraced market town around a waterfall and watermill.* Aim for that clarity, detail and control in our own landscape.
+
 ### A1. Visual quality & asset pipeline
 
-**Today:** `assets/` holds only two small JSON files (`buildings.json`, `finishes.json`, 61 lines total). Surfaces come from procedural 64×64 noise tiles in `src/render/atlas.rs`, buildings are three axis-aligned box recipes (`house`, `store`, `mill`), walkers are stacked solid boxes, and `settlement.wgsl` uses flat orthographic Lambert shading with a single hard shadow sample.
+**Today:** Three building recipes, static roof landmarks, procedural 64×64 tiles and box walkers are still stand-ins. #235 softened shadows away from contact and added highlight roll-off (the basin capture contrasts a sharp rim shadow with a softer high spout). That is a lighting foundation, not a finished street.
 
 **To build — pipeline** (engine work; verify by loading assets and inspecting captures):
-- [ ] **Art & asset pipeline:** Support authored painted texture atlases / material maps and reusable 3D modular parts (architectural pieces, roofs, timber/stone trim, props, foliage) instead of hardcoded box primitives and procedural 64×64 noise alone.
-- [ ] **Part reuse / instancing:** Share building and prop part geometry cleanly so adding visual detail stays fast and memory-light.
-- [ ] **Painterly settlement renderer:** Upgrade the default renderer for readability and depth — warm/cool sky hemisphere lighting, soft/contact shadows, ambient occlusion, tone mapping/color grading, animated water with reflections/shoreline blending, and ground cover (grass/verges/path wear) in the default pass.
+- [ ] **Painted, modular 3D kit:** Load painted atlases and material maps at [16 px/m](engine-direction.md#3-asset-construction-and-the-painted-surface). Fit shared, instanced parts to seeded plans: stone bases, timber bays, plaster, arched windows, chimneys and tiled roofs over rectangular, round and joined wings. Use the same parts for picking, shadows, shelter and support.
+- [ ] **Light and material depth:** Preserve clay, slate and pale masonry through sun, shade and mist. Combine linear HDR lighting, authored exposure, warm glow, indirect light and grounded shadows with reusable finish layers. Keep painted surfaces stable in motion.
+- [ ] **Live graphics controls:** Compare individual effects on the same street without reloading. Extend F4 to show their cost. VSync and optional 120 Hz interpolation must leave 60 Hz simulation, orders and cargo unchanged.
 
-**To build — look** (needs an art source and a human check against a reference):
-- [ ] **Distinctive settlement & defence kit:** Make **house, store, mill, and bakery** unmistakable from all four directions with roofs on (mill cap/yard, oven yard, loading canopy), and add core defensive pieces from [docs/design.md](design.md): **palisade/stone wall segments, closable gate, and watchtower**.
+**To build — look and motion:**
+- [ ] **Working street and defences:** Distinguish homes, watermill, bakery and store from four sides by silhouette and yard (wheel and grain landing, oven stacks, loading canopy). Frame the approach with palisades, stone walls, a closable gate and crenellated watchtowers.
+- [ ] **Inhabited ground:** Fit striped stalls, a fountain or well, signs, barrels, produce crates, woodpiles and flowers around clear doors and worn paths. Blend grassy verges into rock, leaf litter and layered broadleaf and conifer crowns. Show sapling, mature, bare and stump forms.
+- [ ] **Water in motion:** Show the bed through refracting shallows, deep blue-green pools and rippled reflections under the arch. Carry current over a curved lip to white impact foam. Feed a turning timber wheel through a raised millrace; its motion must agree with the water supply.
 - [ ] **Readable villagers & carts:** Replace solid-box walkers with readable stylized 3D villager/carrier silhouettes carrying visible loads (grain, flour, bread, timber, weapons).
 
-**Open owner decision:** where models and textures come from (hand-authored, an existing asset pack, or generated in code), which file formats the pipeline loads, and a reference image or scene for the painterly target. The pipeline items need only the formats; the look items wait on all three.
+**Still open:** how to source the art and which formats to load. The visual target is settled; the choice of tools must support the same painted scale across the kit.
 
-**Exit check:** Open the valley at settlement zoom with roofs on in the default viewer. Without labels, a person can immediately identify the mill, bakery, store, houses, walls, gate, and carriers, and the scene matches the painterly miniature tone in [docs/design.md](design.md).
+**Exit check:** Compare the overview and mill frontage with the same street in motion. With roofs on and labels off, identify the buildings, defences and carrier, trace the road uphill, then zoom to the wheel and back without losing the route.
 
 ---
 
@@ -48,12 +52,17 @@ We start building the game in [docs/design.md](design.md) (*A siege on the river
 
 **To build:**
 - [ ] **Streaming active in the playable valley:** Keep region streaming and actor-driven chunk pinning active from the start in the default viewer so camera pans and off-camera work operate seamlessly across region seams without reloading or losing connections.
-- [ ] **Natural river landform:** Eliminate long grid-aligned canal segments and flat impoundments so the river reads as a natural winding valley river with a calm settlement reach (≤ 0.15 m/m grade) for the bridge and mill.
-- [ ] **Walkable bridge over water:** Carry a road over flowing water between sloping banks with graded approaches (including across a region seam); route walkers and deliveries across the deck while querying flow beneath it.
+- [ ] **Watershed to gorge:** Replace grid-aligned channels and flat impoundments with winding tributaries, wooded slopes, exposed cliffs, falls and pools. Preserve a calm reach (≤ 0.15 m/m grade) for the crossing and mill, separate from the drops. Use the same hydrology for the millrace, visible flow and water queries.
+- [ ] **Walkable crossings and terraces:** Fit a timber span and a masonry arch to sloping banks. Connect paved landings, retaining walls, graded cart approaches and pedestrian stairs to the upper gate. Deliver across a deck spanning a region seam while querying flow beneath it.
 - [ ] **Placement preview & route feedback:** Preview a future building, wall, gate, or store in the viewer before committing, showing doorway connections, loaded access, and any route obstruction; cancelling leaves the live map unchanged.
-- [ ] **Interactive viewer controls:** Clickable UI in the default viewer to place/move/rotate buildings, draw or pin major roads, and close/reopen a bridge or gate during live play.
+- [ ] **Live layout:** Place, move, rotate, resize, change a site's role or leave a vacant plot. Toggle road connection separately, adjust widths, draw or pin major roads and refit only affected connectors. Report route status and close/reopen a bridge or gate during play.
 
-**Exit check:** In the default viewer on the streamed valley, preview and place a gate/store, watch carriers cross the bridge over the river, click to close the bridge/gate mid-delivery, verify carriers reroute or report blockage cleanly across seams, and reopen it to restore flow.
+**To build — valley editor:** Extend the existing viewer’s camera, site inspector and map export. Every control uses the same typed command and observable result in the UI and `--drive`.
+- [ ] **Scene and location controls:** Switch between kit comparisons, named valley views and free camera. Pan, orbit and zoom around the pointer with a collapsible inspector. Return to the live valley without restarting it.
+- [ ] **Seeded world editing:** Preview seed, relief, rainfall and landscape age; place vistas, old roads and former settlements. Inspect heatmaps and paint local inputs. Apply edits in order: land and drainage → sites and routes → ecology and wear. Undo, reset and export the plan separately from the play save.
+- [ ] **Seasonal planting and patches:** Preview four seasons, plant or prune individual trees and change their condition. Draw and restyle vegetation areas with visible boundaries, density and soft edges. Preserve road clearance, authored choices and tree identity across edits and streaming.
+
+**Exit check:** Edit the mill bank, inspect flow, draw a hedge and move a store. Reopen the exported plan and walk the regenerated lane. Close the crossing mid-delivery, observe a detour or explicit blockage across the seam, then reopen it to restore flow.
 
 ---
 
@@ -62,8 +71,9 @@ We start building the game in [docs/design.md](design.md) (*A siege on the river
 **Today:** Resident time-of-day progression (#109), open-roof halls (#190), manual weather presets (#194), and wind-driven rain probes (#222) exist, but rain has no visual particles, wind does not move trees/cloth/water, there is no environmental audio, and night lamps only exist behind an isolated `--emission-fixture` flag (#124) that cannot combine with `--wear-fixture` (#113).
 
 **To build:**
-- [ ] **Integrated night lighting:** Replace `--emission-fixture` with real doorway, window, hearth, and gate lamps in the default renderer (plus local point lights / warm glow) so the gate, queue, and river crossing are legible at night without selection outlines.
-- [ ] **Visible rain & unified wind:** Drive rain particles, slanted shelter cover, tree/foliage sway, smoke/cloth drift, and water ripples from one simulation environment state in the default renderer. Retire `--rain-fixture` and `--wear-fixture` into normal engine features (or remove unused fixtures).
+- [ ] **Time and weather panel:** Scrub the clock, set day length and tune sun/moon, sky, lamps, mist, clouds, rain, wind and sound independently. Toggle birds/bats and insects/particles without stopping weather.
+- [ ] **Integrated night lighting:** Replace `--emission-fixture` with window, hearth, street, bridge and gate lights that illuminate nearby walls, scatter through mist and reflect on wet stone. Keep the queue and approach readable outside the brightest pools.
+- [ ] **Rain, shelter and wind:** Drive grass, trees, garments, awnings, smoke and swells from one wind field. Slant rain with the gusts. Darken exposed stone, form puddles and rain rings, and keep sheltered ground dry even when the camera hides the roof. Retire `--rain-fixture` and `--wear-fixture`.
 - [ ] **Environmental audio:** Add river proximity sound and shelter-aware rain sound (muffled/dry under a roof, open outdoors) driven by the same environment state.
 
 **Exit check:** Replay the valley from afternoon through dusk into rainy night in the default viewer with no special CLI flags. Hear rain change under cover and river sound follow the camera, see wind and rain move coherently while the river flows downstream, and locate the gate, queue, and bridge at night by lamplight alone.
@@ -76,7 +86,7 @@ We start building the game in [docs/design.md](design.md) (*A siege on the river
 
 **To build:**
 - [ ] **Interrupt & reassign a working carrier:** Support reassigning an active carrier before pickup, in transit, and after hand-off (releasing reservations, tracking dropped/held cargo, and keeping the resident's identity across jobs).
-- [ ] **Structural damage & breaches (in the default world):** Integrate support-dependent damage into walls, palisades, gates, and buildings — removing or breaching a support drops only dependent parts, updates shelter/collision/sightlines, and updates or blocks affected routes (retiring `--support-fixture`).
+- [ ] **Structural damage & breaches:** Use real hinges and support links for props, buildings, walls and gates. Distinguish a cutaway from an opening or breach. Removing a support drops only dependent parts, updates collision, light, shelter and sightlines, and changes affected routes. Retire `--support-fixture`.
 - [ ] **Player-facing work & muster controls:** Expose pause/speed, clicking a worker/building to inspect stock/orders, and issuing a simple reassign/muster order in the default viewer.
 
 **Exit check:** Follow a grain carrier on the working street; pull them off the job mid-delivery in the viewer, verify stock and cargo ownership remain accurate, breach a wall/gate or roof support and confirm dependent parts drop and routes update live.
@@ -90,7 +100,7 @@ We start building the game in [docs/design.md](design.md) (*A siege on the river
 **Already working in local draft sessions (#180, #209); do not rebuild:** a versioned dispatch module checked by a strict type checker before load, a fixed instruction budget and a 1 MiB memory cap, a reference working-street script that matches the compiled Rust dispatcher, and an explicit **Apply** that switches between ticks, keeps the running rule and shows the reason when a script is rejected. The admitted grammar is small (scalar guards, comparisons and returns for the one rule that decides how many units a crew loads), and no save records which script ran.
 
 **To build:**
-- [ ] **Save & reload live valley state:** Save and reopen a running valley session (buildings, closures, damage, active deliveries, stock, weather/time, and active script state) from both the viewer and agent sessions so agents and players can iterate fast and safely.
+- [ ] **Save & reload live valley state:** Reopen the same seed and authored plan revision with live changes to buildings, roads, planting, closures and damage. Restore active deliveries, stock, weather/time and script state from the viewer or agent sessions without overwriting the source plan.
 - [ ] **Scripts in live valley play:** Select, edit and **Apply** a dispatch script during live play on the streamed valley in the default viewer, not only in a draft session opened on a `.luau` file.
 - [ ] **Applied script in saves:** Record the exact applied script with the save so a reload restores the same rule. Owner decision: how a published revision records its script.
 - [ ] **Grow the typed API only as needed:** Extend the versioned API and grammar as far as the exit check and the first game rules require, keeping fixed budgets and strict checking at load.
@@ -101,12 +111,12 @@ We start building the game in [docs/design.md](design.md) (*A siege on the river
 
 ### Milestone A — Final gate to start game development
 
-Run **one saved, seeded streamed riverside valley** in the default viewer (no fixture flags):
-1. Pan across the streamed landscape into the valley at settlement zoom with roofs on: river, bridge, mill, bakery, store, homes, walls, and gate look painterly and distinct.
-2. Preview a new gate/store, watch carriers deliver grain → flour → bread across the bridge as dusk falls into rainy night with hearths, gate lamps, wind, rain, and shelter/river audio.
-3. Click to close the gate/bridge, breach a support, and reassign a carrier mid-delivery; verify routes, stock, and cargo update cleanly.
-4. Edit and hot-reload the Luau dispatch script live, then save and reload the running valley mid-delivery and confirm state matches.
-5. Human review confirms the settlement looks good, reads clearly, and feels responsive to control.
+Run **one saved, seeded streamed riverside valley** in the default viewer (no fixture flags). Replay the controls with `--drive` and keep matching captures and command results.
+1. **Read the valley.** Start at settlement zoom, roofs on. Trace the mill → market → bridge → gate route without labels. Orbit, zoom to the working wheel and pull back to see the watershed. Judge both scales in human review.
+2. **Shape it.** Inspect a heatmap, draw and restyle a riverside patch, preview winter and return to leafy trees. Preview and place a gate or store. The lane reconnects without moving a pinned road or planting through the approach.
+3. **Play the edit.** Follow grain → flour → bread over the crossing as dusk turns to rainy night. Check hearths, gate lamps, wind, rain and shelter/river audio. Compare wet paving and water reflections independently at a fixed camera with F4 open. Resume and pan away and back while work continues.
+4. **Disrupt the route.** Close and reopen the crossing, breach a support and reassign a carrier mid-delivery. Verify routes, shelter, stock and cargo follow the visible changes.
+5. **Resume it.** Apply a live Luau dispatch edit and reload a mid-delivery save. Confirm the same edited bank, buildings, damage, rule, workers and goods. A human can still follow the delivery and operate the viewer responsively.
 
 Once this passes, **start building the game** (scouting, levy mustering, night sieges, combat, seasons, and economy in Luau).
 
@@ -125,7 +135,7 @@ These capabilities are **not** required to start prototyping the game in Milesto
 - [ ] **Generated caves / full vertical overlap:** Procedurally generated caverns beneath walkable ridges (beyond authored spans).
 - [ ] **Massive-scale stress gates:** 16,384-resident multi-km population certification and 8,192-walker Luau GC/allocation certification.
 - [ ] **Shipping persistence hardening:** Crash-interrupted atomic transaction recovery, long-term plant regrowth timers across unloaded regions, and versioned save-migration policy.
-- [ ] **Hardware performance certification:** Agree on reference PC & Steam Deck targets, measure real hardware VRAM (≤ 400 MiB target), p50/p99 frame times, and streaming stalls.
+- [ ] **Hardware performance certification:** Agree on a reference PC and measure real hardware VRAM (≤ 400 MiB target), p50/p99 frame times, and streaming stalls.
 
 ---
 
