@@ -963,6 +963,24 @@ fn journal_freezes_only_when_an_accepted_command_ends_the_trial() {
 }
 
 #[test]
+fn remove_support_cannot_change_a_recording_or_its_export() {
+    let queries = "{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n{\"op\":\"export_journal\"}\n";
+    let edit = json!({"op":"remove_support","site":"rig","slot":"post"});
+    let input = format!("{STREET}{}\n{queries}{edit}\n{queries}", orders());
+    let out = run("1", &input, 1);
+    let replies: Vec<_> = out.lines().rev().take(7).collect();
+    assert_eq!(replies[..3], replies[4..]);
+    assert!(replies[0].contains("\"trace\""));
+    assert!(replies[1].contains("\"combined\""));
+    assert!(replies[2].contains("\"sites\""));
+    let error: Value = serde_json::from_str(replies[3]).unwrap();
+    assert_eq!(
+        error["error"],
+        "remove_support requires an unrecorded support fixture"
+    );
+}
+
+#[test]
 fn journal_wire_marks_a_frozen_prefix_until_the_next_start() {
     let step = "{\"op\":\"step_census\",\"ticks\":1}\n";
     let export = "{\"op\":\"export_journal\"}\n";
