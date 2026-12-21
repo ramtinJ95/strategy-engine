@@ -1,7 +1,7 @@
 //! Peel off the bounded route before the tagged decoder buffers any fields.
 //! Forward all other fields once, even when the route precedes the op.
 use super::{Action, Change, Forecast, Probe, route_id};
-use crate::{Route, Waypoint};
+use crate::{Route, Waypoint, traffic};
 use serde::{
     Deserialize, Deserializer,
     de::{
@@ -134,6 +134,30 @@ enum Operation {
         width: f64,
         height: f64,
     },
+    Travel {
+        speed: f64,
+        width: f64,
+        height: f64,
+    },
+    Step {
+        ticks: u32,
+    },
+    Traffic {
+        flows: Vec<traffic::Flow>,
+    },
+    Convoy {
+        lane: usize,
+        action: traffic::Control,
+    },
+    Census {},
+    Resident {
+        id: usize,
+    },
+    LaneDistance {},
+    StepCensus {
+        ticks: u32,
+    },
+    ClearMotion {},
     Probe {
         query: Probe,
     },
@@ -149,7 +173,7 @@ impl<'de> Deserialize<'de> for Action {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let (op, route) = d.deserialize_map(Message)?;
         let op = op.map_err(D::Error::custom)?;
-        if route.is_some() && !matches!(op, Operation::Forecast { .. }) {
+        if route.is_some() && !matches!(op, Operation::Forecast { .. } | Operation::Travel { .. }) {
             return Err(D::Error::custom("unexpected route outside forecast"));
         }
         Ok(match op {
@@ -165,12 +189,32 @@ impl<'de> Deserialize<'de> for Action {
                 speed,
                 width,
                 height,
-            } => Self::Forecast(Forecast {
-                route: route.ok_or_else(|| D::Error::missing_field("route"))?,
+            }
+            | Operation::Travel {
                 speed,
                 width,
                 height,
-            }),
+            } => {
+                let request = Forecast {
+                    route: route.ok_or_else(|| D::Error::missing_field("route"))?,
+                    speed,
+                    width,
+                    height,
+                };
+                if matches!(op, Operation::Travel { .. }) {
+                    Self::Travel(request)
+                } else {
+                    Self::Forecast(request)
+                }
+            }
+            Operation::Step { ticks } => Self::Step { ticks },
+            Operation::Traffic { flows } => Self::Traffic { flows },
+            Operation::Convoy { lane, action } => Self::Convoy { lane, action },
+            Operation::Census {} => Self::Census {},
+            Operation::Resident { id } => Self::Resident { id },
+            Operation::LaneDistance {} => Self::LaneDistance {},
+            Operation::StepCensus { ticks } => Self::StepCensus { ticks },
+            Operation::ClearMotion {} => Self::ClearMotion {},
             Operation::Probe { query } => Self::Probe { query },
             Operation::Route { from, to } => Self::Route { from, to },
         })
@@ -341,11 +385,13 @@ mod tests {
     }
 
     #[test]
-    fn only_forecast_accepts_route_in_either_field_order() {
+    fn only_forecast_and_travel_accept_route_in_either_field_order() {
         for line in [
             r#"{"route":{"path":"plot1"},"op":"focus","at":[0,0]}"#,
             r#"{"op":"focus","at":[0,0],"route":{"path":"plot1"}}"#,
             r#"{"op":"pump","route":{"path":"plot1"}}"#,
+            r#"{"op":"step","ticks":1,"route":{"path":"plot1"}}"#,
+            r#"{"route":{"path":"plot1"},"op":"step","ticks":1}"#,
         ] {
             let err = serde_json::from_str::<Action>(line).unwrap_err();
             assert_eq!(err.to_string(), "unexpected route outside forecast");
@@ -371,5 +417,55 @@ mod tests {
             let err = serde_json::from_str::<Action>(line).unwrap_err();
             assert!(err.to_string().starts_with(reason), "{err}");
         }
+    }
+
+    fn check_envelope(op: &str, index: usize) {
+        let numeric = format!(r#"{{"op":{index}}}"#);
+        let err = serde_json::from_str::<Action>(&numeric).unwrap_err();
+        assert!(
+            err.to_string().contains("expected variant identifier"),
+            "{err}"
+        );
+
+        let long = format!(
+            r#"{{"op":"{op}","route":{{"points":[{}not_json"#,
+            "[1,2],".repeat(4097)
+        );
+        let err = serde_json::from_str::<Action>(&long).unwrap_err();
+        assert_eq!(Action::forecast_limit(&err), Some(Route::LIMIT), "{op}");
+
+        let duplicate = format!(r#"{{"op":"{op}","route":{{"path":"plot1"}},"route":not_json"#);
+        let err = serde_json::from_str::<Action>(&duplicate).unwrap_err();
+        assert!(
+            err.to_string().starts_with("duplicate field `route`"),
+            "{op}: {err}"
+        );
+    }
+
+    #[test]
+    fn solo_actions_use_the_bounded_envelope() {
+        check_envelope("travel", 9);
+        check_envelope("step", 10);
+        let travel =
+            r#"{"route":{"path":"plot1"},"op":"travel","speed":3,"width":0.3,"height":1.8}"#;
+        assert!(matches!(
+            serde_json::from_str(travel),
+            Ok(Action::Travel(_))
+        ));
+        assert!(matches!(
+            serde_json::from_str(r#"{"op":"step","ticks":7}"#),
+            Ok(Action::Step { ticks: 7 })
+        ));
+    }
+
+    #[test]
+    fn traffic_actions_use_the_bounded_envelope() {
+        check_envelope("traffic", 11);
+        check_envelope("convoy", 12);
+        check_envelope("census", 13);
+        check_envelope("resident", 14);
+        check_envelope("lane_distance", 15);
+        check_envelope("step_census", 16);
+        check_envelope("clear_motion", 17);
     }
 }
