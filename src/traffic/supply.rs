@@ -72,7 +72,7 @@ pub struct Request {
     #[serde(skip)]
     pub(super) target: usize,
     #[serde(skip)]
-    route: Lane,
+    pub(super) route: Lane,
 }
 
 #[cfg_attr(test, derive(PartialEq))]

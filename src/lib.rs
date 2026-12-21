@@ -1311,7 +1311,7 @@ impl Session {
                     );
                 };
                 if matches!(command, Command::TrackDistance {}) {
-                    t.track_distance()?;
+                    t.track_distance(self.closed_road.as_deref())?;
                 }
                 return t.surface_distance().map(Reply::SurfaceDistance);
             }

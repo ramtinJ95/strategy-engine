@@ -2,6 +2,9 @@
 use super::{engine, run, transcript};
 use serde_json::{Value, json};
 
+#[path = "closure/live.rs"]
+mod live;
+
 const TRACE: &str = include_str!("../traces/close-bridge.jsonl");
 const REMOVE: &str = r#"{"op":"remove","id":"bridge"}"#;
 const HOLD: &str = r#"{"op":"convoy","lane":0,"action":"hold"}"#;
@@ -38,6 +41,7 @@ fn refused(start: &str, command: &str, error: &str, follow: &str) {
     for cmd in follow.lines() {
         assert_eq!(actual.next(), expected.next(), "{cmd} after {command}");
     }
+    assert!(actual.next().is_none() && expected.next().is_none());
 }
 
 #[test]
@@ -355,21 +359,11 @@ fn road_closure_covers_both_lanes_solo_travel_candidates_and_avoid() {
 }
 
 #[test]
-fn road_closure_refuses_live_changes_and_closed_id_edits_atomically() {
+fn road_closure_refuses_solo_changes_and_closed_id_edits_atomically() {
     let delivery = delivery();
-    refused(
-        &delivery,
-        CLOSE,
-        "cannot change road closure while a trial is present",
-        READ,
-    );
     let closed = delivery.replacen('\n', &format!("\n{CLOSE}\n"), 1);
-    refused(
-        &closed,
-        OPEN,
-        "cannot change road closure while a trial is present",
-        READ,
-    );
+    refused(&closed, CLOSE, "road bridge is already closed", READ);
+    refused(&delivery, OPEN, "road bridge is not closed", READ);
     for cmd in [
         REMOVE,
         r#"{"op":"road","id":"bridge","points":[[-4,2],[4,2]]}"#,

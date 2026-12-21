@@ -1001,7 +1001,7 @@ Separate passing benchmarks are not a substitute.
   - [ ] [Show which lanes and cargo a candidate edit would strand and who has passed the fork](testing.md#check-which-carriers-have-passed-the-fork) (in review: #165)
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
   - [ ] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan
-  - [ ] Apply the closure to a live delivery: reroute carriers up to the fork, finish the old leg past it and refuse occupied destination moves until crews are home
+  - [ ] [Close a road during a delivery](testing.md#close-a-road-during-a-delivery) and refuse occupied destination moves until crews are home (implemented; verify the [split and return](../tests/agents/closure/live.rs) in review)
   - [ ] Agree how to persist closures before admitting them in recorded sessions, slots or checkpoints
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
   - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)
