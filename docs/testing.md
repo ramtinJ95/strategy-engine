@@ -52,13 +52,16 @@ jq -se '[.[] | select(.png_base64) | [.scene, .minute, .cutaway]] == [
   ["valley",1020,"plot3"], ["valley",1020,null], ["valley",720,null]]' target/live-controls.jsonl
 ```
 
-**F6**, **L**, the roof buttons and selection are one set of view controls.
-Both scenes run them through the same handler, and
-`{"op":"control","control":"set_time","minute":720}`, `"select"` or
-`"cutaway"` (`"id"`, or null to clear) reaches it from `--drive`. In the
-valley, click a building to select it. Each scene keeps its own clock and
-lifted roof while the other is shown; the reply's `minute` is the shown
-scene's.
+**F6**, **L**, the roof buttons, selection and **Focus** are one set of view
+controls. Both scenes run them through the same handler, and
+`{"op":"control","control":"set_time","minute":720}`, `"select"`,
+`"cutaway"` (`"id"`, or null to clear) or `"focus"` (`"id"`) reaches it
+from `--drive`. Focus centres the shown scene's own camera on the site; the
+reply's `camera.target` shows where it went. In the valley, click any site
+to select it. Both scenes show the selection in the same inspector: kind,
+centre, size, door, the stock held there and what its station is making.
+Each scene keeps its own clock and lifted roof while the other is shown; the
+reply's `minute` is the shown scene's.
 
 ### Finish the bread order with the camera away
 
@@ -135,13 +138,15 @@ before opening the PR. A click on a label alone doesn't prove it worked.
 
 Send one action per line. Start with `{"op":"observe"}` to find visible
 `labels`, then check `selected`, `editor_error` and the relevant world or
-trial fields in the replies.
+trial fields in the replies. Each input action replies with the frame
+after its effect lands, so captions and controls match the world.
 
 | Action | Use |
 | --- | --- |
-| `{"op":"click","label":"To mill"}` | Click a unique exact text label. |
+| `{"op":"click","label":"To mill"}` | Click the one control with this exact name: a button, toggle, row or clickable heading. Read-only text never matches, and a disabled control fails. A control clipped by its panel is scrolled into view first; one in a nested scroll area that is itself off view can fail. |
+| `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider with this name. It clamps to the slider's current range, so `0` or `100` picks an end. |
 | `{"op":"key","key":"P"}` | Tap a key. Add e.g. `"hold":30` for a sustained pan or orbit. |
-| `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels. Equal endpoints click. |
+| `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels: the scene, or text that isn't a control. Equal endpoints click. |
 | `{"op":"scroll","at":[680,325],"delta":180}` | Zoom over the scene or scroll the inspector. |
 | `{"op":"advance","frames":60}` | Run 1–1,200 display frames. Read the trial tick rather than assuming it advanced. |
 | `{"op":"settle"}` | On a package, wait for camera motion, prefetch and delivery setup. Playback keeps ticking if playing. |

@@ -247,8 +247,9 @@ fn camera(frame: &Value, target: [f64; 2], walkers: u64) {
 #[ignore = "offscreen 16,384-resident delivery and convoy; run in release with a wgpu adapter"]
 fn profile_delivery_from_town_and_the_lodge_road() {
     let dir = revision(PLAN);
-    let (town, samples) = record(&dir, TOWN, 1, 106, 1387, &[360, 12610]);
-    // P; advance; F6, Night, F6; advance; pause and 9 idle paints.
+    let (town, samples) = record(&dir, TOWN, 1, 108, 1393, &[360, 12610]);
+    // P; advance; F6, Night, F6; advance; pause and 9 idle paints. Each
+    // key and click paints once more after its input lands.
     // The prepared walker frame for the culled walkers changes on 42
     // of the final 340 advancing paints in town, all 340 on the road.
     // This depends on paths, cameras and ten ticks per paint, not frame time.
@@ -256,16 +257,16 @@ fn profile_delivery_from_town_and_the_lodge_road() {
         &samples,
         0,
         &[
-            (2, false),
+            (3, false),
             (36, true),
-            (7, false),
+            (9, false),
             (1225, true),
-            (11, false),
+            (12, false),
         ],
         42,
     );
-    let (road, samples) = record(&dir, ROAD, 13, 1093, 1435, &[12610]);
-    check_paints(&samples, 9210, &[(2, false), (340, true)], 340);
+    let (road, samples) = record(&dir, ROAD, 13, 1095, 1438, &[12610]);
+    check_paints(&samples, 9210, &[(3, false), (340, true)], 340);
 
     // Independent four-worker scenario, including the night order at 360.
     // Skip parsing the large traffic replies: only compare census and fingerprints.
