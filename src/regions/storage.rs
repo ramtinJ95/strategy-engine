@@ -19,7 +19,7 @@ use std::{
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-pub(super) const MAX_PARCEL: f64 = 5.;
+const MAX_BAKED_PARCEL: f64 = 5.;
 
 // Forest windows need the ground under the entire crown, even if a
 // neighbour isn't resident. 2.5 m max radius + 1 m body, rounded up.
@@ -220,9 +220,17 @@ fn write_package(
     }
 }
 
+// Session overlay. A refitted baked door still takes its angle from saves;
+// a new plot has no database row, and a vacancy masks an existing row.
+pub(super) enum Plot {
+    Edited(Site),
+    Placed(Site),
+    Vacant,
+}
+
 pub(super) struct Store {
     db: Connection,
-    pub(super) moved: BTreeMap<String, Site>,
+    pub(super) plots: BTreeMap<String, Plot>,
     side: i32,
     halo: i32,
     legacy: bool,
@@ -313,7 +321,7 @@ impl Store {
         Ok((
             Self {
                 db,
-                moved: BTreeMap::new(),
+                plots: BTreeMap::new(),
                 side: recipe.side.into(),
                 halo: halo(recipe),
                 legacy,
@@ -367,6 +375,7 @@ impl Store {
             coord,
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let count = count + self.placed(coord).count() as i64;
         if !valid || count > 308 {
             return Err("physical region exceeds site budget".into());
         }
@@ -447,11 +456,19 @@ impl Store {
         ))
     }
 
+    fn placed(&self, coord: Key) -> impl Iterator<Item = (&String, &Site)> {
+        self.plots.iter().filter_map(move |(id, plot)| match plot {
+            Plot::Placed(site) if owner(self.side, site.center) == coord => Some((id, site)),
+            _ => None,
+        })
+    }
+
     pub fn has_site(&self, id: &str) -> Result<bool> {
-        Ok(self
-            .db
-            .prepare_cached("SELECT 1 FROM sites WHERE id=?")?
-            .exists([id])?)
+        Ok(self.plots.contains_key(id)
+            || self
+                .db
+                .prepare_cached("SELECT 1 FROM sites WHERE id=?")?
+                .exists([id])?)
     }
 
     pub fn visit_sites(
@@ -470,11 +487,17 @@ impl Store {
             crate::validate_id(&id)?;
             crate::validate_site(&plan)?;
             if owner(self.side, plan.center) != coord
-                || plan.size.max_element() > MAX_PARCEL
+                || plan.size.max_element() > MAX_BAKED_PARCEL
                 || (plan.high_crown && self.halo < 4)
                 || plan.prop.is_some() == plan.door.is_some()
             {
                 return Err(format!("invalid baked site {id}").into());
+            }
+            match self.plots.get(&id) {
+                Some(Plot::Vacant) => continue,
+                Some(Plot::Edited(site)) => plan = site.clone(),
+                Some(Plot::Placed(_)) => return Err("duplicate session site".into()),
+                None => {}
             }
             if let Some(data) = row.get::<_, Option<String>>(2)? {
                 let edit: Change = serde_json::from_str(&data)?;
@@ -485,10 +508,10 @@ impl Store {
                     continue;
                 }
             }
-            if let Some(site) = self.moved.get(&id) {
-                plan.center = site.center;
-            }
             visit(id, plan)?;
+        }
+        for (id, site) in self.placed(coord) {
+            visit(id.clone(), site.clone())?;
         }
         Ok(())
     }
@@ -507,6 +530,9 @@ impl Store {
         let mut ids = BTreeSet::new();
         for change in &changes {
             let id = change.id();
+            if matches!(self.plots.get(id), Some(Plot::Vacant)) {
+                return Err(format!("{id} is vacant").into());
+            }
             if !ids.insert(id) {
                 return Err(format!("duplicate change for {id}").into());
             }
@@ -532,12 +558,15 @@ impl Store {
                 return Err(format!("cannot restore {id} over a road or approach").into());
             }
             if matches!(change, Change::Prop { removed: false, .. })
-                && self.moved.values().any(|plan| {
+                && self.plots.values().any(|plot| {
+                    let (Plot::Edited(plan) | Plot::Placed(plan)) = plot else {
+                        return false;
+                    };
                     plan.setback().crowds(site.setback())
                         || (site.high_crown && plan.setback().overlaps(site.crown_envelope()))
                 })
             {
-                return Err(format!("cannot restore {id} over a moved building").into());
+                return Err(format!("cannot restore {id} over a session building").into());
             }
             tx.execute(
                 "INSERT INTO saves VALUES(?,?) ON CONFLICT(id) DO UPDATE SET change=excluded.change",

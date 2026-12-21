@@ -91,6 +91,27 @@ impl Change {
     }
 }
 
+/// Apply only the specified changes, as a single session edit.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RefitSite {
+    pub id: String,
+    pub door: Option<crate::Side>,
+    /// Width (X) and depth (Z) in metres, 4..6 each.
+    pub size: Option<[f64; 2]>,
+    /// Fit a different shell; supply and production remain assigned by site ID.
+    pub role: Option<crate::Archetype>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RefittedSite {
+    pub id: String,
+    pub door: crate::Side,
+    pub size: [f64; 2],
+    pub shell: crate::Archetype,
+    pub production_changed: bool,
+}
+
 #[derive(Debug, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -120,6 +141,16 @@ pub enum Action {
     Forecast(Forecast),
     /// Prepare a complete solo walk before accepting its first tick.
     Travel(Forecast),
+    /// Fit a new 5 m building facing the closest road for this session.
+    PlaceSite {
+        id: String,
+        role: crate::Archetype,
+        center: [f64; 2],
+    },
+    VacateSite {
+        id: String,
+    },
+    RefitSite(RefitSite),
     /// Move an idle building within its owner region for this session.
     MoveSite {
         id: String,
@@ -267,6 +298,16 @@ pub enum Reply<'a> {
     Resident(traffic::Resident<'a>),
     LaneDistance(traffic::LaneDistance),
     Applied,
+    SitePlaced {
+        id: String,
+        role: crate::Archetype,
+        center: [f64; 2],
+    },
+    SiteVacated {
+        id: String,
+        center: [f64; 2],
+    },
+    SiteRefitted(RefittedSite),
     SiteMoved {
         id: String,
         center: [f64; 2],
@@ -529,18 +570,48 @@ impl Cache {
     fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
         match update {
             physical::Update::Delivery(p) => Reply::trial(&self.prepared.insert(p).trial),
-            physical::Update::Move {
+            physical::Update::Site {
                 navigation,
                 prepared,
                 id,
-                center,
+                change,
             } => {
-                let key = navigation.paths[&id].owner;
+                use physical::SiteChange;
+                let (key, reply) = match change {
+                    SiteChange::Vacate => {
+                        let previous =
+                            &self.worker.navigation.as_ref().expect("live layout").paths[&id];
+                        (
+                            previous.owner,
+                            Reply::SiteVacated {
+                                id,
+                                center: previous.center.to_array(),
+                            },
+                        )
+                    }
+                    SiteChange::Place(role, center) => (
+                        navigation.paths[&id].owner,
+                        Reply::SitePlaced { id, role, center },
+                    ),
+                    SiteChange::Move(center) => {
+                        (navigation.paths[&id].owner, Reply::SiteMoved { id, center })
+                    }
+                    SiteChange::Refit { door, size, shell } => (
+                        navigation.paths[&id].owner,
+                        Reply::SiteRefitted(RefittedSite {
+                            id,
+                            door,
+                            size,
+                            shell,
+                            production_changed: false,
+                        }),
+                    ),
+                };
                 self.worker.navigation = Some(navigation);
                 self.prepared = prepared;
                 self.retain(|k| *k != key);
                 self.layout += 1;
-                Reply::SiteMoved { id, center }
+                reply
             }
             physical::Update::Edit {
                 navigation,
@@ -620,7 +691,12 @@ impl Cache {
                 }
                 return self.start_trial(physical::Request::Solo(request));
             }
-            Action::MoveSite { .. } | Action::Road { .. } | Action::RoadClosure { .. } => {
+            Action::PlaceSite { .. }
+            | Action::RefitSite(_)
+            | Action::VacateSite { .. }
+            | Action::MoveSite { .. }
+            | Action::Road { .. }
+            | Action::RoadClosure { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()

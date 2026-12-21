@@ -24,7 +24,7 @@ impl Site {
 
 impl Model {
     // All braces lie in a vertical plane; the normal is a parcel axis.
-    fn brace(&mut self, a: Vec3, b: Vec3, n: Vec3, thickness: f32, paint: Paint) {
+    pub(super) fn brace(&mut self, a: Vec3, b: Vec3, n: Vec3, thickness: f32, paint: Paint) {
         let half = (b - a) * 0.5;
         let edge = n * (thickness * 0.5);
         self.oriented_block(a + half, half, edge, half.normalize().cross(edge), paint);
@@ -62,19 +62,17 @@ impl Model {
         }
     }
 
-    pub(super) fn mill_bays(
-        &mut self,
-        n: Vec3,
-        length: f32,
-        depth: f32,
-        wall: f32,
-        door: bool,
-        wheel_end: bool,
-    ) {
+    pub(super) fn loft_bays(&mut self, n: Vec3, length: f32, depth: f32, site: &Site) {
         let t = UP.cross(n);
         let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
         let base = n * (depth * 0.5);
-        let sill = 2.53;
+        let wall = site.wall_height.unwrap();
+        let door = n == site.jamb().0;
+        let sill = if door && site.loading_bay() {
+            3.15
+        } else {
+            2.53
+        };
         self.block(base + UP * sill, size(length + 0.22, 0.2, 0.24), TIMBER);
         let count = bays(length);
         let bay = length / count as f32;
@@ -85,7 +83,7 @@ impl Model {
             let hi = mid + UP * (wall - 0.25);
             self.block(lo - edge + UP * 0.05, size(0.16, 0.24, 0.34), OAK);
             if i == count / 2 {
-                if wheel_end {
+                if site.wheel_end() == Some(n) {
                     continue;
                 }
                 let h = wall - sill - 0.32;
@@ -105,7 +103,7 @@ impl Model {
                         IRON,
                     );
                 }
-                if door {
+                if door && site.watermill() {
                     self.ear_of_wheat(port + n * 0.124, n);
                 }
             } else {

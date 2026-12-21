@@ -325,6 +325,53 @@ jq -se 'all(.[]; .editor_error == null) and
    any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/bread.jsonl
 ```
 
+### Place or vacate during play
+
+On a navigation-baked settlement, choose **Place** and a house, store, mill,
+watermill or bakery. Click the centre of a free, dry, graded 5 m plot. The
+door faces the nearest road. The building and attachments must fit in one
+region, with room for a loaded approach and a route to another building.
+The session supports up to 16 buildings.
+
+**Vacate** removes a building and its approach. The last building and sites
+still referenced by the trial (including stock and pending orders) cannot
+be vacated. Choose **Place** and **Use plot4** to reuse the last vacancy at
+its actual centre with a new identity. After clearing a finished delivery,
+select the new site in a destination dropdown.
+
+The equivalent `--regions --navigation` operations are `vacate_site` with
+`id`, and `place_site` with a fresh `id`, `role` and `center`. The vacancy
+reply includes the centre. Neither command changes the source package.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-plots.jsonl > target/plots.jsonl
+```
+
+### Refit a standing building
+
+Choose **Refit → Refit plot3**, then **Door**, **Size** or **Shell**. Each
+choice applies immediately if the building is idle and the new footprint,
+attachments, loaded approach and routes fit. **Done** closes the controls.
+The centre and site ID stay fixed. Width and depth are world X and Z in
+metres (4–6 each); changing the door side does not swap them. Placing or
+refitting a store reserves the 1.5 m loading canopy on the door side.
+
+The shell is architectural. Stock, crew homes, requests and production
+stay with the site ID. A store shell does not turn a bread order into a
+storage job. In `--regions --navigation`, supply any one or more fields
+in a single edit; all must fit together:
+
+```json
+{"op":"refit_site","id":"plot3","door":"south","size":[4,4],"role":"store"}
+```
+
+The reply gives the fitted door, size and shell and reports
+`production_changed: false`. Replay the bread delivery during the refit:
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-refit.jsonl > target/refit.jsonl
+```
+
 ### Move a building during a streamed delivery
 
 Choose **Move → Move plot3**, then click the new centre on dry, graded

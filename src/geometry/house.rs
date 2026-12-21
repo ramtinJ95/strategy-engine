@@ -61,6 +61,15 @@ pub(super) fn bays(length: f32) -> u32 {
 }
 
 impl Site {
+    pub(crate) fn workshop(&self) -> bool {
+        self.watermill() || self.bakery() || self.loading_bay()
+    }
+
+    pub(crate) fn loading_bay(&self) -> bool {
+        self.construction
+            .is_some_and(|c| c.front_bay == Bay::Loading)
+    }
+
     pub(crate) fn bakery(&self) -> bool {
         self.construction
             .is_some_and(|c| c.archetype == crate::Archetype::Bakery)
@@ -164,15 +173,17 @@ impl Model {
                         flanks,
                     },
                 );
-                if wheel_end.is_some() || site.bakery() {
+                if site.workshop() {
                     m.stone_plinth(n, length, across, entrance.then_some(opening));
                 }
-                if let Some(end) = wheel_end {
-                    m.mill_bays(n, length, across, wall, entrance, n == end);
+                if wheel_end.is_some() || site.loading_bay() {
+                    m.loft_bays(n, length, across, site);
                 }
             }
             if let Some(end) = wheel_end {
                 m.waterwheel(end, width, depth, wall);
+            } else if site.loading_bay() {
+                m.loading_canopy(front, width, depth);
             }
         });
         let t = UP.cross(front);
@@ -235,7 +246,7 @@ impl Model {
                 m.shell_end = m.pieces.len();
             }
             if let Some(landmark) = site.landmark {
-                m.landmark(landmark, &frame, super::lantern_tile(site, tile));
+                m.landmark(landmark, &frame, site, tile);
             }
             if site.watermill() {
                 m.mill_roof(&frame, tile);
