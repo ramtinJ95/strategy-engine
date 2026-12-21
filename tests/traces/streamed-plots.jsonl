@@ -1,0 +1,34 @@
+{"op":"settle"}
+{"op":"click","label":"Deliver 2 grain"}
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":8}
+{"op":"click","label":"Vacate"}
+{"op":"click","label":"Vacate plot2"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Vacate"}
+{"op":"click","label":"Vacate plot4"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Place"}
+{"op":"click","label":"Place store"}
+{"op":"click","label":"Use plot4"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"advance","frames":220}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Clear"}
+{"op":"settle"}
+{"op":"click","label":"plot2"}
+{"op":"click","label":"site1"}
+{"op":"click","label":"Deliver 2 grain"}
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":18}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"advance","frames":220}
+{"op":"settle"}
+{"op":"capture"}

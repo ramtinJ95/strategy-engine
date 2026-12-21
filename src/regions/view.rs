@@ -9,9 +9,16 @@ use std::{
 };
 
 #[derive(Serialize)]
-pub(crate) struct SiteMove {
+pub(crate) struct SiteLocation {
     pub id: String,
     pub center: [f64; 2],
+}
+
+#[derive(Serialize)]
+pub(crate) struct Placement {
+    pub id: String,
+    pub center: [f64; 2],
+    pub role: crate::Archetype,
 }
 
 #[derive(Default, Serialize)]
@@ -20,7 +27,10 @@ pub(crate) struct Roads {
     pub draft: Option<Vec<[f64; 2]>>,
     pub closed_road: Option<String>,
     pub moving_site: Option<String>,
-    pub last_move: Option<SiteMove>,
+    pub placing: Option<crate::Archetype>,
+    pub vacancy: Option<SiteLocation>,
+    pub last_place: Option<Placement>,
+    pub last_move: Option<SiteLocation>,
     pub last_edit: Option<RoadClosure>,
     pub added: bool,
     pub edit_tick: Option<u64>,
@@ -54,6 +64,7 @@ pub(crate) struct Live {
     pending: Option<Receiver<LiveResult>>,
     publish_road: bool,
     pub roads: Roads,
+    pub entrances_changed: bool,
     pub error: Option<String>,
 }
 
@@ -70,6 +81,7 @@ impl Live {
             cache,
             pending: None,
             publish_road: false,
+            entrances_changed: false,
             roads: Roads {
                 lines,
                 ..Default::default()
@@ -111,6 +123,7 @@ impl Live {
         self.error = None;
         self.roads.last_edit = None;
         self.roads.last_move = None;
+        self.roads.last_place = None;
         self.roads.edit_tick = None;
         self.roads.added = false;
     }
@@ -125,6 +138,8 @@ impl Live {
         }
         match action {
             Action::Supply { .. }
+            | Action::PlaceSite { .. }
+            | Action::VacateSite { .. }
             | Action::MoveSite { .. }
             | Action::Road { .. }
             | Action::RoadClosure { .. } => {
@@ -202,30 +217,43 @@ impl Live {
                 return;
             }
         };
-        if let Reply::SiteMoved { id, center } = reply {
-            self.publish_road = true;
-            self.roads.last_move = Some(SiteMove { id, center });
-            self.roads.edit_tick = self.cache.delivery().map(|t| t.tick);
-            return;
-        }
         let added = matches!(reply, Reply::Road(_));
-        if let Reply::Road(report) | Reply::RoadClosure(report) = reply {
-            let nav = self
-                .cache
-                .worker
-                .navigation
-                .as_ref()
-                .expect("live navigation");
-            if added && report.stranded.is_empty() {
-                self.roads.lines = nav.layout();
-                self.roads.draft = None;
-                self.publish_road = true;
+        self.publish_road |= match reply {
+            Reply::SiteMoved { id, center } => {
+                self.roads.last_move = Some(SiteLocation { id, center });
+                self.roads.vacancy = None;
+                true
             }
-            self.roads.closed_road.clone_from(&nav.closed);
-            self.roads.added = added && report.stranded.is_empty();
-            self.roads.last_edit = Some(report);
-            self.roads.edit_tick = self.cache.delivery().map(|t| t.tick);
-        }
+            Reply::SiteVacated { id, center } => {
+                self.roads.vacancy = Some(SiteLocation { id, center });
+                self.entrances_changed = true;
+                true
+            }
+            Reply::SitePlaced { id, center, role } => {
+                self.roads.last_place = Some(Placement { id, center, role });
+                self.roads.vacancy = None;
+                self.entrances_changed = true;
+                true
+            }
+            Reply::Road(report) | Reply::RoadClosure(report) => {
+                let nav = self
+                    .cache
+                    .worker
+                    .navigation
+                    .as_ref()
+                    .expect("live navigation");
+                if added && report.stranded.is_empty() {
+                    self.roads.lines = nav.layout();
+                    self.roads.draft = None;
+                }
+                self.roads.closed_road.clone_from(&nav.closed);
+                self.roads.added = added && report.stranded.is_empty();
+                self.roads.last_edit = Some(report);
+                self.roads.added
+            }
+            _ => return,
+        };
+        self.roads.edit_tick = self.cache.delivery().map(|t| t.tick);
     }
 }
 

@@ -73,6 +73,16 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
         assert_eq!(resident.world.place("plot3".into(), site).is_ok(), accepted);
         assert_eq!(stream.execute(edit).is_ok(), accepted);
     }
+    stream
+        .execute(Action::VacateSite { id: "plot3".into() })
+        .unwrap();
+    let place = |at: DVec2| Action::PlaceSite {
+        id: "new_bakery".into(),
+        role: crate::Archetype::Bakery,
+        center: at.to_array(),
+    };
+    assert!(stream.execute(place(bakery.center - across * 6.)).is_err());
+    stream.execute(place(bakery.center)).unwrap();
     for (length, accepted) in [(12., false), (6., true)] {
         let road = json!({"op":"road","id":"spur","points":[center, center + across * length]});
         assert_eq!(
