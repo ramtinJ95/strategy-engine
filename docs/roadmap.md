@@ -30,7 +30,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident time) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (private slots for short resident delivery journals) | A reproducible test of the whole engine |
-| 7 | [Gameplay scripting](#7-gameplay-scripting) | Foundations only (local dispatch drafts) | Change game mechanics during play without recompiling the engine |
+| 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned (binding tests in review) | Change game mechanics during play without recompiling the engine |
 
 **Planned** means no implementation exists yet.
 **Foundations only** means individual capabilities work in isolation.
@@ -1020,6 +1020,8 @@ before changing saved forms.
 - [ ] Verify the Linux link and x86_64 NaN sign
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets ([DispatchV1 draft](testing.md#apply-a-local-dispatch-draft), pending review)
 - [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau ([one and four workers](../tests/luau_binding.rs), pending review)
+- [ ] Run the dispatcher under a sanitizer and complete the [full local verification pass](testing.md#what-we-verify-now) before merging
+- [ ] Keep the viewer responsive during Apply: the synchronous checker can block the UI thread for up to 10 seconds
 - [ ] Hot reload during play without recompiling; keep the old controller on type, load or budget failure
 - [ ] Replay and restore a delivery across a reload and match uninterrupted play
 - [ ] Meet tick-time, memory and allocation budgets with scripted controllers and 8,192 walkers

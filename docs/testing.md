@@ -6131,15 +6131,16 @@ cargo clippy --locked --offline --features luau-dispatch --all-targets -- -D war
 cargo build --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
 cargo test --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
 export STRATEGY_DISPATCH_CHECK="$PWD/tools/dispatch-check/target/debug/dispatch-check"
-cargo test --locked --offline --features luau-dispatch --lib -- dispatch::vm retry::scripted
+cargo test --locked --offline --features luau-dispatch --lib -- dispatch:: retry::scripted
 cargo test --locked --offline --features luau-dispatch --test luau_binding
 ```
 
 `mlua-sys =0.14.0` with `luau` builds `luau0-src 0.24.1+luau748`
 from Cargo, without JIT or a system install. The [checker](../tools/dispatch-check/)
 has its own workspace and lock: `luck_type_checker =0.7.0` embeds another
-VM for analysis. Never link it into the engine. Supply a trusted helper
-path. It checks one bounded, host-wrapped module on stdin against
+VM for analysis. Never link it into the engine. Supply a trusted helper:
+`STRATEGY_DISPATCH_CHECK must be an absolute path`. The engine never searches
+`PATH`. The helper checks one bounded, host-wrapped module on stdin against
 `DispatchV1`, with no filesystem resolver. The client requires a
 successful exit and the exact protocol-2 reply within ten seconds.
 Missing, mismatched, failed or slow helpers refuse the edit. The timeout
@@ -6211,12 +6212,15 @@ Expect `applied`, then tick 2,228: two grain delivered, one carrier active
 on lane 0 and one grain unclaimed. Apply is a draft-only stdin operation,
 not an ordinary command or a saved scene edit. `--viewer FILE.luau` and
 `--drive FILE.luau` use the same adjacent scene and **Apply dispatch**
-button. Apply pauses playback. A failed initial load stops startup; a
-rejected edit keeps the old controller and reports the reason. Expand
+button. Apply pauses playback. Without the feature, these viewer commands
+refuse with `selecting a .luau draft requires the luau-dispatch feature`.
+A failed initial load prints the reason to stderr and exits with status 1.
+A rejected edit keeps the old controller and reports the reason. Expand
 **Rejected script (rule kept)** for the rejected source.
 Changing the controller changes the supply fingerprint's initializer,
-not existing reservations, loads or tickets. The working-street byte
-comparison covers the ten pinned replies, not a scripted fingerprint.
+not existing reservations, loads or tickets. Drafts append two length-prefixed
+strings: `dispatch.v1` and the canonical host-wrapped module. The working-street
+byte comparison covers the ten pinned replies, not a scripted fingerprint.
 
 **DispatchV1.** A UTF-8 regular file (≤4,096 bytes) starts with `--!strict`.
 Write zero or more `if CONDITION then return VALUE end` lines and one
@@ -6233,15 +6237,39 @@ it is the last eligible one. Each crew sees earlier tentative claims.
 
 **Limits.** One owned interpreter per draft, no collection during play.
 The 1 MiB cap covers VM allocations from creation, not compiler, checker
-or native stacks. Stage the module under 1,024 Luau debug steps, then
-prewarm on a zero row. Allow 32 debug steps per call, including prewarm,
-and 1,024 decisions per tick including skips. Calls run serially before
-movement, not per walker. A warm successful call must make no positive
-VM allocation request. Formatting a refusal can allocate. Exceeding a
-runtime limit or returning an illegal load refuses the tick; the engine
-neither retries nor switches to Rust. A valid Apply can still fail later
-on a different row. [Rollback tests](../src/traffic/supply/retry/scripted.rs)
-inject faults after admission to reach otherwise forbidden VM errors.
+or native stacks. One step is one executed bytecode instruction, not a
+source line or a time limit. Optimization and debug levels are both 1.
+Module initialization gets 1,024 steps. Every call, including a zero-row
+prewarm, gets 32. For example, repeat `if delivered == 1 then return 2 end`
+before `return 1`: 30 guards pass prewarm; 31 hit `step budget`. Calls run
+serially before movement, not per walker: 1,024 per tick including skips.
+
+A successful warm call must make no positive VM allocation request. The
+[allocation tests](../src/traffic/supply/retry/scripted.rs) also count Rust
+allocations on the calling thread during inline wake, production and skip
+steps, not the four-thread pool path. Formatting a refusal can allocate.
+
+**Dispatch refusals.** A valid Apply can still fail on another row. The
+tick is refused without retry or fallback to Rust. The error starts with
+`crew N: ` (zero-based crew index), followed by one of these exact reasons:
+
+| Reason | Trigger |
+| --- | --- |
+| `expected one number` | Missing, extra or nonnumeric result |
+| `expected a u32 load` | Fraction, negative, nonfinite or out-of-range number |
+| `load exceeds stock, demand or crew capacity` | Too many units for this row |
+| `cannot skip the last eligible request` | Zero on the last eligible row |
+| `VM call` | Protected execution failed |
+| `step budget` | Instruction limit reached before return |
+| `dispatch call budget` | Attempted decision 1,025 in one tick |
+| `dispatch allocated` | Successful warm decision requested VM memory |
+| `VM memory` | VM allocation failed |
+| `VM stack` | Could not reserve the call's stack slots |
+
+Staging failures use the draft name instead of a crew index. `VM memory`
+includes exhaustion during load; `load` means compilation or loading failed
+without a VM allocation refusal. The rollback tests inject faults after
+admission to reach otherwise forbidden VM errors.
 
 ```sh
 cargo test --locked --offline --features luau-dispatch --test luau_binding -- --include-ignored --test-threads=1
