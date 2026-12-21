@@ -82,7 +82,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 
 ### A4. Living settlement, breaches & reassignment
 
-**Today:** Grain→flour→bread production, supply custody tracking (#77, #89, #103), loaded door clearance (#20), live road closures (#210), and an isolated `--support-fixture` rig with beam settlement and roof removal (#86, #185, #223) exist. Carriers cannot yet be reassigned mid-task, and real buildings/walls/gates do not yet take structural damage in the default viewer.
+**Today:** Grain→flour→bread production, supply custody tracking (#77, #89, #103), loaded door clearance (#20), live road closures (#210), and an isolated `--support-fixture` rig with beam settlement and roof removal (#86, #185, #223) exist. In resident sessions only (#244), a queued carrier can sit out a trip or, if alone on duty in their crew, switch to another request at home. F7 shows the release at source and any new reservation under the same resident ID. Streamed controls, in-transit and post-delivery orders, and structural damage to real buildings/walls/gates remain open.
 
 **To build:**
 - [ ] **Interrupt & reassign a working carrier:** Support reassigning an active carrier before pickup, in transit, and after hand-off (releasing reservations, tracking dropped/held cargo, and keeping the resident's identity across jobs).

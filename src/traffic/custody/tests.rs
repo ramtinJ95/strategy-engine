@@ -364,21 +364,114 @@ fn trace_is_advertised_but_requires_supply() {
     }
 }
 
+fn queued(count: u16, timber: u32, grain: u32) -> Session {
+    let mut s = Session::default();
+    let mut scene = include_str!("../../../scenes/supply.jsonl").lines();
+    s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
+        .unwrap();
+    let Command::Supply { mut plan } = serde_json::from_str(scene.next().unwrap()).unwrap() else {
+        unreachable!()
+    };
+    plan.crews[0].count = count;
+    plan.crews.push(crate::traffic::Crew {
+        home: "mill".into(),
+        count: 1,
+    });
+    plan.stock[0].units = timber;
+    plan.requests[0].units = timber;
+    plan.stock[1].units = grain;
+    plan.requests[1].units = grain;
+    s.execute(Command::Supply { plan }).unwrap();
+    s
+}
+
 #[test]
-fn released_unit_precedes_new_demand_for_that_request() {
-    let mut c = Custody::new(2, 2);
-    // Seed a returned ticket without introducing a live cancellation policy.
-    let first = c.issue(0);
-    c.reusable.push(first);
-    assert_eq!(c.issue(1).request, 1);
+fn reassign_before_pickup_keeps_the_carrier_and_delivers_both_orders() {
+    let mut s = queued(1, 2, 1);
+    let Reply::Reassigned(order) = s
+        .execute(Command::Reassign {
+            resident: 1,
+            request: Some(1),
+        })
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(order.released.request, 0);
+    let new = order.reserved.unwrap();
+    let t = trial(&mut s);
+    assert_eq!(t.resident(1).unwrap().to, "bakery");
+    let board = t.supply.as_ref().unwrap();
+    assert_eq!((board.stock[0].units, board.stock[2].units), (1, 0));
+    t.advance(3600).unwrap();
+    t.advance(3600).unwrap();
+    let trace = t.custody_trace(None, None).unwrap();
+    assert!(trace.active.is_empty());
+    assert!(
+        trace
+            .events
+            .iter()
+            .any(|e| e.event.stage == Delivered && e.event.ticket == new && e.event.resident == 1)
+    );
+    let plan = t.supply_plan().unwrap();
+    assert_eq!((plan.stock[1].units, plan.stock[3].units), (2, 1));
+}
+
+#[test]
+fn reassign_to_idle_releases_once_and_only_travelers_return() {
+    let mut s = queued(3, 3, 0);
+    let idle = Command::Reassign {
+        resident: 1,
+        request: None,
+    };
+    let Reply::Reassigned(order) = s.execute(idle.clone()).unwrap() else {
+        unreachable!()
+    };
+    assert!(s.execute(idle).is_err());
+    let t = trial(&mut s);
+    let trace = t.custody_trace(None, None).unwrap();
+    let row = trace.events.last().unwrap();
+    assert_eq!(row.event.stage, Released);
+    assert!(matches!(
+        (&row.previous, &row.next),
+        (Holder::Source, Holder::Source)
+    ));
+    assert_eq!(trace.requests[0].unclaimed, 1);
+    assert_eq!(t.supply.as_ref().unwrap().stock[0].units, 1);
+    t.advance(1).unwrap();
+    let trace = t.custody_trace(None, None).unwrap();
+    let retry = trace.active.iter().find(|r| r.event.resident == 3).unwrap();
     assert_eq!(
-        c.issue(0),
+        retry.event.ticket,
         Ticket {
             attempt: 2,
-            ..first
+            ..order.released
         }
     );
-    assert_eq!(c.issue(0), Ticket { unit: 1, ..first });
+    t.advance(700).unwrap();
+    assert!(t.resident(2).unwrap().returning);
+    assert_eq!(t.agents[1].state, State::Idle);
+}
+
+#[test]
+fn reassign_refuses_cargo_and_busy_crew_splits_before_releasing() {
+    let mut s = queued(2, 2, 2);
+    let before = s.traffic().unwrap().fingerprint(&s.world);
+    assert!(
+        s.execute(Command::Reassign {
+            resident: 0,
+            request: None
+        })
+        .is_err()
+    );
+    assert!(
+        s.execute(Command::Reassign {
+            resident: 1,
+            request: Some(1)
+        })
+        .is_err()
+    );
+    assert_eq!(s.traffic().unwrap().fingerprint(&s.world), before);
 }
 
 #[test]
@@ -386,7 +479,7 @@ fn full_roster_retries_use_the_preallocated_ticket_slots() {
     use crate::traffic::MAX_AGENTS;
 
     let mut c = Custody::new(MAX_AGENTS, 2);
-    // Seed returns in issue order. There is no live cancellation path yet.
+    // Seed returns in issue order.
     let tickets: Vec<_> = (0..MAX_AGENTS).map(|id| c.issue(id % 2)).collect();
     let before = ALLOCATIONS.get();
     c.reusable.extend_from_slice(&tickets);

@@ -171,6 +171,7 @@ pub(crate) fn effect(cmd: &Command) -> Effect {
         Convoy { .. }
         | Restock { .. }
         | Reorder { .. }
+        | Reassign { .. }
         | SetTime { .. }
         | SetWeather { .. }
         | TrackDistance {} => Effect::Order,
@@ -225,6 +226,7 @@ fn order(cmd: &Command) -> bool {
 pub(crate) fn replay_only(cmd: &Command) -> Option<&'static str> {
     match cmd {
         Command::TrackDistance {} => Some("checkpoint does not support track_distance"),
+        Command::Reassign { .. } => Some("checkpoint does not support reassign"),
         Command::SetTime { .. } => Some("checkpoint does not support set_time"),
         Command::SetWeather { .. } => Some("checkpoint does not support set_weather"),
         _ => None,
@@ -499,6 +501,7 @@ impl Session {
         let owned = match reply {
             Reply::Census(c) => Some(Reply::Census(c)),
             Reply::SurfaceDistance(d) => Some(Reply::SurfaceDistance(d)),
+            Reply::Reassigned(r) => Some(Reply::Reassigned(r)),
             Reply::Applied => Some(Reply::Applied),
             Reply::Traffic(_) => None,
             _ => unreachable!(),
