@@ -877,12 +877,12 @@ package without invalidating genuinely dry regions.
 - [x] Call `load_support_fixture` on a recording session in a test (reverting its `end_trial` to `trial = None` survives) (#151)
 - [x] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations` (#151)
 - [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
-- [ ] Record and replay a night `set_time` mid-trial, not only at tick zero (in review: #202)
+- [x] Record and replay a night `set_time` mid-trial, not only at tick zero (#202)
 - [x] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery) (#133)
 - [ ] Clarify the restore example: a `map` plan with unresolved road forms must be passed in its resolved shape
 - [ ] Provide a bare `Plan` read after layout edits; agents now have to extract the eight plan keys from `inspect`
 - [ ] Bound `JournalQuery.plan` while decoding, before allocating more than 1,024 objects or 4,096 road points within the 2 MiB line
-- [ ] Compare `journal_restore_checks_explicit_site_levels_before_assembly` with an independent control session, not the pre-reset live trace (in review: #202)
+- [x] Compare `journal_restore_checks_explicit_site_levels_before_assembly` with an independent control session, not the pre-reset live trace (#202)
 - [x] [Save a short delivery to a private slot and reopen it paused in a new process](testing.md#save-and-reopen-a-short-delivery) (#140)
 - [ ] Report writer contention instead of `unexpected slot sidecar` when saving revision 0 over an open slot
 - [ ] Handle `casea` and `caseA` on case-insensitive filesystems without self-contention or raw `File exists` errors
@@ -926,8 +926,9 @@ package without invalidating genuinely dry regions.
 - [x] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg (#198)
 - [x] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests (#198)
 - [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
-- [ ] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills) (in review: #189)
+- [x] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills) (#189)
 - [ ] Carry the environment phase in compact checkpoints so plans with `progression` can resume
+- [ ] Owner: after a journal has filled, `set_time` and `track_distance` are refused so the delivery stays saveable; carrying the clock in the checkpoint would remove the refusal. `set_weather` also needs the edited preset.
 - [ ] Diagnose a nested list in a compact journal instead of reporting `slot journal reordered exceeds 0 entries`
 - [ ] Owner: keep or remove the legacy slot readers that the exact-build CLI cannot reach?
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely

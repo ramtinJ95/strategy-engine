@@ -386,9 +386,10 @@ The second process exits 1 because it received errors.
 - `record:true` on `open_scenario` starts a [bounded journal](#replay-a-recorded-delivery-without-switching)
   for traffic or supply on the verified layout. When it fills, play can
   continue with [checkpoint saves](#save-after-the-full-journal-fills)
-  unless the plan uses `progression` or the trial uses `set_time` or
-  `track_distance`. In those cases the crossing command stops recording
-  without taking effect. Save a plain replay **before** the limit.
+  unless the plan uses `progression` or the trial uses `set_time`,
+  `set_weather` or `track_distance`. In those cases the crossing command
+  stops recording without taking effect. Save a plain replay **before**
+  the limit. Start the trial on the unedited scenario to keep it saveable.
   Bake-only surveys cannot record. In Rust, use `Scenario::play`.
 - `save_slot` writes `DIR/REVISION/saves/NAME.sqlite`. Use `expected_revision:0`
   for a new name. To update, first open or create that slot, then supply
@@ -466,16 +467,22 @@ for the refused plain save. That refusal consumes neither the slot name
 nor a revision. The reopened trial matches both steps and the fingerprint.
 
 - For a checkpointable delivery, the first **accepted** command beyond
-  256 orders, 256 clock stops or tick 11,889 retires the full journal.
+  256 orders, 256 KiB of orders, 256 clock stops or tick 11,889 retires
+  the full journal.
   The initializer and any single order must each fit 256 KiB. No snapshot
   or disk write happens during play. Standalone `--journal` still freezes
   its prefix.
 - Checkpoints cannot restore a changing environment phase. A plan with
   `progression` gets `checkpoint does not support progression`, even at
-  tick zero. Like trials with a recorded `set_time` or `track_distance`,
-  it needs plain replay. At the limit the next crossing command returns
+  tick zero. Like trials with a recorded `set_time`, `set_weather` or
+  `track_distance`, it needs plain replay. The crossing command returns
   `recording stopped: …; command not applied`. Neither kind of save works
   after that stop; reopen a saved prefix or start a new trial.
+- A trial started **after** a `set_time`, `set_weather` or other plan edit
+  that changed the verified layout is also replay-only and stops at the
+  same limits. The edit predates the journal, so neither save mode can
+  bind the trial to the original scenario (`journal plan mismatch`).
+  Reopen the scenario before starting a delivery you want to save.
 - Every explicit `checkpoint:true` save writes journal v2 and checkpoint
   v3 at the current cursor. The initial check binds the initializer.
   `folds.reordered` counts added demand per request; `folds.restocked`
@@ -488,8 +495,9 @@ nor a revision. The reopened trial matches both steps and the fingerprint.
 - A live trial that still has its prefix can also save a plain replay.
   Opening a compact base cannot recover that prefix: use another checkpoint
   or start a fresh trial. After retirement or opening a compact base,
-  `set_time` and `track_distance` are refused before changing the trial
-  so it can still be saved.
+  these orders are refused before changing the trial so it stays saveable:
+  `checkpoint does not support set_time`, `checkpoint does not support set_weather`
+  and `checkpoint does not support track_distance`.
 - The widest compact journal is 379,821 bytes: a 2,223-byte envelope
   including the checks and cursors, 262,144 initializer bytes, 256 u32
   counters at 11 bytes and 2,816 u128 counters at 40 bytes, less two final
