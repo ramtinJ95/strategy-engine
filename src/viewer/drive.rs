@@ -686,14 +686,16 @@ impl Driver {
                 data: None,
             },
         )])?;
-        // The scroll area moves on the pass after the request.
-        self.paint(vec![])?;
-        let widget = found(&self.controls, &self.labels)?;
-        if widget.shown() {
-            Ok(widget)
-        } else {
-            Err(format!("label not visible: {label}"))
+        // The scroll area settles a pass or two after the request. These
+        // passes keep the display clock, so nothing in the scene moves.
+        for _ in 0..3 {
+            self.paint(vec![])?;
+            let widget = found(&self.controls, &self.labels)?;
+            if widget.shown() {
+                return Ok(widget);
+            }
         }
+        Err(format!("label not visible: {label}"))
     }
 
     fn drag(&mut self, from: Pos2, to: Pos2) -> Result<(), String> {
