@@ -516,3 +516,31 @@ fn bind_refuses_unresolved_or_out_of_bounds_inputs() {
         "site h: site center must be within +/-10000 m and dimensions in 1..10000 m",
     );
 }
+
+fn assert_terrace_not_bound(plan: serde_json::Value) {
+    let (dir, scenario) = fixture(&plan.to_string());
+    let revision = dir.0.join("v1");
+    fs::write(
+        revision.join("extent.json"),
+        r#"{"version":1,"origin_m":[-48,-48],"regions":[2,2],"exterior":"flat-dry-v1"}"#,
+    )
+    .unwrap();
+    let before = snapshot(&revision);
+    let input = scenario.read_authored("v1").unwrap();
+    assert_eq!(input.bind().unwrap_err(), TERRACE);
+    assert_eq!(snapshot(&revision), before);
+}
+
+#[test]
+fn bind_refuses_the_whole_terrace_even_when_the_stairs_fit() {
+    for x in [5000, 0] {
+        assert_terrace_not_bound(terraced(x));
+    }
+}
+
+#[test]
+fn bind_refuses_a_terrace_before_scratch_map_errors() {
+    let mut plan = terraced(0);
+    plan["plan"]["sites"]["h"] = serde_json::json!({"center":[200,200],"size":[0,1]});
+    assert_terrace_not_bound(plan);
+}
