@@ -464,6 +464,16 @@ targets). It also checks 128 detours, the most that 256 orders can set
 with a hold before each diversion. Oversized blobs are refused before
 decoding. The journal limits still apply; this does not compact history.
 
+The default debug suite opens the same 8,192-walker Avenues checkpoint
+in separate one- and four-worker processes. At ticks 128 and 256 it
+compares full traffic replies and fingerprints with uninterrupted play.
+It checks each process's worker limit separately, not how many workers
+happened to run on the last tick. To repeat just that comparison:
+
+```sh
+cargo test --locked --test agents avenues_checkpoint_forks_match_uninterrupted_play_on_one_and_four_workers
+```
+
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with
 uninterrupted movement through ticks 7,000 and 7,728:
