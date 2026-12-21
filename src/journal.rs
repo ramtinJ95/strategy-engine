@@ -174,6 +174,7 @@ fn order(cmd: &Command) -> bool {
         Inspect {}
         | Support { .. }
         | Route { .. }
+        | CandidateRoute { .. }
         | Preview {}
         | Surface { .. }
         | Water { .. }
@@ -353,7 +354,7 @@ impl Session {
         checkpoint: bool,
     ) -> Result<(&Trace, Option<Checkpoint>), String> {
         if checkpoint && self.motion().is_some() {
-            return Err("walking checkpoint does not support solo travel".into());
+            return Err("checkpoint does not support solo travel".into());
         }
         let Some(Trial::Traffic(t)) = &self.trial else {
             return Err("no current delivery".into());
@@ -363,7 +364,7 @@ impl Session {
         }
         let trace = Recorder::export(self.recorder.as_deref_mut())?;
         if checkpoint {
-            trace.require_walk()?;
+            trace.require_checkpoint()?;
         }
         trace.validate(build, layout)?;
         trace
@@ -424,29 +425,19 @@ impl Session {
 
 impl Trace {
     // Check eligibility before capturing or decoding any walker state.
-    pub(crate) fn require_walk(&self) -> Result<(), &'static str> {
-        let Command::Traffic { flows } = &self.initializer else {
-            return Err("walking checkpoint does not support supply");
-        };
-        if let Some(event) = self.events.first() {
+    pub(crate) fn require_checkpoint(&self) -> Result<(), &'static str> {
+        let supply = matches!(self.initializer, Command::Supply { .. });
+        for event in &self.events {
             return Err(match event.command {
-                Command::Convoy { .. } => "walking checkpoint does not support diversion or hold",
-                Command::TrackDistance {} => "walking checkpoint does not support track_distance",
-                Command::SetTime { .. } => "walking checkpoint does not support set_time",
+                Command::Reorder { .. } | Command::Restock { .. } if supply => continue,
+                Command::Convoy { .. } => continue,
+                Command::TrackDistance {} => "checkpoint does not support track_distance",
+                Command::SetTime { .. } => "checkpoint does not support set_time",
                 _ => "unsupported walking checkpoint order",
             });
         }
-        if flows.iter().any(|f| f.trips != 1) {
-            return Err("walking checkpoint does not support shuttle trips");
-        }
-        if flows.iter().any(|f| !f.orders.is_empty()) {
-            return Err("walking checkpoint does not support shift work");
-        }
-        if flows.iter().any(|f| f.cargo.is_some()) {
-            return Err("walking checkpoint does not support cargo");
-        }
-        if self.target.tick == 0 {
-            return Err("walking checkpoint requires movement past tick zero");
+        if !start(&self.initializer) {
+            return Err("unsupported checkpoint initializer");
         }
         Ok(())
     }
@@ -670,7 +661,7 @@ impl Session {
         let mut candidate = Session::default();
         candidate.execute(Command::Map { plan })?;
         let report = match checkpoint {
-            Some(checkpoint) => trace.resume_walk(&mut candidate, checkpoint)?,
+            Some(checkpoint) => trace.resume_checkpoint(&mut candidate, checkpoint)?,
             None => trace.verify(&mut candidate)?,
         };
         candidate.recorder = Some(Box::new(Recorder {
@@ -687,18 +678,23 @@ impl Session {
 }
 
 impl Trace {
-    fn resume_walk(
+    fn resume_checkpoint(
         &self,
         candidate: &mut Session,
         checkpoint: Checkpoint,
     ) -> Result<Comparison, String> {
-        self.require_walk()?;
+        self.require_checkpoint()?;
         candidate.execute(self.initializer.clone())?;
         let Some(Trial::Traffic(t)) = &mut candidate.trial else {
             unreachable!()
         };
         self.checks[0].compare(&t.fingerprint(&candidate.world))?;
-        checkpoint.apply(t, self.target)?;
+        checkpoint.apply(
+            t,
+            &candidate.world,
+            self.target,
+            self.events.iter().map(|e| &e.command),
+        )?;
         let fingerprint = t.fingerprint(&candidate.world);
         self.checks
             .last()

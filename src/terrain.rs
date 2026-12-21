@@ -390,6 +390,10 @@ impl World {
         .find(|(_, _, s)| s.contains(p))
     }
 
+    fn outside_span(id: &str) -> String {
+        format!("point outside span {id} or unknown level")
+    }
+
     /// Resolve a walking surface, rejecting an unspecified ID at an overlap.
     pub fn surface_at(&self, p: DVec2, requested: Option<&str>) -> Result<Support<'_>, String> {
         let named = requested.filter(|&level| level != GROUND);
@@ -415,7 +419,7 @@ impl World {
                 }
             }
         } else if let Some(id) = named {
-            return Err(format!("point outside span {id} or unknown level"));
+            return Err(Self::outside_span(id));
         }
         let (elevation, part) = self.base_surface(p);
         Ok(Support {
@@ -469,6 +473,16 @@ impl World {
         self.visible_land_hit(cast, None)
     }
 
+    // A bank fills its box. The first entry can be the top or a vertical
+    // face, including when a different span hides it from the eye.
+    pub(crate) fn bank_hit(&self, cast: Cast) -> Option<(f64, Part, &str)> {
+        self.spans
+            .banks()
+            .iter()
+            .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part(), GROUND)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
     // Carry the owner through the cast; a part kind cannot identify a span.
     pub(crate) fn visible_land_hit(
         &self,
@@ -492,14 +506,8 @@ impl World {
             );
         slabs
             .filter_map(|(id, s)| cast.entry([s.min, s.max]).map(|t| (t, s.part(), id)))
-            // A bank fills its own box: one exact envelope clip is also
-            // the hit test. Deck first so it owns ties at the shared rim.
-            .chain(
-                self.spans
-                    .banks()
-                    .iter()
-                    .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part(), GROUND))),
-            )
+            // Deck first so it owns ties at the shared rim.
+            .chain(self.bank_hit(cast))
             .chain(base)
             .min_by(|a, b| {
                 a.0.total_cmp(&b.0).then_with(|| {

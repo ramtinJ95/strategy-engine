@@ -155,6 +155,17 @@ fn progression_matches_whole_replies_across_batches_and_early_completion() {
 }
 
 #[test]
+fn progression_schema_bounds_rate_and_remainder() {
+    let schema = json!(Command::schema());
+    let fields = &schema["$defs"]["Progression"]["properties"];
+    for (name, min, max) in [("rate", 1, 65535), ("remainder", 0, 3599)] {
+        assert_eq!(fields[name]["type"], "integer", "{name}");
+        assert_eq!(fields[name]["minimum"], min, "{name}");
+        assert_eq!(fields[name]["maximum"], max, "{name}");
+    }
+}
+
+#[test]
 fn progression_rejects_invalid_rates_and_subminute_phases() {
     for p in [
         json!({}),
