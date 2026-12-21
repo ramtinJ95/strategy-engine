@@ -95,9 +95,18 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
     use crate::viewer::BuiltinScene::{Terrace, Valley};
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let mut shots = Vec::new();
+    let mut focused = std::collections::HashMap::new();
     for line in include_str!("../../../tests/traces/live-controls.jsonl").lines() {
-        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        let action = serde_json::from_str(line).unwrap();
+        let focus = match &action {
+            Action::Control(crate::viewer::Control::Focus { id }) => Some(id.clone()),
+            _ => None,
+        };
+        let f = driver.frame(action).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
+        if let Some(id) = focus {
+            focused.insert(f.view.scene, id);
+        }
         if f.view.png_base64.is_none() {
             continue;
         }
@@ -107,7 +116,21 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
             f.view.minute,
             f.view.cutaway.map(str::to_owned),
         );
+        let target = f.view.camera.unwrap().target;
+        let focus = focused.get(&f.view.scene).cloned();
+        let rows: Vec<_> = f.view.labels.iter().map(|(text, _)| text.clone()).collect();
         let v = &driver.viewer;
+        // Focus put each scene's own camera on its site. In the valley the
+        // shared inspector, below the overview, shows the site's kind and
+        // its bakery work.
+        if let Some(id) = focus {
+            let centre = v.mode.shown().site(&id).unwrap().center.as_vec2();
+            assert!(glam::Vec2::from(target).abs_diff_eq(centre, 0.01), "{id}");
+            if view.0 == Some(Valley) {
+                let row = |p: &str| rows.iter().any(|r| r.starts_with(p));
+                assert!(row("Building") && row("bread "), "{rows:?}");
+            }
+        }
         let pixels = v
             .renderer
             .png_base64(&v.surface.as_ref().unwrap().0.output)
