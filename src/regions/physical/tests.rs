@@ -871,7 +871,7 @@ fn saves_invalidate_unpublished_reads_and_partial_casts() {
     )
     .unwrap();
     assert!(sim.step(&store).unwrap().is_none());
-    sim.revision = store.save(close(), None).unwrap().0;
+    sim.revision = store.save(close(), None, None).unwrap().0;
     assert_eq!(
         sim.step(&store).unwrap_err().to_string(),
         "stale physical read"

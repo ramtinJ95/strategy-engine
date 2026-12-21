@@ -120,6 +120,18 @@ pub enum Action {
     Forecast(Forecast),
     /// Prepare a complete solo walk before accepting its first tick.
     Travel(Forecast),
+    /// Add a session road to the graded ground. Requires --navigation.
+    Road {
+        id: String,
+        level: Option<String>,
+        #[schemars(length(min = 2, max = 32))]
+        points: Vec<[f64; 2]>,
+    },
+    /// Change admission without removing the pavement or moving the door paths.
+    RoadClosure {
+        id: String,
+        action: crate::ClosureAction,
+    },
     /// Compile every lane before replacing the current trial. Requires --navigation.
     Traffic {
         #[schemars(length(min = 1, max = 256))]
@@ -190,6 +202,7 @@ impl Action {
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<NavigationReply>();
+        generator.subschema_for::<crate::RoadClosure>();
         generator.subschema_for::<traffic::LaneDistance>();
         generator.subschema_for::<traffic::custody::Trace>();
         generator.root_schema_for::<Self>()
@@ -249,6 +262,8 @@ pub enum Reply<'a> {
     Resident(traffic::Resident<'a>),
     LaneDistance(traffic::LaneDistance),
     Applied,
+    Road(crate::RoadClosure),
+    RoadClosure(crate::RoadClosure),
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -488,6 +503,40 @@ impl Cache {
         self.worker.pending.is_none() && self.missing().next().is_none()
     }
 
+    fn request_live(
+        &self,
+        action: Action,
+    ) -> Result<std::sync::mpsc::Receiver<worker::LiveResult>, String> {
+        if !self.navigation_enabled {
+            return Err("live edits require --regions --navigation".into());
+        }
+        self.worker
+            .live(self.revision, action, self.prepared.as_ref())
+    }
+
+    // Both the CLI barrier and viewer poll publish a complete snapshot.
+    fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
+        match update {
+            physical::Update::Delivery(p) => Reply::trial(&self.prepared.insert(p).trial),
+            physical::Update::Edit {
+                navigation,
+                prepared,
+                report,
+                added,
+            } => {
+                if report.stranded.is_empty() {
+                    self.worker.navigation = Some(navigation);
+                    self.prepared = prepared;
+                }
+                if added {
+                    Reply::Road(report)
+                } else {
+                    Reply::RoadClosure(report)
+                }
+            }
+        }
+    }
+
     fn start_trial(&mut self, request: physical::Request) -> Result<Reply<'_>, String> {
         let prepared = self.worker.prepare(self.revision, request)?;
         Ok(Reply::trial(&self.prepared.insert(prepared).trial))
@@ -546,6 +595,13 @@ impl Cache {
                     return Err("travel requires --regions --navigation".into());
                 }
                 return self.start_trial(physical::Request::Solo(request));
+            }
+            Action::Road { .. } | Action::RoadClosure { .. } => {
+                let update = self
+                    .request_live(action)?
+                    .recv()
+                    .map_err(|e| e.to_string())??;
+                return Ok(self.apply_live(update));
             }
             Action::Traffic { flows } => {
                 if !self.navigation_enabled {

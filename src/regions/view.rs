@@ -1,21 +1,21 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
-use super::{Action, Cache, Key, Renderer, SIDE, Scene, physical::Bypass, start, worker::Delivery};
-use crate::{Camera, ClosureAction, Road, RoadClosure, Trial, render::Frame, traffic::Traffic};
+use super::{Action, Cache, Key, Renderer, Reply, SIDE, Scene, start, worker::LiveResult};
+use crate::{Camera, Road, RoadClosure, Trial, render::Frame, traffic::Traffic};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use serde::Serialize;
-use std::sync::mpsc::{Receiver, TryRecvError};
-
-pub(crate) enum RoadEdit {
-    BuildBypass,
-    Pass(ClosureAction),
-}
+use std::{
+    collections::BTreeMap,
+    sync::mpsc::{Receiver, TryRecvError},
+};
 
 #[derive(Default, Serialize)]
 pub(crate) struct Roads {
-    pub bypass: Option<Road>,
+    pub lines: BTreeMap<String, Road>,
+    pub draft: Option<Vec<[f64; 2]>>,
     pub closed_road: Option<String>,
-    pub last_closure: Option<RoadClosure>,
-    pub closure_tick: Option<u64>,
+    pub last_edit: Option<RoadClosure>,
+    pub added: bool,
+    pub edit_tick: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -43,8 +43,7 @@ pub(crate) struct Status {
 // the storage owner compiles the loaded and empty legs alongside camera jobs.
 pub(crate) struct Live {
     pub cache: Cache,
-    pending: Option<Receiver<Delivery>>,
-    profiles: Option<Result<Bypass, String>>,
+    pending: Option<Receiver<LiveResult>>,
     publish_road: bool,
     pub roads: Roads,
     pub error: Option<String>,
@@ -53,12 +52,20 @@ pub(crate) struct Live {
 impl Live {
     pub fn new(mut cache: Cache) -> Self {
         cache.navigation_enabled = cache.worker.navigation.is_some();
+        let lines = cache
+            .worker
+            .navigation
+            .as_ref()
+            .map(|n| n.layout())
+            .unwrap_or_default();
         Self {
             cache,
             pending: None,
-            profiles: None,
             publish_road: false,
-            roads: Roads::default(),
+            roads: Roads {
+                lines,
+                ..Default::default()
+            },
             error: None,
         }
     }
@@ -74,27 +81,47 @@ impl Live {
             .collect()
     }
 
+    pub fn snap(&self, at: DVec2) -> DVec2 {
+        // Prefer exact path junctions, then the nearest road centreline.
+        let nav = self.cache.worker.navigation().expect("live navigation");
+        let landing = nav
+            .paths()
+            .filter_map(|(.., road)| road?.last().copied())
+            .min_by(|a, b| at.distance(*a).total_cmp(&at.distance(*b)));
+        if let Some(p) = landing.filter(|p| at.distance(*p) < 0.25) {
+            return p;
+        }
+        let rounded = (at * 10.).round() / 10.;
+        nav.roads()
+            .map(|(_, road)| crate::routes::closest(at, road))
+            .min_by(|a, b| at.distance(*a).total_cmp(&at.distance(*b)))
+            .filter(|p| at.distance(*p) <= crate::routes::ROAD_RADIUS)
+            .unwrap_or(rounded)
+    }
+
+    pub fn clear_feedback(&mut self) {
+        self.error = None;
+        self.roads.last_edit = None;
+        self.roads.edit_tick = None;
+        self.roads.added = false;
+    }
+
     pub fn preparing(&self) -> bool {
         self.pending.is_some()
     }
 
     pub fn execute(&mut self, action: Action) -> Result<(), String> {
         if self.preparing() {
-            return Err("preparing delivery".into());
+            return Err("checking routes".into());
         }
         match action {
-            Action::Supply { plan } => {
-                self.pending = Some(self.cache.worker.dispatch(
-                    self.cache.revision,
-                    plan,
-                    self.roads.closed_road.is_some(),
-                )?);
+            Action::Supply { .. } | Action::Road { .. } | Action::RoadClosure { .. } => {
+                self.pending = Some(self.cache.request_live(action)?);
+                self.clear_feedback();
             }
             Action::ClearMotion {} => {
                 self.cache.execute(action, None)?;
-                self.profiles = None;
-                self.roads.last_closure = None;
-                self.roads.closure_tick = None;
+                self.clear_feedback();
             }
             Action::Step { .. } | Action::Restock { .. } | Action::Reorder { .. } => {
                 self.cache.execute(action, None)?;
@@ -104,57 +131,7 @@ impl Live {
         Ok(())
     }
 
-    pub fn edit(&mut self, edit: RoadEdit) -> Result<(), String> {
-        if self.preparing() {
-            return Err("preparing delivery".into());
-        }
-        let profiles = || {
-            self.profiles
-                .as_ref()
-                .ok_or("start a delivery first")?
-                .as_ref()
-                .map_err(Clone::clone)
-        };
-        match edit {
-            RoadEdit::BuildBypass => {
-                if self.roads.bypass.is_some() {
-                    return Err("bypass already built".into());
-                }
-                self.roads.bypass = Some(profiles()?.road.clone());
-                self.publish_road = true;
-                self.roads.last_closure = None;
-                self.roads.closure_tick = None;
-            }
-            RoadEdit::Pass(action) => {
-                let nav = self.cache.worker.navigation()?;
-                if self.profiles.is_none() && self.roads.bypass.is_none() {
-                    return Err("start a delivery first".into());
-                }
-                self.roads.last_closure = Some(RoadClosure::apply(
-                    self.cache.prepared.as_mut().map(|p| &mut p.trial),
-                    &mut self.roads.closed_road,
-                    nav.roads().any(|(id, _)| id == "pass"),
-                    "pass".into(),
-                    action,
-                    |traffic, closed, reply| {
-                        traffic.migrate(closed, reply, |leg, avoid| {
-                            if avoid.is_some() {
-                                return Err("per-crew road avoidance is unavailable".into());
-                            }
-                            if closed.is_some() && self.roads.bypass.is_none() {
-                                return Err("no other road; build a bypass first".into());
-                            }
-                            profiles()?.resolve(leg, closed.is_some())
-                        });
-                    },
-                )?);
-                self.roads.closure_tick = self.cache.delivery().map(|t| t.tick);
-            }
-        }
-        Ok(())
-    }
-
-    // Road ribbons, like the original pass, outlive the camera window.
+    // All roads share one ribbon page with the door paths, in resident ID order.
     pub fn upload_road(
         &mut self,
         renderer: &Renderer,
@@ -163,8 +140,13 @@ impl Live {
         if !self.publish_road {
             return Ok(false);
         }
-        let road = self.roads.bypass.as_ref().expect("pending road");
-        let mut pages = renderer.region_base(&[road.to_vec()], &[], None)?;
+        let nav = self.cache.worker.navigation()?;
+        let roads: Vec<_> = nav.roads().map(|(_, r)| r.to_vec()).collect();
+        let paths: Vec<_> = nav
+            .paths()
+            .filter_map(|(.., r)| r.map(|p| p.to_vec()))
+            .collect();
+        let mut pages = renderer.region_base(&roads, &paths, None)?;
         if let Some(bytes) = bytes {
             *bytes += pages.iter().map(super::Page::bytes).sum::<u64>();
         }
@@ -173,9 +155,7 @@ impl Live {
             ribbon_bytes: ribbon.bytes(),
             ..Default::default()
         };
-        // The fixed pages start with the datum, then the pass and paths.
-        // Match the resident road ID order at coplanar joins: bypass, pass.
-        self.cache.window.fixed.insert(1, ribbon);
+        self.cache.window.fixed[1] = ribbon;
         self.publish_road = false;
         Ok(true)
     }
@@ -195,20 +175,38 @@ impl Live {
         if let Some(rx) = &self.pending {
             let result = rx
                 .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                .map_err(|e| format!("waiting for delivery: {e}"))?;
+                .map_err(|e| format!("waiting for routes: {e}"))?;
             self.finish(result);
         }
         self.cache.worker.stage(Some(deadline))
     }
 
-    fn finish(&mut self, result: Delivery) {
+    fn finish(&mut self, result: LiveResult) {
         self.pending = None;
-        match result {
-            Ok(dispatch) => {
-                self.cache.prepared = Some(dispatch.prepared);
-                self.profiles = Some(dispatch.bypass);
+        let reply = match result {
+            Ok(update) => self.cache.apply_live(update),
+            Err(error) => {
+                self.error = Some(error);
+                return;
             }
-            Err(error) => self.error = Some(error),
+        };
+        let added = matches!(reply, Reply::Road(_));
+        if let Reply::Road(report) | Reply::RoadClosure(report) = reply {
+            let nav = self
+                .cache
+                .worker
+                .navigation
+                .as_ref()
+                .expect("live navigation");
+            if added && report.stranded.is_empty() {
+                self.roads.lines = nav.layout();
+                self.roads.draft = None;
+                self.publish_road = true;
+            }
+            self.roads.closed_road.clone_from(&nav.closed);
+            self.roads.added = added && report.stranded.is_empty();
+            self.roads.last_edit = Some(report);
+            self.roads.edit_tick = self.cache.delivery().map(|t| t.tick);
         }
     }
 }

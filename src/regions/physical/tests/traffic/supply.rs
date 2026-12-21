@@ -39,71 +39,92 @@ fn live_delivery_stops_at_a_saved_closed_door() {
 }
 
 #[test]
-#[cfg(feature = "viewer")]
 fn live_pass_edits_match_resident_admission_and_custody() {
-    use crate::{
-        ClosureAction,
-        regions::{
-            Cache,
-            view::{Live, RoadEdit},
-        },
-    };
     let pkg = Package::new(RIVER);
-    let mut live = Live::new(Cache::open(&pkg.0, None).unwrap());
-    let mut resident = pkg.resident();
-    live.execute(action(supply())).unwrap();
-    live.stage(std::time::Instant::now() + std::time::Duration::from_secs(10))
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let road = json!({"op":"road","id":"west","points":[[0,-6],[0,-3.5],[-3.4,-1.2],[-3.4,1.2],[0,3.5],[0,6]]});
+    let closure = |id, action| json!({"op":"road_closure","id":id,"action":action});
+    // Change the layout during play. The resident control starts on the
+    // finished layout because a resident pavement edit clears its trial.
+    r.execute(serde_json::from_value(road.clone()).unwrap())
         .unwrap();
-    live.edit(RoadEdit::BuildBypass).unwrap();
-    let road = live.roads.bypass.as_ref().unwrap();
-    resident
-        .execute(Command::Road {
-            id: "bypass".into(),
-            level: None,
-            points: road.iter().map(|p| p.to_array()).collect(),
-        })
+    s.execute(action(supply())).unwrap();
+    s.execute(action(json!({"op":"step","ticks":120}))).unwrap();
+    s.execute(action(road)).unwrap();
+    r.execute(serde_json::from_value(supply()).unwrap())
         .unwrap();
-    resident
-        .execute(serde_json::from_value(supply()).unwrap())
-        .unwrap();
+    r.execute(Command::Step { ticks: 120 }).unwrap();
+    same(&mut s, &mut r, closure("pass", "close")).unwrap();
+    step(&mut s, &mut r, 220);
+    same(&mut s, &mut r, closure("pass", "open")).unwrap();
+    step(&mut s, &mut r, 1200);
+    same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
 
-    // Close before pickup reaches the fork, reopen while the first crew
-    // drains the long way, then follow the opposing crew and empty returns.
-    for (ticks, edit) in [
-        (120, Some(ClosureAction::Close)),
-        (220, Some(ClosureAction::Open)),
-        (350, None),
-        (600, None),
-        (1200, None),
-    ] {
-        live.execute(Action::Step { ticks }).unwrap();
-        resident.execute(Command::Step { ticks }).unwrap();
-        if let Some(action) = edit {
-            live.edit(RoadEdit::Pass(action)).unwrap();
-            let crate::Reply::RoadClosure(expected) = resident
-                .execute(Command::RoadClosure {
-                    id: "pass".into(),
-                    action,
-                })
-                .unwrap()
-            else {
-                unreachable!()
-            };
-            assert!(expected.stranded.is_empty());
-            assert_eq!(json!(live.roads.last_closure), json!(expected));
-        }
-        let actual = live.cache.delivery().unwrap();
-        let expected = resident.traffic().unwrap();
-        assert_eq!(actual.agents, expected.agents);
-        assert_eq!(
-            json!(actual.custody_trace(None, None).unwrap()),
-            json!(expected.custody_trace(None, None).unwrap())
-        );
-    }
-    assert_eq!(
-        live.cache.delivery().unwrap().status,
-        TrafficStatus::Complete
-    );
+    // Dispatch with the long way already in force. Reopening must
+    // replan empty returns, not just trips present at the previous edit.
+    same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
+    same(&mut s, &mut r, closure("pass", "close")).unwrap();
+    same(&mut s, &mut r, supply()).unwrap();
+    step(&mut s, &mut r, 340);
+    assert!(s.cache.traffic().unwrap().agents[0].position.unwrap().x < -3.);
+    same(&mut s, &mut r, closure("pass", "open")).unwrap();
+    step(&mut s, &mut r, 2200);
+    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+    same(&mut s, &mut r, closure("west", "close")).unwrap();
+    assert_eq!(s.navigation().unwrap().closed.as_deref(), Some("west"));
+    same(&mut s, &mut r, closure("west", "open")).unwrap();
+}
+
+#[test]
+fn detached_spur_cannot_take_an_idle_door() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let spur = json!({"op":"road","id":"spur","points":[[1,-7],[1,-5]]});
+    assert!(s.execute(action(spur)).is_err());
+    same(&mut s, &mut r, supply()).unwrap();
+    step(&mut s, &mut r, 2200);
+    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+}
+
+#[test]
+fn a_new_approach_must_keep_the_active_load_connected() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    same(&mut s, &mut r, supply()).unwrap();
+    step(&mut s, &mut r, 40);
+    // The isolated stroke attracts the store's door but strands its grain.
+    let island = json!({"op":"road","id":"spur","points":[[1,-7],[1,-5]]});
+    let Reply::Road(no) = s.execute(action(island)).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(no.stranded[0].tickets.len(), 1);
+    same(
+        &mut s,
+        &mut r,
+        json!({"op":"route","from":"plot1","to":"plot2"}),
+    )
+    .unwrap();
+    step(&mut s, &mut r, 1);
+
+    // Reuse the refused ID with an actual junction. This time it diverts
+    // the loaded carrier and shortens the connector without a closure.
+    let link = json!({"op":"road","id":"spur","points":[[1,-6],[1,-3],[0,-3]]});
+    let Reply::Road(yes) = s.execute(action(link.clone())).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(yes.rerouted[0].ids, [0]);
+    r.execute(serde_json::from_value(link).unwrap()).unwrap();
+    same(
+        &mut s,
+        &mut r,
+        json!({"op":"route","from":"plot1","to":"plot2"}),
+    )
+    .unwrap();
+    s.execute(Action::Step { ticks: 99 }).unwrap();
+    assert_eq!(s.cache.traffic().unwrap().agents[0].position.unwrap().x, 1.);
 }
 
 #[test]

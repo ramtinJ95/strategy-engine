@@ -318,11 +318,20 @@ jq -se 'all(.[]; .editor_error == null) and
 
 ### Close the pass during a streamed delivery
 
-Start **Make bread** and press **P**. **Close pass** initially refuses
-because the pass is the only road. Click **Build bypass**, then **Close pass**
-before the carriers reach the fork. **Reopen pass** lets new trips take
-the direct road without turning carriers around. **Clear** keeps both the
-bypass and the pass setting for the next delivery, not for the next session.
+Start **Make bread** and press **P**. **Roads → Close pass** refuses while
+the pass is the only way through. Choose **Draw road**. Click graded, dry
+ground to lay out a new centreline. Click anywhere on the pavement to snap
+to its centreline, or near a path junction to snap to it. An isolated road
+can be extended later, but it cannot take a door off its existing network,
+even before dispatch. **Undo** removes the last point; **Cancel** discards the draft.
+Click **Build road** to commit. The viewer names new roads `road1`, `road2`,
+and so on. Each can have 2–32 points, up to 16 roads including the bake.
+
+Use **Roads** to close or reopen any one road by name. While checking an
+edit the worker holds the delivery at its current tick; the camera stays
+interactive. Play resumes automatically if it was running. If an edit
+would strand a load, the old layout and routes stay in effect. **Clear**
+keeps road edits for the next delivery, not for the next session.
 
 The [closure trace](../tests/traces/streamed-closure.jsonl) builds and closes
 from the ridge. Capture 4 shows both carriers on the bypass after the camera
@@ -332,12 +341,31 @@ returns. Capture 6 shows them returning empty on the reopened pass.
 STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-closure.jsonl > target/closure.jsonl
 jq -se 'all(.[]; .editor_error == null) and
   ([.[] | select(.png_base64)] |
-   (.[0].roads.last_closure.stranded[0].tickets | length) == 2 and
-   .[1].regions.requested[0] > 144 and .[1].roads.last_closure.rerouted[0].ids == [0,1] and
+   (.[0].roads.last_edit.stranded[0].tickets | length) == 2 and
+   (.[1].roads.lines.road1 | length) == 6 and
+   .[1].regions.requested[0] > 144 and .[1].roads.last_edit.rerouted[0].ids == [0,1] and
    .[2].regions.pins == [[3,3],[3,4]] and .[3].roads.closed_road == "pass" and
-   .[4].roads.closed_road == null and .[4].roads.last_closure.past_fork[0].ids == [0,1] and
+   .[4].roads.closed_road == null and .[4].roads.last_edit.past_fork[0].ids == [0,1] and
    .[-1].traffic.status == "complete" and
    any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/closure.jsonl
+```
+
+Try the same actions headless. Here the pass is closed **before** dispatch.
+The first carrier is already on the detour when it reopens; the other can
+still switch. Both finish.
+
+```sh
+{
+  echo '{"op":"road","id":"west","points":[[0,-6],[0,-3.5],[-3.4,-1.2],[-3.4,1.2],[0,3.5],[0,6]]}'
+  echo '{"op":"road_closure","id":"pass","action":"close"}'
+  head -1 tests/terrain/pass-supply.jsonl
+  echo '{"op":"step","ticks":340}'
+  echo '{"op":"road_closure","id":"pass","action":"open"}'
+  echo '{"op":"step","ticks":2200}'
+} | "$bin" --regions --navigation "$dir/river.sqlite" |
+  jq -se '.[1].closed and .[3].agents[0].position[0] < -3 and
+    .[4].past_fork[0].ids == [0] and .[4].rerouted[0].ids == [1] and
+    .[-1].status == "complete"'
 ```
 
 ### Cross three kilometres

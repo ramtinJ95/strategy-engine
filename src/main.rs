@@ -416,8 +416,9 @@ fn main() -> io::Result<ExitCode> {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
-                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact"
-                    | "road_closure" => resident_query_error(line, e, source),
+                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact" => {
+                        resident_query_error(line, e, source)
+                    }
                     _ => e.to_string(),
                 }
             })?;
@@ -795,9 +796,6 @@ fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -
         Some(Query::CandidateImpact) if streamed => {
             "candidate impact unsupported outside a resident session".into()
         }
-        Some(Query::RoadClosure) if streamed => {
-            "road_closure unsupported outside a resident session".into()
-        }
         _ => e.to_string(),
     }
 }
@@ -810,7 +808,6 @@ enum Query {
     CandidateRoute,
     CandidateImpact,
     RainSample,
-    RoadClosure,
     #[serde(other)]
     Other,
 }
@@ -1126,7 +1123,7 @@ mod tests {
         assert!(bytes < 4096, "query classification used {bytes} bytes");
     }
 
-    const QUERIES: [(&str, &str); 4] = [
+    const QUERIES: [(&str, &str); 3] = [
         (
             "custody_trace",
             "custody trace unsupported outside a resident session",
@@ -1138,10 +1135,6 @@ mod tests {
         (
             "candidate_impact",
             "candidate impact unsupported outside a resident session",
-        ),
-        (
-            "road_closure",
-            "road_closure unsupported outside a resident session",
         ),
     ];
 
@@ -1175,20 +1168,24 @@ mod tests {
     #[test]
     fn invalid_query_arguments_keep_the_decode_error() {
         // Literal --regions diagnostics from ce48ab3, extended for #167, #177 and supply.
-        const OBJECT: &str = "unknown variant `fingerprint`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `travel`, `step`, `traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census`, `clear_motion`, `supply`, `restock`, `reorder`, `supply_plan`, `custody_trace`, `probe`, `route` at line 1 column 19";
+        // Follow the current region action list rather than pinning every operation here.
+        let unknown = serde_json::from_str::<regions::Action>(r#"{"op":"fingerprint"}"#)
+            .unwrap_err()
+            .to_string();
+        let object = unknown.as_str();
         const ARRAY: &str = "invalid type: sequence, expected a streamed action at line 1 column 0";
         const TAG_LAST: &str = "recursion limit exceeded at line 1 column 132";
         for (line, expected) in [
-            (r#"{"op":"fingerprint","x":1e999}"#, OBJECT),
-            (r#"{"op":"fingerprint","x":-1e400}"#, OBJECT),
+            (r#"{"op":"fingerprint","x":1e999}"#, object),
+            (r#"{"op":"fingerprint","x":-1e400}"#, object),
             (r#"["custody_trace",1e999]"#, ARRAY),
             (r#"["candidate_route",1e999]"#, ARRAY),
             (r#"["candidate_impact","\ud800"]"#, ARRAY),
-            (r#"{"op":"fingerprint","x":"\ud800"}"#, OBJECT),
+            (r#"{"op":"fingerprint","x":"\ud800"}"#, object),
             (r#"["fingerprint","\udc00x"]"#, ARRAY),
             (
                 r#"{"op":"fingerprint","x":9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999}"#,
-                OBJECT,
+                object,
             ),
             (
                 r#"["custody_trace",9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999]"#,
@@ -1201,7 +1198,7 @@ mod tests {
             ),
             (
                 r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                OBJECT,
+                object,
             ),
             (
                 r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
@@ -1214,7 +1211,7 @@ mod tests {
             ),
             (
                 r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                OBJECT,
+                object,
             ),
             (
                 r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
@@ -1227,7 +1224,7 @@ mod tests {
             ),
             (
                 r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                OBJECT,
+                object,
             ),
             (
                 r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
@@ -1240,7 +1237,7 @@ mod tests {
             ),
             (
                 r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                OBJECT,
+                object,
             ),
             (
                 r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
