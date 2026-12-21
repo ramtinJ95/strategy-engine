@@ -5,6 +5,33 @@ fn send(s: &mut Session, input: Value) -> Value {
     serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
 }
 
+#[test]
+fn riverside_plan_reopens_with_a_working_grain_route_and_a_bounded_street() {
+    let mut scene: Value = serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap();
+    scene["recipe"]["siting"] = json!("riverside");
+    let plan = send(&mut Session::default(), scene)["plan"].take();
+    let mut s = Session::default();
+    send(&mut s, json!({"op":"map","plan":plan}));
+    // Continue the street beyond the bench, clear of the plots.
+    let [a, b]: [glam::DVec2; 2] = serde_json::from_value(plan["roads"]["pass"].clone()).unwrap();
+    let outside = a + (a - b).normalize() * 3.;
+    let extension = json!({"op":"road","id":"spur","points":[a, outside]});
+    assert!(
+        s.execute(serde_json::from_value(extension).unwrap())
+            .is_err()
+    );
+    send(
+        &mut s,
+        json!({"op":"supply","plan":{
+            "crews":[{"home":"plot1","count":1}],
+            "stock":[{"site":"plot1","good":"grain","units":1}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]
+        }}),
+    );
+    s.execute(Command::Step { ticks: 1200 }).unwrap();
+    assert_eq!(s.traffic().unwrap().census().supply.unwrap().delivered, 1);
+}
+
 #[cfg(not(debug_assertions))]
 #[test]
 #[ignore = "release CPU pick latency; no graphics device"]

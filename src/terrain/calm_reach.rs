@@ -1,4 +1,4 @@
-//! A settlement-reach diagnostic, not a constraint on drainage or siting.
+//! Shared water-surface grade diagnostic for settlement siting and inspection.
 use crate::World;
 use glam::DVec2;
 use serde::Serialize;
