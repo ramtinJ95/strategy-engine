@@ -130,6 +130,10 @@ impl Survey {
         else {
             return;
         };
+        // A route check in flight belongs to the session it was asked of.
+        if self.live.preparing() {
+            return;
+        }
         let action = *action;
         let land = match result.recv_timeout(wait) {
             Ok(land) => land,
