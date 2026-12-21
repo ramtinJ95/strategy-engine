@@ -882,8 +882,9 @@ fn controls(ctx: &egui::Context, update: Option<egui::accesskit::TreeUpdate>) ->
     let Some(update) = update else {
         return Vec::new();
     };
+    // The pass that just ended; egui swapped it out of `this_pass`.
     let laid_out: std::collections::HashMap<u64, Rect> = ctx.viewport(|v| {
-        v.this_pass
+        v.prev_pass
             .widgets
             .layers()
             .flat_map(|(_, widgets)| widgets)
@@ -891,14 +892,29 @@ fn controls(ctx: &egui::Context, update: Option<egui::accesskit::TreeUpdate>) ->
             .map(|w| (w.id.value(), w.interact_rect))
             .collect()
     });
+    let text = |node: &egui::accesskit::Node| node.label().or(node.value()).map(str::to_owned);
+    let names: std::collections::HashMap<_, _> = update
+        .nodes
+        .iter()
+        .filter_map(|(id, node)| Some((*id, text(node)?)))
+        .collect();
     update
         .nodes
-        .into_iter()
+        .iter()
         .filter_map(|(id, node)| {
+            // A slider is named by the text beside it.
+            let label = text(node).or_else(|| {
+                let name: Vec<&str> = node
+                    .labelled_by()
+                    .iter()
+                    .filter_map(|by| names.get(by).map(String::as_str))
+                    .collect();
+                (!name.is_empty()).then(|| name.join(" "))
+            })?;
             Some(Widget {
-                label: node.label().or(node.value())?.to_owned(),
+                label,
                 role: node.role(),
-                node: id,
+                node: *id,
                 rect: *laid_out.get(&id.0)?,
             })
         })
@@ -1954,4 +1970,24 @@ fn measure(
         report(simulation),
         driver.viewer.stats
     );
+}
+
+// Click and set see what a keyboard can reach: buttons and named sliders,
+// never the selectable text beside them.
+#[test]
+fn only_focusable_widgets_are_controls() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut hinge = 1.0f64;
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ui.button("To mill");
+        ui.label("mill");
+        ui.add(egui::Slider::new(&mut hinge, 0.0..=90.0).text("Hinge"));
+    });
+    out.textures_delta.clear();
+    let found = controls(&ctx, out.platform_output.accesskit_update.take());
+    let named = |label: &str| found.iter().find(|w| w.label == label).map(|w| w.role);
+    assert_eq!(named("To mill"), Some(egui::Role::Button));
+    assert_eq!(named("Hinge"), Some(egui::Role::Slider));
+    assert_eq!(named("mill"), None);
 }
