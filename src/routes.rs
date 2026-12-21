@@ -77,7 +77,8 @@ impl Road {
 
 /// What a route leg rides on. A native ribbon follows the relief, and a
 /// cart road is a native ribbon that also takes a cart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Ribbon {
     Graded,
     Native,

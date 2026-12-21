@@ -12,7 +12,7 @@ mod trees;
 mod visibility;
 mod wear;
 
-use crate::{Part, World, environment::Light};
+use crate::{Part, World, environment::Light, kit::vehicles::VEHICLES};
 pub use atlas::{AtlasStats, finish_code};
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(any(feature = "viewer", test))]
@@ -22,7 +22,7 @@ pub(crate) use buffers::{Page, RegionMeshes, Scene};
 pub use camera::{Camera, PickCamera};
 pub(crate) use emission::Emission;
 use mesh::{BodyVertex, Mesh, Vertex};
-pub(crate) use mesh::{Load, Rigid, Walker};
+pub(crate) use mesh::{Load, Rigid, Walker, measure_vehicle};
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 use wgpu::{self as gpu, util::DeviceExt};
@@ -160,9 +160,9 @@ impl Default for Frame {
             #[cfg(test)]
             stale_room_sun: false,
             walkers: Vec::new(),
-            counts: vec![0; Load::hauling().0 + 1],
+            counts: vec![0; Load::hauling(VEHICLES.len()).0],
             carts: Vec::new(),
-            cart_counts: vec![0; Load::count()],
+            cart_counts: vec![0; VEHICLES.len() * Load::count()],
         }
     }
 }
@@ -185,8 +185,10 @@ impl Frame {
         insert_run(&mut self.walkers, &mut self.counts, pose, load);
     }
 
-    pub fn push_cart(&mut self, pose: Rigid, load: Load) {
-        insert_run(&mut self.carts, &mut self.cart_counts, pose, load);
+    /// A towed vehicle, by its kit index, carrying a load.
+    pub fn push_towed(&mut self, pose: Rigid, vehicle: usize, load: Load) {
+        let run = Load(vehicle * Load::count() + load.0);
+        insert_run(&mut self.carts, &mut self.cart_counts, pose, run);
     }
 
     pub fn len(&self) -> usize {

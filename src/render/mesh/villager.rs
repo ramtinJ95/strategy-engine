@@ -2,13 +2,14 @@
 //! forward), Y is a fraction of height, measured from the ground.
 use super::{BodyVertex, Mesh, Paint, Socket, Vec3, Walker, finish};
 use crate::kit::{
-    cart::CART,
+    vehicles::VEHICLES,
     villagers::{Arms, Block, Part, Recipe, Swatch, VILLAGERS},
 };
 use std::ops::Range;
 
-/// A template run: the bare walk, then the kit's recipes in order. Carts
-/// have the same runs. Walkers have one more, `hauling`, at the shafts.
+/// A template run: the bare walk, then the kit's recipes in order. Each
+/// vehicle has the same runs. Walkers have one more per vehicle, `hauling`,
+/// holding its shafts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Load(pub(in crate::render) usize);
 
@@ -24,9 +25,9 @@ impl Load {
             .map_or(Self::UNKNOWN, |i| Self(i + 2))
     }
 
-    /// Hands on a cart's shafts. The load rides in the cart instead.
-    pub(crate) fn hauling() -> Self {
-        Self(Self::count())
+    /// Hands on a vehicle's shafts. The load rides in the vehicle instead.
+    pub(crate) fn hauling(vehicle: usize) -> Self {
+        Self(Self::count() + vehicle)
     }
 
     pub(in crate::render) fn count() -> usize {
@@ -41,7 +42,7 @@ impl Walker {
         let mut rig = Rig::default();
         rig.dress(&Arms::Swing);
         let bare = rig.vertices.len() as u32;
-        let mut ranges = Vec::with_capacity(Load::count() + 1);
+        let mut ranges = Vec::with_capacity(Load::hauling(VEHICLES.len()).0);
         ranges.push(0..bare);
         for (_, recipe) in VILLAGERS.recipes() {
             // A swinging load right after the bare walk reuses it as a prefix.
@@ -55,10 +56,12 @@ impl Walker {
             rig.pack(recipe);
             ranges.push(start..rig.vertices.len() as u32);
         }
-        let start = rig.vertices.len() as u32;
-        rig.dress(&Arms::Hold(CART.hold.clone()));
-        ranges.push(start..rig.vertices.len() as u32);
-        debug_assert_eq!(ranges.len(), Load::hauling().0 + 1);
+        for vehicle in VEHICLES.iter() {
+            let start = rig.vertices.len() as u32;
+            rig.dress(&Arms::Hold(vehicle.hold.clone()));
+            ranges.push(start..rig.vertices.len() as u32);
+        }
+        debug_assert_eq!(ranges.len(), Load::hauling(VEHICLES.len()).0);
         (rig.vertices, ranges)
     }
 }
@@ -223,10 +226,23 @@ mod tests {
         assert!(VillagerKit::parse(&kit.to_string()).is_err());
         assert_eq!(Load::for_good("bread"), Load(2));
         assert_eq!(Load::for_good("cheese"), Load::UNKNOWN);
-        let cart = include_str!("../../../assets/cart.json");
-        let mut kit: serde_json::Value = serde_json::from_str(cart).unwrap();
-        assert!(crate::kit::cart::CartKit::parse(cart).is_ok());
-        kit["parts"] = serde_json::json!([]);
-        assert!(crate::kit::cart::CartKit::parse(&kit.to_string()).is_err());
+        // A second vehicle in data is towed on the road kind it names.
+        use crate::{kit::vehicles::Vehicles, routes::Ribbon};
+        let json = include_str!("../../../assets/vehicles.json");
+        let mut list: serde_json::Value = serde_json::from_str(json).unwrap();
+        list["barrow"] = list["hand cart"].clone();
+        list["barrow"]["road"] = "native".into();
+        let both = Vehicles::parse(&list.to_string()).unwrap();
+        let on = |road| both.on(road).map(|(i, _)| i);
+        assert_eq!(
+            [Ribbon::Native, Ribbon::Cart, Ribbon::Graded].map(on),
+            [Some(0), Some(1), None]
+        );
+        // A vehicle without parts, or a bed too short for a load, is refused.
+        let mut bad = list.clone();
+        bad["barrow"]["parts"] = serde_json::json!([]);
+        assert!(Vehicles::parse(&bad.to_string()).is_err());
+        list["barrow"]["bed"]["size"] = serde_json::json!([0.76, 0.9]);
+        assert!(Vehicles::parse(&list.to_string()).is_err());
     }
 }

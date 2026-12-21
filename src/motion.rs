@@ -207,10 +207,10 @@ pub struct Motion {
     leg_start: f64,
     #[serde(skip)]
     stop: Option<Box<Stop>>,
-    // Whether the segment ending at each point lies on a cart road. The
-    // route and world it comes from are already in the fingerprint.
+    // What the segment ending at each point rides on. The route and
+    // world it comes from are already in the fingerprint.
     #[serde(skip)]
-    cart_road: Vec<bool>,
+    ribbons: Vec<Ribbon>,
 }
 
 // Layout edits clear the trial. The first blocked segment and its exact
@@ -257,8 +257,8 @@ struct Levels {
     has_grade: bool,
 }
 
-// The path, whether each point ends a cart road segment, and any stop.
-type Profile = (Vec<DVec3>, Vec<bool>, Option<Stop>);
+// The path, what the segment ending at each point rides on, and any stop.
+type Profile = (Vec<DVec3>, Vec<Ribbon>, Option<Stop>);
 
 #[derive(Clone, Debug, PartialEq)]
 struct Change {
@@ -276,7 +276,7 @@ enum Boundary {
 
 // Immutable lane forecasts include the exact level transitions and collision cursor.
 crate::fingerprint::record!(Motion: tick, speed, size, between, points, position, level, levels,
-    distance, status, next, leg_start, stop; skip cart_road);
+    distance, status, next, leg_start, stop; skip ribbons);
 crate::fingerprint::record!(Stop: next, hit);
 crate::fingerprint::record!(Levels: changes, has_grade);
 crate::fingerprint::record!(Change: start, level, boundary);
@@ -377,11 +377,11 @@ impl Levels {
                 input
             };
             let stop = sweep_legs(read, &path, 1, size, None)?;
-            let carts = vec![ribbon == Ribbon::Cart; path.len()];
-            return Ok((path, carts, stop));
+            let ribbons = vec![ribbon; path.len()];
+            return Ok((path, ribbons, stop));
         };
         let mut path = vec![input[0].pos];
-        let mut carts = vec![false];
+        let mut ribbons = vec![Ribbon::Graded];
         let mut owner = input[0].level;
         if let Some(owner) = world.level_tag(owner) {
             self.changes.push(Change {
@@ -435,7 +435,7 @@ impl Levels {
             }
             owner = next;
             path.push(pair[1]);
-            carts.resize(path.len(), leg[1].ribbon == Ribbon::Cart);
+            ribbons.resize(path.len(), leg[1].ribbon);
             if path.len() > *Route::POINT_COUNTS.end() {
                 return Err("terrain profile exceeds 4096 points".into());
             }
@@ -452,7 +452,7 @@ impl Levels {
                 )?;
             }
         }
-        Ok((path, carts, stop))
+        Ok((path, ribbons, stop))
     }
 }
 
@@ -584,7 +584,7 @@ impl Motion {
             }
         }
         let mut levels = Levels::default();
-        let (points, cart_road, stop) = levels.profile(&mut read, points, y, size)?;
+        let (points, ribbons, stop) = levels.profile(&mut read, points, y, size)?;
         let position = points[0];
         let mut trip = Self {
             tick: 0,
@@ -600,7 +600,7 @@ impl Motion {
             stop: stop.map(Box::new),
             next: 1,
             leg_start: 0.,
-            cart_road,
+            ribbons,
         };
         trip.advance_to(0.); // A contact at spawn blocks at tick zero.
         Ok(trip)
@@ -687,9 +687,10 @@ impl Motion {
         )
     }
 
-    /// The road kind is the only vehicle fact the simulation has.
-    pub(crate) fn on_cart_road(&self, next: usize) -> bool {
-        self.cart_road.get(next).copied().unwrap_or(false)
+    /// The road kind under the leg ending at `next` is the only vehicle
+    /// fact the simulation has.
+    pub(crate) fn ribbon_at(&self, next: usize) -> Ribbon {
+        self.ribbons.get(next).copied().unwrap_or(Ribbon::Graded)
     }
 
     pub(crate) fn goal(&self, tick: u64) -> f64 {

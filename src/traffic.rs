@@ -20,7 +20,7 @@ pub(crate) use supply::{Dispatcher, MAX_BINS, SupplyMap};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
-    kit::{cart::CART, villagers::VILLAGERS},
+    kit::{vehicles::VEHICLES, villagers::VILLAGERS},
     render::{Frame, Load, Rigid, Walker},
 };
 use glam::DVec3;
@@ -373,6 +373,38 @@ impl Leg {
                 .sample_leg(end, distance, self.offsets[end - 1], self.offsets[end]),
             end,
         )
+    }
+
+    // A towed axle is pulled by a rigid bar: each step it moves straight
+    // toward the grip until it is `hitch` away again, so it cuts corners
+    // and never closes on the puller. Replaying the last eight hitch
+    // lengths is enough: any older misalignment has decayed below e^-8.
+    // Returns the axle's own rolled distance and its position.
+    fn trail(&self, travelled: f64, grip: DVec3, hitch: f64) -> (f64, DVec3) {
+        const STEP: f64 = 0.25;
+        let points = &self.forecast.points;
+        let mut at = (travelled - 8. * hitch).max(0.);
+        let (start, end) = self.point(at);
+        let back = (points[end - 1] - points[end])
+            .try_normalize()
+            .unwrap_or(-self.forecast.heading_at(end));
+        let mut axle = start + back * hitch;
+        let mut rolled = at - hitch;
+        let mut follow = |puller: DVec3| {
+            let next = puller - (puller - axle).normalize() * hitch;
+            rolled += next.distance(axle);
+            axle = next;
+        };
+        while at < travelled {
+            let (_, end) = self.point(at);
+            let corner = Some(self.offsets[end]).filter(|&d| d > at);
+            at = corner
+                .map_or(at + STEP, |d| d.min(at + STEP))
+                .min(travelled);
+            follow(self.point(at).0);
+        }
+        follow(grip);
+        (rolled, axle)
     }
 
     // At a tight turn the leader can briefly double back in X or Z.
@@ -1010,17 +1042,20 @@ impl Traffic {
         camera: crate::Camera,
         floor: f32,
     ) {
-        let visible = camera.traffic_view(floor, output.shadow_direction());
+        let visible = camera.reaching_view(floor, output.shadow_direction());
         for (id, a) in self.agents.iter().enumerate() {
-            let Some(p) = a.position.filter(|p| visible(*p)) else {
-                continue;
-            };
-            let Some(ground) = footing(p) else { continue };
+            let Some(p) = a.position else { continue };
             let lane = &self.lanes[a.lane];
             let leg = lane.leg_for(a);
             let trip = &leg.forecast;
-            let heading = trip.heading_at(a.next);
-            let pose = Walker::pose(id, p, BODY, heading, leg.pose(ground, a));
+            // The road kind is all the simulation knows of a vehicle: a crew
+            // with cargo tows the one its road kind names.
+            let vehicle =
+                (lane.flow.cargo.as_ref()).and_then(|_| VEHICLES.on(trip.ribbon_at(a.next)));
+            if !visible(p, vehicle.map_or(0., |(_, v)| v.reach)) {
+                continue;
+            }
+            let Some(ground) = footing(p) else { continue };
             let load = if !lane.carrying(a) {
                 Load::EMPTY
             } else if let Some(delivery) = &lane.delivery {
@@ -1029,24 +1064,27 @@ impl Traffic {
             } else {
                 Load::UNKNOWN
             };
-            // The road kind is all the simulation knows of a vehicle: a
-            // hauling crew pulls a cart while it walks on a cart road.
-            if lane.flow.cargo.is_none() || !trip.on_cart_road(a.next) {
-                output.push(pose, load);
+            let heading = trip.heading_at(a.next);
+            let Some((index, vehicle)) = vehicle else {
+                output.push(
+                    Walker::pose(id, p, BODY, heading, leg.pose(ground, a)),
+                    load,
+                );
                 continue;
-            }
-            // The cart trails along the same road, so it takes every bend
-            // and grade the puller took, and its wheels roll that far.
+            };
+            // The body points from its axle to the grip, the puller faces
+            // along the shafts, and the wheels roll as far as the axle went.
             let travelled = trip.goal(a.elapsed).min(trip.distance);
-            let rolled = (travelled - CART.hitch).max(0.);
-            let axle = leg.point(rolled).0;
-            let ahead = Some(p - axle)
-                .filter(|d| d.length() > 0.1)
+            let (rolled, axle) = leg.trail(travelled, p, vehicle.hitch);
+            let shafts = p - axle;
+            let facing = DVec3::new(shafts.x, 0., shafts.z)
+                .try_normalize()
                 .unwrap_or(heading);
             let under = axle - DVec3::Y * (trip.size.y * 0.5);
             let outfit = VILLAGERS.roll_outfit(id);
-            output.push_cart(Rigid::pose(under, ahead, rolled, outfit), load);
-            output.push(pose, Load::hauling());
+            output.push_towed(Rigid::pose(under, shafts, rolled, outfit), index, load);
+            let pose = Walker::pose(id, p, BODY, facing, leg.pose(ground, a));
+            output.push(pose, Load::hauling(index));
         }
     }
 }

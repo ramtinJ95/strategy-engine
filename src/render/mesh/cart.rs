@@ -1,36 +1,58 @@
-//! A cart is kit parts plus the same load recipes a carrier wears, packed
-//! into its bed. Measured in metres from the middle of the axle.
+//! A towed vehicle is kit parts plus the same load recipes a carrier
+//! wears, packed into its bed. Measured in metres from the middle of the axle.
 use super::villager::Rig;
 use super::{BodyVertex, Load, Rigid, Vec3};
-use crate::kit::{cart::CART, villagers::Recipe, villagers::VILLAGERS};
+use crate::kit::vehicles::{VEHICLES, Vehicle};
+use crate::kit::villagers::{Recipe, VILLAGERS};
 use std::ops::Range;
 
 impl Rigid {
-    /// One run per load, appended to the shared template buffer.
+    /// One run per vehicle and load, vehicle-major, appended to the shared
+    /// template buffer.
     pub(in crate::render) fn templates(vertices: &mut Vec<BodyVertex>) -> Vec<Range<u32>> {
-        let mut rig = Rig::default();
-        for part in &CART.parts {
-            rig.shape(Vec3::ZERO, part, 1.);
-        }
-        let body = rig.vertices;
-        let loads = std::iter::once(None).chain(VILLAGERS.recipes().map(|(_, r)| Some(r)));
-        let ranges: Vec<_> = loads
-            .map(|load| {
+        let mut ranges = Vec::with_capacity(VEHICLES.len() * Load::count());
+        for vehicle in VEHICLES.iter() {
+            let body = body(vehicle);
+            let loads = std::iter::once(None).chain(VILLAGERS.recipes().map(Some));
+            for load in loads {
                 let start = vertices.len() as u32;
                 vertices.extend_from_slice(&body);
-                if let Some(recipe) = load {
-                    vertices.extend(packed(recipe));
+                if let Some((_, recipe)) = load {
+                    vertices.extend(packed(vehicle, recipe).expect("checked at kit load"));
                 }
-                start..vertices.len() as u32
-            })
-            .collect();
-        debug_assert_eq!(ranges.len(), Load::count());
+                ranges.push(start..vertices.len() as u32);
+            }
+        }
         ranges
     }
 }
 
+/// Refuse a vehicle whose bed cannot hold a load, and return the farthest
+/// any of its vertices can reach from the puller.
+pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<f32, String> {
+    let mut far = body(vehicle).iter().map(distance).fold(0., f32::max);
+    for (good, recipe) in VILLAGERS.recipes() {
+        let load = packed(vehicle, recipe).map_err(|e| format!("{name}: {good} {e}"))?;
+        far = load.iter().map(distance).fold(far, f32::max);
+    }
+    // The axle is a hitch from the puller's centre, half a body above ground.
+    Ok(vehicle.hitch as f32 + crate::traffic::BODY.y as f32 * 0.5 + far)
+}
+
+fn distance(v: &BodyVertex) -> f32 {
+    Vec3::from(v.vertex.position).length()
+}
+
+fn body(vehicle: &Vehicle) -> Vec<BodyVertex> {
+    let mut rig = Rig::default();
+    for part in &vehicle.parts {
+        rig.shape(Vec3::ZERO, part, 1.);
+    }
+    rig.vertices
+}
+
 // Copies fill the bed row by row, then layer by layer, centred on it.
-fn packed(recipe: &Recipe) -> Vec<BodyVertex> {
+fn packed(vehicle: &Vehicle, recipe: &Recipe) -> Result<Vec<BodyVertex>, String> {
     let mut rig = Rig::default();
     rig.parts(&recipe.parts, 1.);
     // Recipes are authored on the carrier's body. A lying load tips back.
@@ -52,9 +74,15 @@ fn packed(recipe: &Recipe) -> Vec<BodyVertex> {
             (lo.min(p), hi.max(p))
         });
     let size = hi - lo;
-    let bed = &CART.bed;
+    let bed = &vehicle.bed;
     let [cols, rows] = [(bed.size[0], size.x), (bed.size[1], size.z)]
-        .map(|(room, need)| ((room / need).floor() as u32).max(1));
+        .map(|(room, need)| (room / need).floor() as u32);
+    if cols == 0 || rows == 0 {
+        return Err(format!(
+            "is {:.2} by {:.2} m in the bed, which is {:.2} by {:.2} m",
+            size.x, size.z, bed.size[0], bed.size[1]
+        ));
+    }
     let floor = Vec3::from(bed.at);
     let mut out = Vec::with_capacity(bundle.len() * usize::from(bed.most));
     for i in 0..u32::from(bed.most) {
@@ -72,5 +100,5 @@ fn packed(recipe: &Recipe) -> Vec<BodyVertex> {
             v
         }));
     }
-    out
+    Ok(out)
 }
