@@ -80,8 +80,10 @@ several frames without misleading the player?
 Keep the angled, fully 3D strategy camera and the painterly miniature look.
 Pixel detail is a **surface convention**, not a return to a sprite world.
 Props, furniture, machinery, buildings and flora use real 3D geometry with the
-same **16 pixels per metre** density, hand-painted atlas, lighting and shadow
-pipeline. Avoid flat billboard props and unrelated imported sculpted meshes.
+same **16 pixels per metre** density, painted atlas, lighting and shadow
+pipeline. Generate part geometry, atlases and material maps in code from
+seeded recipes rather than loading an asset pack or authored model files.
+Avoid flat billboard props and unrelated imported sculpted meshes.
 A static cupboard and an interactive one should look painted by the same hand.
 
 **Design for recognition before variety.** Pair a silhouette with a second
