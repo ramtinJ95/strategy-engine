@@ -225,8 +225,18 @@ valley** restores the opening inputs. Both check the *current* sites and
 roads. **Reset layout** instead discards all edits. Baked surveys don't
 offer these controls.
 
-`--drive` reports the committed `world` separately from `valley.draft`. Use
-`settle` after preview, undo or reset and check `editor_error` and `valley.phase`.
+Scene JSONL and headless sessions can apply both inputs in one command,
+without requiring an intermediate river to fit:
+
+```json
+{"op":"terrain","relief":{"seed":111,"side":384,"peak":13,"half_pass":10},"hydrology":{"runoff_mm_day":25,"spillway":{"id":1,"at":[48,-40],"release_lps":1600}}}
+```
+
+In `--drive`, `{"op":"stage_valley","seed":111,"peak":13,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
+sets the same draft as the sidebar. Omit a field to keep its draft value.
+Click **Preview valley**, then `settle` and check `editor_error` and `valley.phase`.
+The committed `world`, `valley.draft` and original generation `recipe` are
+separate. Use `settle` after undo or reset, too.
 **Copy map JSON** returns the clipboard text on that action, without the
 trial. The [trace](../tests/traces/valley-preview.jsonl) uses the default
 window size: cancel the first preview, commit the second, copy it, then

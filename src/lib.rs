@@ -86,6 +86,11 @@ pub enum Command {
     Hydrology {
         plan: Hydrology,
     },
+    /// Validate new relief and drainage together, without fitting either intermediate river.
+    Terrain {
+        relief: Relief,
+        hydrology: Hydrology,
+    },
     /// Slide the terrace flight along its edge to this x coordinate.
     MoveStairs {
         x: f64,
@@ -1147,11 +1152,24 @@ impl Session {
         }
         let replace_map = matches!(
             command,
-            Command::Map { .. } | Command::Reset {} | Command::Relief { .. }
+            Command::Map { .. }
+                | Command::Reset {}
+                | Command::Relief { .. }
+                | Command::Terrain { .. }
         );
         // Borrow returned data from self.world directly so this mutable
         // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
+        if let Command::Hydrology { plan }
+        | Command::Terrain {
+            hydrology: plan, ..
+        } = &command
+            && world
+                .hydrology
+                .is_some_and(|h| h.spillway.id != plan.spillway.id)
+        {
+            return Err("spillway id does not match the current control".into());
+        }
         match command {
             Command::Generate { recipe } => {
                 *world = recipe.build()?;
@@ -1214,18 +1232,13 @@ impl Session {
                 return Ok(Reply::Applied);
             }
             Command::Relief { plan } => world.set_terrain(plan, world.hydrology)?,
+            Command::Terrain { relief, hydrology } => world.set_terrain(relief, Some(hydrology))?,
             Command::Hydrology { plan } => {
                 let relief = world
                     .relief
                     .as_ref()
                     .ok_or("hydrology requires relief")?
                     .plan;
-                if world
-                    .hydrology
-                    .is_some_and(|h| h.spillway.id != plan.spillway.id)
-                {
-                    return Err("spillway id does not match the current control".into());
-                }
                 world.set_terrain(relief, Some(plan))?;
             }
             Command::MoveStairs { x } => {

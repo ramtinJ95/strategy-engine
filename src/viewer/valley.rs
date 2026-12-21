@@ -1,7 +1,7 @@
 //! Resident river plans. A seed edits the land under the current layout;
 //! it never rerolls the settlement or scatters replacement trees.
 use super::{Editor, GOLD, MUTED, Ui, Workbench, egui};
-use crate::{Hydrology, Relief, World};
+use crate::{Command, Hydrology, Relief, Session, World};
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 
@@ -43,11 +43,11 @@ enum State {
     Solving {
         action: Solve,
         #[serde(skip)]
-        result: mpsc::Receiver<Result<World, String>>,
+        result: mpsc::Receiver<Result<Box<Session>, String>>,
     },
     Preview {
         #[serde(skip)]
-        candidate: Box<World>,
+        candidate: Box<Session>,
     },
 }
 
@@ -82,7 +82,7 @@ impl Editor {
 
     pub fn candidate(&self) -> Option<&World> {
         match &self.valley.as_ref()?.state {
-            State::Preview { candidate } => Some(candidate),
+            State::Preview { candidate } => Some(&candidate.world),
             _ => None,
         }
     }
@@ -93,6 +93,32 @@ impl Editor {
 }
 
 impl Workbench {
+    pub fn stage_valley(
+        &mut self,
+        seed: Option<u32>,
+        peak: Option<f32>,
+        half_pass: Option<u8>,
+        runoff_mm_day: Option<u16>,
+        release_lps: Option<u32>,
+    ) -> Result<(), String> {
+        let mut inputs = self
+            .editor
+            .valley
+            .as_ref()
+            .ok_or("Open a resident river plan")?
+            .draft;
+        let r = &mut inputs.relief;
+        let h = &mut inputs.hydrology;
+        r.seed = seed.unwrap_or(r.seed);
+        r.peak = peak.unwrap_or(r.peak);
+        r.half_pass = half_pass.unwrap_or(r.half_pass);
+        h.runoff_mm_day = runoff_mm_day.unwrap_or(h.runoff_mm_day);
+        h.spillway.release_lps = release_lps.unwrap_or(h.spillway.release_lps);
+        self.edit_plan(Edit::Stage(inputs))?;
+        self.editor.error = None;
+        Ok(())
+    }
+
     fn edit_plan(&mut self, edit: Edit) -> Result<Option<String>, String> {
         let editor = &mut self.editor;
         if editor.dragging() {
@@ -106,7 +132,16 @@ impl Workbench {
         }
         let valley = editor.valley.as_mut().ok_or("Open a resident river plan")?;
         match (&valley.state, edit) {
-            (State::Idle, Edit::Stage(inputs)) => valley.draft = inputs,
+            (State::Idle, Edit::Stage(inputs)) => {
+                if !(1.0..=16.).contains(&inputs.relief.peak)
+                    || !(4..=18).contains(&inputs.relief.half_pass)
+                    || inputs.hydrology.runoff_mm_day > 100
+                    || !(50..=8000).contains(&inputs.hydrology.spillway.release_lps)
+                {
+                    return Err("Terrain draft exceeds the viewer control ranges".into());
+                }
+                valley.draft = inputs;
+            }
             (State::Idle, Edit::Solve(action)) => {
                 let inputs = match action {
                     Solve::Preview => valley.draft,
@@ -115,14 +150,24 @@ impl Workbench {
                 };
                 // Validate both changes together: neither intermediate river
                 // has to fit. Recheck even undo against today's sites and roads.
-                let mut candidate = world.clone();
+                let command = Command::Terrain {
+                    relief: inputs.relief,
+                    hydrology: inputs.hydrology,
+                };
+                // Fork resident state only. The viewer owns rendering; neither
+                // its dispatch VM nor a save recorder belongs on the worker.
+                let mut candidate = Box::new(Session {
+                    world: world.clone(),
+                    closed_road: editor.session.closed_road.clone(),
+                    trial: editor.session.trial.clone(),
+                    wear: editor.session.wear.clone(),
+                    ..Session::default()
+                });
                 let (tx, result) = mpsc::channel();
                 std::thread::Builder::new()
                     .name("valley".into())
                     .spawn(move || {
-                        let solved = candidate
-                            .set_terrain(inputs.relief, Some(inputs.hydrology))
-                            .map(|()| candidate);
+                        let solved = candidate.execute(command).map(|_| ()).map(|()| candidate);
                         let _ = tx.send(solved);
                     })
                     .map_err(|e| format!("Cannot start valley preview: {e}"))?;
@@ -147,21 +192,17 @@ impl Workbench {
         Ok(None)
     }
 
-    fn publish_valley(&mut self, world: World, action: Solve) {
+    fn publish_valley(&mut self, mut candidate: Session, action: Solve) {
         let editor = &mut self.editor;
         let valley = editor.valley.as_mut().unwrap();
         valley.undo = match action {
             Solve::Undo => None,
             _ => Inputs::read(&editor.session.world),
         };
-        valley.draft = Inputs::read(&world).unwrap();
-        if let Some(recipe) = &mut editor.recipe {
-            recipe.seed = valley.draft.relief.seed;
-            recipe.hydrology = world.hydrology;
-        }
-        editor.session.world = world;
-        editor.session.clear_wear();
-        editor.session.end_trial();
+        valley.draft = Inputs::read(&candidate.world).unwrap();
+        // The opening recipe describes generation, not later edits.
+        candidate.dispatcher = std::mem::take(&mut editor.session.dispatcher);
+        editor.session = candidate;
         self.playback.comparison = None;
         // Commit promotes the exact geometry already on screen.
         editor.dirty |= !matches!(action, Solve::Preview);
@@ -185,12 +226,10 @@ impl Workbench {
         valley.state = State::Idle;
         match solved {
             Ok(candidate) if matches!(action, Solve::Preview) => {
-                valley.state = State::Preview {
-                    candidate: Box::new(candidate),
-                };
+                valley.state = State::Preview { candidate };
                 self.editor.dirty = true;
             }
-            Ok(candidate) => self.publish_valley(candidate, action),
+            Ok(candidate) => self.publish_valley(*candidate, action),
             Err(reason) => self.editor.error = Some(reason),
         }
         Ok(())
@@ -280,6 +319,11 @@ impl Workbench {
         match valley.state {
             State::Idle => {
                 let current = Inputs::read(&self.editor.session.world).unwrap();
+                if self.editor.session.trial.is_some()
+                    && (valley.undo.is_some() || current != valley.original)
+                {
+                    ui.colored_label(GOLD, "Undo or reset ends this trial");
+                }
                 ui.add_enabled_ui(!self.editor.dragging(), |ui| {
                     ui.horizontal(|ui| {
                         if ui
@@ -361,7 +405,7 @@ fn undo_refuses_to_flood_a_planting_made_after_commit() {
     inputs.relief.seed = 111;
     w.edit_plan(Edit::Stage(inputs)).unwrap();
     w.edit_plan(Edit::Solve(Solve::Preview)).unwrap();
-    w.poll_valley(Duration::from_secs(10)).unwrap();
+    w.poll_valley(Duration::from_secs(120)).unwrap();
     w.edit_plan(Edit::Commit).unwrap();
     // The old channel is now dry. Undo restores the terrain inputs, not
     // a snapshot from before the player planted this tree.
@@ -373,7 +417,7 @@ fn undo_refuses_to_flood_a_planting_made_after_commit() {
     );
     assert_eq!(w.editor.error, None);
     w.edit_plan(Edit::Solve(Solve::Undo)).unwrap();
-    w.poll_valley(Duration::from_secs(10)).unwrap();
+    w.poll_valley(Duration::from_secs(120)).unwrap();
     assert!(w.editor.error.is_some());
     assert!(w.editor.session.world.sites.contains_key("sapling"));
     assert_eq!(

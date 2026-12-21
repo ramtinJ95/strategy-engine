@@ -1,5 +1,5 @@
 //! A private, offscreen host for the real viewer. Input enters through egui;
-//! the driver never calls editor actions or issues simulation commands.
+//! named numeric drafts share the sidebar handler. Only the viewer can commit.
 #[cfg(test)]
 use super::open;
 use super::{Input, Mode, Source, Viewer, WINDOW_SIZE};
@@ -35,6 +35,15 @@ pub enum Action {
     ReplayState {},
     /// Primary click at the centre of one exact, visible text label.
     Click { label: String },
+    /// Set resident valley controls by value. Omitted values keep their draft;
+    /// use Preview valley and Commit valley to solve and publish as usual.
+    StageValley {
+        seed: Option<u32>,
+        peak: Option<f32>,
+        half_pass: Option<u8>,
+        runoff_mm_day: Option<u16>,
+        release_lps: Option<u32>,
+    },
     /// A key press and release (e.g. P, N, L, F4 or Home).
     /// Hold for up to 1200 frames for continuous input like WASD or Q/E.
     Key {
@@ -454,6 +463,19 @@ impl Driver {
                 }
             }
             Action::Capture {} => png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?),
+            Action::StageValley {
+                seed,
+                peak,
+                half_pass,
+                runoff_mm_day,
+                release_lps,
+            } => {
+                let Mode::Edit(w) = &mut self.viewer.mode else {
+                    return Err("Open a resident river plan".into());
+                };
+                w.stage_valley(seed, peak, half_pass, runoff_mm_day, release_lps)?;
+                self.paint(vec![])?;
+            }
             Action::Click { label } => {
                 let mut matches = self.labels.iter().filter(|(s, _)| *s == label);
                 let (_, point) = matches
