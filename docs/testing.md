@@ -338,6 +338,30 @@ reply includes the centre. Neither command changes the source package.
 STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-plots.jsonl > target/plots.jsonl
 ```
 
+### Refit a standing building
+
+Choose **Refit → Refit plot3**, then **Door**, **Size** or **Shell**. Each
+choice applies immediately if the building is idle and the new footprint,
+attachments, loaded approach and routes fit. **Done** closes the controls.
+The centre and site ID stay fixed. Width and depth are world X and Z in
+metres (4–6 each); changing the door side does not swap them.
+
+The shell is architectural. Stock, crew homes, requests and production
+stay with the site ID. A store shell does not turn a bread order into a
+storage job. In `--regions --navigation`, supply any one or more fields
+in a single edit; all must fit together:
+
+```json
+{"op":"refit_site","id":"plot3","door":"south","size":[4,4],"role":"store"}
+```
+
+The reply gives the fitted door, size and shell and reports
+`production_changed: false`. Replay the bread delivery during the refit:
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-refit.jsonl > target/refit.jsonl
+```
+
 ### Move a building during a streamed delivery
 
 Choose **Move → Move plot3**, then click the new centre on dry, graded

@@ -150,6 +150,7 @@ enum Operation {
     VacateSite {
         id: String,
     },
+    RefitSite(super::RefitSite),
     MoveSite {
         id: String,
         center: [f64; 2],
@@ -246,6 +247,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::Step { ticks } => Self::Step { ticks },
             Operation::PlaceSite { id, role, center } => Self::PlaceSite { id, role, center },
             Operation::VacateSite { id } => Self::VacateSite { id },
+            Operation::RefitSite(edit) => Self::RefitSite(edit),
             Operation::MoveSite { id, center } => Self::MoveSite { id, center },
             Operation::Road { id, level, points } => Self::Road { id, level, points },
             Operation::RoadClosure { id, action } => Self::RoadClosure { id, action },

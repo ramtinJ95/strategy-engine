@@ -85,6 +85,41 @@ fn live_pass_edits_match_resident_admission_and_custody() {
 }
 
 #[test]
+fn a_refit_reserves_the_new_wheel_before_publishing_the_door() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    let mut plan = pkg.resident().world.sites["plot3"].plan.clone();
+    let neighbour = plan.center + glam::DVec2::Y * 7.;
+    s.execute(action(
+        json!({"op":"place_site","id":"shed","center":neighbour,"role":"house"}),
+    ))
+    .unwrap();
+
+    // The bakery clears the shed; an east-facing watermill puts its wheel
+    // in the gap. A refused refit must leave the original entrance in use.
+    let mill = json!({"op":"refit_site","id":"plot3","door":"east","role":"watermill"});
+    assert!(s.execute(action(mill.clone())).is_err());
+    assert_eq!(
+        s.navigation().unwrap().paths["plot3"].line,
+        plan.entrance().unwrap()
+    );
+
+    // Shrinking and changing the shell together needs no intermediate plot.
+    let mut compact = mill;
+    compact["size"] = json!([4, 4]);
+    let Reply::SiteRefitted(fit) = s.execute(action(compact)).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(fit.shell, crate::Archetype::Watermill);
+    plan.size = glam::DVec2::splat(4.);
+    plan.door = Some(crate::Side::East);
+    assert_eq!(
+        s.navigation().unwrap().paths["plot3"].line,
+        plan.entrance().unwrap()
+    );
+}
+
+#[test]
 fn a_new_store_cannot_take_an_island_or_an_occupied_plot() {
     let pkg = Package::new(RIVER);
     let mut stream = pkg.stream();
