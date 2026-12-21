@@ -20,6 +20,8 @@ mod fingerprint_plan;
 #[cfg(feature = "viewer")]
 #[path = "agents/off_camera.rs"]
 mod off_camera;
+#[path = "agents/open_hall.rs"]
+mod open_hall;
 #[path = "agents/rain.rs"]
 mod rain;
 #[path = "agents/readiness.rs"]
@@ -28,6 +30,8 @@ mod readiness;
 mod stacked;
 #[path = "agents/wear.rs"]
 mod wear;
+#[path = "agents/weather.rs"]
+mod weather;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
@@ -701,6 +705,12 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
         let picked = send(ray).unwrap();
         assert_eq!(picked["site"], id);
         assert_eq!(picked["level"], level);
+        // Centre ray, yaw 0: at either the deck or the bare ground
+        // behind the boulder, Z advances by (height - 2.5) cot(80°).
+        let height = if level == "pass" { 5. } else { 0. };
+        let z = 2.75 + (height - 2.5) / 80_f64.to_radians().tan();
+        assert_eq!(picked["elevation"], height);
+        assert!((picked["ground"][1].as_f64().unwrap() - z).abs() < 1e-12);
         let blocked = send(walk).unwrap();
         assert_eq!(blocked["status"], "blocked");
         assert_eq!(blocked["hit"]["site"], id);
@@ -964,6 +974,38 @@ mod drive {
             "#/$defs/ProfileSample"
         );
         let sample = &defs["ProfileSample"];
+        assert_eq!(
+            read["properties"]["initial_geometry_bytes"]["type"],
+            "integer"
+        );
+        assert!(
+            !read["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("initial_geometry_bytes"))
+        );
+        assert_eq!(
+            read["properties"]["initial_geometry_bytes"]["format"],
+            "uint64"
+        );
+        assert_eq!(
+            sample["properties"]["upload_bytes"]["$ref"],
+            "#/$defs/UploadBytes"
+        );
+        let uploads = &defs["UploadBytes"];
+        assert!(
+            sample["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("upload_bytes"))
+        );
+        assert_eq!(
+            uploads["required"],
+            json!(["static_scene", "dynamic", "region_pages", "ui"])
+        );
+        for field in ["static_scene", "dynamic", "region_pages", "ui"] {
+            assert_eq!(uploads["properties"][field]["format"], "uint64");
+        }
         let step = &sample["properties"]["step_ns"];
         assert_eq!(step["type"], "integer");
         assert!(

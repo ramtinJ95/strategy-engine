@@ -154,7 +154,12 @@ fn order(cmd: &Command) -> bool {
     // state while leaving the active traffic trial in place.
     use Command::*;
     match cmd {
-        Convoy { .. } | Restock { .. } | Reorder { .. } | SetTime { .. } | TrackDistance {} => true,
+        Convoy { .. }
+        | Restock { .. }
+        | Reorder { .. }
+        | SetTime { .. }
+        | SetWeather { .. }
+        | TrackDistance {} => true,
         Traffic { .. } | Supply { .. } | Step { .. } | StepCensus { .. } => false,
         // Replace or clear the trial.
         Generate { .. }
@@ -434,6 +439,7 @@ impl Trace {
                 Command::Convoy { .. } => continue,
                 Command::TrackDistance {} => "checkpoint does not support track_distance",
                 Command::SetTime { .. } => "checkpoint does not support set_time",
+                Command::SetWeather { .. } => "checkpoint does not support set_weather",
                 _ => "unsupported walking checkpoint order",
             });
         }
