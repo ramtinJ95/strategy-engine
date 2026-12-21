@@ -801,67 +801,25 @@ impl Field {
         &self,
         points: &[DVec2],
         width: f64,
-        mut emit: impl FnMut([DVec3; 3]),
+        emit: impl FnMut([DVec3; 3]),
     ) -> Result<(), &'static str> {
-        if !(2..=crate::routes::MAX_CART_POINTS).contains(&points.len()) {
-            return Err("native road requires 2..32 points");
-        }
-        if !(0.1..=2.).contains(&width) {
-            return Err("native road width must be 0.1..2 m");
-        }
-        // Charge every rounded cap and overlap to one budget for the road.
-        let mut cells = 0;
-        let mut count = 0;
+        check_ribbon(points, width)?;
         for &[a, b] in points.array_windows() {
             if self.grid.wet_footprint(a, b, DVec2::splat(width)) {
                 return Err("walking footprint crosses water; no bridge or ford");
             }
-            let r = width * 0.5;
-            if self.fills.iter().any(|f| f.crosses(a, b, r)) {
+            if self.fills.iter().any(|f| f.crosses(a, b, width * 0.5)) {
                 return Err("native road crosses a retained side");
             }
-            let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
-            let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
-            // Budget both facets of every candidate cell before emitting paint.
-            let rows = road_rows(a, b, body);
-            for (_, xs) in rows.clone() {
-                cells += xs.len();
-                if cells > 2048 {
-                    return Err(
-                        "native road bounding window exceeds 2048 cells (4096 terrain facets)",
-                    );
-                }
-            }
-            let rim = road_rim(a, b, r);
-            for (z, xs) in rows {
-                for x in xs {
-                    let p = DVec2::new(x.into(), z.into());
-                    // The same edge has two heights. Pick the cell before
-                    // sampling its corners, so a wall never turns into a ramp.
-                    let [nw, ne, se, sw] = self.cell(p, Fill::at_cell(&self.fills, p));
-                    for (face, corner) in [([nw, ne, se], ne), ([nw, se, sw], sw)] {
-                        if body
-                            .contact(Shape::Triangle(face.map(|v| v.with_y(0.).as_vec3())))
-                            .is_none()
-                        {
-                            continue;
-                        }
-                        if too_steep(nw.y, corner.y, se.y, r) {
-                            return Err("native road too steep for full-width foot clearance");
-                        }
-                        let polygon = clip_face::<21>(face, &rim)?;
-                        for pair in polygon.windows(2).skip(1) {
-                            count += 1;
-                            if count > 4096 {
-                                return Err("native road exceeds 4096 paint triangles");
-                            }
-                            emit([polygon[0], pair[0], pair[1]]);
-                        }
-                    }
-                }
-            }
         }
-        Ok(())
+        // The same edge has two heights. Pick the cell before
+        // sampling its corners, so a wall never turns into a ramp.
+        paint_ribbon(
+            points,
+            width,
+            |p| Some(self.cell(p, Fill::at_cell(&self.fills, p))),
+            emit,
+        )
     }
 
     pub(crate) fn profile(&self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String> {
@@ -989,6 +947,72 @@ impl Lattice {
         }
         best.map(|(t, tile)| (t, Part::Relief, tile))
     }
+}
+
+fn check_ribbon(points: &[DVec2], width: f64) -> Result<(), &'static str> {
+    if !(2..=crate::routes::MAX_CART_POINTS).contains(&points.len()) {
+        return Err("native road requires 2..32 points");
+    }
+    if !(0.1..=2.).contains(&width) {
+        return Err("native road width must be 0.1..2 m");
+    }
+    Ok(())
+}
+
+/// Clip one native ribbon to the terrain facets under it. `cell` gives the
+/// four corners of the metre cell at an integer north-west corner, or None
+/// where another region owns that cell; every owner paints only its share.
+pub(crate) fn paint_ribbon(
+    points: &[DVec2],
+    width: f64,
+    mut cell: impl FnMut(DVec2) -> Option<[DVec3; 4]>,
+    mut emit: impl FnMut([DVec3; 3]),
+) -> Result<(), &'static str> {
+    check_ribbon(points, width)?;
+    // Charge every rounded cap and overlap to one budget for the road.
+    let mut cells = 0;
+    let mut count = 0;
+    let r = width * 0.5;
+    for &[a, b] in points.array_windows() {
+        let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
+        let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
+        // Budget both facets of every candidate cell before emitting paint.
+        let rows = road_rows(a, b, body);
+        for (_, xs) in rows.clone() {
+            cells += xs.len();
+            if cells > 2048 {
+                return Err("native road bounding window exceeds 2048 cells (4096 terrain facets)");
+            }
+        }
+        let rim = road_rim(a, b, r);
+        for (z, xs) in rows {
+            for x in xs {
+                let Some([nw, ne, se, sw]) = cell(DVec2::new(x.into(), z.into())) else {
+                    continue;
+                };
+                for (face, corner) in [([nw, ne, se], ne), ([nw, se, sw], sw)] {
+                    if body
+                        .contact(Shape::Triangle(face.map(|v| v.with_y(0.).as_vec3())))
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    if too_steep(nw.y, corner.y, se.y, r) {
+                        return Err("native road too steep for full-width foot clearance");
+                    }
+                    let polygon = clip_face::<21>(face, &rim)?;
+                    for pair in polygon.windows(2).skip(1) {
+                        count += 1;
+                        if count > 4096 {
+                            return Err("native road exceeds 4096 paint triangles");
+                        }
+                        emit([polygon[0], pair[0], pair[1]]);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // Keep the original outer cell boundaries (including integer endpoints).

@@ -207,7 +207,7 @@ impl Live {
             return Ok(changed);
         }
         let nav = self.cache.worker.navigation()?;
-        let roads: Vec<_> = nav.roads().map(|(_, r)| r.to_vec()).collect();
+        let roads: Vec<_> = nav.roads().map(|(_, r)| r.clone()).collect();
         let paths: Vec<_> = nav
             .paths()
             .filter_map(|(.., r)| r.map(|p| p.to_vec()))
@@ -336,13 +336,33 @@ impl Cache {
         cutaway: Option<&str>,
     ) -> Option<String> {
         let mut ray = camera.ray(pixel, self.window.bounds);
-        for r in self.window.drawn() {
-            if let Some((depth, ..)) = r.chunk.grid.hit(ray) {
-                ray.limit = ray.limit.min(depth);
-            }
+        if let Some(depth) = self.ground_depth(ray) {
+            ray.limit = ray.limit.min(depth);
         }
         let sites = self.window.drawn().flat_map(|r| r.chunk.sites.iter());
         crate::render::pick_sites(sites, ray, cutaway).map(|(id, _)| id)
+    }
+
+    /// The drawn ground under a pixel, by the resident pick's rule: the
+    /// relief the ray meets first, else the level datum, which lattices
+    /// leave to the plane y = 0. Only a drawn page answers; elsewhere
+    /// there is no point rather than a guessed one.
+    pub(crate) fn ground_pick(&self, camera: Camera, pixel: DVec2) -> Option<DVec3> {
+        let ray = camera.ray(pixel, self.window.bounds);
+        if let Some(t) = self.ground_depth(ray) {
+            return Some(ray.start + ray.delta * t);
+        }
+        let p = ray.start + ray.delta * (-ray.start.y / ray.delta.y);
+        let key = super::owner(self.side, p.xz());
+        (super::check_point(self.side, p.xz()).is_ok() && self.window.draws(key))
+            .then_some(DVec3::new(p.x, 0., p.z))
+    }
+
+    fn ground_depth(&self, ray: crate::geometry::Cast) -> Option<f64> {
+        self.window
+            .drawn()
+            .filter_map(|r| r.chunk.grid.hit(ray).map(|(t, ..)| t))
+            .min_by(f64::total_cmp)
     }
 
     pub(crate) fn trial(&self) -> Option<&Trial> {

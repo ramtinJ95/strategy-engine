@@ -169,8 +169,8 @@ impl<'a> Routing<'a> for Map<'a> {
     fn has_grades(&self) -> bool {
         false
     }
-    fn native_road(&self) -> Option<&Road> {
-        None // Crossing imports exclude relief and native roads.
+    fn ribbon(&self, _: DVec2, _: DVec2) -> crate::routes::Ribbon {
+        crate::routes::Ribbon::Graded // Crossing imports exclude relief and native roads.
     }
 }
 

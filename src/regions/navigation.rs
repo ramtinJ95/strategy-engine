@@ -1,6 +1,8 @@
-//! Optional Highlands topology. Version 1 has one permanent level and one
-//! entrance per site. The navigation revision is the immutable bake (0),
-//! not the changing save clock. Identity is local to this package.
+//! Optional Highlands topology. Version 2 has one permanent level and one
+//! entrance per site, and keeps each road's kind: a plain graded strip or a
+//! native ribbon with its width and cart flag. The navigation revision is
+//! the immutable bake (0), not the changing save clock. Identity is local
+//! to this package.
 use super::{SIDE, owner, storage::Result};
 use crate::{
     PlacedSite, Road, Side, Site, Snapshot,
@@ -14,29 +16,22 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
 
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 const BUDGET: usize = 4 << 20;
 const MAX_SITES: i64 = 64 * (240 + 64) + 4; // 8×8 scenery sectors plus pass homes
+const MAX_LINE: i64 = crate::routes::MAX_CART_POINTS as i64;
 
-// The pass has six points and at most four three-point paths. Bound
-// quadratic graph growth too, not just serialized bytes. At most one
-// crossing, four endpoint contacts and twelve extra arcs per pair.
-// Reserve 2 KiB per ordered pair including cuts, adjacency and capacity
-// slack, 1 KiB per line, and 128 B per site for ID and owner cover.
-fn graph_budget(points: i64) -> usize {
-    (points * points) as usize * 2048
-}
-
-fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<()> {
+// Reserve 1 KiB per line and 128 B per site for ID and owner cover. The
+// graph gets the rest, charged by its bounded preflight like a live edit.
+fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<usize> {
     if !(1..=16).contains(&roads)
         || !(0..=4).contains(&paths)
-        || !(2..=32).contains(&points)
         || !(0..=MAX_SITES).contains(&sites)
-        || sites as usize * 128 + (roads + paths) as usize * 1024 + graph_budget(points) > BUDGET
+        || !(2..=(roads + paths) * MAX_LINE).contains(&points)
     {
         return Err("navigation counts exceed 4 MiB budget".into());
     }
-    Ok(())
+    Ok(BUDGET - sites as usize * 128 - (roads + paths) as usize * 1024)
 }
 
 #[derive(Clone)]
@@ -93,8 +88,14 @@ impl crate::network::Routing<'static> for Navigation {
         false
     }
 
-    fn native_road(&self) -> Option<&Road> {
-        None // Navigation v1 reads only plain roads.
+    // A closed road keeps its line for reopening but carries nothing,
+    // as in the resident world.
+    fn ribbon(&self, a: DVec2, b: DVec2) -> crate::routes::Ribbon {
+        let open = self
+            .roads()
+            .filter(|(id, _)| self.closed.as_deref() != Some(*id))
+            .map(|(_, road)| road);
+        crate::routes::Ribbon::under(open, a, b)
     }
 }
 
@@ -212,15 +213,15 @@ impl Navigation {
 }
 
 pub(super) fn write(db: &Connection, map: &Snapshot) -> Result<()> {
-    // Highlands pins "pass". Never manufacture a generated connector key
-    // from its position: a future generator must supply anchor and role.
+    // Every baked road is pinned by ID. Never manufacture a generated
+    // connector key from its position: a generator must supply anchor and role.
     if !map.generated_roads.is_empty() || map.stair_link.is_some() || !map.crossings.is_empty() {
-        return Err("navigation v1 requires pinned Highlands roads".into());
+        return Err("baked navigation requires pinned ground roads".into());
     }
     db.execute_batch("
         CREATE TABLE navigation(version INTEGER, recipe TEXT, roads INTEGER, paths INTEGER, points INTEGER);
         CREATE TABLE nav_lines(rank INTEGER PRIMARY KEY, revision INTEGER, id TEXT, level TEXT,
-            entrance TEXT, opted_out INTEGER, vertices INTEGER, points BLOB);
+            entrance TEXT, opted_out INTEGER, vertices INTEGER, points BLOB, width REAL, cart INTEGER);
         CREATE TABLE nav_cover(id TEXT PRIMARY KEY REFERENCES sites(id), revision INTEGER,
             x0 INTEGER, z0 INTEGER, x1 INTEGER, z1 INTEGER);")?;
     let roads = &map.world.roads;
@@ -230,12 +231,14 @@ pub(super) fn write(db: &Connection, map: &Snapshot) -> Result<()> {
         .map(|r| r.len())
         .sum::<usize>();
     let (nr, np) = (roads.len() as i64, map.paths.len() as i64);
-    budget(nr, np, points as i64, MAX_SITES)?;
+    let limit = budget(nr, np, points as i64, MAX_SITES)?;
+    // Never publish a graph that the reader would refuse.
+    Network::build_bounded(&Inputs::from(map), |_| GROUND, limit).map_err(|e| e.to_string())?;
     db.execute(
         "INSERT INTO navigation SELECT ?,recipe,?,?,? FROM source",
         params![VERSION, nr, np, points as i64],
     )?;
-    let mut insert = db.prepare("INSERT INTO nav_lines VALUES(?,0,?,?,?,?,?,?)")?;
+    let mut insert = db.prepare("INSERT INTO nav_lines VALUES(?,0,?,?,?,?,?,?,?,?)")?;
     let pinned = roads
         .iter()
         .map(|(id, r)| (id.as_str(), None, false, Some(r)));
@@ -251,6 +254,12 @@ pub(super) fn write(db: &Connection, map: &Snapshot) -> Result<()> {
             .flat_map(|p| p.to_array())
             .flat_map(f64::to_le_bytes)
             .collect();
+        let (width, cart) = match road {
+            Some(Road::Native {
+                native_width, cart, ..
+            }) => (Some(*native_width), *cart),
+            _ => (None, false),
+        };
         insert.execute(params![
             rank as i64,
             id,
@@ -258,7 +267,9 @@ pub(super) fn write(db: &Connection, map: &Snapshot) -> Result<()> {
             entrance,
             out,
             vertices.len() as i64,
-            bytes
+            bytes,
+            width,
+            cart
         ])?;
     }
     Ok(())
@@ -275,8 +286,24 @@ pub(super) fn cover(db: &Connection, side: i32, id: &str, site: &PlacedSite) -> 
     Ok(())
 }
 
-// Compare the keyed lines to the exact geometry used by the survey.
-// The unkeyed arrays are a check only, never a source of identities.
+// Compare the keyed roads to the exact kind and geometry in the header.
+// The unkeyed list is a check only, never a source of identities.
+fn same_roads(keyed: &[Road], baked: &[Road]) -> bool {
+    let bits = |p: &DVec2| p.to_array().map(f64::to_bits);
+    let kind = |r: &Road| match r {
+        Road::Native {
+            native_width, cart, ..
+        } => Some((native_width.to_bits(), *cart)),
+        _ => None,
+    };
+    keyed.len() == baked.len()
+        && keyed.iter().zip(baked).all(|(a, b)| {
+            a.level() == b.level()
+                && kind(a) == kind(b)
+                && a.iter().map(bits).eq(b.iter().map(bits))
+        })
+}
+
 fn same_lines<'a>(mut keyed: impl Iterator<Item = &'a Road>, baked: &[Vec<DVec2>]) -> bool {
     let bits = |p: &DVec2| p.to_array().map(f64::to_bits);
     baked.iter().all(|points| {
@@ -286,11 +313,7 @@ fn same_lines<'a>(mut keyed: impl Iterator<Item = &'a Road>, baked: &[Vec<DVec2>
     }) && keyed.next().is_none()
 }
 
-pub(super) fn read(
-    db: &Connection,
-    baked: &super::storage::Header,
-    pinned: &[&str],
-) -> Result<Option<Navigation>> {
+pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Option<Navigation>> {
     if !db.table_exists(None, "navigation")? {
         if db.table_exists(None, "nav_lines")? || db.table_exists(None, "nav_cover")? {
             return Err("missing navigation header".into());
@@ -318,6 +341,9 @@ pub(super) fn read(
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
+    if version == 1 {
+        return Err("navigation v1 drops road kinds; bake the package again".into());
+    }
     if version != VERSION {
         return Err("unknown navigation version".into());
     }
@@ -325,7 +351,7 @@ pub(super) fn read(
         return Err("navigation recipe mismatch".into());
     }
     let sites = db.query_one("SELECT count(*) FROM sites", [], |r| r.get(0))?;
-    budget(roads, paths, points, sites)?;
+    let limit = budget(roads, paths, points, sites)?;
     let side = i32::from(baked.recipe.side);
 
     let mut inputs = Inputs {
@@ -343,6 +369,8 @@ pub(super) fn read(
          WHEN typeof(revision)!='integer' THEN 'mixed navigation revision'
          WHEN typeof(opted_out)!='integer' THEN 'invalid navigation entrance'
          WHEN typeof(vertices)!='integer' THEN 'invalid navigation point count'
+         WHEN typeof(width) NOT IN ('real','null') OR typeof(cart)!='integer'
+              THEN 'invalid navigation road kind'
          END) FROM nav_lines",
         [],
         |r| r.get(0),
@@ -360,11 +388,16 @@ pub(super) fn read(
         CASE WHEN typeof(entrance)='text' AND octet_length(entrance)<=7 THEN entrance
              WHEN typeof(entrance)!='null' THEN 0 END,
         opted_out,vertices,
-        CASE WHEN typeof(points)='blob' AND vertices BETWEEN 0 AND 32
-             AND length(points)=16*vertices THEN points END
+        CASE WHEN typeof(points)='blob' AND vertices BETWEEN 0 AND ?3
+             AND length(points)=16*vertices THEN points END,
+        width,cart
         FROM nav_lines ORDER BY rank",
     )?;
-    let mut rows = lines.query(params![crate::MAX_ID_LEN as i64, GROUND.len() as i64])?;
+    let mut rows = lines.query(params![
+        crate::MAX_ID_LEN as i64,
+        GROUND.len() as i64,
+        MAX_LINE
+    ])?;
     let mut remaining = points;
     let mut rank = 0;
     while let Some(row) = rows.next()? {
@@ -408,6 +441,8 @@ pub(super) fn read(
             line.push(at);
         }
         let out: bool = row.get(5)?;
+        let width: Option<f64> = row.get(8)?;
+        let cart: bool = row.get(9)?;
         if rank < roads {
             if n == 0
                 || out
@@ -417,7 +452,15 @@ pub(super) fn read(
                 return Err("invalid pinned navigation order".into());
             }
             road_ids.push(id.into());
-            inputs.roads.push(Road::Plain(line));
+            inputs.roads.push(match width {
+                Some(native_width) => Road::Native {
+                    native_width,
+                    cart,
+                    points: line,
+                },
+                None if !cart => Road::Plain(line),
+                None => return Err("invalid navigation road kind".into()),
+            });
         } else {
             let key = row
                 .get_ref(4)?
@@ -435,6 +478,8 @@ pub(super) fn read(
             super::check_point(side, site.center)?;
             let entry = site.entrance().ok_or("invalid navigation entrance")?;
             if site.door != Some(door)
+                || width.is_some()
+                || cart
                 || site.disconnected != out
                 || (out && n != 0)
                 || (n > 0 && entry.0 != line[0])
@@ -462,16 +507,10 @@ pub(super) fn read(
         remaining -= n;
         rank += 1;
     }
-    if rank != roads + paths
-        || paths != i64::from(baked.recipe.homes)
-        || remaining != 0
-        || pinned
-            .iter()
-            .any(|key| !road_ids.iter().any(|id| id == key))
-    {
+    if rank != roads + paths || paths != i64::from(baked.recipe.homes) || remaining != 0 {
         return Err("missing navigation key or points".into());
     }
-    if road_ids != pinned || !same_lines(inputs.roads.iter(), &baked.roads) {
+    if road_ids != baked.road_ids || !same_roads(&inputs.roads, &baked.roads) {
         return Err("navigation roads differ from baked routes".into());
     }
     let connected = entrances.values().filter_map(|p| p.road.as_ref());
@@ -506,7 +545,7 @@ pub(super) fn read(
         return Err("invalid navigation owner cover".into());
     }
     // Every level was validated above; ground needs no borrowed registry.
-    let graph = Network::build_bounded(&inputs, |_| GROUND, graph_budget(points))?;
+    let graph = Network::build_bounded(&inputs, |_| GROUND, limit)?;
     Ok(Some(Navigation {
         inputs,
         road_ids,

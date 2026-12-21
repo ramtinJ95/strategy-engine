@@ -359,8 +359,8 @@ impl Levels {
         {
             return Err("walking footprint crosses a retained side".into());
         }
-        // A mixed itinerary needs the per-leg walk below, even without spans.
-        // There is one native road, so a uniform itinerary has one ribbon.
+        // A resident itinerary that changes ribbon takes the per-leg walk
+        // below; a region map walks its legs here with one ground level.
         let ribbon = input[1].ribbon;
         let follow = ribbon.follows_relief();
         let Some(world) = read.layers().filter(|world| {
@@ -370,14 +370,36 @@ impl Levels {
                     .iter()
                     .any(|p| p.ribbon.follows_relief() != follow)
         }) else {
-            let input = input.into_iter().map(|p| p.pos).collect();
-            let path = if follow {
-                read.profile(input, lift)?
+            let (path, ribbons) = if input[1..].iter().any(|p| p.ribbon != ribbon) {
+                // A region map has one ground level. Follow relief only on
+                // native legs, under the same rule as the resident walk.
+                let mut path = vec![input[0].pos];
+                let mut ribbons = vec![Ribbon::Graded];
+                for leg in input.windows(2) {
+                    let pair = [leg[0].pos, leg[1].pos];
+                    if leg[1].ribbon.follows_relief() {
+                        let leg = read.profile(pair.to_vec(), lift)?;
+                        path.extend_from_slice(&leg[1..leg.len() - 1]);
+                    } else if pair[0].y != pair[1].y {
+                        return Err(unsupported(GROUND));
+                    }
+                    path.push(pair[1]);
+                    ribbons.resize(path.len(), leg[1].ribbon);
+                    if path.len() > *Route::POINT_COUNTS.end() {
+                        return Err("terrain profile exceeds 4096 points".into());
+                    }
+                }
+                (path, ribbons)
             } else {
-                input
+                let path: Vec<_> = if follow {
+                    read.profile(input.into_iter().map(|p| p.pos).collect(), lift)?
+                } else {
+                    input.into_iter().map(|p| p.pos).collect()
+                };
+                let ribbons = vec![ribbon; path.len()];
+                (path, ribbons)
             };
             let stop = sweep_legs(read, &path, 1, size, None)?;
-            let ribbons = vec![ribbon; path.len()];
             return Ok((path, ribbons, stop));
         };
         let mut path = vec![input[0].pos];

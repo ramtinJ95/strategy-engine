@@ -64,6 +64,7 @@ impl Map<'_> {
             roads: self.nav.layout(),
             ..Default::default()
         };
+        world.on_graded_plan(recipe.highland_relief(), self.bench(recipe));
         // Keep a full parcel of neighbours beyond the local approach search.
         // Include adjacent owners even though the move itself cannot change one.
         let [x0, z0] = owner(side, center - 24.);
@@ -162,6 +163,8 @@ impl Map<'_> {
         }
         let mut edit = Session::default();
         edit.world.roads = self.nav.layout();
+        edit.world
+            .on_graded_plan(recipe.highland_relief(), self.bench(recipe));
 
         // An added stroke can only shorten an approach. Bound every possible
         // improvement by the old length; keep more distant paths untouched.
