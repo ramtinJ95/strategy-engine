@@ -177,7 +177,8 @@ fn main() -> io::Result<ExitCode> {
         _ => None,
     };
     if let Some((file, render)) = package {
-        let mut world = if args[1] == "--navigation" {
+        let navigation = args[1] == "--navigation";
+        let mut world = if navigation {
             regions::Stream::open_with_navigation(file.as_ref())
         } else {
             regions::Stream::open(file.as_ref(), render)
@@ -189,15 +190,20 @@ fn main() -> io::Result<ExitCode> {
                 if let Some(reason) = regions::Action::forecast_limit(&e) {
                     return reason.into();
                 }
+                let source = if navigation {
+                    QuerySource::Navigation
+                } else {
+                    QuerySource::Survey
+                };
                 if line.trim_start().starts_with('[') {
-                    return resident_query_error(line, e, true);
+                    return resident_query_error(line, e, source);
                 }
                 let Ok(tag) = serde_json::from_str::<Operation>(line) else {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
                     "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact"
-                    | "road_closure" => resident_query_error(line, e, true),
+                    | "road_closure" => resident_query_error(line, e, source),
                     _ => e.to_string(),
                 }
             })?;
@@ -231,7 +237,7 @@ fn main() -> io::Result<ExitCode> {
             let action = match serde_json::from_str(line) {
                 Ok(action) => action,
                 Err(error) => {
-                    let error = resident_query_error(line, error, false);
+                    let error = resident_query_error(line, error, QuerySource::Viewer);
                     let (at, raining) = rain_query(line, rain, error)?;
                     return Ok(serde_json::to_writer(
                         out,
@@ -461,9 +467,15 @@ fn main() -> io::Result<ExitCode> {
     })
 }
 
-// Only the survey and viewer lack resident queries. Identify the operation
-// even when its arguments are wrong, without changing resident diagnostics.
-fn resident_query_error(line: &str, e: serde_json::Error, streamed: bool) -> String {
+enum QuerySource {
+    #[cfg(feature = "viewer")]
+    Viewer,
+    Survey,
+    Navigation,
+}
+
+// Navigation accepts custody queries. Keep their original decode errors.
+fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -> String {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
     // IgnoredAny skips JSON number, surrogate and depth checks. Walk the
@@ -571,9 +583,11 @@ fn resident_query_error(line: &str, e: serde_json::Error, streamed: bool) -> Str
     let mut input = serde_json::Deserializer::from_str(line);
     let query = serde::Deserializer::deserialize_any(&mut input, Tag)
         .and_then(|op| input.end().map(|()| op));
+    let streamed = matches!(source, QuerySource::Survey | QuerySource::Navigation);
+    let navigation = matches!(source, QuerySource::Navigation);
     match query {
         Ok(Some(Query::Fingerprint)) => "fingerprint unsupported outside a resident session".into(),
-        Ok(Some(Query::CustodyTrace)) => {
+        Ok(Some(Query::CustodyTrace)) if !navigation => {
             "custody trace unsupported outside a resident session".into()
         }
         Ok(Some(Query::CandidateRoute)) if streamed => {
@@ -729,7 +743,7 @@ mod tests {
         let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
         LIVE.set(0);
         PEAK.set(0);
-        let reply = resident_query_error(line, error, true);
+        let reply = resident_query_error(line, error, QuerySource::Survey);
         let bytes = PEAK.get();
         eprintln!("{} input bytes, {bytes} peak additional bytes", line.len());
         assert_eq!(reply, expected);
@@ -784,8 +798,8 @@ mod tests {
 
     #[test]
     fn invalid_query_arguments_keep_the_decode_error() {
-        // Literal --regions diagnostics from ce48ab3, with the op list extended by #167.
-        const OBJECT: &str = "unknown variant `fingerprint`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `travel`, `step`, `traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census`, `clear_motion`, `probe`, `route` at line 1 column 19";
+        // Literal --regions diagnostics from ce48ab3, extended for #167, #177 and supply.
+        const OBJECT: &str = "unknown variant `fingerprint`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `travel`, `step`, `traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census`, `clear_motion`, `supply`, `restock`, `reorder`, `supply_plan`, `custody_trace`, `probe`, `route` at line 1 column 19";
         const ARRAY: &str = "invalid type: sequence, expected a streamed action at line 1 column 0";
         const TAG_LAST: &str = "recursion limit exceeded at line 1 column 132";
         for (line, expected) in [
@@ -858,7 +872,11 @@ mod tests {
             ),
         ] {
             let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-            assert_eq!(resident_query_error(line, error, true), expected, "{line}");
+            assert_eq!(
+                resident_query_error(line, error, QuerySource::Survey),
+                expected,
+                "{line}"
+            );
         }
     }
 
@@ -875,7 +893,11 @@ mod tests {
         ] {
             let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
             let expected = error.to_string();
-            assert_eq!(resident_query_error(line, error, true), expected, "{line}");
+            assert_eq!(
+                resident_query_error(line, error, QuerySource::Survey),
+                expected,
+                "{line}"
+            );
         }
     }
 }

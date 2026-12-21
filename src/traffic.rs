@@ -14,6 +14,7 @@ pub mod impact;
 mod priority;
 mod space;
 mod supply;
+pub(crate) use supply::SupplyMap;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
 mod work;
 use crate::{
@@ -115,10 +116,6 @@ struct Lane {
 impl Lane {
     fn carrying(&self, agent: &Agent) -> bool {
         self.flow.cargo.is_some() && !self.returning && agent.position.is_some()
-    }
-
-    fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
-        Self::compile(flow, |from, to, width| Leg::between(map, from, to, width))
     }
 
     fn compile(

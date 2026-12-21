@@ -2,6 +2,8 @@ use super::*;
 use crate::traffic::{TrafficStatus, allocations::ALLOCATIONS};
 use serde_json::Value;
 
+mod supply;
+
 fn flow(from: u8, to: u8) -> Value {
     json!({"from":format!("plot{from}"),"to":format!("plot{to}"),"count":1,"interval_ticks":24})
 }
@@ -100,6 +102,15 @@ fn profiles_are_shared_and_rejection_is_atomic() {
     drop(plain);
     let mut s = pkg.stream();
     let mut r = pkg.resident();
+    let trial = |flows: &[Value]| json!({"op":"traffic","flows":flows});
+    // The crate goes out at 0.8 m. Its empty return shares the 0.6 m
+    // profile of the walker going the other way, not a third profile.
+    let mut cargo = flow(1, 2);
+    cargo["cargo"] = json!("crate");
+    cargo["trips"] = json!(2);
+    same(&mut s, &mut r, trial(&[flow(2, 1), cargo])).unwrap();
+    assert_eq!(s.cache.worker.stats.forecast.profiles, 2);
+
     // Twelve directions on four plots plus four wider crate profiles.
     let mut flows = Vec::new();
     for a in 1..=4 {
@@ -114,7 +125,7 @@ fn profiles_are_shared_and_rejection_is_atomic() {
         wide["cargo"] = json!("crate");
         flows.push(wide);
     }
-    let trial = |flows: &[Value]| json!({"op":"traffic","flows":flows});
+    // All sixteen profiles fit exactly.
     same(&mut s, &mut r, trial(&flows)).unwrap();
     let cost = s.cache.worker.stats.forecast;
     assert_eq!(cost.profiles, 16);
@@ -155,19 +166,24 @@ fn profiles_are_shared_and_rejection_is_atomic() {
     ] {
         same(&mut s, &mut r, cmd).unwrap_err();
     }
+    // The missing authored-road snapshot takes precedence over "hold first".
+    let refuse_avoid = |s: &mut Stream| {
+        assert_eq!(
+            s.execute(action(
+                json!({"op":"convoy","lane":0,"action":{"avoid":"pass"}})
+            ))
+            .unwrap_err(),
+            "avoid not supported on a streamed session yet"
+        );
+    };
+    refuse_avoid(&mut s);
     same(
         &mut s,
         &mut r,
         json!({"op":"convoy","lane":0,"action":"hold"}),
     )
     .unwrap();
-    assert_eq!(
-        s.execute(action(
-            json!({"op":"convoy","lane":0,"action":{"avoid":"pass"}})
-        ))
-        .unwrap_err(),
-        "avoid not supported on a streamed session yet"
-    );
+    refuse_avoid(&mut s);
     same(&mut s, &mut r, json!({"op":"step","ticks":1})).unwrap();
     assert_eq!(s.cache.traffic().unwrap().tick, 19);
 }
@@ -242,6 +258,8 @@ fn second_lane_guards_saves_until_replaced_or_cleared() {
 
 #[test]
 fn three_thousand_ticks_need_no_reads_or_allocations() {
+    use crate::traffic::Control;
+
     let pkg = Package::new(RANGE);
     let mut s = pkg.stream();
     let mut shuttle = flow(1, 2);
@@ -253,6 +271,23 @@ fn three_thousand_ticks_need_no_reads_or_allocations() {
     assert_eq!(s.cache.traffic().unwrap().census().worker_limit, 1);
     ALLOCATIONS.set(0);
     for tick in 1..=3000 {
+        if tick == 51 || tick == 81 {
+            // Hold after 50 ticks, release after 80. The clock never pauses.
+            let hold = tick == 51;
+            let action = if hold {
+                Control::Hold
+            } else {
+                Control::Release
+            };
+            s.execute(Action::Convoy { lane: 0, action }).unwrap();
+            let Reply::Census(c) = s.execute(Action::StepCensus { ticks: 1 }).unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(c.tick, tick);
+            assert_eq!(c.held_lanes, usize::from(hold));
+            assert_eq!(c.waiting, usize::from(hold));
+            continue;
+        }
         let Reply::Traffic(t) = s.execute(Action::Step { ticks: 1 }).unwrap() else {
             unreachable!()
         };
@@ -278,6 +313,26 @@ fn independent_streamed_lanes_match_parallel_fingerprints() {
         unreachable!()
     };
     t.compare_schedules(&pkg.resident().world);
+}
+
+fn compare_view(s: &mut Stream, control: &mut Stream, at: Option<[f64; 2]>) {
+    let mut compare = |cmd: &dyn Fn() -> Action| {
+        let snapshot = |stream: &mut Stream| {
+            let reply = serde_json::to_vec(&stream.execute(cmd()).unwrap()).unwrap();
+            (
+                reply,
+                stream.cache.worker.requests,
+                stream.cache.worker.pending,
+                serde_json::to_vec(&stream.cache.window.upload).unwrap(),
+            )
+        };
+        assert_eq!(snapshot(s), snapshot(control), "focus {at:?}");
+    };
+    if let Some(at) = at {
+        compare(&|| Action::Focus { at, pins: vec![] });
+        compare(&|| Action::Settle {});
+    }
+    compare(&|| Action::Inspect {});
 }
 
 #[test]
@@ -308,25 +363,7 @@ fn traffic_and_presentation_are_independent() {
                 }),
                 _ => None,
             };
-            let view = |stream: &mut Stream| {
-                let mut trace = Vec::new();
-                let mut send = |cmd| {
-                    let reply = serde_json::to_vec(&stream.execute(cmd).unwrap()).unwrap();
-                    trace.push((
-                        reply,
-                        stream.cache.worker.requests,
-                        stream.cache.worker.pending,
-                        serde_json::to_vec(&stream.cache.window.upload).unwrap(),
-                    ));
-                };
-                if let Some(at) = at {
-                    send(Action::Focus { at, pins: vec![] });
-                    send(Action::Settle {});
-                }
-                send(Action::Inspect {});
-                trace
-            };
-            assert_eq!(view(&mut s), view(&mut control), "{mode} tick {tick}");
+            compare_view(&mut s, &mut control, at);
             if tick == 922 {
                 break;
             }
