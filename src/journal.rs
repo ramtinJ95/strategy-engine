@@ -512,6 +512,7 @@ impl Session {
             Reply::SurfaceDistance(d) => Some(Reply::SurfaceDistance(d)),
             Reply::Reassigned(r) => Some(Reply::Reassigned(r)),
             Reply::Applied => Some(Reply::Applied),
+            Reply::Opening { id } => Some(Reply::Opening { id }),
             Reply::Traffic(_) => None,
             _ => unreachable!(),
         };

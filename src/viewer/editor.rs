@@ -372,8 +372,15 @@ impl Editor {
                     })
                     .unwrap();
                 let points = [start, tower, p];
+                let kit = crate::barrier::default_kit();
                 let openings = if self.wall_gates {
-                    world.wall_crossings(points)
+                    match world.wall_crossings(&kit, points) {
+                        Ok(found) => found,
+                        Err(error) => {
+                            self.error = Some(error);
+                            return;
+                        }
+                    }
                 } else {
                     Vec::new()
                 };
@@ -381,7 +388,7 @@ impl Editor {
                     id: id.clone(),
                     points,
                     openings,
-                    kit: crate::barrier::default_kit(),
+                    kit,
                 });
                 if self.error.is_none() {
                     self.selected = Some(id);
@@ -465,17 +472,41 @@ impl Editor {
         self.edit(Command::Site { id, site });
     }
 
+    /// Every editor command runs here, so a command that replaces pieces
+    /// of the world never leaves the selection on a site that is gone. A
+    /// closure that strands a carrier reports it as the error.
+    pub fn execute(&mut self, command: Command) -> Result<(), String> {
+        let result = match self.session.execute(command) {
+            Ok(Reply::RoadClosure(report) | Reply::GateClosure(report)) => report
+                .stranded
+                .into_iter()
+                .next()
+                .map_or(Ok(()), |no| Err(no.error)),
+            other => other.map(drop),
+        };
+        self.resolve();
+        result
+    }
+
+    /// Keep the selection and cutaway only while the world still has them.
+    pub fn resolve(&mut self) {
+        let world = &self.session.world;
+        self.selected = self
+            .selected
+            .take()
+            .filter(|id| world.sites.contains_key(id));
+        self.cutaway = self
+            .cutaway
+            .take()
+            .filter(|id| world.sites.contains_key(id) || world.spans.contains_key(id));
+    }
+
     pub fn edit(&mut self, command: Command) {
         let geometry_edit = !matches!(
             command,
             Command::SetTime { .. } | Command::SetWeather { .. }
         );
-        self.error = match self.session.execute(command) {
-            Ok(Reply::RoadClosure(report) | Reply::GateClosure(report)) => {
-                report.stranded.into_iter().next().map(|no| no.error)
-            }
-            other => other.err(),
-        };
+        self.error = self.execute(command).err();
         self.dirty |= geometry_edit && self.error.is_none();
     }
 
@@ -543,11 +574,12 @@ impl Editor {
         // into the gesture instead of copying thousands of agents on press.
         // A rejected first preview leaves that same live trial in place.
         let live = self.session.trial.take();
-        self.error = self.session.execute(command).err();
+        self.error = self.execute(command).err();
         if self.error.is_some() {
             self.session.trial = live;
             return;
         }
+        let drag = self.drag.as_mut().expect("a preview runs during a drag");
         if !drag.applied {
             drag.trial = live;
             drag.applied = true;

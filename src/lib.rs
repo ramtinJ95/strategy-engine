@@ -357,7 +357,7 @@ pub enum Prop {
     Boulder,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
     /// Dry span support: ground or a span ID for boulders; ground for a house inside an opening.
@@ -400,6 +400,72 @@ pub struct Site {
     /// Local variation, independent of placement and other assets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asset_seed: Option<u32>,
+}
+
+// Read every site through one shim so plans saved before barrier kits
+// open as stone lines. Only the current form is ever written.
+impl<'de> Deserialize<'de> for Site {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = serde_json::Value;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a site")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some((key, value)) = map.next_entry()? {
+                    fields.insert(key, value);
+                }
+                Ok(fields.into())
+            }
+        }
+        // Name the fields so a site flattened into a command claims them.
+        const FIELDS: &[&str] = &[
+            "level",
+            "center",
+            "size",
+            "door",
+            "disconnected",
+            "wall_height",
+            "roof_rise",
+            "door_angle",
+            "landmark",
+            "construction",
+            "prop",
+            "barrier",
+            "high_crown",
+            "asset_seed",
+            "gate_closed",
+        ];
+        let mut value = d.deserialize_struct("Site", FIELDS, Fields)?;
+        barrier::upgrade_site(&mut value);
+        SiteFields::deserialize(value).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "Site", deny_unknown_fields)]
+struct SiteFields {
+    level: Option<String>,
+    center: DVec2,
+    size: DVec2,
+    door: Option<Side>,
+    #[serde(default)]
+    disconnected: bool,
+    wall_height: Option<f32>,
+    roof_rise: Option<f32>,
+    door_angle: Option<f32>,
+    landmark: Option<Landmark>,
+    construction: Option<Construction>,
+    prop: Option<Prop>,
+    barrier: Option<Barrier>,
+    #[serde(default)]
+    high_crown: bool,
+    asset_seed: Option<u32>,
 }
 
 impl Site {
@@ -1274,6 +1340,8 @@ impl Session {
                 | Command::Relief { .. }
                 | Command::Terrain { .. }
         );
+        // A layout edit that names what it made still ends the trial below.
+        let mut made = None;
         // Borrow returned data from self.world directly so this mutable
         // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
@@ -1425,10 +1493,7 @@ impl Session {
                 openings,
                 kit,
             } => world.wall(&kit, id, points, &openings)?,
-            Command::FitOpening { wall, at } => {
-                let id = world.fit_opening(&wall, at)?;
-                return Ok(Reply::Opening { id });
-            }
+            Command::FitOpening { wall, at } => made = Some(world.fit_opening(&wall, at)?),
             Command::Site { id, site } => {
                 // Preserve validation errors and hypothetical previews. Only a
                 // valid commit that actually moves the destination is new.
@@ -1697,6 +1762,6 @@ impl Session {
             self.clear_wear();
         }
         self.end_trial();
-        Ok(Reply::Applied)
+        Ok(made.map_or(Reply::Applied, |id| Reply::Opening { id }))
     }
 }

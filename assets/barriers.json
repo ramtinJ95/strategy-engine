@@ -11,8 +11,8 @@
       "leaf_shade": [127, 70, 37, "timber"]
     },
     "panel": { "thickness": 1.5, "length": [2, 5] },
-    "tower": { "size": 4 },
-    "opening": { "width": 4, "depth": 3 },
+    "tower": { "size": 4, "form": "masonry" },
+    "opening": { "width": 4, "depth": 3, "form": "arch" },
     "section": [
       { "course": { "y": 1.97, "height": 3.94, "depth": 1.2, "paint": "body" } },
       { "course": { "y": 0.36, "height": 0.72, "depth": 1.5, "paint": "footing" } },

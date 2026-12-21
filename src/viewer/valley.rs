@@ -206,6 +206,7 @@ impl Workbench {
         // The opening recipe describes generation, not later edits.
         candidate.dispatcher = std::mem::take(&mut editor.session.dispatcher);
         editor.session = candidate;
+        editor.resolve();
         self.playback.comparison = None;
         // Commit promotes the exact geometry already on screen.
         editor.dirty |= !matches!(action, Solve::Preview);

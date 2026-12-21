@@ -2,7 +2,7 @@
 //! A panel follows its kit's section; towers and openings take the kit's
 //! palette and are fitted to its plot sizes.
 use super::{Model, Site, Vec3, finish, painted};
-use crate::barrier::{Kit, Layer, Role, Width};
+use crate::barrier::{Kit, Layer, Role, TowerFrame as Frame, Width};
 
 const UP: Vec3 = Vec3::Y;
 
@@ -13,10 +13,15 @@ impl Model {
         } else {
             Vec3::Z
         };
+        self.run(along, site.size.max_element() as f32, &kit.section, kit);
+    }
+
+    // Draw layers along a straight run of `width` metres centred on the
+    // local origin.
+    pub(super) fn run(&mut self, along: Vec3, width: f32, layers: &[Layer], kit: &Kit) {
         let face = along.cross(UP);
-        let width = site.size.max_element() as f32;
         let size = |w, h, d| along.abs() * w + UP * h + face.abs() * d;
-        for layer in &kit.section {
+        for layer in layers {
             match layer {
                 &Layer::Course {
                     y,
@@ -65,7 +70,100 @@ impl Model {
                         }
                     }
                 }
+                &Layer::Stakes {
+                    spacing,
+                    width: thick,
+                    height,
+                    vary,
+                    point,
+                    paint,
+                    tip,
+                } => {
+                    let count = ((width / spacing).round() as i32).max(1);
+                    let step = width / count as f32;
+                    let half = thick * 0.5;
+                    for i in 0..count {
+                        let x = (i as f32 + 0.5) * step - width * 0.5;
+                        // Stakes cut to slightly different lengths, the
+                        // same for a given place along any run.
+                        let cut = vary * jitter(x);
+                        let top = height - cut;
+                        let mid = along * x;
+                        self.block(
+                            mid + UP * (top * 0.5),
+                            size(thick, top, thick),
+                            kit.paint(paint),
+                        );
+                        let apex = mid + UP * (top + point);
+                        for n in [along, face, -along, -face] {
+                            let t = UP.cross(n);
+                            let edge = mid + UP * top + n * half;
+                            self.triangle([edge - t * half, edge + t * half, apex], kit.paint(tip));
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    // Draw layers along each face of a square of `size` metres, set in by
+    // `inset` from its edge and lifted by `lift`.
+    fn ring(&mut self, size: f32, inset: f32, lift: f32, layers: &[Layer], kit: &Kit) {
+        for n in [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
+            let start = self.pieces.len();
+            self.run(UP.cross(n), size, layers, kit);
+            self.shift(start, n * (size * 0.5 - inset) + UP * lift);
+        }
+    }
+
+    pub(super) fn frame_tower(&mut self, kit: &Kit, size: f32, frame: &Frame) {
+        let &Frame {
+            post,
+            deck,
+            eave,
+            ref breastwork,
+            ..
+        } = frame;
+        let timber = kit.paint(Role::Timber);
+        let half = size * 0.5;
+        self.ring(
+            size,
+            kit.panel.thickness as f32 * 0.5,
+            0.,
+            &kit.section,
+            kit,
+        );
+        let top = deck + eave;
+        for n in [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
+            let corner = (n + UP.cross(n)) * (half - post * 0.5);
+            self.block(
+                corner + UP * (top * 0.5),
+                Vec3::new(post, top, post),
+                timber,
+            );
+        }
+        self.block(UP * deck, Vec3::new(size, 0.22, size), timber);
+        self.ring(size - post, post * 0.5, deck + 0.11, breastwork, kit);
+    }
+
+    pub(super) fn frame_roof(&mut self, kit: &Kit, size: f32, frame: &Frame) {
+        let eaves = UP * (frame.deck + frame.eave);
+        let half = size * 0.5 + 0.3;
+        self.block(
+            eaves - UP * 0.08,
+            Vec3::new(size, 0.16, size),
+            kit.paint(Role::Timber),
+        );
+        for n in [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
+            let t = UP.cross(n);
+            self.triangle(
+                [
+                    eaves + (n - t) * half,
+                    eaves + (n + t) * half,
+                    eaves + UP * frame.roof,
+                ],
+                kit.paint(Role::Roof),
+            );
         }
     }
 
@@ -150,4 +248,12 @@ impl Model {
             [207, 156, 76, finish::PLAIN],
         );
     }
+}
+
+// A fixed fraction in 0..1 for a place along a run.
+fn jitter(x: f32) -> f32 {
+    let mut h = (x * 100.).round() as i32 as u32;
+    h = (h ^ 0x9e37_79b9).wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 15;
+    (h >> 8) as f32 / (1 << 24) as f32
 }

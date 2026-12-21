@@ -1,7 +1,7 @@
-//! A 4 m opening bay. The long axis follows the curtain; the short
-//! axis is the road. Both leaf poses stay inside the reserved bay.
+//! An opening bay. The long axis follows the line; the short axis is the
+//! road. Both leaf poses stay inside the reserved bay.
 use super::{Model, Part, Site, TIMBER, Vec3, painted};
-use crate::barrier::{Kit, Role};
+use crate::barrier::{Kit, OpeningForm, OpeningFrame, Role};
 use std::f32::consts::PI;
 
 const UP: Vec3 = Vec3::Y;
@@ -17,8 +17,18 @@ impl Model {
         };
         let n = t.cross(UP);
         let mut model = Self::default();
-        model.section(Part::Wall, |m| m.arch(kit, t, n));
-        model.section(Part::Door, |m| m.gate_leaves(kit, t, n, closed));
+        let leaves = match &kit.opening.form {
+            OpeningForm::Arch => {
+                model.section(Part::Wall, |m| m.arch(kit, t, n));
+                Leaves::ARCH
+            }
+            OpeningForm::Frame(frame) => {
+                let width = kit.opening.width as f32;
+                model.section(Part::Wall, |m| m.gate_frame(kit, t, frame, width));
+                Leaves::flat(width * 0.5 - frame.post, frame.walk - 0.2)
+            }
+        };
+        model.section(Part::Door, |m| m.gate_leaves(kit, t, n, closed, &leaves));
         model.translate(super::ground(site.center, elevation));
         model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
         model
@@ -86,19 +96,57 @@ impl Model {
         }
     }
 
-    fn gate_leaves(&mut self, kit: &Kit, t: Vec3, n: Vec3, closed: bool) {
+    fn gate_frame(&mut self, kit: &Kit, t: Vec3, frame: &OpeningFrame, width: f32) {
+        let timber = kit.paint(Role::Timber);
+        let post = frame.post;
+        let size = |w, h| t.abs() * w + UP * h + t.cross(UP).abs() * w;
+        for side in [-1., 1.] {
+            let at = t * side * (width * 0.5 - post * 0.5);
+            self.block(
+                at + UP * (frame.height * 0.5),
+                size(post, frame.height),
+                timber,
+            );
+            self.block(
+                at + UP * (frame.height + 0.06),
+                size(post + 0.08, 0.12),
+                kit.paint(Role::Cap),
+            );
+        }
+        let start = self.pieces.len();
+        self.run(t, width - post * 2., &frame.top, kit);
+        self.shift(start, UP * frame.walk);
+    }
+
+    fn gate_leaves(&mut self, kit: &Kit, t: Vec3, n: Vec3, closed: bool, leaves: &Leaves) {
         let iron = painted("plain", [58, 51, 43]);
         let oak = kit.paint(Role::Leaf);
+        let &Leaves {
+            hinge,
+            width,
+            plank,
+            height,
+            arch,
+            rail,
+            rails,
+            brace,
+            handle,
+        } = leaves;
         for side in [-1., 1.] {
-            let hinge = t * side * (R - 0.09);
+            let hinge = t * side * hinge;
             let along = if closed { -t * side } else { n };
             let face = if closed { n } else { -t * side };
             let size = |w, h, d| along.abs() * w + UP * h + face.abs() * d;
-            let mid = hinge + along * 0.615;
-            self.block(mid + UP * 1.51, size(1.23, 2.96, 0.14), oak);
+            let mid = hinge + along * (width * 0.5);
+            self.block(
+                mid + UP * (height * 0.5 + 0.03),
+                size(width, height, 0.14),
+                oak,
+            );
             for i in 0..6 {
-                let offset = (i as f32 + 0.5) * 0.205;
-                let h = 2.98 + (R * R - (R - offset).powi(2)).sqrt();
+                let offset = (i as f32 + 0.5) * plank;
+                let rise = arch.map_or(0., |r| (r * r - (r - offset).powi(2)).sqrt());
+                let h = height + 0.02 + rise;
                 let paint = if i % 2 == 0 {
                     oak
                 } else {
@@ -106,28 +154,76 @@ impl Model {
                 };
                 self.block(
                     hinge + along * offset + UP * (h * 0.5 + 0.03),
-                    size(0.203, h, 0.16),
+                    size(plank - 0.002, h, 0.16),
                     paint,
                 );
             }
             for s in [-1., 1.] {
-                let rail = mid + face * s * 0.09;
+                let rail_at = mid + face * s * 0.09;
+                let [reach, low, high] = brace;
                 self.brace(
-                    rail - along * 0.52 + UP * 0.6,
-                    rail + along * 0.52 + UP * 2.42,
+                    rail_at - along * reach + UP * low,
+                    rail_at + along * reach + UP * high,
                     face,
                     0.13,
                     TIMBER,
                 );
-                for y in [0.46, 2.6, 3.33] {
-                    self.block(rail + UP * y, size(1.22, 0.14, 0.10), iron);
+                for y in rails {
+                    self.block(rail_at + UP * y, size(rail, 0.14, 0.10), iron);
                 }
                 self.block(
-                    rail + along * 0.43 + UP * 1.54,
+                    rail_at + along * handle[0] + UP * handle[1],
                     size(0.16, 0.22, 0.16),
                     painted("plain", [206, 153, 76]),
                 );
             }
+        }
+    }
+}
+
+/// Two leaves of six planks each, hung at `hinge` metres either side of
+/// the road. Heights are in metres from the ground.
+struct Leaves {
+    hinge: f32,
+    width: f32,
+    plank: f32,
+    height: f32,
+    /// Plank tops follow a round arch of this radius.
+    arch: Option<f32>,
+    rail: f32,
+    rails: [f32; 3],
+    /// Half reach along the leaf, then the low and high ends.
+    brace: [f32; 3],
+    /// Along the leaf from its middle, and height.
+    handle: [f32; 2],
+}
+
+impl Leaves {
+    const ARCH: Self = Self {
+        hinge: R - 0.09,
+        width: 1.23,
+        plank: 0.205,
+        height: 2.96,
+        arch: Some(R),
+        rail: 1.22,
+        rails: [0.46, 2.6, 3.33],
+        brace: [0.52, 0.6, 2.42],
+        handle: [0.43, 1.54],
+    };
+
+    // Square-topped leaves filling a clear half span.
+    fn flat(half: f32, height: f32) -> Self {
+        let width = half - 0.09;
+        Self {
+            hinge: half - 0.09,
+            width,
+            plank: width / 6.,
+            height,
+            arch: None,
+            rail: width - 0.01,
+            rails: [0.46, height * 0.5, height - 0.4],
+            brace: [width * 0.42, 0.6, height - 0.6],
+            handle: [width * 0.35, 1.54],
         }
     }
 }
