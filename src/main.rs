@@ -475,6 +475,7 @@ enum QuerySource {
     Navigation,
 }
 
+// Classify unsupported queries even when their arguments are wrong.
 // Navigation accepts custody queries. Keep their original decode errors.
 fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -> String {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
