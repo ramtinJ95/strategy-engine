@@ -1266,7 +1266,37 @@ impl Session {
         self.apply(command)
     }
 
+    /// The layer rule: an edit to land, water or an authored place lifts
+    /// the generated cover, applies, and plants the cover again, so the
+    /// committed world is always its layers evaluated in order.
     fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        let named = match &command {
+            Command::Site { id, .. } | Command::Vary { id, .. } | Command::Remove { id } => {
+                Some(id.clone())
+            }
+            Command::Relief { .. }
+            | Command::Terrain { .. }
+            | Command::Hydrology { .. }
+            | Command::MoveStairs { .. }
+            | Command::Road { .. }
+            | Command::NativeRoad { .. }
+            | Command::Wall { .. } => None,
+            _ => return self.apply_edit(command),
+        };
+        if self.world.cover.is_none() {
+            return self.apply_edit(command);
+        }
+        let before = self.world.clone();
+        self.world.lift_cover(named.as_deref());
+        let applied = self.apply_edit(command).map(|_| ());
+        if let Err(reason) = applied.and_then(|()| self.world.plant_cover()) {
+            self.world = before;
+            return Err(reason);
+        }
+        Ok(Reply::Applied)
+    }
+
+    fn apply_edit(&mut self, command: Command) -> Result<Reply<'_>, String> {
         if let Command::Road { id, .. } | Command::NativeRoad { id, .. } | Command::Remove { id } =
             &command
         {
@@ -1386,7 +1416,8 @@ impl Session {
                     _ => unreachable!(),
                 };
                 // Land can reroute paths; a defended layout must keep access.
-                let next = world.rebuild_from_land(relief, hydrology)?;
+                let mut next = world.clone();
+                next.set_terrain(relief, hydrology)?;
                 world.replace_layout(next)?;
             }
             Command::MoveStairs { x } => {

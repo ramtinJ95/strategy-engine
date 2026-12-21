@@ -266,15 +266,20 @@ valley** restores the opening inputs. Both check the *current* sites and
 roads. **Reset layout** instead discards all edits. Baked surveys don't
 offer these controls.
 
-Edits apply in layer order: land, then water, then the authored sites and
-roads, then generated cover. Each layer is a function of the layers above
-it plus its own inputs. A land or water edit keeps every authored site and
-road, refuses a change that would put them in the river or a relief band,
-and replants the recipe's generated trees and rocks around the result. Each
-cover slot keeps its own random stream, so undo and reset return the same
-planting. Editing a tree or rock (by command or in the exported JSON) makes
-it authored: the inspector shows it as kept, and later land edits leave it
-in place. The plan's `cover` section lists the slots still generated.
+Edits apply in layer order: land, then water, then the authored sites,
+roads and walls, then generated cover. Each layer is a function of the
+layers above it plus its own inputs, and every edit to land, water or an
+authored place replants the cover, so the map always equals its layers
+evaluated in order. A land or water edit keeps every authored site, road
+and wall, and refuses a change that would put them in the river, a relief
+band or behind a wall without access. Cover gives way instead: a building,
+wall or rock placed on a generated tree moves the tree. Generated trees and
+rocks pass the same placement checks as authored sites, so an exported plan
+always reopens. Each cover slot keeps its own random stream, so undo and
+reset return the same planting. Editing a tree or rock (by command or in
+the exported JSON) makes it authored: the inspector shows it as kept, and
+later edits leave it in place. Cancelling a drag restores the map exactly.
+The plan's `cover` section lists the slots still generated.
 
 Scene JSONL and headless sessions can apply both inputs in one command,
 without requiring an intermediate river to fit:

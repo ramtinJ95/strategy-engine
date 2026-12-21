@@ -681,10 +681,16 @@ impl Recipe {
     }
 
     fn scatter(self, world: &mut World) -> Result<(), String> {
-        self.scatter_where(world, |_| true)
+        match self.scatter_where(world, |_| true).first() {
+            Some(id) => Err(format!("no clear plot for {id}")),
+            None => Ok(()),
+        }
     }
 
-    fn scatter_where(self, world: &mut World, slot: impl Fn(&str) -> bool) -> Result<(), String> {
+    /// Place the chosen slots through the same checks as an authored site.
+    /// Returns the slots that found no room within the attempt budget.
+    fn scatter_where(self, world: &mut World, slot: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut unplaced = Vec::new();
         // Protect the initial lane, stair approaches and footpaths. Later
         // manual edits use normal routing around the placed objects.
         let snapshot = world.snapshot();
@@ -720,6 +726,7 @@ impl Recipe {
                 let market = roadside.then(|| world.roads[&format!("market-{}", i % 4 + 1)][0].y);
                 let link = roadside.then(|| &world.roads[&format!("link-{}", i % 3 + 1)]);
                 // Bounded rejection, expanding into the outskirts on dense maps.
+                let mut placed = None;
                 let found = (0..256).any(|attempt| {
                     #[cfg(test)]
                     ATTEMPTS.set(ATTEMPTS.get() + 1);
@@ -779,17 +786,22 @@ impl Recipe {
                     } else {
                         crate::routes::ROAD_RADIUS
                     };
-                    !lanes.iter().any(|lane| site.obstructs(lane, clearance))
-                        && world.check_plot(&id, &site).is_ok()
+                    if lanes.iter().any(|lane| site.obstructs(lane, clearance)) {
+                        return false;
+                    }
+                    // One rule for whether anything may stand here.
+                    placed = world.prepare_site(&id, site.clone()).ok();
+                    placed.is_some()
                 });
-                if !found {
-                    return Err(format!("no clear plot for {id}"));
+                match placed {
+                    Some(placed) if found => {
+                        world.sites.insert(id, placed);
+                    }
+                    _ => unplaced.push(id),
                 }
-                let placed = world.assemble(&id, site);
-                world.sites.insert(id, placed);
             }
         }
-        Ok(())
+        unplaced
     }
 }
 
