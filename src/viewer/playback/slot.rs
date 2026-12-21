@@ -127,7 +127,7 @@ fn failed_reload_click_preserves_playback() {
         vec![egui::Event::PointerMoved(pos), button(pos, true)],
     );
 
-    // Seed playback after the frame-start reset, just before release.
+    // This sidebar test skips begin_frame, so step_time can't detect fall-through.
     let world = &bench.editor.session.world;
     let route = Route::Between {
         from: "store".into(),
@@ -143,7 +143,7 @@ fn failed_reload_click_preserves_playback() {
         comparison: Some(pin),
         ..Default::default()
     };
-    // The failed reload must return before controls can consume a simultaneous step.
+    // The Step key catches a failed reload falling through to the controls.
     frame(&mut bench, vec![button(pos, false), key(egui::Key::N)]);
     assert_eq!(bench.editor.session.traffic().unwrap().tick, 240);
     assert_eq!(

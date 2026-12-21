@@ -5241,8 +5241,8 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
 Use `--rain-fixture 1` for steady vertical rain or `0` for a dry control.
 Only a standalone resident session or `--drive [--compact]` accepts this
 flag, before the optional resident scene path. It cannot be combined with
-other fixtures, streamed regions, `--scenario` or `--journal`. Without the
-flag, the two hosts reject the probe with
+other fixtures, streamed regions, `--slot`, `--scenario` or `--journal`.
+Without the flag, the two hosts reject the probe with
 `rain_sample requires --rain-fixture 0 or 1`. This includes sessions with
 support, wear or emission fixtures and `--drive` on a `.sqlite` survey,
 even though those hosts won't accept the flag. The survey driver's
