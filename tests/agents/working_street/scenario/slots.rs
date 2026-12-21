@@ -92,17 +92,19 @@ impl Agent {
         parse(&reply)
     }
 
-    fn refusal(&mut self, cmd: Value, reason: &str) {
-        let reply = parse(&self.send(&cmd));
+    fn refusal(&mut self, cmd: Value, reason: &str) -> String {
+        let line = self.send(&cmd);
+        let reply = parse(&line);
         assert!(
             reply["error"].as_str().is_some_and(|s| s.contains(reason)),
             "{reason}: {reply}"
         );
         self.2 = true;
+        line
     }
 
-    fn reject(&mut self, control: &mut Session, cmd: Value, reason: &str) {
-        self.refusal(cmd, reason);
+    fn reject(&mut self, control: &mut Session, cmd: Value, reason: &str) -> String {
+        let line = self.refusal(cmd, reason);
         for query in [
             json!({"op":"inspect"}),
             json!({"op":"step","ticks":0}),
@@ -112,6 +114,7 @@ impl Agent {
         ] {
             self.same(control, query);
         }
+        line
     }
 }
 
@@ -630,29 +633,33 @@ fn checkpoint(revision: u64) -> Value {
 
 #[test]
 fn supply_checkpoint_forks_match_uninterrupted_delivery() {
-    let root = fixture(STREET, false);
-    let mut source = Agent::new(&root);
+    let states = forks(STREET, delivery().map(|(_, cmd)| cmd));
     let mut control = scene(STREET);
     let mut fuel = 0;
+    for ((tick, cmd), state) in delivery().into_iter().zip(states) {
+        fuel += u32::from(cmd["op"] == "restock");
+        control
+            .execute(serde_json::from_value(cmd).unwrap())
+            .unwrap();
+        check_balance(&mut control, &state, tick, fuel);
+        check_store_crew(&mut control, tick);
+    }
+}
+
+fn forks(layout: &str, commands: impl IntoIterator<Item = Value>) -> Vec<Value> {
+    let root = fixture(layout, false);
+    let mut source = Agent::new(&root);
     let mut stops = Vec::new();
     let mut replies = Vec::new();
     let fingerprint = json!({"op":"fingerprint"});
     let zero = json!({"op":"step","ticks":0});
-    for (i, (tick, cmd)) in delivery().into_iter().enumerate() {
-        fuel += u32::from(cmd["op"] == "restock");
+    for (i, cmd) in commands.into_iter().enumerate() {
         let state = source.send(&cmd);
-        control
-            .execute(serde_json::from_value(cmd.clone()).unwrap())
-            .unwrap();
-        check_balance(&mut control, &parse(&state), tick, fuel);
-        check_store_crew(&mut control, tick);
         replies.push((cmd, state, source.send(&fingerprint)));
-        if matches!(tick, 0 | 29 | 30 | 1067 | 1119 | 1120 | 3960 | 9840) {
-            let name = format!("cut{i}");
-            let mut save = checkpoint(0);
-            save["slot"] = json!(name);
-            stops.push((i, name, source.ok(save)));
-        }
+        let name = format!("cut{i}");
+        let mut save = checkpoint(0);
+        save["slot"] = json!(name);
+        stops.push((i, name, source.ok(save)));
     }
     drop(source);
     for (i, name, saved) in stops {
@@ -669,6 +676,60 @@ fn supply_checkpoint_forks_match_uninterrupted_delivery() {
             assert_eq!(fork.send(&fingerprint), *fp);
         }
     }
+    replies.iter().map(|(_, state, _)| parse(state)).collect()
+}
+
+#[test]
+fn checkpoint_forks_preserve_detours_levels_and_work() {
+    let step = |ticks| json!({"op":"step","ticks":ticks});
+    let play = |scene: &str, suffix: Vec<Value>| {
+        let mut lines = scene.lines();
+        forks(lines.next().unwrap(), lines.map(parse).chain(suffix))
+    };
+    let diversion = include_str!("../../../../scenes/diversion.jsonl");
+    let route = vec![
+        convoy("hold"),
+        json!({"op":"convoy","lane":0,"action":{"avoid":"bridge"}}),
+        step(120),
+        convoy("release"),
+        step(360),
+        step(746),
+    ];
+    let d = play(diversion, route.clone());
+    assert_eq!(d[4]["agents"][0]["position"], d[1]["agents"][0]["position"]);
+    assert_eq!(d[4]["agents"][0]["wait_ticks"], 120);
+    assert_eq!(d[6]["agents"][0]["position"][2], -6.0);
+    assert_eq!(d[7]["tick"], 1386);
+    assert_eq!(d[7]["work"]["units_done"], 8);
+    let twice = diversion.replace("\"count\":4", "\"count\":4,\"trips\":2");
+    let d = play(
+        &twice,
+        [route, vec![step(274), step(950), step(1500)]].concat(),
+    );
+    assert_eq!(d[8]["lanes"][0]["forecast"]["distance"], 23.0);
+    assert_eq!(d[10]["lanes"][0]["manifest"]["delivered"], 8);
+    let r = play(
+        include_str!("../../../../scenes/ridge.jsonl"),
+        vec![step(360), step(360)],
+    );
+    assert_eq!(r[1]["agents"][0]["level"], "ridge");
+    assert_eq!(r[1]["agents"][1]["level"], "ground");
+    assert_eq!(r[2]["arrived"], 2);
+    let s = play(
+        include_str!("../../../../scenes/shift.jsonl"),
+        vec![step(60), step(1157), step(583), step(3000)],
+    );
+    assert_eq!(s[1]["work"]["preparing"], 6);
+    assert_eq!(s[2]["agents"][0]["arrived_at"], 1217);
+    assert_eq!(s[3]["work"]["units_done"], 53);
+    assert_eq!(s[4]["tick"], 2337);
+    let h = play(
+        include_str!("../../../../scenes/shuttle.jsonl"),
+        vec![step(640), step(1380), step(920), step(3600), step(300)],
+    );
+    assert_eq!(h[2]["lanes"][0]["returning"], true);
+    assert_eq!(h[5]["tick"], 6737);
+    assert_eq!(h[5]["work"]["units_done"], 36);
 }
 
 #[test]
@@ -825,38 +886,24 @@ fn supply_checkpoint_rejects_bad_claims_and_wrong_trials() {
 fn slot_checkpoint_refuses_unsupported_trials_before_creating_a_slot() {
     let root = fixture(STREET, false);
     let mut live = Agent::new(&root);
-    live.ok(orders());
-    live.ok(json!({"op":"step","ticks":1}));
-    live.ok(convoy("hold"));
-    live.refusal(checkpoint(0), "does not support diversion or hold");
     live.ok(json!({"op":"travel","route":{"between":{"from":"store","to":"mill"}},"speed":2,"width":0.6,"height":1.8}));
     live.refusal(
         checkpoint(0),
         "cannot save slot: checkpoint does not support solo travel",
     );
     live.ok(walkers());
-    live.refusal(checkpoint(0), "past tick zero");
     live.ok(json!({"op":"track_distance"}));
     live.refusal(checkpoint(0), "does not support track_distance");
     live.ok(walkers());
     live.ok(json!({"op":"set_time","minute":600}));
     live.refusal(checkpoint(0), "does not support set_time");
-    for (source, reason) in [
-        (include_str!("../../../../scenes/shift.jsonl"), "shift"),
-        (include_str!("../../../../scenes/shuttle.jsonl"), "shuttle"),
-    ] {
-        for cmd in source.lines() {
-            live.ok(parse(cmd));
-        }
-        live.refusal(checkpoint(0), reason);
-    }
-    for cmd in include_str!("../../../../scenes/diversion.jsonl").lines() {
-        live.ok(parse(cmd));
-    }
-    live.ok(convoy("hold"));
-    live.ok(json!({"op":"convoy","lane":0,"action":{"avoid":"bridge"}}));
-    live.refusal(checkpoint(0), "does not support diversion");
     assert!(!root.0.join("street/saves").exists());
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    live.ok(convoy("hold"));
+    live.ok(checkpoint(0));
+    live.ok(open("grain"));
+    live.ok(convoy("release"));
 }
 
 #[test]
@@ -889,7 +936,6 @@ fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
     live.same(&mut control, json!({"op":"step","ticks":1}));
     live.same(&mut control, convoy("hold"));
     live.same(&mut control, convoy("release"));
-    live.refusal(checkpoint(3), "diversion or hold");
     live.ok(save("grain", 3));
     drop(live);
     let mut live = Agent::new(&root);
@@ -897,7 +943,7 @@ fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
     assert!(loaded.get("checkpoint").is_none());
     assert_eq!(loaded["checked"], 4);
     live.same(&mut control, json!({"op":"step","ticks":1}));
-    for (field, value, reason) in [
+    for (field, value, kind) in [
         ("trips", json!(2), "shuttle"),
         ("cargo", json!("crate"), "cargo"),
         (
@@ -910,7 +956,12 @@ fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
         start["flows"][0][field] = value;
         live.same(&mut control, start);
         live.same(&mut control, json!({"op":"step","ticks":120}));
-        live.refusal(checkpoint(4), reason);
+        let name = format!("{kind}_cp");
+        let mut cp = checkpoint(0);
+        cp["slot"] = json!(name);
+        live.ok(cp);
+        live.ok(open(&name));
+        live.same(&mut control, json!({"op":"step","ticks":0}));
         live.ok(save(field, 0));
         assert!(live.ok(open(field)).get("checkpoint").is_none());
         live.same(&mut control, json!({"op":"step","ticks":1}));
@@ -926,6 +977,56 @@ fn saved_queue() -> TempDir {
     }
     source.ok(checkpoint(0));
     root
+}
+
+fn reject_leg(trips: u16, field: &str, value: Value, reason: &str) {
+    let root = fixture(STREET, false);
+    let mut source = Agent::new(&root);
+    let mut start = walkers();
+    start["flows"][0]["trips"] = json!(trips);
+    source.ok(start);
+    source.ok(checkpoint(0));
+    drop(source);
+
+    let path = root.0.join("street/saves/grain.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE journal SET checkpoint=CAST(json_set(CAST(checkpoint AS TEXT),?,json(?)) AS BLOB)",
+        [format!("$.legs[0].{field}"), value.to_string()],
+    )
+    .unwrap();
+    reseal(&db);
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    live.same(&mut control, orders());
+    let reply = live.reject(&mut control, open("grain"), reason);
+    assert!(reply.len() < 150, "{reply}");
+    assert!(fs::read(&path).unwrap() == before);
+}
+
+#[test]
+fn checkpoint_rejects_oversized_detour_ids_at_decode() {
+    let long = "r".repeat(65);
+    for detour in [
+        json!([long, ["store", "mill"]]),
+        json!(["bridge", [long, "mill"]]),
+        json!(["bridge", ["store", long]]),
+    ] {
+        reject_leg(1, "detour", detour, "id must be 1..64 ASCII");
+    }
+}
+
+#[test]
+fn checkpoint_rejects_shuttle_state_on_the_wrong_lane_kind() {
+    reject_leg(
+        1,
+        "shuttle",
+        json!([1, false, 0]),
+        "checkpoint shuttle mismatch",
+    );
+    reject_leg(2, "shuttle", Value::Null, "checkpoint shuttle mismatch");
 }
 
 #[test]
@@ -986,8 +1087,32 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
             "unsupported checkpoint version 1",
         ),
         (
-            format!("json_set({cp},'$.format',3)"),
-            "unsupported checkpoint version 3",
+            format!("json_set({cp},'$.format',4)"),
+            "unsupported checkpoint version 4",
+        ),
+        (
+            format!("json_remove(json_set({cp},'$.format',2),'$.legs')"),
+            "unsupported checkpoint version 2",
+        ),
+        (
+            format!("json_set({cp},'$.legs[0].held',json('true'))"),
+            "tick 20 seq 0 lanes",
+        ),
+        (
+            format!("json_set({cp},'$.legs[0].ready_at',1)"),
+            "ready_at mismatch",
+        ),
+        (
+            format!(r#"json_set({cp},'$.legs[0].detour',json('[["store","mill"]]'))"#),
+            "expected a string",
+        ),
+        (
+            format!(r#"json_set({cp},'$.legs[0].detour',json('["missing",["store","mill"]]'))"#),
+            "unknown authored road",
+        ),
+        (
+            format!(r#"json_set({cp},'$.legs[0].detour',json('["bridge",["mill","store"]]'))"#),
+            "original leg mismatch",
         ),
         (
             format!("json_set({cp},'$.cursor.tick',19)"),
@@ -1050,15 +1175,17 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
     // Eligibility is checked before decoding even a malformed checkpoint.
     fs::write(&path, &pristine).unwrap();
     let db = Connection::open(&path).unwrap();
-    let mut shuttle = walkers();
-    shuttle["flows"][0]["trips"] = json!(2);
     db.execute(
-        "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),'$.initializer',json(?)) AS BLOB), checkpoint=x'ff'",
-        [shuttle.to_string()],
+        "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),'$.events',json(?)) AS BLOB), checkpoint=x'ff'",
+        [json!([{"tick":0,"seq":1,"command":{"op":"track_distance"}}]).to_string()],
     ).unwrap();
     reseal(&db);
     drop(db);
-    live.reject(&mut control, open("grain"), "does not support shuttle");
+    live.reject(
+        &mut control,
+        open("grain"),
+        "does not support track_distance",
+    );
 
     fs::write(&path, &pristine).unwrap();
     let db = Connection::open(&path).unwrap();

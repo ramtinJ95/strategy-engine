@@ -15,6 +15,8 @@ mod routes;
 pub mod scenario;
 mod spatial;
 mod terrain;
+#[cfg(test)]
+mod test_alloc;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
@@ -454,19 +456,46 @@ pub struct World {
     sites: BTreeMap<String, PlacedSite>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Trial {
     Solo(Motion),
     Traffic(Traffic),
 }
 
+fn check_step_ticks(ticks: u32) -> Result<(), String> {
+    if ticks > 3600 {
+        return Err("step requires 0..3600 ticks".into());
+    }
+    Ok(())
+}
+
+fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
+    check_step_ticks(ticks)?;
+    trial.ok_or_else(|| "start a travel or traffic trial first".into())
+}
+
 impl Trial {
-    #[cfg(feature = "viewer")]
     fn clock(&self) -> (u64, bool) {
         match self {
             Self::Solo(m) => (m.tick, m.moving()),
             Self::Traffic(t) => (t.tick, t.moving()),
         }
+    }
+
+    fn advance(&mut self, ticks: u32, compact: bool) -> Result<Option<traffic::Census>, String> {
+        match self {
+            Self::Solo(_) if compact => return Err("start a traffic trial first".into()),
+            Self::Solo(m) => {
+                m.advance(ticks);
+            }
+            Self::Traffic(t) => {
+                t.advance(ticks)?;
+                if compact {
+                    return Ok(Some(t.census()));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn reply(&self) -> Reply<'_> {
@@ -958,20 +987,13 @@ impl Session {
             .ok_or("start a travel or traffic trial first")?;
         // Count the accepted prefix even if production refuses the next
         // tick. Traffic commits its tick only after dispatch succeeds.
-        let (accepted, result) = match trial {
-            Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-            Trial::Solo(m) => (m.advance(ticks), Ok(())),
-            Trial::Traffic(t) => {
-                let before = t.tick;
-                let result = t.advance(ticks);
-                ((t.tick - before) as u32, result)
-            }
-        };
+        let before = trial.clock().0;
+        let result = trial.advance(ticks, compact);
+        let accepted = (trial.clock().0 - before) as u32;
         self.world.environment.advance(accepted);
-        result?;
-        Ok(match trial {
-            Trial::Traffic(t) if compact => Reply::Census(t.census()),
-            _ => trial.reply(),
+        Ok(match result? {
+            Some(census) => Reply::Census(census),
+            None => trial.reply(),
         })
     }
 
@@ -1221,7 +1243,7 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
                     return Err("start a traffic trial first".into());
                 };
-                t.control(world, lane, action)?;
+                t.control(Some(world), lane, action)?;
                 return Ok(Reply::Traffic(t));
             }
             Command::Resident { id } => {
@@ -1278,9 +1300,7 @@ impl Session {
                     .map(Reply::Forecast);
             }
             Command::Step { ticks } | Command::StepCensus { ticks } => {
-                if ticks > 3600 {
-                    return Err("step requires 0..3600 ticks".into());
-                }
+                check_step_ticks(ticks)?;
                 return self.step(ticks, matches!(command, Command::StepCensus { .. }));
             }
             Command::ClearMotion {} => {}
