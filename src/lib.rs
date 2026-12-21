@@ -15,13 +15,15 @@ mod routes;
 pub mod scenario;
 mod spatial;
 mod terrain;
+#[cfg(test)]
+mod test_alloc;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
 mod workers;
 
 pub use candidate::{CandidateEdit, CandidateRoute};
-pub use environment::Environment;
+pub use environment::{Environment, RainSample};
 pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit, SupportGroup};
@@ -30,7 +32,7 @@ pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
 pub use network::RoutePoint;
 pub use render::{
-    AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
+    AtlasStats, Camera, Capture, DrawStats, PickCamera, StaticTriangles, StaticUpload, finish_code,
 };
 pub use routes::Road;
 use schemars::JsonSchema;
@@ -120,6 +122,11 @@ pub enum Command {
         speed: f64,
         width: f64,
         height: f64,
+    },
+    /// Compare active legs with one hypothetical edit. Each affected group
+    /// reports its exact count and the first 256 resident IDs in ascending order.
+    CandidateImpact {
+        edit: CandidateEdit,
     },
     /// Return a top-down SVG of the same geometry used by inspect.
     Preview {},
@@ -238,8 +245,8 @@ pub enum Command {
     /// Hit-test visible site geometry at a pixel measured from the top left.
     Pick {
         #[serde(default)]
-        camera: Camera,
-        pixel: [f32; 2],
+        camera: PickCamera,
+        pixel: [f64; 2],
         /// Match the cutaway used by the capture being queried.
         cutaway: Option<String>,
     },
@@ -449,7 +456,7 @@ pub struct World {
     sites: BTreeMap<String, PlacedSite>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Trial {
     Solo(Motion),
     Traffic(Traffic),
@@ -468,12 +475,27 @@ fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
 }
 
 impl Trial {
-    #[cfg(feature = "viewer")]
     fn clock(&self) -> (u64, bool) {
         match self {
             Self::Solo(m) => (m.tick, m.moving()),
             Self::Traffic(t) => (t.tick, t.moving()),
         }
+    }
+
+    fn advance(&mut self, ticks: u32, compact: bool) -> Result<Option<traffic::Census>, String> {
+        match self {
+            Self::Solo(_) if compact => return Err("start a traffic trial first".into()),
+            Self::Solo(m) => {
+                m.advance(ticks);
+            }
+            Self::Traffic(t) => {
+                t.advance(ticks)?;
+                if compact {
+                    return Ok(Some(t.census()));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn reply(&self) -> Reply<'_> {
@@ -552,6 +574,7 @@ pub enum Reply<'a> {
         via: Vec<RoutePoint<'a>>,
     },
     CandidateRoute(CandidateRoute),
+    CandidateImpact(traffic::impact::CandidateImpact),
     Preview {
         svg: String,
     },
@@ -579,8 +602,8 @@ pub enum Reply<'a> {
     Pick {
         site: Option<String>,
         part: Option<Part>,
-        ground: [f32; 2],
-        elevation: f32,
+        ground: [f64; 2],
+        elevation: f64,
         terrain: Option<Part>,
         #[serde(skip_serializing_if = "Option::is_none")]
         level: Option<&'a str>,
@@ -912,6 +935,8 @@ impl World {
     }
 
     pub fn snapshot(&self) -> Snapshot<'_> {
+        #[cfg(test)]
+        candidate::tests::SNAPSHOTS.set(candidate::tests::SNAPSHOTS.get() + 1);
         let generated_roads = routes::generate(self);
         let paths = routes::connect(self, &generated_roads);
         Snapshot {
@@ -938,7 +963,14 @@ impl World {
 
 impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
-        frame.prepare(&self.world, self.trial.as_ref(), camera, floor);
+        // Resolve light once, before traffic decides which casters to submit.
+        let warm_dusk = self.emission.as_ref().is_some_and(|e| e.warm_dusk);
+        frame.prepare(self.world.environment.sample(warm_dusk));
+        match &self.trial {
+            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), false),
+            Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),
+            None => {}
+        }
     }
 
     pub fn motion(&self) -> Option<&Motion> {
@@ -962,20 +994,13 @@ impl Session {
             .ok_or("start a travel or traffic trial first")?;
         // Count the accepted prefix even if production refuses the next
         // tick. Traffic commits its tick only after dispatch succeeds.
-        let (accepted, result) = match trial {
-            Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-            Trial::Solo(m) => (m.advance(ticks), Ok(())),
-            Trial::Traffic(t) => {
-                let before = t.tick;
-                let result = t.advance(ticks);
-                ((t.tick - before) as u32, result)
-            }
-        };
+        let before = trial.clock().0;
+        let result = trial.advance(ticks, compact);
+        let accepted = (trial.clock().0 - before) as u32;
         self.world.environment.advance(accepted);
-        result?;
-        Ok(match trial {
-            Trial::Traffic(t) if compact => Reply::Census(t.census()),
-            _ => trial.reply(),
+        Ok(match result? {
+            Some(census) => Reply::Census(census),
+            None => trial.reply(),
         })
     }
 
@@ -1127,6 +1152,12 @@ impl Session {
                     .candidate_route(edit, from, to, speed, width, height)
                     .map(Reply::CandidateRoute);
             }
+            Command::CandidateImpact { edit } => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("start a traffic trial first".into());
+                };
+                return t.candidate_impact(world, edit).map(Reply::CandidateImpact);
+            }
             Command::Surface { at, level } => {
                 if !in_bounds(at.into()) {
                     return Err("surface query outside +/-10000 m".into());
@@ -1219,7 +1250,7 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
                     return Err("start a traffic trial first".into());
                 };
-                t.control(world, lane, action)?;
+                t.control(Some(world), lane, action)?;
                 return Ok(Reply::Traffic(t));
             }
             Command::Resident { id } => {
@@ -1291,7 +1322,7 @@ impl Session {
                 if !pixel
                     .iter()
                     .zip(camera.size)
-                    .all(|(&p, limit)| (0.0..limit as f32).contains(&p))
+                    .all(|(&p, limit)| (0.0..f64::from(limit)).contains(&p))
                 {
                     return Err("pixel is outside the camera image".into());
                 }

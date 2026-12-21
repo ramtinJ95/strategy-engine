@@ -78,6 +78,7 @@ impl Editor {
         #[serde(tag = "op", rename_all = "snake_case")]
         enum SkippedQuery {
             CandidateRoute(serde::de::IgnoredAny),
+            CandidateImpact(serde::de::IgnoredAny),
         }
         let mut session = Session::default();
         let mut recipe = None;
@@ -95,6 +96,7 @@ impl Editor {
                 Command::Inspect {}
                     | Command::Route { .. }
                     | Command::CandidateRoute { .. }
+                    | Command::CandidateImpact { .. }
                     | Command::SupplyPlan {}
                     | Command::CustodyTrace { .. }
                     | Command::LaneDistance {}
@@ -210,8 +212,8 @@ impl Editor {
     pub fn select(&mut self, camera: Camera, pixel: Vec2) {
         self.error = None;
         let reply = self.session.execute(Command::Pick {
-            camera,
-            pixel: pixel.into(),
+            camera: camera.into(),
+            pixel: pixel.as_dvec2().into(),
             cutaway: self.cutaway.clone(),
         });
         match reply {
@@ -227,7 +229,7 @@ impl Editor {
                 self.selected = site;
                 let grab = if let Some((id, site)) = self.selection() {
                     let anchor = drag_point(&self.session.world, site, camera, pixel)
-                        .map_or_else(|| Vec2::from(ground), |p| p.xz());
+                        .map_or_else(|| glam::DVec2::from(ground).as_vec2(), |p| p.xz());
                     Grab::Site {
                         id: id.to_owned(),
                         original: site.clone(),
@@ -695,6 +697,22 @@ fn ground_drag_uses_the_nearer_of_two_bank_tops() {
     editor.preview(camera, pixel);
     editor.finish(false);
     check_ground_rock(&editor, [18., 8.866025], 8.);
+}
+
+#[test]
+fn ground_drag_on_the_bank_top_uses_the_pixel_aim_at_unit_depth() {
+    let (editor, camera) = grab_ground_rock();
+    let camera = Camera {
+        target: [18., 0.],
+        target_y: 5.,
+        ..camera
+    };
+    // Centre and one metre east both hit the bank at t=1. Only
+    // the second distinguishes the pixel aim from the camera target.
+    for (column, x) in [(480., 18.), (504., 19.)] {
+        let hit = camera.ground_drag(&editor.session.world, Vec2::new(column, 300.));
+        assert_eq!(hit, Vec3::new(x, 5., 0.));
+    }
 }
 
 #[test]
