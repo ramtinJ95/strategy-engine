@@ -1,0 +1,19 @@
+{"op":"settle"}
+{"op":"control","control":"select","id":"plot3"}
+{"op":"key","key":"L"}
+{"op":"key","key":"F6"}
+{"op":"click","label":"Dusk"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Terrace"}
+{"op":"capture"}
+{"op":"click","label":"bakery"}
+{"op":"key","key":"L"}
+{"op":"click","label":"Night"}
+{"op":"capture"}
+{"op":"click","label":"Live valley"}
+{"op":"capture"}
+{"op":"key","key":"L"}
+{"op":"capture"}
+{"op":"control","control":"set_time","minute":720}
+{"op":"capture"}

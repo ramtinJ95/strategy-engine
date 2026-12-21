@@ -219,8 +219,8 @@ impl Camera {
         Vec3::new(self.target[0], self.target_y, self.target[1])
     }
 
-    #[cfg(test)]
-    pub(super) fn ray(self, pixel: DVec2, bounds: [f32; 2]) -> Cast {
+    #[cfg(any(feature = "viewer", test))]
+    pub(crate) fn ray(self, pixel: DVec2, bounds: [f32; 2]) -> Cast {
         PickCamera::from(self).ray(pixel, bounds).0
     }
 
@@ -319,16 +319,26 @@ impl Camera {
         (self.span * 0.5).hypot(2. * self.half_height()) + 8.
     }
 
-    pub(crate) fn region_radius(self, [floor, top]: [f32; 2]) -> f32 {
+    /// How far west and north (first) and east and south (second) of the
+    /// target the ground can appear in this view or cast a shadow into it
+    /// under `sun` (horizontal metres per metre of rise). Casters stand
+    /// sunward of their receivers, so only the sunward sides grow.
+    pub(crate) fn region_reach(self, [floor, top]: [f32; 2], sun: Vec3) -> [Vec2; 2] {
         // The target follows the terrain, between floor and 14 m. Bound each
         // horizontal axis at the receiver, then at its highest possible
         // caster. The displacement is linear in receiver height, so check
         // the extremes. Add 3 m for a plot straddling a region boundary.
+        debug_assert!(sun.y > 0. && sun.is_finite());
         let tilt = self.tilt.unwrap().to_radians();
         let footprint = (self.span * 0.5).hypot(self.half_height() / tilt.sin());
-        let sun = SUN.x.abs().max(SUN.z.abs()) / SUN.y;
         let view = tilt.tan().recip();
-        footprint + ((top - floor) * view).max((14. - floor) * view + (top - floor) * sun) + 3.
+        let cast = Vec2::new(sun.x, sun.z) * ((top - floor) / sun.y);
+        let side =
+            |c: f32| footprint + ((top - floor) * view).max((14. - floor) * view + c.max(0.)) + 3.;
+        [
+            Vec2::new(side(-cast.x), side(-cast.y)),
+            Vec2::new(side(cast.x), side(cast.y)),
+        ]
     }
 
     pub(super) fn direction(self) -> Vec3 {
@@ -412,7 +422,6 @@ impl Camera {
     }
 }
 
-// The streamed survey only supports the noon coverage proof.
 pub(super) const SUN: Vec3 = super::Light::NOON.direction;
 
 #[cfg(test)]
@@ -860,18 +869,25 @@ mod tests {
                     }
                     .resolve()
                     .unwrap();
-                    let radius = camera.region_radius([floor, 32.]);
-                    assert!(radius <= 95.);
+                    let [lo, hi] = camera.region_reach([floor, 32.], SUN);
+                    assert!(lo.max(hi).max_element() <= 95.);
                     if floor == 0. {
-                        assert!(radius + 8. < 96.);
+                        assert!(lo.max(hi).max_element() + 8. < 96.);
                     }
-                    for x in [0., size[0] as f32] {
-                        for y in [0., size[1] as f32] {
-                            for h in [floor, 14., 32.] {
-                                let p = camera.plane(Vec2::new(x, y), h);
-                                let caster = p + Vec2::new(SUN.x, SUN.z) * ((32. - h) / SUN.y);
-                                for q in [p, caster] {
-                                    assert!(q.abs().max_element() + 2.5 < radius);
+                    // A low evening sun grows only the sunward (west, south) sides.
+                    let dusk = Vec3::new(-3.693186, 1., 0.537191);
+                    for sun in [SUN, dusk] {
+                        let [lo, hi] = camera.region_reach([floor, 32.], sun);
+                        for x in [0., size[0] as f32] {
+                            for y in [0., size[1] as f32] {
+                                for h in [floor, 14., 32.] {
+                                    let p = camera.plane(Vec2::new(x, y), h);
+                                    let caster = p + Vec2::new(sun.x, sun.z) * ((32. - h) / sun.y);
+                                    for q in [p, caster] {
+                                        assert!(
+                                            (-q + 2.5).cmplt(lo).all() && (q + 2.5).cmplt(hi).all()
+                                        );
+                                    }
                                 }
                             }
                         }
