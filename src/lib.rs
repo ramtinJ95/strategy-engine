@@ -205,6 +205,12 @@ pub enum Command {
         request: usize,
         units: u32,
     },
+    /// Before pickup, switch the crew's sole active carrier to a different
+    /// request at home, or omit request to sit out this trip. IDs start at zero.
+    Reassign {
+        resident: usize,
+        request: Option<usize>,
+    },
     /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
     /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
@@ -654,6 +660,7 @@ pub enum Reply<'a> {
     Traffic(&'a Traffic),
     Fingerprint(Fingerprint),
     CustodyTrace(traffic::custody::Trace<'a>),
+    Reassigned(traffic::custody::Reassignment),
     SupplyPlan {
         plan: traffic::SupplyPlan,
     },
@@ -683,6 +690,7 @@ impl Command {
         generator.subschema_for::<traffic::LaneDistance>();
         generator.subschema_for::<traffic::SurfaceDistance>();
         generator.subschema_for::<traffic::custody::Trace>();
+        generator.subschema_for::<traffic::custody::Reassignment>();
         generator.subschema_for::<RoadClosure>();
         generator.root_schema_for::<Self>()
     }
@@ -1408,6 +1416,12 @@ impl Session {
                     folds.reordered[request] += units;
                 }
                 return Ok(Reply::Traffic(t));
+            }
+            Command::Reassign { resident, request } => {
+                let Some(Trial::Traffic(t)) = &mut self.trial else {
+                    return Err("start a supply trial first".into());
+                };
+                return t.reassign(resident, request).map(Reply::Reassigned);
             }
             Command::Convoy { lane, action } => {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {

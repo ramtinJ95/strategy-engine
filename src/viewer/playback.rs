@@ -88,6 +88,7 @@ pub(super) struct Playback {
     pub comparison: Option<Comparison>,
     pub lane: usize,
     request: usize,
+    carrier: usize,
 }
 
 #[test]
@@ -376,7 +377,69 @@ impl Playback {
         }
         self.transport(ui, editor, recording);
         self.supply_controls(ui, editor, enabled);
+        if !self.playing() && enabled {
+            self.carrier_controls(ui, editor);
+        }
         self.convoy_controls(ui, editor, enabled);
+    }
+
+    fn carrier_controls(&mut self, ui: &mut Ui, editor: &mut Editor) {
+        let Some(t) = editor.session.traffic() else {
+            return;
+        };
+        let reservations = t.reservations();
+        let Some((id, request)) = reservations
+            .clone()
+            .find(|&(id, _)| id == self.carrier)
+            .or_else(|| reservations.clone().next())
+        else {
+            return;
+        };
+        self.carrier = id;
+        let board = t.supply.as_ref().expect("reserved cargo");
+        let label = |id, request: usize| {
+            let d = &board.requests[request].demand;
+            format!("R{id} · {} to {}", d.good, d.to)
+        };
+        ui.colored_label(GOLD, "Before pickup");
+        egui::ComboBox::from_id_salt("before_pickup")
+            .selected_text(label(id, request))
+            .show_ui(ui, |ui| {
+                for (id, request) in reservations {
+                    ui.selectable_value(&mut self.carrier, id, label(id, request));
+                }
+            });
+        let mut order = None;
+        ui.horizontal(|ui| {
+            if ui
+                .button("Sit out trip")
+                .on_hover_text("Release the reservation at home")
+                .clicked()
+            {
+                order = Some(Command::Reassign {
+                    resident: id,
+                    request: None,
+                });
+            }
+            let assign = egui::Button::new(format!("Assign request {}", self.request + 1));
+            if ui
+                .add_enabled(request != self.request, assign)
+                .on_disabled_hover_text("Select a different delivery request above")
+                .on_hover_text(
+                    "Switch the only active carrier in this crew to another request at home",
+                )
+                .clicked()
+            {
+                order = Some(Command::Reassign {
+                    resident: id,
+                    request: Some(self.request),
+                });
+            }
+        });
+        if let Some(cmd) = order {
+            editor.error = editor.session.execute(cmd).err();
+            ui.ctx().request_repaint();
+        }
     }
 
     pub fn traffic_status(&self, ui: &mut Ui, t: &crate::traffic::Traffic) {
