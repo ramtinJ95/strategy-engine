@@ -136,7 +136,7 @@ impl Scenario {
                 (Some(session), layout)
             }
             Command::Generate { recipe } if baked && Recipe::bake_only(recipe.side) => {
-                (None, identity::recipe_id(recipe))
+                (None, identity::recipe_id(recipe)?)
             }
             _ if baked => {
                 return Err("scenario requires one map command or a bake-only recipe".into());

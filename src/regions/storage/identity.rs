@@ -62,10 +62,13 @@ impl Canonical for crate::Siting {
     }
 }
 
-pub(crate) fn recipe_id(recipe: Recipe) -> String {
+// An invalid recipe has no identity, so it can never match a package
+// that was baked from a valid one.
+pub(crate) fn recipe_id(recipe: Recipe) -> std::result::Result<String, String> {
+    recipe.validate()?;
     let mut section = Section::new("recipe");
     recipe.feed(&mut section);
-    section.finish()
+    Ok(section.finish())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -318,7 +321,7 @@ pub(crate) fn verify(
         Some(world)
     };
     let generated = if wide {
-        recipe_id(recipe)
+        recipe_id(recipe)?
     } else {
         let world = match rebuilt {
             Some(world) => world,
