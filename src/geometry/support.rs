@@ -453,6 +453,28 @@ impl Session {
 }
 
 #[test]
+fn roof_loss_keeps_only_the_body_ranges_and_bounds() {
+    let mut s = Session::default();
+    s.load_support_fixture(include_str!("../../scenes/support-roof.json"))
+        .unwrap();
+    let whole = s.world.sites["rig"].model.clone();
+    s.remove_support("rig", "roof").unwrap();
+    let body = s.world.sites["rig"].model.clone();
+    let (roof, kept) = whole.sections.split_last().unwrap();
+    assert_eq!(roof.part, Part::Roof);
+    assert_eq!(body.sections, kept);
+    assert_eq!(body.pieces, whole.pieces[..roof.range.start]);
+    // Chimney cap: 3 m wall + 2.5 m rise + 85 cm + 8 cm half-height.
+    assert!((whole.bounds[1].y - 6.43).abs() < 1e-6);
+    assert!((body.bounds[1].y - 3.).abs() < 1e-6);
+    // East eave: 3.5 + .03 plate + .25 lip. Sill: 3.5 - .08 + .36/2.
+    assert!((whole.bounds[1].x - 3.78).abs() < 1e-6);
+    assert!((body.bounds[1].x - 3.60).abs() < 1e-6);
+    s.remove_support("rig", "roof").unwrap_err();
+    assert!(std::sync::Arc::ptr_eq(&body, &s.world.sites["rig"].model));
+}
+
+#[test]
 fn loss_replaces_ranges_and_bounds_only_on_success() {
     let mut s = Session::default();
     s.load_support_fixture(
