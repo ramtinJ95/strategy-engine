@@ -71,11 +71,16 @@ fn weather_presets_neither_enable_nor_override_the_rain_fixture() {
     map["plan"]["environment"]["weather"] =
         json!({"seed":7,"wind_cm_s":[800,-800],"rain_permille":1000});
     let dry = json!({"op":"set_weather","weather":{"seed":0,"wind_cm_s":[0,0],"rain_permille":0}});
-    let input = format!("{map}\n{STREET}\n{dry}\n{STREET}");
+    let input = format!("{map}\n{STREET}\n{ROOF}\n{dry}\n{STREET}");
     let off = run(engine(), &input, false);
+    assert_eq!(off[2]["error"], OFF);
     for (flag, raining) in [("0", false), ("1", true)] {
         let r = run(fixture(flag, "1"), &input, true);
-        for i in [1, 3] {
+        assert_eq!(r[2]["raining"], raining);
+        assert_eq!(r[2]["cover"]["site"], "bakery");
+        assert_eq!(r[2]["cover"]["part"], "roof");
+        assert_eq!(r[2]["wet"], false);
+        for i in [1, 4] {
             assert_eq!(off[i]["error"], OFF);
             assert_eq!(r[i]["raining"], raining);
             assert_eq!(r[i]["wet"], raining);

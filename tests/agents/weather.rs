@@ -86,11 +86,12 @@ fn invalid_presets_leave_the_live_delivery_and_next_tick_byte_identical() {
         ("[0,[0,0],0]".into(), "weather object"),
     ] {
         writeln!(input, r#"{{"op":"set_weather","weather":{preset}}}"#).unwrap();
-        writeln!(
-            input,
-            r#"{{"op":"map","plan":{{"sites":{{}},"environment":{{"weather":{preset}}}}}}}}}"#
-        )
-        .unwrap();
+        let map = format!(
+            r#"{{"op":"map","plan":{{"sites":{{}},"environment":{{"weather":{preset}}}}}}}"#
+        );
+        // Check the envelope, but send the original bytes to preserve duplicate keys.
+        serde_json::from_str::<Value>(&map).unwrap();
+        writeln!(input, "{map}").unwrap();
         expected.extend([reason; 2]);
     }
     input.push_str(FOLLOW);
