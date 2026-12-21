@@ -361,7 +361,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
 - [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
 - [x] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}` (#201)
-- [ ] [Import a dry crossing](testing.md#import-a-dry-crossing) and match both levels, stair delivery and custody across a four-region corner
+- [x] [Import a dry crossing](testing.md#import-a-dry-crossing) and match both levels, stair delivery and custody across a four-region corner (#212)
 - [ ] Carry a running clock through a crossing and match the resident plan fingerprint after each step; import currently requires fixed time
 - [ ] Avoid buffering non-route payloads twice in the crossing decoder (review: a 46 MB line with an unknown tag peaked at 1,283 MiB versus 58 MiB resident)
 - [ ] Align crossing and resident error wording for invalid command lines, or document deliberate differences
