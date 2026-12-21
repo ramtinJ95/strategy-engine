@@ -279,10 +279,11 @@ struct Body {
     @location(0) local: vec3f,
     @location(1) paint: vec4f,
     @location(2) ankle_arm: vec2f,
-    @location(3) center_width: vec4f,
-    @location(4) heading: vec2f,
-    @location(5) height: f32,
-    @location(6) feet: vec2u,
+    @location(3) center: vec3f,
+    @location(4) size: vec2u,
+    @location(5) heading: vec2f,
+    @location(6) outfit: u32,
+    @location(7) feet: vec2u,
 }
 
 fn foot(word: u32) -> vec3f {
@@ -294,10 +295,16 @@ fn foot(word: u32) -> vec3f {
 fn pose(b: Body) -> vec3f {
     let f = b.heading;
     let side = vec2f(-f.y, f.x);
-    let width = b.center_width.w;
+    let size = vec2f(b.size) / 10000.;
+    let width = size.x;
     let left = foot(b.feet.x);
     let right = foot(b.feet.y);
-    var p = b.local * vec3f(width, b.height, width);
+    var p = b.local * size.xyx;
+    if b.paint.a >= 128. / 255. {
+        let cut = f32(b.outfit >> 30u);
+        p.x *= 0.87 + cut * 0.09;
+        p.z *= 0.91 + cut * 0.06;
+    }
     if b.ankle_arm.x != 0. {
         let anchor = select(left, right, b.ankle_arm.x > 0.);
         p.x += anchor.y;
@@ -307,7 +314,7 @@ fn pose(b: Body) -> vec3f {
         p.z += b.ankle_arm.y * (left.x - right.x) * 0.25;
     }
     let offset = side * p.x + f * p.z;
-    return b.center_width.xyz + vec3f(offset.x, p.y, offset.y);
+    return b.center + vec3f(offset.x, p.y, offset.y);
 }
 
 @vertex fn body_shadow(b: Body) -> @builtin(position) vec4f {
@@ -317,10 +324,15 @@ fn pose(b: Body) -> vec3f {
 @vertex fn body_project(b: Body, @builtin(vertex_index) index: u32) -> Surface {
     let p = relative(pose(b));
     let finish = u32(round(b.paint.a * 255.));
+    var rgb = b.paint.rgb;
+    if (finish & 192u) != 0u {
+        let dye = b.outfit >> select(0u, 15u, (finish & 128u) != 0u);
+        rgb = vec3f(vec3u(dye, dye >> 5u, dye >> 10u) & vec3u(31u)) / 31.;
+    }
     // Expanded ABC / ACD faces use the same local 16 px/m mapping as doors.
     let quad = array(vec2f(0,0), vec2f(1,0), vec2f(1,1),
                      vec2f(0,0), vec2f(1,1), vec2f(0,1))[index % 6u];
-    return Surface(clip(scene.view, p), p, b.paint.rgb, quad, finish | 256u, vec2f(0.));
+    return Surface(clip(scene.view, p), p, rgb, quad, (finish & ~192u) | 256u, vec2f(0.));
 }
 
 fn hash(p: vec2f) -> f32 {

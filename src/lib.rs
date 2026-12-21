@@ -26,6 +26,7 @@ mod test_common;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
+mod wall;
 mod workers;
 
 pub use candidate::{CandidateEdit, CandidateRoute};
@@ -112,6 +113,15 @@ pub enum Command {
     RoadClosure {
         id: String,
         action: ClosureAction,
+    },
+    /// Two cardinal runs in metres: end, watchtower centre, end.
+    /// Adds the tower under id, and ordinary wall panels under id-a1, id-b1, ...
+    Wall {
+        id: String,
+        points: [[i32; 2]; 3],
+        /// Fit the gate across this authored ground road.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gate: Option<String>,
     },
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
     Site {
@@ -324,6 +334,9 @@ pub enum Prop {
     Oak,
     Fir,
     Boulder,
+    Curtain,
+    Watchtower,
+    Gatehouse,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -385,6 +398,10 @@ impl Site {
             high_crown: false,
             asset_seed: None,
         }
+    }
+
+    fn supports_cutaway(&self) -> bool {
+        self.door.is_some() || self.prop == Some(Prop::Watchtower)
     }
 
     fn open_roof(&self) -> bool {
@@ -723,6 +740,9 @@ fn in_bounds(point: DVec2) -> bool {
 }
 
 fn validate_site(site: &Site) -> Result<(), String> {
+    if site.defence() {
+        site.validate_defence()?;
+    }
     if site.high_crown && !matches!(site.prop, Some(Prop::Oak | Prop::Fir)) {
         return Err("high_crown requires an oak or fir".into());
     }
@@ -793,6 +813,7 @@ impl World {
         if self.sites.contains_key(&id) {
             return Err("id already used by a site".into());
         }
+        self.check_gate_road(&id)?;
         if points.len() < 2 || !points.iter().copied().all(in_bounds) {
             return Err("road requires at least two points within +/-10000 m".into());
         }
@@ -833,11 +854,20 @@ impl World {
         } else if self.relief.as_ref().is_some_and(|f| f.blocks_road(&points)) {
             return Err("road would enter an ungraded relief band".into());
         }
-        if self
+        if let Some(site) = self
             .sites
             .values()
-            .any(|s| s.obstacle_on(level) && s.blocks(&points))
+            .find(|s| s.obstacle_on(level) && s.blocks(&points))
         {
+            if site.defence() {
+                if native.is_some() {
+                    return Err("keep native roads clear of walls and gates".into());
+                }
+                return Err(
+                    "a road can cross a wall only at a gate; draw the road first, then fit a gate"
+                        .into(),
+                );
+            }
             return Err("road would intersect a site or its setback".into());
         }
         let road = match native {
@@ -852,8 +882,23 @@ impl World {
         Ok(())
     }
 
+    fn check_gate_road(&self, id: &str) -> Result<(), String> {
+        if self
+            .roads
+            .get(id)
+            .is_some_and(|r| self.sites.values().any(|s| s.admits(r)))
+        {
+            return Err("remove the gate before changing its road".into());
+        }
+        Ok(())
+    }
+
     fn remove(&mut self, id: &str) -> Result<(), String> {
-        if self.sites.remove(id).is_none() && self.roads.remove(id).is_none() {
+        self.check_gate_road(id)?;
+        if self.sites.contains_key(id) {
+            return self.edit_site(id.to_owned(), None);
+        }
+        if self.roads.remove(id).is_none() {
             return Err("unknown id".into());
         }
         Ok(())
@@ -861,7 +906,44 @@ impl World {
 
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
         let placed = self.replacement(&id, site)?;
-        self.sites.insert(id, placed);
+        self.edit_site(id, Some(placed))
+    }
+
+    fn defended(&self) -> bool {
+        self.sites.values().any(|site| site.defence())
+    }
+
+    fn edit_site(&mut self, id: String, placed: Option<PlacedSite>) -> Result<(), String> {
+        // Plain layouts keep the in-place edit: no clone or path solves.
+        let stage = placed.as_ref().is_some_and(|s| s.defence()) || self.defended();
+        let mut next = stage.then(|| self.clone());
+        let sites = &mut next.as_mut().unwrap_or(self).sites;
+        if let Some(site) = placed {
+            sites.insert(id, site);
+        } else {
+            sites.remove(&id);
+        }
+        if let Some(next) = next {
+            self.commit_sites(next)?;
+        }
+        Ok(())
+    }
+
+    // Validate the complete candidate, never the transient order of sites
+    // in a map or the individual panels of a wall.
+    fn commit_sites(&mut self, next: Self) -> Result<(), String> {
+        self.check_wall_access(&next)?;
+        *self = next;
+        Ok(())
+    }
+
+    fn replace_layout(&mut self, next: Self) -> Result<(), String> {
+        // A fresh plain map does not inherit the previous map's walls,
+        // even when a recipe reuses names such as "bakery".
+        if next.defended() {
+            return self.commit_sites(next);
+        }
+        *self = next;
         Ok(())
     }
 
@@ -883,6 +965,9 @@ impl World {
         }
         if self.roads.contains_key(id) {
             return Err("id already used by a road".into());
+        }
+        if site.gate() && self.roads.values().filter(|r| site.admits(r)).count() != 1 {
+            return Err("a gate must span exactly one straight ground road".into());
         }
         if let Some(level) = site.level.as_deref() {
             if site.door.is_some() && level != terrain::GROUND {
@@ -937,7 +1022,7 @@ impl World {
             self.check_door_aprons(id, &placed)?;
         }
         self.check_plot_with_model(id, &placed, Some(&placed))?;
-        if placed.door.is_some() {
+        if placed.door.is_some() || placed.defence() {
             let building = routes::projection(placed.model.bounds);
             if self.sites.iter().any(|(key, tree)| {
                 key != id && tree.high_crown && building.overlaps(tree.crown_envelope())
@@ -965,6 +1050,11 @@ impl World {
                 continue;
             }
             if setback.crowds(other.setback()) {
+                // Masonry may meet at joints. Keep the full padded
+                // obstacles for traffic, roads and all other plots.
+                if site.defence() && other.defence() && !site.parcel(0.).crowds(other.parcel(0.)) {
+                    continue;
+                }
                 if site.level.is_some()
                     && other.level.is_some()
                     && site.level != other.level
@@ -993,15 +1083,27 @@ impl World {
                     "tree would intersect the building's kit setback at {key}"
                 ));
             }
-            if other.door.is_some()
+            if (other.door.is_some() || other.defence())
                 && crown.is_some_and(|c| c.overlaps(routes::projection(other.model.bounds)))
             {
                 return Err("tree would intersect a building or its attachments".into());
             }
         }
-        if let Some((name, _)) = self.roads.iter().find(|(_, road)| {
-            placed.is_none_or(|s| s.obstacle_on(road.level())) && site.blocks(road)
+        if let Some((name, road)) = self.roads.iter().find(|(_, road)| {
+            placed.is_none_or(|s| s.obstacle_on(road.level()))
+                && site.blocks(road)
+                && !site.admits(road)
         }) {
+            if site.defence() {
+                if !road.supports_gate() {
+                    return Err(format!(
+                        "keep the wall clear of {name}: this road cannot take a gate"
+                    ));
+                }
+                return Err(format!(
+                    "wall crosses road {name}: fit a gate at a perpendicular crossing"
+                ));
+            }
             return Err(format!("site would overlap a road or its setback: {name}"));
         }
         if self.terrace.is_some_and(|t| t.conflicts(site)) {
@@ -1028,7 +1130,7 @@ impl World {
             return Ok(());
         }
         if let Some(id) = id {
-            let Some(site) = self.sites.get(id).filter(|s| s.door.is_some()) else {
+            let Some(site) = self.sites.get(id).filter(|s| s.supports_cutaway()) else {
                 return Err(format!("cutaway requires a building: {id}"));
             };
             if site.open_roof() {
@@ -1113,7 +1215,7 @@ impl Session {
         let warm_dusk = self.emission.as_ref().is_some_and(|e| e.warm_dusk);
         frame.prepare(self.world.environment.sample(warm_dusk));
         match &self.trial {
-            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), render::Load::Empty),
+            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), render::Load::EMPTY),
             Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),
             None => {}
         }
@@ -1164,6 +1266,17 @@ impl Session {
         {
             self.check_road_edit(id)?;
         }
+        if let Some(id) = &self.closed_road
+            && match &command {
+                Command::Wall {
+                    gate: Some(road), ..
+                } => road == id,
+                Command::Site { site, .. } => site.admits(&self.world.roads[id]),
+                _ => false,
+            }
+        {
+            return Err(format!("reopen road {id} before fitting a gate"));
+        }
         let replace_map = matches!(
             command,
             Command::Map { .. }
@@ -1186,7 +1299,7 @@ impl Session {
         }
         match command {
             Command::Generate { recipe } => {
-                *world = recipe.build()?;
+                world.replace_layout(recipe.build()?)?;
                 self.closed_road = None;
                 self.clear_wear();
                 self.end_trial();
@@ -1236,7 +1349,7 @@ impl Session {
                         .map_err(|e| format!("site {id}: {e}"))?;
                     next.world.sites.insert(id, placed);
                 }
-                *world = next.world;
+                world.replace_layout(next.world)?;
                 self.closed_road = None;
             }
             Command::SetTime { minute } => {
@@ -1306,6 +1419,7 @@ impl Session {
             Command::RoadClosure { id, action } => {
                 return self.road_closure(id, action).map(Reply::RoadClosure);
             }
+            Command::Wall { id, points, gate } => world.wall(id, points, gate.as_deref())?,
             Command::Site { id, site } => {
                 // Preserve validation errors and hypothetical previews. Only a
                 // valid commit that actually moves the destination is new.
@@ -1313,7 +1427,7 @@ impl Session {
                 if let (Some(old), Some(trial)) = (world.sites.get(&id), &self.trial) {
                     trial.check_destination_move(&id, old.center, placed.center)?;
                 }
-                world.sites.insert(id, placed);
+                world.edit_site(id, Some(placed))?;
             }
             Command::Vary { id, seed } => {
                 let mut site = world.sites.get(&id).ok_or("unknown site")?.plan.clone();

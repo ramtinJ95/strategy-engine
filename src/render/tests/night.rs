@@ -144,7 +144,7 @@ fn daylight_ambient_only_keeps_the_stair_boot_at_the_top_edge() {
         actual[row.clone()] != empty[row]
     }));
     control.light.direct = glam::Vec3::Y * 1e-20;
-    control.push(s.motion().unwrap().pose(&s.world), Load::Empty);
+    control.push(s.motion().unwrap().pose(&s.world), Load::EMPTY);
     let full = r.draw(&g, c, &target, None, &control);
     assert!(full.last_static.shadow > 0);
     assert!(actual == r.readback(&target.output).unwrap());
