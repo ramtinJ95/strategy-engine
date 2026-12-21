@@ -9,7 +9,7 @@ use glam::{DVec2, DVec3, Vec3Swizzles};
 pub use hydrology::{Hydrology, Spillway};
 pub(crate) use hydrology::{River, Sample};
 pub use relief::{Bench, Earthwork, Fill, Relief};
-pub(crate) use relief::{Field, Lattice, paint_ribbon};
+pub(crate) use relief::{Field, Lattice, Mover, paint_ribbon};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use span::{Bank, Crossing, GROUND, NorthSouthBank, Span, SpanOrientation};

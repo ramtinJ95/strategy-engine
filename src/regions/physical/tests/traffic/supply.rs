@@ -1020,6 +1020,7 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
         nav.roads().find(|(id, _)| *id == "bank_loop").unwrap().1,
         &road
     );
+    let layout = nav.layout();
     // A closed cart road carries nothing, here as in the resident world.
     let ribbon = |s: &Stream| {
         use crate::network::Routing;
@@ -1123,6 +1124,21 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
         assert_eq!(got, want);
     }
     assert_eq!(beds, 1);
+    // Live streamed edits judge the same final ground: the recipe's land
+    // and water with the header's beds dug, vertex for vertex.
+    let resident = r.world.relief.as_ref().unwrap();
+    let mut world = header.recipe.build().unwrap();
+    world.roads = layout;
+    world.reshape().unwrap();
+    let dug = world.relief.unwrap();
+    let half = side / 2;
+    for x in -half..=half {
+        for z in -half..=half {
+            let p = DVec2::new(x.into(), z.into());
+            assert_eq!(dug.height(p).to_bits(), resident.height(p).to_bits());
+        }
+    }
+    assert!(!dug.moved.is_empty() && dug.moved == resident.moved);
     drop(store);
 
     // A package baked before road kinds were kept must be baked again.

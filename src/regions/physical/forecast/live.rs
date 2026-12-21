@@ -43,6 +43,44 @@ pub(in crate::regions) enum Update {
 }
 
 impl Map<'_> {
+    /// The ground this package was baked on after its road beds were dug:
+    /// the same final ground the resident world judges edits against.
+    fn dug(&mut self, recipe: Recipe) -> Result<Option<Arc<crate::terrain::Field>>, String> {
+        if let Some(ground) = &self.sim.ground {
+            return Ok(ground.clone());
+        }
+        let mut world = recipe.build()?;
+        world.roads = self.nav.layout();
+        // Beds and races are derived again from the base land.
+        let ground = if world.roads.values().any(crate::Road::shapes_ground)
+            || world.sites.values().any(crate::PlacedSite::shapes_ground)
+        {
+            world.reshape()?;
+            Some(Arc::new(world.relief.ok_or("road beds need relief")?))
+        } else {
+            None
+        };
+        self.sim.ground = Some(ground.clone());
+        Ok(ground)
+    }
+
+    // Refuse a streamed edit standing on ground a road bed moved.
+    fn on_dug(
+        &mut self,
+        recipe: Recipe,
+        what: &str,
+        line: &[DVec2],
+        reach: f64,
+    ) -> Result<(), String> {
+        match self
+            .dug(recipe)?
+            .and_then(|f| f.moved_near(line, reach).cloned())
+        {
+            Some(bed) => Err(crate::admission::moved_under(&bed, what)),
+            None => Ok(()),
+        }
+    }
+
     fn bench(&self, recipe: Recipe) -> Option<crate::Bench> {
         self.nav
             .roads()
@@ -88,10 +126,7 @@ impl Map<'_> {
                 return Err("keep the entire building within one region".into());
             }
         }
-        if recipe
-            .highland_relief()
-            .conflicts(site, self.bench(recipe), &world.roads)
-        {
+        if recipe.highland_relief().conflicts(site, self.bench(recipe)) {
             return Err("building requires graded ground".into());
         }
         let plot = site.setback();
@@ -115,6 +150,19 @@ impl Map<'_> {
         if path.iter().any(|p| p.distance(center) > 16.) {
             return Err("building needs a nearby road".into());
         }
+        let parcel = site.parcel(2.);
+        if let Some(bed) = self
+            .dug(recipe)?
+            .and_then(|f| f.moved_in(parcel, None).cloned())
+        {
+            return Err(crate::admission::moved_under(&bed, &format!("site {id}")));
+        }
+        self.on_dug(
+            recipe,
+            &format!("the road approach to {id}"),
+            &path,
+            routes::PATH_RADIUS,
+        )?;
         let mut paths = self.nav.paths.clone();
         paths.insert(
             id.into(),
@@ -164,6 +212,7 @@ impl Map<'_> {
         {
             return Err("road would enter an ungraded relief band".into());
         }
+        self.on_dug(recipe, &format!("road {id}"), &line, routes::ROAD_RADIUS)?;
         let mut edit = Session::default();
         edit.world.roads = self.nav.layout();
         edit.world
@@ -220,6 +269,10 @@ impl Map<'_> {
             for (name, path) in
                 routes::connect_where(&edit.world, &[], |name| affected.contains_key(name))
             {
+                if let Some(path) = &path {
+                    let what = format!("the road approach to {name}");
+                    self.on_dug(recipe, &what, path, routes::PATH_RADIUS)?;
+                }
                 paths.get_mut(name).expect("known entrance").road = path;
             }
         }

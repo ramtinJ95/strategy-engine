@@ -90,12 +90,6 @@ impl Earthwork {
         width * 0.5 + self.shoulder.max(std::f64::consts::SQRT_2)
     }
 
-    /// Ground that may be reshaped for this road: rigid plots stay clear.
-    pub(crate) fn crowds(&self, points: &[DVec2], width: f64, parcel: Bounds) -> bool {
-        let reserved = parcel.expanded(self.reach(width));
-        points.windows(2).any(|s| reserved.cuts(s[0], s[1]))
-    }
-
     // Between the highest grade-limited line below the ground and the
     // lowest one above it, halfway, with both ends joining the ground.
     // Each line, their mean and the end cones all respect the grade, and
@@ -204,6 +198,12 @@ impl<'a> Bed<'a> {
         best
     }
 
+    /// The bed's own level height at `p`, if `p` lies on its formation.
+    fn formation(&self, p: DVec2) -> Option<f64> {
+        let (distance, station) = self.locate(p);
+        (distance <= self.half).then(|| self.at(station))
+    }
+
     /// The designed height of ground `h` at `p`, or None if untouched.
     fn shape(&self, p: DVec2, h: f64) -> Option<f64> {
         let (distance, station) = self.locate(p);
@@ -220,6 +220,22 @@ impl<'a> Bed<'a> {
     }
 }
 
+/// What moved a vertex of the ground: a road's bed or a site's race.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Mover {
+    Road(String),
+    Race(String),
+}
+
+impl std::fmt::Display for Mover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Road(id) => write!(f, "the bed of road {id}"),
+            Self::Race(id) => write!(f, "the race of site {id}"),
+        }
+    }
+}
+
 /// What a bed is cut for: a road, or the race of a rotor of a site.
 enum Work<'a> {
     Road(&'a str),
@@ -233,13 +249,19 @@ impl Work<'_> {
             Self::Race { site, .. } => format!("site {site}: its race"),
         }
     }
+
+    fn mover(&self) -> Mover {
+        match self {
+            Self::Road(id) => Mover::Road((*id).to_owned()),
+            Self::Race { site, .. } => Mover::Race((*site).to_owned()),
+        }
+    }
 }
 
 impl Field {
     /// Cut every road bed and rotor race into the current land and water.
     /// Callers pass freshly derived ground; beds never read an earlier
-    /// bed's profile. Nothing is cut under a building or under ground
-    /// another road, fill or bed relies on.
+    /// bed's profile.
     pub(crate) fn dig(
         &mut self,
         roads: &BTreeMap<String, Road>,
@@ -293,19 +315,13 @@ impl Field {
         if beds.is_empty() {
             return Ok(());
         }
-        // Graded roads lie on the plan's level ground and are painted there.
-        let graded: Vec<_> = roads
-            .iter()
-            .filter(|(_, r)| {
-                !matches!(r, Road::Native { .. }) && r.level() == crate::terrain::GROUND
-            })
-            .collect();
         let land = &self.grid;
         let mut heights = land.heights.clone();
         let mut water = land.water.clone();
         // Every bed is judged against the land before any bed, and two beds
         // never share a vertex, so neither names nor order change the result.
         let mut claimed = BTreeMap::new();
+        let mut formations = Vec::new();
         let edge = f64::from(self.plan.half()) - 1.;
         for (work, bed) in &beds {
             let fail = |e: String| format!("{} {e}", work.name());
@@ -330,6 +346,9 @@ impl Field {
                         continue;
                     }
                     let h = f64::from(land.heights[i]);
+                    if let Some(level) = bed.formation(p) {
+                        formations.push((work, i, level, [x, z]));
+                    }
                     // Cut and fill are measured against the designed surface
                     // at each vertex: the level bed, or the face sloping off it.
                     let Some(target) = bed.shape(p, h) else {
@@ -363,30 +382,22 @@ impl Field {
                     if self.fills.iter().any(|f| f.bounds().contains(p)) {
                         return Err(fail(format!("would disturb a retained fill {}", at())));
                     }
-                    let under = crate::routes::ROAD_RADIUS + std::f64::consts::SQRT_2;
-                    if let Some((other, _)) = graded
-                        .iter()
-                        .find(|(_, r)| crate::routes::closest(p, r).distance(p) < under)
-                    {
-                        return Err(fail(format!(
-                            "would move the ground under road {other} {}",
-                            at()
-                        )));
-                    }
-                    // Walls stand on the facets around their footprint.
-                    if let Some((other, _)) =
-                        sites.iter().find(|(_, s)| s.plan.parcel(1.).contains(p))
-                    {
-                        return Err(fail(format!(
-                            "would move the ground under site {other} {}",
-                            at()
-                        )));
-                    }
-                    if let Some(other) = claimed.insert(i, work.name()) {
-                        return Err(fail(format!("would overlap the bed of {other} {}", at())));
+                    if let Some(other) = claimed.insert(i, work.mover()) {
+                        return Err(fail(format!("would overlap {other} {}", at())));
                     }
                     heights[i] = target as f32;
                 }
+            }
+        }
+        // Each bed's own formation must still be its level after every bed
+        // is dug: a neighbour's face may not tilt it, whatever the order.
+        for (work, i, level, [x, z]) in formations {
+            if (f64::from(heights[i]) - level).abs() > 1e-4 {
+                let other = claimed.get(&i).map_or(String::new(), Mover::to_string);
+                return Err(format!(
+                    "{other} would tilt {} near [{x},{z}]",
+                    work.mover()
+                ));
             }
         }
         // Each race holds its water over the ground it was cut into.
@@ -416,7 +427,7 @@ impl Field {
                 }
             }
         }
-        self.dug = true;
+        self.moved = Arc::new(claimed);
         self.grid = Arc::new(Lattice::with_water(
             land.origin,
             land.stride - 1,
@@ -425,5 +436,44 @@ impl Field {
             water,
         ));
         Ok(())
+    }
+}
+
+impl Field {
+    fn vertex(&self, i: usize) -> DVec2 {
+        let stride = self.grid.stride;
+        self.grid.origin + DVec2::new((i % stride) as f64, (i / stride) as f64)
+    }
+
+    /// The bed or race that moved ground something standing within
+    /// `reach` of `line` rests on: any facet it touches has a corner
+    /// within a cell diagonal of it.
+    pub(crate) fn moved_near(&self, line: &[DVec2], reach: f64) -> Option<&Mover> {
+        let reach = reach + std::f64::consts::SQRT_2;
+        let near = |p: DVec2| {
+            line.windows(2).any(|s| {
+                let d = s[1] - s[0];
+                let t = ((p - s[0]).dot(d) / d.length_squared().max(1e-12)).clamp(0., 1.);
+                p.distance(s[0] + d * t) < reach
+            }) || line.first().is_some_and(|&a| p.distance(a) < reach)
+        };
+        self.moved
+            .iter()
+            .find(|&(&i, _)| near(self.vertex(i)))
+            .map(|(_, by)| by)
+    }
+
+    /// The bed or race that moved ground under `area`, a cell's corners
+    /// included, other than the race of site `own`.
+    pub(crate) fn moved_in(&self, area: Bounds, own: Option<&str>) -> Option<&Mover> {
+        let (min, max) = (area.min - 1., area.max + 1.);
+        self.moved
+            .iter()
+            .filter(|(_, by)| !matches!((by, own), (Mover::Race(site), Some(own)) if site == own))
+            .find(|&(&i, _)| {
+                let p = self.vertex(i);
+                p.cmpgt(min).all() && p.cmplt(max).all()
+            })
+            .map(|(_, by)| by)
     }
 }
