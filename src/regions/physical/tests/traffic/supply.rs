@@ -77,6 +77,56 @@ fn live_pass_edits_match_resident_admission_and_custody() {
 }
 
 #[test]
+fn moving_an_idle_door_keeps_the_load_and_rolls_back_an_island() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let mut order = supply();
+    for field in ["crews", "stock", "requests"] {
+        order["plan"][field].as_array_mut().unwrap().truncate(1);
+    }
+    same(&mut s, &mut r, order).unwrap();
+    step(&mut s, &mut r, 48);
+    let move_to = |id, x, z| action(json!({"op":"move_site","id":id,"center":[x,z]}));
+    assert!(s.execute(move_to("plot2", -5, 12)).is_err());
+    assert!(s.execute(move_to("plot3", -5, 12)).is_err());
+    // Queue the old owner for publication immediately before the move.
+    s.execute(Action::Focus {
+        at: [5., 6.],
+        pins: vec![],
+    })
+    .unwrap();
+    s.execute(move_to("plot3", 5, 12)).unwrap();
+    s.execute(action(
+        json!({"op":"road","id":"stub","points":[[1,14],[1,16]]}),
+    ))
+    .unwrap();
+    assert!(s.execute(move_to("plot3", 5, 15)).is_err());
+    s.execute(Action::Settle {}).unwrap();
+    let Reply::Regions {
+        sites: Some(sites), ..
+    } = s.execute(Action::Inspect {}).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(sites["plot3"].center.y, 12.);
+    same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
+    step(&mut s, &mut r, 1500);
+    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+
+    // Check both the connector and the collision model after the refused second move.
+    let mut site = r.world.sites["plot3"].plan.clone();
+    site.center.y = 12.;
+    r.world.place("plot3".into(), site).unwrap();
+    same(
+        &mut s,
+        &mut r,
+        json!({"op":"forecast","route":{"path":"plot3"},"width":0.8,"height":1.8,"speed":2}),
+    )
+    .unwrap();
+}
+
+#[test]
 fn detached_spur_cannot_take_an_idle_door() {
     let pkg = Package::new(RIVER);
     let mut s = pkg.stream();

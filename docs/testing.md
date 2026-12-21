@@ -316,6 +316,24 @@ jq -se 'all(.[]; .editor_error == null) and
    any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/bread.jsonl
 ```
 
+### Move a building during a streamed delivery
+
+Choose **Move → Move plot3**, then click the new centre on dry, graded
+ground. Keep the whole building in its current region. A busy door, running
+batch, collision, blocked approach or broken route refuses the edit without
+ending the trial. Moves last for this session, including after camera eviction.
+
+The [move trace](../tests/traces/streamed-move.jsonl) starts **Make bread**,
+tries to move the occupied mill, then moves the idle bakery six metres.
+After leaving and returning to the pass, capture 5 shows flour arriving at
+the new door. Use the same command headlessly:
+
+```sh
+echo '{"op":"move_site","id":"plot3","center":[5,12]}' |
+  "$bin" --regions --navigation "$dir/river.sqlite"
+STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-move.jsonl > target/move.jsonl
+```
+
 ### Close the pass during a streamed delivery
 
 Start **Make bread** and press **P**. **Roads → Close pass** refuses while
