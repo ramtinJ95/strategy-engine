@@ -6064,6 +6064,49 @@ passes: each batch counts once, not once per tick or per pass. In the
 example, expect zero on paints 3 and 4, then one two-tick batch each on
 paints 5 and 6. Every sample has `step_ns <= update_ns`.
 
+### Count upload bytes per paint
+
+Does a cached street still cost upload bandwidth? Compare the idle paint,
+the first carrier’s departure and the key release:
+
+```sh
+target/release/strategy-engine --drive --compact scenes/supply.jsonl <<'EOF' | jq -c 'select(.result=="profile_read") | [.initial_geometry_bytes, (.samples[] | [.serial,.upload_bytes])]'
+{"op":"profile_start"}
+{"op":"advance","frames":1}
+{"op":"key","key":"N"}
+{"op":"profile_read"}
+EOF
+```
+
+`profile_read` reports `initial_geometry_bytes` as one top-level value in
+every reply after the first `profile_start`. It counts the original terrain,
+ribbons and sites, not a paint. Expect 187,032 bytes here (5,898,512 on
+Town). In a survey this is the fixed base only. Later edits and recording
+restarts do not change it. Other pre-start uploads, including dynamic and
+UI writes, are not counted.
+
+Each `samples[].upload_bytes` records logical bytes supplied during that
+paint, summed across UI passes:
+
+- `static_scene`: newly created resident terrain, ribbon and site buffers,
+  including tree poses. `stats.last_upload` is still the last upload
+  snapshot; do not sum it across paints.
+- `dynamic`: 144 bytes for each scene uniform write plus 32 per submitted
+  walker. Expect 0, 176, 0 bytes on paints 3–5 here. The earlier draw
+  checks for that formula are ignored adapter tests. Only the
+  [upload test](../src/viewer/drive/uploads.rs) pins it without a GPU.
+- `region_pages`: newly created streamed pages. A survey can hold the last
+  image with zero draws and still upload a page. An equal-size replacement
+  counts in full; eviction alone costs zero.
+- `ui`: vertex, index and RGBA texture payloads supplied to egui-wgpu’s
+  `update_buffers` and `update_texture`, not its internal writes. A cached
+  scene can still supply UI meshes on every paint.
+
+These are not physical transfers or VRAM changes. They exclude staging,
+readback and driver allocation granularity, and do not account for egui’s
+internal reuse. `Buffer::size()` includes four-byte alignment padding;
+every vertex and index payload here is already a multiple of four bytes.
+
 ### Match a GPU result to a recorded paint
 
 With `STRATEGY_GPU_PROBES=1`, read the same serial twice. The GPU clock

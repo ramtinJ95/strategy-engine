@@ -71,6 +71,11 @@ pub enum Reply<'a> {
     },
     ProfileRead {
         overrun: u64,
+        /// Initial geometry in bytes: terrain, ribbons and sites (survey: fixed base only).
+        /// Not a paint delta; not changed by later edits or recording restarts.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("type" = "integer"))]
+        initial_geometry_bytes: Option<u64>,
         #[schemars(with = "Vec<super::recording::Sample>")]
         samples: super::recording::Samples<'a>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,6 +97,7 @@ impl<'a> Reply<'a> {
     ) -> Self {
         Self::ProfileRead {
             overrun: recording.overrun,
+            initial_geometry_bytes: recording.initial_geometry_bytes,
             samples: recording.read(after),
             gpu: (!matches!(probes, Probes::Disabled)).then_some(probes),
         }
@@ -224,6 +230,7 @@ pub struct Driver {
     output: wgpu::Texture,
     in_flight: arrayvec::ArrayVec<wgpu::SubmissionIndex, 3>,
     probes: Probes,
+    initial_geometry_bytes: u64,
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
@@ -254,6 +261,15 @@ impl Driver {
 
     fn from_source(source: Source, hz: u32, probe_gpu: bool) -> Result<Self, String> {
         let (renderer, probes) = Probes::open(probe_gpu)?;
+        Self::with_renderer(source, hz, renderer, probes)
+    }
+
+    fn with_renderer(
+        source: Source,
+        hz: u32,
+        renderer: render::Renderer,
+        probes: Probes,
+    ) -> Result<Self, String> {
         let registry = egui_wgpu::Renderer::new(&renderer.device, FORMAT, Default::default());
         let output = render::texture(
             &renderer.device,
@@ -275,6 +291,7 @@ impl Driver {
             output,
             in_flight: Default::default(),
             probes,
+            initial_geometry_bytes: 0,
             clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
@@ -284,6 +301,12 @@ impl Driver {
         // Establish layout and hit regions before accepting the first click.
         driver.viewer.profiler = super::Profiler::scripted();
         driver.paint(vec![])?;
+        // The first survey paint can already publish a streamed page.
+        // Only its fixed base belongs to the initial geometry.
+        driver.initial_geometry_bytes = match &driver.viewer.mode {
+            Mode::Survey(s) => s.fixed_geometry_bytes(),
+            Mode::Edit(_) => driver.viewer.stats.last_upload.geometry_bytes(),
+        };
         driver.paint(vec![])?;
         Ok(driver)
     }
@@ -312,6 +335,7 @@ impl Driver {
         match action {
             Action::ProfileStart {} => {
                 self.viewer.recording.start(std::time::Instant::now);
+                self.viewer.recording.initial_geometry_bytes = Some(self.initial_geometry_bytes);
                 return Ok(Reply::ProfileStart { serial });
             }
             Action::ProfileRead { after } => {
@@ -509,11 +533,22 @@ impl Driver {
             }
         }
         let renderer = &self.viewer.renderer;
+        let recording = &mut self.viewer.recording;
         let mut registry = self.viewer.registry.write();
         let delta = &mut out.textures_delta;
+        #[cfg(test)]
+        let pixels = delta
+            .set
+            .values()
+            .flatten()
+            .map(|d| d.image.width() * d.image.height())
+            .sum();
         for (id, updates) in delta.set.drain() {
             for change in updates {
                 registry.update_texture(&renderer.device, &renderer.queue, id, &change);
+                if let Some(bytes) = recording.uploads() {
+                    bytes.texture(&change.image);
+                }
             }
         }
         self.labels.clear();
@@ -531,6 +566,11 @@ impl Driver {
             pixels_per_point: out.pixels_per_point,
         };
         let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        #[cfg(test)]
+        uploads::supplied(&jobs, pixels);
+        if let Some(bytes) = recording.uploads() {
+            bytes.meshes(&jobs);
+        }
         let mut encoder = renderer.device.create_command_encoder(&Default::default());
         let buffers = registry.update_buffers(
             &renderer.device,
@@ -540,7 +580,6 @@ impl Driver {
             &screen,
         );
         let view = self.output.create_view(&Default::default());
-        let recording = &mut self.viewer.recording;
         let (timestamp_writes, gpu) = self.probes.prepare(
             &renderer.device,
             &mut encoder,
@@ -600,6 +639,8 @@ mod night;
 mod profile;
 #[cfg(test)]
 mod survey;
+#[cfg(test)]
+mod uploads;
 
 #[test]
 #[ignore = "offscreen allocation probe; requires a wgpu adapter"]

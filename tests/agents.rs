@@ -972,6 +972,38 @@ mod drive {
             "#/$defs/ProfileSample"
         );
         let sample = &defs["ProfileSample"];
+        assert_eq!(
+            read["properties"]["initial_geometry_bytes"]["type"],
+            "integer"
+        );
+        assert!(
+            !read["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("initial_geometry_bytes"))
+        );
+        assert_eq!(
+            read["properties"]["initial_geometry_bytes"]["format"],
+            "uint64"
+        );
+        assert_eq!(
+            sample["properties"]["upload_bytes"]["$ref"],
+            "#/$defs/UploadBytes"
+        );
+        let uploads = &defs["UploadBytes"];
+        assert!(
+            sample["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("upload_bytes"))
+        );
+        assert_eq!(
+            uploads["required"],
+            json!(["static_scene", "dynamic", "region_pages", "ui"])
+        );
+        for field in ["static_scene", "dynamic", "region_pages", "ui"] {
+            assert_eq!(uploads["properties"][field]["format"], "uint64");
+        }
         let step = &sample["properties"]["step_ns"];
         assert_eq!(step["type"], "integer");
         assert!(
