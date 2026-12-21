@@ -382,6 +382,28 @@ impl Editor {
 }
 
 #[test]
+fn open_hall_refuses_a_lift_without_changing_the_cutaway() {
+    let scene = concat!(
+        include_str!("../../scenes/open-hall.jsonl"),
+        r#"{"op":"site","id":"shop","center":[12,0],"size":[5,4],"door":"south"}"#
+    );
+    for previous in [None, Some("shop")] {
+        let mut editor = Editor::load(scene).unwrap();
+        if let Some(id) = previous {
+            editor.selected = Some(id.into());
+            editor.toggle_roof();
+        }
+        assert_eq!(editor.cutaway.as_deref(), previous);
+        assert!(editor.error.is_none());
+
+        editor.selected = Some("hall".into());
+        editor.toggle_roof();
+        assert_eq!(editor.error.as_deref(), Some("no roof to lift: hall"));
+        assert_eq!(editor.cutaway.as_deref(), previous);
+    }
+}
+
+#[test]
 fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
     // Orthographic translations alone cannot distinguish two parallel
     // planes: the grab offset cancels a constant height error.
