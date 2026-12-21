@@ -1,7 +1,9 @@
 //! One baked height lattice for mesh generation, ground queries and
 //! continuous collision. Fixed diagonal (NW to SE), one metre per cell.
-//! The plan carries only the generating parameters.
+//! Save only the generating parameters and any authored fill rectangles.
 mod crest;
+mod fill;
+pub use fill::Fill;
 
 use super::{
     Hydrology, Part, World,
@@ -46,9 +48,11 @@ pub struct Relief {
 }
 
 #[derive(Clone, Debug, Serialize)]
-#[serde(transparent)]
 pub(crate) struct Field {
+    #[serde(rename = "relief")]
     pub plan: Relief,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) fills: Vec<Fill>,
     #[serde(skip)]
     pub(crate) grid: Arc<Lattice>,
     #[serde(skip)]
@@ -56,7 +60,7 @@ pub(crate) struct Field {
 }
 
 // Relief rebuilds the dry base and drainage; the saved hydrology recuts the grid.
-crate::fingerprint::record!(Field: plan; skip grid, base);
+crate::fingerprint::record!(Field: plan, fills; skip grid, base);
 
 #[derive(Debug)]
 struct Base {
@@ -201,6 +205,7 @@ impl Relief {
         }
         Field {
             plan: self,
+            fills: Vec::new(),
             grid: Arc::new(Lattice::new(DVec2::splat(-half), side, 0, heights)),
             base: None,
         }
@@ -372,8 +377,15 @@ impl Lattice {
         })
     }
 
-    fn tile(&self, t: &Tile) -> impl Iterator<Item = [usize; 3]> {
+    fn tile(&self, t: &Tile, fills: &[Fill]) -> impl Iterator<Item = [usize; 3]> {
         Self::faces(t.x, t.z, self.stride).filter(move |p| {
+            // Both native triangles start at the NW corner. Keep the
+            // bed samples, but never expose a buried face to a query or draw.
+            if !fills.is_empty()
+                && Fill::at_cell(fills, self.vertex(p[0]).as_dvec3().xz()).is_some()
+            {
+                return false;
+            }
             p.iter().any(|&i| {
                 self.heights[i] != 0.
                     || (t.wet && self.water.as_ref().is_some_and(|w| w[i].depth > 0.))
@@ -447,12 +459,15 @@ impl Lattice {
 
     pub(crate) fn patches(
         &self,
-    ) -> impl Iterator<Item = ([DVec3; 2], impl Iterator<Item = [usize; 3]> + '_)> + '_ {
-        self.tiles.iter().map(|t| (t.bounds, self.tile(t)))
+        fills: &[Fill],
+    ) -> impl Iterator<Item = ([DVec3; 2], impl Iterator<Item = [usize; 3]>)> {
+        self.tiles
+            .iter()
+            .map(move |t| (t.bounds, self.tile(t, fills)))
     }
 
-    pub(crate) fn triangles(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
-        self.patches()
+    pub(crate) fn triangles(&self, fills: &[Fill]) -> impl Iterator<Item = [Vec3; 3]> {
+        self.patches(fills)
             .flat_map(|(_, triangles)| triangles)
             .map(|p| p.map(|i| self.vertex(i)))
     }
@@ -473,7 +488,7 @@ impl Lattice {
         self.tiles
             .iter()
             .filter(|t| t.wet && cast.reaches(t.bounds.map(|p| p.with_y(0.))))
-            .flat_map(|tile| self.tile(tile))
+            .flat_map(|tile| self.tile(tile, &[]))
             .flat_map(|indices| self.water_faces(indices))
             .any(|face| {
                 cast.contact(Shape::Triangle(face.map(|p| p.with_y(0.))))
@@ -646,8 +661,15 @@ impl Field {
         Ok(())
     }
 
-    pub(crate) fn height(&self, p: DVec2) -> f64 {
+    fn native(&self, p: DVec2) -> f64 {
         self.grid.map_height(i32::from(self.plan.side), p)
+    }
+
+    pub(crate) fn height(&self, p: DVec2) -> f64 {
+        match self.fills.iter().find(|f| f.bounds().contains(p)) {
+            Some(f) => f.height(self, p),
+            None => self.native(p),
+        }
     }
 
     // Validate before publishing. The same bounded walk emits paint on mesh
@@ -668,6 +690,9 @@ impl Field {
             return Err("walking footprint crosses water; no bridge or ford");
         }
         let r = width * 0.5;
+        if self.fills.iter().any(|f| f.crosses(a, b, r)) {
+            return Err("native road crosses a retained side");
+        }
         let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
         let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
         // Budget both facets of every candidate cell before emitting paint.
@@ -684,8 +709,9 @@ impl Field {
         for (z, xs) in rows {
             for x in xs {
                 let p = DVec2::new(x.into(), z.into());
-                let [nw, ne, se, sw] =
-                    [p, p + DVec2::X, p + 1., p + DVec2::Y].map(|q| flat(q).with_y(self.height(q)));
+                // The same edge has two heights. Pick the cell before
+                // sampling its corners, so a wall never turns into a ramp.
+                let [nw, ne, se, sw] = self.cell(p, Fill::at_cell(&self.fills, p));
                 for (face, corner) in [([nw, ne, se], ne), ([nw, se, sw], sw)] {
                     if body
                         .contact(Shape::Triangle(face.map(|v| v.with_y(0.).as_vec3())))
@@ -781,9 +807,13 @@ impl Lattice {
     // The global tile origin in (z, x) order is the resident traversal
     // rank. Two pages can hit the same relief at exactly the same time.
     pub(crate) fn hit(&self, cast: Cast) -> Option<(f64, Part, [i32; 2])> {
+        self.exposed_hit(cast, &[])
+    }
+
+    pub(super) fn exposed_hit(&self, cast: Cast, fills: &[Fill]) -> Option<(f64, Part, [i32; 2])> {
         let mut best = None;
         for t in self.tiles.iter().filter(|t| cast.reaches(t.bounds)) {
-            for indices in self.tile(t) {
+            for indices in self.tile(t, fills) {
                 let tri = indices.map(|i| self.vertex(i));
                 let [a, b, c] = tri;
                 if !cast.reaches([a.min(b).min(c).as_dvec3(), a.max(b).max(c).as_dvec3()]) {
@@ -884,6 +914,20 @@ impl World {
         plan: Relief,
         hydrology: Option<Hydrology>,
     ) -> Result<(), String> {
+        let fills = self
+            .relief
+            .as_ref()
+            .map(|f| f.fills.clone())
+            .unwrap_or_default();
+        self.set_terrain_with_fills(plan, hydrology, fills)
+    }
+
+    pub(crate) fn set_terrain_with_fills(
+        &mut self,
+        plan: Relief,
+        hydrology: Option<Hydrology>,
+        fills: Vec<Fill>,
+    ) -> Result<(), String> {
         if self.terrace.is_some() {
             return Err("a plan cannot combine relief with a terrace".into());
         }
@@ -896,6 +940,8 @@ impl World {
             Some(f) if f.plan == plan && hydrology.is_some() => f.clone(),
             _ => plan.bake()?,
         };
+        terrain.fills = fills;
+        terrain.check_fills(self, hydrology.is_some())?;
         self.check_span_relief(&terrain)?;
         if let Some(h) = hydrology {
             terrain.flood(h)?;
@@ -1103,7 +1149,7 @@ mod tests {
         water[40].depth = 0.2;
         let grid = Lattice::with_water(DVec2::ZERO, 8, 0, vec![0.; 81], Some(water));
         assert_eq!(
-            grid.patches()
+            grid.patches(&[])
                 .flat_map(|(_, faces)| faces)
                 .flat_map(|f| grid.water_faces(f))
                 .count(),
@@ -1161,7 +1207,10 @@ mod tests {
             unreachable!()
         };
         let grid = recipe.build().unwrap().relief.unwrap().grid;
-        assert!(grid.triangles().all(|face| face.iter().any(|v| v.y != 0.)));
+        assert!(
+            grid.triangles(&[])
+                .all(|face| face.iter().any(|v| v.y != 0.))
+        );
         for i in 0..grid.sample_count() {
             let p = grid.vertex(i);
             if p.x.abs().max(p.z.abs()) == 192. {
@@ -1280,7 +1329,7 @@ mod tests {
             ] {
                 let expected = field
                     .grid
-                    .triangles()
+                    .triangles(&[])
                     .filter_map(|tri| cast.contact(Shape::Triangle(tri)))
                     .min_by(f64::total_cmp);
                 assert_eq!(

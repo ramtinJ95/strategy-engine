@@ -181,7 +181,7 @@ impl Coverage {
 fn check_water_faces(grid: &crate::terrain::Lattice) -> usize {
     let samples = grid.water.as_ref().unwrap();
     let mut faces = 0;
-    for (_, triangles) in grid.patches() {
+    for (_, triangles) in grid.patches(&[]) {
         for face in triangles {
             let wet = face.into_iter().filter(|&i| samples[i].depth > 0.);
             let Some(top) = wet

@@ -8,8 +8,8 @@ pub use calm_reach::{CalmReach, GradeContact};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 pub use hydrology::{Hydrology, Spillway};
 pub(crate) use hydrology::{River, Sample};
-pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
+pub use relief::{Fill, Relief};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use span::{Bank, Crossing, GROUND, NorthSouthBank, Span, SpanOrientation};
@@ -266,6 +266,7 @@ impl World {
         if let Some(f) = &self.relief
             && p.abs().max_element() <= f64::from(f.plan.half())
             && self.bank_at(p).is_none()
+            && !f.fills.iter().any(|fill| fill.bounds().contains(p))
         {
             f.grid.map_water(i32::from(f.plan.side), p)
         } else {
@@ -492,8 +493,16 @@ impl World {
         let base = self
             .relief
             .as_ref()
-            .and_then(|field| field.grid.hit(cast))
-            .map(|(t, part, _)| (t, part, GROUND));
+            .and_then(|field| {
+                let bed = field
+                    .grid
+                    .exposed_hit(cast, &field.fills)
+                    .map(|(t, _, _)| t);
+                bed.into_iter()
+                    .chain(field.fill_hit(cast))
+                    .min_by(f64::total_cmp)
+            })
+            .map(|t| (t, Part::Relief, GROUND));
         let slabs = self
             .terrace
             .into_iter()
