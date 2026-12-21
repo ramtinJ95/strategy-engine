@@ -354,6 +354,26 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
         assert!(facing.angle_to(Vec2::new(shafts.x, shafts.z)).abs() < 1e-3);
         r
     };
+    // Tick by tick the wheels turn by the axle's travel along the body:
+    // continuous through every bend, and backwards while the axle backs up.
+    let roll = |s: &mut Session, frame: &mut Frame, ticks: u32| {
+        let mut last: Option<(Vec3, f32)> = None;
+        let mut backed = 0.;
+        for _ in 0..ticks {
+            s.execute(Command::Step { ticks: 1 }).unwrap();
+            let puller = look(s, frame);
+            let r = hitched(frame, puller);
+            let bytes = &bytemuck::bytes_of(&frame.carts[0])[..12];
+            let axle = Vec3::from(bytemuck::pod_read_unaligned::<[f32; 3]>(bytes));
+            if let Some((before, rolled)) = last {
+                let along = (axle - before).dot((puller - axle - Vec3::Y * 0.9).normalize());
+                assert!((r - rolled - along).abs() < 1e-3, "{rolled} {r} {along}");
+                backed += along.min(0.);
+            }
+            last = Some((axle, r));
+        }
+        backed
+    };
     let mut s = load_lines(scene);
     // Leaving the store door the grain is still on the carrier's back.
     while s.traffic().unwrap().agents[0].position.is_none() {
@@ -362,15 +382,12 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     look(&s, &mut frame);
     assert_eq!(frame.counts[grain.0], 1);
     assert!(frame.carts.is_empty());
-    // Up the straight cart road the same grain rides in a cart behind the
-    // puller, and one second at 2 m/s turns the wheels by that distance.
-    let mut rolled = Vec::new();
-    for ticks in [800, 60] {
-        s.execute(Command::Step { ticks }).unwrap();
-        let puller = look(&s, &mut frame);
-        rolled.push(hitched(&frame, puller));
+    // Up the cart road, through its bends, the same grain rides in a cart.
+    while frame.carts.is_empty() {
+        s.execute(Command::Step { ticks: 1 }).unwrap();
+        look(&s, &mut frame);
     }
-    assert!((rolled[1] - rolled[0] - 2.).abs() < 1e-3, "{rolled:?}");
+    roll(&mut s, &mut frame, 1800);
     // With only ambient light, framing the cart's tail with its puller
     // off screen still draws it: culling uses the vehicle's measured reach.
     let mut s = load_lines(scene);
@@ -387,26 +404,11 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     s.prepare_frame(&mut frame, camera.resolve().unwrap(), 0.);
     assert_eq!(frame.carts.len(), 1);
     // Through a hairpin the cart cuts the corner on its rigid hitch, and
-    // its axle never jumps: it moves no farther than its wheels rolled.
+    // its axle backs up for a while as the puller swings round.
     let bend = scene.replace("[[7,8],[19,8],", "[[7,8],[15,8],[15,14],[19,8],");
     let mut s = load_lines(&bend);
     s.execute(Command::Step { ticks: 500 }).unwrap();
-    let mut last: Option<(Vec3, f32)> = None;
-    for _ in 0..12 {
-        s.execute(Command::Step { ticks: 10 }).unwrap();
-        let puller = look(&s, &mut frame);
-        let r = hitched(&frame, puller);
-        let axle = Vec3::from(bytemuck::pod_read_unaligned::<[f32; 3]>(
-            &bytemuck::bytes_of(&frame.carts[0])[..12],
-        ));
-        if let Some((before, rolled)) = last {
-            assert!(
-                axle.distance(before) <= r - rolled + 1e-3,
-                "{before} {axle}"
-            );
-        }
-        last = Some((axle, r));
-    }
+    assert!(roll(&mut s, &mut frame, 120) < -0.1);
 }
 
 #[test]
