@@ -187,3 +187,15 @@ fn rejected(path: &Path, reason: &str, source: &str) -> String {
         name.chars().take(64).collect::<String>()
     )
 }
+
+#[test]
+fn dispatch_cap_and_zero_row_step_boundary_are_fixed() {
+    assert_eq!(CAP, 1_048_576);
+    let warm = |count| {
+        let guards = "if delivered == 1 then return 2 end\n".repeat(count);
+        let source = format!("--!strict\n{guards}return 1\n");
+        Draft::prepare(Path::new("guards.luau"), module(&source).unwrap()).map(|_| ())
+    };
+    assert_eq!(warm(30), Ok(()));
+    assert_eq!(warm(31), Err("step budget"));
+}

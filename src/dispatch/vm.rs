@@ -12,7 +12,17 @@ use std::ptr::{NonNull, null_mut};
 #[link(name = "dispatch_vm", kind = "static")]
 // SAFETY: signatures match vm.cpp. The compiler boundary is noexcept.
 unsafe extern "C" {
-    fn dispatch_load(state: *mut lua::lua_State, text: *const c_char, len: usize) -> bool;
+    // Same pointer type as mlua_sys::luau_compile_; recheck on upgrades.
+    #[expect(
+        improper_ctypes,
+        reason = "mlua-sys 0.14's non-exhaustive repr(C) options match Luau 0.748 luacode.h"
+    )]
+    fn dispatch_load(
+        state: *mut lua::lua_State,
+        text: *const c_char,
+        len: usize,
+        options: *mut lua::lua_CompileOptions,
+    ) -> bool;
 }
 
 // SAFETY: the C++ step hook can throw, but is installed only under lua_pcall.
@@ -147,11 +157,16 @@ impl Vm {
             return Err("VM memory");
         };
         let mut vm = Self { state, heap };
+        // Instruction budgets depend on the bytecode emitted at these levels.
+        let mut options = lua::lua_CompileOptions::default();
+        options.optimizationLevel = 1;
+        options.debugLevel = 1;
         // SAFETY: fresh state with stack space for one chunk. The shim
-        // catches compiler errors; luau_load protects deserialization.
+        // borrows options only during compilation and catches compiler
+        // exceptions; luau_load protects deserialization.
         unsafe {
             lua::lua_gc(ptr, lua::LUA_GCSTOP, 0);
-            if !dispatch_load(ptr, text.as_ptr().cast(), text.len()) {
+            if !dispatch_load(ptr, text.as_ptr().cast(), text.len(), &mut options) {
                 // luau_load returns 1 for both syntax errors and OOM.
                 // The callback has returned and vm still owns the heap.
                 return Err(if heap.as_ref().denied {
@@ -212,8 +227,9 @@ impl Vm {
         budget: u32,
     ) -> Result<f64, &'static str> {
         let l = self.state.as_ptr();
-        // SAFETY: slot one is the rooted function. lua_checkstack protects
-        // growth; the ten pushes then neither allocate nor run script code.
+        // SAFETY: outside pcall, only slot one (the function) is in use.
+        // Ten more slots fit in the base frame (LUA_MINSTACK = 20), so
+        // lua_checkstack need not grow it. These pushes run no script.
         unsafe {
             if lua::lua_checkstack(l, 10) == 0 {
                 return Err("VM stack");

@@ -16,12 +16,13 @@ void lua_pushnil(lua_State*);
 
 // The compiler can throw (e.g. std::bad_alloc) and has no protected API.
 // Only pass bytecode produced here, never a buffer supplied by the caller.
-bool dispatch_load(lua_State* state, const char* text, size_t len) noexcept {
+bool dispatch_load(lua_State* state, const char* text, size_t len,
+                   lua_CompileOptions* options) noexcept {
     char* code = nullptr;
     bool ok = false;
     try {
         size_t size = 0;
-        code = luau_compile(text, len, nullptr, &size);
+        code = luau_compile(text, len, options, &size);
         ok = code && luau_load(state, "dispatch", code, size, 0) == 0;
     } catch (...) {
         // Compilation and loading are one staging failure.
