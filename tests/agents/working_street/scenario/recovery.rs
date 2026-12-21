@@ -252,6 +252,18 @@ fn invalid_recovery_requests_and_foreign_databases_never_switch_the_live_trial()
 }
 
 #[test]
+fn recovery_preserves_the_legacy_array_open_diagnostic() {
+    let root = fixture(STREET, false);
+    let array = r#"["open_scenario"]"#;
+    let input = format!("{array}\n{array:<1025}\n");
+    let expected = concat!(
+        r#"{"result":"error","error":"invalid length 0, expected struct variant ScenarioCommand::OpenScenario with 2 elements"}"#,
+        "\n"
+    );
+    assert_eq!(replies(Some(&root.0), &input, false), [expected; 2]);
+}
+
+#[test]
 fn recovery_input_is_bounded_before_tagged_decode_without_limiting_legacy_opens() {
     let root = fixture(STREET, false);
     let mut huge = recover("create");

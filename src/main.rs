@@ -50,7 +50,7 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 
 // Internally tagged enums can buffer an arbitrary array or escaped string
 // before visiting the mode. Even a full 64-byte revision, every ASCII key
-// and string escaped as \uXXXX, and a u64 revision fit in 1 KiB.
+// and string escaped as \uXXXX, and a u64 revision fit in MAX_REQUEST_BYTES.
 fn scenario_request(line: &str, op: &str) -> Result<ScenarioCommand, String> {
     #[derive(Deserialize)]
     struct Fields {
@@ -59,23 +59,28 @@ fn scenario_request(line: &str, op: &str) -> Result<ScenarioCommand, String> {
         #[serde(default, deserialize_with = "present")]
         expected_revision: Option<serde::de::IgnoredAny>,
     }
+    // Operation has already validated the JSON. Derived structs also accept
+    // positional arrays; only an object can opt in by name. Ignore values
+    // rather than collecting arbitrarily many keys before the size check.
     if op == "open_scenario"
-        && serde_json::from_str::<Fields>(line)
-            .is_ok_and(|f| f.recovery.is_none() && f.expected_revision.is_none())
+        && (!line.trim_start().starts_with('{')
+            || serde_json::from_str::<Fields>(line)
+                .is_ok_and(|f| f.recovery.is_none() && f.expected_revision.is_none()))
     {
-        // Keep the original open's diagnostics and accept padded legacy lines.
+        // Serde's positional error includes the Rust enum name and field
+        // count, not the serde rename. Keep the two-field decoder's name.
         #[derive(Deserialize)]
         #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-        enum Legacy {
+        enum ScenarioCommand {
             OpenScenario {
                 revision: String,
                 #[serde(default)]
                 record: bool,
             },
         }
-        let Legacy::OpenScenario { revision, record } =
+        let ScenarioCommand::OpenScenario { revision, record } =
             serde_json::from_str(line).map_err(|e| e.to_string())?;
-        return Ok(ScenarioCommand::OpenScenario {
+        return Ok(self::ScenarioCommand::OpenScenario {
             revision,
             record,
             recovery: None,
@@ -85,6 +90,7 @@ fn scenario_request(line: &str, op: &str) -> Result<ScenarioCommand, String> {
     if matches!(op, "open_scenario" | "flush_recovery" | "recovery_status")
         && line.len() > recovery::MAX_REQUEST_BYTES
     {
+        const { assert!(recovery::MAX_REQUEST_BYTES == 1024) };
         return Err("recovery request exceeds 1 KiB".into());
     }
     serde_json::from_str(line).map_err(|e| e.to_string())
