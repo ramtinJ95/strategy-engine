@@ -625,9 +625,9 @@ Colour approval and the night navigation test remain open.
 - [x] Pin the 11:00 midpoint bits as literals in `daylight_snapshot_matches_authored_keys_and_midpoint`; `(morning + noon) / 2` matches bit for bit only with the current interpolation (#110)
 - [x] Restrict crate-wide access to `Environment::light` to tests; `sample` is the only production entry point (#110)
 - [ ] Light the settlement through day and night and add rain
-- [ ] Decide whether to validate the whole `rain_sample` line before refusing a missing `--rain-fixture`: an ignored field nested 200 levels deep or containing `\ud800` or `1e999` gets the flag refusal instead of the JSON error (`src/main.rs:126`)
-- [ ] Give array forms of `rain_sample` a public diagnostic: even with the flag set no array yields a sample, and `["rain_sample"]` exposes `Probe::RainSample`
-- [ ] Check the `--drive` diagnostic with both `--rain-fixture 0` and `1` without requiring an adapter; `tests/agents/rain.rs:206` covers only `1` with an adapter
+- [ ] Decide whether to validate the whole `rain_sample` line before refusing a missing `--rain-fixture`: an ignored field nested 200 levels deep or containing `\ud800` or `1e999` gets the flag refusal instead of the JSON error (`rain_query` in `src/main.rs`)
+- [x] Reject [array forms of `rain_sample`](testing.md#sample-vertical-rain-at-a-cutaway) with a public diagnostic, with either flag value or neither (#195)
+- [x] Check the `--drive` fingerprint refusal with both `--rain-fixture 0` and `1` without requiring an adapter (#195)
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
 - [x] Load a [plain hall without a roof](testing.md#load-an-open-hall) and match its exposed room to the full draw, picks, collision and shelter (#190)
@@ -635,7 +635,7 @@ Colour approval and the night navigation test remain open.
 - [ ] Stop painting the open hall with the roof colour in the SVG preview (`src/preview.rs:172`)
 - [ ] Remove the unreachable `Roof::Open => return 0.` arm in `kit.rs`'s `lip()`
 - [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
-- [ ] `rain_sample` without the flag replies `requires --rain-fixture 0 or 1` on hosts that refuse the flag (`--support-fixture`, `--wear-fixture`, `--emission-fixture`, `--drive` on a `.sqlite`), and `rain_sample requires a resident scene` is unreachable from the CLI
+- [ ] On hosts that refuse `--rain-fixture` (support, wear, emission and `--drive` on a `.sqlite`), should `rain_sample` keep asking for the flag or say the host does not support the probe? (owner decision)
 - [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
 - [ ] Before confirming the saved form, decide whether weather type errors should keep Serde's messages or use one range message per field, as `minute` does (owner decision)
 - [x] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock (#194)
@@ -645,9 +645,9 @@ Colour approval and the night navigation test remain open.
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
 - [x] Preview a warmer 17:00 key with and without night lamps on the same queue (#181)
-- [ ] Load both lamps without `warm_dusk` and check that `prepare_frame` gives `Environment::light()` at minute 930: using `emission.is_some()` to select the preview survives every adapter-free test
-- [ ] In `emission_fixture_rejects_partial_updates`, check that `warm_dusk` as well as `lamps` stays unchanged, reject a duplicate `warm_dusk` key and pin the all-false error text
-- [ ] Check draw counts, uploads and fingerprints at Town tick 900 as in the [dusk replay](testing.md#preview-a-warmer-dusk); the GPU test compares a nearby state at tick 600
+- [x] Load both lamps without `warm_dusk` and check that `prepare_frame` gives `Environment::light()` at minute 930: using `emission.is_some()` to select the preview survives every adapter-free test (#204)
+- [x] In `emission_fixture_rejects_partial_updates`, check that `warm_dusk` as well as `lamps` stays unchanged, reject a duplicate `warm_dusk` key and pin the all-false error text (#204)
+- [x] Check draw counts, uploads and fingerprints at Town tick 900 as in the [dusk replay](testing.md#preview-a-warmer-dusk); the GPU test compares a nearby state at tick 600 (#204)
 - [ ] Word the mixed-fixture error without CLI flag names: the library path returns `cannot combine --emission-fixture and --wear-fixture` although the CLI never reaches it
 - [x] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (#170)
 - [ ] Check the opposing fixture before reading the file in `load_*_fixture_file`, so a bad path with the other fixture loaded reports the mixed-fixture refusal
