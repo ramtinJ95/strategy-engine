@@ -58,10 +58,16 @@ impl Default for Camera {
 }
 
 impl Camera {
-    pub(crate) fn resolve(mut self) -> Result<Self, &'static str> {
+    pub(crate) fn resolve(self) -> Result<Self, &'static str> {
         if !self.size.iter().all(|n| (64..=2048).contains(n)) {
             return Err("camera size must be 64..2048 pixels per side");
         }
+        self.resolve_view()
+    }
+
+    // Viewer sizes are already bounded by their host. Session captures
+    // and picks still go through the public input limit above.
+    pub(crate) fn resolve_view(mut self) -> Result<Self, &'static str> {
         if !self.target.iter().all(|v| v.abs() <= 10_000.) || !self.yaw.is_finite() {
             return Err("camera requires a finite yaw and a target within +/-10000 m");
         }

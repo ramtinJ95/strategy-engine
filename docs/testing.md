@@ -5503,7 +5503,36 @@ frame. [Recording actions](#record-cpu-work-per-paint) return diagnostics.
 | `{"op":"settle"}` | SQLite survey only. Advance at least one display frame, then until motion and prefetch finish (10 s timeout). |
 | `{"op":"capture"}` | Include `png_base64` for the whole viewer without advancing or repainting. |
 
-Coordinates start at the top left of the 1,160 × 740 image. `viewport`
+The default image is 1,160 × 740. Set `STRATEGY_DRIVE_SIZE=WxH` before
+starting `--drive` to change the whole image, including the sidebar.
+Use decimal digits, a lowercase `x`, width 790–2560 and height 590–1440;
+invalid sizes fail before the scene opens. At `2560x1440`, expect `size`
+`[2560,1440]` and a `[2316,1440]` scene in `camera.size`. Check `labels`
+before reusing clicks. This does not change `--viewer` or session captures.
+
+```sh
+# Idle reference run: 8,192 walkers on the avenues, three fresh processes.
+cat scenes/avenues.jsonl > target/wide.jsonl
+echo '{"op":"step_census","ticks":3200}' >> target/wide.jsonl
+for run in 1 2 3; do
+  uptime
+  {
+    echo '{"op":"click","label":"Frame sites"}'
+    echo '{"op":"advance","frames":90}'
+    echo '{"op":"key","key":"P"}'
+    echo '{"op":"profile_start"}'
+    for batch in 1 2 3; do
+      echo '{"op":"advance","frames":160}'
+      echo '{"op":"profile_read"}'
+    done
+  } | STRATEGY_DRIVE_SIZE=2560x1440 STRATEGY_DRIVE_HZ=60 STRATEGY_WORKERS=4 STRATEGY_GPU_PROBES=0 \
+    target/release/strategy-engine --drive --compact target/wide.jsonl > "target/wide-$run.jsonl" || exit 1
+  uptime
+  jq -c 'select(.result=="profile_read") | .samples[-160:][]' "target/wide-$run.jsonl" > "target/paints-$run.jsonl"
+done
+```
+
+Coordinates start at the top left of the image. `viewport`
 gives the scene rectangle. Replies include the authored world, camera,
 selection, cutaway, playback state, motion or traffic, comparison, profiler flag and last paint's
 draw stats. An input may cause several paints at one virtual time, so the

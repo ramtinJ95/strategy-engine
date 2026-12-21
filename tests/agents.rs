@@ -1103,6 +1103,88 @@ mod drive {
     }
 
     #[test]
+    fn invalid_drive_size_is_rejected_before_opening_a_scene() {
+        for size in [
+            "",
+            "1280",
+            "x720",
+            "1280x",
+            "1280X720",
+            "1280x720x2",
+            " 1280x720",
+            "+1280x720",
+            "1280x+720",
+            "1280x720.0",
+            "4294967296x720",
+            "789x720",
+            "1280x589",
+            "2561x1440",
+            "2560x1441",
+        ] {
+            let out = viewer_command(&["missing.jsonl"])
+                .env("STRATEGY_DRIVE_SIZE", size)
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "{size}");
+            assert!(out.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(
+                    "STRATEGY_DRIVE_SIZE must be WxH with width 790..=2560 and height 590..=1440"
+                ),
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "offscreen display size; requires a wgpu adapter"]
+    fn drive_size_controls_layout_input_and_capture() {
+        let child = viewer_command(&["--compact", "scenes/courtyard.json"])
+            .env("STRATEGY_DRIVE_SIZE", "2560x1440")
+            .spawn()
+            .unwrap();
+        let replies = run(
+            child,
+            r#"{"op":"click","label":"To mill"}
+{"op":"capture"}
+{"op":"scroll","at":[2559,1439],"delta":10}
+{"op":"drag","from":[2558,1439],"to":[2559,1439]}
+{"op":"drag","from":[0,0],"to":[2560,1]}
+{"op":"scroll","at":[0,1440],"delta":10}"#,
+            false,
+        );
+        for r in &replies[..4] {
+            assert_eq!(r["size"], json!([2560, 1440]));
+            assert_eq!(r["viewport"], json!([[244.0, 0.0], [2560.0, 1440.0]]));
+            assert_eq!(r["camera"]["size"], json!([2316, 1440]));
+        }
+        assert_eq!(replies[0]["motion"]["status"], "moving");
+        let rgba = decode_png(&replies[1], [2560, 1440]);
+        // A stale egui screen descriptor clips the right half to clear black.
+        assert_ne!(&rgba[rgba.len() - 4..], &[0, 0, 0, 255]);
+        for r in &replies[4..] {
+            assert_eq!(r["error"], "pixel outside the viewer");
+        }
+
+        let small = viewer_command(&["scenes/courtyard.json"])
+            .env("STRATEGY_DRIVE_SIZE", "790x590")
+            .spawn()
+            .unwrap();
+        let replies = run(
+            small,
+            r#"{"op":"observe"}
+{"op":"drag","from":[790,0],"to":[0,0]}
+{"op":"scroll","at":[0,590],"delta":10}"#,
+            false,
+        );
+        assert_eq!(replies[0]["size"], json!([790, 590]));
+        assert_eq!(replies[0]["camera"]["size"], json!([546, 590]));
+        for r in &replies[1..] {
+            assert_eq!(r["error"], "pixel outside the viewer");
+        }
+    }
+
+    #[test]
     #[ignore = "offscreen display rates; requires a wgpu adapter"]
     fn compact_viewer_frames_follow_display_rate_not_paint_count() {
         let session = concat!(
