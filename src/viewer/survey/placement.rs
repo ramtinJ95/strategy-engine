@@ -54,16 +54,20 @@ impl Rotate {
     }
 }
 
-/// The angle a building stands at, to drag or type.
-fn angle(ui: &mut Ui, turn: f64) -> Option<Rotate> {
-    let mut to = turn;
+/// The compass angle a door faces, to drag or type.
+fn angle(ui: &mut Ui, door: Side, turn: f64) -> Option<Rotate> {
+    let faces = controls::compass(door, turn);
+    let mut to = faces;
     let field = egui::DragValue::new(&mut to)
-        .range(-180. ..=179.)
+        .range(-360. ..=720.)
         .speed(0.5)
         .max_decimals(1)
         .suffix("°");
     let hint = format!("Turn the building · {} by {}°", TURN.name(), STEP);
-    (ui.add(field).on_hover_text(hint).changed() && to != turn).then_some(Rotate::To(to))
+    let changed = ui.add(field).on_hover_text(hint).changed() && to != faces;
+    // Whole tenths, so a full circle comes back to the same angle.
+    let tenths = ((turn + to - faces) * 10.).round() + 1800.;
+    changed.then_some(Rotate::To((tenths.rem_euclid(3600.) - 1800.) / 10.))
 }
 
 fn refit_controls(ui: &mut Ui, id: &str, staged: Option<&RefitSite>) -> Option<Action> {
@@ -230,7 +234,10 @@ impl Survey {
                     }
                     _ => None,
                 });
-                let turn = preview.and_then(|p| Some(p.plan.as_ref()?.turn));
+                let stands = preview.and_then(|p| {
+                    let site = p.plan.as_ref()?;
+                    Some((site.door?, site.turn))
+                });
                 if ui
                     .add_enabled(center.is_some(), egui::Button::new(ROTATE.label("Rotate")))
                     .on_hover_text(ROTATE.label("Door to the next wall"))
@@ -240,8 +247,8 @@ impl Survey {
                 {
                     self.live.error = self.aim_site(center, Some(Rotate::Door), false).err();
                 }
-                if let (Some(center), Some(turn)) = (center, turn)
-                    && let Some(to) = angle(ui, turn)
+                if let (Some(center), Some((door, turn))) = (center, stands)
+                    && let Some(to) = angle(ui, door, turn)
                 {
                     self.live.error = self.aim_site(center, Some(to), false).err();
                 }
@@ -450,7 +457,9 @@ impl Survey {
                     {
                         rotate = Some(Rotate::Door);
                     }
-                    rotate = angle(ui, turn).or(rotate);
+                    if let Some(side) = side {
+                        rotate = angle(ui, side, turn).or(rotate);
+                    }
                     for (name, door) in [
                         ("N", Side::North),
                         ("E", Side::East),
@@ -468,6 +477,16 @@ impl Survey {
                             let turn = (turn != 0.).then_some(0.);
                             action = Some(refit(id, staged, Some(door), turn, None, None));
                         }
+                    }
+                    let road = self.live.cache.facing(id, side);
+                    let faces = egui::Button::selectable(road == Some(turn), "Road");
+                    if ui
+                        .add_sized([52., 32.], faces)
+                        .on_hover_text("Face the nearest road")
+                        .clicked()
+                        && road != Some(turn)
+                    {
+                        action = Some(refit(id, staged, None, road, None, None));
                     }
                 });
                 ui.horizontal(|ui| {

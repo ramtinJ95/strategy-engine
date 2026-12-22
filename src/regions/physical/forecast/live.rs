@@ -1171,10 +1171,7 @@ impl Navigation {
             .filter(|leg| leg[0] != leg[1])
             .map(|leg| (leg[1] - leg[0], routes::closest(at, leg) - at))
             .min_by(|(_, a), (_, b)| a.length().total_cmp(&b.length()))
-            .map(|(along, to)| {
-                let turn = within(along.to_angle().to_degrees(), 90.);
-                (within((turn * 10.).round() / 10., 90.), to)
-            })
+            .map(|(along, to)| (within(along.to_angle().to_degrees(), 90.), to))
     }
 
     /// The turn nearest to `turn` that stands square to the street a door
@@ -1183,6 +1180,14 @@ impl Navigation {
         const REACH: f64 = 16.;
         let (street, _) = self.street(at).filter(|(_, to)| to.length() <= REACH)?;
         Some(within(turn + within(street - turn, 90.), 360.))
+    }
+
+    /// The turn that brings a building's door round to the road nearest
+    /// to `at`, every wall staying where it is on the building.
+    pub(in crate::regions) fn facing(&self, at: DVec2, door: crate::Side) -> Option<f64> {
+        let (street, to) = self.street(at)?;
+        let quarters = door.normal().angle_to(front(street, to).normal());
+        Some(within(street + quarters.to_degrees(), 360.))
     }
 
     pub(in crate::regions) fn new_building(
@@ -1194,7 +1199,6 @@ impl Navigation {
         facing: Option<crate::Side>,
         turn: Option<f64>,
     ) -> Result<crate::Site, String> {
-        use crate::Side;
         // Roll once per identity: a hovering shell must not change style each metre.
         let seed = id.bytes().fold(seed, |seed, byte| {
             seed.wrapping_mul(16_777_619) ^ u32::from(byte)
@@ -1202,15 +1206,8 @@ impl Navigation {
         let (street, to) = self.street(at).ok_or("place a road first")?;
         // A door named alone faces its side of the grid.
         let turn = turn.unwrap_or(if facing.is_none() { street } else { 0. });
-        let d = DVec2::from_angle(-turn.to_radians()).rotate(to);
-        let door = if d.x.abs() >= d.y.abs() {
-            if d.x < 0. { Side::West } else { Side::East }
-        } else if d.y < 0. {
-            Side::North
-        } else {
-            Side::South
-        };
-        let mut site = crate::Site::new(at.to_array(), [5., 5.], Some(facing.unwrap_or(door)));
+        let door = facing.unwrap_or_else(|| front(turn, to));
+        let mut site = crate::Site::new(at.to_array(), [5., 5.], Some(door));
         site.turn = turn;
         site.door_angle = Some(90.);
         fit_shell(&mut site, role, seed)?;
@@ -1219,9 +1216,24 @@ impl Navigation {
     }
 }
 
-/// An angle in degrees brought within half of `span` to either side of none.
+/// The wall of a building standing at `turn` that looks the way of `to`.
+fn front(turn: f64, to: DVec2) -> crate::Side {
+    use crate::Side;
+    let d = DVec2::from_angle(-turn.to_radians()).rotate(to);
+    if d.x.abs() >= d.y.abs() {
+        if d.x < 0. { Side::West } else { Side::East }
+    } else if d.y < 0. {
+        Side::North
+    } else {
+        Side::South
+    }
+}
+
+/// An angle in degrees, to a tenth, brought within half of `span` to either
+/// side of none.
 fn within(angle: f64, span: f64) -> f64 {
-    (angle + span * 0.5).rem_euclid(span) - span * 0.5
+    let half = span * 5.;
+    (((angle * 10.).round() + half).rem_euclid(2. * half) - half) / 10.
 }
 
 /// The delivery was planned for what each of its buildings does now.

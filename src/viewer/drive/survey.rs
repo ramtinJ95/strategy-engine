@@ -676,6 +676,40 @@ fn streamed_terrace_sends_the_cart_round_and_walkers_up_the_steps() {
 }
 
 #[test]
+#[ignore = "a bakery turned to a slanted lane; requires a wgpu adapter"]
+fn live_bakery_turns_to_a_slanted_lane_and_still_bakes_and_sends_bread() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-turned.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let roads = f.view.roads.unwrap();
+        let turned = roads.last_refit.as_ref().map(|fit| fit.turn);
+        match shot {
+            1 => {
+                let plan = roads.preview.as_ref().unwrap().plan.as_ref();
+                assert_eq!(plan.unwrap().turn, 15.);
+            }
+            // The west door looks across the lane, 28.6 degrees off the grid.
+            2 => assert_eq!(turned, Some(28.6 - 90.)),
+            3 => {
+                let board = f.traffic.unwrap().supply.as_ref().unwrap();
+                for good in ["flour", "bread"] {
+                    let order = board.requests.iter().find(|r| r.demand.good == good);
+                    assert_eq!(order.unwrap().delivered, 2, "{good}");
+                }
+            }
+            _ => assert_eq!(roads.undone.as_deref(), Some("plot3")),
+        }
+    }
+    assert_eq!(shot, 4);
+}
+
+#[test]
 #[ignore = "stone and timber crossings over a seam; requires a wgpu adapter"]
 fn live_crossing_is_drawn_carries_bread_and_waits_for_its_carrier_to_be_undone() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

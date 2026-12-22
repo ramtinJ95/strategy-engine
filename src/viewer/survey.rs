@@ -169,9 +169,9 @@ impl Stage for Survey {
                 role: Some(role),
             }),
             LayoutEdit::Turn { id, turn } => Action::RefitSite(crate::regions::RefitSite {
+                turn: turn.or_else(|| self.live.cache.facing(&id, None)),
                 id,
                 door: None,
-                turn: Some(turn),
                 size: None,
                 role: None,
             }),

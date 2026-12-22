@@ -50,8 +50,9 @@ pub enum Control {
     ConnectSite { id: String, connected: bool },
     /// Fit a building for another use.
     SetRole { id: String, role: crate::Archetype },
-    /// Turn a standing building to an angle, in degrees clockwise.
-    TurnSite { id: String, turn: f64 },
+    /// Turn a standing building to an angle, in degrees clockwise, or its
+    /// door to the nearest road.
+    TurnSite { id: String, turn: Option<f64> },
     /// Lift one roof (or reveal one tunnel), or lower it again with null.
     Cutaway { id: Option<String> },
     /// Centre the shown scene's camera on one loaded site.
@@ -130,7 +131,7 @@ pub(super) enum LayoutEdit {
     },
     Turn {
         id: String,
-        turn: f64,
+        turn: Option<f64>,
     },
 }
 
@@ -424,6 +425,13 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
         });
 }
 
+/// Degrees clockwise from north that a door faces.
+pub(super) fn compass(door: crate::Side, turn: f64) -> f64 {
+    let n = door.normal();
+    let tenths = (n.x.atan2(-n.y).to_degrees() + turn) * 10.;
+    tenths.round().rem_euclid(3600.) / 10.
+}
+
 /// Where a door faces: its side, or the nearest wind and the compass angle.
 pub(super) fn bearing(door: crate::Side, turn: f64) -> String {
     if turn == 0. {
@@ -439,8 +447,7 @@ pub(super) fn bearing(door: crate::Side, turn: f64) -> String {
         "West",
         "North-west",
     ];
-    let n = door.normal();
-    let angle = (n.x.atan2(-n.y).to_degrees() + turn).rem_euclid(360.);
+    let angle = compass(door, turn);
     let wind = WINDS[(angle / 45.).round() as usize % 8];
     format!("{wind} · {angle:.0}°")
 }

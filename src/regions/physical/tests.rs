@@ -1724,6 +1724,68 @@ fn links_and_roads_change_alone_and_an_unpinned_street_bends_round_a_house() {
     assert_eq!(door(&stream, "plot9"), doors[1]);
 }
 
+/// A slanted lane through two cleared plots. The house beside it is drawn,
+/// probed, reserved and served at the lane's angle.
+#[test]
+fn a_house_turned_to_a_slanted_lane_takes_a_delivery_and_turns_back_on_undo() {
+    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut stream = package.stream();
+    let run = |stream: &mut Stream, op: serde_json::Value| {
+        let reply = stream.execute(serde_json::from_value(op).unwrap())?;
+        Ok::<_, String>(serde_json::to_value(reply).unwrap())
+    };
+    for id in ["plot9", "plot11"] {
+        run(&mut stream, json!({"op":"vacate_site","id":id})).unwrap();
+    }
+    let lane = json!({"op":"road","id":"lane","points":[[136,9],[122,0]]});
+    run(&mut stream, lane).unwrap();
+    let house = |turn: serde_json::Value| json!({"op":"place_site","id":"site1","role":"house","center":[125.2,7.4],"turn":turn});
+    let preview = |stream: &mut Stream, edit: serde_json::Value| {
+        run(stream, json!({"op":"preview_site","edit":edit})).unwrap()
+    };
+    // The same centre has room square to the lane. Corner on, the lane has
+    // to bend round it.
+    let cornered = preview(&mut stream, house(json!(-12.3)));
+    assert!(!cornered["bent"]["lane"].is_null());
+    let square = preview(&mut stream, house(json!(null)));
+    assert!(square["refusal"].is_null() && square["bent"]["lane"].is_null());
+    assert_eq!(square["plan"]["turn"], 32.7);
+    run(&mut stream, house(json!(null))).unwrap();
+    let path = |stream: &Stream| {
+        let nav = stream.navigation().unwrap();
+        nav.paths["site1"].road.as_ref().unwrap().to_vec()
+    };
+    let step = path(&stream);
+    let out = (step[1] - step[0]).normalize();
+    assert!(
+        out.dot(DVec2::new(14., 9.).normalize()).abs() < 0.01,
+        "{out}"
+    );
+
+    // A corner stands where the upright house had none, and the other way.
+    let mut above = |x: f64, z: f64| {
+        let line = json!({"kind":"sweep","from":[x,15,z],"to":[x,1.5,z],"size":[0.1,0.1,0.1]});
+        let Reading::Sweep { impacts } = probe(&mut stream, line) else {
+            unreachable!()
+        };
+        impacts.iter().any(|i| i.hit.site == "site1")
+    };
+    assert!(above(125.2 + 0.7, 7.4 + 3.2) && !above(125.2 + 2.4, 7.4 + 2.4));
+
+    let askew = json!({"op":"refit_site","id":"site1","turn":25});
+    run(&mut stream, askew).unwrap();
+    assert_ne!(path(&stream), step);
+    run(&mut stream, json!({"op":"undo_layout"})).unwrap();
+    assert_eq!(path(&stream), step);
+    let supply = json!({"op":"supply","plan":{"crews":[{"home":"plot10","count":1}],
+        "stock":[{"site":"plot10","good":"grain","units":1}],
+        "requests":[{"from":"plot10","to":"site1","good":"grain","units":1}]}});
+    run(&mut stream, supply).unwrap();
+    run(&mut stream, json!({"op":"step","ticks":3600})).unwrap();
+    let end = run(&mut stream, json!({"op":"census"})).unwrap();
+    assert_eq!(end["supply"]["delivered"], 1);
+}
+
 #[test]
 fn undoing_the_road_a_crew_jammed_on_lets_its_delivery_finish() {
     let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});

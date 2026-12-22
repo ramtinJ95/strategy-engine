@@ -1246,6 +1246,13 @@ impl Cache {
         self.worker.navigation().ok()?.squared(at, turn)
     }
 
+    /// The turn that faces a loaded building's door to its nearest road.
+    pub(crate) fn facing(&self, id: &str, door: Option<crate::Side>) -> Option<f64> {
+        let site = self.loaded_site(id)?;
+        let nav = self.worker.navigation().ok()?;
+        nav.facing(site.center, door.or(site.door)?)
+    }
+
     pub(crate) fn loaded_site(&self, id: &str) -> Option<&crate::Site> {
         self.window
             .residents

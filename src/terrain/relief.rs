@@ -1837,24 +1837,28 @@ mod tests {
                     delta: DVec3::new(-1024., -1024., 1024.),
                     half: DVec3::ZERO,
                     limit: 1.,
+                    along: glam::DVec2::X,
                 },
                 Cast {
                     start: DVec3::new(25., 0., z),
                     delta: DVec3::new(0.5, 1., 0.),
                     half: DVec3::ZERO,
                     limit: f64::INFINITY,
+                    along: glam::DVec2::X,
                 },
                 Cast {
                     start: DVec3::new(-66., 4., z),
                     delta: DVec3::X * 132.,
                     half: DVec3::new(0.5, 1., 0.5),
                     limit: 1.,
+                    along: glam::DVec2::X,
                 },
                 Cast {
                     start: DVec3::new(-60., 20., z),
                     delta: DVec3::new(60., -20., 0.),
                     half: DVec3::ZERO,
                     limit: 0.1,
+                    along: glam::DVec2::X,
                 },
             ] {
                 let expected = field
