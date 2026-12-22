@@ -1,18 +1,210 @@
 //! Project the worker's fitted plot, not a second placement solver.
 use super::{Camera, GOLD, INK, Rect, egui};
-use crate::regions::SitePreview;
+use crate::regions::{SiteEdit, SitePreview};
 use egui::{Color32, Painter, Pos2, Shape, Stroke};
 use glam::{DVec2, Vec3Swizzles};
 
 const CLEAR: Color32 = Color32::from_rgb(116, 255, 215);
 const BLOCKED: Color32 = Color32::from_rgb(255, 102, 79);
 
-pub(super) fn ghost(p: &Painter, rect: Rect, camera: Camera, preview: &SitePreview) {
+// Use the very same painted pieces as the static model, including doors,
+// joined wings and expanded kit parts. A single overlay mesh keeps the
+// ghost visible through the building being moved, without publishing any
+// geometry to the streamed world.
+fn shell(
+    p: &Painter,
+    rect: Rect,
+    camera: Camera,
+    id: &str,
+    site: &crate::Site,
+    y: f32,
+    tint: Color32,
+) {
+    use crate::geometry::{Model, Shape};
+    use glam::Vec3;
+    let model = Model::build(id, site, y, 0.);
+    let view = camera.view(model.bounds.map(|b| b.y as f32));
+    let eye = camera.direction();
+    let mut faces = Vec::new();
+    let mut face = |points: [Vec3; 4], normal: Vec3, paint: [u8; 4]| {
+        let centre = (points[0] + points[2]) * 0.5;
+        let light = 0.78 + 0.22 * normal.dot(glam::vec3(-0.45, 0.8, 0.4));
+        let color = |i: usize| ((paint[i] as f32 * 0.78 + tint[i] as f32 * 0.49) * light) as u8;
+        let ink = Color32::from_rgba_unmultiplied(color(0), color(1), color(2), 201);
+        faces.push((eye.dot(centre), points, ink));
+    };
+    for (part, pieces) in model.parts() {
+        if part == crate::Part::Interior {
+            continue;
+        }
+        for (shape, paint) in pieces {
+            match shape {
+                Shape::Triangle([a, b, c]) => {
+                    let n = (b - a).cross(c - a).normalize_or_zero();
+                    face([a, b, c, c], if n.dot(eye) < 0. { -n } else { n }, paint);
+                }
+                Shape::Block {
+                    center,
+                    axes: [x, y, z],
+                } => {
+                    let axes = [x, y, z, -x, -y, -z];
+                    for corners in crate::render::BLOCK_FACES {
+                        let n = axes[corners[0][0]];
+                        if n.dot(eye) > 0. {
+                            face(
+                                corners.map(|[a, b, c]| center + axes[a] + axes[b] + axes[c]),
+                                n.normalize(),
+                                paint,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    faces.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut mesh = egui::Mesh::default();
+    for (_, points, ink) in faces {
+        let i = mesh.vertices.len() as u32;
+        for v in points {
+            let at = view.transform_point3(v);
+            mesh.colored_vertex(
+                rect.center() + egui::vec2(rect.width() * at.x, -rect.height() * at.y) * 0.5,
+                ink,
+            );
+        }
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i, i + 2, i + 3);
+    }
+    p.add(mesh);
+}
+
+/// Outline the outer silhouette of the same visible parts as the picker.
+/// A roof or waterwheel can project well outside the foundation.
+pub(super) fn outline(
+    p: &Painter,
+    rect: Rect,
+    camera: Camera,
+    model: &crate::geometry::Model,
+    lifted: bool,
+    selected: bool,
+) -> Rect {
+    use crate::geometry::Shape as Piece;
+    let view = camera.view(model.bounds.map(|b| b.y as f32));
+    let project = |v| {
+        let at = view.transform_point3(v);
+        rect.center() + egui::vec2(rect.width() * at.x, -rect.height() * at.y) * 0.5
+    };
+    let mut points = Vec::new();
+    for (part, pieces) in model.parts() {
+        if lifted && part == crate::Part::Roof {
+            continue;
+        }
+        for (piece, _) in pieces {
+            match piece {
+                Piece::Triangle(t) => points.extend(t.map(project)),
+                Piece::Block {
+                    center,
+                    axes: [x, y, z],
+                } => {
+                    for a in [x, -x] {
+                        for b in [y, -y] {
+                            points.extend([center + a + b + z, center + a + b - z].map(project));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Monotone hull, lower and upper chains.
+    points.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    let mut hull: Vec<Pos2> = Vec::new();
+    for _ in 0..2 {
+        let start = hull.len();
+        for &c in &points {
+            while hull.len() >= start + 2 {
+                let b = hull[hull.len() - 1];
+                let a = hull[hull.len() - 2];
+                if (b - a).rot90().dot(c - b) > 0. {
+                    break;
+                }
+                hull.pop();
+            }
+            hull.push(c);
+        }
+        hull.pop();
+        points.reverse();
+    }
+    let color = if selected { GOLD } else { Color32::WHITE };
+    let bounds = Rect::from_points(&hull);
+    p.add(Shape::closed_line(
+        hull.clone(),
+        Stroke::new(if selected { 5. } else { 3. }, INK.gamma_multiply(0.65)),
+    ));
+    p.add(Shape::closed_line(
+        hull,
+        Stroke::new(if selected { 3. } else { 1.5 }, color),
+    ));
+    bounds
+}
+
+fn corners(lo: DVec2, hi: DVec2) -> [DVec2; 4] {
+    [lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)]
+}
+
+/// Prefer the side of the cursor clear of the door and approach. Keep
+/// the whole caption in the scene even at the edges of the viewport.
+pub(super) fn caption(
+    p: &Painter,
+    rect: Rect,
+    card: Rect,
+    anchor: Rect,
+    text: String,
+    color: Color32,
+) {
+    let font = egui::FontId::proportional(14.);
+    let label = p.layout(text, font, color, (rect.width() - 32.).clamp(64., 245.));
+    let size = label.size();
+    let bounds = rect.shrink(16.);
+    let anchor = anchor.expand(20.);
+    let center = anchor.center() - size * 0.5;
+    let choices = [
+        egui::pos2(center.x, anchor.bottom()),
+        egui::pos2(anchor.right(), center.y),
+        egui::pos2(anchor.left() - size.x, center.y),
+        egui::pos2(center.x, anchor.top() - size.y),
+    ]
+    .map(|at| at.min(bounds.max - size).max(bounds.min));
+    // The card is in front of the scene; a caption behind it is unreadable.
+    let clear = |at| !card.expand(12.).intersects(Rect::from_min_size(at, size));
+    let at = choices
+        .into_iter()
+        .find(|&at| clear(at) && !anchor.shrink(1.).intersects(Rect::from_min_size(at, size)))
+        .or_else(|| choices.into_iter().find(|&at| clear(at)))
+        .unwrap_or(bounds.min);
+    p.rect_filled(
+        Rect::from_min_size(at, size).expand2(egui::vec2(10., 6.)),
+        5.,
+        INK,
+    );
+    p.galley(at, label, color);
+}
+
+pub(super) fn ghost(
+    p: &Painter,
+    rect: Rect,
+    camera: Camera,
+    preview: &SitePreview,
+    checking: bool,
+    y: f32,
+) -> Rect {
     let (Some(site), Some([min, max])) = (&preview.plan, preview.reserved) else {
-        return;
+        return Rect::NOTHING;
     };
     let tint = if preview.refusal.is_some() {
         BLOCKED
+    } else if checking {
+        GOLD
     } else {
         CLEAR
     };
@@ -24,8 +216,7 @@ pub(super) fn ghost(p: &Painter, rect: Rect, camera: Camera, preview: &SitePrevi
                 v.y * rect.height() / camera.size[1] as f32,
             )
     };
-    let ground = |at| project(at, 0.);
-    let corners = |lo: DVec2, hi: DVec2| [lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)];
+    let ground = |at| project(at, y);
     let polygon = |points: Vec<Pos2>, color: Color32, alpha: u8| {
         p.add(Shape::convex_polygon(
             points,
@@ -34,7 +225,9 @@ pub(super) fn ghost(p: &Painter, rect: Rect, camera: Camera, preview: &SitePrevi
         ));
     };
     // Outer clearance ring, then the actual canopy or wheel reservation.
-    polygon(corners(min, max).map(ground).to_vec(), tint, 30);
+    let base = corners(min, max).map(ground);
+    let mut bounds = Rect::from_points(&base);
+    polygon(base.to_vec(), tint, 30);
     let walls = site.parcel(0.);
     let fitted = site.padded(0.);
     if fitted != walls {
@@ -50,24 +243,15 @@ pub(super) fn ghost(p: &Painter, rect: Rect, camera: Camera, preview: &SitePrevi
         }
         polygon(corners(a, b).map(ground).to_vec(), GOLD, 122);
     }
-    let base = corners(walls.min, walls.max);
-    let eaves = site.wall_height.unwrap_or(3.);
-    let top = base.map(|at| project(at, eaves));
-    for i in 0..4 {
-        let j = (i + 1) % 4;
-        polygon(
-            vec![ground(base[i]), ground(base[j]), top[j], top[i]],
-            tint,
-            40,
-        );
-    }
-    let ridge = project(site.center, eaves + site.rise());
-    for i in 0..4 {
-        polygon(vec![top[i], top[(i + 1) % 4], ridge], tint, 78);
-    }
-    let Some((door, outside)) = site.entrance() else {
-        return;
+    let id = match &preview.edit {
+        SiteEdit::PlaceSite { id, .. } | SiteEdit::MoveSite { id, .. } => id,
+        SiteEdit::RefitSite(fit) => &fit.id,
     };
+    shell(p, rect, camera, id, site, y, tint);
+    let Some((door, outside)) = site.entrance() else {
+        return bounds;
+    };
+    bounds.extend_with(ground(outside));
     // Show the actual 0.8 m sweep in plan view underneath the centreline.
     if let Some(loaded) = &preview.loaded {
         let width = loaded.size.x as f32 * rect.width() / camera.span;
@@ -80,6 +264,7 @@ pub(super) fn ghost(p: &Painter, rect: Rect, camera: Camera, preview: &SitePrevi
         }
     }
     for pair in preview.path.windows(2) {
+        bounds.extend_with(ground(pair[1]));
         p.line_segment([ground(pair[0]), ground(pair[1])], Stroke::new(3., GOLD));
     }
     if let Some(&landing) = preview.path.last() {
@@ -87,6 +272,9 @@ pub(super) fn ghost(p: &Painter, rect: Rect, camera: Camera, preview: &SitePrevi
         p.circle_stroke(ground(landing), 5., Stroke::new(1.5, INK));
     }
     let arrow = ground(door) - ground(outside);
+    p.arrow(ground(outside), arrow, Stroke::new(5., INK));
     p.arrow(ground(outside), arrow, Stroke::new(3., tint));
+    p.circle_filled(ground(door), 6., INK);
     p.circle_filled(ground(door), 4., tint);
+    bounds
 }

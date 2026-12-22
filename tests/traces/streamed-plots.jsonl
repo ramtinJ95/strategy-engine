@@ -1,37 +1,34 @@
 {"op":"settle"}
+{"op":"control","control":"select","id":"plot1"}
 {"op":"click","label":"Refit"}
-{"op":"click","label":"Refit plot1"}
 {"op":"click","label":"Size"}
 {"op":"click","label":"6 × 5"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Cancel"}
-{"op":"click","label":"Done"}
+{"op":"click","label":"Dismiss"}
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"settle"}
 {"op":"key","key":"P"}
 {"op":"advance","frames":8}
-{"op":"click","label":"Vacate"}
-{"op":"click","label":"Vacate plot2"}
+{"op":"control","control":"select","id":"plot2"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Vacate"}
-{"op":"click","label":"Vacate plot4"}
+{"op":"control","control":"select","id":"plot4"}
+{"op":"click","label":"Vacate  Del"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Place"}
-{"op":"click","label":"Place store"}
-{"op":"click","label":"Use plot4"}
+{"op":"click","label":"Store"}
+{"op":"pointer","at":[492,273],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"advance","frames":8}
 {"op":"click","label":"Cancel"}
 {"op":"capture"}
-{"op":"click","label":"Place"}
-{"op":"click","label":"Place store"}
-{"op":"click","label":"Use plot4"}
+{"op":"click","label":"Store"}
+{"op":"pointer","at":[492,273],"action":"hover"}
 {"op":"settle"}
-{"op":"click","label":"Commit"}
+{"op":"drag","from":[492,273],"to":[492,273]}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"advance","frames":220}

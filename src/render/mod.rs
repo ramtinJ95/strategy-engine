@@ -7,6 +7,8 @@ mod camera;
 mod effects;
 mod emission;
 mod mesh;
+#[cfg(feature = "viewer")]
+pub(crate) use mesh::BLOCK_FACES;
 #[cfg(test)]
 mod tests;
 // The renderer times its passes in every build; only the viewer reads them.

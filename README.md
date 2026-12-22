@@ -22,7 +22,10 @@ cargo run --release --locked -- --viewer
 The first launch of each build prepares the [river](scenes/river.jsonl)
 in the user cache. Damaged packages rebuild automatically.
 Six carriers start the grain → flour → bread run. **P** pauses play.
-Try **Refit** on an idle building, or pan away and watch the work pins.
+Pick **House**, hover near the road, press **R** to turn the door and click to
+build. Drag an idle building to move it. Click a building for **Refit** or
+**Vacate**, or a road to close it. **Esc** or right-click cancels a tool,
+then clears the selection. [Replay these edits](docs/testing.md#preview-a-building-edit).
 **Terrace** switches to the market road editor. **Live valley** returns
 to the same delivery, edits and camera. Only the active scene advances.
 Closing the viewer ends this unsaved session.

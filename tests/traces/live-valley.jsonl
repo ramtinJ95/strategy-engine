@@ -1,10 +1,9 @@
 {"op":"capture"}
+{"op":"control","control":"select","id":"plot3"}
 {"op":"click","label":"Refit"}
-{"op":"click","label":"Refit plot3"}
-{"op":"click","label":"Door"}
-{"op":"click","label":"Door South"}
+{"op":"click","label":"S"}
 {"op":"settle"}
-{"op":"click","label":"Commit"}
+{"op":"key","key":"Enter"}
 {"op":"settle"}
 {"op":"advance","frames":26}
 {"op":"key","key":"D","hold":3}

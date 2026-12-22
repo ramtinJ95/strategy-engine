@@ -1306,7 +1306,7 @@ impl Viewer {
         }
         self.recording.lap(|p| &mut p.prepare_ns);
         let render = render_start.map(|t| t.elapsed());
-        match &self.mode {
+        match &mut self.mode {
             Mode::Edit(w) => overlay(
                 ui,
                 rect,

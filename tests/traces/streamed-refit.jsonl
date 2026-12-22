@@ -3,18 +3,13 @@
 {"op":"settle"}
 {"op":"key","key":"P"}
 {"op":"advance","frames":8}
-{"op":"click","label":"Refit"}
-{"op":"click","label":"Refit plot2"}
-{"op":"click","label":"Door"}
-{"op":"click","label":"Door North"}
+{"op":"control","control":"select","id":"plot2"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Cancel"}
-{"op":"click","label":"Done"}
+{"op":"click","label":"Dismiss"}
+{"op":"control","control":"select","id":"plot3"}
 {"op":"click","label":"Refit"}
-{"op":"click","label":"Refit plot3"}
-{"op":"click","label":"Door"}
-{"op":"click","label":"Door South"}
+{"op":"click","label":"S"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Size"}
@@ -24,10 +19,10 @@
 {"op":"click","label":"Shell"}
 {"op":"click","label":"Fit store"}
 {"op":"settle"}
-{"op":"click","label":"Commit"}
+{"op":"key","key":"Enter"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Done"}
+{"op":"click","label":"Dismiss"}
 {"op":"advance","frames":247}
 {"op":"settle"}
 {"op":"capture"}

@@ -18,6 +18,8 @@ pub enum Control {
     },
     /// Select a site by ID, or clear the selection with null.
     Select { id: Option<String> },
+    /// Select a road in the streamed landscape.
+    SelectRoad { id: String },
     /// Lift one roof (or reveal one tunnel), or lower it again with null.
     Cutaway { id: Option<String> },
     /// Centre the shown scene's camera on one loaded site.
@@ -55,6 +57,12 @@ pub(super) trait Stage {
         false
     }
     fn selected(&self) -> Option<&str>;
+    fn select_road(&mut self, _id: String) -> Result<(), String> {
+        Err("road selection requires the live valley".into())
+    }
+    fn site_name(&self, id: &str) -> String {
+        id.to_owned()
+    }
     fn cutaway(&self) -> Option<&str>;
     fn set_selected(&mut self, id: Option<String>);
     fn set_cutaway(&mut self, id: Option<String>);
@@ -76,6 +84,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
     }
     match control {
         Control::SetTime { minute } => stage.set_time(minute)?,
+        Control::SelectRoad { id } => stage.select_road(id)?,
         Control::Select { id } => {
             if let Some(id) = &id
                 && stage.site(id).is_none()
@@ -186,7 +195,9 @@ pub(super) fn lower_other_roof(ui: &mut Ui, stage: &dyn Stage) -> Option<Control
     let id = stage.cutaway()?;
     (stage.selected() != Some(id)
         && !stage.tunnel(id)
-        && ui.button(format!("Lower roof: {id}")).clicked())
+        && ui
+            .button(format!("Lower roof: {}", stage.site_name(id)))
+            .clicked())
     .then_some(Control::Cutaway { id: None })
 }
 
@@ -195,7 +206,8 @@ pub(super) fn lower_other_roof(ui: &mut Ui, stage: &dyn Stage) -> Option<Control
 pub(super) fn inspector(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Control> {
     let mut control = None;
     ui.horizontal(|ui| {
-        ui.colored_label(GOLD, id);
+        ui.colored_label(GOLD, stage.site_name(id))
+            .on_hover_text(id);
         if ui.button("Dismiss").clicked() {
             control = Some(Control::Select { id: None });
         }
@@ -204,6 +216,17 @@ pub(super) fn inspector(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Cont
         ui.colored_label(MUTED, "Outside the loaded area");
         return control;
     };
+    details(ui, stage, id, site);
+    ui.horizontal(|ui| {
+        if ui.button("Focus").clicked() {
+            control = Some(Control::Focus { id: id.to_owned() });
+        }
+        control = roof_button(ui, stage, id).or(control.take());
+    });
+    control
+}
+
+pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
     let mut rows = vec![
         ("Kind", kind(site).to_owned()),
         (
@@ -254,16 +277,9 @@ pub(super) fn inspector(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Cont
                 ui.end_row();
             }
         });
-    ui.horizontal(|ui| {
-        if ui.button("Focus").clicked() {
-            control = Some(Control::Focus { id: id.to_owned() });
-        }
-        control = roof_button(ui, stage, id).or(control.take());
-    });
-    control
 }
 
-fn kind(site: &Site) -> &'static str {
+pub(super) fn kind(site: &Site) -> &'static str {
     match (site.piece(), site.prop, site.door) {
         (Some(Piece::Panel), ..) => "Wall",
         (Some(Piece::Tower), ..) => "Tower",

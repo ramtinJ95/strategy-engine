@@ -1,144 +1,109 @@
 //! Draw on the displayed ground plane, then submit the same region actions
 //! as the headless client. A draft can outlive a camera jump.
-use super::{Action, GOLD, INK, Rect, Survey, Ui, egui};
-use crate::{
-    Archetype, ClosureAction, Side,
-    regions::{RefitSite, SiteEdit},
-};
-
-fn shells(ui: &mut Ui, verb: &str) -> Option<Archetype> {
-    use Archetype::*;
-    for (name, role) in [
-        ("house", House),
-        ("store", Store),
-        ("bakery", Bakery),
-        ("mill", Mill),
-        ("watermill", Watermill),
-    ] {
-        if ui.button(format!("{verb} {name}")).clicked() {
-            ui.close();
-            return Some(role);
-        }
-    }
-    None
-}
-
-fn refit_controls(ui: &mut Ui, id: &str, staged: Option<&RefitSite>) -> Option<Action> {
-    let mut edit = RefitSite {
-        id: id.into(),
-        door: None,
-        size: None,
-        role: None,
-    };
-    ui.menu_button("Door", |ui| {
-        for side in [Side::North, Side::East, Side::South, Side::West] {
-            if ui.button(format!("Door {side:?}")).clicked() {
-                edit.door = Some(side);
-                ui.close();
-            }
-        }
-    });
-    ui.menu_button("Size", |ui| {
-        ui.label("Width × depth (m)");
-        for x in 4..=6 {
-            ui.horizontal(|ui| {
-                for z in 4..=6 {
-                    if ui.button(format!("{x} × {z}")).clicked() {
-                        edit.size = Some([x.into(), z.into()]);
-                        ui.close();
-                    }
-                }
-            });
-        }
-    });
-    ui.menu_button("Shell", |ui| {
-        ui.label("Production unchanged");
-        edit.role = shells(ui, "Fit");
-    });
-    if edit.door.is_none() && edit.size.is_none() && edit.role.is_none() {
-        return None;
-    }
-    if let Some(previous) = staged {
-        edit.door = edit.door.or(previous.door);
-        edit.size = edit.size.or(previous.size);
-        edit.role = edit.role.or(previous.role);
-    }
-    Some(Action::PreviewSite {
-        edit: SiteEdit::RefitSite(edit),
-    })
-}
+use super::{Action, GOLD, INK, Rect, Survey, Ui, controls::Stage, egui};
+use crate::{Archetype, ClosureAction, regions::view::SiteTool};
 
 impl Survey {
-    fn place_site(&self, center: [f64; 2]) -> Action {
-        let id = self.live.new_site_id();
-        Action::PreviewSite {
-            edit: SiteEdit::PlaceSite {
-                id,
-                role: self.live.roads.placing.expect("placing a building"),
-                center,
-                door: None,
-            },
+    pub(super) fn pick_road(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<String> {
+        let ground = self.live.cache.ground_pick(camera, pixel)?;
+        let at = glam::dvec2(ground.x, ground.z);
+        self.live
+            .roads
+            .lines
+            .iter()
+            .map(|(id, line)| (id, at.distance(crate::routes::closest(at, line))))
+            .filter(|(_, d)| *d <= crate::routes::ROAD_RADIUS)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id.clone())
+    }
+
+    fn road_name(&self, id: &str) -> String {
+        if let Some(n) = self.live.roads.gates.keys().position(|key| key == id) {
+            return format!("Gate {}", n + 1);
+        }
+        let roads = &self.live.roads.lines;
+        if roads.len() > 1
+            && let Some(n) = roads.keys().position(|key| key == id)
+        {
+            format!("Road {}", n + 1)
+        } else {
+            "Road".into()
+        }
+    }
+
+    pub(super) fn road_card(&mut self, ui: &mut Ui, id: &str) {
+        self.card_title(ui, self.road_name(id));
+        let closed = self.live.roads.closed_road.as_deref();
+        let reopen = closed == Some(id);
+        let label = if reopen {
+            "Reopen road"
+        } else {
+            "Close road · carriers detour"
+        };
+        if ui
+            .add_enabled(closed.is_none() || reopen, egui::Button::new(label))
+            .on_disabled_hover_text("Reopen the closed road first")
+            .clicked()
+        {
+            self.live.error = self
+                .live
+                .execute(Action::RoadClosure {
+                    id: id.into(),
+                    action: if reopen {
+                        ClosureAction::Open
+                    } else {
+                        ClosureAction::Close
+                    },
+                })
+                .err();
+            ui.ctx().request_repaint();
         }
     }
 
     pub(super) fn road_controls(&mut self, ui: &mut Ui) {
-        if self.live.preparing() {
-            ui.label("Checking routes…");
+        let roads = &self.live.roads;
+        if self.live.preparing() && !roads.checking {
+            ui.label("Applying change…");
             return;
         }
-        if let Some(preview) = &self.live.roads.preview {
-            let ready = preview.refusal.is_none();
-            let mut action = None;
-            if let SiteEdit::RefitSite(edit) = &preview.edit {
-                ui.horizontal(|ui| {
-                    action = refit_controls(ui, &edit.id, Some(edit));
-                });
-            } else {
-                ui.label("Click again to reposition");
-            }
+        if let Some(tool) = &roads.tool {
+            let title = match tool {
+                SiteTool::Place { role, .. } => format!("Place {role:?}"),
+                SiteTool::Move { id, .. } => format!("Move {}", self.site_name(id)),
+            };
             ui.horizontal(|ui| {
-                let commit = ui.add_enabled(ready, egui::Button::new("Commit")).clicked();
-                if commit || ui.button("Cancel").clicked() {
-                    let preview = self.live.roads.preview.take().unwrap();
-                    self.live.roads.placing = None;
-                    self.live.roads.moving_site = None;
-                    if commit {
-                        action = Some(preview.edit.into());
-                    }
+                ui.label(title);
+                if ui.button("Cancel").clicked() {
+                    self.cancel_site();
                 }
             });
-            if let Some(action) = action {
-                self.live.error = self.live.execute(action).err();
-                ui.ctx().request_repaint();
+            ui.label("R  Rotate door   ·   Esc  Cancel");
+            if matches!(self.live.roads.tool, Some(SiteTool::Place { .. })) {
+                ui.label("Shift-click to keep building");
             }
+            return;
+        }
+        if self.refitting || roads.preview.is_some() {
             return;
         }
         let mut action = None;
-        ui.horizontal(|ui| {
-            if let Some(id) = &self.live.roads.refitting {
-                action = refit_controls(ui, id, None);
-                if ui.button("Done").clicked() {
-                    self.live.roads.refitting = None;
-                    self.live.clear_feedback();
-                }
-            } else if let Some(role) = self.live.roads.placing {
-                if let Some(site) = &self.live.roads.vacancy {
-                    if ui.button(format!("Use {}", site.id)).clicked() {
-                        action = Some(self.place_site(site.center));
+        if self.live.roads.draft.is_none() {
+            ui.colored_label(GOLD, "BUILD");
+            ui.horizontal_wrapped(|ui| {
+                for role in Archetype::ALL {
+                    if ui.button(format!("{role:?}")).clicked() {
+                        self.live.clear_feedback();
+                        self.live.roads.tool = Some(SiteTool::Place {
+                            id: self.live.new_site_id(),
+                            role,
+                            repeat: false,
+                        });
                     }
-                } else {
-                    ui.label(format!("Place {role:?}"));
                 }
-                if ui.button("Cancel").clicked() {
-                    self.live.roads.placing = None;
-                }
-            } else if let Some(id) = &self.live.roads.moving_site {
-                ui.label(format!("Moving {id}"));
-                if ui.button("Cancel").clicked() {
-                    self.live.roads.moving_site = None;
-                    self.live.clear_feedback();
-                }
-            } else if let Some(points) = &mut self.live.roads.draft {
+            });
+        }
+        ui.horizontal(|ui| {
+            if let Some(points) = &mut self.live.roads.draft {
                 if ui
                     .add_enabled(points.len() >= 2, egui::Button::new("Build road"))
                     .clicked()
@@ -166,143 +131,38 @@ impl Survey {
                     self.live.roads.draft = Some(Vec::new());
                     self.live.clear_feedback();
                 }
-                ui.menu_button("Move", |ui| {
-                    for id in &self.entrances {
-                        if ui.button(format!("Move {id}")).clicked() {
-                            self.live.clear_feedback();
-                            self.live.roads.moving_site = Some(id.clone());
-                            ui.close();
+                if !self.live.roads.gates.is_empty() {
+                    ui.menu_button("Gates", |ui| {
+                        for (index, (id, closed)) in self.live.roads.gates.iter().enumerate() {
+                            let (verb, change) = if *closed {
+                                ("Open", ClosureAction::Open)
+                            } else {
+                                ("Close", ClosureAction::Close)
+                            };
+                            if ui.button(format!("{verb} gate {}", index + 1)).clicked() {
+                                action = Some(Action::GateClosure {
+                                    id: id.clone(),
+                                    action: change,
+                                });
+                                ui.close();
+                            }
                         }
-                    }
-                });
-                ui.menu_button("Roads", |ui| {
-                    for (id, closed) in &self.live.roads.gates {
-                        let (verb, change) = if *closed {
-                            ("Open", ClosureAction::Open)
-                        } else {
-                            ("Close", ClosureAction::Close)
-                        };
-                        if ui.button(format!("{verb} gate: {id}")).clicked() {
-                            action = Some(Action::GateClosure {
-                                id: id.clone(),
-                                action: change,
-                            });
-                            ui.close();
-                        }
-                    }
-                    let closed = self.live.roads.closed_road.as_ref();
-                    for id in self.live.roads.lines.keys() {
-                        let (verb, change) = if Some(id) == closed {
-                            ("Reopen", ClosureAction::Open)
-                        } else {
-                            ("Close", ClosureAction::Close)
-                        };
-                        if ui
-                            .add_enabled(
-                                closed.is_none() || closed == Some(id),
-                                egui::Button::new(format!("{verb} {id}")),
-                            )
-                            .clicked()
-                        {
-                            action = Some(Action::RoadClosure {
-                                id: id.clone(),
-                                action: change,
-                            });
-                            ui.close();
-                        }
-                    }
-                });
+                    });
+                }
             }
         });
-        if let Some(id) = &self.live.roads.refitting {
-            ui.label(format!("Refit {id}  ·  Jobs unchanged"));
-        } else if self.live.roads.draft.is_none()
-            && self.live.roads.moving_site.is_none()
-            && self.live.roads.placing.is_none()
-        {
-            ui.horizontal(|ui| {
-                ui.menu_button("Place", |ui| {
-                    if let Some(role) = shells(ui, "Place") {
-                        self.live.clear_feedback();
-                        self.live.roads.placing = Some(role);
-                    }
-                });
-                ui.menu_button("Refit", |ui| {
-                    for id in &self.entrances {
-                        if ui.button(format!("Refit {id}")).clicked() {
-                            self.live.clear_feedback();
-                            self.live.roads.refitting = Some(id.clone());
-                            ui.close();
-                        }
-                    }
-                });
-                ui.menu_button("Vacate", |ui| {
-                    for id in &self.entrances {
-                        if ui.button(format!("Vacate {id}")).clicked() {
-                            action = Some(Action::VacateSite { id: id.clone() });
-                            ui.close();
-                        }
-                    }
-                });
-            });
-        }
         if let Some(action) = action {
             self.live.error = self.live.execute(action).err();
             ui.ctx().request_repaint();
         }
     }
 
-    pub(super) fn scene_click(&mut self, response: &egui::Response) {
-        if self.live.preparing()
-            || self.valley.as_ref().is_some_and(super::land::Valley::busy)
-            || !response.clicked()
-            || !self.status.as_ref().is_some_and(|s| s.covered)
-        {
-            return;
-        }
-        let (Some(pos), Some(camera)) = (response.interact_pointer_pos(), self.displayed) else {
-            return;
-        };
-        let offset = pos - response.rect.min;
-        let pixel = glam::vec2(
-            offset.x * camera.size[0] as f32 / response.rect.width(),
-            offset.y * camera.size[1] as f32 / response.rect.height(),
-        );
-        let roads = &self.live.roads;
-        if roads.draft.is_none() && roads.moving_site.is_none() && roads.placing.is_none() {
-            // Outside an edit a click selects the building under the pointer.
-            if roads.refitting.is_none() && roads.preview.is_none() {
-                let id =
-                    self.live
-                        .cache
-                        .pick_site(camera, pixel.as_dvec2(), self.cutaway.as_deref());
-                super::controls::run(self, super::controls::Control::Select { id });
-                response.ctx.request_repaint();
-            }
-            return;
-        }
-        // Pick on the same drawn ground the overlays are drawn on.
-        let Some(ground) = self.live.cache.ground_pick(camera, pixel.as_dvec2()) else {
+    pub(super) fn road_point(&mut self, camera: super::Camera, pixel: glam::DVec2) {
+        let Some(ground) = self.live.cache.ground_pick(camera, pixel) else {
             self.live.error = Some("Click loaded ground".into());
             return;
         };
         let ground = glam::DVec2::new(ground.x, ground.z);
-        if self.live.roads.draft.is_none() {
-            let center = ((ground * 10.).round() / 10.).to_array();
-            let action = match self.live.roads.moving_site.clone() {
-                Some(id) => Action::PreviewSite {
-                    edit: SiteEdit::MoveSite {
-                        id,
-                        center,
-                        door: None,
-                    },
-                },
-                None => self.place_site(center),
-            };
-            self.live.error = self.live.execute(action).err();
-            response.ctx.request_repaint();
-            return;
-        }
         let at = self.live.snap(ground).to_array();
         let points = self.live.roads.draft.as_mut().unwrap();
         if points.len() == 32 {
@@ -313,11 +173,109 @@ impl Survey {
         }
     }
 
-    pub(super) fn road_overlay(&self, p: &egui::Painter, rect: Rect) {
+    fn blocker(&self, reason: &str) -> String {
+        if let Some(id) = reason.strip_prefix("sites require 1.5 m of clearance from ") {
+            return format!("Too close to the {} · Leave 1.5 m", self.site_name(id));
+        }
+        if let Some(id) = reason.strip_prefix("building would block the approach to ") {
+            return format!("Blocks the path to the {}", self.site_name(id));
+        }
+        if let Some((from, to)) = reason
+            .strip_prefix("no road connection from ")
+            .and_then(|route| route.split_once(" to "))
+        {
+            return format!(
+                "No detour from the {} to the {}",
+                self.site_name(from),
+                self.site_name(to)
+            );
+        }
+        match reason {
+            "building requires graded ground" => "Too steep · Follow the road out of town",
+            "at most 16 streamed buildings" => "Town full · Vacate a building first",
+            "site footprint would enter the river" => "In the water · Move inland",
+            "no road approach for this building" => "No path to the road · Try R to turn the door",
+            "building needs a nearby road" => "Too far from a road",
+            "point outside baked terrain" => "Outside the valley",
+            _ if reason.starts_with("site would overlap a road") => "Too close to the road",
+            _ if reason.starts_with("loaded approach") => "Not enough space for a delivery",
+            _ => reason,
+        }
+        .to_owned()
+    }
+
+    pub(super) fn road_overlay(&self, p: &egui::Painter, rect: Rect, card: Rect) {
         let roads = &self.live.roads;
+        let delivery = self.live.cache.delivery();
+        let mut anchor = None;
         if let Some(camera) = self.displayed {
-            if let Some(preview) = &roads.preview {
-                super::preview::ghost(p, rect, camera, preview);
+            if let Some(preview) = &roads.preview
+                && let Some(site) = &preview.plan
+                && let Some((_, Some(y))) = self.live.cache.ground_line(&[site.center], 0.).pop()
+            {
+                let bounds =
+                    super::preview::ghost(p, rect, camera, preview, roads.checking, y as f32);
+                if bounds.intersects(rect) {
+                    anchor = Some(bounds);
+                }
+            } else if roads.draft.is_none() && roads.tool.is_none() {
+                if let Some(id) = self
+                    .selected
+                    .as_ref()
+                    .filter(|id| Some(*id) != self.hovered.as_ref())
+                    && let Some(model) = self.live.cache.visible_building(id)
+                {
+                    super::preview::outline(
+                        p,
+                        rect,
+                        camera,
+                        model,
+                        self.cutaway.as_ref() == Some(id),
+                        true,
+                    );
+                }
+                if let Some(id) = &self.hovered
+                    && let Some(model) = self.live.cache.visible_building(id)
+                {
+                    let bounds = super::preview::outline(
+                        p,
+                        rect,
+                        camera,
+                        model,
+                        self.cutaway.as_ref() == Some(id),
+                        self.selected.as_ref() == Some(id),
+                    );
+                    let name = self.site_name(id);
+                    let status = if self.can_move(id) {
+                        "Drag to move"
+                    } else {
+                        "Working · Cannot move yet"
+                    };
+                    let board = delivery.and_then(|t| t.supply.as_ref());
+                    let shortage = board
+                        .and_then(|board| {
+                            let job = board
+                                .production
+                                .iter()
+                                .find(|job| &job.process.site == id)?;
+                            job.missing(&board.stock)
+                        })
+                        .map_or_else(String::new, |item| format!("Needs {} · ", item.good));
+                    let stock: String = board
+                        .into_iter()
+                        .flat_map(|board| &board.stock)
+                        .filter(|bin| &bin.site == id)
+                        .map(|bin| format!("  ·  {} {}", bin.units, bin.good))
+                        .collect();
+                    super::preview::caption(
+                        p,
+                        rect,
+                        card,
+                        bounds,
+                        format!("{name}{stock}\n{shortage}{status}"),
+                        egui::Color32::WHITE,
+                    );
+                }
             }
             let pixel = |v: glam::DVec3| {
                 let v = camera.project(v.as_vec3());
@@ -341,6 +299,32 @@ impl Survey {
                     }
                 }
             };
+            if roads.draft.is_none() && !self.live.editing_site() {
+                for (id, width) in [(roads.hovered.as_ref(), 2.), (roads.selected.as_ref(), 4.)] {
+                    if let Some(id) = id
+                        && let Some(line) = roads.lines.get(id)
+                    {
+                        stroke(&on_ground(line), egui::Stroke::new(width, GOLD));
+                    }
+                }
+                if let Some(id) = &roads.hovered
+                    && let Some(pos) = p.ctx().pointer_hover_pos()
+                {
+                    let state = if roads.closed_road.as_ref() == Some(id) {
+                        "Closed"
+                    } else {
+                        "Open"
+                    };
+                    super::preview::caption(
+                        p,
+                        rect,
+                        card,
+                        Rect::from_center_size(pos, egui::Vec2::ZERO),
+                        format!("{} · {state}", self.road_name(id)),
+                        egui::Color32::WHITE,
+                    );
+                }
+            }
             if let Some(id) = &roads.closed_road {
                 for edge in roads.lines[id].windows(2) {
                     let profile = on_ground(edge);
@@ -376,14 +360,15 @@ impl Survey {
                 }
             }
         }
-        let delivery = self.live.cache.delivery();
         let recent = roads
             .edit_tick
             .zip(delivery)
             .is_none_or(|(at, t)| t.tick < at + 5 * u64::from(crate::TICK_HZ));
         let note = if let Some(preview) = &roads.preview {
-            if let Some(reason) = &preview.refusal {
-                format!("Blocked  ·  {reason}")
+            if roads.checking {
+                "Checking access…".into()
+            } else if let Some(reason) = &preview.refusal {
+                self.blocker(reason)
             } else {
                 let site = preview.plan.as_ref().expect("fitted preview");
                 let role = site.construction.map_or(Archetype::House, |c| c.archetype);
@@ -397,24 +382,32 @@ impl Survey {
                 let removed: String = (preview.wings_removed.iter())
                     .map(|side| format!("  ·  {side:?} wing comes off"))
                     .collect();
+                let hint = match roads.tool {
+                    Some(SiteTool::Place { .. }) => "Click to place",
+                    Some(SiteTool::Move { .. }) if p.ctx().input(|i| i.pointer.primary_down()) => {
+                        "Release to move"
+                    }
+                    Some(SiteTool::Move { .. }) => "Click to move",
+                    None => "Click or Enter to refit",
+                };
                 format!(
-                    "{role:?}  ·  {} × {} m  ·  Door {:?}{projection}{removed}  ·  Loaded path clear",
+                    "{hint}  ·  Door {:?}\n{role:?}  ·  {} × {} m{projection}{removed}",
+                    site.door.unwrap(),
                     site.body().size.x,
-                    site.body().size.y,
-                    site.door.unwrap()
+                    site.body().size.y
                 )
             }
         } else if let Some(error) = self.live.error.as_ref().filter(|_| delivery.is_some()) {
             error.clone()
-        } else if let Some(role) = roads.placing {
-            format!("Place {role:?}  ·  Click free, graded ground near a road.")
+        } else if let Some(SiteTool::Place { role, .. }) = &roads.tool {
+            format!("Place {role:?}  ·  Choose level ground near a road")
         } else if let Some(fit) = &roads.last_refit
             && recent
         {
             let [x, z] = fit.size;
             format!(
                 "{}  ·  {:?} shell  ·  {x} × {z} m  ·  Door {:?}  ·  Production unchanged{}",
-                fit.id,
+                self.site_name(&fit.id),
                 fit.shell,
                 fit.door,
                 still(&fit.dry)
@@ -423,23 +416,24 @@ impl Survey {
             && recent
         {
             let dry = still(&at.dry);
-            format!("{:?} {} built  ·  Approach connected{dry}", at.role, at.id)
-        } else if let Some(id) = &roads.moving_site {
-            format!("Move {id}  ·  Click the new centre on graded ground in the same region.")
+            format!("{:?} built  ·  Approach connected{dry}", at.role)
         } else if let Some(site) = &roads.last_move
             && recent
         {
-            let [x, z] = site.center;
             format!(
-                "{} moved to {x:.1}, {z:.1} m  ·  Approach connected{}",
-                site.id,
+                "{} moved  ·  Approach connected{}",
+                self.site_name(&site.id),
                 still(&site.dry)
             )
         } else if let Some(reply) = &roads.last_edit
             && recent
         {
             if let Some(no) = reply.stranded.first() {
-                format!("{} unchanged  ·  {}", reply.id, no.error)
+                format!(
+                    "{} unchanged  ·  {}",
+                    self.road_name(&reply.id),
+                    self.blocker(&no.error)
+                )
             } else {
                 let moved: usize = reply.rerouted.iter().map(|g| g.ids.len()).sum();
                 let past: usize = reply.past_fork.iter().map(|g| g.ids.len()).sum();
@@ -452,7 +446,7 @@ impl Survey {
                 };
                 format!(
                     "{} {state}  ·  {moved} rerouted  ·  {past} past fork",
-                    reply.id
+                    self.road_name(&reply.id)
                 )
             }
         } else if let Some(points) = &roads.draft {
@@ -460,22 +454,34 @@ impl Survey {
                 "{} points  ·  Click graded ground to draw. Snap to roads and door paths.",
                 points.len()
             )
-        } else if let Some(site) = &roads.vacancy
-            && recent
-        {
-            format!("{} vacant  ·  Approach removed", site.id)
+        } else if roads.vacancy.is_some() && recent {
+            "Plot vacant  ·  Approach removed".into()
         } else if let Some(id) = &roads.closed_road {
-            format!("{id} closed")
+            format!("{} closed", self.road_name(id))
         } else {
             return;
         };
+        if let Some(anchor) = anchor {
+            let color = if roads.preview.as_ref().is_some_and(|p| p.refusal.is_some()) {
+                egui::Color32::from_rgb(255, 154, 131)
+            } else {
+                GOLD
+            };
+            let keys = if matches!(roads.tool, Some(SiteTool::Place { .. })) {
+                "R rotate · Shift repeat · Esc cancel"
+            } else {
+                "R rotate · Esc cancel"
+            };
+            super::preview::caption(p, rect, card, anchor, format!("{note}\n{keys}"), color);
+            return;
+        }
         let label = p.layout(
             note,
             egui::FontId::proportional(14.),
             GOLD,
             rect.width() - 40.,
         );
-        let at = rect.left_bottom() + egui::vec2(20., -20. - label.size().y);
+        let at = rect.right_top() + egui::vec2(-26. - label.size().x, 24.);
         p.rect_filled(
             Rect::from_min_size(at, label.size()).expand2(egui::vec2(10., 6.)),
             5.,

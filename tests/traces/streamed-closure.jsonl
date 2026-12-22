@@ -3,8 +3,8 @@
 {"op":"settle"}
 {"op":"key","key":"P"}
 {"op":"advance","frames":8}
-{"op":"click","label":"Roads"}
-{"op":"click","label":"Close pass"}
+{"op":"drag","from":[702,370],"to":[702,370]}
+{"op":"click","label":"Close road · carriers detour"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Draw road"}
@@ -19,8 +19,7 @@
 {"op":"click","label":"Build road"}
 {"op":"settle"}
 {"op":"advance","frames":4}
-{"op":"click","label":"Roads"}
-{"op":"click","label":"Close pass"}
+{"op":"click","label":"Close road · carriers detour"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"advance","frames":38}
@@ -34,8 +33,7 @@
 {"op":"drag","from":[144,108],"to":[144,108]}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"click","label":"Roads"}
-{"op":"click","label":"Reopen pass"}
+{"op":"click","label":"Reopen road"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Return to pass"}
