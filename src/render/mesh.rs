@@ -688,49 +688,29 @@ impl<'a> Mesh<'a> {
     }
 
     /// Yard props ride with the ribbons that they keep clear of, so they
-    /// are rebuilt whenever a road, path or plot changes. Never worn.
+    /// are rebuilt whenever a road, path or plot changes. Each is one
+    /// instance of its shared part, culled with its 16 m cell.
     pub(crate) fn with_dressing(mut self, props: &[crate::dressing::Placed]) -> Self {
-        let wear = self.wear.take();
-        for prop in props {
-            self.prop(prop);
+        let parts = crate::kit::parts::parts();
+        for p in props {
+            let [r, g, b] = p.placed;
+            let axes = [0, 1, 2].map(|i| p.units[i] * p.half[i]);
+            let pose = Block {
+                center: p.center.to_array(),
+                paint: [r, g, b, finish::PLASTER],
+                axes: axes.map(|a| a.to_array()),
+            };
+            let reach = parts.reach(p.part);
+            let extent = (0..3)
+                .map(|i| (p.units[i] * (p.half[i] + reach[i])).abs())
+                .sum::<Vec3>()
+                .as_dvec3();
+            let center = p.center.as_dvec3();
+            let bounds = [center - extent, center + extent];
+            self.push_placed(p.part, pose, [0; 4], Motion::default(), bounds);
         }
-        self.wear = wear;
+        self.group_placements();
         self
-    }
-
-    // The one seam to the shared-part pipeline: expand a placement's
-    // recipe in its frame, as a shared part would be instanced.
-    fn prop(&mut self, p: &crate::dressing::Placed) {
-        use crate::kit::dressing::{Prim, Surface};
-        let paint = |surface| match surface {
-            Surface::Finish(finish) => finish.paint(),
-            Surface::Slot(_) => [p.placed[0], p.placed[1], p.placed[2], finish::PLASTER],
-        };
-        let local = |c: crate::kit::dressing::Corner| c.anchor * p.half + c.offset;
-        let world = |v: Vec3| p.center + p.units[0] * v.x + p.units[1] * v.y + p.units[2] * v.z;
-        // Staves and caps share their rim corners.
-        let mut recent = [u32::MAX; 128];
-        for prim in p.part {
-            match *prim {
-                Prim::Box([lo, hi], surface) => {
-                    let [lo, hi] = [local(lo), local(hi)];
-                    let extent = (hi - lo) * 0.5;
-                    self.oriented_block(
-                        world((lo + hi) * 0.5),
-                        p.units[0] * extent.x,
-                        p.units[1] * extent.y,
-                        p.units[2] * extent.z,
-                        paint(surface),
-                    );
-                }
-                Prim::Triangle(corners, surface) => {
-                    let paint = paint(surface);
-                    let indices =
-                        corners.map(|c| self.corner(world(local(c)), paint, &mut recent, true));
-                    self.indices.extend(indices);
-                }
-            }
-        }
     }
 
     /// Paint the native ribbons on ground that supplies its own cell corners,

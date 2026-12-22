@@ -777,16 +777,19 @@ impl Renderer {
         if can_pack {
             let ground = Mesh::ground(world, wear);
             let terrain_bytes = ground.bytes();
-            let base = ground.with_ribbons(&snapshot);
-            // The cap measures the background; a village's yard props ride
-            // along so that dressing it costs no extra draws.
+            let base = ground
+                .with_ribbons(&snapshot)
+                .with_dressing(&crate::dressing::resident(&snapshot));
             if base.bytes() <= 64 * 1024 {
-                let base = base.with_dressing(&crate::dressing::resident(&snapshot));
                 debug_assert!(base.sections.is_empty() && base.chunks.is_empty());
+                let mut blocks = super::mesh::Blocks::default();
+                blocks.placed = base.blocks.placed;
+                blocks.placed_bounds = base.blocks.placed_bounds;
                 return Ok(Surface::Packed {
                     base: Mesh {
                         vertices: base.vertices,
                         indices: base.indices,
+                        blocks,
                         ..Mesh::default()
                     },
                     terrain_bytes,
@@ -807,7 +810,7 @@ impl Renderer {
         }
         .with_ribbons(&snapshot)
         .with_dressing(&crate::dressing::resident(&snapshot));
-        let roads = (!mesh.indices.is_empty())
+        let roads = (!mesh.indices.is_empty() || !mesh.blocks.placed.is_empty())
             .then(|| self.page(mesh))
             .transpose()?;
         upload.ribbon_bytes = roads.as_ref().map_or(0, Page::bytes);
@@ -917,11 +920,14 @@ impl Renderer {
                             prefix_bytes = base.bytes();
                             upload.terrain_bytes = *terrain_bytes;
                             upload.ribbon_bytes = base.bytes() - terrain_bytes;
-                            let mesh = Mesh {
+                            let mut mesh = Mesh {
                                 vertices: base.vertices.clone(),
                                 indices: base.indices.clone(),
                                 ..flowing
                             };
+                            // The yard props are the background's instances.
+                            mesh.blocks.placed = base.blocks.placed.clone();
+                            mesh.blocks.placed_bounds = base.blocks.placed_bounds.clone();
                             self.page(carry(
                                 mesh.with_sites::<REFERENCE>(&mut group, lamps),
                                 before,
@@ -1010,7 +1016,8 @@ impl Renderer {
             upload.terrain_bytes = page.bytes();
             pages.push(page);
         }
-        if !meshes.sites.indices.is_empty() {
+        // A page of part instances alone still draws them.
+        if !meshes.sites.indices.is_empty() || !meshes.sites.blocks.placed.is_empty() {
             let page = self.indexed_page(meshes.sites, meshes.roofs)?;
             upload.site_bytes = page.bytes();
             upload.site_pages = 1;
