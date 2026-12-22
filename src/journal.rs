@@ -183,6 +183,7 @@ pub(crate) fn effect(cmd: &Command) -> Effect {
         | Map { .. }
         | Relief { .. }
         | Hydrology { .. }
+        | Paint { .. }
         | Terrain { .. }
         | MoveStairs { .. }
         | Road { .. }

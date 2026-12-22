@@ -62,6 +62,8 @@ pub enum Action {
         /// part of it. Stage at most one of the two.
         rainfall_mm_day: Option<u16>,
         release_lps: Option<u32>,
+        /// One brush stroke on the draft, as the panel's Paint button.
+        paint: Option<crate::Stroke>,
     },
     /// A key press and release (e.g. P, N, L, F4 or Home).
     /// Hold for up to 1200 frames for continuous input like WASD or Q/E.
@@ -546,6 +548,7 @@ impl Driver {
                 runoff_mm_day,
                 rainfall_mm_day,
                 release_lps,
+                paint,
             } => {
                 if runoff_mm_day.is_some() && rainfall_mm_day.is_some() {
                     return Err("stage runoff_mm_day or rainfall_mm_day, not both".into());
@@ -558,6 +561,7 @@ impl Driver {
                     runoff_mm_day,
                     rainfall_mm_day,
                     release_lps,
+                    paint,
                 };
                 match &mut self.viewer.mode {
                     Mode::Edit(w) => w.stage_valley(draft)?,
