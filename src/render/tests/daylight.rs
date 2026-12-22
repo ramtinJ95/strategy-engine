@@ -188,10 +188,7 @@ fn daylight_lit_walls_follow_the_authored_rays() {
     for (i, (minute, ray)) in wall_rays().into_iter().enumerate() {
         world.environment = crate::Environment::new(minute).unwrap();
         // The eave hides some sky; this follows the direct rays alone.
-        let mut frame = Frame {
-            open_sky: true,
-            ..Frame::default()
-        };
+        let mut frame = Frame::default().open_sky();
         frame.prepare(world.environment.sample(false));
         r.draw(&g, cam, &target, None, &frame);
         let pixels = r.readback(&target.output).unwrap();
@@ -252,9 +249,10 @@ fn sky_pass_dims_the_foot_of_a_wall_and_leaves_the_open_alone() {
     let points = [out * 3.4, out * 6.5];
     let mut red = [[0; 2]; 2];
     for (open, row) in [false, true].into_iter().zip(&mut red) {
-        let frame = Frame {
-            open_sky: open,
-            ..Frame::default()
+        let frame = if open {
+            Frame::default().open_sky()
+        } else {
+            Frame::default()
         };
         let stats = r.draw(&g, cam, &target, None, &frame);
         // Off, the pass is not encoded at all.
@@ -269,6 +267,11 @@ fn sky_pass_dims_the_foot_of_a_wall_and_leaves_the_open_alone() {
     eprintln!("foot {foot} of {open_foot}, field {field} of {open_field}");
     assert!(foot + 4 <= open_foot, "{red:?}");
     assert!(field.abs_diff(open_field) <= 1, "{red:?}");
+    // Zoomed out until a texel cannot resolve a pace, the term has faded
+    // to nothing and the pass costs nothing.
+    let wide = Camera { span: 400., ..cam };
+    let stats = r.draw(&g, wide, &target, None, &Frame::default());
+    assert_eq!(stats.sky.draw_calls, 0, "{:?}", stats.sky);
 }
 
 #[test]
@@ -354,10 +357,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
     for (minute, ray) in wall_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
         // Sun shadows only: the sky dims the ground at every wall foot.
-        let mut frame = Frame {
-            open_sky: true,
-            ..Frame::default()
-        };
+        let mut frame = Frame::default().open_sky();
         frame.prepare(world.environment.sample(false));
         let [empty, actual] = [&bare, &buildings].map(|g| {
             r.draw(g, cam, &target, None, &frame);

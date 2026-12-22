@@ -2,6 +2,9 @@
 mod atlas;
 mod buffers;
 mod camera;
+// The headless build draws captures with every effect on.
+#[cfg_attr(not(feature = "viewer"), allow(dead_code))]
+mod effects;
 mod emission;
 mod mesh;
 #[cfg(test)]
@@ -24,6 +27,9 @@ pub(crate) use buffers::Geometry;
 pub use buffers::StaticUpload;
 pub(crate) use buffers::{Page, RegionMeshes, Scene};
 pub use camera::{Camera, PickCamera};
+pub use effects::Effects;
+#[cfg(feature = "viewer")]
+pub use effects::{EFFECTS, Effect, Skips};
 pub(crate) use emission::Emission;
 use mesh::{BodyVertex, Mesh, Vertex};
 pub(crate) use mesh::{Load, Rigid, Walker, measure_vehicle};
@@ -37,6 +43,9 @@ const SAMPLES: u32 = 4;
 const SHADOW_SIDE: u32 = 2048;
 /// Texels on a side of the sky pass's top-down map.
 const SKY_SIDE: u32 = 1024;
+/// Sky-map texel, in metres, at which settlement.wgsl's `sky_visibility`
+/// has faded to nothing: the pass is skipped from here out.
+const SKY_FADED_TEXEL: f32 = 0.6;
 const WAIT: Duration = Duration::from_secs(10);
 
 #[cfg(test)]
@@ -52,7 +61,7 @@ fn submitted_bytes(n: usize) {
 // Mirrored by Projection, clip() and lighting() in settlement.wgsl.
 // Orthographic W is always one. Its redundant row carries RGB and one
 // direction component; the 192-byte frame upload adds the clock, the
-// exposure and the air.
+// exposure, the effects that are off and the air.
 // Revisit before using perspective or cascades. CPU culling stays unpacked.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -81,7 +90,8 @@ struct SceneUniform {
     origin: [f32; 2],
     seconds: f32,
     exposure: f32,
-    padding: [f32; 2],
+    effects_off: u32,
+    padding: f32,
     /// Lowest ground, mist height, mist and haze extinction per metre.
     air: [f32; 4],
     /// Linear light the air scatters toward the eye, then the clip depth
@@ -109,7 +119,8 @@ impl SceneUniform {
             origin,
             seconds: 0.,
             exposure: sun.exposure(),
-            padding: [0.; 2],
+            effects_off: 0,
+            padding: 0.,
             air: [0.; 4],
             scatter: [0.; 4],
         }
@@ -209,14 +220,14 @@ pub(crate) struct Frame {
     /// Stays zero unless flowing water can be in view, so any other
     /// view keeps its cached image.
     pub seconds: f32,
+    /// Effects the scene has switched off. Part of the frame, so a
+    /// change redraws a cached image.
+    pub effects: Effects,
     /// Whether the surface clock runs for this view.
     #[cfg(feature = "viewer")]
     pub(crate) surface_moves: bool,
     #[cfg(test)]
     stale_room_sun: bool,
-    /// Skip the sky pass, so every surface sees the open sky.
-    #[cfg(test)]
-    open_sky: bool,
     walkers: Vec<Walker>,
     counts: Vec<usize>,
     carts: Vec<Rigid>,
@@ -228,12 +239,11 @@ impl Default for Frame {
         Self {
             light: Light::default(),
             seconds: 0.,
+            effects: Effects::default(),
             #[cfg(feature = "viewer")]
             surface_moves: false,
             #[cfg(test)]
             stale_room_sun: false,
-            #[cfg(test)]
-            open_sky: false,
             walkers: Vec::new(),
             counts: vec![0; Load::hauling(VEHICLES.len()).0],
             carts: Vec::new(),
@@ -248,14 +258,11 @@ impl Frame {
         (self.light.direct != glam::Vec3::ZERO).then_some(self.light.direction)
     }
 
-    /// Whether nearby surfaces hide part of the sky: the sky pass runs.
-    /// Unlike shadows it runs at night, when the sky is the only light.
-    pub(crate) fn sky_occlusion(&self) -> bool {
-        #[cfg(test)]
-        if self.open_sky {
-            return false;
-        }
-        true
+    /// The same frame under the open sky: the sky pass is off.
+    #[cfg(test)]
+    pub(crate) fn open_sky(mut self) -> Self {
+        self.effects.set(effects::Effect::Sky, false);
+        self
     }
 
     #[cfg(feature = "viewer")]
@@ -1079,8 +1086,17 @@ impl Renderer {
         };
         let [view, light] = local.matrices(geometry.height_bounds(), frame.light.direction);
         let pixel = camera.span / target.output.width() as f32;
+        // The sky pass draws the same frame from straight above. Off, or
+        // too coarse to resolve a pace at wide zooms, it is not encoded and
+        // the shader skips its stale map.
+        let sky = camera.sky(geometry.height_bounds(), origin, SKY_SIDE);
+        let mut drawn = frame.effects;
+        if 2. / (sky.x_axis.x * SKY_SIDE as f32) >= SKY_FADED_TEXEL {
+            drawn.set(effects::Effect::Sky, false);
+        }
         let mut data = SceneUniform {
             seconds: frame.seconds,
+            effects_off: drawn.off_bits(),
             ..SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin)
         };
         let floor = geometry.height_bounds()[0];
@@ -1088,17 +1104,8 @@ impl Renderer {
         // Visibility bounds are still in absolute world space.
         let shift = glam::Mat4::from_translation(glam::Vec3::new(-origin[0], 0., -origin[1]));
         let [view, light] = [view * shift, light * shift];
-        // The sky pass draws the same frame from straight above. Off, its
-        // frame carries no projection, which tells the shader the map is
-        // stale.
-        let sky = frame.sky_occlusion().then(|| {
-            let sky = camera.sky(geometry.height_bounds(), origin, SKY_SIDE);
-            (sky, sky * shift)
-        });
         let sky_data = SceneUniform {
-            light: sky.map_or_else(bytemuck::Zeroable::zeroed, |(m, _)| {
-                Projection::pack(m, frame.light.direct, frame.light.direction.z)
-            }),
+            light: Projection::pack(sky, frame.light.direct, frame.light.direction.z),
             ..data
         };
         for (buffer, data) in [(&self.uniform, &data), (&self.sky_frame, &sky_data)] {
@@ -1152,7 +1159,10 @@ impl Renderer {
                 &self.sun,
                 &self.shadow,
                 &[][..],
-                frame.shadow_direction().map(|_| light),
+                frame
+                    .shadow_direction()
+                    .filter(|_| drawn.on(effects::Effect::Shadows))
+                    .map(|_| light),
                 visibility::View::Sun(room_sun),
                 // Same physical pages as the eye: a missing roof is already
                 // absent. A cutaway must never remove a caster.
@@ -1164,7 +1174,8 @@ impl Renderer {
                 &self.sky,
                 &self.sky_map,
                 &[][..],
-                sky.map(|(_, culled)| culled),
+                // Unlike shadows it runs at night, when the sky is the only light.
+                drawn.on(effects::Effect::Sky).then_some(sky * shift),
                 // Rooms open to the zenith. As for the sun, a cutaway is a
                 // view of the room under its roof: it never changes the
                 // light, inside or next door.
