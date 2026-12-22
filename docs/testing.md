@@ -350,9 +350,23 @@ surface moving while the land stands still. It then previews and commits
 heatmap on the ground and previews age 4 again: the frame's `heatmap`
 (`field`, `unit`, `min`, `max`, and `value` at the camera target `at`)
 follows the held preview. `{"op":"control","control":"heatmap","field":…}`
-chooses `slope`, `soak` (the drainage graph's per-cell mm/day, resident
-only), `discharge` or `depth`, or null for none, in either scene and while
-an edit is held; the sidebar's **Heatmap** row is the same control.
+chooses `slope`, `rain` (the plan's mm/day as painted), `soak` (the
+drainage graph's per-cell mm/day as painted, resident only), `discharge` or
+`depth`, or null for none, in either scene and while an edit is held; the
+sidebar's **Heatmap** row is the same control.
+
+The panel's brush row paints a local multiplier on one land input, **Rain**
+(the plan's mm/day before soil soaks any) or **Soil soak** (what the soil
+soaks of it), at the view's centre: 0–250% on a 24 × 24 grid of 16 m cells
+over a 384 m map, where 100% leaves the input as derived and **Erase**
+returns the cells under the brush to 100%. Other map sizes refuse paint.
+`stage_valley` takes the same stroke as
+`"paint":{"input":"rain","at":[x,z],"radius":m,"strength":pct,"erase":false}`,
+and `{"op":"paint",…}` with those fields is one hydrology edit in a session.
+The plan exports the painted cells as `hydrology.paint` (`[column, row,
+percent]` from the northwest corner, cells at 100% omitted); they enter the
+plan fingerprint and the package identity, and an unpainted plan keeps the
+hash it had before paint existed.
 
 ```sh
 "$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
@@ -388,15 +402,19 @@ water row chooses **Runoff** (the same mm/day off every square metre) or
 is the same edit as one command. With the heavy-rain preview held, the
 trace clicks the spillway on the overview map, is refused the soak heatmap (streamed regions keep
 their solved water, not the drainage graph) and captures slope, discharge
-and depth on the previewed land.
+and depth on the previewed land. It then commits the heavy rain, lays the
+rain heatmap, zooms out, paints a dry patch round the spillway and previews
+it: the heatmap reads 40–100 mm/day and the previewed river carries less.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-valley.jsonl > target/streamed-valley.jsonl
-jq -se '[.[] | select(.png_base64)] | length == 9 and
-  [.[].heatmap.field] == [null,null,null,null,null,null,"slope","discharge","depth"] and
-  [.[].valley.land.relief.seed] == [73,73,74,73,73,73,73,73,73] and
+jq -se '[.[] | select(.png_base64)] | length == 11 and
+  [.[].heatmap.field] == [null,null,null,null,null,null,"slope","discharge","depth","rain","rain"] and
+  [.[].valley.land.relief.seed] == [73,73,74,73,73,73,73,73,73,73,73] and
   .[1].valley.phase == "preview" and .[2].traffic == null and
-  .[5].valley.river_lps > .[4].valley.river_lps' target/streamed-valley.jsonl
+  .[5].valley.river_lps > .[4].valley.river_lps and
+  [.[10].heatmap.min, .[10].heatmap.max] == [40, 100] and
+  .[10].valley.river_lps < .[9].valley.river_lps' target/streamed-valley.jsonl
 ```
 
 #### Where the river goes

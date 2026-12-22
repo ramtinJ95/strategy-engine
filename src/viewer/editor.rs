@@ -117,6 +117,7 @@ impl super::controls::Stage for Editor {
                 .into_iter()
                 .collect(),
             relief,
+            hydrology: self.displayed_world().hydrology,
         }
     }
     fn heatmap(&self) -> Option<&str> {

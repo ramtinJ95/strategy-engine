@@ -1211,7 +1211,7 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     assert_eq!(refused["land"]["relief"]["half_pass"], 10);
     let seed = |shot: usize| shots[shot].0["land"]["relief"]["seed"].as_u64().unwrap();
     let phase = |shot: usize| shots[shot].0["phase"].as_str().unwrap().to_owned();
-    assert_eq!(shots.len(), 9);
+    assert_eq!(shots.len(), 11);
     // Opening: the bread delivery on the recipe's land.
     assert_eq!((seed(0), phase(0)), (73, "idle".into()));
     assert!(shots[0].1.is_some());
@@ -1245,4 +1245,21 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     assert!(shots[7].2["max"].as_f64().unwrap() >= river(5));
     // The overview click put the camera on the river at the spillway.
     assert!(shots[7].2["value"].as_f64() > Some(0.) && shots[8].2["value"].as_f64() > Some(0.));
+    // Heavy rain committed, then a dry patch painted round the spillway:
+    // the rain heatmap shows it and the previewed river carries less.
+    let rain = |shot: usize| {
+        let map = &shots[shot].2;
+        assert_eq!(map["field"], "rain");
+        [
+            map["min"].as_f64(),
+            map["max"].as_f64(),
+            map["value"].as_f64(),
+        ]
+        .map(Option::unwrap)
+    };
+    assert_eq!((phase(9), rain(9)), ("idle".into(), [100.; 3]));
+    assert_eq!(phase(10), "preview");
+    assert!(shots[10].0["draft"]["hydrology"]["paint"]["rain"].is_array());
+    assert_eq!(rain(10)[..2], [40., 100.]);
+    assert!(rain(10)[2] < 100. && river(10) < river(9));
 }

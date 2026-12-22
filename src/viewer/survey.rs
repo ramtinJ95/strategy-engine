@@ -109,6 +109,7 @@ impl Stage for Survey {
         super::heatmap::Land {
             grids: self.live.cache.owned_grids().collect(),
             relief: None,
+            hydrology: self.live.cache.land.map(|l| l.1),
         }
     }
     fn heatmap(&self) -> Option<&str> {
