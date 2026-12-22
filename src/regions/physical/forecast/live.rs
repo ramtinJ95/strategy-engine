@@ -61,10 +61,7 @@ impl Map<'_> {
     // Refuse a streamed edit standing on ground a road bed moved, by the
     // same footing the resident rule reads.
     fn on_dug(&mut self, header: &Header, what: &str, footing: Footing) -> Result<(), String> {
-        match self
-            .dug(header)?
-            .and_then(|f| footing.moved(&f).map(str::to_owned))
-        {
+        match self.dug(header)?.and_then(|f| footing.moved(&f).cloned()) {
             Some(bed) => Err(crate::admission::moved_under(&bed, what)),
             None => Ok(()),
         }
@@ -140,7 +137,9 @@ impl Map<'_> {
         if path.iter().any(|p| p.distance(center) > 16.) {
             return Err("building needs a nearby road".into());
         }
-        self.on_dug(header, &format!("site {id}"), Footing::site(site))?;
+        for footing in Footing::site(id, site) {
+            self.on_dug(header, &format!("site {id}"), footing)?;
+        }
         self.on_dug(
             header,
             &format!("the road approach to {id}"),

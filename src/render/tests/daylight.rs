@@ -194,7 +194,10 @@ fn daylight_lit_walls_follow_the_authored_rays() {
             let cosine = n.dot(ray.as_vec3().normalize());
             let (fill, key) = [(0.40, 0.86), (0.41, 0.88)][i];
             let pigment = ((216_f32 / 255. + 0.055) / 1.055).powf(2.4);
-            let linear = pigment * (fill * 0.84 + key * cosine);
+            // Half of the warm ground (red albedo 0.21) lies below a wall's
+            // horizon. Daylight exposure is one.
+            let bounce = 0.21 * (fill + key * ray.as_vec3().normalize().y) * 0.5;
+            let linear = pigment * (fill * 0.84 + key * cosine + bounce);
             let expected = 255. * (1.055 * linear.powf(1. / 2.4) - 0.055);
             if n == Vec3::NEG_X {
                 west[i] = red;
@@ -207,9 +210,9 @@ fn daylight_lit_walls_follow_the_authored_rays() {
             );
         }
     }
-    // 179.20 vs 215.21 from the two west cosines, less one level at each end.
+    // 191.20 vs 225.02 from the two west cosines, less one level at each end.
     assert!(
-        west[1].saturating_sub(west[0]) >= 34 && west[1] <= 217,
+        west[1].saturating_sub(west[0]) >= 31 && west[1] <= 226,
         "{west:?}"
     );
 }

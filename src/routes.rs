@@ -445,7 +445,7 @@ impl Site {
         let projection = if self.loading_bay() {
             Some((self.jamb().0, Self::LOADING_REACH))
         } else {
-            self.wheel_end().map(|end| (end, Self::WHEEL_REACH))
+            self.rotor().map(|(rotor, end)| (end, rotor.reach()))
         };
         if let Some((end, distance)) = projection {
             let reach = end.xz().as_dvec2() * distance;

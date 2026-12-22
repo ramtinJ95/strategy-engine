@@ -193,7 +193,7 @@ fn a_refit_reserves_the_new_wheel_before_publishing_the_door() {
     let pkg = Package::new(RIVER);
     let mut s = pkg.stream();
     let mut plan = pkg.resident().world.sites["plot3"].plan.clone();
-    let neighbour = plan.center + glam::DVec2::Y * 7.;
+    let neighbour = plan.center + glam::DVec2::Y * 8.5;
     s.execute(action(
         json!({"op":"place_site","id":"shed","center":neighbour,"role":"house"}),
     ))
@@ -1082,8 +1082,16 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
     // and together they lay exactly the resident ribbon: on natural ground
     // and on a cut-and-fill bed.
     let (store, header) = crate::regions::storage::Store::open(&pkg.0).unwrap();
-    let bits = |f: [DVec3; 3]| f.map(|p| p.to_array().map(f64::to_bits));
+    // The bake keeps the race it dug as a fact, and a loaded region stands
+    // the wheel on that race's water, as the resident world does.
+    assert!(header.races.contains("plot2"));
+    let mill = &r.world.sites["plot2"];
+    let wheel = &mill.model.rotors[0];
     let side = i32::from(header.recipe.side);
+    let chunk = store.load(owner(side, mill.center)).unwrap();
+    let hub = chunk.sites["plot2"].model.rotors[0].hub;
+    assert!(wheel.hub.y < wheel.rest - 0.5 && (hub - wheel.hub).abs().max_element() < 1e-4);
+    let bits = |f: [DVec3; 3]| f.map(|p| p.to_array().map(f64::to_bits));
     let mut beds = 0;
     for road in r.world.roads.values() {
         let crate::Road::Native { native_width, .. } = *road else {
@@ -1136,6 +1144,33 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
     }
     assert!(!dug.moved.is_empty() && dug.moved == resident.moved);
     drop(store);
+    // A package baked before races may hold a bed today's race would tilt.
+    // Its ground is rebuilt with only the races it baked, before its roads.
+    let mut header = header;
+    header.races.clear();
+    let stub = json!({"op":"road","id":"stub","level":"native",
+        "points":[[144.6, -44], [144.6, -42]],"earthwork":{}});
+    header.scene.push(serde_json::from_value(stub).unwrap());
+    let dug = header.ground().unwrap().unwrap();
+    let race = |by: &crate::terrain::Mover| matches!(by, crate::terrain::Mover::Race(_));
+    assert!(!dug.moved.values().any(race));
+
+    // Without its baked race, a package is judged on its beds alone, never
+    // on the race today's kit would dig: here a road over the race's bed.
+    let vacate = json!({"op":"vacate_site","id":"plot2"});
+    let stub = json!({"op":"road","id":"stub","points":[[140, -43.4], [142, -43.4]]});
+    let mut s = pkg.stream();
+    s.execute(action(vacate.clone())).unwrap();
+    assert!(s.execute(action(stub.clone())).is_err());
+    drop(s);
+    rusqlite::Connection::open(&pkg.0)
+        .unwrap()
+        .execute("DROP TABLE races", [])
+        .unwrap();
+    let mut s = pkg.stream();
+    s.execute(action(vacate)).unwrap();
+    s.execute(action(stub)).unwrap();
+    drop(s);
 
     // A package baked before road kinds were kept must be baked again.
     rusqlite::Connection::open(&pkg.0)

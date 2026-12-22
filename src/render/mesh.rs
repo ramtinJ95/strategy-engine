@@ -2169,7 +2169,7 @@ mod tests {
         // the axle runs as far along as the ray passes: the click is the
         // ground, not the mill.
         let camera = Camera {
-            target: [-5., 6.],
+            target: [hub.x as f32, hub.z as f32 - 2.94],
             target_y: 0.,
             yaw: 0.,
             tilt: Some(30.),

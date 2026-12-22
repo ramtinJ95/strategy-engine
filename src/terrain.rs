@@ -11,7 +11,7 @@ pub(crate) use hydrology::{River, Sample};
 #[cfg(feature = "viewer")]
 pub(crate) use relief::crossing_kits;
 pub use relief::{Bench, DeckPlan, Earthwork, Fill, Relief};
-pub(crate) use relief::{Deck, Field, Lattice, paint_ribbon};
+pub(crate) use relief::{Deck, Field, Lattice, Mover, paint_ribbon};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use span::{Bank, Crossing, GROUND, NorthSouthBank, Span, SpanOrientation};

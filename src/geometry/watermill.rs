@@ -14,12 +14,15 @@ const IRON: Paint = [54, 46, 45, finish::PLAIN];
 const ASHLAR: Paint = [155, 140, 123, finish::STONE];
 
 impl Site {
-    // Reserve to the axle tip (0.44 - 0.13 + 0.86 / 2), rounded out.
-    pub(crate) const WHEEL_REACH: f64 = 0.75;
+    /// The farthest any kit rotor reaches out from its wall: the longest
+    /// axle the kit admits and its tip beyond the hub.
+    pub(crate) const WHEEL_REACH: f64 = 3.31;
 
     /// The rotor this building's kit carries and the outward axle it
-    /// turns about.
+    /// turns about. None without a door: the walls it mounts on are only
+    /// known from one, and such a plan is refused when it is placed.
     pub(crate) fn rotor(&self) -> Option<(&'static crate::kit::Rotor, Vec3)> {
+        self.door?;
         let archetype = self.construction?.archetype;
         let rotor = crate::kit::kit().ok()?.rotor(archetype)?;
         let axle = match rotor.mount {
@@ -137,14 +140,23 @@ impl Model {
             .min((wall - 0.42) * 0.5)
             .min(f32::from(kit.radius_cm) / 100.);
         // The inner rim clears the sill ends; the outermost piece is
-        // the axle end (see Site::WHEEL_REACH).
-        let hub = out * (width * 0.5 + 0.44) + UP * (r + 0.10);
+        // the axle end (see kit::Rotor::reach).
+        const TIP: f32 = crate::kit::Rotor::TIP as f32;
+        let axle = f32::from(kit.axle_cm) / 100.;
+        let hub = out * (width * 0.5 + axle) + UP * (r + 0.10);
         let size = |w, h, d| along.abs() * w + UP * h + out.abs() * d;
-        self.block(hub - out * 0.34, size(0.61, 0.65, 0.36), ASHLAR);
-        // The bearing housing stays put; the hub, axle and wheel turn.
+        // The bearing housing is seated with the wheel but never turns.
+        let frame = self.pieces.len();
+        self.block(hub - out * (axle - 0.1), size(0.61, 0.65, 0.36), ASHLAR);
         let first = self.pieces.len();
         self.block(hub, size(0.45, 0.45, 0.54), IRON);
-        self.block(hub - out * 0.13, size(0.3, 0.3, 0.86), END);
+        // From inside the wall to the tip beyond the hub.
+        let length = axle + 0.12 + TIP;
+        self.block(
+            hub + out * (TIP - length * 0.5),
+            size(0.3, 0.3, length),
+            END,
+        );
         let buckets = kit.paddles;
         let half_step = PI / buckets as f32;
         for i in 0..buckets {
@@ -193,7 +205,10 @@ impl Model {
             radius: r,
             dip: f32::from(kit.dip_cm) / 100.,
             rim_ratio: kit.rim_ratio,
+            frame: frame..first,
+            rest: hub.y,
             pieces: first..self.pieces.len(),
+            race: kit.race,
         });
     }
 
