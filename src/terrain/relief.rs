@@ -914,6 +914,10 @@ impl Field {
         for &parcel in &graded {
             let b = parcel.bounds();
             let level = bench.elevation(b.min);
+            // Where a step parts two levels their shoulders meet, and each
+            // vertex follows the nearer one. The step then fades out in line
+            // with its wall; the upper level never heaps ground on the lower.
+            let high = bench.incline.is_some_and(|r| level == r.heights[1]);
             // Blend the shoulders over four metres. Never move a vertex on a
             // wet triangle, including the dry endpoints defining its shoreline.
             for z in parcel.min[1] - 3..=parcel.max[1] + 3 {
@@ -924,6 +928,7 @@ impl Field {
                     // of the plan meet, each keeps its own to the edge.
                     if distance >= 4.
                         || (distance > 0. && graded.iter().any(|g| g.bounds().contains(p)))
+                        || bench.upper(p).is_some_and(|upper| upper != high)
                     {
                         continue;
                     }
@@ -1700,6 +1705,47 @@ mod tests {
             assert_eq!([lo.y, hi.y], [f64::from(y), f64::from(y) + 0.5]);
             assert!(grid.wet_footprint(DVec2::ONE, DVec2::splat(5.), DVec2::ONE));
         }
+    }
+
+    #[test]
+    fn a_terrace_leaves_the_ground_beside_its_decks_and_past_its_wall_ordinary() {
+        let crate::Command::Generate { recipe } =
+            serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+        else {
+            unreachable!()
+        };
+        let mut field = recipe.build().unwrap().relief.unwrap();
+        // A body stands in line with each deck, clear of its sides.
+        assert!(field.decks.len() >= 2);
+        for deck in field.decks.iter() {
+            let across = (deck.b - deck.a).normalize().perp() * (deck.half + 4.);
+            for at in [across, -across].map(|o| deck.a.midpoint(deck.b) + o) {
+                field.wet_uncarried(at, at, DVec2::splat(2.)).unwrap();
+            }
+        }
+        // On land level with the foot, the brow's shoulder heaps no ground
+        // below the wall, which runs on past the parcels as it comes down.
+        let bench = field.bench.unwrap();
+        let low = bench.incline.unwrap().heights[0];
+        let land = field.grid.clone();
+        field.grid = Arc::new(Lattice::with_water(
+            land.origin,
+            land.stride - 1,
+            0,
+            vec![low; land.heights.len()],
+            None,
+        ));
+        field.grade(bench).unwrap();
+        let below = (0..field.grid.sample_count())
+            .map(|i| field.grid.vertex(i))
+            .filter(|v| bench.upper(v.xz().as_dvec2()) == Some(false));
+        assert!(below.map(|v| (v.y - low).abs()).all(|y| y < 1e-3));
+        let step = bench.incline.unwrap().step.unwrap();
+        let ends = step.brow.map(|p| p[0]);
+        assert!(
+            (field.retained().iter())
+                .any(|c| c.nw.x < ends[0].min(ends[1]) || c.nw.x >= ends[0].max(ends[1]))
+        );
     }
 
     #[test]

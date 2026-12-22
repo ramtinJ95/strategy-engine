@@ -558,8 +558,7 @@ impl RegionMeshes {
                     self.terrain.deck(deck, field, legs);
                 }
             }
-            let owned: std::collections::HashSet<_> = (field.bench.iter())
-                .flat_map(|b| b.retained())
+            let owned: std::collections::HashSet<_> = (field.retained().iter())
                 .map(|c| c.nw)
                 .filter(|nw| cell(nw.as_dvec2()).is_some())
                 .collect();

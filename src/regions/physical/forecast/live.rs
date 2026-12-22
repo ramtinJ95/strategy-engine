@@ -153,7 +153,12 @@ impl Map<'_> {
         }
         // Graded plots keep to one level of the plan by its own rule.
         let parcel = plan.parcel(0.);
-        let walled = |path: &[DVec2]| natural && bench.is_some_and(|b| b.walls_off(parcel, path));
+        let walls = match bench {
+            // A door path reaches 16 m, and the wall 4 m past the step.
+            Some(b) if natural && b.step_within(28., center) => b.retained(|p| self.height(p))?,
+            _ => Vec::new(),
+        };
+        let walled = |path: &[DVec2]| crate::Bench::walls_off(&walls, parcel, path);
         if walled(&[]) {
             return Err("building would stand on a retaining wall".into());
         }

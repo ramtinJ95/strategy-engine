@@ -1450,7 +1450,7 @@ impl<'a> Mesh<'a> {
         };
         let kit = step.wall.kit();
         let flat = |v: DVec2| Vec3::new(v.x as f32, 0., v.y as f32);
-        let mut cells = bench.retained();
+        let mut cells = field.retained();
         cells.retain(|c| {
             let mid = c.nw.as_dvec2() + 0.5;
             !field.decks.iter().any(|d| d.station(mid).is_some())

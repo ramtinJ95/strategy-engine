@@ -155,6 +155,22 @@ impl Retained {
 }
 
 impl Bench {
+    /// Whether a vertex belongs to the upper level of the step or the lower
+    /// one: the nearer parcel's, shoulders included. The ramp joins the two
+    /// levels, so ground within its own shoulder belongs to neither.
+    pub(super) fn upper(self, p: DVec2) -> Option<bool> {
+        let ramp = self.incline.filter(|r| r.step.is_some())?;
+        let off = |b: Bench| p.distance(p.clamp(b.bounds().min, b.bounds().max));
+        if off(ramp.strip()) < 4. {
+            return None;
+        }
+        (self.parcels())
+            .map(|b| (b, off(b)))
+            .filter(|&(_, distance)| distance < 4.)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(b, _)| self.elevation(b.bounds().min) == ramp.heights[1])
+    }
+
     /// The level the plan grades a vertex to, if it does.
     fn level(self, p: IVec2) -> Option<f32> {
         let at = p.as_dvec2();
@@ -168,9 +184,14 @@ impl Bench {
     }
 
     /// Every cell across which the graded plan steps down, in row order.
-    pub(crate) fn retained(self) -> Vec<Retained> {
+    /// Past the parcels the wall follows the finished `ground` down for as
+    /// long as the step still shows in their shoulders.
+    pub(crate) fn retained<E>(
+        self,
+        mut ground: impl FnMut(DVec2) -> Result<f64, E>,
+    ) -> Result<Vec<Retained>, E> {
         let Some((ramp, step)) = self.incline.and_then(|r| Some((r, r.step?))) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let kit = step.wall.kit();
         let area = [step.foot, step.brow]
@@ -180,14 +201,40 @@ impl Bench {
                 min: a.min.min(b.min),
                 max: a.max.max(b.max),
             });
-        let (min, max) = (area.min.as_ivec2(), area.max.as_ivec2());
+        let (min, max) = (area.min.as_ivec2() - 4, area.max.as_ivec2() + 4);
         let mut cells = Vec::new();
         for z in min.y..max.y {
             for x in min.x..max.x {
                 let nw = IVec2::new(x, z);
-                let around = [IVec2::ZERO, IVec2::X, IVec2::ONE, IVec2::Y];
-                let [Some(a), Some(b), Some(c), Some(d)] = around.map(|o| self.level(nw + o))
-                else {
+                let around = [IVec2::ZERO, IVec2::X, IVec2::ONE, IVec2::Y].map(|o| nw + o);
+                let [Some(a), Some(b), Some(c), Some(d)] = around.map(|p| self.level(p)) else {
+                    let sides = around.map(|p| self.upper(p.as_dvec2()));
+                    let [Some(a), Some(b), Some(c), Some(d)] = sides else {
+                        continue;
+                    };
+                    let (out, [i, j, k, l]) = match [a, b, c, d] {
+                        [true, true, false, false] => (IVec2::Y, [1, 0, 2, 3]),
+                        [false, true, true, false] => (IVec2::NEG_X, [2, 1, 3, 0]),
+                        [false, false, true, true] => (IVec2::NEG_Y, [3, 2, 0, 1]),
+                        [true, false, false, true] => (IVec2::X, [0, 3, 1, 2]),
+                        _ => continue,
+                    };
+                    let mut at = [0_f32; 4];
+                    for (y, p) in at.iter_mut().zip(around) {
+                        *y = ground(p.as_dvec2())? as f32;
+                    }
+                    // The fall across the wall at each end of the cell.
+                    let falls = [at[i] - at[k], at[j] - at[l]];
+                    if falls.iter().all(|&f| f >= 0.)
+                        && f64::from(falls[0].max(falls[1])) >= kit.edge
+                    {
+                        cells.push(Retained {
+                            nw,
+                            out: Some(out),
+                            top: [at[i], at[j]],
+                            low: at.into_iter().fold(f32::INFINITY, f32::min),
+                        });
+                    }
                     continue;
                 };
                 let corners = [a, b, c, d];
@@ -217,15 +264,33 @@ impl Bench {
                 cells.push(Retained { nw, out, top, low });
             }
         }
-        cells
+        Ok(cells)
     }
 
     /// Whether a building on `area` or its door path would come up against
     /// a retaining wall.
-    pub(crate) fn walls_off(self, area: Bounds, path: &[DVec2]) -> bool {
-        self.retained()
-            .iter()
-            .map(|c| c.bounds())
+    pub(crate) fn walls_off(walls: &[Retained], area: Bounds, path: &[DVec2]) -> bool {
+        (walls.iter().map(|c| c.bounds()))
             .any(|wall| wall.crowds(area) || path.array_windows().any(|[a, b]| wall.cuts(*a, *b)))
+    }
+
+    /// Whether a site centred within `reach` of the step could meet its wall.
+    pub(crate) fn step_within(self, reach: f64, at: DVec2) -> bool {
+        let step = self.incline.and_then(|r| r.step);
+        step.is_some_and(|s| {
+            [s.foot, s.brow].map(Bench::rect).iter().any(|b| {
+                let b = b.bounds();
+                at.distance(at.clamp(b.min, b.max)) <= reach
+            })
+        })
+    }
+}
+
+impl super::Field {
+    /// The retaining walls of this field's graded plan.
+    pub(crate) fn retained(&self) -> Vec<Retained> {
+        let ground = |p| Ok::<_, std::convert::Infallible>(self.height(p));
+        let Ok(walls) = self.bench.map_or(Ok(Vec::new()), |b| b.retained(ground));
+        walls
     }
 }
