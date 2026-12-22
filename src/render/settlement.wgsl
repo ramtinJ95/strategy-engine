@@ -13,6 +13,8 @@ struct Scene {
     seconds: f32,
     // Linear scale before the tone map (environment::Light::exposure).
     exposure: f32,
+    // A set bit turns off one row of render::effects::EFFECTS.
+    effects_off: u32,
     // Lowest ground, mist height, mist and haze extinction per metre.
     air: vec4f,
     // Light the air scatters toward the eye; clip depth of the camera target.
@@ -23,6 +25,11 @@ struct Scene {
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var atlas: texture_2d_array<f32>;
 @group(0) @binding(4) var brush: sampler;
+
+// Whether the effect with this render::effects::EFFECTS flag is drawn.
+fn effect(flag: u32) -> bool {
+    return (scene.effects_off & flag) == 0u;
+}
 
 fn clip(projection: Projection, p: vec3f) -> vec4f {
     return vec4f((projection.columns * vec4f(p, 1.)).xyz, 1.);
@@ -539,6 +546,12 @@ fn streaks(q: vec2f, along: vec2f) -> f32 {
     return sum * 0.2;
 }
 
+// The depth swatch the surface is drawn over; with the water surface
+// effect off, it is all that remains. Swatches are sRGB, like vertex paint.
+fn still_water(shade: f32) -> vec3f {
+    return mix(vec3f(0.40, 0.52, 0.46), vec3f(0.23, 0.38, 0.39), shade);
+}
+
 // Two layers carry the painted water finish and the streaks downstream at
 // the solved surface velocity, each restarting half a cycle apart and
 // faded out at its restart. Everything that moves samples continuous
@@ -547,8 +560,6 @@ fn streaks(q: vec2f, along: vec2f) -> f32 {
 // Where the solver says still, nothing depends on the clock.
 fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Water {
     // Swatches are sRGB, like vertex paint.
-    const WATER_SHALLOW = vec3f(0.40, 0.52, 0.46);
-    const WATER_DEEP = vec3f(0.23, 0.38, 0.39);
     const WATER_CREST = vec3f(0.86, 0.83, 0.72);
     const WATER_SHEEN = vec3f(0.66, 0.71, 0.69);
     const CREST_STRENGTH = 0.62;
@@ -581,7 +592,7 @@ fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Wate
     }
     // Streak contrast collapses with the blend; restore its spread.
     streak = 0.5 + (streak - 0.5) * (1. + 0.6 * (1. - abs(2. * weight - 1.)));
-    var rgb = mix(WATER_SHALLOW, WATER_DEEP, shade);
+    var rgb = still_water(shade);
     rgb *= mix(vec3f(1.), tint.rgb * (255. / 128.), 0.3 + 0.7 * agitation);
     let near = 1. - smoothstep(0.2, 0.7, footprint);
     let crest = smoothstep(0.55, 0.8, streak) * agitation * near;
@@ -689,7 +700,8 @@ fn tone_map(rgb: vec3f) -> vec3f {
     let key = lighting();
     let sun_dir = normalize(key.direction);
     var visibility = 1.;
-    if inside && any(key.direct > vec3f(0.)) {
+    // Sun shadows. Off, the shadow pass isn't encoded and its map is stale.
+    if effect(1u) && inside && any(key.direct > vec3f(0.)) {
         visibility = shadow_visibility(uv, light.z, n, sun_dir);
     }
     var rgb = s.pigment;
@@ -701,7 +713,9 @@ fn tone_map(rgb: vec3f) -> vec3f {
     let finish = s.finish_flags & 255u;
     let emitting = finish == EMISSIVE_PLAIN;
     let material = select(finish, PLAIN, emitting);
-    if material == GRASS || material == SCREE {
+    // Painted materials: terrain grain and the stroke atlas.
+    let painted = effect(2u);
+    if (material == GRASS || material == SCREE) && painted {
         let p = s.relative + vec3f(scene.origin.x, 0., scene.origin.y);
         // At regional zoom the small grass patches read as a grid.
         // Fade toward broader, rotated washes and suppress fine grain.
@@ -722,10 +736,16 @@ fn tone_map(rgb: vec3f) -> vec3f {
             rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
         }
     } else if material == WATER {
-        let surface = water(p, s.current, s.pigment.b, footprint, n);
-        rgb = surface.rgb;
-        normal = surface.normal;
-    } else if material != PLAIN {
+        // Water surface: ripples, current streaks and foam.
+        // The vertex paint carries current and depth, not colour.
+        if effect(4u) {
+            let surface = water(p, s.current, s.pigment.b, footprint, n);
+            rgb = surface.rgb;
+            normal = surface.normal;
+        } else {
+            rgb = still_water(s.pigment.b);
+        }
+    } else if material != PLAIN && painted {
         var m: Mapping;
         if s.finish_flags <= 255u {
             m = mapping(p, n, material);
@@ -760,17 +780,22 @@ fn tone_map(rgb: vec3f) -> vec3f {
     let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
     var indirect = key.ambient * (0.84 + 0.16 * normal.y);
-    indirect += ground_bounce(key, normal, sun_dir);
+    if effect(8u) {
+        indirect += ground_bounce(key, normal, sun_dir);
+    }
     var lit = color * cavity * (indirect + direct * key.direct);
     // Night floor red is .085; the first lit minute is above .086.
     const NIGHT_FLOOR_LIMIT = 0.086;
+    // Night lamps.
     if emitting && key.ambient.r < NIGHT_FLOOR_LIMIT {
         // Provisional linear swatch, not illumination of other surfaces.
         const LAMP_COLOR = vec3f(1., 0.6, 0.25);
         const LAMP_STRENGTH = 0.50;
         lit += LAMP_COLOR * LAMP_STRENGTH;
     }
-    lit = through_air(p, lit);
+    if effect(16u) {
+        lit = through_air(p, lit);
+    }
     lit *= scene.exposure;
     return vec4f(tone_map(lit), 1.);
 }

@@ -167,6 +167,9 @@ struct View<'a> {
     roads: Option<&'a crate::regions::view::Roads>,
     selected: Option<&'a str>,
     cutaway: Option<&'a str>,
+    /// Presentation effects the shown scene has switched off.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    effects_off: Vec<crate::render::Effect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     heatmap: Option<super::heatmap::Summary>,
     /// The shown scene's civil minute.
@@ -471,7 +474,8 @@ impl Driver {
             }
             Action::Control(control) => {
                 self.viewer.mode.control(control);
-                self.paint(vec![])?;
+                // Like any input, reply with the pass that shows its effect.
+                self.input(vec![])?;
             }
             Action::Observe {} | Action::Inspect {} => {}
             Action::GpuStatus {} => gpu = Some(&self.probes),
@@ -656,6 +660,7 @@ impl Driver {
                 },
                 selected: v.mode.shown().selected(),
                 cutaway: v.mode.shown().cutaway(),
+                effects_off: v.mode.effects().off().collect(),
                 heatmap: v
                     .mode
                     .shown()
@@ -984,6 +989,8 @@ fn controls(ctx: &egui::Context, update: Option<egui::accesskit::TreeUpdate>) ->
 #[cfg(test)]
 mod custody;
 #[cfg(test)]
+mod effects;
+#[cfg(test)]
 mod night;
 #[cfg(test)]
 mod profile;
@@ -1008,6 +1015,7 @@ fn view_without_a_slot_omits_saved() {
         roads: None,
         selected: None,
         cutaway: None,
+        effects_off: Vec::new(),
         heatmap: None,
         minute: crate::Environment::NOON,
         playing: false,
