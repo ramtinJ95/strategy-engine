@@ -826,9 +826,22 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
     let supply = json!({"op":"supply","plan":{"crews":[{"home":"a","count":1}],
         "stock":[{"site":"a","good":"grain","units":1}],
         "requests":[{"from":"a","to":"b","good":"grain","units":1}]}});
-    send(&mut s, supply);
+    send(&mut s, supply.clone());
     let error = reject(&mut s, decked("bridge", json!([[136, -42], [136, -66]])));
     assert!(error.contains("off its top"), "{error}");
+
+    // Whether a deck carries a footprint is not monotone in its width: a
+    // bridge whose return leg passes the first deck's far end is refused
+    // for the narrow bodies traffic sends, though a 1.2 m body would pass.
+    for id in ["left", "cross", "right"] {
+        send(&mut s, json!({"op":"remove","id":id}));
+    }
+    let bridge = decked("bridge", json!([[130, -42], [130, -66], [136, -42]]));
+    let error = reject(&mut s, bridge);
+    assert!(
+        error.contains("0.60 m body") && error.contains("off its top"),
+        "{error}"
+    );
 }
 
 #[test]

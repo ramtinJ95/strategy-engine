@@ -97,30 +97,36 @@ impl World {
 
     /// Every leg routing will hand to motion, road legs split at their
     /// junctions and every door approach, must pass motion's own walking
-    /// rule against the decks, for the widest body traffic sends along it.
-    /// A junction or approach that body could not take is refused here, by
+    /// rule against the decks, for every body traffic sends along it. A
+    /// junction or approach one of them could not take is refused here, by
     /// whichever command made it.
     fn check_decks(&self) -> Result<(), String> {
-        use crate::{network::Routing, routes::Ribbon, traffic::widest_body};
+        use crate::{network::Routing, routes::Ribbon, traffic::bodies};
         let Some(field) = self.relief.as_ref() else {
             return Ok(());
         };
         let snapshot = self.snapshot();
-        let body = |ribbon| DVec2::splat(widest_body(ribbon));
         let roads = (snapshot.graph()?.legs()).map(|[a, b]| {
             let (a, b) = (a.at, b.at);
-            [a, b, body(snapshot.ribbon(a, b))]
+            [a, b].map(|p| (p, snapshot.ribbon(a, b)))
         });
         // A door approach is never a ribbon leg.
-        let paths = (snapshot.paths.values().flatten())
-            .flat_map(|path| path.windows(2).map(|w| [w[0], w[1], body(Ribbon::Graded)]));
-        for [a, b, body] in roads.chain(paths).filter(|[a, b, _]| a != b) {
-            let near = format!("the leg [{:.1},{:.1}]-[{:.1},{:.1}]", a.x, a.y, b.x, b.y);
-            if field
-                .wet_uncarried(a, b, body)
-                .map_err(|e| format!("{near}: {e}"))?
-            {
-                return Err(format!("{near}: walking footprint crosses water"));
+        let paths = (snapshot.paths.values().flatten()).flat_map(|path| {
+            path.windows(2)
+                .map(|w| [w[0], w[1]].map(|p| (p, Ribbon::Graded)))
+        });
+        for [(a, ribbon), (b, _)] in roads.chain(paths).filter(|[a, b]| a.0 != b.0) {
+            for width in bodies(ribbon) {
+                let near = format!(
+                    "the leg [{:.1},{:.1}]-[{:.1},{:.1}] for a {width:.2} m body",
+                    a.x, a.y, b.x, b.y
+                );
+                if field
+                    .wet_uncarried(a, b, DVec2::splat(width))
+                    .map_err(|e| format!("{near}: {e}"))?
+                {
+                    return Err(format!("{near}: walking footprint crosses water"));
+                }
             }
         }
         Ok(())
