@@ -69,9 +69,10 @@ impl Water {
             water.speed += c.length();
         }
         // Each face joins the cell of its first corner, whole, so the boxes
-        // enclose every moving face without padding.
+        // enclose every moving face without padding. Water set aside until
+        // the page closes counts the same as water already in its run.
         let mut cells = BTreeMap::<[i64; 2], [glam::DVec3; 2]>::new();
-        for face in indices.as_chunks::<3>().0 {
+        for face in [indices, &mesh.wet].map(|s| s.as_chunks::<3>().0).concat() {
             let corners = face.map(|i| &vertices[i as usize]);
             if !corners
                 .iter()
@@ -1020,13 +1021,17 @@ impl Renderer {
     ) -> Result<(Vec<Page>, StaticUpload), String> {
         let mut pages = Vec::with_capacity(2);
         let mut upload = StaticUpload::default();
-        if !meshes.terrain.indices.is_empty() {
+        // Pending water is drawn too, even on a page with nothing else.
+        if !meshes.terrain.indices.is_empty() || !meshes.terrain.wet.is_empty() {
             let page = self.page(meshes.terrain)?;
             upload.terrain_bytes = page.bytes();
             pages.push(page);
         }
         // A page of part instances alone still draws them.
-        if !meshes.sites.indices.is_empty() || !meshes.sites.blocks.placed.is_empty() {
+        if !meshes.sites.indices.is_empty()
+            || !meshes.sites.wet.is_empty()
+            || !meshes.sites.blocks.placed.is_empty()
+        {
             let page = self.indexed_page(meshes.sites, meshes.roofs)?;
             upload.site_bytes = page.bytes();
             upload.site_pages = 1;

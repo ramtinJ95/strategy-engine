@@ -562,7 +562,9 @@ impl Model {
                 STONE,
             );
         }
-        self.block(c + Vec3::Y, Vec3::new(0.48, 1., 0.48), STONE);
+        // The column stands on the floor, through the water.
+        let column = Vec3::new(0.48, 1.5 - FLOOR, 0.48);
+        self.block(c + Vec3::Y * (FLOOR + 1.5) * 0.5, column, STONE);
         self.block(c + Vec3::Y * 1.5, Vec3::new(0.82, 0.18, 0.82), STONE);
     }
 }

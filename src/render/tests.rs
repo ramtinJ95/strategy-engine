@@ -849,9 +849,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
     session
         .execute(serde_json::from_str(include_str!("../../scenes/readiness.jsonl").trim()).unwrap())
         .unwrap();
-    // As a page holds it, with the water run closed.
-    let mut mesh = Mesh::ground(&session.world, false);
-    mesh.close_water();
+    let mesh = Mesh::ground(&session.world, false);
     let water = buffers::Water::of(&mesh);
     let heights = session.world.height_bounds();
     let view = |target| {
@@ -891,8 +889,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
     }
     .build()
     .unwrap();
-    let mut mesh = Mesh::ground(&world, false);
-    mesh.close_water();
+    let mesh = Mesh::ground(&world, false);
     let water = buffers::Water::of(&mesh);
     let close = Camera {
         target: [54.845768, 1.8888321],
