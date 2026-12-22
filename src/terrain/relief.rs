@@ -431,6 +431,25 @@ impl Lattice {
         (self.heights[i], self.water.as_ref().map(|w| w[i]))
     }
 
+    /// The first lattice point and the points per row, halo included.
+    pub(crate) fn extent(&self) -> (DVec2, usize) {
+        (self.origin, self.stride)
+    }
+
+    /// Steepest rise per metre at a lattice point, by central differences
+    /// (one-sided on the lattice's outer edge).
+    pub(crate) fn slope(&self, p: DVec2) -> f64 {
+        let inside = |q: DVec2| {
+            let q = q - self.origin;
+            q.min_element() >= 0. && q.max_element() < self.stride as f64
+        };
+        let rise = |d: DVec2| {
+            let [a, b] = [p + d, p - d].map(|q| if inside(q) { q } else { p });
+            f64::from(self.sample(a).0 - self.sample(b).0) / (a - b).length().max(1.)
+        };
+        DVec2::new(rise(DVec2::X), rise(DVec2::Y)).length()
+    }
+
     pub(crate) fn floor(&self) -> f32 {
         self.tiles
             .iter()
@@ -739,6 +758,12 @@ impl Lattice {
 }
 
 impl Field {
+    /// The soak the drainage graph subtracted from rain near `p`, once the
+    /// river has been solved on this land.
+    pub(crate) fn soak_mm(&self, p: DVec2) -> Option<u16> {
+        self.base.as_ref()?.drainage.soak_mm(p)
+    }
+
     pub(crate) fn grade(&mut self, bench: Bench) -> Result<(), String> {
         if !bench.fits(self.plan) || !self.fills.is_empty() {
             return Err(

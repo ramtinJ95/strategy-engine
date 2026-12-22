@@ -592,6 +592,30 @@ fn sweep(
 }
 
 #[test]
+fn neighbouring_regions_agree_on_slope_and_water_along_their_seam() {
+    let mut s = Package::new(RIVER).stream();
+    for line in [json!({"op":"focus","at":[0,0]}), json!({"op":"settle"})] {
+        s.execute(serde_json::from_value(line).unwrap()).unwrap();
+    }
+    let grids: Vec<_> = s.cache.owned_grids().collect();
+    let mut seams = 0;
+    for &(a, side, left) in &grids {
+        for &(b, _, right) in grids
+            .iter()
+            .filter(|g| g.0 == a + DVec2::new(side as f64, 0.))
+        {
+            for z in 0..side {
+                let p = b + DVec2::new(0., z as f64);
+                assert_eq!(left.slope(p).to_bits(), right.slope(p).to_bits(), "{p}");
+                assert_eq!(left.sample(p), right.sample(p), "{p}");
+                seams += 1;
+            }
+        }
+    }
+    assert!(seams >= 48, "{seams}");
+}
+
+#[test]
 fn cold_samples_and_vertical_casts_match_resident_bits() {
     for source in [RANGE, HIGHLANDS, RIVER] {
         let pkg = Package::new(source);

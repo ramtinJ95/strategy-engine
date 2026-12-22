@@ -1187,7 +1187,7 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         let valley = f.view.valley.clone().unwrap();
         // A held preview refuses other edits; Cancel resumes the delivery.
-        if line.contains("set_time") {
+        if line.contains("set_time") || line.contains("soak") {
             assert!(f.view.editor_error.is_some());
         }
         if line.contains("Cancel") {
@@ -1199,7 +1199,8 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
             refused = Some(valley.clone());
         }
         if f.view.png_base64.is_some() {
-            shots.push((valley, f.traffic.map(|t| t.tick)));
+            let heatmap = serde_json::to_value(&f.view.heatmap).unwrap();
+            shots.push((valley, f.traffic.map(|t| t.tick), heatmap));
         }
     }
     let refused = refused.expect("a refused valley edit");
@@ -1210,7 +1211,7 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     assert_eq!(refused["land"]["relief"]["half_pass"], 10);
     let seed = |shot: usize| shots[shot].0["land"]["relief"]["seed"].as_u64().unwrap();
     let phase = |shot: usize| shots[shot].0["phase"].as_str().unwrap().to_owned();
-    assert_eq!(shots.len(), 6);
+    assert_eq!(shots.len(), 9);
     // Opening: the bread delivery on the recipe's land.
     assert_eq!((seed(0), phase(0)), (73, "idle".into()));
     assert!(shots[0].1.is_some());
@@ -1231,4 +1232,15 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     assert_eq!(shots[5].0["draft"]["hydrology"]["rainfall_mm_day"], 100);
     let river = |shot: usize| shots[shot].0["river_lps"].as_f64().unwrap();
     assert!(river(5) > river(4), "{} vs {}", river(5), river(4));
+    // Heatmaps lay the previewed land's fields on the ground; streamed
+    // regions keep no drainage graph, so soak was refused above.
+    for (shot, field) in [(6, "slope"), (7, "discharge"), (8, "depth")] {
+        let map = &shots[shot].2;
+        assert_eq!(
+            (phase(shot).as_str(), map["field"].as_str()),
+            ("preview", Some(field))
+        );
+        assert!(map["max"].as_f64() > map["min"].as_f64(), "{map}");
+    }
+    assert!(shots[7].2["max"].as_f64().unwrap() >= river(5));
 }

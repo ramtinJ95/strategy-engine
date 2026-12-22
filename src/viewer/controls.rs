@@ -21,6 +21,9 @@ pub enum Control {
     Cutaway { id: Option<String> },
     /// Centre the shown scene's camera on one loaded site.
     Focus { id: String },
+    /// Lay one land field on the ground as a colour ramp, or none with
+    /// null. Presentation only, so it is allowed while an edit is held.
+    Heatmap { field: Option<String> },
 }
 
 /// A camera move a control asks of the scene that shows it. Each scene
@@ -53,11 +56,15 @@ pub(super) trait Stage {
     fn set_selected(&mut self, id: Option<String>);
     fn set_cutaway(&mut self, id: Option<String>);
     fn report(&mut self, error: Option<String>);
+    /// The shown land, the preview's while one is held.
+    fn land(&self) -> super::heatmap::Land<'_>;
+    fn heatmap(&self) -> Option<&str>;
+    fn set_heatmap(&mut self, field: Option<String>);
 }
 
 /// The single handler. A refusal leaves the stage unchanged.
 pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Look>, String> {
-    if stage.busy() {
+    if stage.busy() && !matches!(control, Control::Heatmap { .. }) {
         return Err("finish the current edit first".into());
     }
     match control {
@@ -86,6 +93,12 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
                 target: site.center.as_vec2().to_array(),
                 elevation: stage.elevation(&id),
             }));
+        }
+        Control::Heatmap { field } => {
+            if let Some(id) = &field {
+                stage.land().check(id)?;
+            }
+            stage.set_heatmap(field);
         }
     }
     Ok(None)
@@ -135,6 +148,28 @@ pub(super) fn roof_button(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Co
     };
     ui.button(label).clicked().then(|| Control::Cutaway {
         id: (!lifted).then(|| id.to_owned()),
+    })
+}
+
+/// Choose the land field laid on the ground, or none.
+pub(super) fn heatmap_row(ui: &mut Ui, stage: &dyn Stage) -> Option<Control> {
+    let shown = stage.heatmap();
+    let mut chosen = shown;
+    let label = |id| {
+        super::heatmap::choices()
+            .find(|c| Some(c.0) == id)
+            .map_or("None", |c| c.1)
+    };
+    egui::ComboBox::from_label("Heatmap")
+        .selected_text(label(shown))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut chosen, None, "None");
+            for (id, name) in super::heatmap::choices() {
+                ui.selectable_value(&mut chosen, Some(id), name);
+            }
+        });
+    (chosen != shown).then(|| Control::Heatmap {
+        field: chosen.map(str::to_owned),
     })
 }
 

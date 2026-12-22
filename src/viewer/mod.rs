@@ -5,6 +5,7 @@ pub use controls::Control;
 use controls::Stage;
 pub mod drive;
 mod editor;
+mod heatmap;
 mod navigation;
 mod playback;
 mod probe;
@@ -731,6 +732,7 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         ui.colored_label(MUTED, "Select a site to inspect it.");
     }
     control = controls::lower_other_roof(ui, editor).or(control);
+    control = controls::heatmap_row(ui, editor).or(control);
     if let Some(control) = control
         && let Some(look) = controls::run(editor, control)
     {
@@ -908,6 +910,9 @@ fn overlay(
     playback: &Playback,
 ) {
     let painter = ui.painter_at(rect);
+    if let Some(id) = &editor.heatmap {
+        editor.land().paint(&painter, rect, camera, id);
+    }
     let project = |point| {
         let p = camera.project(point);
         rect.min

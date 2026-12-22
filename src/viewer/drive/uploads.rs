@@ -68,7 +68,7 @@ fn profile_uploads_separate_initial_geometry_and_cached_ui() {
     for (scene, initial, ui) in [
         // Fitted openings and chimneys upload one part instance each.
         ("town", 5_282_896, 91_420), // 88+1534712+3748096; 3066 vertices, 9093 indices
-        ("supply", 221_496, 77_360), // 7032+50408+164056; 2512 vertices, 6780 indices
+        ("supply", 221_496, 77_564), // 7032+50408+164056; 2512 vertices, 6780 indices
     ] {
         let mut d = driver(Path::new(&format!("scenes/{scene}.jsonl")));
         assert_eq!(
