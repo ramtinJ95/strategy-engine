@@ -124,6 +124,7 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
         road_ids: vec!["pass".into(), "west".into()],
         paths: map.paths.values().flatten().map(|r| r.to_vec()).collect(),
         bounds: [0., 0.],
+        plot: 5.,
         revision: 0,
         scene: Vec::new(),
         land: None,

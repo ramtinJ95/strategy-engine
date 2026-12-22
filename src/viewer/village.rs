@@ -50,6 +50,7 @@ pub(super) fn recipe(
             };
             let (trees, rocks) = recipe.landscape.scenery_limits();
             ui.add(egui::Slider::new(&mut recipe.homes, 0..=4).text(homes));
+            ui.add(egui::Slider::new(&mut recipe.wings, 0..=4).text("Wings"));
             ui.add(egui::Slider::new(&mut recipe.trees, 0..=trees).text("Trees"));
             ui.add(egui::Slider::new(&mut recipe.rocks, 0..=rocks).text("Rocks"));
             if matches!(recipe.landscape, Landscape::Town | Landscape::Highlands) {

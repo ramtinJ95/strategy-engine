@@ -2,7 +2,7 @@
 mod yard;
 use super::{
     Model, Paint, STONE, Site, TIMBER, finish,
-    house::{RoofFrame, bays},
+    house::{RoofFrame, bays, clear},
 };
 use glam::Vec3;
 use std::f32::consts::PI;
@@ -76,7 +76,14 @@ impl Model {
         }
     }
 
-    pub(super) fn loft_bays(&mut self, n: Vec3, length: f32, depth: f32, site: &Site) {
+    pub(super) fn loft_bays(
+        &mut self,
+        n: Vec3,
+        length: f32,
+        depth: f32,
+        site: &Site,
+        joins: &[[f32; 2]],
+    ) {
         let t = UP.cross(n);
         let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
         let base = n * (depth * 0.5);
@@ -87,10 +94,30 @@ impl Model {
         } else {
             2.53
         };
-        self.block(base + UP * sill, size(length + 0.22, 0.2, 0.24), TIMBER);
         let count = bays(length);
         let bay = length / count as f32;
-        for i in 0..count {
+        let open = |i| clear(joins, i, count, length);
+        if joins.is_empty() {
+            self.block(base + UP * sill, size(length + 0.22, 0.2, 0.24), TIMBER);
+        } else {
+            // The sill runs along each stretch of clear bays, past the
+            // wall's corners as on an unjoined wall.
+            let mut i = 0;
+            while i < count {
+                let start = i;
+                while i < count && open(i) {
+                    i += 1;
+                }
+                if i > start {
+                    let lo = start as f32 * bay - length * 0.5 - if start == 0 { 0.11 } else { 0. };
+                    let hi = i as f32 * bay - length * 0.5 + if i == count { 0.11 } else { 0. };
+                    let mid = base + t * ((lo + hi) * 0.5) + UP * sill;
+                    self.block(mid, size(hi - lo, 0.2, 0.24), TIMBER);
+                }
+                i += 1;
+            }
+        }
+        for i in (0..count).filter(|&i| open(i)) {
             let mid = base + t * ((i as f32 + 0.5) * bay - length * 0.5);
             let edge = t * (bay * 0.5 - 0.05);
             let lo = mid + UP * sill;

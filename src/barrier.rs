@@ -8,6 +8,10 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 /// The kit a line uses when its command names none.
 pub(crate) const DEFAULT_KIT: &str = "stone";
+/// The longest panel, tower or opening of a wall line. Streamed regions
+/// read back wall pieces as plots; they keep the 5 m plot they had before
+/// buildings could grow wings.
+const MAX_PIECE: f64 = 5.;
 
 pub(crate) fn default_kit() -> String {
     DEFAULT_KIT.into()
@@ -348,11 +352,10 @@ impl Kit {
         }
         if [f64::from(long), self.tower.size, width]
             .into_iter()
-            .any(|metres| metres > crate::MAX_BAKED_PARCEL)
+            .any(|metres| metres > MAX_PIECE)
         {
             return Err(format!(
-                "panels, towers and openings must be at most {} m long, the largest plot a streamed region reads back",
-                crate::MAX_BAKED_PARCEL
+                "panels, towers and openings must be at most {MAX_PIECE} m long"
             ));
         }
         // Joints along a line stay on the grid when halves of these are added.
