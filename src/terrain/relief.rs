@@ -916,10 +916,10 @@ impl Field {
                 return Err("native road crosses a retained side".into());
             }
         }
-        // A deck carries its stretch of the ribbon; only the rest lies on
-        // the ground. The same edge has two heights. Pick the cell before
-        // sampling its corners, so a wall never turns into a ramp.
-        let mut emit = emit;
+        // A deck carries its stretch of the ribbon, and its boards are the
+        // road there; only the rest is painted on the ground. The same edge
+        // has two heights. Pick the cell before sampling its corners, so a
+        // wall never turns into a ramp.
         let pieces: Vec<_> = points
             .array_windows()
             .flat_map(|&[a, b]| self.grounded(a, b, size))
@@ -928,14 +928,9 @@ impl Field {
             &pieces,
             width,
             |p| Some(self.cell(p, Fill::at_cell(&self.fills, p))),
-            &mut emit,
-        )?;
-        for &[a, b] in points.array_windows() {
-            for (deck, ends) in self.rides(a, b, size) {
-                deck.paint_top(a, b, ends, width, &mut emit);
-            }
-        }
-        Ok(())
+            emit,
+        )
+        .map_err(Into::into)
     }
 
     /// The height profile of a walk over relief by a body of footprint

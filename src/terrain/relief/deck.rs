@@ -80,6 +80,14 @@ pub(crate) struct Kit {
     landing_step: f64,
     /// The road kinds this deck may carry.
     loads: Vec<Load>,
+    /// The look alone. Pitch of the deck boards along the road (0: one
+    /// slab), height of the kerb rail (0: none) and spacing of its posts,
+    /// and spacing of the bents that stand on the bed under a long deck
+    /// (0: none).
+    pub board: f64,
+    pub rail_height: f64,
+    pub post_spacing: f64,
+    pub bent_spacing: f64,
     palette: Palette,
 }
 
@@ -112,6 +120,10 @@ fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
             || kit.landing_step.is_nan()
             || kit.landing_step < 0.
             || kit.loads.is_empty()
+            || [kit.board, kit.rail_height, kit.bent_spacing]
+                .iter()
+                .any(|v| v.is_nan() || *v < 0.)
+            || (kit.rail_height > 0. && (kit.post_spacing.is_nan() || kit.post_spacing <= 0.))
         {
             return Err(format!("crossing kit {name} has an impossible dimension"));
         }
@@ -294,24 +306,6 @@ impl Deck {
             .chain(inner)
             .chain([at(t1, s1)])
             .collect()
-    }
-
-    /// Paint a carried ribbon of `width` on the deck's top.
-    pub(crate) fn paint_top(
-        &self,
-        a: DVec2,
-        b: DVec2,
-        ends: [(f64, f64); 2],
-        width: f64,
-        emit: &mut impl FnMut([DVec3; 3]),
-    ) {
-        let side = (b - a).normalize().perp() * (width * 0.5);
-        let side = DVec3::new(side.x, 0., side.y);
-        for pair in self.walk(a, b, ends, 0.).windows(2) {
-            let [p, q] = [pair[0], pair[1]];
-            emit([p - side, q - side, q + side]);
-            emit([p - side, q + side, p + side]);
-        }
     }
 }
 

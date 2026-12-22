@@ -691,7 +691,7 @@ impl<'a> Mesh<'a> {
                 .wear
                 .map(|_| super::wear::level(scene.world, crate::terrain::GROUND).unwrap());
             for deck in field.decks.iter() {
-                self.deck(deck);
+                self.deck(deck, field);
             }
         }
         for (id, lines) in lifted {
@@ -1401,37 +1401,95 @@ impl<'a> Mesh<'a> {
         self.block_faces(center, x, y, z, paint);
     }
 
-    // A deck from its kit: planking at the deck's own top, a stringer
-    // under each edge and a seat across each end where it meets the bank.
-    fn deck(&mut self, deck: &crate::terrain::Deck) {
+    // A deck from its kit: boards at the deck's own top over a stringer
+    // under each edge, a kerb rail on posts, bents standing on the bed
+    // under a long span, and a seat across each end where it meets the
+    // bank. Every dimension comes from the kit.
+    fn deck(&mut self, deck: &crate::terrain::Deck, field: &crate::terrain::Field) {
         let kit = deck.kit();
         let thick = kit.deck_thickness as f32;
         let half = deck.half as f32;
-        let tops: Vec<Vec3> = deck.samples().map(|p| p.as_vec3()).collect();
-        let along = (tops[tops.len() - 1] - tops[0]).with_y(0.).normalize();
+        let length = deck.len();
+        let flat = (deck.b - deck.a) / length;
+        let along = Vec3::new(flat.x as f32, 0., flat.y as f32);
         let across = Vec3::new(-along.z, 0., along.x);
-        // Planks and stringers share the kit's deck thickness, the depth
+        let at = |s: f64| {
+            let p = deck.a + flat * s;
+            Vec3::new(p.x as f32, deck.top(s) as f32, p.y as f32)
+        };
+        // Spread `spacing` evenly over the deck: the stations of n + 1
+        // marks, both ends included.
+        let marks = |spacing: f64| {
+            let n = (length / spacing).ceil().max(1.) as usize;
+            (0..=n).map(move |k| length * k as f64 / n as f64)
+        };
+        // Boards and stringers share the kit's deck thickness, the depth
         // the design keeps clear of the water.
         let [plank, stringer] = [thick * 0.3, thick * 0.7];
         let [plank_mid, stringer_mid] = [plank * 0.5, plank + stringer * 0.5].map(|d| Vec3::Y * d);
-        for pair in tops.windows(2) {
-            let [p, q] = [pair[0], pair[1]];
-            self.beam(
-                Vec3::ZERO,
-                p - plank_mid,
-                q - plank_mid,
-                [2. * half, plank],
-                kit.deck_paint(),
-            );
-            for side in [-1., 1.] {
-                let edge = across * (side * (half - 0.15));
+        let tops: Vec<Vec3> = deck.samples().map(|p| p.as_vec3()).collect();
+        if kit.board > 0. {
+            // Each board stops short of the next; weathering varies its tone.
+            let stations: Vec<f64> = marks(kit.board).collect();
+            for (k, pair) in stations.windows(2).enumerate() {
+                let [r, g, b, finish] = kit.deck_paint();
+                let shade = |c: u8| c.saturating_add_signed(((k * 7) % 5) as i8 * 3 - 6);
+                let gap = (pair[1] - pair[0]) * 0.1;
                 self.beam(
                     Vec3::ZERO,
-                    p + edge - stringer_mid,
-                    q + edge - stringer_mid,
-                    [0.2, stringer],
-                    kit.beam_paint(),
+                    at(pair[0]) - plank_mid,
+                    at(pair[1] - gap) - plank_mid,
+                    [2. * half, plank],
+                    [shade(r), shade(g), shade(b), finish],
                 );
+            }
+        } else {
+            for pair in tops.windows(2) {
+                let [p, q] = [pair[0], pair[1]].map(|t| t - plank_mid);
+                self.beam(Vec3::ZERO, p, q, [2. * half, plank], kit.deck_paint());
+            }
+        }
+        for pair in tops.windows(2) {
+            for side in [-1., 1.] {
+                let edge = across * (side * (half - 0.15)) - stringer_mid;
+                let [p, q] = [pair[0], pair[1]].map(|t| t + edge);
+                self.beam(Vec3::ZERO, p, q, [0.2, stringer], kit.beam_paint());
+            }
+        }
+        if kit.rail_height > 0. {
+            let rise = kit.rail_height as f32;
+            let posts: Vec<f64> = marks(kit.post_spacing).collect();
+            for side in [-1., 1.] {
+                let edge = across * (side * (half - 0.06));
+                for &s in &posts {
+                    let foot = at(s) + edge;
+                    let up = Vec3::Y * (rise * 0.5);
+                    let [x, z] = [along, across].map(|v| v * 0.06);
+                    self.oriented_block(foot + up, x, up, z, kit.beam_paint());
+                }
+                for pair in posts.windows(2) {
+                    let [p, q] = [pair[0], pair[1]].map(|s| at(s) + edge + Vec3::Y * (rise - 0.05));
+                    self.beam(Vec3::ZERO, p, q, [0.1, 0.1], kit.beam_paint());
+                }
+            }
+        }
+        if kit.bent_spacing > 0. {
+            let bents: Vec<f64> = marks(kit.bent_spacing).collect();
+            for &s in &bents[1..bents.len() - 1] {
+                let p = deck.a + flat * s;
+                let cap = at(s) - Vec3::Y * (thick + 0.1);
+                let bed = field.height(p) as f32 - 0.2;
+                if cap.y - bed < 0.5 {
+                    continue;
+                }
+                let [x, y] = [along * 0.12, Vec3::Y * 0.1];
+                self.oriented_block(cap, x, y, across * half, kit.beam_paint());
+                for side in [-1., 1.] {
+                    let top = cap + across * (side * (half - 0.15)) - Vec3::Y * 0.1;
+                    let mid = Vec3::Y * ((top.y - bed) * 0.5);
+                    let post = top - mid;
+                    self.oriented_block(post, along * 0.1, mid, across * 0.1, kit.beam_paint());
+                }
             }
         }
         let seat = kit.seat as f32 * 0.5;
