@@ -390,6 +390,16 @@ mod tests {
         ] {
             assert!(!parts.prims(parts.id(name)).is_empty(), "{name}");
         }
+        // A valid kit but for the drum's turn.
+        let turned = |turn: &str| {
+            let block =
+                r#"{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "placed"}"#;
+            let drum = r#"{"segments": 4, "rings": [[-1, 1, 0], [1, 1, 0]], "caps": true"#;
+            format!(
+                r#"{{"block": [{block}], "p": [{{"drum": {drum}, "turn": {turn}}}, "finish": "oak"}}]}}"#
+            )
+        };
+        assert!(Parts::load(&turned("0.5")).is_ok());
         for bad in [
             r#"{"p": []}"#,
             r#"{"p": [{"box": [[[0,0],[0,0],[0,0]],[[0,0],[1,0],[1,0]]], "finish": "frame"}]}"#,
@@ -397,7 +407,7 @@ mod tests {
             r#"{"p": [{"arch": {"rise": 0.3, "segments": 4, "inner": 0.1, "outer": 0.05, "depth": 0.1}, "finish": "frame"}]}"#,
             r#"{"p": [{"drum": {"segments": 2, "rings": [[-1, 1, 0], [1, 1, 0]], "caps": false}, "finish": "oak"}]}"#,
             r#"{"p": [{"drum": {"segments": 8, "rings": [[-1, 0, 0], [1, 0, 0]], "caps": true}, "finish": "oak"}]}"#,
-            r#"{"p": [{"drum": {"segments": 4, "rings": [[-1, 1, 0], [1, 1, 0]], "caps": true, "turn": 1e38}, "finish": "oak"}]}"#,
+            &turned("1e38"),
             r#"{"block": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0.1]]], "finish": "placed"}]}"#,
             r#"{"p": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "placed"}]}"#,
         ] {

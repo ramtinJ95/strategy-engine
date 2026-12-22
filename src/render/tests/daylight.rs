@@ -602,20 +602,20 @@ fn daylight_low_sun_contacts() {
             .sweep_cast(Cast::segment(a.as_dvec3(), b.as_dvec3(), DVec3::ZERO))
             .map(|(_, hit)| hit)
     };
-    // Yard props cast shadows but are not picked: a foot sample their
-    // boxes shade is blocked, and must read dark like any other.
-    let props = crate::dressing::resident(&world.snapshot());
+    // Yard props cast shadows but are not picked. Expand each into the
+    // pieces the renderer draws: a foot sample they shade is blocked, and
+    // must read dark like any other.
+    let mut props = crate::geometry::Model::default();
+    let kit = crate::kit::kit().unwrap();
+    for p in crate::dressing::resident(&world.snapshot()) {
+        props.place(kit, p.part, (p.center, p.units, p.half), [[0; 4]; 2]);
+    }
     let shaded = |p: Vec3, sun: Vec3| {
-        props.iter().any(|b| {
-            let (mut near, mut far) = (0f32, f32::MAX);
-            for (axis, half) in b.units.iter().zip(b.half.to_array()) {
-                let (o, d) = ((p - b.center).dot(*axis), sun.dot(*axis));
-                let [t0, t1] = [(-half - o) / d, (half - o) / d];
-                near = near.max(t0.min(t1));
-                far = far.min(t0.max(t1));
-            }
-            near <= far
-        })
+        let ray = Cast::segment(p.as_dvec3(), (p + sun * 300.).as_dvec3(), DVec3::ZERO);
+        props
+            .pieces
+            .iter()
+            .any(|(shape, _)| ray.contact(*shape).is_some())
     };
     // Both ends of the clamped hour have the same direction. Sample
     // at maximum key on each plateau; azimuth labels rounded to degrees.
@@ -660,7 +660,7 @@ fn daylight_low_sun_contacts() {
             (30, 0) => (624, limits([0, 0, 68]), 403, [15, 27, 42], [22, 104, 223]),
             (15, 0) => (232, limits([0, 0, 0]), 57, [19, 19, 0], [0, 122, 263]),
             (8, 0) => (72, limits([0, 0, 0]), 0, [0, 0, 0], [0, 160, 320]),
-            (15, -30) => (304, limits([20, 28, 34]), 2560, [6, 0, 27], [0, 11, 0]),
+            (15, -30) => (304, limits([20, 28, 34]), 2554, [6, 0, 27], [0, 11, 0]),
             (15, -82) => (1196, limits([3, 6, 12]), 2560, [0, 0, 0], [0, 0, 0]),
             _ => unreachable!(),
         };
