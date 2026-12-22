@@ -686,11 +686,16 @@ impl<'a> Mesh<'a> {
             }
         }
         // Decks belong to the ground level and wear with it.
-        if let Some(field) = &scene.world.relief {
+        if scene.world.relief.is_some() {
             self.wear = self
                 .wear
                 .map(|_| super::wear::level(scene.world, crate::terrain::GROUND).unwrap());
+        }
+        if let Some(field) = &scene.world.relief
+            && !field.decks.is_empty()
+        {
             // A deck's sides stay open wherever an admitted leg meets them.
+            // Only a decked world is admitted with its graph.
             let legs: Vec<_> = (scene.walked_legs())
                 .expect("a decked world was admitted with its graph")
                 .into_iter()
