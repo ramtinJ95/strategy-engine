@@ -999,6 +999,17 @@ fn joined_wings_stand_outside_the_body_under_its_eaves() {
     for (x, z) in [(3., 0.26), (-2.26, -2.)] {
         assert!(cover(x, z).unwrap().position[1] > wall);
     }
+    // The door stands in the middle of the body's front wall, 1.5 m east
+    // of the parcel's centre: a walker from the lane goes straight in.
+    let mut open = World::default();
+    let mut home = site.clone();
+    home.door_angle = Some(90.);
+    open.place("range".into(), home).unwrap();
+    let lane = vec![[-8., -8.].into(), [8., -8.].into()];
+    open.place_road("lane".into(), None, lane, None).unwrap();
+    assert!(open.doorway("range", 0.6, 1.8).unwrap().hit.is_none());
+    let trip = Motion::forecast(&open, Route::Path("range".into()), 3., 0.6, 1.8).unwrap();
+    assert_eq!(trip.status, MotionStatus::Arrived);
     // A wing keeps its own gable whatever roof the body rolls: its ridge
     // runs out to the far end.
     let (eave, rise) = site.construction.unwrap().wings[0].walls(&site.body());
@@ -1048,6 +1059,13 @@ fn joined_wings_stand_outside_the_body_under_its_eaves() {
     for (offset, ok) in [(1.25, true), (-1.25, false)] {
         let right = wing(Flank::Right, offset, 2.5, 3.);
         assert_eq!(fits(&plain, c, &[back, right]), ok, "{offset}");
+    }
+    // Nor may a wing stand where a watermill's wheel turns.
+    let mut mill = plain.clone();
+    kit.roll(&mut mill, Archetype::Watermill, 73);
+    let m = mill.construction.unwrap();
+    for (side, ok) in [(Flank::Right, false), (Flank::Left, true)] {
+        assert_eq!(fits(&mill, m, &[wing(side, 0., 2.5, 3.)]), ok, "{side:?}");
     }
     // A steep body's eave falls onto a wing ridge set by the default 0.3 m
     // drop. The last two cross between any two points a fixed-step sampler

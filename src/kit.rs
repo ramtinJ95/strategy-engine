@@ -595,6 +595,9 @@ impl BuildingKit {
         if !c.wings.is_empty() && !crate::geometry::wing_clears(&parcel, self) {
             return Err("a wing's roof must stay under the body's eaves".into());
         }
+        if !c.wings.is_empty() && !crate::geometry::wing_room(&parcel, self) {
+            return Err("a wing may not stand on what the building builds outside its body".into());
+        }
         Ok(())
     }
 

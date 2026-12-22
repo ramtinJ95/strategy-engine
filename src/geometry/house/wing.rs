@@ -3,11 +3,18 @@
 //! and shared window parts. Nothing of a wing crosses the body's walls.
 use super::{Facade, Panel, RoofFrame, THICKNESS, UP, body_roof};
 use crate::geometry::{Model, Paint, Shape, TIMBER, Vec3};
-use crate::kit::BuildingKit;
-use crate::{Bay, Construction, Site};
+use crate::kit::{BuildingKit, Wing};
+use crate::spatial::Bounds;
+use crate::{Bay, Construction, Part, Site};
+use glam::Vec3Swizzles;
 
 /// Half the facade's 13 cm corner post, which must stay behind the join.
 const POST: f32 = 0.065;
+
+/// How far the dressing of the body's walls laps out past them: plinths,
+/// foundation, window trim and loft brackets, which a wing covers. What
+/// reaches further, a wheel, a canopy or a landing, it may not.
+const LAP: f64 = 0.2;
 
 /// A wing in the body's frame: its centre on the floor, the outward unit
 /// normal of the body wall it joins and the unit vector along that wall,
@@ -29,12 +36,12 @@ pub(super) struct WingFrame {
 }
 
 impl WingFrame {
-    /// The wings of a fitted `body` in the model's frame.
-    pub(super) fn all(body: &Site, kit: &BuildingKit) -> Vec<Self> {
+    /// The `wings` against a fitted `body` in the model's frame.
+    pub(super) fn all(body: &Site, wings: &[Wing], kit: &BuildingKit) -> Vec<Self> {
         let (Some(k), Some(door)) = (body.construction, body.door) else {
             return Vec::new();
         };
-        (k.wings.iter())
+        (wings.iter())
             .map(|&wing| {
                 let n = wing.side().normal(door);
                 let out = Vec3::new(n.x as f32, 0., n.y as f32);
@@ -57,6 +64,18 @@ impl WingFrame {
                 }
             })
             .collect()
+    }
+
+    /// The ground the wing stands on, in plan, for a body centred at
+    /// `at`.
+    fn plan(&self, at: glam::DVec2) -> Bounds {
+        let center = at + self.center.xz().as_dvec2();
+        let half = (self.along.abs() * self.width + self.out.abs() * self.depth) * 0.5;
+        let half = half.xz().as_dvec2();
+        Bounds {
+            min: center - half,
+            max: center + half,
+        }
     }
 
     /// The wing's roof, its ridge running away from the body. It has no
@@ -138,7 +157,8 @@ pub(crate) fn wing_clears(site: &Site, kit: &BuildingKit) -> bool {
         &body_roof(&body, kit, Vec3::ZERO, front, TIMBER),
         body.landmark,
     );
-    let wings: Vec<_> = (WingFrame::all(&body, kit).iter())
+    let joined = site.construction.map(|c| c.wings).unwrap_or_default();
+    let wings: Vec<_> = (WingFrame::all(&body, &joined, kit).iter())
         .map(|w| roof(&w.roof(TIMBER), None))
         .collect();
     wings.iter().enumerate().all(|(i, wing)| {
@@ -221,4 +241,26 @@ fn crossing(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Option<f32> {
     let s = (e.x * q.z - e.z * q.x) / det;
     let t = (e.x * r.z - e.z * r.x) / det;
     ((0. ..=1.).contains(&s) && (0. ..=1.).contains(&t)).then_some(s)
+}
+
+/// Whether a fitted site's wings keep off everything its body builds or
+/// reserves outside its own walls: a wheel and its reach, a canopy, a
+/// landing. The body is built alone, as `house` builds it; its roof,
+/// which the wings stand under, is left to [`wing_clears`].
+pub(crate) fn wing_room(site: &Site, kit: &BuildingKit) -> bool {
+    let body = site.body();
+    let mut m = Model::default();
+    m.house(&body, TIMBER, TIMBER, kit);
+    let taken: Vec<_> = (m.outside(body.parcel(LAP), &[Part::Roof, Part::Door]))
+        .map(|[lo, hi]| Bounds {
+            min: lo.xz(),
+            max: hi.xz(),
+        })
+        .chain([body.padded(0.)])
+        .collect();
+    let joined = site.construction.map(|c| c.wings).unwrap_or_default();
+    // A wing touches the body along its join; only a true overlap counts.
+    (WingFrame::all(&body, &joined, kit).iter())
+        .map(|w| w.plan(body.center).expanded(-0.01))
+        .all(|strip| taken.iter().all(|&t| !t.overlaps(strip)))
 }

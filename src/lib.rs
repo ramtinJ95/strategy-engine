@@ -532,8 +532,9 @@ impl Site {
     }
 
     /// The main body of a building with wings: the parcel less the strip
-    /// each wing stands on. The front, and so the door, stays where the
-    /// parcel puts it. Otherwise the parcel itself.
+    /// each wing stands on, without the wings. The front stays on the
+    /// parcel's front; a side wing moves the door along it. Everything
+    /// that finds the door reads it here. Otherwise the parcel itself.
     pub(crate) fn body(&self) -> std::borrow::Cow<'_, Site> {
         let wings = self.construction.map(|c| c.wings).unwrap_or_default();
         let Some(door) = self.door.filter(|_| !wings.is_empty()) else {
@@ -545,6 +546,9 @@ impl Site {
             let out = wing.side().normal(door);
             body.center -= out * (strip * 0.5);
             body.size -= out.abs() * strip;
+        }
+        if let Some(c) = body.construction.as_mut() {
+            c.wings = Default::default();
         }
         std::borrow::Cow::Owned(body)
     }
