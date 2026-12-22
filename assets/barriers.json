@@ -11,15 +11,15 @@
       "leaf_shade": [106, 80, 56, "oak"]
     },
     "panel": { "thickness": 1.2, "length": [2, 5], "parts": {
-      "stakes": { "falls": "logs" },
-      "rails": { "on": ["stakes"], "falls": "sticks" }
+      "stakes": { "name": "stakes", "falls": "logs" },
+      "rails": { "name": "rails", "on": ["stakes"], "falls": "sticks" }
     } },
     "tower": { "size": 4.5, "top": "roofed", "parts": {
-      "stakes": { "falls": "logs" },
-      "rails": { "on": ["stakes"], "falls": "sticks" },
-      "frame": { "falls": "wreck" },
-      "breastwork": { "on": ["frame"], "falls": "logs" },
-      "roof": { "on": ["frame"], "falls": "logs" }
+      "stakes": { "name": "stakes", "falls": "logs" },
+      "rails": { "name": "rails", "on": ["stakes"], "falls": "sticks" },
+      "frame": { "name": "frame", "falls": "wreck" },
+      "breastwork": { "name": "parapet", "on": ["frame"], "falls": "logs" },
+      "roof": { "name": "roof", "on": ["frame"], "falls": "shingles" }
     }, "form": { "frame": {
       "post": 0.38, "deck": 3.5, "eave": 2.0, "roof": 1.5,
       "breastwork": [
@@ -29,13 +29,13 @@
     } } },
     "seating": { "follows": { "slope": 0.5, "bow": 0.4, "fall": 1.2 } },
     "opening": { "width": 3.5, "depth": 3, "rise": 0.4, "parts": {
-      "post_a": { "falls": "logs" },
-      "post_b": { "falls": "logs" },
-      "walk": { "on": ["post_a", "post_b"], "needs": 2, "falls": "logs" },
-      "hinge_a": { "on": ["post_a"], "falls": "sticks" },
-      "hinge_b": { "on": ["post_b"], "falls": "sticks" },
-      "leaf_a": { "on": ["hinge_a"], "falls": "boards" },
-      "leaf_b": { "on": ["hinge_b"], "falls": "boards" }
+      "post_a": { "name": "post", "end": "first", "falls": "logs" },
+      "post_b": { "name": "post", "end": "last", "falls": "logs" },
+      "walk": { "name": "wall walk", "on": ["post_a", "post_b"], "needs": 2, "falls": "logs" },
+      "hinge_a": { "name": "hinge", "end": "first", "on": ["post_a"], "falls": "sticks" },
+      "hinge_b": { "name": "hinge", "end": "last", "on": ["post_b"], "falls": "sticks" },
+      "leaf_a": { "name": "leaf", "end": "first", "on": ["hinge_a"], "falls": "boards" },
+      "leaf_b": { "name": "leaf", "end": "last", "on": ["hinge_b"], "falls": "boards" }
     }, "form": { "frame": {
       "post": 0.35, "height": 5.0, "walk": 3.7,
       "top": [
@@ -45,9 +45,10 @@
       ]
     } } },
     "rubble": {
-      "logs": { "chunk": [1.3, 0.2, 0.22], "bulk": 0.5, "most": 34, "height": 0.6, "way": 2.4, "spread": 0.9 },
-      "sticks": { "chunk": [0.9, 0.09, 0.12], "bulk": 0.5, "most": 6, "height": 0.2, "way": 9, "spread": 0.9 },
-      "boards": { "chunk": [1.3, 0.08, 0.24], "bulk": 0.8, "most": 9, "height": 0.2, "way": 9, "spread": 0.4 },
+      "logs": { "chunk": [1.3, 0.2, 0.22], "bulk": 0.5, "most": 34, "height": 0.6, "way": 2.1, "spread": 0.9 },
+      "sticks": { "chunk": [0.9, 0.09, 0.12], "bulk": 0.5, "most": 6, "height": 0.2, "way": 2.1, "spread": 0.9 },
+      "boards": { "chunk": [1.3, 0.08, 0.24], "bulk": 0.8, "most": 9, "height": 0.2, "way": 2.1, "spread": 0.9 },
+      "shingles": { "chunk": [0.7, 0.07, 0.4], "bulk": 1, "most": 50, "height": 0.6, "way": 0, "spread": 1.0 },
       "wreck": { "chunk": [1.6, 0.26, 0.28], "bulk": 0.7, "most": 40, "height": 1.3, "way": 0, "spread": 0.8 }
     },
     "section": [
@@ -74,32 +75,33 @@
       "leaf_shade": [127, 70, 37, "timber"]
     },
     "panel": { "thickness": 1.5, "length": [2, 5], "parts": {
-      "wall": { "falls": "masonry" },
-      "walk": { "on": ["wall"], "falls": "blocks" },
-      "crenels": { "on": ["walk"], "falls": "blocks" }
+      "wall": { "name": "wall", "falls": "masonry" },
+      "walk": { "name": "wall walk", "on": ["wall"], "falls": "blocks" },
+      "crenels": { "name": "battlements", "on": ["walk"], "falls": "blocks" }
     } },
     "tower": { "size": 4, "form": "masonry", "top": "roofed", "parts": {
-      "wall": { "falls": "wreck" },
-      "crenels": { "on": ["wall"], "falls": "blocks" },
-      "posts": { "on": ["wall"], "falls": "boards" },
-      "roof": { "on": ["posts"], "falls": "boards" }
+      "wall": { "name": "wall", "falls": "wreck" },
+      "crenels": { "name": "battlements", "on": ["wall"], "falls": "blocks" },
+      "posts": { "name": "roof posts", "on": ["wall"], "falls": "boards" },
+      "roof": { "name": "roof", "on": ["posts"], "falls": "tiles" }
     } },
     "seating": { "steps": { "fall": 1.2 } },
     "opening": { "width": 4, "depth": 3, "rise": 0.4, "form": "arch", "parts": {
-      "jamb_a": { "falls": "masonry" },
-      "jamb_b": { "falls": "masonry" },
-      "vault": { "on": ["jamb_a", "jamb_b"], "needs": 2, "falls": "masonry" },
-      "crenels": { "on": ["vault"], "falls": "blocks" },
-      "hinge_a": { "on": ["jamb_a"], "falls": "boards" },
-      "hinge_b": { "on": ["jamb_b"], "falls": "boards" },
-      "leaf_a": { "on": ["hinge_a"], "falls": "boards" },
-      "leaf_b": { "on": ["hinge_b"], "falls": "boards" }
+      "jamb_a": { "name": "post", "end": "first", "falls": "masonry" },
+      "jamb_b": { "name": "post", "end": "last", "falls": "masonry" },
+      "vault": { "name": "arch", "on": ["jamb_a", "jamb_b"], "needs": 2, "falls": "masonry" },
+      "crenels": { "name": "battlements", "on": ["vault"], "falls": "blocks" },
+      "hinge_a": { "name": "hinge", "end": "first", "on": ["jamb_a"], "falls": "boards" },
+      "hinge_b": { "name": "hinge", "end": "last", "on": ["jamb_b"], "falls": "boards" },
+      "leaf_a": { "name": "leaf", "end": "first", "on": ["hinge_a"], "falls": "boards" },
+      "leaf_b": { "name": "leaf", "end": "last", "on": ["hinge_b"], "falls": "boards" }
     } },
     "rubble": {
-      "masonry": { "chunk": [0.56, 0.3, 0.42], "bulk": 0.4, "most": 60, "height": 1.0, "way": 2.4, "spread": 1.1 },
-      "blocks": { "chunk": [0.46, 0.26, 0.36], "bulk": 0.6, "most": 14, "height": 0.2, "way": 9, "spread": 1.0 },
-      "boards": { "chunk": [1.2, 0.08, 0.22], "bulk": 0.8, "most": 9, "height": 0.2, "way": 9, "spread": 0.4 },
-      "wreck": { "chunk": [0.62, 0.34, 0.48], "bulk": 0.4, "most": 90, "height": 1.7, "way": 0, "spread": 1.2 }
+      "masonry": { "chunk": [0.58, 0.34, 0.44], "bulk": 0.5, "most": 110, "height": 1.6, "way": 2.1, "spread": 1.0, "ragged": 0.5 },
+      "blocks": { "chunk": [0.46, 0.28, 0.36], "bulk": 0.6, "most": 24, "height": 0.8, "way": 2.1, "spread": 1.0 },
+      "boards": { "chunk": [1.2, 0.08, 0.22], "bulk": 0.8, "most": 9, "height": 0.2, "way": 2.1, "spread": 0.9 },
+      "tiles": { "chunk": [0.55, 0.08, 0.38], "bulk": 1, "most": 70, "height": 2.6, "way": 0, "spread": 1.2 },
+      "wreck": { "chunk": [0.62, 0.38, 0.48], "bulk": 0.3, "most": 160, "height": 2.4, "way": 0, "spread": 1.2, "ragged": 0.6 }
     },
     "section": [
       { "part": "wall", "layers": [

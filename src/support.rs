@@ -44,6 +44,19 @@ struct Part {
     needs: Option<u8>,
     /// The kit's rubble it comes down as.
     falls: String,
+    /// What a player calls it.
+    name: String,
+    /// Which end of the piece it is at, where both have one.
+    #[serde(default)]
+    end: Option<End>,
+}
+
+/// An end of a piece along its line, in the direction of its axis.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum End {
+    First,
+    Last,
 }
 
 /// The named parts of one piece of a kit. A part's name is its lasting
@@ -59,6 +72,17 @@ impl Parts {
 
     pub(crate) fn falls(&self, name: &str) -> &str {
         &self.0[name].falls
+    }
+
+    /// Whether it stands on the ground by itself.
+    pub(crate) fn founded(&self, name: &str) -> bool {
+        self.0[name].on.is_empty()
+    }
+
+    /// What a player calls a part, and the end it is at.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn called(&self, name: &str) -> Option<(&str, Option<End>)> {
+        self.0.get(name).map(|part| (part.name.as_str(), part.end))
     }
 
     fn bit(&self, name: &str) -> Option<u32> {

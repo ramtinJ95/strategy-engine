@@ -988,6 +988,42 @@ fn live_walls_step_down_a_slope_and_gate_the_ramp_during_a_delivery() {
 }
 
 #[test]
+#[ignore = "a delivery through a breached wall; requires a wgpu adapter"]
+fn live_breach_opens_a_way_for_a_delivery_and_undo_mends_the_gate() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-breach.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let roads = f.view.roads.unwrap();
+        let closed = roads.gates["wall1-gate1"];
+        let broken = roads.last_break.as_ref();
+        match shot {
+            1 | 2 => assert!(!closed && broken.is_none()),
+            3 => assert_eq!(broken.unwrap().dropped.len(), 2),
+            4 => {
+                let edit = roads.last_edit.as_ref().unwrap();
+                assert!(closed && edit.stranded.is_empty());
+                assert_eq!(edit.rerouted[0].ids, [0, 1]);
+            }
+            5 => {
+                // Under way with the gate shut, on the ground of the panel.
+                let at = f.traffic.unwrap().agents[1].position.unwrap();
+                assert!(closed && (131. ..134.).contains(&at.x) && at.z.abs() < 3.);
+            }
+            6 => assert!(!closed && broken.unwrap().rerouted[0].ids == [0, 1]),
+            7 => assert!(closed && broken.is_none()),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 7);
+}
+
+#[test]
 #[ignore = "wall and gate tools by their dock labels; requires a wgpu adapter"]
 fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

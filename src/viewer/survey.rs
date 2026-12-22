@@ -273,6 +273,8 @@ pub(super) struct Survey {
     selected: Option<String>,
     refitting: bool,
     pub(super) hovered: Option<String>,
+    /// The parts of a site that the menu entry under the pointer would drop.
+    pub(super) falling: Option<(String, Vec<String>)>,
     cutaway: Option<String>,
     pub(super) effects: crate::render::Effects,
     heatmap: Option<String>,
@@ -346,6 +348,7 @@ impl Survey {
             selected: None,
             refitting: false,
             hovered: None,
+            falling: None,
             cutaway: None,
             effects: Default::default(),
             heatmap: None,

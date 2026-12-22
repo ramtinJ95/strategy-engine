@@ -130,7 +130,8 @@ fn check(
                 t.check_retained_paths(area)?;
             }
             if planned.broken.is_some() {
-                t.check_fall(site.parcel(0.))?;
+                t.check_fall(site.parcel(0.))
+                    .map_err(|e| format!("cannot break {}: {e}", planned.id))?;
             }
         }
     }

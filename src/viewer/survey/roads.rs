@@ -641,6 +641,9 @@ impl Survey {
                         self.cutaway.as_ref() == Some(id),
                         true,
                     );
+                    if let Some((_, parts)) = self.falling.as_ref().filter(|(of, _)| of == id) {
+                        super::preview::falling(p, rect, camera, model, parts);
+                    }
                 }
                 if let Some(id) = &self.hovered
                     && let Some(model) = self.live.cache.visible_model(id)
@@ -657,12 +660,9 @@ impl Survey {
                         subject = bounds;
                     }
                     let name = self.site_name(id);
-                    let status = if let Some(closed) = roads.gates.get(id) {
-                        if *closed {
-                            "Closed · Click for options"
-                        } else {
-                            "Open · Click for options"
-                        }
+                    let state = (self.live.cache.loaded_site(id)).and_then(super::barriers::state);
+                    let status = if let Some(state) = state {
+                        &format!("{state} · Click for options")
                     } else if self.is_barrier(id) {
                         "Click for options"
                     } else if self.can_move(id) {

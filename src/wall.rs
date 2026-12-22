@@ -478,7 +478,9 @@ impl World {
             });
         }
         if !damaged.is_empty() {
-            return Err("a broken piece cannot be laid again: take it down first".into());
+            return Err(format!(
+                "a piece of {wall} is broken and cannot be laid again: take it down first"
+            ));
         }
         for (name, site) in &mut pieces {
             if !site.gate() {
@@ -1067,7 +1069,7 @@ fn the_palisade_kit_lays_closes_and_fits_from_its_own_data() {
 
 #[test]
 fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
-    let fall = r#"{ "falls": "bits" }"#;
+    let fall = r#"{ "name": "part", "falls": "bits" }"#;
     let kit = |panel: &str, tower: f64, opening: &str| {
         format!(
             r#"{{"test": {{
@@ -1076,7 +1078,7 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
                   "leaf": [1,1,1,"oak"], "leaf_shade": [1,1,1,"oak"] }},
                 "panel": {panel},
                 "tower": {{ "size": {tower}, "top": "roofed", "form": {{ "frame": {{ "post": 0.4, "deck": 3, "eave": 2, "roof": 1, "breastwork": [] }} }},
-                  "parts": {{ "frame": {fall}, "breastwork": {{ "on": ["frame"], "falls": "bits" }}, "roof": {{ "on": ["frame"], "falls": "bits" }} }} }},
+                  "parts": {{ "frame": {fall}, "breastwork": {{ "name": "part", "on": ["frame"], "falls": "bits" }}, "roof": {{ "name": "part", "on": ["frame"], "falls": "bits" }} }} }},
                 "opening": {opening},
                 "rubble": {{ "bits": {{ "chunk": [0.5, 0.2, 0.2], "bulk": 1, "most": 9, "height": 0.2, "way": 9, "spread": 0 }} }},
                 "section": []
@@ -1088,8 +1090,8 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
         format!(
             r#"{{ "width": {width}, "depth": {depth}, "form": {{ "frame": {{ "post": {post}, "height": 4, "walk": {walk},
                 "top": [{{ "course": {{ "y": 0, "height": 0.24, "depth": 1.4, "paint": "timber" }} }}] }} }},
-                "parts": {{ "post_a": {fall}, "post_b": {fall}, "walk": {{ "on": ["post_a", "post_b"], "needs": 2, "falls": "bits" }},
-                  "hinge_a": {fall}, "hinge_b": {fall}, "leaf_a": {fall}, "leaf_b": {{ "on": ["hinge_b"], "falls": "bits" }} }} }}"#
+                "parts": {{ "post_a": {fall}, "post_b": {fall}, "walk": {{ "name": "part", "on": ["post_a", "post_b"], "needs": 2, "falls": "bits" }},
+                  "hinge_a": {fall}, "hinge_b": {fall}, "leaf_a": {fall}, "leaf_b": {{ "name": "part", "on": ["hinge_b"], "falls": "bits" }} }} }}"#
         )
     };
     let gate = frame(3.5, 3., 0.35, 3.);

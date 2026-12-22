@@ -39,22 +39,28 @@ fn title(id: &str) -> String {
     }
 }
 
-/// A kit part as the player reads it: the `leaf_a` of a line that runs
-/// east is its "west leaf".
-fn part_name(part: &str, axis: usize) -> String {
-    let side = |end: usize| [["west", "east"], ["north", "south"]][axis][end];
-    let (name, side) = match (part.strip_suffix("_a"), part.strip_suffix("_b")) {
-        (Some(name), _) => (name, Some(side(0))),
-        (_, Some(name)) => (name, Some(side(1))),
-        _ => (part, None),
-    };
-    let name = name.replace('_', " ");
-    side.map_or(name.clone(), |side| format!("{side} {name}"))
+fn part_list(site: &Site, parts: &[String]) -> String {
+    let names: Vec<_> = parts.iter().map(|p| site.part_called(p)).collect();
+    names.join(", ")
 }
 
-fn part_list(parts: &[String], axis: usize) -> String {
-    let names: Vec<_> = parts.iter().map(|p| part_name(p, axis)).collect();
-    names.join(", ")
+/// What a player sees of a piece: a gate's leaves, or that it is damaged.
+pub(super) fn state(site: &Site) -> Option<&'static str> {
+    Some(if site.broken.is_empty() {
+        match (site.gate(), site.gate_closed()) {
+            (true, true) => "Closed",
+            (true, false) => "Open",
+            _ => return None,
+        }
+    } else if site.standing_parts().is_empty() {
+        "In ruins"
+    } else if site.gate() && !site.can_close() {
+        "Broken open"
+    } else if site.gate_closed() {
+        "Damaged · Closed"
+    } else {
+        "Damaged"
+    })
 }
 
 fn line_name(line: &str) -> String {
@@ -106,10 +112,10 @@ impl Survey {
     /// What the last wall edit did, for the notice.
     pub(super) fn wall_outcome(&self) -> Option<String> {
         if let Some(broken) = &self.live.roads.last_break {
-            let axis = (self.live.cache.loaded_site(&broken.id)).map_or(0, Site::line_axis);
+            let site = self.live.cache.loaded_site(&broken.id)?;
             let also = match broken.dropped.as_slice() {
                 [] => String::new(),
-                dropped => format!(" · Down with it: {}", part_list(dropped, axis)),
+                dropped => format!(" · Down with it: {}", part_list(site, dropped)),
             };
             let moved: usize = broken.rerouted.iter().map(|g| g.ids.len()).sum();
             let moved = match moved {
@@ -119,7 +125,7 @@ impl Survey {
             return Some(format!(
                 "{} · {} broken{also}{moved}",
                 self.barrier_name(&broken.id),
-                title(&part_name(&broken.part, axis)),
+                title(&site.part_called(&broken.part)),
             ));
         }
         let change = self.live.roads.last_wall.as_ref()?;
@@ -148,26 +154,19 @@ impl Survey {
     /// from here, and a gate shuts and opens.
     pub(super) fn barrier_controls(&mut self, ui: &mut Ui, id: &str) {
         self.card_title(ui, self.barrier_name(id));
-        let Some(site) = self.live.cache.loaded_site(id) else {
+        let Some(site) = self.live.cache.loaded_site(id).cloned() else {
             return;
         };
         let kit = site.barrier.as_ref().map_or("", |b| b.kit.name());
         let (is_gate, closed) = (site.gate(), site.gate_closed());
         let hung = !is_gate || site.can_close();
-        let state = match (is_gate, closed, hung) {
-            (true, _, false) => " · Off its hinges",
-            (true, true, _) => " · Closed",
-            (true, false, _) => " · Open",
-            (false, ..) if !site.broken.is_empty() => " · Broken",
-            (false, ..) => "",
-        };
-        let axis = site.line_axis();
+        let state = state(&site).map_or_else(String::new, |s| format!(" · {s}"));
         let parts = site.breakable();
         ui.colored_label(MUTED, format!("{}{state}", title(kit)));
         let line = line_of(id).0;
         let shut = |id: &str| self.live.roads.gates.get(id) == Some(&true);
         let line_shut = (self.live.roads.gates.keys()).any(|g| line_of(g).0 == line && shut(g));
-        let mut control = None;
+        let (mut control, mut falling) = (None, None);
         if is_gate && hung {
             let (label, action) = if closed {
                 ("Reopen gate", ClosureAction::Open)
@@ -215,12 +214,19 @@ impl Survey {
             ui.add_enabled_ui(!parts.is_empty(), |ui| {
                 ui.menu_button("Break", |ui| {
                     for (part, dropped) in &parts {
-                        let name = title(&part_name(part, axis));
+                        let name = title(&site.part_called(part));
                         let label = match dropped.as_slice() {
                             [] => name,
-                            dropped => format!("{name} · brings down {}", part_list(dropped, axis)),
+                            dropped => {
+                                format!("{name} · brings down {}", part_list(&site, dropped))
+                            }
                         };
-                        if ui.button(label).clicked() {
+                        let entry = ui.button(label);
+                        if entry.hovered() {
+                            let falls = dropped.iter().cloned().chain([(*part).into()]);
+                            falling = Some((id.to_owned(), falls.collect()));
+                        }
+                        if entry.clicked() {
                             control = Some(Control::Break {
                                 id: id.into(),
                                 part: (*part).into(),
@@ -234,6 +240,10 @@ impl Survey {
                 control = Some(Control::Focus { id: id.into() });
             }
         });
+        if self.falling != falling {
+            self.falling = falling;
+            ui.ctx().request_repaint();
+        }
         if let Some(control) = control {
             self.control(control);
             ui.ctx().request_repaint();
@@ -549,6 +559,20 @@ fn gate(id: &str) -> bool {
 /// that is not about walls.
 pub(super) fn refusal(reason: &str, name: impl Fn(&str) -> String) -> Option<String> {
     let has = |text: &str| reason.contains(text);
+    if let Some((id, why)) = (reason.strip_prefix("cannot break "))
+        .or_else(|| reason.strip_prefix("cannot edit "))
+        .and_then(|rest| rest.split_once(": "))
+    {
+        let name = name(id);
+        let why = refusal(why, |_| name.clone())?;
+        return Some(format!("{name} unchanged · {why}"));
+    }
+    if let Some(id) = reason
+        .strip_prefix("the leaves of gate ")
+        .and_then(|rest| rest.strip_suffix(" are off their hinges"))
+    {
+        return Some(format!("{} cannot close · A leaf is down", name(id)));
+    }
     if let Some((_, id)) = reason.split_once(" would block the approach to ") {
         return Some(format!("Blocks the path to the {}", name(id)));
     }
@@ -591,12 +615,12 @@ pub(super) fn refusal(reason: &str, name: impl Fn(&str) -> String) -> Option<Str
         "This wall has gaps · Remove it and draw it again"
     } else if has(" before taking it down") {
         "Reopen the gate first"
-    } else if has("off their hinges") {
-        "Off its hinges · This gate no longer closes"
     } else if has("wait for carrier ") && has(" to pass") {
-        "Carrier in the way · Try again soon"
-    } else if has("cannot edit ") && has("no road connection from ") {
-        "Would cut off a delivery"
+        "A carrier is under it · Try again soon"
+    } else if has("no road connection from ") {
+        "A delivery needs this way"
+    } else if has("is broken and cannot be laid again") {
+        "The wall is broken here · Remove the broken piece first"
     } else {
         return None;
     };

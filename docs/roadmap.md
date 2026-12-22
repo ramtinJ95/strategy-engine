@@ -94,7 +94,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 - [ ] **Interrupt & reassign a working carrier:** Support reassigning an active carrier before pickup, in transit, and after hand-off (releasing reservations, tracking dropped/held cargo, and keeping the resident's identity across jobs).
   - *Partly.* Default valley: nothing. Resident supply scenes can reassign a queued carrier before pickup. Missing: the streamed valley, in transit and after hand-off.
 - [ ] **Structural damage & breaches:** Use real hinges and support links for props, buildings, walls and gates. Distinguish a cutaway from an opening or breach. Removing a support drops only dependent parts, updates collision, light, shelter and sightlines, and changes affected routes. Retire `--support-fixture`.
-  - *Not started.* Only the `--support-fixture` rig exists; nothing in the valley can be damaged.
+  - *Partly.* Default valley: breaking any part of a wall, tower or gate drops what rested on it as rubble; a breached panel takes a road, a gate off its hinges stays open, deliveries reroute live and undo mends it. Missing: buildings and props (roofs, piers, shelter), and retiring `--support-fixture`.
 - [ ] **Player-facing work & muster controls:** Expose pause/speed, clicking a worker/building to inspect stock/orders, and issuing a simple reassign/muster order in the default viewer.
   - *Partly.* Default valley: pause, step, click a building for stock, the custody list (F7), Restock and Order. Missing: speed, clicking a worker, and any reassign or muster order.
 

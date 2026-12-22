@@ -76,16 +76,13 @@ pub(super) fn shell(
     p.add(mesh);
 }
 
-/// Outline the outer silhouette of the same visible parts as the picker.
-/// A roof or waterwheel can project well outside the foundation.
-pub(super) fn outline(
-    p: &Painter,
+/// The convex outline of some shapes of a model on screen.
+fn silhouette(
     rect: Rect,
     camera: Camera,
     model: &crate::geometry::Model,
-    lifted: bool,
-    selected: bool,
-) -> Rect {
+    shapes: impl Iterator<Item = crate::geometry::Shape>,
+) -> Vec<Pos2> {
     use crate::geometry::Shape as Piece;
     let view = camera.view(model.bounds.map(|b| b.y as f32));
     let project = |v| {
@@ -93,21 +90,16 @@ pub(super) fn outline(
         rect.center() + egui::vec2(rect.width() * at.x, -rect.height() * at.y) * 0.5
     };
     let mut points = Vec::new();
-    for (part, pieces) in model.parts() {
-        if lifted && part == crate::Part::Roof {
-            continue;
-        }
-        for (piece, _) in pieces {
-            match piece {
-                Piece::Triangle(t) => points.extend(t.map(project)),
-                Piece::Block {
-                    center,
-                    axes: [x, y, z],
-                } => {
-                    for a in [x, -x] {
-                        for b in [y, -y] {
-                            points.extend([center + a + b + z, center + a + b - z].map(project));
-                        }
+    for piece in shapes {
+        match piece {
+            Piece::Triangle(t) => points.extend(t.map(project)),
+            Piece::Block {
+                center,
+                axes: [x, y, z],
+            } => {
+                for a in [x, -x] {
+                    for b in [y, -y] {
+                        points.extend([center + a + b + z, center + a + b - z].map(project));
                     }
                 }
             }
@@ -132,6 +124,51 @@ pub(super) fn outline(
         hull.pop();
         points.reverse();
     }
+    hull
+}
+
+/// Tint the named parts of a standing model: what a break would bring down.
+pub(super) fn falling(
+    p: &Painter,
+    rect: Rect,
+    camera: Camera,
+    model: &crate::geometry::Model,
+    parts: &[String],
+) {
+    let shapes = |range: &std::ops::Range<usize>| {
+        let pieces = model.pieces[range.clone()].iter();
+        pieces.map(|(shape, _)| *shape).collect::<Vec<_>>()
+    };
+    let hulls: Vec<_> = (model.sections.iter())
+        .filter(|s| parts.iter().any(|name| name == s.name))
+        .map(|s| silhouette(rect, camera, model, shapes(&s.range).into_iter()))
+        .collect();
+    for hull in &hulls {
+        p.add(Shape::convex_polygon(
+            hull.clone(),
+            BLOCKED.gamma_multiply(0.38),
+            Stroke::NONE,
+        ));
+    }
+    for hull in hulls {
+        p.add(Shape::closed_line(hull, Stroke::new(2., BLOCKED)));
+    }
+}
+
+/// Outline the outer silhouette of the same visible parts as the picker.
+/// A roof or waterwheel can project well outside the foundation.
+pub(super) fn outline(
+    p: &Painter,
+    rect: Rect,
+    camera: Camera,
+    model: &crate::geometry::Model,
+    lifted: bool,
+    selected: bool,
+) -> Rect {
+    let shown = (model.parts())
+        .filter(|(part, _)| !(lifted && *part == crate::Part::Roof))
+        .flat_map(|(_, pieces)| pieces.map(|(shape, _)| shape));
+    let hull = silhouette(rect, camera, model, shown);
     let color = if selected { GOLD } else { Color32::WHITE };
     let bounds = Rect::from_points(&hull);
     p.add(Shape::closed_line(
