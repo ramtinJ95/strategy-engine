@@ -10,7 +10,7 @@ fn plan(at: [i32; 2], release_lps: u32, runoff_mm_day: u16) -> Hydrology {
             at,
             release_lps,
         },
-        runoff_mm_day,
+        water: super::WaterInput::Runoff(runoff_mm_day),
     }
 }
 

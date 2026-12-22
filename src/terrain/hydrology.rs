@@ -23,12 +23,94 @@ pub(super) const MARGIN: f64 = 10.;
 // Ten micrometres: enough for a signed bed and a depth rounded to f32.
 const TOLERANCE: f64 = 1e-5;
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(try_from = "Wire", into = "Wire")]
 pub struct Hydrology {
     pub spillway: Spillway,
+    pub water: WaterInput,
+}
+
+/// How the land's water reaches the river, in mm/day, 0..100.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WaterInput {
+    /// Runoff given directly: every square metre sheds the same.
+    Runoff(u16),
+    /// Rain. Soil soaks up part of it, more on gentle and older land, and
+    /// only the rest runs off.
+    Rainfall(u16),
+}
+
+/// A plan on the wire names exactly one water input.
+#[derive(Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Wire {
+    spillway: Spillway,
+    /// Direct runoff, the same on every square metre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(max = 100))]
-    pub runoff_mm_day: u16,
+    runoff_mm_day: Option<u16>,
+    /// Rain on the land; soil from slope and landscape age soaks part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 100))]
+    rainfall_mm_day: Option<u16>,
+}
+
+impl TryFrom<Wire> for Hydrology {
+    type Error = &'static str;
+
+    fn try_from(wire: Wire) -> Result<Self, Self::Error> {
+        let water = match (wire.runoff_mm_day, wire.rainfall_mm_day) {
+            (Some(mm), None) => WaterInput::Runoff(mm),
+            (None, Some(mm)) => WaterInput::Rainfall(mm),
+            _ => return Err("hydrology needs one of runoff_mm_day or rainfall_mm_day"),
+        };
+        Ok(Self {
+            spillway: wire.spillway,
+            water,
+        })
+    }
+}
+
+impl From<Hydrology> for Wire {
+    fn from(plan: Hydrology) -> Self {
+        let (runoff_mm_day, rainfall_mm_day) = match plan.water {
+            WaterInput::Runoff(mm) => (Some(mm), None),
+            WaterInput::Rainfall(mm) => (None, Some(mm)),
+        };
+        Self {
+            spillway: plan.spillway,
+            runoff_mm_day,
+            rainfall_mm_day,
+        }
+    }
+}
+
+impl JsonSchema for Hydrology {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Hydrology".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        Wire::json_schema(generator)
+    }
+}
+
+impl WaterInput {
+    pub fn mm_day(self) -> u16 {
+        let (Self::Runoff(mm) | Self::Rainfall(mm)) = self;
+        mm
+    }
+}
+
+/// Daily drainage of one metre of soil, in mm of rain.
+const SOAK_PER_METRE: f32 = 40.;
+
+/// The rain a 4 m cell soaks up per day. Creep thickens soil like a
+/// diffusion length, with the square root of age (m²); steep ground sheds
+/// it. Young rock still holds a thin skin.
+fn soak_mm_day(age: f32, slope: f32) -> u16 {
+    let depth_m = (0.1 + 0.25 * age.sqrt()) / (1. + (slope / 0.5).powi(2));
+    (depth_m * SOAK_PER_METRE).round() as u16
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -57,6 +139,7 @@ struct Node {
     receiver: u32,
     spill_mm: i32,
     area: u32,
+    soak_mm: u16,
 }
 
 #[derive(Debug)]
@@ -64,7 +147,11 @@ pub(crate) struct Drainage {
     half: i32,
     stride: i32,
     pass: i32,
+    /// Landscape age (m² of creep), which sets the soil.
+    age: f32,
     nodes: Vec<Node>,
+    /// Outlets first; every node after its receiver.
+    order: Vec<u32>,
     // Same immutable terrain and pass, including after a release edit.
     flank: std::sync::OnceLock<Box<Drainage>>,
 }
@@ -173,14 +260,21 @@ impl Drainage {
     /// Priority flood. Each newly discovered node drains to an already
     /// settled neighbour. Compare spill height, steps across a flat, then
     /// world row and column. The reverse order sums exact square metres.
-    pub(super) fn solve(half: i32, pass: i32, sample: impl Fn(DVec2) -> Option<f32>) -> Self {
+    pub(super) fn solve(
+        half: i32,
+        pass: i32,
+        age: f32,
+        sample: impl Fn(DVec2) -> Option<f32>,
+    ) -> Self {
         let stride = 2 * half / STEP + 1;
         let count = (stride * stride) as u32;
         let mut graph = Self {
             half,
             stride,
             pass,
+            age,
             nodes: Vec::with_capacity(count as usize),
+            order: Vec::new(),
             flank: std::sync::OnceLock::new(),
         };
         let mut queue = BinaryHeap::new();
@@ -204,7 +298,25 @@ impl Drainage {
                 } else {
                     0
                 },
+                soak_mm: 0,
             });
+        }
+        // Soil follows the land before any flat is flooded level.
+        for i in 0..count as i32 {
+            let (x, z) = (i % stride, i / stride);
+            let here = graph.nodes[i as usize].spill_mm;
+            let mut slope = 0f32;
+            for row in (z - 1).max(0)..=(z + 1).min(stride - 1) {
+                for col in (x - 1).max(0)..=(x + 1).min(stride - 1) {
+                    let n = &graph.nodes[(row * stride + col) as usize];
+                    if n.receiver != ABSENT {
+                        let run =
+                            (STEP as f32) * (((row - z).pow(2) + (col - x).pow(2)) as f32).sqrt();
+                        slope = slope.max((n.spill_mm - here).abs() as f32 / 1000. / run.max(1.));
+                    }
+                }
+            }
+            graph.nodes[i as usize].soak_mm = soak_mm_day(age, slope);
         }
         let mut order = Vec::new();
         while let Some(Reverse((head, steps, i))) = queue.pop() {
@@ -224,14 +336,36 @@ impl Drainage {
                 }
             }
         }
-        for i in order.into_iter().rev() {
+        for &i in order.iter().rev() {
             let n = &graph.nodes[i as usize];
             if n.receiver != i {
                 let (to, area) = (n.receiver, n.area);
                 graph.nodes[to as usize].area += area;
             }
         }
+        graph.order = order;
         graph
+    }
+
+    /// Litres a day reaching each node: rain the soil did not soak up on
+    /// its own cell and every cell draining into it.
+    fn rain_litres(&self, rain_mm: u16) -> Vec<u64> {
+        let cell = u64::from((STEP * STEP) as u32);
+        let mut litres: Vec<u64> = self
+            .nodes
+            .iter()
+            .map(|n| match n.receiver {
+                ABSENT | UNSEEN => 0,
+                _ => cell * u64::from(rain_mm.saturating_sub(n.soak_mm)),
+            })
+            .collect();
+        for &i in self.order.iter().rev() {
+            let to = self.nodes[i as usize].receiver;
+            if to != i {
+                litres[to as usize] += litres[i as usize];
+            }
+        }
+        litres
     }
 
     pub(crate) fn river(
@@ -245,9 +379,9 @@ impl Drainage {
             at: [x, z],
             release_lps,
         } = plan.spillway;
-        if id == 0 || !(MIN_LPS..=MAX_LPS).contains(&release_lps) || plan.runoff_mm_day > 100 {
+        if id == 0 || !(MIN_LPS..=MAX_LPS).contains(&release_lps) || plan.water.mm_day() > 100 {
             return Err(
-                "spillway requires a positive id, release_lps 50..8000 and runoff_mm_day 0..100"
+                "spillway requires a positive id, release_lps 50..8000 and water 0..100 mm/day"
                     .into(),
             );
         }
@@ -278,7 +412,7 @@ impl Drainage {
                 .any(|s| s.at.x.abs() < band + f64::from(STEP) && s.head - height(s.at) > 3.1)
         {
             let flank = self.flank.get_or_init(|| {
-                Box::new(Self::solve(self.half, self.pass, |p| {
+                Box::new(Self::solve(self.half, self.pass, self.age, |p| {
                     (p.x.abs() >= interior).then(|| height(p) as f32)
                 }))
             });
@@ -294,6 +428,10 @@ impl Drainage {
             ..
         } = plan.spillway;
         let mut i = ((z + self.half) / STEP * self.stride + (x + self.half) / STEP) as u32;
+        let rain = match plan.water {
+            WaterInput::Rainfall(mm) => self.rain_litres(mm),
+            WaterInput::Runoff(_) => Vec::new(),
+        };
         let mut path = Vec::new();
         loop {
             let node = &self.nodes[i as usize];
@@ -302,8 +440,11 @@ impl Drainage {
             }
             // One mm over one square metre is one litre. Round only
             // after accumulation, not at every confluence.
-            let daily = u64::from(node.area) * u64::from(plan.runoff_mm_day)
-                + u64::from(release_lps) * 86400;
+            let runoff = match plan.water {
+                WaterInput::Runoff(mm) => u64::from(node.area) * u64::from(mm),
+                WaterInput::Rainfall(_) => rain[i as usize],
+            };
+            let daily = runoff + u64::from(release_lps) * 86400;
             let q = daily as f64 / 86400.;
             let head = f64::from(node.spill_mm) / 1000.;
             path.push(Station {
