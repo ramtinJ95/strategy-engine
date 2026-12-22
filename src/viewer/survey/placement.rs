@@ -676,7 +676,9 @@ impl Survey {
                 self.hovered = id.filter(|id| {
                     self.entrances.contains(id) || self.is_barrier(id) || self.exhibit(id).is_some()
                 });
-                if self.hovered.as_ref().is_some_and(|id| self.is_barrier(id)) {
+                if (self.hovered.as_ref())
+                    .is_some_and(|id| self.is_barrier(id) || self.exhibit(id).is_some())
+                {
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 } else if self.hovered.as_ref().is_some_and(|id| self.can_move(id)) {
                     response.ctx.set_cursor_icon(egui::CursorIcon::Grab);

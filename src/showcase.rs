@@ -320,11 +320,9 @@ mod tests {
     #[test]
     fn every_kit_in_a_registry_stands_in_its_comparison_with_room_round_it() {
         let check = |registry: Registry, least: usize| {
-            let start = std::time::Instant::now();
             let show = registry.build().unwrap();
             assert!(show.exhibits.len() >= least, "{registry:?}");
             for (i, a) in show.exhibits.iter().enumerate() {
-                println!("{registry:?} {} {:?} {:?}", a.name, a.at, a.size);
                 assert!(!a.facts.is_empty(), "{}", a.name);
                 for b in &show.exhibits[..i] {
                     assert_ne!(a.name, b.name);
@@ -332,9 +330,7 @@ mod tests {
                     assert!(apart.max_element() > 0., "{} meets {}", a.name, b.name);
                 }
             }
-            println!("{registry:?} laid out {:?}", start.elapsed());
             show.bake().unwrap();
-            println!("{registry:?} baked {:?}", start.elapsed());
         };
         std::thread::scope(|s| {
             s.spawn(|| check(Registry::Buildings, crate::Archetype::ALL.len()));

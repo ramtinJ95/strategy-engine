@@ -18,6 +18,7 @@
 {"op":"key","key":"F6"}
 {"op":"click","label":"Night"}
 {"op":"capture"}
+{"op":"click","label":"Scenes  F9"}
 {"op":"click","label":"Live valley"}
 {"op":"capture"}
 {"op":"key","key":"L"}

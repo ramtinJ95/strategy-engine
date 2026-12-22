@@ -1,0 +1,25 @@
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"F9"}
+{"op":"click","label":"Building kits"}
+{"op":"scene","scene":"buildings"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"set_time","minute":1140}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Draw road"}
+{"op":"control","control":"select","id":"kit1"}
+{"op":"control","control":"lay_wall","points":[[-40,30],[-40,24],[-40,10]]}
+{"op":"scene","scene":"barriers"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"scene","scene":"crossings"}
+{"op":"settle"}
+{"op":"control","control":"select_road","id":"kit1"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"scene","scene":"valley"}
+{"op":"capture"}
+{"op":"advance","frames":10}
+{"op":"capture"}

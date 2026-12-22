@@ -62,8 +62,21 @@ jq -se '[.[] | select(.png_base64)] |
 The trace switches by button, then by `{"op":"scene","scene":"terrace"}`
 and `{"op":"scene","scene":"valley"}`. The reply’s `scene` names the active
 view. Wait for **settle** before switching away from a pending valley edit.
-Only the built-in pair has this switch; explicit maps, packages and slots
+Only the built-in scenes have this switch; explicit maps, packages and slots
 still open on their own.
+
+### Compare kits side by side
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-scenes.jsonl > target/live-scenes.jsonl
+jq -c 'select(.png_base64) | [.scene, .minute, .traffic.tick]' target/live-scenes.jsonl
+```
+
+F9 opens the Scenes menu. `buildings`, `barriers` and `crossings` show every
+entry of `assets/buildings.json`, `assets/barriers.json` and
+`assets/crossings.json` on plain ground, named and in the same light; a new
+entry stands there without a code change. The op replies once the comparison
+is built. Edits there are refused, and the valley keeps its tick meanwhile.
 
 ### Change the light and lift a roof in either scene
 

@@ -68,6 +68,8 @@ pub(super) struct Scenes {
     parked: Vec<(BuiltinScene, Mode)>,
     /// The comparison asked for, shown once it is built.
     opening: Option<(BuiltinScene, mpsc::Receiver<Kits>)>,
+    /// Whether the Terrace's sidebar shows the menu.
+    open: bool,
 }
 
 impl Scenes {
@@ -77,6 +79,7 @@ impl Scenes {
             shown: BuiltinScene::Valley,
             parked: vec![(BuiltinScene::Terrace, terrace)],
             opening: None,
+            open: false,
         }
     }
 
@@ -230,6 +233,7 @@ impl Viewer {
         let left = std::mem::replace(&mut self.mode, mode);
         let from = std::mem::replace(&mut scenes.shown, scene);
         scenes.parked.push((from, left));
+        scenes.open = false;
         self.renderer.restart_passes();
         // Every scene draws into the same target. Invalidate the picture,
         // not the scene's geometry, camera or already resident region pages.
@@ -248,16 +252,24 @@ impl Viewer {
 
     pub(super) fn scene_controls(&mut self, ui: &mut egui::Ui) {
         let enabled = self.can_switch();
-        let Some(scenes) = &self.scenes else { return };
+        let Some(scenes) = &mut self.scenes else {
+            return;
+        };
         // The sidebar precedes this frame's camera and streaming update.
         // Paint once more when it enables the switch, even if play is paused.
         if !enabled {
             ui.ctx().request_repaint();
         }
-        let mut picked = None;
-        egui::CollapsingHeader::new(hud::SCENES.label("Scenes"))
-            .default_open(true)
-            .show(ui, |ui| picked = scenes.menu(ui, enabled));
+        let first = ui.ctx().current_pass_index() == 0;
+        let key = first && ui.input(|i| hud::SCENES.hit(i));
+        let button = egui::Button::selectable(scenes.open, hud::SCENES.label("Scenes"));
+        if ui.add(button).clicked() || key {
+            scenes.open = !scenes.open;
+        }
+        let picked = match scenes.open {
+            true => scenes.menu(ui, enabled),
+            false => None,
+        };
         if let Some(scene) = picked {
             self.select_scene(scene).expect("enabled scene switch");
             ui.ctx().request_repaint();
