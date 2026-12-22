@@ -901,6 +901,7 @@ fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
     let mut clear = Clearance::default();
     if let Ok(nav) = worker.navigation() {
         clear.junctions(&nav.graph);
+        clear.decks(nav.laid.decks());
         for (_, road) in nav.roads() {
             clear.road(road);
         }
@@ -961,6 +962,7 @@ impl Chunk {
         let holds = |at| crate::dressing::region(at).contains(middle);
         let floor = |c| self.grid.height(c) as f32;
         crate::dressing::commons(&clear, Some(&self.grid), holds, floor, &mut props);
+        crate::dressing::lamps(&clear, holds, &mut props);
         props
     }
 }
@@ -2016,7 +2018,7 @@ impl Cache {
                 .resolve()?;
                 let renderer = renderer.ok_or("capture requires --regions --render")?;
                 let mut frame = Frame::default();
-                frame.prepare(self.environment.sample(false));
+                frame.prepare(self.environment.sample());
                 // A low sun can reach past the focus ring: load what can
                 // shadow this lens before drawing exactly that.
                 let area = Area::view(camera, &self.window, frame.light.direction);

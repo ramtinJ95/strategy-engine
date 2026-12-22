@@ -33,6 +33,29 @@ struct Scene {
 @group(0) @binding(7) var sky_map: texture_depth_2d;
 @group(0) @binding(8) var<uniform> sky: Scene;
 
+// Mirror render::lamps: the lights that burn in this view, and a grid over
+// the sky pass's square whose cells list those that reach them.
+const LAMP_GRID = 40u;
+struct Lamp {
+    at: vec3f,
+    reach: f32,
+    // Linear light a metre away.
+    light: vec3f,
+    // How brightly its own flame or pane shows.
+    own: f32,
+    // The side it shines to, or zero for all around.
+    out: vec3f,
+    pad: f32,
+}
+struct Lamps {
+    count: u32,
+    mapped: u32,
+    pad: vec2u,
+    lights: array<Lamp, 255>,
+    cells: array<vec4u, 1600>,
+}
+@group(0) @binding(9) var<storage, read> lamps: Lamps;
+
 // Whether the effect with this render::effects::EFFECTS flag is drawn.
 fn effect(flag: u32) -> bool {
     return (scene.effects_off & flag) == 0u;
@@ -748,6 +771,114 @@ fn through_air(p: vec3f, lit: vec3f) -> vec3f {
     return mix(scene.scatter.rgb, lit, clear);
 }
 
+// The share of a lamp's light that reaches `p`, by the sky pass's heights
+// along the way. The map can't see under a roof, so what covers either end
+// of the ray hides nothing while it is no deeper than an eave.
+fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
+    const EAVE = 1.1;
+    let way = at - p;
+    let run = length(way.xz);
+    if lamps.mapped == 0u || run < 0.3 {
+        return 1.;
+    }
+    let rows = transpose(sky.light.columns);
+    let size = vec2f(textureDimensions(sky_map));
+    let range = -1. / rows[2].y;
+    let top = rows[2].w * range;
+    let steps = clamp(ceil(run / 0.35), 3., 28.);
+    let pace = run / steps;
+    var open = false;
+    var covered = 0.;
+    var hidden = 0.;
+    for (var i = 0.; i < steps; i += 1.) {
+        let q = p + way * ((i + 0.5) / steps);
+        let uv = clip(sky.light, q).xy * vec2f(0.5, -0.5) + 0.5;
+        if any(uv < vec2f(0.)) || any(uv >= vec2f(1.)) {
+            return 1.;
+        }
+        let over = top - textureLoad(sky_map, vec2i(uv * size), 0) * range - q.y;
+        if over > 0.08 {
+            covered += pace;
+            hidden = max(hidden, smoothstep(0.08, 0.3, over));
+        } else {
+            if (open && covered > 0.) || covered > EAVE {
+                if hidden > 0.9 {
+                    return 0.;
+                }
+            }
+            open = true;
+            covered = 0.;
+            hidden = 0.;
+        }
+    }
+    if open && covered > EAVE {
+        return 0.;
+    }
+    return 1.;
+}
+
+struct Lamplight {
+    // What falls on the surface, what a glowing one shows, and what the
+    // mist between it and the eye scatters.
+    lit: vec3f,
+    own: vec3f,
+    halo: vec3f,
+}
+
+// Every lamp that reaches `p`, whose face looks along `n` and whose painted
+// relief is lit along `normal`.
+fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
+    var sum = Lamplight(vec3f(0.), vec3f(0.), vec3f(0.));
+    let uv = clip(sky.light, p).xy * vec2f(0.5, -0.5) + 0.5;
+    if !effect(128u) || lamps.count == 0u || any(uv < vec2f(0.)) || any(uv >= vec2f(1.)) {
+        return sum;
+    }
+    let cell = vec2u(uv * f32(LAMP_GRID));
+    let list = lamps.cells[cell.y * LAMP_GRID + cell.x];
+    let depth_row = transpose(scene.view.columns)[2].xyz;
+    let eye = -normalize(depth_row);
+    let mist = scene.air.z * exp(-max(0., p.y - scene.air.x) / max(scene.air.y, 1e-3));
+    // Start clear of the face's own texel in the height map.
+    let from_face = p + n * 0.12;
+    for (var i = 0u; i < 16u; i++) {
+        let index = (list[i / 4u] >> (8u * (i % 4u))) & 255u;
+        if index == 255u {
+            break;
+        }
+        let lamp = lamps.lights[index];
+        let way = lamp.at - p;
+        let d2 = dot(way, way);
+        let reach2 = lamp.reach * lamp.reach;
+        let strongest = max(lamp.light.r, max(lamp.light.g, lamp.light.b));
+        // A pane or a flame shows the light it stands by.
+        if glows && d2 < 1. {
+            sum.own = max(sum.own, lamp.light / strongest * lamp.own * smoothstep(1., 0.6, d2));
+        }
+        // The nearest the view ray above this point passes to the lamp.
+        let along = max(0., dot(way, eye));
+        let aside = length(way - eye * along);
+        let edge = max(0., 1. - aside / (lamp.reach * 0.55));
+        let ahead = smoothstep(-0.6, 0.4, dot(way, eye));
+        sum.halo += lamp.light * (mist * ahead * edge * edge / (0.25 + aside));
+        if d2 >= reach2 {
+            continue;
+        }
+        let to_lamp = way * inverseSqrt(max(d2, 1e-4));
+        let facing = dot(normal, to_lamp);
+        var side = 1.;
+        if any(lamp.out != vec3f(0.)) {
+            side = smoothstep(-0.15, 0.55, -dot(to_lamp, lamp.out));
+        }
+        if facing <= 0. || side <= 0. {
+            continue;
+        }
+        let rim = 1. - d2 * d2 / (reach2 * reach2);
+        let fall = rim * rim / (d2 + 0.35);
+        sum.lit += lamp.light * (facing * side * fall * lamp_shadow(from_face, lamp.at));
+    }
+    return sum;
+}
+
 // Leave the painted palette alone until the brightest channel approaches
 // clipping. Scale all three together so highlights keep their hue.
 fn tone_map(rgb: vec3f) -> vec3f {
@@ -783,11 +914,11 @@ fn tone_map(rgb: vec3f) -> vec3f {
     var normal = n;
     var cavity = 1.;
     var sun = 1.;
-    // Capture fixture: both the original pane and cap have the plain finish.
-    const EMISSIVE_PLAIN = 131u;
+    // Mirror finish::GLOW: plain but for the lamp it belongs to.
+    const GLOW = 131u;
     let finish = s.finish_flags & 255u;
-    let emitting = finish == EMISSIVE_PLAIN;
-    let material = select(finish, PLAIN, emitting);
+    let glows = finish == GLOW;
+    let material = select(finish, PLAIN, glows);
     // Painted materials: terrain grain and the stroke atlas.
     let painted = effect(2u);
     if (material == GRASS || material == SCREE) && painted {
@@ -863,18 +994,10 @@ fn tone_map(rgb: vec3f) -> vec3f {
     if effect(8u) {
         indirect += ground_bounce(key, normal, sun_dir);
     }
-    var lit = color * cavity * (indirect + direct * key.direct);
-    // Night floor red is .085; the first lit minute is above .086.
-    const NIGHT_FLOOR_LIMIT = 0.086;
-    // Night lamps.
-    if emitting && key.ambient.r < NIGHT_FLOOR_LIMIT {
-        // Provisional linear swatch, not illumination of other surfaces.
-        const LAMP_COLOR = vec3f(1., 0.6, 0.25);
-        const LAMP_STRENGTH = 0.50;
-        lit += LAMP_COLOR * LAMP_STRENGTH;
-    }
+    let lamp = lamplight(p, n, normal, glows);
+    var lit = color * cavity * (indirect + direct * key.direct + lamp.lit) + lamp.own;
     if effect(16u) {
-        lit = through_air(p, lit);
+        lit = through_air(p, lit) + lamp.halo;
     }
     lit *= scene.exposure;
     return vec4f(tone_map(lit), 1.);

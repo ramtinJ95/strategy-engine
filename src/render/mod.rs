@@ -5,7 +5,7 @@ mod camera;
 // The headless build draws captures with every effect on.
 #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
 mod effects;
-mod emission;
+mod lamps;
 mod mesh;
 #[cfg(feature = "viewer")]
 pub(crate) use mesh::BLOCK_FACES;
@@ -35,7 +35,7 @@ pub use camera::{Camera, PickCamera};
 pub use effects::Effects;
 #[cfg(feature = "viewer")]
 pub use effects::{EFFECTS, Effect, Skips};
-pub(crate) use emission::Emission;
+pub use lamps::LampStats;
 use mesh::{BodyVertex, Mesh, Vertex};
 pub(crate) use mesh::{Load, Rigid, Walker, measure_vehicle};
 pub use multisample::Multisample;
@@ -174,6 +174,7 @@ pub struct DrawStats {
     /// The sky pass's draws, kept apart so the scene's own counts stay
     /// comparable. Its pass counts in `passes` like any other.
     pub sky: SkyDraws,
+    pub lamps: LampStats,
 }
 
 /// Draws and triangles of the top-down sky pass in one image.
@@ -233,6 +234,8 @@ pub(crate) struct Frame {
     pub exposure: f32,
     /// Haze, and the mist that stands now.
     pub air: Air,
+    /// How the lamps burn now.
+    pub lamps: crate::environment::Lamps,
     /// Presentation clock for moving surfaces, never simulation time.
     /// Stays zero unless flowing water can be in view, so any other
     /// view keeps its cached image.
@@ -256,11 +259,12 @@ pub(crate) struct Frame {
 
 impl Default for Frame {
     fn default() -> Self {
-        let noon = crate::Environment::default().sample(false);
+        let noon = crate::Environment::default().sample();
         Self {
             light: noon.light,
             exposure: noon.exposure,
             air: noon.air,
+            lamps: noon.lamps,
             seconds: 0.,
             effects: Effects::default(),
             #[cfg(feature = "viewer")]
@@ -309,6 +313,7 @@ impl Frame {
         self.light = snapshot.light;
         self.exposure = snapshot.exposure;
         self.air = snapshot.air;
+        self.lamps = snapshot.lamps;
         self.walkers.clear();
         self.counts.fill(0);
         self.carts.clear();
@@ -477,6 +482,7 @@ pub(crate) struct Renderer {
     pub(crate) uncached_sky: bool,
     uniform: gpu::Buffer,
     sky_frame: gpu::Buffer,
+    lamplight: lamps::Lamplight,
     template: gpu::Buffer,
     bodies: Vec<std::ops::Range<u32>>,
     carts: Vec<std::ops::Range<u32>>,
@@ -814,18 +820,6 @@ fn pipeline(
     device.create_render_pipeline(&descriptor)
 }
 
-const MIXED_FIXTURES: &str = "cannot combine --emission-fixture and --wear-fixture";
-
-impl crate::Session {
-    fn reset_renderer(&mut self) {
-        // Keep the lamp selection, never the old device's vertex buffers.
-        if let Some(fixture) = &mut self.emission {
-            fixture.geometry = None;
-        }
-        self.renderer = None;
-    }
-}
-
 impl Renderer {
     pub fn new() -> Result<Self, String> {
         Self::offscreen(gpu::Features::empty())
@@ -960,6 +954,7 @@ impl Renderer {
             gpu::TextureUsages::COPY_SRC,
         )
         .create_view(&Default::default());
+        let lamplight = lamps::Lamplight::new(&device);
         // The camera pass's bindings after its frame at binding 0.
         let entries = [
             gpu::BindGroupEntry {
@@ -985,6 +980,10 @@ impl Renderer {
             gpu::BindGroupEntry {
                 binding: 8,
                 resource: sky_frame.as_entire_binding(),
+            },
+            gpu::BindGroupEntry {
+                binding: 9,
+                resource: lamplight.buffer.as_entire_binding(),
             },
         ];
         let directions = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -1107,6 +1106,7 @@ impl Renderer {
             #[cfg(test)]
             uncached_sky: false,
             uniform,
+            lamplight,
             sky_frame,
         })
     }
@@ -1216,6 +1216,7 @@ impl Renderer {
                 + scene_index_bytes
                 + self.uniform.size()
                 + self.sky_frame.size()
+                + self.lamplight.buffer.size()
                 + self.template.size()
                 + self.cube.size()
                 + size_of_val(&*crate::geometry::nature::DIRECTIONS) as u64
@@ -1276,9 +1277,19 @@ impl Renderer {
         // the shader skips its stale map.
         let sky = camera.sky(geometry.height_bounds(), origin, SKY_SIDE);
         let mut drawn = frame.effects;
-        if 2. / (sky.x_axis.x * SKY_SIDE as f32) >= SKY_FADED_TEXEL {
+        let mapped = 2. / (sky.x_axis.x * SKY_SIDE as f32) < SKY_FADED_TEXEL;
+        if !mapped {
             drawn.set(effects::Effect::Sky, false);
         }
+        let lit = if drawn.on(effects::Effect::Lamps) {
+            let lights = geometry.pages().flat_map(|p| &p.lights);
+            lamps::burning(lights, frame.lamps, sky, origin)
+        } else {
+            Vec::new()
+        };
+        let (lamps, bytes) = (self.lamplight).write(&self.queue, &lit, sky, origin, mapped);
+        stats.lamps = lamps;
+        stats.dynamic_upload_bytes += bytes;
         let mut data = SceneUniform {
             seconds: frame.seconds,
             exposure: frame.exposure,
@@ -1359,7 +1370,8 @@ impl Renderer {
             room_sun
         };
         // Unlike shadows the sky runs at night, when it is the only light.
-        let sky_on = drawn.on(effects::Effect::Sky);
+        // Lamplight is shadowed by the same heights.
+        let sky_on = drawn.on(effects::Effect::Sky) || mapped && !lit.is_empty();
         let key = sky_on.then(|| SkyKey::new(sky, origin, data.limb_scale, geometry));
         #[cfg(test)]
         if self.uncached_sky {

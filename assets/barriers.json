@@ -19,7 +19,9 @@
       ]
     } } },
     "seating": { "follows": { "slope": 0.5, "bow": 0.4, "fall": 1.2 } },
-    "opening": { "width": 3.5, "depth": 3, "rise": 0.4, "form": { "frame": {
+    "opening": { "width": 3.5, "depth": 3, "rise": 0.4,
+      "lamps": [{ "part": "bracket lantern", "size": [0.3, 0.6, 0.5], "at": [1.575, 2.75, 0.175] }],
+      "form": { "frame": {
       "post": 0.35, "height": 5.0, "walk": 3.7,
       "top": [
         { "course": { "y": 0, "height": 0.24, "depth": 1.4, "paint": "timber" } },
@@ -49,7 +51,8 @@
     "panel": { "thickness": 1.5, "length": [2, 5] },
     "tower": { "size": 4, "form": "masonry", "top": "roofed" },
     "seating": { "steps": { "fall": 1.2 } },
-    "opening": { "width": 4, "depth": 3, "rise": 0.4, "form": "arch" },
+    "opening": { "width": 4, "depth": 3, "rise": 0.4, "form": "arch",
+      "lamps": [{ "part": "bracket lantern", "size": [0.3, 0.6, 0.5], "at": [1.66, 2.55, 1.38] }] },
     "section": [
       { "course": { "y": 1.97, "height": 3.94, "depth": 1.2, "paint": "body" } },
       { "course": { "y": 0.36, "height": 0.72, "depth": 1.5, "paint": "footing" } },

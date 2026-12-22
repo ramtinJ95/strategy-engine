@@ -13,8 +13,6 @@ mod candidate_impact;
 mod candidate_route;
 #[path = "agents/closure.rs"]
 mod closure;
-#[path = "agents/emission.rs"]
-mod emission;
 #[path = "agents/fingerprint_plan.rs"]
 mod fingerprint_plan;
 #[cfg(feature = "viewer")]

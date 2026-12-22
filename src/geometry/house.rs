@@ -284,7 +284,7 @@ impl Model {
         if let Some(back) = hearth {
             // Same order and query part. The renderer can retain the
             // hearth as a shadow caster independently of the furniture.
-            self.section(Part::Interior, |m| m.hearth(back, front, wall));
+            self.section(Part::Interior, |m| m.hearth(kit, back, front, wall));
             if w.min(d) >= 4.5 {
                 self.section(Part::Interior, |m| m.table(c + UP * FLOOR, front, fitted));
             }
@@ -732,7 +732,7 @@ impl Model {
         );
     }
 
-    fn hearth(&mut self, base: Vec3, front: Vec3, wall: f32) {
+    fn hearth(&mut self, kit: &BuildingKit, base: Vec3, front: Vec3, wall: f32) {
         let t = UP.cross(front);
         let size = |w, h, d| t.abs() * w + UP * h + front.abs() * d;
         self.block(base + UP * (wall * 0.5), Vec3::new(0.62, wall, 0.64), STONE);
@@ -755,6 +755,10 @@ impl Model {
                 Finish::Oak.paint(),
             );
         }
+        let fire = base + UP * 0.5 + front * 0.48;
+        let id = crate::kit::parts::parts().id("fire");
+        let half = Vec3::new(0.24, 0.1, 0.1);
+        self.place(kit, id, (fire, [t, UP, front], half), [STONE; 2]);
     }
 
     fn table(&mut self, floor: Vec3, front: Vec3, fitted: bool) {

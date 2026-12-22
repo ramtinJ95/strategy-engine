@@ -15,7 +15,7 @@
 //! Commons (a well) stand on open ground at street junctions, one per
 //! junction, by a second rule that reads only the streets, the sites
 //! and the water of the region holding the junction. See [`commons`].
-use crate::kit::dressing::DRESSING;
+use crate::kit::dressing::{DRESSING, Prop};
 use crate::kit::parts::PartId;
 use crate::kit::vehicles::VEHICLES;
 use crate::routes::Ribbon;
@@ -76,6 +76,8 @@ pub(crate) struct Clearance<'a> {
     pub sites: Vec<(&'a str, Rect)>,
     /// Street junctions that may each hold a common, in position order.
     pub junctions: Vec<DVec2>,
+    /// Feet of the lamps on every crossing, and the prop each is.
+    lamps: Vec<(glam::DVec3, &'static Prop)>,
 }
 
 impl<'a> Clearance<'a> {
@@ -123,6 +125,18 @@ impl<'a> Clearance<'a> {
         for at in network.junctions() {
             if self.junctions.iter().all(|j| j.distance(at) >= APART) {
                 self.junctions.push(at);
+            }
+        }
+    }
+
+    /// The lamps at the corners of each deck or flight whose kit has them.
+    pub(crate) fn decks(&mut self, decks: &[crate::terrain::Deck]) {
+        for deck in decks {
+            if let Some(name) = &deck.kit().lamp {
+                let prop = &DRESSING.props[name];
+                let inset = f64::from(prop.size[0]);
+                self.lamps
+                    .extend(deck.corners(inset).map(|foot| (foot, prop)));
             }
         }
     }
@@ -382,6 +396,20 @@ pub(crate) fn commons(
     }
 }
 
+/// Stand the crossings' lamps whose feet the caller holds.
+pub(crate) fn lamps(clear: &Clearance, holds: impl Fn(DVec2) -> bool, out: &mut Vec<Placed>) {
+    for (foot, item) in clear.lamps.iter().filter(|(foot, _)| holds(foot.xz())) {
+        let half = Vec3::from(item.size) * 0.5;
+        out.push(Placed {
+            part: item.part,
+            center: foot.as_vec3() + Vec3::Y * half.y,
+            units: [Vec3::X, Vec3::Y, Vec3::Z],
+            half,
+            placed: item.placed,
+        });
+    }
+}
+
 /// The resident world's yards, from the same snapshot that paints its
 /// ribbons. Buildings standing on a span deck carry no yard; one under a
 /// deck stands on the ground it is supported by.
@@ -399,6 +427,9 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
     }
     if let Some(terrace) = world.terrace {
         clear.flight(terrace.flight());
+    }
+    if let Some(field) = &world.relief {
+        clear.decks(&field.decks);
     }
     for (id, site) in &world.sites {
         clear.site(id, site);
@@ -421,6 +452,7 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
         |c| world.surface(c).0 as f32,
         &mut out,
     );
+    lamps(&clear, |_| true, &mut out);
     out
 }
 

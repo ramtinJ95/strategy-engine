@@ -99,6 +99,10 @@ impl Profiler {
             "Sky map {} draws · {} tri",
             d.sky.draw_calls, d.sky.triangles
         ));
+        header.push(format!(
+            "Lamps {} of {} burning · limit {}",
+            d.lamps.drawn, d.lamps.burning, d.lamps.budget
+        ));
         // GPU and sky lines sit under the title. The panel grows upward to
         // fit them, so everything below keeps its place.
         let extra = 17. * header.len() as f32;

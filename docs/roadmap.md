@@ -74,9 +74,9 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 
 **To build:**
 - [ ] **Time and weather panel:** Scrub the clock, set day length and tune sun/moon, sky, lamps, mist, clouds, rain, wind and sound independently. Toggle birds/bats and insects/particles without stopping weather.
-  - *Partly.* Default valley: the clock runs with the delivery at a day length the player sets, and F6 scrubs it and holds sun and moon, sky light, exposure, mist or haze while the rest follow. Missing: lamps, clouds, rain, wind and sound, and the bird and insect switches.
+  - *Partly.* Default valley: the clock runs with the delivery at a day length the player sets, and F6 scrubs it and holds sun and moon, sky light, lamps, exposure, mist or haze while the rest follow. Missing: clouds, rain, wind and sound, and the bird and insect switches.
 - [ ] **Integrated night lighting:** Replace `--emission-fixture` with window, hearth, street, bridge and gate lights that illuminate nearby walls, scatter through mist and reflect on wet stone. Keep the queue and approach readable outside the brightest pools.
-  - *Not started.* Night is a dimmed day. Lamps exist only behind `--emission-fixture` and light nothing around them.
+  - *Partly.* Default valley: windows, hearths, door lanterns, gate and bridge lamps and yard lamp posts light the walls, ground, carriers and mist around them from dusk to dawn, and houses, walls and carriers shadow them. Missing: reflections on wet stone, which come with rain.
 - [ ] **Rain, shelter and wind:** Drive grass, trees, garments, awnings, smoke and swells from one wind field. Slant rain with the gusts. Darken exposed stone, form puddles and rain rings, and keep sheltered ground dry even when the camera hides the roof. Retire `--rain-fixture` and `--wear-fixture`.
   - *Not started.* No rain or wind is drawn, and the fixture flags remain.
 - [ ] **Environmental audio:** Add river proximity sound and shelter-aware rain sound (muffled/dry under a roof, open outdoors) driven by the same environment state.

@@ -105,6 +105,68 @@ enum Shape {
     Drum(Drum),
 }
 
+/// A light a part carries, such as the candle behind a pane or the flame
+/// in a lantern. Wherever the part is placed, the renderer lights the scene
+/// around it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Light {
+    at: [Coordinate; 3],
+    /// sRGB.
+    color: [u8; 3],
+    /// Linear light a metre away.
+    pub strength: f32,
+    /// Metres at which nothing of it is left.
+    pub reach: f32,
+    /// The frame axis it shines along; all around when absent.
+    #[serde(default)]
+    pub out: Option<[f32; 3]>,
+    /// Civil minutes it burns from and until.
+    pub hours: [u16; 2],
+}
+
+impl Light {
+    /// The farthest a light may reach, which bounds how many share a spot.
+    const FARTHEST: f32 = 16.;
+
+    pub(crate) fn corner(&self) -> Corner {
+        Corner::new(self.at)
+    }
+
+    /// Its colour in linear light.
+    pub(crate) fn color(&self) -> Vec3 {
+        let linear = |c: u8| {
+            let c = f32::from(c) / 255.;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        Vec3::from(self.color.map(linear))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let unit = self.out.is_none_or(|o| Vec3::from(o).is_normalized());
+        let hours = self.hours.iter().all(|m| *m <= crate::Environment::LAST);
+        if self.strength > 0. && self.reach > 0. && self.reach <= Self::FARTHEST && unit && hours {
+            Ok(())
+        } else {
+            Err(format!(
+                "a light needs a strength, a reach up to {} m, a unit direction and civil minutes",
+                Self::FARTHEST
+            ))
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Item {
+    Light { light: Light },
+    Element(Element),
+}
+
 #[derive(Debug, Deserialize)]
 struct Element {
     #[serde(flatten)]
@@ -125,6 +187,7 @@ pub(crate) struct PartId(pub u16);
 pub(crate) struct Parts {
     names: Vec<String>,
     prims: Vec<Vec<Prim>>,
+    lights: Vec<Vec<Light>>,
 }
 
 static PARTS: LazyLock<Result<Parts, String>> =
@@ -138,27 +201,31 @@ pub(crate) fn parts() -> &'static Parts {
 
 impl Parts {
     pub(crate) fn load(json: &str) -> Result<Self, String> {
-        let recipes: BTreeMap<String, Vec<Element>> =
+        let recipes: BTreeMap<String, Vec<Item>> =
             serde_json::from_str(json).map_err(|e| e.to_string())?;
         let mut parts = Self {
             names: Vec::new(),
             prims: Vec::new(),
+            lights: Vec::new(),
         };
-        for (name, elements) in recipes {
-            if elements.is_empty() {
-                return Err(format!("{name} needs at least one element"));
+        for (name, items) in recipes {
+            let (mut prims, mut lights) = (Vec::new(), Vec::new());
+            for item in items {
+                match item {
+                    Item::Light { light } => light.check().map(|()| lights.push(light)),
+                    Item::Element(e) => e.shape.emit(e.finish, &mut prims),
+                }
+                .map_err(|m| format!("{name}: {m}"))?;
             }
-            let mut prims = Vec::new();
-            for e in elements {
-                e.shape
-                    .emit(e.finish, &mut prims)
-                    .map_err(|m| format!("{name}: {m}"))?;
+            if prims.is_empty() {
+                return Err(format!("{name} needs at least one element"));
             }
             // Anchors stay inside the frame so a sweep can bound a
             // placement from its half-extents and the largest offset.
             if prims
                 .iter()
                 .flat_map(Prim::corners)
+                .chain(lights.iter().map(Light::corner))
                 .any(|c| c.anchor.abs().max_element() > 1. || c.offset.abs().max_element() > 1.)
             {
                 return Err(format!(
@@ -175,6 +242,7 @@ impl Parts {
             }
             parts.names.push(name);
             parts.prims.push(prims);
+            parts.lights.push(lights);
         }
         if parts.find("block").is_none() {
             return Err("block, the unit box rotors and blocks instance, is missing".into());
@@ -194,6 +262,10 @@ impl Parts {
 
     pub(crate) fn prims(&self, id: PartId) -> &[Prim] {
         &self.prims[usize::from(id.0)]
+    }
+
+    pub(crate) fn lights(&self, id: PartId) -> &[Light] {
+        &self.lights[usize::from(id.0)]
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -410,6 +482,10 @@ mod tests {
             &turned("1e38"),
             r#"{"block": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0.1]]], "finish": "placed"}]}"#,
             r#"{"p": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "placed"}]}"#,
+            &turned("0.5").replace(
+                "[{\"drum\"",
+                r#"[{"light": {"at": [[0,0],[0,0],[0,0]], "color": [255,180,90], "strength": 1, "reach": 90, "hours": [0,60]}}, {"drum""#,
+            ),
         ] {
             assert!(Parts::load(bad).is_err(), "{bad}");
         }

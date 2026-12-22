@@ -72,6 +72,7 @@ impl Model {
                 Leaves::flat(width * 0.5 - frame.post, frame.walk - 0.2)
             }
         };
+        model.section(Part::Wall, |m| m.gate_lamps(kit, t, n));
         model.section(Part::Door, |m| m.gate_leaves(kit, t, n, closed, &leaves));
         model.translate(super::ground(site.center, seat.level));
         model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
@@ -175,6 +176,21 @@ impl Model {
         let start = self.pieces.len();
         self.run(t, width - post * 2., &frame.top, kit, Lie::default());
         self.shift(start, UP * frame.walk);
+    }
+
+    fn gate_lamps(&mut self, kit: &Kit, t: Vec3, n: Vec3) {
+        let paints = crate::kit::kit().expect("building kit validated at placement");
+        for lamp in &kit.opening.lamps {
+            let part = crate::kit::parts::parts().id(&lamp.part);
+            let half = Vec3::from(lamp.size) * 0.5;
+            let [x, y, z] = lamp.at;
+            for (side, face) in [(-1., -1.), (-1., 1.), (1., -1.), (1., 1.)] {
+                let out = n * face;
+                let at = t * (side * x) + UP * y + out * (z + half.z);
+                let frame = (at, [UP.cross(out), UP, out], half);
+                self.place(paints, part, frame, [TIMBER; 2]);
+            }
+        }
     }
 
     fn gate_leaves(&mut self, kit: &Kit, t: Vec3, n: Vec3, closed: bool, leaves: &Leaves) {

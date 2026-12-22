@@ -34,7 +34,7 @@ pub(crate) type Paint = [u8; 4];
 const STONE: Paint = [154, 147, 132, finish::STONE];
 pub(crate) const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
 pub(crate) const LANTERN_CAP: Paint = [236, 171, 48, finish::PLAIN];
-pub(crate) const GLASS: Paint = [75, 105, 117, finish::PLAIN];
+pub(crate) const GLASS: Paint = [75, 105, 117, finish::GLOW];
 pub(crate) const PANE_DEPTH: f32 = 0.04;
 
 // A kit choice pairs a pigment with a named atlas surface. In
@@ -64,6 +64,7 @@ impl Finish {
             Self::Brass => painted("plain", [224, 169, 66]),
             Self::Plank => painted("floorboards", [187, 131, 79]),
             Self::Glass => GLASS,
+            Self::Ember => [104, 58, 40, finish::GLOW],
         }
     }
 }

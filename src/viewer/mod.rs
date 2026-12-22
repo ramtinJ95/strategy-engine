@@ -1414,7 +1414,7 @@ impl Workbench {
         let cutaway = self.editor.cutaway.as_deref();
         let geometry = self.geometry.as_ref().unwrap();
         if let Some(world) = self.editor.candidate() {
-            self.frame.prepare(world.environment.sample(false));
+            self.frame.prepare(world.environment.sample());
         } else {
             self.editor
                 .session

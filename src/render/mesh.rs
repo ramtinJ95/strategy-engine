@@ -47,6 +47,17 @@ pub(super) struct Placed {
     wall: Paint,
 }
 
+/// A light a placed part carries, in the world.
+#[derive(Clone, Copy)]
+pub(super) struct Lit {
+    pub at: Vec3,
+    /// The side it shines to, or zero for all around.
+    pub out: Vec3,
+    /// When it is lit among lamps of the same hours, in 0..1.
+    pub lead: f32,
+    pub light: &'static crate::kit::parts::Light,
+}
+
 /// How a placement moves: the hub and rate, then the axle and phase.
 /// Zero stays put.
 #[derive(Clone, Copy, Default)]
@@ -461,6 +472,8 @@ pub(super) struct Mesh<'a> {
     /// chunk of them with its bounds.
     pub wet: Vec<u32>,
     pub wet_chunks: Vec<(usize, [DVec3; 2])>,
+    /// Lights of the placed parts, wherever they stand.
+    pub lights: Vec<Lit>,
     /// The solved water that turns rotors on instanced shells.
     pub flow: Option<&'a (dyn Fn(DVec2) -> Option<crate::terrain::Water> + Sync)>,
 }
@@ -759,6 +772,7 @@ impl<'a> Mesh<'a> {
                 .as_dvec3();
             let center = p.center.as_dvec3();
             let bounds = [center - extent, center + extent];
+            self.shine(p.part, p.center, p.units, p.half);
             self.push_placed(p.part, pose, [0; 4], Motion::default(), bounds);
         }
         self.group_placements();
@@ -806,14 +820,13 @@ impl<'a> Mesh<'a> {
 
     #[cfg(test)]
     pub fn sites(sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
-        Self::default().with_sites::<false>(sites, None)
+        Self::default().with_sites::<false>(sites)
     }
 
     // REFERENCE is instantiated only by the original-order graphics oracle.
     pub fn with_sites<const REFERENCE: bool>(
         mut self,
         sites: &mut [(&'a str, &crate::PlacedSite)],
-        lamps: Option<super::emission::Lamps>,
     ) -> Self {
         debug_assert!(self.chunks.is_empty());
         let mesh = &mut self;
@@ -826,7 +839,6 @@ impl<'a> Mesh<'a> {
                 id,
                 site,
                 Some(&mut moving),
-                lamps,
                 !REFERENCE && (site.workshop() || site.defence()),
             );
             if !REFERENCE && site.door.is_some() {
@@ -1042,7 +1054,6 @@ impl<'a> Mesh<'a> {
         id: &'a str,
         site: &crate::PlacedSite,
         mut moving: Option<&mut Self>,
-        lamps: Option<super::emission::Lamps>,
         instance_shell: bool,
     ) {
         let model = &site.model;
@@ -1083,7 +1094,7 @@ impl<'a> Mesh<'a> {
                 {
                     if index == Some(placement.pieces.start) {
                         let motion = motion.unwrap_or_default();
-                        self.place(id, site, part, placement, motion, lamps);
+                        self.place(id, site, part, placement, motion);
                     }
                     continue;
                 }
@@ -1132,12 +1143,9 @@ impl<'a> Mesh<'a> {
                         center,
                         axes: [x, y, z],
                     } => {
-                        // Keep hinged quads, room tails and tagged lamp panes
-                        // on their existing paths. Only static solids repeat.
-                        if instance_blocks
-                            && !(lamps.is_some() && paint == crate::geometry::GLASS)
-                            && paint[3] != finish::WATER
-                        {
+                        // Keep hinged quads and room tails on their existing
+                        // paths. Only static solids repeat.
+                        if instance_blocks && paint[3] != finish::WATER {
                             super::atlas::check_code(paint[3]);
                             self.blocks.poses.push(Block {
                                 center: center.to_array(),
@@ -1146,18 +1154,7 @@ impl<'a> Mesh<'a> {
                             });
                             continue;
                         }
-                        let start = self.vertices.len();
                         self.oriented_block(center, x, y, z, paint);
-                        if let Some(lamps) = lamps {
-                            lamps.flag(
-                                site,
-                                part,
-                                center,
-                                [x, y, z],
-                                paint,
-                                &mut self.vertices[start..],
-                            );
-                        }
                     }
                 }
                 if paint[3] == finish::WATER {
@@ -1185,8 +1182,7 @@ impl<'a> Mesh<'a> {
         self.close_wet_chunk(model.bounds);
     }
 
-    // One instance per placement. A placement on a rotor turns with it;
-    // a lamp-lit pane lights the placement's glazing slot.
+    // One instance per placement. A placement on a rotor turns with it.
     fn place(
         &mut self,
         id: &str,
@@ -1194,22 +1190,8 @@ impl<'a> Mesh<'a> {
         part: Part,
         placement: &crate::geometry::Placement,
         motion: Motion,
-        lamps: Option<super::emission::Lamps>,
     ) {
-        let [mut placed, wall] = placement.slots;
-        if let Some(lamps) = lamps {
-            let lit = site.model.pieces[placement.pieces.clone()]
-                .iter()
-                .any(|&(shape, paint)| match shape {
-                    Shape::Block { center, axes } => {
-                        paint == placed && lamps.selects(site, part, center, axes, paint)
-                    }
-                    Shape::Triangle(_) => false,
-                });
-            if lit {
-                placed[3] = super::emission::EMISSIVE_PLAIN;
-            }
-        }
+        let [placed, wall] = placement.slots;
         if part == Part::Roof {
             self.blocks
                 .placed_roofs
@@ -1224,7 +1206,31 @@ impl<'a> Mesh<'a> {
             paint: placed,
             axes: [x * half.x, y * half.y, z * half.z].map(|v| v.to_array()),
         };
+        self.shine(placement.part, placement.center, placement.units, half);
         self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
+    }
+
+    /// Light the scene with whatever lights a part placed here carries.
+    fn shine(
+        &mut self,
+        part: crate::kit::parts::PartId,
+        center: Vec3,
+        units: [Vec3; 3],
+        half: Vec3,
+    ) {
+        let turn = |v: Vec3| units[0] * v.x + units[1] * v.y + units[2] * v.z;
+        for light in crate::kit::parts::parts().lights(part) {
+            let c = light.corner();
+            let at = center + turn(c.anchor * half + c.offset);
+            // Any even spread over the lamps of a street will do.
+            let lead = (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.);
+            self.lights.push(Lit {
+                at,
+                out: light.out.map_or(Vec3::ZERO, |o| turn(o.into())),
+                lead,
+                light,
+            });
+        }
     }
 
     fn push_placed(
@@ -1310,7 +1316,7 @@ impl<'a> Mesh<'a> {
             mesh.sections.clear();
             mesh.blocks.placed.clear();
             mesh.blocks.placed_bounds.clear();
-            mesh.site(id, site, None, None, false);
+            mesh.site(id, site, None, false);
             // Rotors are picked by the volume they sweep, which holds the
             // wheel at every angle it can be drawn.
             let model = &site.model;

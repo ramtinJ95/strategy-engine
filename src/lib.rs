@@ -873,7 +873,6 @@ pub struct Session {
     closed_road: Option<String>,
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
-    emission: Option<Box<render::Emission>>,
     wear: Option<Vec<u8>>,
     recorder: Option<Box<journal::Recorder>>,
     dispatcher: traffic::Dispatcher,
@@ -1656,8 +1655,7 @@ impl Settle {
 impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
         // Resolve light once, before traffic decides which casters to submit.
-        let warm_dusk = self.emission.as_ref().is_some_and(|e| e.warm_dusk);
-        frame.prepare(self.world.environment.sample(warm_dusk));
+        frame.prepare(self.world.environment.sample());
         match &self.trial {
             Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), render::Load::EMPTY),
             Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),
@@ -2261,14 +2259,9 @@ impl Session {
                         .renderer
                         .insert(render::Renderer::for_capture(self.wear.as_deref())?),
                 };
-                let capture = match &mut self.emission {
-                    Some(fixture) => {
-                        let geometry = fixture.upload(renderer, world)?;
-                        renderer.capture_scene(geometry, camera, cutaway, &frame)
-                    }
-                    None => renderer.capture(world, camera, cutaway, &frame),
-                };
-                return capture.map(Reply::Capture);
+                return renderer
+                    .capture(world, camera, cutaway, &frame)
+                    .map(Reply::Capture);
             }
         }
         // Only edits reach here; `apply` settles the session once admitted.

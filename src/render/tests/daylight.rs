@@ -189,7 +189,7 @@ fn daylight_lit_walls_follow_the_authored_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
         // The eave hides some sky; this follows the direct rays alone.
         let mut frame = Frame::default().open_sky();
-        frame.prepare(world.environment.sample(false));
+        frame.prepare(world.environment.sample());
         r.draw(&g, cam, &target, None, &frame);
         let pixels = r.readback(&target.output).unwrap();
         for n in [Vec3::NEG_X, Vec3::Z] {
@@ -358,7 +358,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
         // Sun shadows only: the sky dims the ground at every wall foot.
         let mut frame = Frame::default().open_sky();
-        frame.prepare(world.environment.sample(false));
+        frame.prepare(world.environment.sample());
         let [empty, actual] = [&bare, &buildings].map(|g| {
             r.draw(g, cam, &target, None, &frame);
             r.readback(&target.output).unwrap()
@@ -490,7 +490,7 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
                 world.environment = crate::Environment::new(minute).unwrap();
                 let bands = contacts(&world, camera);
                 let mut frame = Frame::default();
-                frame.prepare(world.environment.sample(false));
+                frame.prepare(world.environment.sample());
                 let image = |renderer: &mut Renderer| {
                     renderer.draw(&geometry, camera, &target, None, &frame);
                     renderer.readback(&target.output).unwrap()
@@ -820,7 +820,7 @@ fn check_eave(
         for (mut c, limit) in stops().into_iter().zip([4, 6, 12]) {
             c.target = [0.; 2];
             let mut frame = Frame::default();
-            frame.prepare(world.environment.sample(false));
+            frame.prepare(world.environment.sample());
             r.draw(&geometry, c, &target, None, &frame);
             let depth = r.readback(r.shadow.texture()).unwrap();
             let matrix = c.matrices(world.height_bounds(), sun)[1];
@@ -927,7 +927,7 @@ fn materials_keep_their_identity_through_sun_shade_and_mist() {
                 }
                 let g = r.upload(&world, None).unwrap();
                 let mut frame = Frame::default();
-                frame.prepare(world.environment.sample(false));
+                frame.prepare(world.environment.sample());
                 r.draw(&g, cam, &target, None, &frame);
                 let pixels = r.readback(&target.output).unwrap();
                 // Below the windows, clear of trim and the eave shadow.
@@ -992,7 +992,7 @@ fn painted_surfaces_hold_still_under_sub_pixel_pan_and_zoom() {
     let mut r = Renderer::new().unwrap();
     let g = r.upload(&world, None).unwrap();
     let mut frame = Frame::default();
-    frame.prepare(world.environment.sample(false));
+    frame.prepare(world.environment.sample());
     let mut failures = Vec::new();
     // From settlement zoom out past the grass grain fade, in metres per
     // pixel 0.034 to 0.55.
@@ -1058,7 +1058,7 @@ fn edges_crawl_within_budget_under_film_speed_motion() {
     let size = [512, 328];
     let fine = size.map(|n| 4 * n);
     let mut frame = Frame::default();
-    frame.prepare(world.environment.sample(false));
+    frame.prepare(world.environment.sample());
     for effect in [Effect::Shadows, Effect::Sky, Effect::Materials] {
         frame.effects.set(effect, false);
     }

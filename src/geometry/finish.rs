@@ -13,6 +13,10 @@ pub(crate) const SCREE: u8 = 10;
 pub(crate) const TIMBER: u8 = 11;
 pub(crate) const PLASTER: u8 = 12;
 
+/// Shows the light it stands by: a pane or a flame. Plain while that light
+/// is out. Past the atlas's 128 codes; mirrored by GLOW in settlement.wgsl.
+pub(crate) const GLOW: u8 = 131;
+
 /// Metres per second per paint step. Mirrored by CURRENT_STEP in
 /// settlement.wgsl current(); one byte spans about ±5 m/s around 128.
 pub(crate) const CURRENT_STEP: f32 = 0.04;

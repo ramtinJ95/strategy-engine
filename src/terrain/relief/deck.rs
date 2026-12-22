@@ -163,6 +163,10 @@ pub(crate) struct Kit {
     /// Among kits that would all fit a crossing, the highest is built.
     #[serde(default)]
     rank: u8,
+    /// The prop from assets/props.json that stands on the kerb at each of
+    /// its four corners.
+    #[serde(default)]
+    pub lamp: Option<String>,
     pub form: Form,
 }
 
@@ -505,7 +509,10 @@ impl Kit {
 fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
     let kits: BTreeMap<String, Kit> = serde_json::from_str(text).map_err(|e| e.to_string())?;
     for (name, kit) in &kits {
+        let props = &crate::kit::dressing::DRESSING.props;
+        let lamp = kit.lamp.as_ref().filter(|l| !props.contains_key(*l));
         kit.check()
+            .and(lamp.map_or(Ok(()), |l| Err(format!("unknown prop {l}"))))
             .map_err(|e| format!("crossing kit {name}: {e}"))?;
     }
     Ok(kits.into_iter().collect())
@@ -692,6 +699,24 @@ impl Deck {
 
     pub(crate) fn kit(&self) -> &'static Kit {
         &kits()[self.kit].1
+    }
+
+    /// Where a lamp stands on each corner's kerb, `inset` along the deck
+    /// from its end.
+    pub(crate) fn corners(&self, inset: f64) -> [glam::DVec3; 4] {
+        let (length, side) = (self.len(), self.half - self.kerb() * 0.5);
+        let along = (self.b - self.a) / length;
+        let at = |s: f64, side: f64| {
+            let p = self.a + along * s + along.perp() * side;
+            glam::DVec3::new(p.x, self.top(s), p.y)
+        };
+        let far = length - inset;
+        [
+            at(inset, -side),
+            at(inset, side),
+            at(far, -side),
+            at(far, side),
+        ]
     }
 
     pub(crate) fn kerb(&self) -> f64 {

@@ -48,6 +48,7 @@ pub enum Finish {
     Brass,
     Plank,
     Glass,
+    Ember,
 }
 
 /// Selects future rolls, independently of the current landmark.
