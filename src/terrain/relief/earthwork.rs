@@ -1,11 +1,14 @@
-//! Earthwork: one rule that cuts and fills a road bed into the ground.
+//! Earthwork: one rule that cuts and fills beds into the ground, for roads
+//! and for the races that carry river water under rotors.
 //!
-//! The limits are data on the road. The bed is a pure function of the
-//! land and water under it and of the road itself, so every bake derives
-//! it again from the unshaped ground and never from an earlier result.
-//! Water is solved on the base land first: a fill neither dams nor diverts
-//! runoff, and there are no culverts yet.
-use super::{Field, Lattice};
+//! The limits are data on the road or the rotor's kit. A bed is a pure
+//! function of the land and water under it and of what it is cut for, so
+//! every bake derives it again from the unshaped ground and never from an
+//! earlier result. Water is solved on the base land first: a fill neither
+//! dams nor diverts runoff, and there are no culverts yet. A race is the
+//! one bed that holds water; it writes its own over its bed.
+use super::race::Channel;
+use super::{Field, Lattice, Sample};
 use crate::{Road, spatial::Bounds};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -153,7 +156,22 @@ impl Earthwork {
     }
 }
 
-impl Bed<'_> {
+impl<'a> Bed<'a> {
+    /// A bed whose level part is `width` wide at the given heights.
+    fn level(points: &'a [DVec2], width: f64, limits: Earthwork, heights: Vec<f64>) -> Self {
+        let mut stations = vec![0.];
+        for leg in points.windows(2) {
+            stations.push(stations.last().unwrap() + leg[0].distance(leg[1]));
+        }
+        Self {
+            points,
+            half: width * 0.5,
+            limits,
+            stations,
+            heights,
+        }
+    }
+
     fn at(&self, station: f64) -> f64 {
         let k = self.stations.partition_point(|&s| s <= station);
         if k == 0 {
@@ -207,6 +225,51 @@ impl Bed<'_> {
     }
 }
 
+/// What moved a vertex of the ground: a road's bed or a site's race.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Mover {
+    Road(String),
+    Race(String),
+}
+
+impl Mover {
+    /// Whether this is the race of site `id`.
+    pub(crate) fn race_of(&self, id: &str) -> bool {
+        matches!(self, Self::Race(site) if site == id)
+    }
+}
+
+impl std::fmt::Display for Mover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Road(id) => write!(f, "the bed of road {id}"),
+            Self::Race(id) => write!(f, "the race of site {id}"),
+        }
+    }
+}
+
+/// What a bed is cut for: a road, or the race of a rotor of a site.
+enum Work<'a> {
+    Road(&'a str),
+    Race { site: &'a str, channel: &'a Channel },
+}
+
+impl Work<'_> {
+    fn name(&self) -> String {
+        match self {
+            Self::Road(id) => format!("road {id}: earthwork"),
+            Self::Race { site, .. } => format!("site {site}: its race"),
+        }
+    }
+
+    fn mover(&self) -> Mover {
+        match self {
+            Self::Road(id) => Mover::Road((*id).to_owned()),
+            Self::Race { site, .. } => Mover::Race((*site).to_owned()),
+        }
+    }
+}
+
 fn bounds(points: &[DVec2]) -> (DVec2, DVec2) {
     let lo = points.iter().copied().reduce(DVec2::min).unwrap();
     let hi = points.iter().copied().reduce(DVec2::max).unwrap();
@@ -214,9 +277,14 @@ fn bounds(points: &[DVec2]) -> (DVec2, DVec2) {
 }
 
 impl Field {
-    /// Cut every road bed into the current land and water. Callers pass
-    /// freshly derived ground; beds never read an earlier bed's profile.
-    pub(crate) fn dig(&mut self, roads: &BTreeMap<String, Road>) -> Result<(), String> {
+    /// Cut every road bed and rotor race into the current land and water.
+    /// Callers pass freshly derived ground; beds never read an earlier
+    /// bed's profile.
+    pub(crate) fn dig(
+        &mut self,
+        roads: &BTreeMap<String, Road>,
+        sites: &BTreeMap<String, crate::PlacedSite>,
+    ) -> Result<(), String> {
         let mut beds = Vec::new();
         let edge = f64::from(self.plan.half()) - 1.;
         for (id, road) in roads {
@@ -235,20 +303,59 @@ impl Field {
                     return Err(fail("would reach the map edge".into()));
                 }
                 let bed = limits.design(self, points, *native_width).map_err(fail)?;
-                beds.push((id, bed));
+                beds.push((Work::Road(id), bed));
             }
+        }
+        // Every race is laid out on the land and river before any bed.
+        let mut channels = Vec::new();
+        for (id, site) in sites {
+            for rotor in &site.model.rotors {
+                let Some(race) = rotor.race else { continue };
+                let run = glam::Vec3::Y.cross(rotor.axle).xz().as_dvec2().normalize();
+                let size = [rotor.radius, rotor.dip].map(f64::from);
+                if let Some(channel) = self.grid.race(rotor.bottom(), run, size, &race) {
+                    channels.push((id.as_str(), race, channel));
+                }
+            }
+        }
+        for (site, race, channel) in &channels {
+            let width = f64::from(race.width_cm) / 100.;
+            let limits = Earthwork {
+                max_grade: CART_GRADE,
+                max_cut: f64::from(race.max_cut_cm) / 100.,
+                max_fill: channel.depth,
+                cut_slope: f64::from(race.bank),
+                fill_slope: f64::from(race.bank),
+                shoulder: 0.,
+            };
+            let heights = channel
+                .stations()
+                .iter()
+                .map(|&s| channel.surface_at(s) - channel.depth)
+                .collect();
+            let work = Work::Race { site, channel };
+            // A race's level bed lies on the map like a road's, checked the
+            // same way before anything walks it.
+            let (lo, hi) = bounds(&channel.path);
+            let half = width * 0.5;
+            if (lo - half).min_element() < -edge || (hi + half).max_element() > edge {
+                return Err(format!("{} would reach the map edge", work.name()));
+            }
+            beds.push((work, Bed::level(&channel.path, width, limits, heights)));
         }
         if beds.is_empty() {
             return Ok(());
         }
         let land = &self.grid;
         let mut heights = land.heights.clone();
+        let mut water = land.water.clone();
         // Every bed is judged against the land before any bed, and two beds
         // never share a vertex, so neither names nor order change the result.
         let mut claimed = BTreeMap::new();
         let mut formations = Vec::new();
-        for (id, bed) in beds {
-            let fail = |e: String| format!("road {id}: earthwork {e}");
+        for (work, bed) in &beds {
+            let fail = |e: String| format!("{} {e}", work.name());
+            let race = matches!(work, Work::Race { .. });
             // Start from every vertex of the level bed and follow each face
             // outward, vertex by vertex, until it meets the ground. No scan
             // window ends a face early, and no limit decides where it runs.
@@ -266,10 +373,16 @@ impl Field {
                 }
                 let q = (p - land.origin).as_usizevec2();
                 let i = q.y * land.stride + q.x;
+                // A race joins the river and its faces end there: the river
+                // keeps its own ground.
+                let wet = |j: usize| land.water.as_ref().is_some_and(|w| w[j].depth > 0.);
+                if race && wet(i) {
+                    continue;
+                }
                 let h = f64::from(land.heights[i]);
                 let level = bed.formation(p);
                 if let Some(level) = level {
-                    formations.push((id, i, level, [x, z]));
+                    formations.push((work, i, level, [x, z]));
                 }
                 let target = bed.shape(p, h);
                 if level.is_none() && target.is_none() {
@@ -307,43 +420,68 @@ impl Field {
                         )
                     }));
                 }
-                // Never move a vertex of a wet triangle, as for a bench.
-                if land.water.as_ref().is_some_and(|w| {
-                    [i - land.stride, i, i + land.stride]
+                // A road never moves a vertex of a wet triangle, as for a bench.
+                if !race
+                    && [i - land.stride, i, i + land.stride]
                         .into_iter()
-                        .any(|j| w[j - 1..=j + 1].iter().any(|s| s.depth > 0.))
-                }) {
+                        .any(|j| (j - 1..=j + 1).any(wet))
+                {
                     return Err(fail(format!("would disturb the river bank {}", at())));
                 }
                 if self.fills.iter().any(|f| f.bounds().contains(p)) {
                     return Err(fail(format!("would disturb a retained fill {}", at())));
                 }
-                if let Some(other) = claimed.insert(i, id) {
-                    return Err(fail(format!(
-                        "would overlap the bed of road {other} {}",
-                        at()
-                    )));
+                if let Some(other) = claimed.insert(i, work.mover()) {
+                    return Err(fail(format!("would overlap {other} {}", at())));
                 }
                 heights[i] = target as f32;
             }
         }
         // Each bed's own formation must still be its level after every bed
         // is dug: a neighbour's face may not tilt it, whatever the order.
-        for (id, i, level, [x, z]) in formations {
+        for (work, i, level, [x, z]) in formations {
             if (f64::from(heights[i]) - level).abs() > 1e-4 {
-                let other = claimed.get(&i).map_or("", |o| o.as_str());
+                let other = claimed.get(&i).map_or(String::new(), Mover::to_string);
                 return Err(format!(
-                    "the bed of road {other} would tilt the bed of road {id} near [{x},{z}]"
+                    "{other} would tilt {} near [{x},{z}]",
+                    work.mover()
                 ));
             }
         }
-        self.moved = Arc::new(claimed.into_iter().map(|(i, id)| (i, id.clone())).collect());
+        // Each race holds its water over the ground it was cut into.
+        for (work, bed) in &beds {
+            let Work::Race { channel, .. } = work else {
+                continue;
+            };
+            let samples = water.get_or_insert_with(|| vec![Sample::default(); heights.len()]);
+            let reach = bed.half + 1.;
+            let lo = bed.points.iter().copied().reduce(DVec2::min).unwrap() - reach;
+            let hi = bed.points.iter().copied().reduce(DVec2::max).unwrap() + reach;
+            for z in lo.y.ceil() as i32..=hi.y.floor() as i32 {
+                for x in lo.x.ceil() as i32..=hi.x.floor() as i32 {
+                    let p = DVec2::new(x.into(), z.into());
+                    let q = (p - land.origin).as_usizevec2();
+                    let i = q.y * land.stride + q.x;
+                    if samples[i].depth > 0. || channel.nearest(p).1 > reach {
+                        continue;
+                    }
+                    let sample = channel.water(p, heights[i]);
+                    if sample.depth > 0.
+                        || sample.depth > samples[i].depth
+                        || samples[i].depth == 0.
+                    {
+                        samples[i] = sample;
+                    }
+                }
+            }
+        }
+        self.moved = Arc::new(claimed);
         self.grid = Arc::new(Lattice::with_water(
             land.origin,
             land.stride - 1,
             0,
             heights,
-            land.water.clone(),
+            water,
         ));
         Ok(())
     }
@@ -355,10 +493,10 @@ impl Field {
         self.grid.origin + DVec2::new((i % stride) as f64, (i / stride) as f64)
     }
 
-    /// The road whose bed moved ground that something standing within
+    /// The bed or race that moved ground something standing within
     /// `reach` of `line` rests on: any facet it touches has a corner
     /// within a cell diagonal of it.
-    pub(crate) fn moved_near(&self, line: &[DVec2], reach: f64) -> Option<&str> {
+    pub(crate) fn moved_near(&self, line: &[DVec2], reach: f64) -> Option<&Mover> {
         let reach = reach + std::f64::consts::SQRT_2;
         let near = |p: DVec2| {
             line.windows(2).any(|s| {
@@ -370,18 +508,24 @@ impl Field {
         self.moved
             .iter()
             .find(|&(&i, _)| near(self.vertex(i)))
-            .map(|(_, id)| id.as_str())
+            .map(|(_, by)| by)
     }
 
-    /// The road whose bed moved ground under `area`, a cell's corners included.
-    pub(crate) fn moved_in(&self, area: Bounds) -> Option<&str> {
+    /// The bed or race that moved ground under `area`, a cell's corners
+    /// included, other than those `allowed` there.
+    pub(crate) fn moved_in(
+        &self,
+        area: Bounds,
+        allowed: impl Fn(&Mover) -> bool,
+    ) -> Option<&Mover> {
         let (min, max) = (area.min - 1., area.max + 1.);
         self.moved
             .iter()
+            .filter(|(_, by)| !allowed(by))
             .find(|&(&i, _)| {
                 let p = self.vertex(i);
                 p.cmpgt(min).all() && p.cmplt(max).all()
             })
-            .map(|(_, id)| id.as_str())
+            .map(|(_, by)| by)
     }
 }

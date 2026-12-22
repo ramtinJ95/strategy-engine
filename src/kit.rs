@@ -193,6 +193,40 @@ pub(crate) struct Rotor {
     pub dip_cm: u16,
     /// Rim speed as a fraction of the current across the wheel.
     pub rim_ratio: f32,
+    /// From the wall face out to the hub, along the axle.
+    pub axle_cm: u16,
+    /// The channel cut to bring river water under the paddles, if any.
+    #[serde(default)]
+    pub race: Option<Race>,
+}
+
+impl Rotor {
+    /// How far the axle runs on beyond the hub.
+    pub(crate) const TIP: f64 = 0.3;
+
+    /// Reach out from the wall to the axle tip, rounded out.
+    pub(crate) fn reach(&self) -> f64 {
+        f64::from(self.axle_cm) / 100. + Self::TIP + 0.01
+    }
+}
+
+/// An open channel from an intake on the river, under a rotor, to an
+/// outfall downstream. The fall between its ends drives its current.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Race {
+    /// Width of the level bed.
+    pub width_cm: u16,
+    /// Water depth over the bed.
+    pub depth_cm: u16,
+    /// Cut banks as rise per run.
+    pub bank: f32,
+    /// Deepest cut below the natural ground.
+    pub max_cut_cm: u16,
+    /// Farthest the intake and the outfall may lie from the rotor.
+    pub reach_m: u8,
+    /// Manning roughness of the bed and banks, s/m^(1/3).
+    pub roughness: f32,
 }
 
 /// Where a rotor's axle leaves the building.
@@ -354,9 +388,22 @@ impl BuildingKit {
                 || !rotor.paddles.is_multiple_of(2)
                 || !(5..=60).contains(&rotor.dip_cm)
                 || !(0.1..=0.9).contains(&rotor.rim_ratio)
+                || !(44..=300).contains(&rotor.axle_cm)
             {
                 return Err(format!(
-                    "rotor {name} needs radius_cm 60..160, an even 8..40 paddles, dip_cm 5..60 and rim_ratio 0.1..0.9"
+                    "rotor {name} needs radius_cm 60..160, an even 8..40 paddles, dip_cm 5..60, rim_ratio 0.1..0.9 and axle_cm 44..300"
+                ));
+            }
+            if let Some(race) = &rotor.race
+                && (!(60..=300).contains(&race.width_cm)
+                    || !(rotor.dip_cm..=100).contains(&race.depth_cm)
+                    || !(0.5..=4.).contains(&race.bank)
+                    || !(50..=400).contains(&race.max_cut_cm)
+                    || !(4..=60).contains(&race.reach_m)
+                    || !(0.01..=0.1).contains(&race.roughness))
+            {
+                return Err(format!(
+                    "rotor {name} race needs width_cm 60..300, depth_cm from the dip to 100, bank 0.5..4, max_cut_cm 50..400, reach_m 4..60 and roughness 0.01..0.1"
                 ));
             }
         }

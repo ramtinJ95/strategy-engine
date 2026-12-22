@@ -70,6 +70,9 @@ pub(super) struct Header {
     /// The relief and river the package was baked on: its terrain line, or
     /// else its recipe's own. `None` for dry and bake-only packages.
     pub land: Option<(crate::Relief, crate::Hydrology)>,
+    /// The sites whose race the bake dug: a typed baked fact, never
+    /// inferred from plan text or today's kit. Older packages dug none.
+    pub races: std::collections::BTreeSet<String>,
 }
 
 impl Header {
@@ -80,14 +83,19 @@ impl Header {
             .map_or_else(|| self.recipe.highland_relief(), |(relief, _)| relief)
     }
 
-    /// The ground under the package now with its road beds dug, rebuilt the
-    /// way the baker built it: the recipe's world with this scene laid on
-    /// it. `None` when no baked road shapes ground.
+    /// The ground under the package now with its road beds and races dug,
+    /// rebuilt the way the baker built it: the recipe's world with this
+    /// scene laid on it. Its races are the ones the package baked, never
+    /// what today's kit would dig. `None` when nothing baked shapes ground.
     pub(super) fn ground(&self) -> Result<Option<crate::terrain::Field>> {
-        if !self.roads.iter().any(crate::Road::shapes_ground) {
+        let races = &self.races;
+        if races.is_empty() && !self.roads.iter().any(crate::Road::shapes_ground) {
             return Ok(None);
         }
-        let world = scene_world(self.recipe, &self.scene)?;
+        if Recipe::bake_only(self.recipe.side) {
+            return Err("dug ground needs a resident-supported side".into());
+        }
+        let world = scene_world(self.recipe, &self.scene, Some(races))?;
         Ok(Some(world.relief.ok_or("road beds need relief")?))
     }
 }
@@ -222,9 +230,38 @@ pub(super) fn bake(
 // The generated world with the scene's layers laid on it, exactly as a
 // resident would: new land first, then the road lines. The baker and its
 // verifier both start here.
-pub(super) fn scene_world(recipe: Recipe, scene: &[crate::Command]) -> Result<crate::World> {
+/// The world a package is baked on: the recipe's world with `scene` laid
+/// on it. Given the races a package baked, only those are dug, from the
+/// recipe's world on, so every scene line is replayed on the ground it
+/// was baked beside; without, today's kit digs every race, as a bake does.
+pub(super) fn scene_world(
+    recipe: Recipe,
+    scene: &[crate::Command],
+    races: Option<&std::collections::BTreeSet<String>>,
+) -> Result<crate::World> {
+    let mut world = recipe.build()?;
+    let digs = |world: &crate::World, id: &str| {
+        world
+            .sites
+            .get(id)
+            .is_some_and(crate::PlacedSite::shapes_ground)
+    };
+    if let Some(races) = races {
+        // Only a site's race shapes the ground: one whose race the package
+        // never baked stands down before any line is laid.
+        let unbaked: Vec<_> = (world.sites.keys())
+            .filter(|id| !races.contains(*id) && digs(&world, id))
+            .cloned()
+            .collect();
+        if !unbaked.is_empty() {
+            for id in &unbaked {
+                world.sites.remove(id);
+            }
+            world.reshape()?;
+        }
+    }
     let mut session = crate::Session {
-        world: recipe.build()?,
+        world,
         ..Default::default()
     };
     for (i, line) in scene.iter().enumerate() {
@@ -267,6 +304,13 @@ pub(super) fn scene_world(recipe: Recipe, scene: &[crate::Command]) -> Result<cr
             }
             _ => return Err("a bake scene adds only terrain and road lines after generate".into()),
         }
+    }
+    if let Some(id) = races
+        .into_iter()
+        .flatten()
+        .find(|id| !digs(&session.world, id))
+    {
+        return Err(format!("baked race of {id} is not in its recipe; bake again").into());
     }
     Ok(session.world)
 }
@@ -318,7 +362,7 @@ fn write_package(
         recipe.pass(&mut session)?;
         (session.world, Some(land))
     } else {
-        (scene_world(recipe, scene)?, None)
+        (scene_world(recipe, scene, None)?, None)
     };
     let map = world.snapshot();
     let roads: Vec<_> = map.roads().collect();
@@ -349,6 +393,7 @@ fn write_package(
             CREATE INDEX owners ON sites(x,z);
             CREATE TABLE saves(id TEXT PRIMARY KEY REFERENCES sites(id), change TEXT NOT NULL);
             CREATE TABLE openings(id TEXT PRIMARY KEY REFERENCES sites(id));
+            CREATE TABLE races(id TEXT PRIMARY KEY REFERENCES sites(id));
             CREATE TABLE clock(revision INTEGER NOT NULL);
             INSERT INTO clock VALUES(0);",
         )?;
@@ -417,6 +462,19 @@ fn write_package(
                 super::navigation::cover(&tx, side, id, site)?;
             }
         }
+        // The sites whose race the bake dug, read from the dug ground.
+        let races: std::collections::BTreeSet<_> = world
+            .relief
+            .iter()
+            .flat_map(|f| f.moved.values())
+            .filter_map(|by| match by {
+                crate::terrain::Mover::Race(id) => Some(id),
+                crate::terrain::Mover::Road(_) => None,
+            })
+            .collect();
+        for id in races {
+            tx.execute("INSERT INTO races VALUES(?)", [id])?;
+        }
         if !recipe.walls.is_empty()
             && tx
                 .prepare("SELECT 1 FROM sites GROUP BY x,z HAVING count(*) > 308")?
@@ -482,6 +540,13 @@ impl Store {
             [],
             |row| row.get::<_, i64>(0).map(|n| n == 1),
         )?;
+        let races = if db.table_exists(None, "races")? {
+            db.prepare("SELECT id FROM races")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            Default::default()
+        };
         if !openings && !recipe.walls.is_empty() {
             return Err("this package predates baked openings; bake the recipe again".into());
         }
@@ -531,6 +596,7 @@ impl Store {
         let header = Header {
             scene,
             land,
+            races,
             recipe,
             bounds: [floor, ceiling],
             roads,
