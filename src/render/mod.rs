@@ -916,6 +916,9 @@ impl Renderer {
     /// reused picture never leaves F4 on stale figures.
     #[cfg(feature = "viewer")]
     pub(crate) fn settle_passes(&mut self) {
+        if !self.passes.pending() {
+            return;
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if self.passes.collect(&self.device, &mut encoder) {
             self.queue.submit([encoder.finish()]);

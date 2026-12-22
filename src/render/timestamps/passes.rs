@@ -128,6 +128,11 @@ impl Passes {
         }
     }
 
+    /// Whether any timed frame is still in flight.
+    pub(crate) fn pending(&self) -> bool {
+        matches!(self, Self::Measured(clock) if clock.ring.pending != 0)
+    }
+
     /// Resolve written frames into `encoder` and apply mapped ones, oldest
     /// first. Returns whether `encoder` has work to submit.
     pub(crate) fn collect(
@@ -222,9 +227,10 @@ impl Passes {
         if !(clock.always || clock.shown) {
             return GpuPasses::Off;
         }
-        let passes = clock
-            .recent
+        // In encoding order, so a pass that returns keeps its place.
+        let passes = ScenePass::ALL
             .iter()
+            .filter_map(|pass| clock.recent.iter().find(|(p, _)| p == pass))
             .map(|(pass, times)| {
                 let n = times.len() as f64;
                 let mean = times.iter().sum::<f64>() / n;

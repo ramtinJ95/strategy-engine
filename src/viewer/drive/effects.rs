@@ -130,10 +130,13 @@ fn effects_change_the_picture_but_not_the_street() {
     .unwrap();
     d.execute(Action::Control(Control::Focus { id: "plot2".into() }))
         .unwrap();
+    // Let the camera finish its glide, so only the wheel can move.
+    d.execute(Action::Advance { frames: 120 }).unwrap();
     let f = d.frame(effect(Effect::Water, false)).unwrap();
     assert!(f.view.turning_pieces > 0);
-    d.execute(Action::Advance { frames: 2 }).unwrap();
+    let camera = f.view.camera;
     let before = save(&d, "wheel-water-off");
-    d.execute(Action::Advance { frames: 18 }).unwrap();
+    let f = d.frame(Action::Advance { frames: 18 }).unwrap();
+    assert!(f.view.camera == camera, "the camera still moves");
     assert!(save(&d, "wheel-later") != before, "the wheel stopped");
 }
