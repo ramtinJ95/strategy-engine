@@ -96,7 +96,7 @@ fn body_roof(site: &Site, kit: &BuildingKit, c: Vec3, front: Vec3, plaster: Pain
     }
 }
 
-pub(super) fn bays(length: f32) -> u32 {
+pub(crate) fn bays(length: f32) -> u32 {
     ((length / 2.).round() as u32).clamp(1, 11) | 1
 }
 

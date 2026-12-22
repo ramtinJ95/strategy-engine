@@ -1356,8 +1356,17 @@ fn generated_wings_keep_their_doors_and_stream_like_resident() {
         assert_eq!(site.body().center, before.center);
         // Rain falls on the wing's roof in the package as at home.
         let out = (site.center - before.center).normalize();
-        let crate::kit::Wing::Joined { offset, .. } = site.construction.unwrap().wings[0];
-        let along = glam::DVec2::new(out.y, -out.x) * f64::from(offset);
+        let crate::kit::Wing::Joined { offset, width, .. } = site.construction.unwrap().wings[0];
+        let dir = glam::DVec2::new(out.y, -out.x);
+        // Each edge falls on a post or the middle of a bay of its wall: it
+        // covers any bay it reaches at least to the opening, grazing none.
+        let wall = before.size.dot(dir.abs()) as f32;
+        let half = wall / crate::geometry::bays(wall) as f32 * 0.5;
+        for edge in [offset - width * 0.5, offset + width * 0.5] {
+            let halves = (edge + wall * 0.5) / half;
+            assert!((halves - halves.round()).abs() < 1e-3, "{id} {edge} {half}");
+        }
+        let along = dir * f64::from(offset);
         let [x, z] = (site.center + out * (site.size.dot(out.abs()) * 0.5 - 1.) + along).to_array();
         let hits = sweep(&mut s, &winged, [x, 32., z], [x, -8., z], [0.05; 3]);
         assert_eq!(

@@ -326,7 +326,8 @@ struct Building {
 }
 
 /// A joined wing's width along the body's wall and depth away from it,
-/// in metres.
+/// in metres. A generated wing takes the whole number of its wall's half
+/// bays nearest this width.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WingSize {
@@ -565,9 +566,10 @@ impl BuildingKit {
     }
 
     /// A wingless `plot` grown by one wing of its kind on each side, in a
-    /// seeded order of sides and with a seeded size. The parcel grows out
-    /// on the wing's side, so its body stays the plot and its door stays
-    /// put. A side wing stands flush with the back wall. Candidates longer
+    /// seeded order of sides and with a seeded size, snapped to the bays
+    /// of the wall it joins (see [`on_bays`]). The parcel grows
+    /// out on the wing's side, so its body stays the plot and its door
+    /// stays put. A side wing stands flush with the back wall. Candidates longer
     /// than `longest` are left out; placement decides which of the others
     /// has room.
     pub(crate) fn grown(&self, plot: &Site, longest: f64, roll: &mut Stream) -> Vec<Site> {
@@ -587,10 +589,8 @@ impl BuildingKit {
             // The direction a positive offset moves the wing along its wall.
             let along = DVec2::new(n.y, -n.x);
             let wall = n.perp().abs().dot(plot.size) as f32;
-            let offset = match side {
-                Flank::Back => 0.,
-                _ => (wall - width) * 0.5 * along.dot(-door.normal()).signum() as f32,
-            };
+            let back = along.dot(-door.normal()) > 0.;
+            let (width, offset) = on_bays(wall, width, side, back);
             let wing = Wing::Joined {
                 side,
                 offset,
@@ -730,12 +730,14 @@ impl BuildingKit {
         // The body's wall the wing joins runs across its normal.
         let along = wing.side().normal(door).perp().abs().dot(body.size) as f32;
         let (width, offset) = wing.span();
-        if offset.abs() + width * 0.5 > along * 0.5 {
+        // A wing snapped to the wall's bays may reach its corner to within
+        // rounding.
+        if offset.abs() + width * 0.5 > along * 0.5 + 1e-4 {
             return Err("a wing must stand within the wall it joins".into());
         }
         let (wall, _) = wing.walls(body);
         let Wing::Joined { width, depth, .. } = wing;
-        if width < 2.5 || depth < 2. {
+        if width < WING_WIDTH - 1e-4 || depth < 2. {
             return Err("a joined wing needs 2.5 m of width and 2 m of depth".into());
         }
         if wall < 2.6 {
@@ -743,6 +745,34 @@ impl BuildingKit {
         }
         Ok(())
     }
+}
+
+/// The narrowest joined wing, along its wall.
+const WING_WIDTH: f32 = 2.5;
+
+/// A generated wing's width and offset along a body wall of length `wall`,
+/// snapped so each of its edges falls on a post or the middle of one of
+/// that wall's bays. Any bay it reaches it covers at least to the middle,
+/// where the opening is, so it never takes a window it only grazes. It
+/// takes the whole number of half bays nearest `width`, and at least
+/// [`WING_WIDTH`]. A back wing stands as near the
+/// wall's middle as that allows; a side wing stands flush with the back
+/// wall, at the wall's positive end if `back`.
+fn on_bays(wall: f32, width: f32, side: Flank, back: bool) -> (f32, f32) {
+    let halves = 2 * crate::geometry::bays(wall);
+    let half = wall / halves as f32;
+    let mut m = ((width / half).round() as u32).clamp(1, halves);
+    while (m as f32) * half < WING_WIDTH - 1e-4 && m < halves {
+        m += 1;
+    }
+    let first = match side {
+        Flank::Back => (halves - m) / 2,
+        _ if back => halves - m,
+        _ => 0,
+    };
+    let edge = |k: u32| k as f32 * half - wall * 0.5;
+    let (lo, hi) = (edge(first), edge(first + m));
+    (hi - lo, (lo + hi) * 0.5)
 }
 
 #[cfg(test)]

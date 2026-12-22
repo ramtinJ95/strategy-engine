@@ -16,7 +16,7 @@ mod watermill;
 use crate::{Finish, Landmark, Part, Site, kit::parts::PartId};
 pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
-pub(crate) use house::{FLOOR, wing_clears, wing_room};
+pub(crate) use house::{FLOOR, bays, wing_clears, wing_room};
 pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};
 use std::ops::Range;
