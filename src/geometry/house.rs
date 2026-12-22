@@ -5,7 +5,7 @@ use crate::{
     kit::{BuildingKit, PLATE},
 };
 
-pub(super) const FLOOR: f32 = 0.18;
+pub(crate) const FLOOR: f32 = 0.18;
 const THICKNESS: f32 = 0.16;
 const DOOR_FRAME: f32 = 0.25;
 // A 2 cm lap tolerates accumulated world-space rounding at 10 km.
@@ -261,7 +261,7 @@ impl Model {
                     [Vec3::X, UP, Vec3::Z],
                     Vec3::new(1., height * 0.5, 1.),
                 );
-                let chimney = crate::kit::parts::parts().id("chimney");
+                let chimney = crate::kit::parts::parts().id(&kit.chimney);
                 m.place(kit, chimney, frame, [STONE, plaster]);
             }
         };
@@ -451,7 +451,7 @@ impl Model {
                 Panel::Bay(flanks)
             };
             let (width, bottom, top, part) = match panel {
-                Panel::Entrance(width) => (width, FLOOR, kit.door.head, "entrance"),
+                Panel::Entrance(width) => (width, FLOOR, kit.door.head, kit.door.part.as_str()),
                 Panel::Bay(kind) if kind != Bay::Solid && bay > 1. => {
                     let window = if kind == Bay::Window {
                         &kit.window
