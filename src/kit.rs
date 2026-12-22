@@ -517,6 +517,11 @@ impl BuildingKit {
                     return Err(format!("{name}.{field} needs at least one choice"));
                 }
             }
+            if (b.wings.iter()).any(|w| w.width < 2.5 || w.depth < 2. || w.depth > 3.) {
+                return Err(format!(
+                    "{name}.wings need 2.5 m of width and 2..3 m of depth"
+                ));
+            }
             // Keep the original clearance envelope on the steepest 4 m
             // plot, even though the tile bed now lifts the soffit.
             for &form in &b.roofs {

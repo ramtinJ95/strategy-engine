@@ -380,8 +380,9 @@ pub enum Prop {
 /// No site is narrower than this on either side.
 pub(crate) const MIN_SITE: f64 = 1.0;
 /// No baked site is longer than this on either side: a streamed region
-/// reads back only plots this small. A 5 m plot with a 3 m wing fits.
-pub(crate) const MAX_BAKED_PARCEL: f64 = 8.;
+/// reads back only plots this small. A 5 m plot with a 2 m wing fits;
+/// half of it more and the view's reach would leave its two prefetch rings.
+pub(crate) const MAX_BAKED_PARCEL: f64 = 7.;
 
 #[derive(Clone, Debug, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]

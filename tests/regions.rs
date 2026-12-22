@@ -272,7 +272,8 @@ fn missing_or_malformed_water_never_publishes_as_dry_terrain() {
 fn the_widest_survey_must_fit_the_package_at_open() {
     let pkg = Package::new(river());
     // At ceiling 32, the two-ring radius crosses 95 m between these floors.
-    for (floor, ceiling, fits) in [(-6.62, 32., true), (-6.63, 32., false), (-6.63, 31., true)] {
+    // Half the largest baked plot is part of that radius.
+    for (floor, ceiling, fits) in [(-5.8, 32., true), (-5.81, 32., false), (-5.81, 31., true)] {
         let db = rusqlite::Connection::open(&pkg.0).unwrap();
         db.execute("UPDATE routes SET floor=?, ceiling=?", [floor, ceiling])
             .unwrap();
