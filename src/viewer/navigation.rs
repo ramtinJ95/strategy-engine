@@ -229,14 +229,7 @@ impl Navigation {
             // Keep both rows and the river end clear of the dock; leave
             // room above the street for pitched roofs.
             camera.span = (a.distance(*b) as f32 + 16.).clamp(30., crate::regions::SURVEY_MAX_SPAN);
-            // A deck continues the street out onto the water. Frame its
-            // near landing as well as the approach through the gate.
-            let centre = if live.roads.lines.values().any(crate::Road::decked) {
-                b.as_vec2() - along * (camera.span * 0.15)
-            } else {
-                a.midpoint(*b).as_vec2()
-            };
-            camera.target = (centre + along.perp() * 2.).to_array();
+            camera.target = (a.midpoint(*b).as_vec2() + along.perp() * 2.).to_array();
             camera.yaw = along.x.atan2(along.y).to_degrees() + 67.5;
         }
         Self {
