@@ -149,6 +149,7 @@ enum Operation {
         id: String,
         role: crate::Archetype,
         center: [f64; 2],
+        door: Option<crate::Side>,
     },
     VacateSite {
         id: String,
@@ -157,6 +158,7 @@ enum Operation {
     MoveSite {
         id: String,
         center: [f64; 2],
+        door: Option<crate::Side>,
     },
     Road {
         id: String,
@@ -261,10 +263,20 @@ impl<'de> Deserialize<'de> for Action {
             }
             Operation::Step { ticks } => Self::Step { ticks },
             Operation::PreviewSite { edit } => Self::PreviewSite { edit },
-            Operation::PlaceSite { id, role, center } => Self::PlaceSite { id, role, center },
+            Operation::PlaceSite {
+                id,
+                role,
+                center,
+                door,
+            } => Self::PlaceSite {
+                id,
+                role,
+                center,
+                door,
+            },
             Operation::VacateSite { id } => Self::VacateSite { id },
             Operation::RefitSite(edit) => Self::RefitSite(edit),
-            Operation::MoveSite { id, center } => Self::MoveSite { id, center },
+            Operation::MoveSite { id, center, door } => Self::MoveSite { id, center, door },
             Operation::Road { id, level, points } => Self::Road { id, level, points },
             Operation::RoadClosure { id, action } => Self::RoadClosure { id, action },
             Operation::GateClosure { id, action } => Self::GateClosure { id, action },

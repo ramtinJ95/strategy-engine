@@ -76,6 +76,7 @@ impl Survey {
                 id,
                 role: self.live.roads.placing.expect("placing a building"),
                 center,
+                door: None,
             },
         }
     }
@@ -290,7 +291,11 @@ impl Survey {
             let center = ((ground * 10.).round() / 10.).to_array();
             let action = match self.live.roads.moving_site.clone() {
                 Some(id) => Action::PreviewSite {
-                    edit: SiteEdit::MoveSite { id, center },
+                    edit: SiteEdit::MoveSite {
+                        id,
+                        center,
+                        door: None,
+                    },
                 },
                 None => self.place_site(center),
             };
