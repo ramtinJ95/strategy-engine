@@ -2,7 +2,7 @@
 //! Neither camera eviction nor a refused route can publish half a layout.
 use super::{Cost, Map, Navigation, Owners, Prepared, Profiles, Request, Simulation, Store};
 use crate::{
-    Command, Recipe, RoadClosure, Session, Trial,
+    Command, Recipe, Relief, RoadClosure, Session, Trial,
     motion::Reads,
     regions::{Action, RefitSite, SitePreview, check_point, owner, storage::Plot},
     routes,
@@ -43,16 +43,17 @@ pub(in crate::regions) enum Update {
 }
 
 impl Map<'_> {
-    fn bench(&self, recipe: Recipe) -> Option<crate::Bench> {
+    fn bench(&self, recipe: Recipe, relief: Relief) -> Option<crate::Bench> {
         self.nav
             .roads()
             .find(|(name, _)| *name == "pass")
-            .and_then(|(_, pass)| recipe.baked_bench(pass))
+            .and_then(|(_, pass)| recipe.baked_bench(pass, relief))
     }
 
     fn refit_site(
         &mut self,
         recipe: Recipe,
+        relief: Relief,
         id: &str,
         center: DVec2,
         preview: Option<&mut SitePreview>,
@@ -64,7 +65,7 @@ impl Map<'_> {
             roads: self.nav.layout(),
             ..Default::default()
         };
-        world.on_graded_plan(recipe.highland_relief(), self.bench(recipe));
+        world.on_graded_plan(relief, self.bench(recipe, relief));
         // Keep a full parcel of neighbours beyond the local approach search.
         // Include adjacent owners even though the move itself cannot change one.
         let [x0, z0] = owner(side, center - 24.);
@@ -88,7 +89,7 @@ impl Map<'_> {
                 return Err("keep the entire building within one region".into());
             }
         }
-        if recipe.highland_relief().conflicts(site, self.bench(recipe)) {
+        if relief.conflicts(site, self.bench(recipe, relief)) {
             return Err("building requires graded ground".into());
         }
         let plot = site.setback();
@@ -134,6 +135,7 @@ impl Map<'_> {
     fn add_road(
         &mut self,
         recipe: Recipe,
+        relief: Relief,
         id: &str,
         level: Option<String>,
         points: Vec<[f64; 2]>,
@@ -155,16 +157,13 @@ impl Map<'_> {
         }
         // Plain roads, unlike native ribbons, need a graded strip. Check
         // the same relief plan as the resident editor without baking it.
-        if recipe
-            .highland_relief()
-            .blocks_road(&line, self.bench(recipe))
-        {
+        if relief.blocks_road(&line, self.bench(recipe, relief)) {
             return Err("road would enter an ungraded relief band".into());
         }
         let mut edit = Session::default();
         edit.world.roads = self.nav.layout();
         edit.world
-            .on_graded_plan(recipe.highland_relief(), self.bench(recipe));
+            .on_graded_plan(relief, self.bench(recipe, relief));
 
         // An added stroke can only shorten an approach. Bound every possible
         // improvement by the old length; keep more distant paths untouched.
@@ -230,12 +229,13 @@ pub(in crate::regions) fn prepare(
     sim: &mut Simulation,
     store: &mut Store,
     nav: &Navigation,
-    recipe: Recipe,
+    header: &crate::regions::storage::Header,
     revision: i64,
 ) -> Result<Update, String> {
     let mut stage = Stage {
         nav,
-        recipe,
+        recipe: header.recipe,
+        relief: header.relief(),
         revision,
         preview: None,
     };
@@ -264,6 +264,8 @@ pub(in crate::regions) fn prepare(
 struct Stage<'a> {
     nav: &'a Navigation,
     recipe: Recipe,
+    /// The land under the package now.
+    relief: Relief,
     revision: i64,
     preview: Option<Box<SitePreview>>,
 }
@@ -484,6 +486,7 @@ fn prepare_edit(
     let Stage {
         nav,
         recipe,
+        relief,
         revision,
         ..
     } = *stage;
@@ -530,6 +533,7 @@ fn prepare_edit(
         Action::RefitSite(RefitSite { id, .. }) => (
             map.refit_site(
                 recipe,
+                relief,
                 &id,
                 nav.paths[&id].center,
                 stage.preview.as_deref_mut(),
@@ -538,12 +542,18 @@ fn prepare_edit(
             false,
         ),
         Action::MoveSite { id, center } | Action::PlaceSite { id, center, .. } => (
-            map.refit_site(recipe, &id, center.into(), stage.preview.as_deref_mut())?,
+            map.refit_site(
+                recipe,
+                relief,
+                &id,
+                center.into(),
+                stage.preview.as_deref_mut(),
+            )?,
             RoadClosure::new(id, false),
             false,
         ),
         Action::Road { id, level, points } => (
-            map.add_road(recipe, &id, level, points)?,
+            map.add_road(recipe, relief, &id, level, points)?,
             RoadClosure::new(id, false),
             true,
         ),

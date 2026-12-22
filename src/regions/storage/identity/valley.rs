@@ -1,31 +1,7 @@
 //! Disposable built-in valley only. Never sweep custom packages or saves.
+use super::super::Temporary;
 use super::{Cache, Canonical, File, Path, Recipe, Result, Section, Store, read_only, recipe_id};
 use std::{fs, path::PathBuf};
-
-struct Temporary(PathBuf);
-
-impl Temporary {
-    fn new() -> std::io::Result<Self> {
-        for n in 0.. {
-            let path =
-                std::env::temp_dir().join(format!("strategy-valley-{}-{n}", std::process::id()));
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        unreachable!()
-    }
-}
-
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.0) {
-            eprintln!("Removing temporary valley {}: {e}", self.0.display());
-        }
-    }
-}
 
 // Drop after the worker closes SQLite. Other viewers can share the same
 // immutable package, but only an unused generation can be collected.

@@ -121,6 +121,8 @@ pub(super) struct Editor {
     pub wall: Option<Vec<[i32; 2]>>,
     /// Fit a gate wherever the drawn line crosses an authored road.
     pub wall_gates: bool,
+    /// The barrier kit the next drawn line is laid from.
+    pub wall_kit: crate::barrier::KitName,
     /// The laid line the next click fits an opening into.
     pub opening: Option<String>,
     pub valley: Option<super::valley::Valley>,
@@ -251,6 +253,7 @@ impl Editor {
             recipe: None,
             wall: None,
             wall_gates: true,
+            wall_kit: Default::default(),
             opening: None,
             valley: super::valley::Valley::new(&session.world),
             session,
@@ -382,7 +385,7 @@ impl Editor {
                     })
                     .unwrap();
                 let points = [start, tower, p];
-                let kit = crate::barrier::default_kit();
+                let kit = self.wall_kit.name().to_owned();
                 let openings = if self.wall_gates {
                     match world.wall_crossings(&kit, points) {
                         Ok(found) => found,

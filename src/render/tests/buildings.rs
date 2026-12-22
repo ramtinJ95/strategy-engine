@@ -269,17 +269,17 @@ fn building_visibility() {
         (
             "town",
             [
-                ([78_862, 156_188], [11_198, 12_836], (79_702, 158_810, 31)),
-                ([140_310, 279_214], [15_278, 9_052], (142_528, 279_694, 32)),
-                ([283_214, 293_966], [0, 0], (283_214, 293_966, 22)),
+                ([95_434, 186_956], [7_852, 8_060], (96_274, 188_654, 53)),
+                ([170_530, 330_094], [13_736, 8_232], (173_482, 333_556, 52)),
+                ([329_678, 340_430], [0, 0], (329_678, 340_430, 46)),
             ],
         ),
         (
             "forest",
             [
-                ([75_494, 151_264], [13_324, 14_962], (76_334, 155_796, 39)),
-                ([141_242, 293_466], [17_404, 9_052], (145_370, 293_946, 64)),
-                ([280_028, 298_310], [0, 0], (280_028, 298_310, 70)),
+                ([92_066, 182_032], [9_054, 9_262], (92_906, 184_716, 61)),
+                ([171_462, 344_346], [14_910, 8_288], (175_400, 347_808, 84)),
+                ([326_492, 344_774], [0, 0], (326_492, 344_774, 94)),
             ],
         ),
     ] {
@@ -509,21 +509,21 @@ fn building_visibility_daylight() {
         (
             "town",
             [
-                [(79702, 14), (113142, 16), (124446, 15)],
-                [(145604, 17), (186596, 23), (229366, 16)],
-                [(291306, 11), (311898, 12), (302058, 11)],
-                [(86406, 9), (113142, 14), (106110, 11)],
-                [(79142, 10), (95754, 8), (94592, 10)],
+                [(96274, 25), (130378, 28), (143586, 26)],
+                [(176558, 27), (220604, 38), (267730, 32)],
+                [(337770, 23), (358362, 24), (348522, 23)],
+                [(91158, 13), (127614, 25), (118382, 21)],
+                [(87042, 15), (102430, 13), (101860, 17)],
             ],
         ),
         (
             "forest",
             [
-                [(76334, 14), (106228, 18), (120038, 20)],
-                [(146026, 25), (193224, 38), (230362, 35)],
-                [(287752, 33), (319380, 38), (309004, 37)],
-                [(81070, 10), (110152, 24), (104974, 19)],
-                [(73042, 8), (87274, 7), (85292, 8)],
+                [(92906, 25), (124364, 30), (139178, 31)],
+                [(176056, 35), (227204, 53), (268726, 51)],
+                [(334216, 45), (365844, 50), (355468, 49)],
+                [(85822, 14), (125524, 35), (117246, 29)],
+                [(80942, 13), (93950, 12), (92560, 15)],
             ],
         ),
     ] {
@@ -624,13 +624,13 @@ fn daylight_fitted_culling_matches_all_casters() {
             &town,
             None,
             None,
-            Some([(129638, 30), (210274, 38), (298166, 23)]),
+            Some([(152416, 53), (250992, 61), (344630, 47)]),
         ),
         (
             &forest,
             None,
             None,
-            Some([(124102, 36), (226194, 65), (302510, 71)]),
+            Some([(147194, 59), (264862, 89), (348974, 95)]),
         ),
         (&ridge, Some([0.; 2]), None, None),
         (&far, Some([9989., -9990.]), Some("open"), None),
@@ -832,7 +832,7 @@ fn check_bound(
             (sun, visibility::View::Sun(light.direction)),
         ];
         for (i, (matrix, view)) in passes.into_iter().enumerate() {
-            let [a, b] = [original, page].map(|p| {
+            let [[a, a_kit], [b, b_kit]] = [original, page].map(|p| {
                 let mut n = 0;
                 match &p.kind {
                     buffers::Kind::Indexed {
@@ -850,8 +850,25 @@ fn check_bound(
                         |_| n += 1,
                     ),
                 }
-                n
+                // Kit blocks and shared parts follow every page's meshes.
+                let mut kit = 0;
+                if let Some(blocks) = p.blocks.as_deref() {
+                    let cut = cut.filter(|_| i == 0);
+                    let hidden = cut.and_then(|id| blocks.roofs.get(id));
+                    visibility::ranges(&blocks.chunks, blocks.count, matrix, hidden, 36, |_| {
+                        kit += 1;
+                    });
+                    if let Some(parts) = &blocks.parts {
+                        let hidden = cut
+                            .and_then(|id| parts.roofs.get(id))
+                            .map_or(&[][..], Vec::as_slice);
+                        r.parts
+                            .draws(parts, Some(matrix), hidden, |_, _, _| kit += 1);
+                    }
+                }
+                [n, kit]
             });
+            assert_eq!(a_kit, b_kit);
             if let buffers::Kind::Indexed {
                 buildings, roofs, ..
             } = &page.kind
@@ -865,8 +882,8 @@ fn check_bound(
             } else {
                 assert_eq!(a, b);
             }
-            totals[0][i] += a;
-            totals[1][i] += b;
+            totals[0][i] += a + a_kit;
+            totals[1][i] += b + b_kit;
         }
     }
     assert!(reference.next().is_none());
@@ -947,8 +964,8 @@ fn building_visibility_peaks() {
     let target = r.target(size);
     // New peak, then per-pass budgets at the two former hot spots.
     for (name, limit, wide, narrow) in [
-        ("town", 36, [[11, 11], [13, 11]], [[24, 11], [23, 11]]),
-        ("forest", 82, [[35, 37], [37, 37]], [[45, 37], [44, 37]]),
+        ("town", 65, [[23, 23], [25, 23]], [[29, 23], [33, 23]]),
+        ("forest", 111, [[47, 49], [49, 49]], [[50, 49], [54, 49]]),
     ] {
         let pages = pair(&r, &load(name));
         let mut peak = (0, Camera::default());
@@ -1316,4 +1333,58 @@ fn benchmark_building_frames() {
             );
         }
     }
+}
+
+// The renderer draws each placement from its part's shared mesh; picking,
+// probes, shelter and support read the pieces the placement expanded to.
+// Both must be the same solid, in both built-in scenes.
+#[test]
+fn part_instances_draw_the_pieces_their_placements_expand_to() {
+    let meshes = mesh::PartMeshes::build();
+    let mut placements = 0;
+    for scene in ["terrace", "river"] {
+        let world = load(scene);
+        for site in world.sites.values() {
+            for p in &site.model.placements {
+                placements += 1;
+                let range = meshes.ranges[usize::from(p.part.0)].clone();
+                let indices = &meshes.indices[range.start as usize..range.end as usize];
+                // The shader: centre + axes × anchor + unit axes × offset.
+                let drawn = |i: u32| {
+                    let v = meshes.vertices[i as usize];
+                    let [anchor, offset] = [v.anchor, v.offset].map(glam::Vec3::from);
+                    let local = anchor * p.half + offset;
+                    p.center + p.units[0] * local.x + p.units[1] * local.y + p.units[2] * local.z
+                };
+                // Boxes keep eight corners and 36 indices; triangles three.
+                let mut next = indices.iter().copied();
+                for &(shape, _) in &site.model.pieces[p.pieces.clone()] {
+                    match shape {
+                        crate::geometry::Shape::Block {
+                            center,
+                            axes: [x, y, z],
+                        } => {
+                            let base = next.next().unwrap() - mesh::CUBE[0][0];
+                            next.nth(34);
+                            for i in 0..8 {
+                                let s = |bit: u32| if i & bit != 0 { 1. } else { -1. };
+                                let expanded = center + x * s(1) + y * s(2) + z * s(4);
+                                assert!(drawn(base + i).distance(expanded) < 1e-4, "{scene}");
+                            }
+                        }
+                        crate::geometry::Shape::Triangle(points) => {
+                            for point in points {
+                                assert!(drawn(next.next().unwrap()).distance(point) < 1e-4);
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    next.next().is_none(),
+                    "{scene}: mesh and pieces differ in length"
+                );
+            }
+        }
+    }
+    assert!(placements > 40, "{placements}");
 }

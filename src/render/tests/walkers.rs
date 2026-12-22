@@ -382,19 +382,49 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     };
     // Tick by tick the wheels turn by the axle's travel along the body:
     // continuous through every bend, and backwards while the axle backs up.
+    // On this legal road the drawn axle stays on the ribbon, run on
+    // straight past both ends where the cart is hitched and unhitched.
+    let on_ribbon = |s: &Session, axle: Vec3| {
+        let road = &s.world.roads["climb"];
+        let ends = |a: glam::DVec2, b: glam::DVec2| a + (a - b).normalize() * vehicle.hitch;
+        let line: Vec<_> = std::iter::once(ends(road[0], road[1]))
+            .chain(road.iter().copied())
+            .chain([ends(road[road.len() - 1], road[road.len() - 2])])
+            .collect();
+        let at = glam::DVec2::new(axle.x.into(), axle.z.into());
+        let off = crate::routes::closest(at, &line).distance(at);
+        assert!(
+            off <= crate::routes::CART_WIDTH * 0.5 + 1e-4,
+            "axle {off} m off"
+        );
+    };
     let roll = |s: &mut Session, frame: &mut Frame, ticks: u32| {
         let mut last: Option<(Vec3, f32)> = None;
         let mut backed = 0.;
+        let mut lateral: Option<f32> = None;
         for _ in 0..ticks {
             s.execute(Command::Step { ticks: 1 }).unwrap();
             let puller = look(s, frame);
             let r = hitched(frame, puller);
             let bytes = &bytemuck::bytes_of(&frame.carts[0])[..12];
             let axle = Vec3::from(bytemuck::pod_read_unaligned::<[f32; 3]>(bytes));
+            on_ribbon(s, axle);
             if let Some((before, rolled)) = last {
                 let along = (axle - before).dot((puller - axle - Vec3::Y * 0.9).normalize());
                 assert!((r - rolled - along).abs() < 1e-3, "{rolled} {r} {along}");
                 backed += along.min(0.);
+                // Across the body the axle drifts smoothly from tick to
+                // tick: a snap onto a different integration would jump.
+                let across = (axle - before)
+                    .xz()
+                    .perp_dot((puller - axle).xz().normalize());
+                if let Some(was) = lateral {
+                    assert!(
+                        (across - was).abs() < 1e-3,
+                        "axle snapped {was} -> {across}"
+                    );
+                }
+                lateral = Some(across);
             }
             last = Some((axle, r));
         }
@@ -429,14 +459,20 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     };
     s.prepare_frame(&mut frame, camera.resolve().unwrap(), 0.);
     assert_eq!(frame.carts.len(), 1);
-    // Through a hairpin the cart cuts the corner on its rigid hitch, and
-    // its axle backs up for a while as the puller swings round.
+    // A hairpin, which is still a legal road.
     let bend = scene.replace("[[7,8],[19,8],", "[[7,8],[15,8],[15,14],[19,8],");
+    // Through a short jog the cart stays on the ribbon, and its axle backs
+    // up for a while as the puller turns back and round.
+    let jog = scene.replace("[[7,8],[19,8],", "[[7,8],[9,8],[8.5,8.5],[9.5,8],[19,8],");
     // A road that runs right up to the mill door.
     let door = scene.replace("[98,-18]]", "[99.5,-18]]");
-    let mut s = load_lines(&bend);
-    s.execute(Command::Step { ticks: 500 }).unwrap();
-    assert!(roll(&mut s, &mut frame, 120) < -0.1);
+    let mut s = load_lines(&jog);
+    look(&s, &mut frame);
+    while frame.carts.is_empty() {
+        s.execute(Command::Step { ticks: 1 }).unwrap();
+        look(&s, &mut frame);
+    }
+    assert!(roll(&mut s, &mut frame, 300) < -0.1);
     // A crew hauls its sacks in as many carts as their beds need: each
     // cart's puller goes first and the rest walk in line behind it. Every
     // member is drawn where its own travel puts it, so nobody jumps at
@@ -764,7 +800,7 @@ fn walker_budget_and_visible_order() {
         if loaded == 0 {
             let g = r.upload(&s.world, None).unwrap();
             let total = r.draw(&g, c, &target, None, &frame);
-            assert_eq!(total.draw_calls, if n == 8192 { 26 } else { 8 });
+            assert_eq!(total.draw_calls, if n == 8192 { 46 } else { 10 });
         }
     }
 }
