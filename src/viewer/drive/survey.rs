@@ -1088,20 +1088,16 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     let camera = frame.view.camera.unwrap();
     let [left, top] = frame.view.viewport[0];
     check_scene(&mut driver, &resident.world, camera, Default::default());
-    for (id, verb, action) in [
-        ("watch-gate2", "Close", crate::ClosureAction::Close),
-        ("watch-gate1", "Close", crate::ClosureAction::Close),
-        ("watch-gate2", "Open", crate::ClosureAction::Open),
-        ("watch-gate1", "Open", crate::ClosureAction::Open),
+    for (id, action) in [
+        ("watch-gate2", crate::ClosureAction::Close),
+        ("watch-gate1", crate::ClosureAction::Close),
+        ("watch-gate2", crate::ClosureAction::Open),
+        ("watch-gate1", crate::ClosureAction::Open),
     ] {
-        let number = id.strip_prefix("watch-gate").unwrap();
-        for label in ["View  F8", &format!("{verb} gate {number}"), "View  F8"] {
-            driver
-                .frame(Action::Click {
-                    label: label.into(),
-                })
-                .unwrap();
-        }
+        let gate = serde_json::json!({
+            "op": "control", "control": "gate", "id": id, "action": action,
+        });
+        driver.frame(serde_json::from_value(gate).unwrap()).unwrap();
         let frame = driver.frame(Action::Settle {}).unwrap();
         assert!(frame.view.regions.unwrap().covered);
         resident.gate_closure(id.into(), action).unwrap();
