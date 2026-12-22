@@ -201,6 +201,8 @@ pub struct RefittedSite {
     pub wings_removed: Vec<crate::Side>,
 }
 
+const LAYOUT_HISTORY: usize = 16;
+
 /// Only edits that fit a building can be staged. The embedded operation
 /// is also the command to submit after inspection, not a cached approval.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -303,6 +305,14 @@ pub enum Action {
         id: String,
         center: [f64; 2],
         door: Option<crate::Side>,
+    },
+    /// Revert the latest accepted layout edit without rewinding the delivery.
+    UndoLayout {},
+    /// Check the first road point or a proposed polyline without publishing it.
+    PreviewRoad {
+        id: String,
+        #[schemars(length(min = 1, max = 32))]
+        points: Vec<[f64; 2]>,
     },
     /// Add a session road to the graded ground. Requires --navigation.
     Road {
@@ -525,6 +535,15 @@ pub enum Reply<'a> {
         center: [f64; 2],
         #[serde(skip_serializing_if = "Option::is_none")]
         dry: Option<String>,
+    },
+    LayoutUndone {
+        id: String,
+        removed_site: bool,
+        remaining: usize,
+    },
+    RoadPreview {
+        points: Vec<[f64; 2]>,
+        refusal: Option<String>,
     },
     Road(crate::RoadClosure),
     RoadClosure(crate::RoadClosure),
@@ -1029,6 +1048,30 @@ impl Cache {
         match update {
             physical::Update::Delivery(p) => Reply::trial(&self.prepared.insert(p).trial),
             physical::Update::Preview(p) => Reply::SitePreview(p),
+            physical::Update::RoadPreview { points, refusal } => {
+                Reply::RoadPreview { points, refusal }
+            }
+            physical::Update::Undone {
+                id,
+                navigation,
+                prepared,
+                dirty,
+                remaining,
+            } => {
+                let current = self.worker.navigation.as_ref().expect("live layout");
+                let removed_site =
+                    current.paths.contains_key(&id) && !navigation.paths.contains_key(&id);
+                self.worker.navigation = Some(navigation);
+                self.prepared = prepared;
+                self.retain(|key| !dirty.contains(key));
+                self.layout += 1;
+                self.edits.pop().expect("undo of a published layout");
+                Reply::LayoutUndone {
+                    id,
+                    removed_site,
+                    remaining,
+                }
+            }
             physical::Update::Site {
                 navigation,
                 prepared,
@@ -1310,6 +1353,8 @@ impl Cache {
             }
             Action::PlaceSite { .. }
             | Action::PreviewSite { .. }
+            | Action::PreviewRoad { .. }
+            | Action::UndoLayout {}
             | Action::RefitSite(_)
             | Action::VacateSite { .. }
             | Action::MoveSite { .. }

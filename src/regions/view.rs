@@ -43,6 +43,12 @@ pub(crate) enum SiteTool {
     },
 }
 
+#[derive(Serialize)]
+pub(crate) struct RoadAim {
+    pub points: Vec<[f64; 2]>,
+    pub refusal: Option<String>,
+}
+
 #[derive(Default, Serialize)]
 pub(crate) struct Roads {
     pub preview: Option<Box<super::SitePreview>>,
@@ -62,7 +68,11 @@ pub(crate) struct Roads {
     pub last_refit: Option<super::RefittedSite>,
     pub last_edit: Option<RoadClosure>,
     pub added: bool,
-    pub edit_tick: Option<u64>,
+    pub road_preview: Option<RoadAim>,
+    pub undo_depth: usize,
+    pub undone: Option<String>,
+    #[serde(skip)]
+    pub toast_start: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -95,10 +105,15 @@ pub(crate) struct Status {
 pub(crate) struct Live {
     pub cache: Cache,
     pending: Option<Receiver<LiveResult>>,
+    last_point_accepted: bool,
+    finish_after_point: bool,
+    after_check: Option<Action>,
     publish_road: bool,
     displayed_layout: u64,
     pub roads: Roads,
     pub entrances_changed: bool,
+    pub removed_by_undo: bool,
+    pub last_vacated: bool,
     pub error: Option<String>,
 }
 
@@ -127,9 +142,14 @@ impl Live {
         Self {
             cache,
             pending: None,
+            last_point_accepted: false,
+            finish_after_point: false,
+            after_check: None,
             publish_road: false,
             displayed_layout: 0,
             entrances_changed: false,
+            removed_by_undo: false,
+            last_vacated: false,
             roads: Roads {
                 lines,
                 gates,
@@ -211,7 +231,13 @@ impl Live {
         self.roads.last_move = None;
         self.roads.last_place = None;
         self.roads.last_refit = None;
-        self.roads.edit_tick = None;
+        self.roads.road_preview = None;
+        self.roads.undone = None;
+        self.roads.toast_start = None;
+        self.last_vacated = false;
+        self.last_point_accepted = false;
+        self.finish_after_point = false;
+        self.after_check = None;
         self.roads.added = false;
     }
 
@@ -219,12 +245,16 @@ impl Live {
         self.roads.tool.is_some() || self.roads.preview.is_some()
     }
 
+    pub fn committing(&self) -> bool {
+        self.preparing() && !self.roads.checking
+    }
+
     pub fn preparing(&self) -> bool {
         self.pending.is_some()
     }
 
     /// Display the exact shell now. Only the worker judges clearance,
-    /// connectivity, loaded access and the held delivery. Keep just the
+    /// connectivity, loaded access and the current delivery. Keep just the
     /// newest request while it is checking an older position.
     fn preview(&mut self, edit: SiteEdit) -> Result<(), String> {
         if self.roads.preview.as_ref().is_some_and(|p| p.edit == edit) {
@@ -276,18 +306,122 @@ impl Live {
                 .snap_site(&mut plan, neighbours);
         }
         preview.fit(plan);
-        if !self.roads.checking {
-            self.check_preview(preview.edit.clone())?;
-        }
         self.error = None;
         self.roads.preview = Some(Box::new(preview));
+        self.check_aim()
+    }
+
+    /// One worker slot for both kinds of previews. On a stale reply schedule
+    /// only the latest aim, even if the player changed tools in the meantime.
+    fn check_aim(&mut self) -> Result<(), String> {
+        if self.roads.checking {
+            return Ok(());
+        }
+        let action = if let Some(p) = &self.roads.preview {
+            Action::PreviewSite {
+                edit: p.edit.clone(),
+            }
+        } else if let Some(p) = &self.roads.road_preview {
+            Action::PreviewRoad {
+                id: self.new_road_id(),
+                points: p.points.clone(),
+            }
+        } else {
+            return Ok(());
+        };
+        self.pending = Some(self.cache.request_live(action)?);
+        self.roads.checking = true;
         Ok(())
     }
 
-    fn check_preview(&mut self, edit: SiteEdit) -> Result<(), String> {
-        self.pending = Some(self.cache.request_live(Action::PreviewSite { edit })?);
-        self.roads.checking = true;
+    fn new_road_id(&self) -> String {
+        (1..)
+            .map(|i| format!("road{i}"))
+            .find(|id| !self.roads.lines.contains_key(id) && !self.cache.reserved_ids.contains(id))
+            .expect("free road name")
+    }
+
+    pub fn aim_road(&mut self, at: [f64; 2], click: bool, double: bool) -> Result<(), String> {
+        let draft = self.roads.draft.as_ref().expect("drawing a road");
+        // Use the accepted first click even if the second drifts a few
+        // pixels. Never finish on a double-click whose first point failed.
+        if double && self.last_point_accepted {
+            return self.finish_road();
+        }
+        if draft.last() == Some(&at) {
+            self.roads.road_preview = None;
+            return Ok(());
+        }
+        let mut points = draft.clone();
+        points.push(at);
+        if self
+            .roads
+            .road_preview
+            .as_ref()
+            .is_none_or(|p| p.points != points)
+        {
+            self.roads.road_preview = Some(RoadAim {
+                points,
+                refusal: None,
+            });
+            self.error = None;
+            self.check_aim()?;
+        }
+        if click {
+            self.last_point_accepted = false;
+            self.accept_point()?;
+        }
         Ok(())
+    }
+
+    fn accept_point(&mut self) -> Result<(), String> {
+        if self.roads.checking {
+            self.roads.confirming = true;
+        } else if self
+            .roads
+            .road_preview
+            .as_ref()
+            .is_some_and(|p| p.refusal.is_none())
+        {
+            self.last_point_accepted = true;
+            self.roads.draft = self.roads.road_preview.take().map(|p| p.points);
+            if std::mem::take(&mut self.finish_after_point) {
+                return self.finish_road();
+            }
+        } else {
+            self.finish_after_point = false;
+        }
+        Ok(())
+    }
+
+    pub fn finish_road(&mut self) -> Result<(), String> {
+        if self.roads.confirming {
+            self.finish_after_point = true;
+            return Ok(());
+        }
+        let points = self.roads.draft.clone().expect("drawing a road");
+        if points.len() < 2 {
+            self.roads.toast_start = None;
+            return Err("Choose at least two road points".into());
+        }
+        self.after_preview(Action::Road {
+            id: self.new_road_id(),
+            level: None,
+            points,
+        })
+    }
+
+    /// Enter builds the confirmed prefix, not an unclicked hover. Likewise
+    /// Undo can cancel a repeat-build ghost while the worker is checking it.
+    pub fn after_preview(&mut self, action: Action) -> Result<(), String> {
+        if self.roads.checking {
+            self.clear_feedback();
+            self.after_check = Some(action);
+            self.roads.confirming = true;
+            Ok(())
+        } else {
+            self.execute(action)
+        }
     }
 
     /// A fast click/drop pins this exact edit, never a later hover.
@@ -312,7 +446,11 @@ impl Live {
             return self.cache.execute(action, None).map(|_| ());
         }
         if self.preparing()
-            && !(self.roads.checking && matches!(action, Action::PreviewSite { .. }))
+            && !(self.roads.checking
+                && matches!(
+                    action,
+                    Action::PreviewSite { .. } | Action::Step { .. } | Action::ClearMotion {}
+                ))
         {
             return Err("checking routes".into());
         }
@@ -323,6 +461,7 @@ impl Live {
             | Action::RefitSite(_)
             | Action::VacateSite { .. }
             | Action::MoveSite { .. }
+            | Action::UndoLayout {}
             | Action::Road { .. }
             | Action::RoadClosure { .. }
             | Action::GateClosure { .. } => {
@@ -331,6 +470,8 @@ impl Live {
             }
             Action::ClearMotion {} => {
                 self.cache.execute(action, None)?;
+                self.roads.tool = None;
+                self.roads.draft = None;
                 self.clear_feedback();
             }
             Action::Step { .. } | Action::Restock { .. } | Action::Reorder { .. } => {
@@ -420,20 +561,24 @@ impl Live {
                 return;
             }
         };
+        if let Some(action) = self.after_check.take() {
+            self.roads.confirming = false;
+            self.error = self.execute(action).err();
+            return;
+        }
         let added = matches!(reply, Reply::Road(_));
         self.publish_road |= match reply {
             Reply::SitePreview(mut preview) => {
-                let Some(latest) = &mut self.roads.preview else {
-                    return; // cancelled
-                };
-                if latest.edit != preview.edit {
-                    let edit = latest.edit.clone();
-                    if let Err(error) = self.check_preview(edit) {
-                        self.clear_feedback();
-                        self.error = Some(error);
-                    }
+                if self
+                    .roads
+                    .preview
+                    .as_ref()
+                    .is_none_or(|p| p.edit != preview.edit)
+                {
+                    self.error = self.check_aim().err();
                     return;
                 }
+                let latest = self.roads.preview.as_mut().unwrap();
                 // An early refusal such as the settlement limit happens
                 // before fitting. Keep the red shell visible in that case.
                 if preview.plan.is_none() {
@@ -446,6 +591,48 @@ impl Live {
                 }
                 return;
             }
+            Reply::RoadPreview { points, refusal } => {
+                if self
+                    .roads
+                    .road_preview
+                    .as_ref()
+                    .is_none_or(|p| p.points != points)
+                {
+                    self.error = self.check_aim().err();
+                    return;
+                }
+                self.roads.road_preview = Some(RoadAim { points, refusal });
+                if std::mem::take(&mut self.roads.confirming) {
+                    self.error = self.accept_point().err();
+                }
+                return;
+            }
+            Reply::LayoutUndone {
+                id,
+                removed_site,
+                remaining,
+            } => {
+                let nav = self.cache.worker.navigation().expect("live layout");
+                self.roads.lines = nav.layout();
+                self.roads.closed_road.clone_from(&nav.closed);
+                if let Some(gate) = nav.gates.get(&id) {
+                    self.roads.gates.insert(id.clone(), gate.gate_closed());
+                }
+                if self
+                    .roads
+                    .selected
+                    .as_ref()
+                    .is_some_and(|id| !self.roads.lines.contains_key(id))
+                {
+                    self.roads.selected = None;
+                }
+                self.roads.undo_depth = remaining;
+                self.roads.undone = Some(id);
+                self.roads.vacancy = None;
+                self.entrances_changed = true;
+                self.removed_by_undo = removed_site;
+                true
+            }
             Reply::SiteRefitted(fit) => {
                 self.roads.last_refit = Some(fit);
                 true
@@ -456,6 +643,7 @@ impl Live {
                 true
             }
             Reply::SiteVacated { id, center } => {
+                self.last_vacated = true;
                 let dry = None;
                 self.roads.vacancy = Some(SiteLocation { id, center, dry });
                 self.entrances_changed = true;
@@ -507,7 +695,15 @@ impl Live {
             }
             _ => return,
         };
-        self.roads.edit_tick = self.cache.delivery().map(|t| t.tick);
+        if self.roads.undone.is_none()
+            && self
+                .roads
+                .last_edit
+                .as_ref()
+                .is_none_or(|edit| edit.stranded.is_empty())
+        {
+            self.roads.undo_depth = self.cache.edits.len().min(super::LAYOUT_HISTORY);
+        }
     }
 }
 

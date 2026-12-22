@@ -16,7 +16,13 @@ use crate::{
 use glam::DVec2;
 use std::{collections::BTreeMap, sync::Arc};
 
+mod undo;
+pub(in crate::regions) use undo::Undo;
+
 const MAX_PARCEL: f64 = 6.;
+const ROAD_PAD: f64 = crate::MAX_BAKED_PARCEL * 0.5
+    + crate::Site::LOADING_REACH.max(crate::Site::WHEEL_REACH)
+    + routes::ROAD_RADIUS;
 
 pub(in crate::regions) enum SiteChange {
     Refit {
@@ -34,6 +40,17 @@ pub(in crate::regions) enum SiteChange {
 pub(in crate::regions) enum Update {
     Delivery(Prepared),
     Preview(Box<SitePreview>),
+    RoadPreview {
+        points: Vec<[f64; 2]>,
+        refusal: Option<String>,
+    },
+    Undone {
+        id: String,
+        navigation: Arc<Navigation>,
+        prepared: Option<Prepared>,
+        dirty: Vec<crate::regions::Key>,
+        remaining: usize,
+    },
     Site {
         navigation: Arc<Navigation>,
         prepared: Option<Prepared>,
@@ -170,14 +187,7 @@ impl Map<'_> {
         Ok(next)
     }
 
-    fn add_road(
-        &mut self,
-        header: &Header,
-        id: &str,
-        level: Option<String>,
-        points: Vec<[f64; 2]>,
-    ) -> Result<Navigation, String> {
-        let relief = header.relief();
+    fn road_ground(&mut self, header: &Header, id: &str, line: &[DVec2]) -> Result<(), String> {
         crate::validate_id(id)?;
         if self.nav.roads().any(|(name, _)| name == id) {
             return Err(format!("road {id} already exists"));
@@ -185,20 +195,61 @@ impl Map<'_> {
         if self.store.has_site(id).map_err(|e| e.to_string())? {
             return Err("id already used by a site".into());
         }
+        if self.nav.roads().count() >= 16 {
+            return Err("at most 16 streamed roads".into());
+        }
+        for &p in line {
+            check_point(self.sim.side, p)?;
+        }
+        let relief = header.relief();
+        if relief.blocks_road(line, self.nav.bench(header.recipe, relief)) {
+            return Err("road would enter an ungraded relief band".into());
+        }
+        self.on_dug(header, &format!("road {id}"), Footing::road(line))?;
+        for pair in line.windows(2) {
+            if (&mut *self).wet(pair[0], pair[1], DVec2::splat(2. * routes::ROAD_RADIUS))? {
+                return Err("road would cross water".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn road_start(&mut self, header: &Header, id: &str, at: DVec2) -> Result<(), String> {
+        // A zero-length footprint checks the first cap without inventing
+        // a direction or adding a degenerate edge to the network.
+        let cap = crate::Road::Plain(vec![at, at]);
+        self.road_ground(header, id, &cap)?;
+        let lo = owner(self.sim.side, at - ROAD_PAD);
+        let hi = owner(self.sim.side, at + ROAD_PAD);
+        for x in lo[0]..=hi[0] {
+            for z in lo[1]..=hi[1] {
+                if let Some((name, _)) = self
+                    .page([x, z])?
+                    .sites
+                    .iter()
+                    .find(|(_, site)| site.bars(&cap))
+                {
+                    return Err(format!("road would cross site {name}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add_road(
+        &mut self,
+        header: &Header,
+        id: &str,
+        level: Option<String>,
+        points: Vec<[f64; 2]>,
+    ) -> Result<Navigation, String> {
         if !(2..=32).contains(&points.len()) {
             return Err("a streamed road needs 2..32 points".into());
         }
+        let relief = header.relief();
         let line: Vec<DVec2> = points.iter().copied().map(DVec2::from).collect();
         let side = self.sim.side;
-        for &p in &line {
-            check_point(side, p)?;
-        }
-        // Plain roads, unlike native ribbons, need a graded strip. Check
-        // the same relief plan as the resident editor without baking it.
-        if relief.blocks_road(&line, self.nav.bench(header.recipe, relief)) {
-            return Err("road would enter an ungraded relief band".into());
-        }
-        self.on_dug(header, &format!("road {id}"), Footing::road(&line))?;
+        self.road_ground(header, id, &line)?;
         let mut edit = Session::default();
         edit.world.roads = self.nav.layout();
         edit.world
@@ -226,9 +277,7 @@ impl Map<'_> {
         }
         // Include projecting attachments across the seam. Site::blocks
         // checks the exact reservation on the fitted side.
-        let pad = crate::MAX_BAKED_PARCEL * 0.5
-            + crate::Site::LOADING_REACH.max(crate::Site::WHEEL_REACH)
-            + routes::ROAD_RADIUS;
+        let pad = ROAD_PAD;
         let [x0, z0] = owner(side, lo - pad);
         let [x1, z1] = owner(side, hi + pad);
         for x in x0..=x1 {
@@ -251,11 +300,6 @@ impl Map<'_> {
             earthwork: None,
             deck: None,
         })?;
-        for pair in line.windows(2) {
-            if (&mut *self).wet(pair[0], pair[1], DVec2::splat(2. * routes::ROAD_RADIUS))? {
-                return Err("road would cross water".into());
-            }
-        }
         let mut paths = self.nav.paths.clone();
         if !affected.is_empty() {
             for (name, path) in
@@ -278,7 +322,7 @@ pub(in crate::regions) fn prepare(
     prepared: Option<Prepared>,
     sim: &mut Simulation,
     store: &mut Store,
-    nav: &Navigation,
+    nav: &Arc<Navigation>,
     header: &Header,
     revision: i64,
 ) -> Result<Update, String> {
@@ -289,6 +333,45 @@ pub(in crate::regions) fn prepare(
         preview: None,
         fitted: None,
     };
+    if matches!(action, Action::UndoLayout {}) {
+        return Undo::apply(store, sim, nav, revision, prepared);
+    }
+    if let Action::PreviewRoad { id, points } = action {
+        let fit = if let [point] = points.as_slice() {
+            let mut map = Map {
+                sim,
+                store,
+                nav,
+                revision,
+                cost: Cost::default(),
+                owners: Owners([0; 64]),
+            };
+            map.road_start(header, &id, DVec2::from(*point))
+        } else {
+            // Validate every prefix exactly like a finished stroke, including
+            // door paths and active loads. Never publish its tentative routes.
+            let stroke = Action::Road {
+                id,
+                points: points.clone(),
+                level: None,
+            };
+            prepare_layout(&mut stage, stroke, prepared, sim, store).and_then(|result| {
+                let Update::Edit { report, .. } = result else {
+                    unreachable!()
+                };
+                report
+                    .stranded
+                    .into_iter()
+                    .next()
+                    .map_or(Ok(()), |no| Err(no.error))
+            })
+        };
+        return Ok(Update::RoadPreview {
+            points,
+            refusal: fit.err(),
+        });
+    }
+    let inverse = Undo::capture(&action, nav, store, revision);
     let action = if let Action::PreviewSite { edit } = action {
         let commit = edit.clone().into();
         stage.preview = Some(Box::new(SitePreview::new(edit)));
@@ -303,6 +386,15 @@ pub(in crate::regions) fn prepare(
             preview.wings_removed.clear();
         }
         return Ok(Update::Preview(preview));
+    }
+    if let Some(undo) = inverse
+        && match &result {
+            Ok(Update::Site { .. }) => true,
+            Ok(Update::Edit { report, .. }) => report.stranded.is_empty(),
+            _ => false,
+        }
+    {
+        undo.record(store);
     }
     result
 }
@@ -680,6 +772,40 @@ impl Navigation {
     }
 }
 
+fn migrate(
+    map: &mut Map<'_>,
+    prepared: &mut Option<Prepared>,
+    report: &mut RoadClosure,
+    nav: &Navigation,
+) {
+    let navigation = map.nav;
+    if let Some(Prepared {
+        trial: Trial::Traffic(t),
+        owners,
+    }) = prepared
+    {
+        let mut profiles = Profiles::new(map);
+        t.migrate(navigation.closed.as_deref(), report, |leg, avoid| {
+            if avoid.is_some() {
+                return Err("per-crew road avoidance is unavailable".into());
+            }
+            let (from, to, width) = leg.endpoints();
+            profiles.leg(from, to, width)
+        });
+        *owners = map.owners.clone().into();
+        if report.closed
+            && let Some(gate) = navigation.gates.get(&report.id)
+        {
+            t.check_gate(gate, report);
+        }
+        let previous = nav.gates.get(&report.id).map_or_else(
+            || nav.closed.as_ref() == Some(&report.id),
+            |g| g.gate_closed(),
+        );
+        report.accepted(previous);
+    }
+}
+
 fn prepare_edit(
     stage: &mut Stage<'_>,
     action: Action,
@@ -799,31 +925,7 @@ fn prepare_edit(
             return Err(error);
         }
     }
-    if let Some(Prepared {
-        trial: Trial::Traffic(t),
-        owners,
-    }) = &mut prepared
-    {
-        let mut profiles = Profiles::new(&mut map);
-        t.migrate(navigation.closed.as_deref(), &mut report, |leg, avoid| {
-            if avoid.is_some() {
-                return Err("per-crew road avoidance is unavailable".into());
-            }
-            let (from, to, width) = leg.endpoints();
-            profiles.leg(from, to, width)
-        });
-        *owners = map.owners.into();
-        if report.closed
-            && let Some(gate) = navigation.gates.get(&report.id)
-        {
-            t.check_gate(gate, &mut report);
-        }
-        let previous = nav.gates.get(&report.id).map_or_else(
-            || nav.closed.as_ref() == Some(&report.id),
-            |g| g.gate_closed(),
-        );
-        report.accepted(previous);
-    }
+    migrate(&mut map, &mut prepared, &mut report, nav);
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {
             return Err(format!("cannot edit {}: {}", report.id, no.error));
