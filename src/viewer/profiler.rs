@@ -24,6 +24,8 @@ pub(super) struct Sample {
     pub rebuilt: bool,
     pub streaming: Option<(usize, usize)>,
     pub gpu: Option<crate::render::timestamps::GpuPasses>,
+    /// The scene's samples per pixel, as the device runs them.
+    pub msaa: Option<crate::render::Multisample>,
 }
 
 impl Profiler {
@@ -87,6 +89,7 @@ impl Profiler {
         let p = ui.painter_at(rect);
         let d = sample.draws;
         let mut header = gpu_lines(sample.gpu.as_ref());
+        header.extend(sample.msaa.map(|m| m.label()));
         header.push(format!(
             "Sky map {} draws · {} tri",
             d.sky.draw_calls, d.sky.triangles

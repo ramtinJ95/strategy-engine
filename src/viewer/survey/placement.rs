@@ -189,8 +189,8 @@ impl Survey {
                         self.refitting = true;
                     }
                     if ui
-                        .add_enabled(reason.is_none(), egui::Button::new("Vacate  Del"))
-                        .on_hover_text("Remove building · Keep the plot")
+                        .add_enabled(reason.is_none(), egui::Button::new("Vacate  Delete"))
+                        .on_hover_text("Delete or Backspace · Remove building and keep the plot")
                         .on_disabled_hover_text(reason.unwrap_or_default())
                         .clicked()
                     {
@@ -261,13 +261,14 @@ impl Survey {
     }
 
     pub(super) fn site_input(&mut self, response: &egui::Response) {
+        let unfocused = response.ctx.memory(|m| m.focused().is_none());
         let (cancel, rotate, moving, vacate, enter, origin) = response.ctx.input(|i| {
-            let key = |k| super::super::pressed_once(i, k);
+            let key = |k| unfocused && super::super::pressed_once(i, k);
             (
                 key(egui::Key::Escape),
                 key(egui::Key::R),
                 key(egui::Key::M),
-                key(egui::Key::Delete),
+                key(egui::Key::Delete) || key(egui::Key::Backspace),
                 key(egui::Key::Enter),
                 i.pointer.press_origin(),
             )
@@ -321,7 +322,7 @@ impl Survey {
                 return;
             }
             if self.live.roads.preview.is_some() {
-                if clicked || (enter && response.ctx.memory(|m| m.focused().is_none())) {
+                if clicked || enter {
                     self.live.error = self.live.confirm().err();
                     response.ctx.request_repaint();
                 }

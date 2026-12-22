@@ -462,6 +462,7 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
         r.device.clone(),
         r.queue.clone(),
         r.backend.clone(),
+        r.msaa,
         gpu::include_wgsl!("../settlement.wgsl"),
         4096,
     )
@@ -591,6 +592,7 @@ fn square(p: vec3f) -> vec4f {{
             r.device.clone(),
             r.queue.clone(),
             r.backend.clone(),
+            r.msaa,
             gpu::ShaderModuleDescriptor {
                 label: Some("edge visibility"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
@@ -1035,4 +1037,122 @@ fn painted_surfaces_hold_still_under_sub_pixel_pan_and_zoom() {
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// Geometry edges hold still in motion: along film-speed pan, orbit and
+/// zoom paths, the frame's error against a 4x4 supersampled reference
+/// may change only a bounded share of what the reference itself changes.
+/// Shadows, sky and painted materials are off, so what remains is the
+/// coverage of edges. At 4 samples the worst path measured .26; at 8, .18.
+#[test]
+#[ignore = "edge coverage under film-speed motion; requires a wgpu adapter with 8x MSAA"]
+fn edges_crawl_within_budget_under_film_speed_motion() {
+    use effects::Effect;
+    const LIMIT: f64 = 0.25;
+    let world = load("terrace");
+    let mut r = Renderer::new().unwrap();
+    assert_eq!(r.msaa.samples, 8, "{:?}", r.msaa);
+    let g = r.upload(&world, None).unwrap();
+    // The centre of an 840-pixel view of 25.8 m, at the same metres per
+    // pixel, so the 4x4 reference fits the 2048-pixel camera.
+    let size = [512, 328];
+    let fine = size.map(|n| 4 * n);
+    let mut frame = Frame::default();
+    frame.prepare(world.environment.sample(false));
+    for effect in [Effect::Shadows, Effect::Sky, Effect::Materials] {
+        frame.effects.set(effect, false);
+    }
+    let base = Camera {
+        size,
+        span: 25.8 * 512. / 840.,
+        yaw: 338.,
+        ..Camera::default()
+    };
+    let cam = base.resolve().unwrap();
+    let o = cam.project(Vec3::ZERO);
+    let [ex, ez] = [Vec3::X, Vec3::Z].map(|v| cam.project(v) - o);
+    let right = glam::Vec2::new(ez.y, -ex.y) / (ex.x * ez.y - ex.y * ez.x);
+    let (native, reference) = (r.target(size), r.target(fine));
+    // Average in linear light, as the hardware resolve does.
+    let linear: Vec<f32> = (0..=255)
+        .map(|b| {
+            let c = b as f32 / 255.;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+        .collect();
+    let encode = |l: f32| {
+        let c = if l <= 0.0031308 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1. / 2.4) - 0.055
+        };
+        c * 255.
+    };
+    // 1.3 px a frame: a brisk pan or turn at 60 Hz.
+    let step = 1.3 / size[0] as f32;
+    let at = |path, k: f32| match path {
+        "pan" => Camera {
+            target: (right * 1.3 * k).to_array(),
+            ..base
+        },
+        "orbit" => Camera {
+            yaw: base.yaw + (2. * step * k).to_degrees(),
+            ..base
+        },
+        _ => Camera {
+            span: base.span * (1. + 2. * step).powf(k),
+            ..base
+        },
+    };
+    let (w, h) = (size[0] as usize, size[1] as usize);
+    let mut failures = Vec::new();
+    for path in ["pan", "orbit", "zoom"] {
+        let mut last: Option<(Vec<f32>, Vec<f32>)> = None;
+        let [mut flicker, mut moved] = [0_f64; 2];
+        for k in 0..24 {
+            let c = at(path, k as f32);
+            r.draw(&g, c.resolve().unwrap(), &native, None, &frame);
+            let shown = r.readback(&native.output).unwrap();
+            let sizing = Camera { size: fine, ..c };
+            r.draw(&g, sizing.resolve().unwrap(), &reference, None, &frame);
+            let hi = r.readback(&reference.output).unwrap();
+            let mut truth = vec![0_f32; w * h * 3];
+            for (i, t) in truth.iter_mut().enumerate() {
+                let (p, ch) = (i / 3, i % 3);
+                let (x, y) = (p % w, p / w);
+                let mut sum = 0.;
+                for dy in 0..4 {
+                    let row = (4 * y + dy) * 4 * w;
+                    for dx in 0..4 {
+                        sum += linear[usize::from(hi[(row + 4 * x + dx) * 4 + ch])];
+                    }
+                }
+                *t = encode(sum / 16.);
+            }
+            let error: Vec<f32> = (0..w * h * 3)
+                .map(|i| f32::from(shown[i / 3 * 4 + i % 3]) - truth[i])
+                .collect();
+            if let Some((old_truth, old_error)) = &last {
+                let change = |a: &[f32], b: &[f32]| {
+                    a.iter()
+                        .zip(b)
+                        .map(|(a, b)| f64::from((a - b).abs()))
+                        .sum::<f64>()
+                };
+                flicker += change(&error, old_error);
+                moved += change(&truth, old_truth);
+            }
+            last = Some((truth, error));
+        }
+        let share = flicker / moved;
+        eprintln!("{path}: flicker share {share:.3}");
+        if share > LIMIT {
+            failures.push(format!("{path} {share:.3}"));
+        }
+    }
+    assert!(failures.is_empty(), "over {LIMIT}: {failures:?}");
 }

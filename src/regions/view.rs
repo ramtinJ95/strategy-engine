@@ -167,14 +167,22 @@ impl Live {
     }
 
     pub fn entrances(&self) -> Vec<String> {
-        self.cache
+        let mut ids: Vec<_> = self
+            .cache
             .worker
             .navigation
             .iter()
             .flat_map(|nav| nav.paths())
             .filter(|(_, _, _, road)| road.is_some())
-            .map(|(id, ..)| id.to_owned())
-            .collect()
+            .map(|(id, ..)| id)
+            .collect();
+        // Generated ids are numbered: plot10 must not displace plot2
+        // as the second endpoint in the delivery controls.
+        ids.sort_by_key(|id| {
+            let prefix = id.trim_end_matches(|c: char| c.is_ascii_digit());
+            (prefix, id[prefix.len()..].len())
+        });
+        ids.into_iter().map(str::to_owned).collect()
     }
 
     pub fn snap(&self, at: DVec2) -> DVec2 {

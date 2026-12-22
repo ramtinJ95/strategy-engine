@@ -1,49 +1,52 @@
 {"op":"settle"}
-{"op":"click","label":"Make bread"}
-{"op":"settle"}
-{"op":"key","key":"P"}
-{"op":"advance","frames":8}
-{"op":"drag","from":[702,370],"to":[702,370]}
-{"op":"click","label":"Close road · carriers detour"}
+{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":80}
+{"op":"click","label":"Gates"}
+{"op":"click","label":"Close gate 1"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"key","key":"P"}
+{"op":"scroll","at":[700,370],"delta":-400}
+{"op":"settle"}
 {"op":"click","label":"Draw road"}
-{"op":"drag","from":[633,223],"to":[633,223]}
-{"op":"drag","from":[662,284],"to":[662,284]}
-{"op":"drag","from":[594,374],"to":[594,374]}
-{"op":"drag","from":[665,397],"to":[665,397]}
-{"op":"drag","from":[742,456],"to":[742,456]}
-{"op":"drag","from":[771,517],"to":[771,517]}
-{"op":"drag","from":[144,108],"to":[144,108]}
+{"op":"world_pointer","at":[136,3],"action":"click"}
+{"op":"world_pointer","at":[136,7],"action":"click"}
+{"op":"world_pointer","at":[125,7],"action":"click"}
+{"op":"world_pointer","at":[125,-45],"action":"click"}
+{"op":"world_pointer","at":[136,-45],"action":"click"}
+{"op":"world_pointer","at":[136,-41],"action":"click"}
+{"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
 {"op":"click","label":"Build road"}
 {"op":"settle"}
-{"op":"advance","frames":4}
-{"op":"click","label":"Close road · carriers detour"}
+{"op":"click","label":"Gates"}
+{"op":"click","label":"Close gate 1"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":38}
+{"op":"key","key":"P"}
+{"op":"wait_for","until":{"state":"across_seam","agents":[0,1]},"max_frames":400}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
 {"op":"click","label":"Return to pass"}
-{"op":"key","key":"E","hold":11}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"drag","from":[144,108],"to":[144,108]}
+{"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
+{"op":"click","label":"Gates"}
+{"op":"click","label":"Open gate 1"}
+{"op":"settle"}
+{"op":"capture"}
 {"op":"key","key":"P"}
-{"op":"click","label":"Reopen road"}
-{"op":"settle"}
-{"op":"capture"}
 {"op":"click","label":"Return to pass"}
 {"op":"settle"}
-{"op":"advance","frames":94}
+{"op":"wait_for","until":{"state":"returning_on","agents":[0,1],"road":"pass"},"max_frames":800}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":600}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":1900}
+{"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":300}
+{"op":"wait_for","until":{"state":"complete"},"max_frames":1300}
+{"op":"settle"}
 {"op":"capture"}

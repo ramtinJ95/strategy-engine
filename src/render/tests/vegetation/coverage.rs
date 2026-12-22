@@ -192,7 +192,9 @@ fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) -> [u32; 
     );
     // A pick at a pixel centre must have a drawn sample in this pixel
     // or an immediate neighbour. Check the reverse too. A thin tip can
-    // hit an MSAA subsample but miss every centre: query inside its pixel.
+    // hit an MSAA subsample but miss every centre: query the samples the
+    // device runs inside its pixel.
+    let samples = crate::render::multisample::positions(r.msaa.samples);
     for i in 0..w * h {
         if drawn[i] == picked[i] {
             continue;
@@ -205,9 +207,9 @@ fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) -> [u32; 
             continue;
         }
         if drawn[i]
-            && [[-1., -3.], [3., -1.], [-3., 1.], [1., 3.]]
+            && samples
                 .iter()
-                .any(|&p| hit(at(x, y) + Vec2::from(p) / 8.))
+                .any(|&[u, v]| hit(at(x, y) + Vec2::new(f32::from(u), f32::from(v)) / 16.))
         {
             continue;
         }

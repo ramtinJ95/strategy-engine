@@ -298,6 +298,7 @@ fn daylight_moon_contrast() {
         r.device.clone(),
         r.queue.clone(),
         r.backend.clone(),
+        r.msaa,
         gpu::ShaderModuleDescriptor {
             label: Some("walker and ground mask"),
             source: gpu::ShaderSource::Wgsl(source.into()),

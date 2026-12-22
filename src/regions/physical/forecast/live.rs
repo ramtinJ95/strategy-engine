@@ -104,14 +104,14 @@ impl Map<'_> {
             }
         }
         let site = &world.sites[id];
-        if relief.conflicts(site, self.nav.bench(header.recipe, relief)) {
-            return Err("building requires graded ground".into());
-        }
         // The resident rule: water may not enter the walls' footprint; the
         // site footings below judge its own race running beside them.
         let (center, size) = (site.plan.center, site.plan.size);
         if (&mut *self).wet(center, center, size)? {
             return Err("site footprint would enter the river".into());
+        }
+        if relief.conflicts(site, self.nav.bench(header.recipe, relief)) {
+            return Err("building requires graded ground".into());
         }
         world.replacement(id, site.plan.clone())?;
         for (other, _, _, path) in self.nav.paths() {

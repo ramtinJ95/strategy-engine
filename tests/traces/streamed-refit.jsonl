@@ -2,14 +2,14 @@
 {"op":"click","label":"Make bread"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":8}
-{"op":"control","control":"select","id":"plot2"}
+{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":80}
+{"op":"world_pointer","id":"plot2","action":"click"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Dismiss"}
-{"op":"control","control":"select","id":"plot3"}
+{"op":"world_pointer","id":"plot3","action":"click"}
 {"op":"click","label":"Refit"}
-{"op":"click","label":"S"}
+{"op":"click","label":"N"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Size"}
@@ -23,14 +23,14 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Dismiss"}
-{"op":"advance","frames":247}
+{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":780}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":1900}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":450}
+{"op":"wait_for","until":{"state":"complete"},"max_frames":1300}
 {"op":"settle"}
 {"op":"capture"}

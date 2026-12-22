@@ -96,6 +96,7 @@ impl Stage for Survey {
                 site.construction
                     .map_or(crate::Archetype::House, |kit| kit.archetype)
             ),
+            Some(site) if site.gate() => "Gate".into(),
             Some(site) => controls::kind(site).into(),
             None => "Building".into(),
         }
@@ -193,7 +194,7 @@ pub(super) struct Survey {
     navigation: Navigation,
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
-    panel: Option<(egui::Painter, Rect)>,
+    pub(super) panel: Option<(egui::Painter, Rect)>,
     /// The valley brush while its Paint section is open.
     pub(super) brush: Option<crate::Stroke>,
     relief: Option<egui::TextureHandle>,
@@ -236,7 +237,7 @@ impl Survey {
         let live = Live::new(cache);
         let valley = land::Valley::new(&live);
         let entrances = live.entrances();
-        let mut navigation = Navigation::survey(entrances.len() >= 2);
+        let mut navigation = Navigation::survey(&live, entrances.len() >= 2);
         if entrances.len() < 2
             && let Some(at) = live.cache.spillway
         {
@@ -358,7 +359,7 @@ impl Survey {
         self.poll_valley(renderer, std::time::Duration::ZERO);
         // Keep both axes within 72 m, even in a tall portrait viewport.
         if response.ctx.input(|i| i.key_pressed(egui::Key::Home)) {
-            self.navigation = Navigation::survey(self.entrances.len() >= 2);
+            self.navigation = Navigation::survey(&self.live, self.entrances.len() >= 2);
         }
         self.site_input(response);
         self.navigation.resize(size);
@@ -514,7 +515,7 @@ impl Survey {
         let active = self.live.cache.delivery().is_some();
         ui.horizontal(|ui| {
             if ui.button("Return to pass").clicked() && first {
-                self.navigation = Navigation::survey(playable);
+                self.navigation = Navigation::survey(&self.live, playable);
             }
             if active {
                 ui.menu_button("Camera", Self::camera_help);

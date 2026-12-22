@@ -2,30 +2,34 @@
 {"op":"click","label":"Make bread"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":8}
+{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":80}
 {"op":"capture"}
-{"op":"drag","from":[602,470],"to":[670.6,617.1]}
+{"op":"world_pointer","id":"plot2","action":"press"}
+{"op":"world_pointer","id":"plot2","at":[-2,0],"action":"hover"}
+{"op":"world_pointer","id":"plot2","at":[-2,0],"action":"release"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"Escape"}
-{"op":"drag","from":[902,413],"to":[970.6,560.1]}
+{"op":"world_pointer","id":"plot3","action":"press"}
+{"op":"world_pointer","id":"plot3","at":[-2,0],"action":"hover"}
+{"op":"world_pointer","id":"plot3","at":[-2,0],"action":"release"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
-{"op":"drag","from":[144,108],"to":[144,108]}
+{"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Return to pass"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":236}
+{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":700}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":1900}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":400}
+{"op":"wait_for","until":{"state":"complete"},"max_frames":1300}
 {"op":"settle"}
 {"op":"capture"}

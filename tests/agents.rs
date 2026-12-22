@@ -1200,6 +1200,7 @@ mod drive {
             let mut read = frames[2].clone();
             read.as_object_mut().unwrap().remove("gpu").unwrap();
             read.as_object_mut().unwrap().remove("passes").unwrap();
+            read.as_object_mut().unwrap().remove("msaa").unwrap();
             assert_eq!(read, frames[1]);
             assert_eq!(read, frames[4]);
         }
@@ -2426,8 +2427,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     // for 128 poses stay allocated; only the active 32-byte pose moves.
     let atlas_bytes = 26 * 4 * (4096 + 1024 + 256 + 64 + 16 + 4 + 1);
     let atlas = json!({"width":64,"height":64,"layers":26,"mip_count":7,"format":"Rgba8Unorm","estimated_resident_bytes":atlas_bytes});
-    let bytes = 320 * 224 * 36
-        + 2048 * 2048 * 4
+    let rest = 2048 * 2048 * 4
         + 2 * 1024 * 1024 * 4 // top-down sky depth and its still copy
         + 4 * 16
         + 6 * 4
@@ -2441,6 +2441,13 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         + 128 * 32
         + 8 * 28 // initial cart pose capacity
         + atlas_bytes;
+    // Colour and depth per sample plus the resolved colour, at 8x or at
+    // the 4x fallback, whichever the adapter runs.
+    let bytes = [8, 4]
+        .map(|samples| 320 * 224 * 4 * (2 * samples + 1) + rest)
+        .into_iter()
+        .find(|&b| replies[0]["stats"]["estimated_renderer_bytes"] == b)
+        .expect("attachments at 8x or the 4x fallback");
     assert_eq!(
         replies[0]["stats"],
         json!({

@@ -1329,6 +1329,7 @@ impl World {
     ) -> Result<(), String> {
         let setback = site.setback();
         let crown = site.high_crown.then(|| site.crown_envelope());
+        let mut crowded = None;
         for (key, other) in &self.sites {
             if key == id {
                 continue;
@@ -1348,7 +1349,14 @@ impl World {
                 {
                     continue;
                 }
-                return Err(format!("sites require 1.5 m of clearance from {key}"));
+                // Prefer the obstruction under the cursor to a neighbouring
+                // setback that just happened to sort first by name.
+                if other.parcel(0.).contains(site.center) {
+                    crowded = Some(key);
+                    break;
+                }
+                crowded.get_or_insert(key);
+                continue;
             }
             // Always check the actual roof and attachments. A setback
             // reservation also leaves space for future sails, regardless
@@ -1372,6 +1380,9 @@ impl World {
             {
                 return Err("tree would intersect a building or its attachments".into());
             }
+        }
+        if let Some(key) = crowded {
+            return Err(format!("sites require 1.5 m of clearance from {key}"));
         }
         if let Some((name, road)) = self
             .roads

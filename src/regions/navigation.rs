@@ -18,14 +18,14 @@ mod tests;
 
 const VERSION: i64 = 2;
 const BUDGET: usize = 4 << 20;
-const MAX_SITES: i64 = 64 * (240 + 64) + 4; // 8×8 scenery sectors plus pass homes
+const MAX_SITES: i64 = 64 * (240 + 64) + crate::generate::MAX_PLOTS as i64;
 const MAX_LINE: i64 = crate::routes::MAX_CART_POINTS as i64;
 
 // Reserve 1 KiB per line and 128 B per site for ID and owner cover. The
 // graph gets the rest, charged by its bounded preflight like a live edit.
 fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<usize> {
     if !(1..=16).contains(&roads)
-        || !(0..=4).contains(&paths)
+        || !(0..=i64::from(crate::generate::MAX_PLOTS)).contains(&paths)
         || !(0..=MAX_SITES).contains(&sites)
         || !(2..=(roads + paths) * MAX_LINE).contains(&points)
     {

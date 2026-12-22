@@ -191,7 +191,7 @@ impl Survey {
             );
         }
         match reason {
-            "building requires graded ground" => "Too steep · Follow the road out of town",
+            "building requires graded ground" => "Needs level ground · Try a vacant plot",
             "at most 16 streamed buildings" => "Town full · Vacate a building first",
             "site footprint would enter the river" => "In the water · Move inland",
             "no road approach for this building" => "No path to the road · Try R to turn the door",

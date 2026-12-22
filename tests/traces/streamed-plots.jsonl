@@ -1,5 +1,7 @@
 {"op":"settle"}
-{"op":"control","control":"select","id":"plot1"}
+{"op":"scroll","at":[700,370],"delta":-400}
+{"op":"settle"}
+{"op":"world_pointer","id":"plot1","action":"click"}
 {"op":"click","label":"Refit"}
 {"op":"click","label":"Size"}
 {"op":"click","label":"6 × 5"}
@@ -10,28 +12,28 @@
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":8}
-{"op":"control","control":"select","id":"plot2"}
+{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":80}
+{"op":"world_pointer","id":"plot2","action":"click"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"control","control":"select","id":"plot4"}
-{"op":"click","label":"Vacate  Del"}
+{"op":"world_pointer","id":"plot4","action":"click"}
+{"op":"click","label":"Vacate  Delete"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Store"}
-{"op":"pointer","at":[492,273],"action":"hover"}
+{"op":"world_pointer","id":"plot4","action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"advance","frames":8}
 {"op":"click","label":"Cancel"}
 {"op":"capture"}
 {"op":"click","label":"Store"}
-{"op":"pointer","at":[492,273],"action":"hover"}
+{"op":"world_pointer","id":"plot4","action":"hover"}
 {"op":"settle"}
-{"op":"drag","from":[492,273],"to":[492,273]}
+{"op":"world_pointer","id":"plot4","action":"click"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":220}
+{"op":"wait_for","until":{"state":"complete"},"max_frames":1500}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Clear"}
@@ -41,9 +43,9 @@
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":18}
+{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":80}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":220}
+{"op":"wait_for","until":{"state":"complete"},"max_frames":1500}
 {"op":"settle"}
 {"op":"capture"}

@@ -212,7 +212,10 @@ mod tests {
     fn river() -> Session {
         let mut session = Session::default();
         session
-            .execute(serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap())
+            .execute(
+                serde_json::from_str(include_str!("../../tests/fixtures/river-pass.jsonl"))
+                    .unwrap(),
+            )
             .unwrap();
         session
     }

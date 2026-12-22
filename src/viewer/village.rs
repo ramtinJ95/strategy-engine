@@ -45,11 +45,13 @@ pub(super) fn recipe(
             }
             let homes = match recipe.landscape {
                 Landscape::Town => "Homes / ward",
-                Landscape::Highlands => "Test plots",
+                Landscape::Highlands => "Street plots",
                 _ => "Homes",
             };
             let (trees, rocks) = recipe.landscape.scenery_limits();
-            ui.add(egui::Slider::new(&mut recipe.homes, 0..=4).text(homes));
+            ui.add(
+                egui::Slider::new(&mut recipe.homes, 0..=recipe.landscape.plot_limit()).text(homes),
+            );
             ui.add(egui::Slider::new(&mut recipe.wings, 0..=4).text("Wings"));
             ui.add(egui::Slider::new(&mut recipe.trees, 0..=trees).text("Trees"));
             ui.add(egui::Slider::new(&mut recipe.rocks, 0..=rocks).text("Rocks"));
