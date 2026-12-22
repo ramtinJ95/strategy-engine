@@ -4,6 +4,7 @@
 //! its shader branch read the row's flag (`effect(flag)` in settlement.wgsl).
 //! Effects never touch the simulation, saves or picking.
 
+use super::ScenePass;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -21,10 +22,10 @@ pub enum Effect {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Skips {
     /// A whole render pass is not encoded.
-    Pass(&'static str),
+    Pass(ScenePass),
     /// These passes skip a shader branch. Its cost shows only as a change
     /// in their time, not as a pass of its own.
-    Branch(&'static [&'static str]),
+    Branch(&'static [ScenePass]),
 }
 
 pub struct Row {
@@ -40,31 +41,31 @@ pub const EFFECTS: [Row; 5] = [
         effect: Effect::Shadows,
         label: "Sun shadows",
         flag: 1,
-        skips: Skips::Pass("shadow"),
+        skips: Skips::Pass(ScenePass::Shadow),
     },
     Row {
         effect: Effect::Materials,
         label: "Painted materials",
         flag: 2,
-        skips: Skips::Branch(&["camera"]),
+        skips: Skips::Branch(&[ScenePass::Camera]),
     },
     Row {
         effect: Effect::Water,
         label: "Water surface",
         flag: 4,
-        skips: Skips::Branch(&["water"]),
+        skips: Skips::Branch(&[ScenePass::Water]),
     },
     Row {
         effect: Effect::Bounce,
         label: "Bounce light",
         flag: 8,
-        skips: Skips::Branch(&["camera", "water"]),
+        skips: Skips::Branch(&[ScenePass::Camera, ScenePass::Water]),
     },
     Row {
         effect: Effect::Atmosphere,
         label: "Atmosphere",
         flag: 16,
-        skips: Skips::Branch(&["camera", "water"]),
+        skips: Skips::Branch(&[ScenePass::Camera, ScenePass::Water]),
     },
 ];
 
@@ -108,7 +109,6 @@ impl Effects {
 #[test]
 fn every_row_has_a_distinct_flag_and_a_shader_switch() {
     let shader = include_str!("settlement.wgsl");
-    let renderer = include_str!("mod.rs");
     let mut seen = 0;
     for row in &EFFECTS {
         assert_eq!(row.flag.count_ones(), 1, "{}", row.label);
@@ -116,17 +116,5 @@ fn every_row_has_a_distinct_flag_and_a_shader_switch() {
         seen |= row.flag;
         let switch = format!("effect({}u)", row.flag);
         assert!(shader.contains(&switch), "{} has no {switch}", row.label);
-        // Every pass a row names is one the renderer encodes and times.
-        let passes = match &row.skips {
-            Skips::Pass(pass) => std::slice::from_ref(pass),
-            Skips::Branch(passes) => passes,
-        };
-        for pass in passes {
-            assert!(
-                renderer.contains(&format!("\"{pass}\"")),
-                "{}: {pass}",
-                row.label
-            );
-        }
     }
 }

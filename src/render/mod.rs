@@ -36,6 +36,7 @@ use mesh::{BodyVertex, Mesh, Vertex};
 pub(crate) use mesh::{Load, Rigid, Walker, measure_vehicle};
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
+pub use timestamps::ScenePass;
 use wgpu::{self as gpu, util::DeviceExt};
 
 const COLOR: gpu::TextureFormat = gpu::TextureFormat::Rgba8UnormSrgb;
@@ -232,12 +233,13 @@ impl Frame {
     }
 
     #[cfg(feature = "viewer")]
-    /// Run the surface clock only while water that carries a current can be
-    /// in the camera's view and its surface is drawn, so every other view
-    /// keeps comparing equal and reusing its last image. Set effects first.
+    /// Run the surface clock only while something it animates can be in the
+    /// camera's view (a turning rotor, or a current whose surface is drawn),
+    /// so every other view keeps comparing equal and reusing its last
+    /// image. Set effects first.
     pub(crate) fn set_clock(&mut self, scene: &impl Scene, camera: Camera, seconds: f64) {
-        self.surface_moves = self.effects.on(effects::Effect::Water)
-            && scene.moving_water_in(camera.view(scene.height_bounds()));
+        let surface = self.effects.on(effects::Effect::Water);
+        self.surface_moves = scene.animated_in(camera.view(scene.height_bounds()), surface);
         self.seconds = if self.surface_moves {
             (seconds % MOTION_PERIOD) as f32
         } else {
@@ -898,6 +900,28 @@ impl Renderer {
         self.passes.report()
     }
 
+    /// Time scene passes while F4 shows them.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn show_passes(&mut self, shown: bool) {
+        self.passes.show(shown);
+    }
+
+    /// Drop pass figures from a scene no longer shown.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn restart_passes(&mut self) {
+        self.passes.restart();
+    }
+
+    /// Read finished pass timings even when no scene is drawn, so a
+    /// reused picture never leaves F4 on stale figures.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn settle_passes(&mut self) {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if self.passes.collect(&self.device, &mut encoder) {
+            self.queue.submit([encoder.finish()]);
+        }
+    }
+
     pub fn target(&self, size: [u32; 2]) -> Target {
         let msaa = |format| {
             texture(
@@ -1036,7 +1060,8 @@ impl Renderer {
         #[cfg(test)]
         submitted_bytes(bytemuck::bytes_of(&data).len());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.passes.begin(&self.device, &mut encoder);
+        self.passes.collect(&self.device, &mut encoder);
+        self.passes.arm(&mut encoder);
         // Water is drawn in its own pass after every solid surface, so the
         // solid pass keeps its samples for it and the water pass resolves.
         // Only when some water can be in view; otherwise it is culled anyway.
@@ -1089,7 +1114,7 @@ impl Renderer {
         };
         for (name, batches, depth_view, colors, matrix, sight, skip, total) in [
             (
-                "shadow",
+                ScenePass::Shadow,
                 &self.sun,
                 &self.shadow,
                 &[][..],
@@ -1101,7 +1126,7 @@ impl Renderer {
                 &mut submitted.shadow,
             ),
             (
-                "camera",
+                ScenePass::Camera,
                 &self.color,
                 &target.depth,
                 &attachments[..],
@@ -1324,7 +1349,7 @@ impl Renderer {
                         store: gpu::StoreOp::Discard,
                     }),
                 }),
-                timestamp_writes: self.passes.writes("water"),
+                timestamp_writes: self.passes.writes(ScenePass::Water),
                 ..Default::default()
             });
             stats.passes += 1;

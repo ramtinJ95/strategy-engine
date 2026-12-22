@@ -148,9 +148,11 @@ impl Probes {
     }
 
     pub(crate) fn open(enabled: bool) -> Result<(Renderer, Self), String> {
-        // Scene passes are always timed where the adapter can; only the
-        // UI probe is opt-in.
-        let renderer = Renderer::offscreen(FEATURE)?;
+        // The opt-in also times every scene pass, without F4 open.
+        let mut renderer = Renderer::offscreen(FEATURE)?;
+        if enabled {
+            renderer.passes.always();
+        }
         let probes = Self::inactive(enabled, renderer.device.features()).unwrap_or_else(|| {
             Self::Enabled(Box::new(Sampler {
                 period: f64::from(renderer.queue.get_timestamp_period()),
@@ -252,64 +254,69 @@ impl Ring {
         resolve: impl FnMut(usize, Signal),
         read: impl FnMut(usize) -> Result<Option<f64>, ()>,
     ) -> (GpuSample, Option<(usize, Signal)>) {
-        self.paint_every(EVERY, serial, join, poll, resolve, read)
+        self.paints += 1;
+        self.collect(join, poll, resolve, read);
+        if !self.paints.is_multiple_of(EVERY) {
+            return (GpuSample::NotSampled, None);
+        }
+        self.arm(serial)
     }
 
-    /// Like `paint`, arming a slot on every `every`th paint.
-    fn paint_every(
+    /// Resolve written slots into `resolve`'s encoder and read mapped ones.
+    /// Ready slots are read in index order, not submission order.
+    fn collect(
         &mut self,
-        every: u64,
-        serial: Option<u64>,
         mut join: impl FnMut(u64, GpuSample) -> bool,
         poll: impl FnOnce(wgpu::PollType) -> bool,
         mut resolve: impl FnMut(usize, Signal),
         mut read: impl FnMut(usize) -> Result<Option<f64>, ()>,
-    ) -> (GpuSample, Option<(usize, Signal)>) {
-        self.paints += 1;
-        if self.pending != 0 {
-            if !poll(wgpu::PollType::Poll) {
-                self.poll_errors += 1;
-            }
-            for (i, slot) in self.slots.iter().enumerate() {
-                let state = slot.0.load(Acquire);
-                match state {
-                    // Metal can return stale end stamps if resolved in the writing submission.
-                    WRITTEN => {
-                        slot.0.store(PENDING, Release);
-                        resolve(i, slot.clone());
-                    }
-                    MAPPED | FAILED => {
-                        self.pending -= 1;
-                        let result = if state == MAPPED
-                            && let Ok(ns) = read(i)
-                        {
-                            slot.0.store(FREE, Release);
-                            if let Some(ui_ns) = ns {
-                                self.completed += 1;
-                                GpuSample::Ready { ui_ns }
-                            } else {
-                                self.invalid += 1;
-                                GpuSample::Invalid
-                            }
-                        } else {
-                            // A failed map is not safe to read, unmap or re-arm.
-                            self.map_errors += 1;
-                            slot.0.store(RETIRED, Release);
-                            GpuSample::MapError
-                        };
-                        if let Some(id) = self.serials[i].take()
-                            && !join(id, result)
-                        {
-                            self.late_dropped += 1;
-                        }
-                    }
-                    _ => {}
+    ) {
+        if self.pending == 0 {
+            return;
+        }
+        if !poll(wgpu::PollType::Poll) {
+            self.poll_errors += 1;
+        }
+        for (i, slot) in self.slots.iter().enumerate() {
+            let state = slot.0.load(Acquire);
+            match state {
+                // Metal can return stale end stamps if resolved in the writing submission.
+                WRITTEN => {
+                    slot.0.store(PENDING, Release);
+                    resolve(i, slot.clone());
                 }
+                MAPPED | FAILED => {
+                    self.pending -= 1;
+                    let result = if state == MAPPED
+                        && let Ok(ns) = read(i)
+                    {
+                        slot.0.store(FREE, Release);
+                        if let Some(ui_ns) = ns {
+                            self.completed += 1;
+                            GpuSample::Ready { ui_ns }
+                        } else {
+                            self.invalid += 1;
+                            GpuSample::Invalid
+                        }
+                    } else {
+                        // A failed map is not safe to read, unmap or re-arm.
+                        self.map_errors += 1;
+                        slot.0.store(RETIRED, Release);
+                        GpuSample::MapError
+                    };
+                    if let Some(id) = self.serials[i].take()
+                        && !join(id, result)
+                    {
+                        self.late_dropped += 1;
+                    }
+                }
+                _ => {}
             }
         }
-        if !self.paints.is_multiple_of(every) {
-            return (GpuSample::NotSampled, None);
-        }
+    }
+
+    /// A free slot for the next submission, if any.
+    fn arm(&mut self, serial: Option<u64>) -> (GpuSample, Option<(usize, Signal)>) {
         let Some(i) = self.slots.iter().position(|s| s.0.load(Acquire) == FREE) else {
             self.dropped += 1;
             return (GpuSample::Dropped, None);
@@ -329,3 +336,4 @@ mod tests;
 #[cfg(feature = "viewer")]
 pub use passes::GpuPasses;
 pub(crate) use passes::Passes;
+pub use passes::ScenePass;

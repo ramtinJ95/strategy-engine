@@ -297,7 +297,11 @@ pub(super) fn graphics(ui: &mut Ui, stage: &mut dyn Stage) {
             Skips::Branch(passes) => {
                 format!(
                     "Off skips its shader work in the {} pass",
-                    passes.join(" and ")
+                    passes
+                        .iter()
+                        .map(|p| p.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" and ")
                 )
             }
         };

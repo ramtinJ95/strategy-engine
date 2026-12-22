@@ -86,6 +86,7 @@ impl Viewer {
             .as_mut()
             .ok_or("scene switch requires the built-in valley")?;
         std::mem::swap(&mut self.mode, other);
+        self.renderer.restart_passes();
         // Both views draw into the same target. Invalidate the picture, not
         // either scene's geometry, camera or already resident region pages.
         match &mut self.mode {

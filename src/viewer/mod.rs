@@ -1147,6 +1147,10 @@ impl Viewer {
         // the minute, so its label and the light describe the same frame.
         // A sizing pass must not reset the frame's accumulated step time.
         if ui.ctx().current_pass_index() == 0 {
+            // Pass timings are taken only while F4 shows them, and read on
+            // every frame, drawn or reused.
+            self.renderer.show_passes(self.profiler.enabled());
+            self.renderer.settle_passes();
             if std::mem::take(&mut self.rebase) {
                 match &mut self.mode {
                     Mode::Survey(s) => {

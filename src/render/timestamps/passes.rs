@@ -1,15 +1,36 @@
 //! GPU time of every scene pass the renderer encodes, from timestamps
-//! written at each pass's start and end. Passes are named where they are
-//! encoded, so a new pass is measured without code here. Readback reuses
-//! the probe ring: a frame's stamps are resolved in a later submission and
-//! read when mapped, so measuring never waits on the GPU.
+//! written at each pass's start and end. Readback reuses the probe ring: a
+//! frame's stamps are resolved in a later submission and read when mapped,
+//! so measuring never waits on the GPU. Frames are timed only while someone
+//! reads the figures (F4 open, or the offscreen probe opt-in).
 use super::{Buffers, FEATURE, Ring, SLOTS};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::VecDeque;
 
-/// Most passes one frame encodes.
-const PASSES: u32 = 8;
+/// A scene pass the renderer encodes, named as F4 and `gpu_status` show it.
+#[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScenePass {
+    Shadow,
+    Camera,
+    Water,
+}
+
+impl ScenePass {
+    pub const ALL: [Self; 3] = [Self::Shadow, Self::Camera, Self::Water];
+}
+
+impl std::fmt::Display for ScenePass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Shadow => "shadow",
+            Self::Camera => "camera",
+            Self::Water => "water",
+        })
+    }
+}
+
 /// Frames each pass's mean and spread cover.
 const WINDOW: usize = 60;
 
@@ -21,13 +42,24 @@ pub(crate) enum Passes {
 
 pub(crate) struct Clock {
     period: f64,
+    /// Room for one pair per pass, so every pass a frame encodes is timed.
     buffers: [Buffers; SLOTS],
-    /// The passes each slot's frame wrote, in query order.
-    names: [Vec<&'static str>; SLOTS],
-    /// The slot this frame writes, if the ring had one free.
+    /// Each slot's frame: its number, and the passes it wrote in query order.
+    frames: [(u64, Vec<ScenePass>); SLOTS],
+    /// The slot this frame writes, if timing is on and the ring had one free.
     current: Option<usize>,
     ring: Ring,
-    recent: Vec<(&'static str, VecDeque<f64>)>,
+    /// Frames armed so far, numbered in submission order.
+    armed: u64,
+    /// The newest frame applied; an older one finishing later is dropped.
+    applied: u64,
+    /// The first frame of the current run. Earlier frames are discarded.
+    since: u64,
+    /// The offscreen probe opt-in keeps timing on.
+    always: bool,
+    /// F4 is open.
+    shown: bool,
+    recent: Vec<(ScenePass, VecDeque<f64>)>,
 }
 
 /// GPU time per scene pass over the last frames drawn.
@@ -36,13 +68,15 @@ pub(crate) struct Clock {
 pub enum GpuPasses {
     /// The adapter offers no timestamp queries, so no pass is timed.
     NotMeasured,
+    /// Passes are timed only while F4 is open or `STRATEGY_GPU_PROBES=1`.
+    Off,
     /// Only passes the last measured frame encoded; a skipped pass is absent.
     Measured { passes: Vec<PassTime> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct PassTime {
-    pub pass: &'static str,
+    pub pass: ScenePass,
     pub mean_ms: f64,
     /// Standard deviation over the same frames.
     pub spread_ms: f64,
@@ -54,79 +88,126 @@ impl Passes {
         if !device.features().contains(FEATURE) {
             return Self::Unsupported;
         }
+        let pairs = ScenePass::ALL.len() as u32;
         Self::Measured(Box::new(Clock {
             period: f64::from(queue.get_timestamp_period()),
-            buffers: std::array::from_fn(|_| Buffers::with_pairs(device, PASSES)),
-            names: Default::default(),
+            buffers: std::array::from_fn(|_| Buffers::with_pairs(device, pairs)),
+            frames: Default::default(),
             current: None,
             ring: Ring::default(),
+            armed: 0,
+            applied: 0,
+            since: 1,
+            always: false,
+            shown: false,
             recent: Vec::new(),
         }))
     }
 
-    /// Read finished frames and arm a slot for the frame `encoder` records.
-    pub(crate) fn begin(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+    /// Time every frame from now on, whatever F4 shows.
+    pub(crate) fn always(&mut self) {
+        if let Self::Measured(clock) = self {
+            clock.always = true;
+        }
+    }
+
+    /// Whether F4 is open. Closing it stops timing unless `always`.
+    pub(crate) fn show(&mut self, shown: bool) {
+        if let Self::Measured(clock) = self
+            && clock.shown != shown
+        {
+            clock.shown = shown;
+            clock.restart();
+        }
+    }
+
+    /// Forget figures and in-flight frames, when the shown scene changes.
+    pub(crate) fn restart(&mut self) {
+        if let Self::Measured(clock) = self {
+            clock.restart();
+        }
+    }
+
+    /// Resolve written frames into `encoder` and apply mapped ones, oldest
+    /// first. Returns whether `encoder` has work to submit.
+    pub(crate) fn collect(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
         let Self::Measured(clock) = self else {
-            return;
+            return false;
         };
         let Clock {
             period,
             buffers,
-            names,
-            current,
+            frames,
             ring,
-            recent,
+            ..
         } = &mut **clock;
-        let (_, slot) = ring.paint_every(
-            1,
-            None,
+        let mut resolved = false;
+        let mut ready = Vec::new();
+        ring.collect(
             |_, _| true,
             |mode| device.poll(mode).is_ok(),
-            |i, done| buffers[i].resolve_pairs(encoder, done, names[i].len() as u32),
+            |i, done| {
+                buffers[i].resolve_pairs(encoder, done, frames[i].1.len() as u32);
+                resolved = true;
+            },
             |i| {
-                // Drop passes this frame skipped, so F4 never shows a stale one.
-                recent.retain(|(pass, _)| names[i].contains(pass));
+                let mut times = Vec::with_capacity(frames[i].1.len());
                 let mut total = None;
-                buffers[i].read_pairs(*period, names[i].len(), |p, ns| {
-                    let Some(ns) = ns else { return };
-                    *total.get_or_insert(0.) += ns;
-                    let at = match recent.iter().position(|(n, _)| *n == names[i][p]) {
-                        Some(at) => at,
-                        None => {
-                            recent.push((names[i][p], VecDeque::with_capacity(WINDOW)));
-                            recent.len() - 1
-                        }
-                    };
-                    let times = &mut recent[at].1;
-                    if times.len() == WINDOW {
-                        times.pop_front();
+                buffers[i].read_pairs(*period, frames[i].1.len(), |_, ns| {
+                    times.push(ns);
+                    if let Some(ns) = ns {
+                        *total.get_or_insert(0.) += ns;
                     }
-                    times.push_back(ns);
                 })?;
+                ready.push((frames[i].0, frames[i].1.clone(), times));
                 Ok(total)
             },
         );
-        *current = slot.map(|(i, signal)| {
-            encoder.on_submitted_work_done(move || signal.written());
-            names[i].clear();
-            i
-        });
+        ready.sort_by_key(|(number, ..)| *number);
+        for (number, passes, times) in ready {
+            clock.apply(number, &passes, &times);
+        }
+        resolved
     }
 
-    /// Stamps for one pass of the armed frame, named as F4 shows it.
+    /// Arm a slot for the frame `encoder` records, if timing is on.
+    pub(crate) fn arm(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let Self::Measured(clock) = self else {
+            return;
+        };
+        clock.current = None;
+        if !(clock.always || clock.shown) {
+            return;
+        }
+        if let (_, Some((i, signal))) = clock.ring.arm(None) {
+            encoder.on_submitted_work_done(move || signal.written());
+            clock.armed += 1;
+            clock.frames[i] = (clock.armed, Vec::with_capacity(ScenePass::ALL.len()));
+            clock.current = Some(i);
+        }
+    }
+
+    /// Stamps for one pass of the armed frame. Each pass is encoded at
+    /// most once a frame, so every one has a pair.
     pub(crate) fn writes(
         &mut self,
-        pass: &'static str,
+        pass: ScenePass,
     ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
         let Self::Measured(clock) = self else {
             return None;
         };
         let i = clock.current?;
-        let index = clock.names[i].len() as u32;
-        if index == PASSES {
-            return None;
-        }
-        clock.names[i].push(pass);
+        let written = &mut clock.frames[i].1;
+        assert!(
+            !written.contains(&pass),
+            "{pass:?} encoded twice in a frame"
+        );
+        let index = written.len() as u32;
+        written.push(pass);
         Some(wgpu::RenderPassTimestampWrites {
             query_set: &clock.buffers[i].queries,
             beginning_of_pass_write_index: Some(2 * index),
@@ -138,6 +219,9 @@ impl Passes {
         let Self::Measured(clock) = self else {
             return GpuPasses::NotMeasured;
         };
+        if !(clock.always || clock.shown) {
+            return GpuPasses::Off;
+        }
         let passes = clock
             .recent
             .iter()
@@ -146,7 +230,7 @@ impl Passes {
                 let mean = times.iter().sum::<f64>() / n;
                 let variance = times.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / n;
                 PassTime {
-                    pass,
+                    pass: *pass,
                     mean_ms: mean / 1e6,
                     spread_ms: variance.sqrt() / 1e6,
                     frames: times.len() as u32,
@@ -154,5 +238,37 @@ impl Passes {
             })
             .collect();
         GpuPasses::Measured { passes }
+    }
+}
+
+impl Clock {
+    fn restart(&mut self) {
+        self.since = self.armed + 1;
+        self.recent.clear();
+    }
+
+    /// One finished frame's pass times, in the order it wrote them.
+    fn apply(&mut self, number: u64, passes: &[ScenePass], times: &[Option<f64>]) {
+        if number < self.since || number <= self.applied {
+            return;
+        }
+        self.applied = number;
+        // Drop passes this frame skipped, so F4 never shows a stale one.
+        self.recent.retain(|(pass, _)| passes.contains(pass));
+        for (&pass, ns) in passes.iter().zip(times) {
+            let Some(ns) = *ns else { continue };
+            let at = match self.recent.iter().position(|(p, _)| *p == pass) {
+                Some(at) => at,
+                None => {
+                    self.recent.push((pass, VecDeque::with_capacity(WINDOW)));
+                    self.recent.len() - 1
+                }
+            };
+            let times = &mut self.recent[at].1;
+            if times.len() == WINDOW {
+                times.pop_front();
+            }
+            times.push_back(ns);
+        }
     }
 }

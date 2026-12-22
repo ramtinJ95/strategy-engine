@@ -1,6 +1,6 @@
 use super::{Action, Driver, Source};
 use crate::{
-    render::{EFFECTS, Effect, timestamps::GpuPasses},
+    render::{EFFECTS, Effect, ScenePass, timestamps::GpuPasses},
     viewer::{Control, Editor},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -20,11 +20,19 @@ fn save(d: &Driver, name: &str) -> String {
 }
 
 // The scene passes timed on the last frames, or None where the adapter
-// has no timestamp queries.
-fn timed(d: &mut Driver) -> Option<Vec<&'static str>> {
+// has no timestamp queries. F4 must be open.
+fn timed(d: &mut Driver) -> Option<Vec<ScenePass>> {
     match d.frame(Action::GpuStatus {}).unwrap().view.passes.unwrap() {
         GpuPasses::NotMeasured => None,
+        GpuPasses::Off => panic!("passes are not timed with F4 open"),
         GpuPasses::Measured { passes } => Some(passes.iter().map(|p| p.pass).collect()),
+    }
+}
+
+fn key(key: &str) -> Action {
+    Action::Key {
+        key: key.into(),
+        hold: 0,
     }
 }
 
@@ -50,17 +58,16 @@ fn effects_change_the_picture_but_not_the_street() {
         let editor = Editor::load(&street).unwrap();
         let mut d =
             Driver::from_source(Source::Editor(Box::new(editor)), crate::TICK_HZ, false).unwrap();
-        d.execute(Action::Key {
-            key: "P".into(),
-            hold: 0,
-        })
-        .unwrap();
+        d.execute(key("P")).unwrap();
+        if toggle {
+            d.execute(key("F4")).unwrap();
+        }
         d.execute(advance()).unwrap();
         if toggle {
             let passes = timed(&mut d);
             eprintln!("timed passes: {passes:?}");
             if let Some(passes) = passes {
-                assert_eq!(passes, ["shadow", "camera"]);
+                assert_eq!(passes, [ScenePass::Shadow, ScenePass::Camera]);
             }
             let on = save(&d, "all-on");
             for row in &EFFECTS {
@@ -78,11 +85,22 @@ fn effects_change_the_picture_but_not_the_street() {
         d.execute(advance()).unwrap();
         // With sun shadows off the shadow pass is neither drawn nor timed.
         if toggle && let Some(passes) = timed(&mut d) {
-            assert_eq!(passes, ["camera"]);
+            assert_eq!(passes, [ScenePass::Camera]);
         }
         let f = d.frame(Action::Observe {}).unwrap();
         let t = f.traffic.unwrap();
-        (t.tick, t.fingerprint(f.world.unwrap()))
+        let street = (t.tick, t.fingerprint(f.world.unwrap()));
+        if toggle {
+            // Paused, the street reuses its picture after the one frame
+            // drawn with shadows back on; F4 still reads that frame.
+            d.execute(key("P")).unwrap();
+            d.execute(effect(Effect::Shadows, true)).unwrap();
+            d.execute(Action::Advance { frames: 20 }).unwrap();
+            if let Some(passes) = timed(&mut d) {
+                assert_eq!(passes, [ScenePass::Shadow, ScenePass::Camera]);
+            }
+        }
+        street
     };
     let plain = run(false);
     assert!(plain.0 > 60);
@@ -92,11 +110,7 @@ fn effects_change_the_picture_but_not_the_street() {
     let mut d = Driver::new(Some(std::path::Path::new("scenes/river.jsonl"))).unwrap();
     d.execute(Action::Settle {}).unwrap();
     let on = save(&d, "river-on");
-    d.execute(Action::Key {
-        key: "F8".into(),
-        hold: 0,
-    })
-    .unwrap();
+    d.execute(key("F8")).unwrap();
     let f = d
         .frame(Action::Click {
             label: "Water surface".into(),
@@ -107,4 +121,19 @@ fn effects_change_the_picture_but_not_the_street() {
         save(&d, "river-water-off") != on,
         "water switch changed nothing"
     );
+
+    // The surface clock also turns the mill wheel, so it keeps turning
+    // with the water surface off.
+    let mut d = Driver::new(Some(std::path::Path::new(
+        "scenes/riverside-cart-road.jsonl",
+    )))
+    .unwrap();
+    d.execute(Action::Control(Control::Focus { id: "plot2".into() }))
+        .unwrap();
+    let f = d.frame(effect(Effect::Water, false)).unwrap();
+    assert!(f.view.turning_pieces > 0);
+    d.execute(Action::Advance { frames: 2 }).unwrap();
+    let before = save(&d, "wheel-water-off");
+    d.execute(Action::Advance { frames: 18 }).unwrap();
+    assert!(save(&d, "wheel-later") != before, "the wheel stopped");
 }

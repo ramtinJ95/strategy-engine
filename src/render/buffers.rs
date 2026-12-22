@@ -53,6 +53,8 @@ pub(super) struct Water {
     /// World bounds of the faces that carry a current, one box per
     /// occupied cell, so a long river never counts as in view everywhere.
     moving: Vec<Chunk>,
+    /// World bounds each turning rotor sweeps.
+    rotors: Vec<Chunk>,
 }
 
 #[cfg(any(test, feature = "viewer"))]
@@ -91,7 +93,7 @@ impl Water {
             .into_values()
             .map(|bounds| Chunk::new(0, 0, bounds))
             .collect();
-        // A turning rotor moves as the water does, wherever it stands.
+        // A turning rotor moves with the surface clock, wherever it stands.
         let parts = crate::kit::parts::parts();
         for bounds in mesh
             .blocks
@@ -100,15 +102,20 @@ impl Water {
             .filter_map(|(part, p)| p.sweep(parts.reach(*part)))
         {
             water.turning += 1;
-            water.moving.push(Chunk::new(0, 0, bounds));
+            water.rotors.push(Chunk::new(0, 0, bounds));
         }
         water
     }
 
-    /// Whether any face that carries a current can be in this world-space
-    /// view.
-    pub(super) fn moves_in(&self, view: glam::Mat4) -> bool {
-        self.moving.iter().any(|bounds| !bounds.outside(view))
+    /// Whether anything the surface clock animates can be in this
+    /// world-space view: a turning rotor, or a face that carries a current
+    /// when the water surface is drawn.
+    pub(super) fn moves_in(&self, view: glam::Mat4, surface: bool) -> bool {
+        let moving = if surface { &self.moving[..] } else { &[] };
+        moving
+            .iter()
+            .chain(&self.rotors)
+            .any(|bounds| !bounds.outside(view))
     }
 }
 
@@ -474,10 +481,10 @@ pub(crate) trait Scene {
         self.pages().map(|p| p.water.turning).sum()
     }
     #[cfg(any(test, feature = "viewer"))]
-    /// Whether any water that carries a current can be in this world-space
-    /// view. Otherwise nothing on screen moves with the surface clock.
-    fn moving_water_in(&self, view: glam::Mat4) -> bool {
-        self.pages().any(|p| p.water.moves_in(view))
+    /// Whether anything the surface clock animates can be in this
+    /// world-space view, with or without the water surface drawn.
+    fn animated_in(&self, view: glam::Mat4, surface: bool) -> bool {
+        self.pages().any(|p| p.water.moves_in(view, surface))
     }
 }
 

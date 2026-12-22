@@ -1199,6 +1199,7 @@ mod drive {
             assert_eq!(frames[2], frames[3]);
             let mut read = frames[2].clone();
             read.as_object_mut().unwrap().remove("gpu").unwrap();
+            read.as_object_mut().unwrap().remove("passes").unwrap();
             assert_eq!(read, frames[1]);
             assert_eq!(read, frames[4]);
         }
