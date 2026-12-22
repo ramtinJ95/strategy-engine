@@ -800,7 +800,11 @@ fn tone_map(rgb: vec3f) -> vec3f {
             let fleck = grain(floor(p.xz * 5. + p.y * vec2f(2.,-3.)) * 0.23, 5., footprint);
             let stone = mix(vec3f(0.34,0.34,0.33),vec3f(0.81,0.75,0.62),
                 0.5*fleck + 0.25*rough + 0.25*meadow);
-            let exposure = 1. - n.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
+            // SCREE vertices encode bank wetness in green. Smooth the
+            // bed and the first damp bank ring without replacing their colour.
+            let wet = (151. - 255. * s.pigment.g) / 35.;
+            normal = normalize(mix(n, vec3f(0.,1.,0.), smoothstep(0.1, 0.5, wet)));
+            let exposure = 1. - normal.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
             rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
         }
     } else if material == WATER {
