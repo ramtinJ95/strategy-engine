@@ -230,8 +230,7 @@ impl Lane {
 impl Traffic {
     // Migration recompiles the current routes, but a carrier past the fork
     // can still be walking a door approach no longer in the road graph.
-    fn retained_carrier(&self, bounds: crate::spatial::Bounds) -> Option<usize> {
-        let keep_clear = bounds.expanded(crate::routes::PATH_RADIUS);
+    fn retained_carrier(&self, meets: impl Fn(glam::DVec2, glam::DVec2) -> bool) -> Option<usize> {
         use glam::Vec3Swizzles;
         for (i, a) in self.agents.iter().enumerate() {
             let (Some(_), Some(at)) = (a.tail, a.position) else {
@@ -240,7 +239,7 @@ impl Traffic {
             let leg = self.lanes[a.lane].leg_for(a);
             let mut start = at.xz();
             for end in &leg.forecast.points[a.next..] {
-                if keep_clear.cuts(start, end.xz()) {
+                if meets(start, end.xz()) {
                     return Some(i);
                 }
                 start = end.xz();
@@ -253,15 +252,34 @@ impl Traffic {
         &self,
         bounds: crate::spatial::Bounds,
     ) -> Result<(), String> {
-        if self.retained_carrier(bounds).is_some() {
+        let keep_clear = bounds.expanded(crate::routes::PATH_RADIUS);
+        if self
+            .retained_carrier(|a, b| keep_clear.cuts(a, b))
+            .is_some()
+        {
             return Err("building would block a carrier still on the old route".into());
+        }
+        Ok(())
+    }
+
+    /// Refuse a deck laid or taken up under a carrier still on its old route.
+    pub(crate) fn check_decks<'d>(
+        &self,
+        decks: impl Iterator<Item = &'d crate::terrain::Deck>,
+    ) -> Result<(), String> {
+        for deck in decks {
+            let meets = |a, b| deck.meets(a, b, crate::routes::PATH_RADIUS);
+            if let Some(i) = self.retained_carrier(meets) {
+                return Err(format!("wait for carrier {i} to clear the crossing"));
+            }
         }
         Ok(())
     }
 
     pub(crate) fn check_gate(&self, gate: &crate::Site, reply: &mut RoadClosure) {
         if reply.stranded.is_empty()
-            && let Some(i) = self.retained_carrier(gate.padded(0.))
+            && let keep_clear = gate.padded(0.).expanded(crate::routes::PATH_RADIUS)
+            && let Some(i) = self.retained_carrier(|a, b| keep_clear.cuts(a, b))
         {
             let index = self.agents[i].lane;
             let lane = &self.lanes[index];

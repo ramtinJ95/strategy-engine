@@ -156,6 +156,7 @@ impl Stage for Survey {
                 level: None,
                 points,
                 width,
+                deck: Some(self.live.roads.crossing.clone()),
             },
             LayoutEdit::Width { id, width } => Action::RoadWidth { id, width },
             LayoutEdit::Pin { id, pinned } => Action::PinRoad { id, pinned },

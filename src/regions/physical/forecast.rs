@@ -255,7 +255,7 @@ impl Setup for Map<'_> {
     }
 }
 
-impl Map<'_> {
+impl<'a> Map<'a> {
     fn page(&mut self, key: Key) -> Result<&Page, String> {
         if self.cost.visits == VISITS {
             return Err("forecast exceeds page budget".into());
@@ -273,8 +273,8 @@ impl Map<'_> {
         Ok(self.page(owner(side, p))?.grid.map_height(side, p))
     }
 
-    fn decks(&self) -> Arc<Vec<Deck>> {
-        self.sim.decks.clone()
+    fn decks(&self) -> &'a [Deck] {
+        self.nav.laid.decks()
     }
 }
 
@@ -363,11 +363,11 @@ impl Reads<'static> for &mut Map<'_> {
         size: DVec2,
     ) -> Result<Vec<DVec3>, String> {
         let (decks, half) = (self.decks(), self.sim.side / 2);
-        Decks(&decks).profile(&mut **self, points, lift, size, half)
+        Decks(decks).profile(&mut **self, points, lift, size, half)
     }
     fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
         let decks = self.decks();
-        Decks(&decks).wet_uncarried(&mut **self, a, b, size)
+        Decks(decks).wet_uncarried(&mut **self, a, b, size)
     }
     fn sweep(&mut self, cast: Cast) -> Result<Option<(f64, Hit)>, String> {
         let side = self.sim.side;

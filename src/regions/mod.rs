@@ -115,14 +115,6 @@ pub(crate) fn owner(side: i32, at: DVec2) -> Key {
         .map(|n| ((n.floor() as i32 + side / 2) / SIDE).clamp(0, side / SIDE - 1))
 }
 
-/// One region owns a whole deck. Approach roads can cross seams, but a
-/// rail, seat or landing must not depend on a neighbour keeping the owner loaded.
-pub(crate) fn contains_deck(side: i32, d: &crate::terrain::Deck) -> bool {
-    let dir = (d.b - d.a).normalize();
-    let rim = dir.abs() * (d.kit().reach()) + dir.perp().abs() * d.half;
-    owner(side, d.a.min(d.b) - rim) == owner(side, d.a.max(d.b) + rim)
-}
-
 fn check_point(side: i32, p: DVec2) -> Result<(), &'static str> {
     if !p.is_finite() || p.abs().max_element() > f64::from(side / 2) {
         return Err("point outside baked terrain");
@@ -372,6 +364,23 @@ pub struct DoorPath {
     pub blocked: bool,
 }
 
+/// Carry a drawn road over any water it meets.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crossing {
+    /// A kit from assets/crossings.json. Without one the settlement builds
+    /// the best that it can and that fits the banks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kit: Option<String>,
+}
+
+/// The crossing of a previewed road: its kit and the top of each deck.
+#[derive(Debug, Serialize)]
+pub struct Carried {
+    pub kit: String,
+    pub decks: Vec<Vec<glam::DVec3>>,
+}
+
 #[derive(Debug, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -436,15 +445,19 @@ pub enum Action {
         #[schemars(length(min = 1, max = 32))]
         points: Vec<[f64; 2]>,
         width: Option<f64>,
+        deck: Option<Crossing>,
     },
-    /// Add a session road to the graded ground. Requires --navigation.
+    /// Add a session road to the graded ground. With a deck, one that meets
+    /// water becomes a cart road carried over it. Requires --navigation.
     Road {
         id: String,
         level: Option<String>,
         #[schemars(length(min = 2, max = 32))]
         points: Vec<[f64; 2]>,
-        /// Paved width in metres, 1.2 to 4; defaults to 2.
+        /// Paved width in metres, 1.2 to 4; defaults to 2. A road carried
+        /// over water is a cart road and takes the cart's width instead.
         width: Option<f64>,
+        deck: Option<Crossing>,
     },
     /// Pave a session road wider or narrower along the same line.
     RoadWidth {
@@ -609,11 +622,13 @@ impl Action {
                 level,
                 points,
                 width,
+                deck,
             } => Self::Road {
                 id: id.clone(),
                 level: level.clone(),
                 points: points.clone(),
                 width: *width,
+                deck: deck.clone(),
             },
             Self::RoadWidth { id, width } => Self::RoadWidth {
                 id: id.clone(),
@@ -761,6 +776,11 @@ pub enum Reply<'a> {
     RoadPreview {
         points: Vec<[f64; 2]>,
         width: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        deck: Option<Crossing>,
+        /// What would carry it over water, and where.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        crossing: Option<Carried>,
         refusal: Option<String>,
     },
     RoadWidthPreview {
@@ -802,7 +822,6 @@ impl<'a> Reply<'a> {
 
 struct Chunk {
     grid: Lattice,
-    decks: std::sync::Arc<Vec<crate::terrain::Deck>>,
     sites: BTreeMap<String, PlacedSite>,
 }
 struct Resident {
@@ -1322,10 +1341,14 @@ impl Cache {
             physical::Update::RoadPreview {
                 points,
                 width,
+                deck,
+                crossing,
                 refusal,
             } => Reply::RoadPreview {
                 points,
                 width,
+                deck,
+                crossing,
                 refusal,
             },
             physical::Update::WidthPreview { id, width, refusal } => {
@@ -1442,15 +1465,15 @@ impl Cache {
                 prepared,
                 report,
                 change,
-                gate_owner,
+                dirty,
             } => {
                 let gate = navigation.gates.contains_key(&report.id);
                 if report.stranded.is_empty() {
                     self.edits.extend(edit);
                     self.worker.navigation = Some(navigation);
                     self.prepared = prepared;
-                    if let Some(key) = gate_owner {
-                        self.retain(|k| *k != key);
+                    if !dirty.is_empty() {
+                        self.retain(|k| !dirty.contains(k));
                         self.layout += 1;
                     }
                 }

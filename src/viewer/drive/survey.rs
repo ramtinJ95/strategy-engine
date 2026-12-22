@@ -675,6 +675,51 @@ fn streamed_terrace_sends_the_cart_round_and_walkers_up_the_steps() {
     assert_eq!(shot, 2);
 }
 
+#[test]
+#[ignore = "stone and timber crossings over a seam; requires a wgpu adapter"]
+fn live_crossing_is_drawn_carries_bread_and_waits_for_its_carrier_to_be_undone() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-crossings.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let refused = f.view.editor_error.is_some();
+        assert_eq!(refused, shot == 6, "{:?}", f.view.editor_error);
+        let s = f.view.regions.unwrap();
+        assert!(s.covered && s.ready);
+        let roads = f.view.roads.unwrap();
+        let aim = roads.road_preview.as_ref();
+        let kit = |id| match roads.lines.get(id) {
+            Some(crate::Road::Native {
+                deck: Some(plan), ..
+            }) => Some(plan.kit.as_str()),
+            _ => None,
+        };
+        assert_eq!(kit("bridge"), Some("arch"));
+        assert_eq!(kit("road1"), matches!(shot, 5 | 6).then_some("timber"));
+        match shot {
+            // A second road cannot take the standing bridge for its own.
+            2 => {
+                let no = aim.unwrap().refusal.as_ref().unwrap();
+                assert!(no.contains("in the deck of road bridge"), "{no}");
+            }
+            // Out over the river there is no bank to land on yet.
+            3 => assert!(aim.unwrap().refusal.is_some()),
+            4 => {
+                let aim = aim.unwrap();
+                assert!(aim.refusal.is_none());
+                assert_eq!(aim.crossing.as_ref().unwrap().kit, "timber");
+            }
+            7 => assert_eq!(roads.undone.as_deref(), Some("road1")),
+            _ => {}
+        }
+    }
+    assert_eq!(shot, 7);
+}
+
 fn assert_entry(at: glam::DVec3, door: glam::DVec2, outside: glam::DVec2) {
     let v = outside - door;
     let u = glam::DVec2::new(at.x, at.z) - door;

@@ -1,13 +1,15 @@
 //! One original cast, visited one CPU page at a time by the storage owner.
 //! No window, renderer, or reference into an evictable presentation page.
 use super::{
-    Key, SIDE, check_point, owner, start,
+    Key, SIDE, check_point,
+    navigation::Laid,
+    owner, start,
     storage::{Header, Result, Store},
 };
 use crate::{
     Hit, PlacedSite, Support, Water,
     geometry::{Cast, contact_order},
-    terrain::{Deck, Lattice},
+    terrain::Lattice,
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -290,10 +292,8 @@ pub(super) struct Simulation {
     /// The package's ground after its road beds were dug and its decks
     /// laid, rebuilt once from its header when first needed (None: neither).
     ground: Option<Option<Arc<crate::terrain::Field>>>,
-    /// The decks the package's roads carry, laid on the ground it was
-    /// baked on when it opens: every streamed walk rides them.
-    pub(super) decks: Arc<Vec<Deck>>,
-    pub(super) deck_legs: Vec<([DVec2; 2], f64)>,
+    /// What the published layout's regions paint.
+    pub(super) laid: Arc<Laid>,
 }
 
 impl Simulation {
@@ -305,29 +305,32 @@ impl Simulation {
             active: None,
             stats: Stats::default(),
             ground: None,
-            decks: Arc::default(),
-            deck_legs: Vec::new(),
+            laid: Arc::new(Laid {
+                roads: header.roads.clone(),
+                ..Laid::default()
+            }),
         };
         if header.roads.iter().any(crate::Road::decked) {
             let world =
                 super::storage::scene_world(header.recipe, &header.scene, Some(&header.races))?;
-            sim.deck_legs = world
-                .snapshot()
-                .walked_legs()?
-                .into_iter()
-                .map(|(leg, ribbon)| (leg, crate::traffic::bodies(ribbon).fold(0., f64::max)))
-                .collect();
-            let ground = world.relief.ok_or("decked roads need relief")?;
-            sim.decks = ground.decks.clone();
-            sim.ground = Some(Some(Arc::new(ground)));
+            let legs = world.snapshot().walked_legs()?;
+            let ground = Arc::new(world.relief.ok_or("decked roads need relief")?);
+            sim.laid = Laid::new(ground.clone(), &legs, header.roads.clone()).into();
+            sim.ground = Some(Some(ground));
         } else if !header.races.is_empty() {
-            sim.ground = Some(header.ground()?.map(Arc::new));
+            let ground = header.ground()?.map(Arc::new);
+            sim.laid = Arc::new(Laid {
+                ground: ground.clone(),
+                legs: Vec::new(),
+                roads: header.roads.clone(),
+            });
+            sim.ground = Some(ground);
         }
         Ok(sim)
     }
 
     pub(super) fn surface(&self) -> Option<&crate::terrain::Field> {
-        self.ground.as_ref()?.as_deref()
+        self.laid.ground.as_deref()
     }
 
     pub fn busy(&self) -> bool {

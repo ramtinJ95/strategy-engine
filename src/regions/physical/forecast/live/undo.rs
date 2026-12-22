@@ -112,6 +112,7 @@ impl Undo {
             .filter_map(|nav| nav.paths.get(&id).map(|p| p.owner))
             .chain(edit.dirty.iter().copied())
             .collect();
+        dirty.extend(target.laid.repainted(&current.laid, sim.side));
         for (piece, _) in &edit.plots {
             for nav in [current, &target] {
                 if let Some(gate) = nav.gates.get(piece) {
@@ -150,6 +151,13 @@ impl Undo {
             migrate(&mut map, &mut prepared, &mut report, current);
             if let Some(no) = report.stranded.first() {
                 return Err(format!("Undo would strand a delivery: {}", no.error));
+            }
+            if let Some(Prepared {
+                trial: Trial::Traffic(t),
+                ..
+            }) = &prepared
+            {
+                t.check_decks(target.laid.changed(&current.laid))?;
             }
             if let Some(entrance) = target.paths.get(&id)
                 && let Some(Prepared {

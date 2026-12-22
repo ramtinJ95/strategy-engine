@@ -7,7 +7,8 @@ use crate::{
     admission::Footing,
     motion::Reads,
     regions::{
-        Action, DoorPath, RefitSite, SitePreview, WallPreview, check_point, owner,
+        Action, Carried, Crossing, DoorPath, RefitSite, SitePreview, WallPreview, check_point,
+        owner,
         storage::{Header, Plot},
     },
     routes,
@@ -57,6 +58,8 @@ pub(in crate::regions) enum Update {
     RoadPreview {
         points: Vec<[f64; 2]>,
         width: Option<f64>,
+        deck: Option<Crossing>,
+        crossing: Option<Carried>,
         refusal: Option<String>,
     },
     WidthPreview {
@@ -87,7 +90,8 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         report: RoadClosure,
         change: RoadChange,
-        gate_owner: Option<crate::regions::Key>,
+        /// Regions that draw a gate, road or deck differently now.
+        dirty: Vec<crate::regions::Key>,
     },
     /// One edit over several plots, published together.
     Plots {
@@ -98,6 +102,21 @@ pub(in crate::regions) enum Update {
         dirty: Vec<crate::regions::Key>,
         plot_reach: f32,
     },
+}
+
+impl Update {
+    /// The layout this publishes, when any region draws it differently.
+    pub(in crate::regions) fn repaints(&self) -> Option<&Arc<Navigation>> {
+        match self {
+            Self::Site { navigation, .. }
+            | Self::Undone { navigation, .. }
+            | Self::Plots { navigation, .. } => Some(navigation),
+            Self::Edit {
+                navigation, dirty, ..
+            } => (!dirty.is_empty()).then_some(navigation),
+            _ => None,
+        }
+    }
 }
 
 impl Map<'_> {
@@ -126,7 +145,7 @@ impl Map<'_> {
     fn edit_world(&self) -> crate::World {
         crate::World {
             roads: self.nav.layout(),
-            streamed_decks: Some(self.sim.decks.clone()),
+            streamed_decks: self.nav.laid.ground.as_ref().map(|f| f.decks.clone()),
             ..Default::default()
         }
     }
@@ -284,9 +303,8 @@ impl Map<'_> {
         let mut entry = crate::regions::navigation::Entrance::fitted(plan, path, key);
         entry.approach = approach;
         paths.insert(id.into(), entry);
-        let next = self
-            .nav
-            .rebuild(world.roads, paths, self.nav.closed.clone())?;
+        let decked = self.nav.decked().filter(|_| !bends.is_empty());
+        let next = self.nav.relaid(world.roads, paths, decked)?;
         self.nav.check_refits(&next.graph, &next.paths)?;
         let reaches = next.reaches(id);
         if let Some(p) = preview {
@@ -298,7 +316,14 @@ impl Map<'_> {
         Ok(next)
     }
 
-    fn road_ground(&mut self, header: &Header, id: &str, road: &crate::Road) -> Result<(), String> {
+    /// Judge a road's name and ground. True when it meets water, which only
+    /// a crossing carries it over.
+    fn road_ground(
+        &mut self,
+        header: &Header,
+        id: &str,
+        road: &crate::Road,
+    ) -> Result<bool, String> {
         crate::validate_id(id)?;
         if self.nav.roads().any(|(name, _)| name == id) {
             return Err(format!("road {id} already exists"));
@@ -312,22 +337,37 @@ impl Map<'_> {
         for &p in road.iter() {
             check_point(self.sim.side, p)?;
         }
-        self.road_bed(header, id, road)
+        if self.road_wet(road)? {
+            return Ok(true);
+        }
+        self.road_land(header, id, road)?;
+        Ok(false)
     }
 
-    /// Ground that can carry a level road as wide as this one.
-    fn road_bed(&mut self, header: &Header, id: &str, road: &crate::Road) -> Result<(), String> {
+    fn road_wet(&mut self, road: &crate::Road) -> Result<bool, String> {
+        for pair in road.windows(2) {
+            if (&mut *self).wet(pair[0], pair[1], DVec2::splat(road.width()))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn road_land(&mut self, header: &Header, id: &str, road: &crate::Road) -> Result<(), String> {
         let relief = header.relief();
         if relief.blocks_strip(road, self.nav.bench, road.radius()) {
             return Err("road would enter an ungraded relief band".into());
         }
-        self.on_dug(header, &format!("road {id}"), Footing::road(road))?;
-        for pair in road.windows(2) {
-            if (&mut *self).wet(pair[0], pair[1], DVec2::splat(road.width()))? {
-                return Err("road would cross water".into());
-            }
+        self.on_dug(header, &format!("road {id}"), Footing::road(road))
+    }
+
+    /// Ground that can carry a level road as wide as this one. The water
+    /// query also keeps its pavement off every deck.
+    fn road_bed(&mut self, header: &Header, id: &str, road: &crate::Road) -> Result<(), String> {
+        if self.road_wet(road)? {
+            return Err(WET.into());
         }
-        Ok(())
+        self.road_land(header, id, road)
     }
 
     /// No site stands on the road, and any gate over it is wide enough.
@@ -362,7 +402,9 @@ impl Map<'_> {
         // A zero-length footprint checks the first cap without inventing
         // a direction or adding a degenerate edge to the network.
         let cap = crate::Road::level_ground(vec![at, at], check_width(width)?);
-        self.road_ground(header, id, &cap)?;
+        if self.road_ground(header, id, &cap)? {
+            return Err(WET.into());
+        }
         self.road_clear(&cap)
     }
 
@@ -380,7 +422,7 @@ impl Map<'_> {
         self.road_clear(&road)?;
         self.road_bed(header, id, &road)?;
         self.nav
-            .rebuild(roads, self.nav.paths.clone(), self.nav.closed.clone())
+            .relaid(roads, self.nav.paths.clone(), self.nav.decked())
     }
 
     fn add_road(
@@ -390,6 +432,7 @@ impl Map<'_> {
         level: Option<String>,
         points: Vec<[f64; 2]>,
         width: Option<f64>,
+        deck: Option<Crossing>,
     ) -> Result<Navigation, String> {
         let width = check_width(width)?;
         if !(2..=32).contains(&points.len()) {
@@ -399,7 +442,33 @@ impl Map<'_> {
         let line: Vec<DVec2> = points.iter().copied().map(DVec2::from).collect();
         let side = self.sim.side;
         let road = crate::Road::level_ground(line.clone(), width);
-        self.road_ground(header, id, &road)?;
+        let kit = match (self.road_ground(header, id, &road)?, deck) {
+            (false, _) => None,
+            (true, Some(Crossing { kit: Some(kit) })) => Some(kit),
+            (true, Some(Crossing { kit: None })) => {
+                // The first kit whose whole edit holds. The last asks the
+                // least of the banks: its refusal is the one to act on.
+                let mut refusal = "no crossing kit carries a cart road".to_owned();
+                for kit in crate::DeckPlan::over_water(true) {
+                    let deck = Some(Crossing {
+                        kit: Some(kit.into()),
+                    });
+                    match self.add_road(
+                        header,
+                        id,
+                        level.clone(),
+                        points.clone(),
+                        Some(width),
+                        deck,
+                    ) {
+                        Ok(next) => return Ok(next),
+                        Err(e) => refusal = e,
+                    }
+                }
+                return Err(refusal);
+            }
+            (true, None) => return Err(WET.into()),
+        };
         let mut edit = Session {
             world: self.edit_world(),
             ..Default::default()
@@ -426,6 +495,11 @@ impl Map<'_> {
                 hi = hi.max(start + reach);
             }
         }
+        // A crossing carries a cart road, whatever width was chosen.
+        let reach = match kit {
+            Some(_) => routes::ROAD_RADIUS,
+            None => road.radius(),
+        };
         // Include projecting attachments across the seam. Site::blocks
         // checks the exact reservation on the fitted side.
         let pad = ROAD_PAD;
@@ -434,7 +508,7 @@ impl Map<'_> {
         for x in x0..=x1 {
             for z in z0..=z1 {
                 for (name, site) in &self.page([x, z])?.sites {
-                    if site.obstructs(&line, road.radius())
+                    if site.obstructs(&line, reach)
                         || affected.values().any(|&(start, reach)| {
                             (site.center - start).abs().max_element() <= reach + pad
                         })
@@ -444,20 +518,33 @@ impl Map<'_> {
                 }
             }
         }
-        if matches!(road, crate::Road::Sized { .. }) {
-            if level.is_some_and(|level| level != crate::terrain::GROUND) {
-                return Err("only a road on the ground has its own width".into());
+        let ground = match kit {
+            Some(kit) => {
+                if level.is_some_and(|l| l != crate::terrain::GROUND) {
+                    return Err("a crossing carries a ground road".into());
+                }
+                let ground = self.carry(header, &mut edit.world, id, line, &kit)?;
+                edit.world.streamed_decks = Some(ground.decks.clone());
+                Some(ground)
             }
-            edit.world.place_sized(id.into(), line, width)?;
-        } else {
-            edit.execute(Command::Road {
-                id: id.into(),
-                level,
-                points,
-                earthwork: None,
-                deck: None,
-            })?;
-        }
+            None => {
+                if matches!(road, crate::Road::Sized { .. }) {
+                    if level.is_some_and(|level| level != crate::terrain::GROUND) {
+                        return Err("only a road on the ground has its own width".into());
+                    }
+                    edit.world.place_sized(id.into(), line, width)?;
+                } else {
+                    edit.execute(Command::Road {
+                        id: id.into(),
+                        level,
+                        points,
+                        earthwork: None,
+                        deck: None,
+                    })?;
+                }
+                self.nav.decked()
+            }
+        };
         let mut paths = self.nav.paths.clone();
         if !affected.is_empty() {
             for (name, path) in
@@ -470,8 +557,104 @@ impl Map<'_> {
                 paths.get_mut(name).expect("known entrance").road = path;
             }
         }
-        self.nav
-            .rebuild(edit.world.roads, paths, self.nav.closed.clone())
+        self.nav.relaid(edit.world.roads, paths, ground)
+    }
+
+    /// The whole ground under the package, as `dug`, for a package that has
+    /// no bed or deck to keep it for.
+    fn land(&mut self, header: &Header) -> Result<Arc<crate::terrain::Field>, String> {
+        if let Some(ground) = self.dug(header)? {
+            return Ok(ground);
+        }
+        if crate::Recipe::bake_only(header.recipe.side) {
+            return Err("a crossing needs a resident-supported side".into());
+        }
+        let races = Some(&header.races);
+        let world = crate::regions::storage::scene_world(header.recipe, &header.scene, races)
+            .map_err(|e| e.to_string())?;
+        let ground = Arc::new(world.relief.ok_or("a crossing needs relief")?);
+        self.sim.ground = Some(Some(ground.clone()));
+        Ok(ground)
+    }
+
+    /// Lay `line` as a cart road that `kit` carries over the water it meets,
+    /// and return the ground with every deck on it.
+    fn carry(
+        &mut self,
+        header: &Header,
+        world: &mut crate::World,
+        id: &str,
+        line: Vec<DVec2>,
+        kit: &str,
+    ) -> Result<Arc<crate::terrain::Field>, String> {
+        if !crate::DeckPlan::over_water(true).contains(&kit) {
+            return Err(format!(
+                "no crossing kit {kit} carries a cart road over water"
+            ));
+        }
+        let road = crate::Road::Native {
+            native_width: routes::CART_WIDTH,
+            cart: true,
+            points: line,
+            earthwork: None,
+            deck: Some(crate::DeckPlan { kit: kit.into() }),
+        };
+        world.check_barred(&road)?;
+        world.roads.insert(id.into(), road);
+        let mut ground = (*self.land(header)?).clone();
+        ground.lay_decks(&world.roads)?;
+        Ok(Arc::new(ground))
+    }
+}
+
+const WET: &str = "road would cross water";
+
+impl Navigation {
+    /// The ground with decks on it, if any stand.
+    fn decked(&self) -> Option<Arc<crate::terrain::Field>> {
+        self.laid.ground.clone().filter(|f| !f.decks.is_empty())
+    }
+
+    /// This layout with other roads and door paths, every leg judged against
+    /// the decks on `ground`. Any edit that moves a road goes through here.
+    fn relaid(
+        &self,
+        roads: BTreeMap<String, crate::Road>,
+        paths: BTreeMap<String, crate::regions::navigation::Entrance>,
+        ground: Option<Arc<crate::terrain::Field>>,
+    ) -> Result<Self, String> {
+        let closed = self.closed.clone();
+        let Some(ground) = ground else {
+            return self.rebuild(roads, paths, closed);
+        };
+        // Closed pavement reopens as it is, so its legs are judged too.
+        let open = self.rebuild(roads, paths, None)?.on(ground)?;
+        if closed.is_none() {
+            return Ok(open);
+        }
+        let mut next = self.rebuild(open.layout(), open.paths, closed)?;
+        next.laid = open.laid;
+        Ok(next)
+    }
+
+    /// What carries this road over water, once it is laid.
+    fn carried(&self, id: &str) -> Option<Carried> {
+        let (_, road) = self.roads().find(|(name, _)| *name == id)?;
+        let crate::Road::Native {
+            deck: Some(plan), ..
+        } = road
+        else {
+            return None;
+        };
+        let on = |p: DVec2| routes::closest(p, road).distance(p) < 1e-6;
+        let decks = self.laid.decks().iter();
+        Some(Carried {
+            kit: plan.kit.clone(),
+            decks: decks
+                .filter(|d| on(d.a) && on(d.b))
+                .map(|d| d.samples().collect())
+                .collect(),
+        })
     }
 }
 
@@ -502,24 +685,40 @@ pub(in crate::regions) fn prepare(
         let refusal = prepare_layout(&mut stage, edit, prepared, sim, store).err();
         return Ok(Update::WidthPreview { id, width, refusal });
     }
-    if let Action::PreviewRoad { id, points, width } = action {
+    if let Action::PreviewRoad {
+        id,
+        points,
+        width,
+        deck,
+    } = action
+    {
+        let mut crossing = None;
         let fit = if let [point] = points.as_slice() {
+            // A bridge may start where the chosen width finds no room: it
+            // carries a narrower road. The next point judges the real one.
+            let common = 2. * routes::ROAD_RADIUS;
+            let start = width.map(|w| if deck.is_some() { w.min(common) } else { w });
             stage
                 .map(sim, store)
-                .road_start(header, &id, DVec2::from(*point), width)
+                .road_start(header, &id, DVec2::from(*point), start)
         } else {
             // Validate every prefix exactly like a finished stroke, including
             // door paths and active loads. Never publish its tentative routes.
             let stroke = Action::Road {
-                id,
+                id: id.clone(),
                 points: points.clone(),
                 level: None,
                 width,
+                deck: deck.clone(),
             };
             prepare_layout(&mut stage, stroke, prepared, sim, store).and_then(|result| {
-                let Update::Edit { report, .. } = result else {
+                let Update::Edit {
+                    report, navigation, ..
+                } = result
+                else {
                     unreachable!()
                 };
+                crossing = navigation.carried(&id);
                 report
                     .stranded
                     .into_iter()
@@ -530,6 +729,8 @@ pub(in crate::regions) fn prepare(
         return Ok(Update::RoadPreview {
             points,
             width,
+            deck,
+            crossing,
             refusal: fit.err(),
         });
     }
@@ -824,13 +1025,11 @@ fn prepare_layout(
             }
         }
     }
-    if let Ok(Update::Edit {
-        report, gate_owner, ..
-    }) = &mut result
+    if let Ok(Update::Edit { report, dirty, .. }) = &mut result
         && stage.preview.is_none()
         && report.stranded.is_empty()
     {
-        *gate_owner = Some(key);
+        dirty.push(key);
         if !report.closed && store.plots[&id].baked().is_some() {
             store.plots.remove(&id);
         }
@@ -1119,8 +1318,9 @@ fn prepare_edit(
             level,
             points,
             width,
+            deck,
         } => (
-            map.add_road(header, &id, level, points, width)?,
+            map.add_road(header, &id, level, points, width, deck)?,
             RoadClosure::new(id, false),
             RoadChange::Added,
         ),
@@ -1237,14 +1437,19 @@ fn prepare_edit(
     {
         return Err(format!("cannot edit {}: {}", report.id, no.error));
     }
-    if matches!(change, RoadChange::Added) && report.stranded.is_empty() {
+    let mut dirty = Vec::new();
+    if matches!(change, RoadChange::Added | RoadChange::Width(_)) && report.stranded.is_empty() {
         nav.check_refits(&navigation.graph, &navigation.paths)?;
+        dirty = nav.laid.repainted(&navigation.laid, map.sim.side);
+        if let Some(Trial::Traffic(t)) = prepared.as_ref().map(|p| &p.trial) {
+            t.check_decks(nav.laid.changed(&navigation.laid))?;
+        }
     }
     Ok(Update::Edit {
         navigation: Arc::new(navigation),
         prepared,
         report,
         change,
-        gate_owner: None,
+        dirty,
     })
 }

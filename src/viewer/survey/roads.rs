@@ -104,7 +104,12 @@ impl Survey {
         if road.foot_only() {
             ui.colored_label(MUTED, "Steps · On foot only, carts go round");
         } else if matches!(road, crate::Road::Native { .. }) {
-            ui.colored_label(MUTED, "Old road · Fitted to the land, keeps its line");
+            let (kind, onto) = match crossing_label(road) {
+                Some(kit) => (kit, "banks"),
+                None => ("Old road", "land"),
+            };
+            let text = format!("{kind} · Fitted to the {onto}, keeps its line and width");
+            ui.colored_label(MUTED, text);
         } else {
             self.width_choices(ui, Some(id));
             if self.live.roads.width_preview.is_some() {
@@ -277,6 +282,28 @@ impl Survey {
         }
     }
 
+    /// What carries the road being drawn where it meets water.
+    pub(super) fn crossing_choices(&mut self, ui: &mut Ui) {
+        if self.live.roads.draft.is_none() || self.live.cache.land.is_none() {
+            return;
+        }
+        let kits = crate::DeckPlan::over_water(true);
+        let choices = std::iter::once((None, "Best fit"))
+            .chain((kits.iter()).map(|kit| (Some(*kit), crate::DeckPlan::label(kit))));
+        ui.horizontal(|ui| {
+            ui.label("Over water");
+            for (kit, label) in choices {
+                let chosen = &mut self.live.roads.crossing.kit;
+                if ui
+                    .add(egui::Button::new(label).selected(chosen.as_deref() == kit))
+                    .clicked()
+                {
+                    *chosen = kit.map(str::to_owned);
+                }
+            }
+        });
+    }
+
     /// Take back the last point of the road or wall being drawn, or a wall
     /// click still being checked. False when there is none: only undo may
     /// go on to the layout.
@@ -357,7 +384,10 @@ impl Survey {
                 format!("{name} unchanged · {}", self.blocker(&no.error))
             } else {
                 let moved: usize = reply.rerouted.iter().map(|g| g.ids.len()).sum();
-                let state = if roads.added {
+                let carried = roads.lines.get(&reply.id).and_then(crossing_label);
+                let state = if let Some(kit) = carried.filter(|_| roads.added) {
+                    &format!("built over a {}", kit.to_lowercase())
+                } else if roads.added {
                     "built"
                 } else if reply.closed {
                     "closed"
@@ -431,6 +461,8 @@ impl Survey {
     }
 
     pub(super) fn blocker(&self, reason: &str) -> String {
+        let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
+        let reason = named.map_or(reason, |(_, why)| why);
         if let Some(words) = super::barriers::refusal(reason, |id| self.site_name(id)) {
             return words;
         }
@@ -479,6 +511,30 @@ impl Survey {
             _ if reason.ends_with("is still part of the current trial") => {
                 "Still assigned to a delivery"
             }
+            _ if named.is_some() && reason.contains("too steep") => "Too steep for a road",
+            _ if reason.contains("would not meet the bank before the road turns") => {
+                "Bridge needs a longer run · Click farther from the water"
+            }
+            _ if reason.contains("deck would stand in the deck of road") => {
+                "A bridge stands here · Join its road past either end"
+            }
+            _ if reason.contains("deck would span") || reason.contains("wider than its kit's") => {
+                "Too wide to bridge here"
+            }
+            _ if reason.contains("too much of the river with its piers") => {
+                "Piers would block the river · Try timber"
+            }
+            _ if reason.contains("too narrow a stream for an arch") => {
+                "Too narrow for an arch · Try timber"
+            }
+            _ if reason.contains("seat would rest on") => "Bank too steep for a bridge",
+            _ if reason.contains("has no water to cross") => "Too close to the water",
+            _ if reason.contains("walking footprint meets a deck") => {
+                "Meets the bridge off its ends"
+            }
+            _ if reason.contains("to clear the crossing") => "Carrier in the way · Try again soon",
+            _ if reason.contains("cart road exceeds 10% grade") => "Too steep for carts",
+            "keep native roads clear of walls and gates" => "A bridge road cannot pass a wall",
             "door steps overlap the road" => "Steps on the road · Move back",
             _ if reason.contains("the race of site") => "Too close to the millrace",
             "site too steep for a level foundation" => "Too steep · Find gentler ground",
@@ -755,12 +811,21 @@ impl Survey {
                     };
                     let origin = line.last().and_then(|&start| {
                         let profile = on_ground(&[start, end]);
-                        let width = paved(roads.width);
+                        let width = paved(match aim.crossing {
+                            Some(_) => crate::routes::CART_WIDTH,
+                            None => roads.width,
+                        });
                         stroke(&profile, egui::Stroke::new(width, INK.gamma_multiply(0.5)));
                         stroke(&profile, egui::Stroke::new(6., INK));
                         stroke(&profile, egui::Stroke::new(3., color));
                         profile.first().copied().and_then(at)
                     });
+                    // The crossing's own top, over the bed it clears.
+                    for deck in aim.crossing.iter().flat_map(|c| &c.decks) {
+                        let line: Vec<_> = deck.iter().map(|&v| pixel(v)).collect();
+                        p.add(egui::Shape::line(line.clone(), egui::Stroke::new(9., INK)));
+                        p.add(egui::Shape::line(line, egui::Stroke::new(5., color)));
+                    }
                     if let Some(center) = on_ground(&[end]).pop().and_then(at) {
                         if blocked {
                             super::preview::cross(p, center);
@@ -784,6 +849,16 @@ impl Survey {
                             "Click to start road".into()
                         } else {
                             "Click to add · Double-click to finish".into()
+                        };
+                        let text = match &aim.crossing {
+                            Some(c) => {
+                                let kit = crate::DeckPlan::label(&c.kit);
+                                // The cart road's width, not the chosen one.
+                                let width = crate::routes::CART_WIDTH;
+                                let length = length(&c.decks);
+                                format!("{kit} · {length:.0}\u{a0}m · {width}\u{a0}m wide\n{text}")
+                            }
+                            None => text,
                         };
                         super::preview::caption(
                             p,
@@ -918,6 +993,22 @@ fn along(profile: &[(glam::DVec2, Option<f64>)], t: f64) -> Option<(glam::DVec2,
         left -= step;
     }
     profile.last().copied()
+}
+
+/// The kit that carries a road, as the player reads it.
+fn crossing_label(road: &crate::Road) -> Option<&str> {
+    match road {
+        crate::Road::Native {
+            deck: Some(plan), ..
+        } => Some(crate::DeckPlan::label(&plan.kit)),
+        _ => None,
+    }
+}
+
+/// The longest deck of a crossing.
+fn length(decks: &[Vec<glam::DVec3>]) -> f64 {
+    let ends = decks.iter().filter_map(|d| Some((d.first()?, d.last()?)));
+    ends.map(|(a, b)| a.distance(*b)).fold(0., f64::max)
 }
 
 /// A wheel's reason to stand still, appended to a site edit's line.

@@ -140,6 +140,7 @@ impl Survey {
 
     fn tool_actions(&mut self, ui: &mut Ui) {
         self.wall_choices(ui);
+        self.crossing_choices(ui);
         if matches!(self.live.roads.tool, Some(SiteTool::Gate { .. })) {
             ui.label("Click a wall · Rings mark where a road points at it");
         }
