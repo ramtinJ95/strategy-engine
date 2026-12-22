@@ -80,6 +80,13 @@ pub(super) fn ranges(
     });
 }
 
+/// The chunks before, inside and after `run`, for chunks in index order.
+pub(super) fn around<'c>(chunks: &'c [Chunk], run: &Range<u32>) -> [&'c [Chunk]; 3] {
+    let start = chunks.partition_point(|c| c.range.start < run.start);
+    let end = chunks.partition_point(|c| c.range.start < run.end);
+    [&chunks[..start], &chunks[start..end], &chunks[end..]]
+}
+
 /// Visible runs of `span`, whose chunks tile it in order.
 pub(super) fn runs(
     chunks: &[Chunk],
