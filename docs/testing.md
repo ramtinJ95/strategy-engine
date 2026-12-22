@@ -63,6 +63,13 @@ centre, size, door, the stock held there and what its station is making.
 Each scene keeps its own clock and lifted roof while the other is shown; the
 reply's `minute` is the shown scene's.
 
+**F8** opens the graphics panel: one switch per effect (sun shadows, painted
+materials, water surface, bounce light, atmosphere), listed from one table in
+`src/render/effects.rs`. An effect that is off skips its work; sun shadows
+skip the shadow pass. `{"op":"control","control":"effect","effect":"shadows","on":false}`
+does the same from `--drive`, and the reply's `effects_off` lists what is off.
+Effects change only the picture, never the world.
+
 ### Finish the bread order with the camera away
 
 ```sh

@@ -103,6 +103,9 @@ impl super::controls::Stage for Editor {
     fn set_cutaway(&mut self, id: Option<String>) {
         self.cutaway = id;
     }
+    fn effects(&mut self) -> &mut crate::render::Effects {
+        &mut self.effects
+    }
     fn report(&mut self, error: Option<String>) {
         self.error = error;
     }
@@ -135,6 +138,7 @@ pub(super) struct Editor {
     pub session: Session,
     pub selected: Option<String>,
     pub cutaway: Option<String>,
+    pub effects: crate::render::Effects,
     pub heatmap: Option<String>,
     pub error: Option<String>,
     pub dirty: bool,
@@ -280,6 +284,7 @@ impl Editor {
             session,
             selected: None,
             cutaway: None,
+            effects: Default::default(),
             heatmap: None,
             road_draft: None,
             error: None,

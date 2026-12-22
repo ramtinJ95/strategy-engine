@@ -66,9 +66,9 @@ fn profile_uploads_separate_initial_geometry_and_cached_ui() {
     // Both UI pins are deliberate; revisit them after sidebar text or
     // layout changes and egui upgrades.
     for (scene, initial, ui) in [
-        // Fitted openings and chimneys upload one part instance each.
-        ("town", 5_282_896, 93_608), // 88+1534712+3748096; 3066 vertices, 9093 indices
-        ("supply", 221_496, 77_564), // 7032+50408+164056; 2512 vertices, 6780 indices
+        // Fitted openings, chimneys and yard props upload one part instance each.
+        ("town", 3_970_896, 93_608), // 88+222712+3748096; 3066 vertices, 9093 indices
+        ("supply", 187_824, 77_564), // 7032+16736+164056; 2512 vertices, 6780 indices
     ] {
         let mut d = driver(Path::new(&format!("scenes/{scene}.jsonl")));
         assert_eq!(
@@ -173,7 +173,7 @@ fn profile_uploads_survive_a_second_layout_pass() {
     let reply = read(&mut d);
     assert_eq!(reply["samples"].as_array().unwrap().len(), 1);
     let bytes = &reply["samples"][0]["upload_bytes"];
-    assert_eq!(bytes["static_scene"], 7_032 + 50_408 + 164_056);
+    assert_eq!(bytes["static_scene"], 7_032 + 16_736 + 164_056);
     assert_eq!(bytes["dynamic"], 192);
     assert_eq!(bytes["region_pages"], 0);
     check_totals(&reply);
