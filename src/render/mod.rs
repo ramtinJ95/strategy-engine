@@ -13,6 +13,7 @@ mod tests;
 pub(crate) mod timestamps;
 mod trees;
 mod visibility;
+mod water;
 mod wear;
 
 use crate::{
@@ -321,6 +322,8 @@ enum Input {
     Trees,
     Walkers,
     Rigid,
+    /// Static geometry blended over the solid pass's colour and depth.
+    Water,
 }
 
 struct Pass {
@@ -341,6 +344,7 @@ pub(crate) struct Renderer {
     paint: gpu::TextureView,
     sun: Pass,
     color: Pass,
+    water: Batch,
     shadow: gpu::TextureView,
     uniform: gpu::Buffer,
     template: gpu::Buffer,
@@ -457,6 +461,7 @@ fn shown(
 pub(crate) struct Target {
     color: gpu::TextureView,
     depth: gpu::TextureView,
+    bed: gpu::BindGroup,
     resolved: gpu::TextureView,
     pub output: gpu::Texture,
 }
@@ -515,7 +520,7 @@ fn pipeline(
 ) -> gpu::RenderPipeline {
     let entry = match (shadow, input) {
         (true, Input::Static) => "shadow",
-        (false, Input::Static) => "project",
+        (false, Input::Static | Input::Water) => "project",
         (true, Input::Blocks) => "block_shadow",
         (false, Input::Blocks) => "block_project",
         (true, Input::Parts) => "part_shadow",
@@ -526,7 +531,14 @@ fn pipeline(
         (false, Input::Rigid) => "rigid_project",
         (true, Input::Trees) => "tree_shadow",
         (false, Input::Trees) => "tree_project",
+        (true, Input::Water) => unreachable!("water casts no sun shadow"),
     };
+    let blended = matches!(input, Input::Water);
+    let targets = [Some(gpu::ColorTargetState {
+        format: COLOR,
+        blend: blended.then_some(water::BLEND),
+        write_mask: gpu::ColorWrites::ALL,
+    })];
     let tree_layout = trees::layouts();
     let block_layout = [Some(gpu::VertexBufferLayout {
         array_stride: size_of::<mesh::Block>() as u64,
@@ -589,7 +601,7 @@ fn pipeline(
                 ..Default::default()
             },
             buffers: match input {
-                Input::Static => &scene_layout,
+                Input::Static | Input::Water => &scene_layout,
                 Input::Blocks => &block_layout,
                 Input::Parts => &part_layout,
                 Input::Trees => &tree_layout,
@@ -600,7 +612,7 @@ fn pipeline(
         primitive: Default::default(),
         depth_stencil: Some(gpu::DepthStencilState {
             format: DEPTH,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(!blended),
             depth_compare: Some(gpu::CompareFunction::Less),
             stencil: Default::default(),
             bias: if shadow {
@@ -619,13 +631,9 @@ fn pipeline(
         },
         fragment: (!shadow).then_some(gpu::FragmentState {
             module: shader,
-            entry_point: Some("shade"),
+            entry_point: Some(if blended { "shade_water" } else { "shade" }),
             compilation_options: Default::default(),
-            targets: &[Some(gpu::ColorTargetState {
-                format: COLOR,
-                blend: None,
-                write_mask: gpu::ColorWrites::ALL,
-            })],
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,
@@ -842,6 +850,7 @@ impl Renderer {
         };
         let sun = make_pass(true);
         let color = make_pass(false);
+        let water = water::batch(&device, &entries);
         let cube = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("shared building cube"),
             contents: bytemuck::cast_slice(&*mesh::CUBE),
@@ -882,25 +891,21 @@ impl Renderer {
             wear_upload: wear_bytes,
             sun,
             color,
+            water,
             shadow,
             uniform,
         })
     }
 
     pub fn target(&self, size: [u32; 2]) -> Target {
-        let msaa = |format| {
-            texture(
-                &self.device,
-                "multisample",
-                size,
-                format,
-                SAMPLES,
-                gpu::TextureUsages::empty(),
-            )
-            .create_view(&Default::default())
+        let msaa = |format, extra| {
+            texture(&self.device, "multisample", size, format, SAMPLES, extra)
+                .create_view(&Default::default())
         };
-        let depth = msaa(DEPTH);
-        let color = msaa(COLOR);
+        // The water pass reads the solid depth under each water fragment.
+        let depth = msaa(DEPTH, gpu::TextureUsages::TEXTURE_BINDING);
+        let bed = water::bed(&self.device, &self.water.pipeline, &depth);
+        let color = msaa(COLOR, gpu::TextureUsages::empty());
         let output = texture(
             &self.device,
             "capture",
@@ -913,6 +918,7 @@ impl Renderer {
         Target {
             color,
             depth,
+            bed,
             resolved,
             output,
         }
@@ -1301,20 +1307,20 @@ impl Renderer {
                         store: gpu::StoreOp::Discard,
                     },
                 })],
+                // Read-only: the water pass also samples it.
                 depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &target.depth,
                     stencil_ops: None,
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Discard,
-                    }),
+                    depth_ops: None,
                 }),
                 ..Default::default()
             });
             stats.passes += 1;
-            // The same pipeline and fragment as every solid surface: water
-            // takes the same light, shadows, haze and exposure.
-            self.color.scene.bind(&mut pass, &mut stats);
+            // Water is lit by the same code as every solid surface, then
+            // blended over the bed by how much water each view ray crosses.
+            self.water.bind(&mut pass, &mut stats);
+            pass.set_bind_group(1, &target.bed, &[]);
+            stats.bind_group_sets += 1;
             for page in geometry.pages() {
                 let buffers::Kind::Indexed {
                     first_moving,
@@ -1454,7 +1460,11 @@ fn validate_shader_without_an_adapter() {
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     };
-    for source in [include_str!("settlement.wgsl"), &wear::shader()] {
+    for source in [
+        include_str!("settlement.wgsl"),
+        &wear::shader(),
+        &water::shader(),
+    ] {
         let module =
             wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
         Validator::new(ValidationFlags::all(), Capabilities::empty())

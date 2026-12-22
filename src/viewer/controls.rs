@@ -294,7 +294,7 @@ pub(super) fn graphics(ui: &mut Ui, stage: &mut dyn Stage) {
         let mut on = effects.on(row.effect);
         let saves = match row.skips {
             Skips::Pass(pass) => format!("Off skips the {pass} pass"),
-            Skips::Branch => "Off skips its shader work in the camera pass".into(),
+            Skips::Branch => "Off skips its shader work in the pass that draws it".into(),
         };
         if ui
             .checkbox(&mut on, row.label)

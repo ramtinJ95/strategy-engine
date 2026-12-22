@@ -235,3 +235,66 @@ fn the_water_pass_draws_each_water_face_once_and_keeps_span_cutaways() {
     assert!(cap > 0);
     assert_eq!(full.camera - cut.camera, cap);
 }
+
+#[test]
+#[ignore = "offscreen water depth; requires a wgpu adapter"]
+fn shallow_water_shows_its_bed_and_deep_water_hides_it() {
+    let world = load("readiness");
+    let mut renderer = Renderer::new().unwrap();
+    let geometry = renderer.upload(&world, None).unwrap();
+    let camera = Camera {
+        target: [140., 34.],
+        size: [320, 200],
+        span: 48.,
+        tilt: Some(50.),
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    let target = renderer.target(camera.size);
+    let mut draw = |on: bool| {
+        let mut frame = Frame::default();
+        frame.effects.set(effects::Effect::WaterDepth, on);
+        renderer.draw(&geometry, camera, &target, None, &frame);
+        renderer.readback(&target.output).unwrap()
+    };
+    let (on, off) = (draw(true), draw(false));
+    // How far the bed moves each water pixel away from opaque water, by depth.
+    let (mut shallow, mut deep) = (Vec::new(), Vec::new());
+    for i in 0..96 * 28 {
+        let p = glam::DVec2::new(
+            116. + 0.5 * f64::from(i % 96),
+            26. + 0.5 * f64::from(i / 96),
+        );
+        let water = world.water(p);
+        let Some(surface) = water.surface_elevation else {
+            continue;
+        };
+        let pixel = camera.project(Vec3::new(p.x as f32, surface as f32, p.y as f32));
+        let [x, y] = [pixel.x as usize, pixel.y as usize];
+        if x >= 320 || y >= 200 {
+            continue;
+        }
+        let at = (y * 320 + x) * 4;
+        let moved: u32 = (0..3)
+            .map(|c| on[at + c].abs_diff(off[at + c]) as u32)
+            .sum();
+        if water.depth < 0.15 {
+            shallow.push(moved);
+        } else if water.depth > 0.45 {
+            deep.push(moved);
+        }
+    }
+    let mean = |v: &[u32]| v.iter().sum::<u32>() as f32 / v.len() as f32;
+    assert!(
+        shallow.len() > 20 && deep.len() > 20,
+        "{} {}",
+        shallow.len(),
+        deep.len()
+    );
+    let (shallow, deep) = (mean(&shallow), mean(&deep));
+    assert!(
+        shallow > 3. * deep.max(1.),
+        "shallow {shallow}, deep {deep}"
+    );
+}

@@ -13,6 +13,7 @@ pub enum Effect {
     Shadows,
     Materials,
     Water,
+    WaterDepth,
     Bounce,
     Atmosphere,
 }
@@ -22,7 +23,7 @@ pub enum Effect {
 pub enum Skips {
     /// A whole render pass is not encoded.
     Pass(&'static str),
-    /// The camera pass skips a shader branch. Its cost shows only as a
+    /// The pass that draws it skips a shader branch. Its cost shows only as a
     /// change in that pass's time, not as a pass of its own.
     Branch,
 }
@@ -35,7 +36,7 @@ pub struct Row {
     pub skips: Skips,
 }
 
-pub const EFFECTS: [Row; 5] = [
+pub const EFFECTS: [Row; 6] = [
     Row {
         effect: Effect::Shadows,
         label: "Sun shadows",
@@ -64,6 +65,13 @@ pub const EFFECTS: [Row; 5] = [
         effect: Effect::Atmosphere,
         label: "Atmosphere",
         flag: 16,
+        skips: Skips::Branch,
+    },
+    // Off, water hides its bed at any depth, as before the water pass.
+    Row {
+        effect: Effect::WaterDepth,
+        label: "Water depth",
+        flag: 32,
         skips: Skips::Branch,
     },
 ];
@@ -107,7 +115,7 @@ impl Effects {
 
 #[test]
 fn every_row_has_a_distinct_flag_and_a_shader_switch() {
-    let shader = include_str!("settlement.wgsl");
+    let shader = super::water::shader();
     let mut seen = 0;
     for row in &EFFECTS {
         assert_eq!(row.flag.count_ones(), 1, "{}", row.label);
