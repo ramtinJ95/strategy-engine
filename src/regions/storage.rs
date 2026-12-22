@@ -95,26 +95,7 @@ impl Header {
         if Recipe::bake_only(self.recipe.side) {
             return Err("dug ground needs a resident-supported side".into());
         }
-        let mut world = scene_world(self.recipe, &self.scene)?;
-        let digs = |world: &crate::World, id: &str| {
-            world
-                .sites
-                .get(id)
-                .is_some_and(crate::PlacedSite::shapes_ground)
-        };
-        if let Some(id) = races.iter().find(|id| !digs(&world, id)) {
-            return Err(format!("baked race of {id} is not in its recipe; bake again").into());
-        }
-        // Only a site's race shapes the ground: drop every site without a
-        // baked race, and dig again if one of them had dug.
-        let unbaked = world
-            .sites
-            .keys()
-            .any(|id| !races.contains(id) && digs(&world, id));
-        if unbaked {
-            world.sites.retain(|id, _| races.contains(id));
-            world.reshape()?;
-        }
+        let world = scene_world(self.recipe, &self.scene, Some(races))?;
         Ok(Some(world.relief.ok_or("road beds need relief")?))
     }
 }
@@ -249,9 +230,38 @@ pub(super) fn bake(
 // The generated world with the scene's layers laid on it, exactly as a
 // resident would: new land first, then the road lines. The baker and its
 // verifier both start here.
-pub(super) fn scene_world(recipe: Recipe, scene: &[crate::Command]) -> Result<crate::World> {
+/// The world a package is baked on: the recipe's world with `scene` laid
+/// on it. Given the races a package baked, only those are dug, from the
+/// recipe's world on, so every scene line is replayed on the ground it
+/// was baked beside; without, today's kit digs every race, as a bake does.
+pub(super) fn scene_world(
+    recipe: Recipe,
+    scene: &[crate::Command],
+    races: Option<&std::collections::BTreeSet<String>>,
+) -> Result<crate::World> {
+    let mut world = recipe.build()?;
+    let digs = |world: &crate::World, id: &str| {
+        world
+            .sites
+            .get(id)
+            .is_some_and(crate::PlacedSite::shapes_ground)
+    };
+    if let Some(races) = races {
+        // Only a site's race shapes the ground: one whose race the package
+        // never baked stands down before any line is laid.
+        let unbaked: Vec<_> = (world.sites.keys())
+            .filter(|id| !races.contains(*id) && digs(&world, id))
+            .cloned()
+            .collect();
+        if !unbaked.is_empty() {
+            for id in &unbaked {
+                world.sites.remove(id);
+            }
+            world.reshape()?;
+        }
+    }
     let mut session = crate::Session {
-        world: recipe.build()?,
+        world,
         ..Default::default()
     };
     for (i, line) in scene.iter().enumerate() {
@@ -294,6 +304,13 @@ pub(super) fn scene_world(recipe: Recipe, scene: &[crate::Command]) -> Result<cr
             }
             _ => return Err("a bake scene adds only terrain and road lines after generate".into()),
         }
+    }
+    if let Some(id) = races
+        .into_iter()
+        .flatten()
+        .find(|id| !digs(&session.world, id))
+    {
+        return Err(format!("baked race of {id} is not in its recipe; bake again").into());
     }
     Ok(session.world)
 }
@@ -345,7 +362,7 @@ fn write_package(
         recipe.pass(&mut session)?;
         (session.world, Some(land))
     } else {
-        (scene_world(recipe, scene)?, None)
+        (scene_world(recipe, scene, None)?, None)
     };
     let map = world.snapshot();
     let roads: Vec<_> = map.roads().collect();

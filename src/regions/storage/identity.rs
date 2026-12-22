@@ -412,7 +412,7 @@ pub(crate) fn verify(
     } else {
         let world = match rebuilt {
             Some(world) => world,
-            None => super::scene_world(recipe, &scene)?,
+            None => super::scene_world(recipe, &scene, None)?,
         };
         Section::plan(&world).finish()
     };
@@ -450,7 +450,7 @@ mod tests {
         let path = dir.join("regions.sqlite");
         let _ = std::fs::remove_file(&path);
         super::super::bake(recipe, &roads, &path, true).unwrap();
-        let world = super::super::scene_world(recipe, &roads).unwrap();
+        let world = super::super::scene_world(recipe, &roads, None).unwrap();
         let layout = crate::fingerprint::Section::plan(&world).finish();
         let verified = super::verify(&dir, &layout, None).map(|(id, _)| id);
         std::fs::remove_dir_all(&dir).unwrap();

@@ -1144,6 +1144,16 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
     }
     assert!(!dug.moved.is_empty() && dug.moved == resident.moved);
     drop(store);
+    // A package baked before races may hold a bed today's race would tilt.
+    // Its ground is rebuilt with only the races it baked, before its roads.
+    let mut header = header;
+    header.races.clear();
+    let stub = json!({"op":"road","id":"stub","level":"native",
+        "points":[[144.6, -44], [144.6, -42]],"earthwork":{}});
+    header.scene.push(serde_json::from_value(stub).unwrap());
+    let dug = header.ground().unwrap().unwrap();
+    let race = |by: &crate::terrain::Mover| matches!(by, crate::terrain::Mover::Race(_));
+    assert!(!dug.moved.values().any(race));
 
     // Without its baked race, a package is judged on its beds alone, never
     // on the race today's kit would dig: here a road over the race's bed.
