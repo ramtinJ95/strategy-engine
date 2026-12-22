@@ -14,7 +14,6 @@
 {"op":"control","control":"lay_wall","points":[[128,-1],[132,-1],[144,-1]],"openings":[[136,-1]]}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"scroll","at":[700,370],"delta":-400}
 {"op":"settle"}
 {"op":"control","control":"focus","id":"plot6"}
 {"op":"settle"}

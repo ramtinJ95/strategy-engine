@@ -1,6 +1,5 @@
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"scroll","at":[700,370],"delta":-500}
 {"op":"settle"}
 {"op":"click_map","at":[134,-32]}
 {"op":"settle"}

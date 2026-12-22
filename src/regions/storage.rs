@@ -48,6 +48,20 @@ pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + S
 
 use crate::MAX_BAKED_PARCEL;
 
+/// A package's whole land, north up, for the viewer's map panel.
+#[cfg(feature = "viewer")]
+#[derive(Default)]
+pub(crate) struct Overview {
+    /// Metres per cell, and cells per side.
+    pub step: usize,
+    pub width: usize,
+    /// Heights as a share of the highest ground, 0..255.
+    pub heights: Vec<u8>,
+    pub wet: Vec<bool>,
+    /// The corners of the river's bounds in metres.
+    pub river: Option<[Vec2; 2]>,
+}
+
 // Forest windows need the ground under the entire crown, even if a
 // neighbour isn't resident. 2.5 m max radius + 1 m body, rounded up.
 pub(super) fn halo(recipe: Recipe) -> i32 {
@@ -753,7 +767,7 @@ impl Store {
         // The survey limits both dimensions to the same span. A square
         // at maximum zoom-out bounds every landscape and portrait view.
         let widest = crate::Camera {
-            span: super::SURVEY_MAX_SPAN,
+            span: super::SURVEY_NEAR_SPAN,
             tilt: Some(super::SURVEY_TILT),
             size: [1024; 2],
             ..Default::default()
@@ -783,15 +797,52 @@ impl Store {
     }
 
     #[cfg(feature = "viewer")]
-    pub fn overview(&self) -> Result<Option<Vec<u8>>> {
-        if !Recipe::bake_only(self.side as u16) {
-            return Ok(None);
+    pub fn overview(&self) -> Result<Overview> {
+        if Recipe::bake_only(self.side as u16) {
+            let heights: Vec<u8> =
+                self.db
+                    .query_one("SELECT heights FROM overview", [], |row| row.get(0))?;
+            return Ok(Overview {
+                step: super::large::STEP,
+                width: self.side as usize / super::large::STEP,
+                wet: vec![false; heights.len()],
+                heights,
+                river: None,
+            });
         }
-        Ok(Some(self.db.query_one(
-            "SELECT heights FROM overview",
-            [],
-            |row| row.get(0),
-        )?))
+        // A smaller package bakes no overview. Read it off the same rows
+        // the regions load, so the map shows the graded ground and river.
+        const STEP: usize = 2;
+        let width = self.side as usize / STEP;
+        let mut land = vec![(0f64, false); width * width];
+        let mut river: Option<[Vec2; 2]> = None;
+        let count = self.side / SIDE;
+        for key in (0..count).flat_map(|z| (0..count).map(move |x| [x, z])) {
+            let (grid, origin) = (self.grid(key)?, start(self.side, key));
+            let block = SIDE as usize / STEP;
+            for (j, i) in (0..block).flat_map(|j| (0..block).map(move |i| (j, i))) {
+                let at = origin + DVec2::new((i * STEP + 1) as f64, (j * STEP + 1) as f64);
+                let (height, water) = grid.sample(at);
+                let [x, z] = key.map(|k| k as usize * block);
+                let wet = water.is_some_and(|w| w.depth > 0.);
+                land[(z + j) * width + x + i] = (height.into(), wet);
+                if wet {
+                    let at = at.as_vec2();
+                    let [min, max] = river.unwrap_or([at; 2]);
+                    river = Some([min.min(at), max.max(at)]);
+                }
+            }
+        }
+        let peak = land.iter().fold(1., |h: f64, l| h.max(l.0));
+        Ok(Overview {
+            step: STEP,
+            width,
+            heights: (land.iter())
+                .map(|l| (l.0 * 255. / peak).round() as u8)
+                .collect(),
+            wet: land.iter().map(|l| l.1).collect(),
+            river,
+        })
     }
 
     pub fn navigation(&self, header: &Header) -> Result<Option<super::Navigation>> {

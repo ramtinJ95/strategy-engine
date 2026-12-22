@@ -784,7 +784,7 @@ fn tone_map(rgb: vec3f) -> vec3f {
         let p = s.relative + vec3f(scene.origin.x, 0., scene.origin.y);
         // At regional zoom the small grass patches read as a grid.
         // Fade toward broader, rotated washes. Each grain fades on its own.
-        let far = smoothstep(0.18, 0.5, footprint);
+        let far = smoothstep(0.12, 0.32, footprint);
         let wash = noise(vec2f(p.x + 0.52*p.z, p.z - 0.52*p.x) * 0.044);
         let meadow = mix(noise(p.xz * 0.24), 0.1 + 0.72 * wash, far * 0.86);
         rgb += mix(vec3f(-0.15, -0.07, 0.02), vec3f(0.2, 0.09, -0.06), meadow);

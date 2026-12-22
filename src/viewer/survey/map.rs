@@ -1,0 +1,192 @@
+//! The Map panel: the land with its river and roads, and the places a
+//! player can go by name. Places are read off the live layout, so an edit
+//! or another valley lists what stands there now.
+use super::{INK, Rect, Survey, Ui, controls::Stage, egui};
+use crate::viewer::hud::SMALL;
+use egui::Color32;
+use glam::Vec2;
+
+pub(super) const WHOLE: &str = "Whole valley";
+pub(super) const SETTLEMENT: &str = "Settlement";
+/// The map's side and the list beside it, in points.
+const SIDE: f32 = 320.;
+const LIST: f32 = 150.;
+pub(super) const WIDTH: f32 = SIDE + LIST + 12.;
+const ROAD: Color32 = Color32::from_rgb(232, 206, 158);
+
+/// Somewhere to go: its player name and the view that shows it.
+pub(super) struct Place {
+    pub name: String,
+    pub at: Vec2,
+    /// Metres of ground the view of it spans.
+    pub span: f32,
+}
+
+impl Place {
+    /// One of several of its kind, as House 3.
+    fn numbered(&self) -> bool {
+        self.name.ends_with(|c: char| c.is_ascii_digit())
+    }
+}
+
+impl Survey {
+    /// Every named building, gate and bridge, one-of-a-kind places first.
+    pub(super) fn places(&self) -> Vec<Place> {
+        let cache = &self.live.cache;
+        let mut places: Vec<_> = (self.live.buildings())
+            .map(|(id, at)| Place {
+                name: self.site_name(id),
+                at: at.as_vec2(),
+                span: 32.,
+            })
+            .collect();
+        let mut numbered = |kind: &str, found: Vec<(Vec2, f32)>| {
+            let many = found.len() > 1;
+            for (i, (at, span)) in found.into_iter().enumerate() {
+                let name = if many {
+                    format!("{kind} {}", i + 1)
+                } else {
+                    kind.to_owned()
+                };
+                places.push(Place { name, at, span });
+            }
+        };
+        let gates = self.live.gate_centers().map(|at| (at.as_vec2(), 40.));
+        numbered("Gate", gates.collect());
+        let decks = cache.decks().iter();
+        let decks = decks.map(|d| (d.a.midpoint(d.b).as_vec2(), 24. + d.len() as f32));
+        numbered("Bridge", decks.collect());
+        places.sort_by_key(Place::numbered);
+        places
+    }
+
+    /// The ground that makes this valley: its river, roads and places.
+    /// Bare land has none and shows its whole side.
+    pub(super) fn extent(&self) -> [Vec2; 2] {
+        let half = 0.5 * self.live.cache.side() as f32;
+        let river = self.live.cache.overview().river.into_iter().flatten();
+        let roads = self.live.roads.lines.values().flat_map(|r| r.iter());
+        let points = river
+            .chain(roads.map(|p| p.as_vec2()))
+            .chain(self.live.buildings().map(|(_, at)| at.as_vec2()));
+        points
+            .fold(None, |bounds, p| {
+                let [min, max] = bounds.unwrap_or([p, p]);
+                Some([min.min(p), max.max(p)])
+            })
+            .map_or([Vec2::splat(-half), Vec2::splat(half)], |[min, max]| {
+                [min - 8., max + 8.]
+            })
+    }
+
+    /// Go to a place by name and put the panel away to show it.
+    pub(super) fn visit(&mut self, name: &str) -> Result<(), String> {
+        match name {
+            SETTLEMENT => return self.home(),
+            WHOLE => {
+                let extent = self.extent();
+                self.navigation.frame(extent);
+            }
+            _ => {
+                let place = (self.places().into_iter())
+                    .find(|p| p.name == name)
+                    .ok_or_else(|| format!("no place called {name} in this valley"))?;
+                self.navigation.visit(place.at.into(), place.span);
+            }
+        }
+        self.set_drawer(None)
+    }
+
+    /// The map with its list of places. Returns the place a click chose.
+    pub(super) fn map_panel(&mut self, ui: &mut Ui) -> Option<String> {
+        ui.heading("Map");
+        let mut chosen = None;
+        ui.horizontal_top(|ui| {
+            self.overview(ui, SIDE);
+            ui.add_space(4.);
+            egui::ScrollArea::vertical()
+                .id_salt("places")
+                .max_height(SIDE)
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        let views = [WHOLE, SETTLEMENT].map(str::to_owned);
+                        let places = self.places().into_iter().map(|p| p.name);
+                        for (i, name) in views.into_iter().chain(places).enumerate() {
+                            if i == 2 {
+                                ui.separator();
+                            }
+                            let size = egui::vec2(LIST - 10., 32.);
+                            let row = ui.add(egui::Button::new(&name).min_size(size));
+                            // The dock has buttons of the same names that build.
+                            let action = format!("Go to {name}");
+                            row.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, &action)
+                            });
+                            if row.clicked() {
+                                chosen = Some(name);
+                            }
+                        }
+                    });
+                });
+        });
+        chosen
+    }
+
+    /// Roads, a dot for every place, and the one-of-a-kind names, each led
+    /// from its dot to the nearest free spot.
+    pub(super) fn paint_places(
+        &self,
+        p: &egui::Painter,
+        map: Rect,
+        point: impl Fn([f32; 2]) -> egui::Pos2,
+    ) {
+        for road in self.live.roads.lines.values() {
+            let line: Vec<_> = road.iter().map(|v| point(v.as_vec2().into())).collect();
+            for (width, color) in [(3.5, INK), (2., ROAD)] {
+                p.add(egui::Shape::line(
+                    line.clone(),
+                    egui::Stroke::new(width, color),
+                ));
+            }
+        }
+        let places = self.places();
+        let dots: Vec<_> = (places.iter())
+            .map(|place| Rect::from_center_size(point(place.at.into()), egui::Vec2::splat(6.)))
+            .collect();
+        for dot in &dots {
+            p.circle(dot.center(), 2.5, ROAD, egui::Stroke::new(1., INK));
+        }
+        let mut taken = Vec::new();
+        for (place, dot) in places.iter().zip(&dots).filter(|(p, _)| !p.numbered()) {
+            let font = egui::FontId::proportional(SMALL);
+            let text = p.layout_no_wrap(place.name.clone(), font, Color32::WHITE);
+            let size = text.size() + egui::vec2(8., 2.);
+            let away = [
+                [1., 0.],
+                [-1., 0.],
+                [0., -1.],
+                [0., 1.],
+                [1., -1.],
+                [-1., -1.],
+                [1., 1.],
+                [-1., 1.],
+            ];
+            let plate = [5., 14., 24., 36., 48.]
+                .into_iter()
+                .flat_map(|gap| away.map(|way| (gap, egui::Vec2::from(way))))
+                .map(|(gap, way)| way * (egui::Vec2::splat(gap) + 0.5 * size))
+                .map(|offset| Rect::from_center_size(dot.center() + offset, size))
+                .find(|plate| {
+                    map.contains_rect(*plate)
+                        && !taken.iter().chain(&dots).any(|t| plate.intersects(*t))
+                });
+            if let Some(plate) = plate {
+                let end = plate.clamp(dot.center());
+                p.line_segment([dot.center(), end], egui::Stroke::new(1., INK));
+                p.rect_filled(plate, 3., INK);
+                p.galley(plate.min + egui::vec2(4., 1.), text, Color32::WHITE);
+                taken.push(plate);
+            }
+        }
+    }
+}

@@ -2,6 +2,7 @@
 //! existing device and texture; the grid shows residency, not a second map.
 mod hud;
 mod land;
+mod map;
 mod placement;
 mod preview;
 mod roads;
@@ -121,8 +122,12 @@ impl Stage for Survey {
         Ok(())
     }
     fn home(&mut self) -> Result<(), String> {
-        self.navigation = Navigation::survey(&self.live, self.entrances.len() >= 2);
+        let settlement = Navigation::survey(&self.live, self.entrances.len() >= 2);
+        self.navigation.travel(settlement.goal());
         self.set_drawer(None)
+    }
+    fn go_to(&mut self, place: &str) -> Result<(), String> {
+        self.visit(place)
     }
     fn select_road(&mut self, id: String) -> Result<(), String> {
         if !self.live.roads.lines.contains_key(&id) {
@@ -230,7 +235,8 @@ pub(super) struct Survey {
     pub(super) panel: Option<(egui::Painter, Rect)>,
     /// The valley brush while its Paint section is open.
     pub(super) brush: Option<crate::Stroke>,
-    relief: Option<egui::TextureHandle>,
+    /// The map image and the cache it shows.
+    relief: Option<(u64, egui::TextureHandle)>,
     moving: bool,
 }
 
@@ -400,12 +406,18 @@ impl Survey {
             return Ok(None);
         }
         self.poll_valley(renderer, std::time::Duration::ZERO);
-        // Keep both axes within 72 m, even in a tall portrait viewport.
         self.site_input(response);
         self.navigation.resize(size);
-        self.moving = self
-            .navigation
-            .survey_input(response, self.live.cache.side());
+        let covered = self.status.as_ref().is_none_or(|s| s.covered);
+        let [min, max] = self.extent();
+        let middle = (min + max) * 0.5;
+        self.moving = self.navigation.survey_input(
+            response,
+            &self.live.cache,
+            self.displayed,
+            covered,
+            middle,
+        );
         super::valley::aim(&mut self.brush, self.navigation.camera());
         self.scene_dirty |= self
             .live
@@ -413,6 +425,7 @@ impl Survey {
         let (mut status, camera) = self.live.cache.follow(
             renderer,
             self.navigation.camera(),
+            self.navigation.goal(),
             self.status.as_ref(),
             region_bytes,
         )?;
@@ -491,16 +504,14 @@ impl Survey {
         })
     }
 
-    fn overview(&mut self, ui: &mut Ui, debug: bool) {
-        if let Some((width, pixels)) = self.live.cache.take_overview() {
-            self.relief = Some(ui.ctx().load_texture(
-                "baked overview",
-                relief_map(width, &pixels),
-                egui::TextureOptions::LINEAR,
-            ));
-        }
+    fn overview(&mut self, ui: &mut Ui, side: f32) {
         let Some(s) = &self.status else { return };
-        let side = if debug { 180. } else { 246. };
+        if self.relief.as_ref().is_none_or(|(id, _)| *id != s.cache) {
+            let image = relief_map(self.live.cache.overview());
+            let options = egui::TextureOptions::LINEAR;
+            let texture = ui.ctx().load_texture("baked overview", image, options);
+            self.relief = Some((s.cache, texture));
+        }
         let (map, response) =
             ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click_and_drag());
         response
@@ -512,9 +523,6 @@ impl Survey {
         {
             let target = (map.clamp(pos) - map.center()) / map.width() * s.side as f32;
             self.navigation.jump(target.into());
-        }
-        if debug {
-            ui.allocate_space(egui::vec2(210., 62.));
         }
         self.panel = Some((ui.painter().clone(), map));
     }
@@ -656,7 +664,7 @@ impl Survey {
         };
         // On wide maps draw one terrain image instead of thousands of
         // empty cells. Only the small active window changes between frames.
-        let (gap, round) = if let Some(image) = &self.relief {
+        let (gap, round) = if let Some((_, image)) = &self.relief {
             p.image(
                 image.id(),
                 *map,
@@ -664,13 +672,6 @@ impl Survey {
                 Color32::WHITE,
             );
             (0.25, 0.)
-        } else if self.hud.debug_map {
-            for z in 0..s.cells {
-                for x in 0..s.cells {
-                    p.rect_filled(patch([x, z]).shrink(1.), 2., Color32::from_rgb(51, 70, 76));
-                }
-            }
-            (1., 2.)
         } else {
             p.rect_filled(*map, 6., Color32::from_rgb(51, 70, 76));
             (0., 0.)
@@ -698,12 +699,7 @@ impl Survey {
         let point =
             |[x, z]: [f32; 2]| map.center() + egui::vec2(x, z) * (map.width() / s.side as f32);
         if !self.hud.debug_map {
-            for road in self.live.roads.lines.values() {
-                p.add(egui::Shape::line(
-                    road.iter().map(|v| point(v.as_vec2().to_array())).collect(),
-                    egui::Stroke::new(2., GOLD),
-                ));
-            }
+            self.paint_places(&p, *map, point);
         }
         if let Some(shown) = self.displayed {
             let [w, h] = shown.size.map(|n| n as f32);
@@ -790,7 +786,10 @@ impl Survey {
 
 // Elevation tint and northwest hillshade are a navigation aid, not
 // lighting inputs. North is at the top, like the residency overlay.
-fn relief_map(width: usize, heights: &[u8]) -> egui::ColorImage {
+fn relief_map(land: &crate::regions::Overview) -> egui::ColorImage {
+    let (width, heights) = (land.width, &land.heights);
+    // Finer cells step less between neighbours. 12 m is the coarsest.
+    let steep = (12. / land.step as f32).sqrt();
     let mut rgb = Vec::with_capacity(heights.len() * 3);
     for (i, &height) in heights.iter().enumerate() {
         let v = f32::from(height);
@@ -804,8 +803,13 @@ fn relief_map(width: usize, heights: &[u8]) -> egui::ColorImage {
         } else {
             f32::from(heights[i - width])
         };
-        let sun = ((2. * v - west - north) * 0.45).clamp(-46., 54.);
-        let color = [47. + v * 0.61, 69. + v * 0.46, 65. + v * 0.32];
+        if land.wet[i] {
+            rgb.extend([66, 140, 166]);
+            continue;
+        }
+        let sun = ((2. * v - west - north) * 0.45 * steep).clamp(-46., 54.);
+        // Meadow on the low ground, bare rock on the heights.
+        let color = [92. + v * 0.32, 118. + v * 0.16, 76. + v * 0.24];
         rgb.extend(color.map(|c| (c + sun) as u8));
     }
     egui::ColorImage::from_rgb([width, width], &rgb)

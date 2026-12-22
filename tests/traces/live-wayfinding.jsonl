@@ -1,0 +1,18 @@
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Map"}
+{"op":"capture"}
+{"op":"click","label":"Go to Whole valley"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Map"}
+{"op":"click","label":"Go to Bridge"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"go_to","place":"Lighthouse"}
+{"op":"scroll","at":[300,250],"delta":-2000}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Home"}
+{"op":"settle"}
+{"op":"capture"}
