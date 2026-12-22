@@ -187,6 +187,10 @@ enum Operation {
         ticks: u32,
     },
     ClearMotion {},
+    Terrain {
+        relief: crate::Relief,
+        hydrology: crate::Hydrology,
+    },
     SetTime {
         #[serde(deserialize_with = "crate::environment::read_minute")]
         minute: u16,
@@ -271,6 +275,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::LaneDistance {} => Self::LaneDistance {},
             Operation::StepCensus { ticks } => Self::StepCensus { ticks },
             Operation::ClearMotion {} => Self::ClearMotion {},
+            Operation::Terrain { relief, hydrology } => Self::Terrain { relief, hydrology },
             Operation::SetTime { minute } => Self::SetTime { minute },
             Operation::Supply { plan } => Self::Supply { plan },
             Operation::Restock { stock } => Self::Restock { stock },

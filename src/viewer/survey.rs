@@ -1,5 +1,6 @@
 //! A live moving lens over a baked map. The scene uses the viewer's
 //! existing device and texture; the grid shows residency, not a second map.
+mod land;
 mod preview;
 mod roads;
 
@@ -73,8 +74,9 @@ impl Stage for Survey {
     fn set_time(&mut self, minute: u16) -> Result<(), String> {
         self.live.execute(Action::SetTime { minute })
     }
+    // A valley edit holds the session, as it does the resident editor.
     fn busy(&self) -> bool {
-        false
+        self.valley.as_ref().is_some_and(land::Valley::busy)
     }
     fn site(&self, id: &str) -> Option<&crate::Site> {
         self.live.cache.loaded_site(id)
@@ -127,6 +129,7 @@ impl PlaybackTarget for Live {
 
 pub(super) struct Survey {
     pub live: Live,
+    valley: Option<land::Valley>,
     // Drop after Live has joined the region worker.
     _lease: Option<crate::regions::identity::valley::Lease>,
     pub playback: Playback,
@@ -183,6 +186,7 @@ impl Survey {
 
     fn from_cache(cache: Cache, title: RichText) -> Self {
         let live = Live::new(cache);
+        let valley = land::Valley::new(&live);
         let entrances = live.entrances();
         let mut navigation = Navigation::survey(entrances.len() >= 2);
         if entrances.len() < 2
@@ -192,6 +196,7 @@ impl Survey {
         }
         Self {
             live,
+            valley,
             _lease: None,
             playback: Playback::default(),
             title,
@@ -215,7 +220,9 @@ impl Survey {
     }
 
     pub fn ready(&self) -> bool {
-        !self.moving && self.status.as_ref().is_some_and(|s| s.ready)
+        !self.moving
+            && self.status.as_ref().is_some_and(|s| s.ready)
+            && !self.valley.as_ref().is_some_and(land::Valley::solving)
     }
 
     pub fn begin_frame(&mut self, ui: &Ui, recording: &mut Recorder) {
@@ -225,8 +232,11 @@ impl Survey {
                 self.playback.play(ui, t.tick);
             }
         }
-        if (self.live.preparing() || self.live.roads.preview.is_some())
-            && let Some(t) = self.live.cache.delivery()
+        // A held preview keeps the committed delivery where it was, so
+        // Cancel resumes it as it was running.
+        let previewing = self.valley.as_ref().is_some_and(land::Valley::previewing);
+        if (self.live.preparing() || self.live.roads.preview.is_some() || previewing)
+            && let Some(t) = self.committed().cache.delivery()
         {
             self.playback.hold(ui, t.tick);
         } else {
@@ -291,6 +301,7 @@ impl Survey {
             }
             return Ok(None);
         }
+        self.poll_valley(renderer, std::time::Duration::ZERO);
         // Keep both axes within 72 m, even in a tall portrait viewport.
         if response.ctx.input(|i| i.key_pressed(egui::Key::Home)) {
             self.navigation = Navigation::survey(self.entrances.len() >= 2);
@@ -443,15 +454,21 @@ impl Survey {
                 ui.menu_button("Camera", Self::camera_help);
             }
         });
-        if !self.live.roads.lines.is_empty() {
+        let busy = self.busy();
+        if !self.live.roads.lines.is_empty() && !busy {
             self.road_controls(ui);
         }
-        if playable && (active || self.live.roads.preview.is_none()) {
+        if playable && (active || self.live.roads.preview.is_none()) && !busy {
             if !active {
                 ui.add_space(10.);
                 heading(ui, "SUPPLY");
             }
             self.delivery_controls(ui, recording);
+        }
+        if self.valley.is_some() {
+            ui.add_space(10.);
+            heading(ui, "VALLEY");
+            self.valley_controls(ui);
         }
         if !active {
             if let Some(error) = &self.live.error {
