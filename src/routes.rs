@@ -1222,6 +1222,18 @@ impl Visibility {
                 .corners(),
             );
         }
+        // A door approach keeps off decks: it meets a road where the road
+        // is on the ground, never on a deck's side or under it.
+        let decks = world.relief.iter().flat_map(|f| f.decks.iter());
+        for deck in decks.filter(|_| level == GROUND) {
+            let across = (deck.b - deck.a).normalize().perp().abs() * deck.half;
+            let box_at = |pad: f64| Bounds {
+                min: deck.a.min(deck.b) - across - pad,
+                max: deck.a.max(deck.b) + across + pad,
+            };
+            bounds.push(box_at(clearance));
+            corners.extend(box_at(clearance + extra).corners());
+        }
         if let Some((plan, bench)) = world.grading() {
             bounds.extend(plan.ungraded(bench, clearance));
             corners.extend(

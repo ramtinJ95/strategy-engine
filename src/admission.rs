@@ -95,6 +95,33 @@ impl World {
         Ok(())
     }
 
+    /// Every leg routing will hand to motion, road legs split at their
+    /// junctions and every door approach, must pass motion's own walking
+    /// rule against the decks, for the widest body that travels them. A
+    /// junction or approach a walker could not take is refused here, by
+    /// whichever command made it.
+    fn check_decks(&self) -> Result<(), String> {
+        use crate::network::Routing;
+        let Some(field) = self.relief.as_ref() else {
+            return Ok(());
+        };
+        let snapshot = self.snapshot();
+        let body = DVec2::splat(crate::routes::CART_WIDTH);
+        let roads = snapshot.graph()?.legs().map(|[a, b]| [a.at, b.at]);
+        let paths = (snapshot.paths.values().flatten())
+            .flat_map(|path| path.windows(2).map(|w| [w[0], w[1]]));
+        for [a, b] in roads.chain(paths).filter(|[a, b]| a != b) {
+            let near = format!("the leg [{:.1},{:.1}]-[{:.1},{:.1}]", a.x, a.y, b.x, b.y);
+            if field
+                .wet_uncarried(a, b, body)
+                .map_err(|e| format!("{near}: {e}"))?
+            {
+                return Err(format!("{near}: walking footprint crosses water"));
+            }
+        }
+        Ok(())
+    }
+
     /// Everything the ground layer paints or builds on this land, read from
     /// the snapshot's own lists: graded ground roads, authored or generated,
     /// door approaches, rigid plots, the bench, and every span's footprint,
@@ -148,7 +175,7 @@ impl World {
         may_defend: bool,
         edit: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        if !may_defend && !self.defended() && !self.beds() {
+        if !may_defend && !self.defended() && !self.beds() && !self.decked() {
             return edit(self);
         }
         let mut next = self.clone();
@@ -162,6 +189,10 @@ impl World {
     pub(crate) fn commit(&mut self, next: Self) -> Result<(), String> {
         if !next.cover_lifted() {
             next.admit()?;
+            // Removing the last deck can strand what rode it too.
+            if self.decked() || next.decked() {
+                next.check_decks()?;
+            }
         }
         *self = next;
         Ok(())

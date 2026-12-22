@@ -1128,29 +1128,18 @@ impl World {
         })
     }
 
-    fn decked(&self) -> bool {
+    pub(crate) fn decked(&self) -> bool {
         self.relief.as_ref().is_some_and(|f| !f.decks.is_empty())
     }
 
-    // Lay every deck again for the current roads and recheck each native
-    // road against them: removing or moving a deck can strand another
-    // road that rode it.
+    // Lay every deck again for the current roads. Admission then judges
+    // every leg against them: removing or moving a deck can strand a road
+    // that rode it.
     fn refit_decks(&mut self) -> Result<(), String> {
-        let Some(field) = self.relief.as_mut() else {
-            return Ok(());
-        };
-        field.lay_decks(&self.roads)?;
-        for (id, road) in &self.roads {
-            if let Road::Native {
-                native_width, cart, ..
-            } = road
-            {
-                field
-                    .check_native(road, *native_width, *cart)
-                    .map_err(|e| format!("road {id}: {e}"))?;
-            }
+        match self.relief.as_mut() {
+            Some(field) => field.lay_decks(&self.roads),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn reshape(&mut self) -> Result<(), String> {

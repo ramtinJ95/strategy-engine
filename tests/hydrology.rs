@@ -710,7 +710,7 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
     send(&mut s, rider);
     let error = reject(&mut s, json!({"op":"remove","id":"crossing"}));
     assert!(
-        error.starts_with("road approach:") && error.contains("crosses water"),
+        error.contains("[135.0,-43.0]") && error.contains("crosses water"),
         "{error}"
     );
     let plan = serde_json::to_value(&s.world).unwrap();
@@ -742,7 +742,7 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
     assert_eq!(before["status"], "arrived");
     let error = reject(&mut s, decked("bridge", json!([[133, -42], [133, -66]])));
     assert!(error.contains("off its top"), "{error}");
-    assert_eq!(send(&mut s, forecast)["tick"], before["tick"]);
+    assert_eq!(send(&mut s, forecast.clone())["tick"], before["tick"]);
     send(&mut s, json!({"op":"remove","id":"old"}));
     send(&mut s, decked("bridge", json!([[134, -42], [134, -66]])));
     let error = reject(
@@ -750,6 +750,44 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
         decked("skew", json!([[142, -40], [150.5, -42], [128.5, -66]])),
     );
     assert!(error.contains("meets the deck of road bridge"), "{error}");
+
+    // Every leg routing hands to motion passes at admission, in either
+    // order and from a saved plan: a graded road's junction 0.12 m below
+    // a deck is refused. A door approach keeps off the deck instead.
+    let map = |sites: Value| {
+        json!({"op":"map","plan":{
+            "relief":{"seed":73,"peak":14,"half_pass":10,"side":384},
+            "bench":{"min":[120,-50],"max":[135,-24]},
+            "hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":20},
+            "roads":{},"sites":sites}})
+    };
+    let at = |x: f64, z: f64| json!({"center":[x,z],"size":[2,3],"door":"north","door_angle":90});
+    let graded = json!({"op":"road","id":"old",
+        "points":[[125,-34],[125,-48.9],[133.9,-48.9],[133.9,-34]]});
+    let bridge = decked("bridge", json!([[133.5, -42], [133.5, -66]]));
+    let mut s = Session::default();
+    send(&mut s, map(json!({"a":at(125., -29.),"b":at(131.5, -29.)})));
+    send(&mut s, graded.clone());
+    let before = send(&mut s, forecast.clone());
+    assert!(reject(&mut s, bridge.clone()).contains("off its top"));
+    assert_eq!(send(&mut s, forecast.clone())["tick"], before["tick"]);
+    let mut plan = serde_json::to_value(&s.world).unwrap();
+    send(&mut s, json!({"op":"remove","id":"old"}));
+    send(&mut s, bridge);
+    assert!(reject(&mut s, graded).contains("off its top"));
+    plan["roads"]["bridge"] = serde_json::to_value(&s.world).unwrap()["roads"]["bridge"].clone();
+    assert!(reject(&mut s, json!({"op":"map","plan":plan})).contains("off its top"));
+
+    let mut s = Session::default();
+    send(&mut s, map(json!({"a":at(130., -46.4),"b":at(130., -29.)})));
+    let road = json!([[125, -49], [125, -34], [134, -34]]);
+    send(
+        &mut s,
+        json!({"op":"road","id":"old","level":"native","points":road}),
+    );
+    let before = send(&mut s, forecast.clone());
+    send(&mut s, decked("bridge", json!([[134, -34], [134, -66]])));
+    assert_eq!(send(&mut s, forecast)["tick"], before["tick"]);
 }
 
 #[test]
