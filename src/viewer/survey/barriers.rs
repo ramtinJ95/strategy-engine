@@ -221,7 +221,12 @@ impl Survey {
         pixel: Option<glam::Vec2>,
         click: Option<bool>,
     ) {
-        let result = if matches!(self.live.roads.tool, Some(SiteTool::Gate { .. })) {
+        let gate = matches!(self.live.roads.tool, Some(SiteTool::Gate { .. }));
+        // A pinned aim is being checked: only a wall's next click matters.
+        if self.live.roads.confirming && (gate || click.is_none()) {
+            return;
+        }
+        let result = if gate {
             match pixel.and_then(|at| self.gate_under(camera, at)) {
                 Some((edit, piece)) => self.live.aim_barrier(edit, vec![piece], click),
                 None => {
@@ -232,6 +237,7 @@ impl Survey {
         } else {
             match pixel.and_then(|at| self.live.cache.ground_pick(camera, at.as_dvec2())) {
                 Some(at) => self.live.aim_wall(glam::dvec2(at.x, at.z), click),
+                None if self.live.roads.confirming => Ok(()),
                 None => {
                     self.live.roads.wall_preview = None;
                     Ok(())

@@ -438,6 +438,18 @@ impl Survey {
             }
             return;
         }
+        if self.barrier_tool() {
+            let keep = response.ctx.input(|i| i.modifiers.contains(hud::REPEAT.1));
+            let pos = response
+                .hover_pos()
+                .or_else(|| response.interact_pointer_pos())
+                .filter(|&p| response.rect.contains(p));
+            self.barrier_input(camera, pos.map(pixel), clicked.then_some(keep));
+            if clicked {
+                response.ctx.request_repaint();
+            }
+            return;
+        }
         if self.live.roads.confirming {
             return;
         }
@@ -534,14 +546,6 @@ impl Survey {
             .hover_pos()
             .or_else(|| response.interact_pointer_pos())
             .filter(|&p| response.rect.contains(p));
-        if self.barrier_tool() {
-            let keep = response.ctx.input(|i| i.modifiers.contains(hud::REPEAT.1));
-            self.barrier_input(camera, pos.map(pixel), clicked.then_some(keep));
-            if clicked {
-                response.ctx.request_repaint();
-            }
-            return;
-        }
         let Some(pos) = pos else {
             if dropped {
                 self.cancel_site();

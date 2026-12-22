@@ -721,6 +721,64 @@ fn live_wall_gate_closes_mid_delivery_and_the_line_comes_down_and_back() {
 }
 
 #[test]
+#[ignore = "wall and gate tools by their dock labels; requires a wgpu adapter"]
+fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-wall-tools.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let s = f.view.regions.unwrap();
+        assert!(s.covered && s.ready);
+        let roads = f.view.roads.unwrap();
+        assert!(!roads.checking);
+        let aim = roads.wall_preview.as_ref().map(|p| &p.preview);
+        let refused = aim.is_some_and(|p| p.refusal.is_some());
+        let wall = roads.gates.contains_key("wall1-gate1");
+        let change = roads.last_wall.as_ref();
+        match shot {
+            // A click on a blocked spot, or a line given up half way,
+            // leaves the live map as it was.
+            1 | 4 => assert!(aim.is_none() && roads.tool.is_none()),
+            2 => assert!(refused),
+            3 => assert!(aim.is_some() && !refused),
+            5 => assert!(refused && aim.unwrap().roads == [crate::generate::PASS]),
+            6 => assert!(aim.is_some() && !refused && !wall),
+            7 => assert!(wall && roads.tool.is_none() && change.unwrap().added.len() >= 4),
+            8 => {
+                // The cursor is a metre off; the gate goes where the lane points.
+                let at = crate::regions::WallEdit::FitOpening {
+                    wall: "watch2".into(),
+                    at: [119, 3],
+                };
+                assert!(!refused && aim.unwrap().edit == at);
+                assert!(!roads.gates.contains_key("watch2-gate1"));
+            }
+            9 | 10 => {
+                assert_eq!(f.view.selected, Some("watch2-gate1"));
+                assert_eq!(roads.gates["watch2-gate1"], shot == 10);
+                assert!(roads.lines.contains_key("road2"));
+            }
+            11 => {
+                assert!(!wall && f.view.selected.is_none());
+                assert!(change.unwrap().removed.len() >= 4);
+            }
+            12 => assert!(wall && roads.undone.is_some()),
+            _ => unreachable!(),
+        }
+        if shot <= 6 {
+            assert_eq!(roads.undo_depth, if shot <= 4 { 0 } else { 2 });
+            assert_eq!(roads.gates.len(), 1);
+        }
+    }
+    assert_eq!(shot, 12);
+}
+
+#[test]
 #[ignore = "new houses, streaming and loaded stair travel; requires a wgpu adapter"]
 fn live_houses_on_natural_ground_receive_grain_after_reload() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

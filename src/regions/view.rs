@@ -379,6 +379,22 @@ impl Live {
         else {
             unreachable!("drawing a wall")
         };
+        // A click made while the last one is checked waits its turn. The
+        // second half of a double click is the same point, not the next.
+        if self.roads.confirming {
+            let last = self.queued_points.back().copied().or_else(|| {
+                let WallEdit::Wall { points, .. } = &self.roads.wall_preview.as_ref()?.preview.edit
+                else {
+                    return None;
+                };
+                points.last().map(|p| p.map(f64::from))
+            });
+            let at = at.round().to_array();
+            if click.is_some() && last != Some(at) && points.len() + self.queued_points.len() < 2 {
+                self.queued_points.push_back(at);
+            }
+            return Ok(());
+        }
         let mut at = at.round().as_ivec2().to_array();
         if let Some(&[x, z]) = points.last() {
             let along = usize::from((at[0] - x).abs() <= (at[1] - z).abs());
@@ -452,6 +468,11 @@ impl Live {
             return Ok(());
         }
         if aim.preview.refusal.is_some() {
+            if !self.queued_points.is_empty() {
+                self.queued_points.clear();
+                self.roads.toast_start = None;
+                return Err("Wall point blocked · Later points not added".into());
+            }
             return Ok(());
         }
         let Some(action) = aim.preview.edit.commit() else {
@@ -461,7 +482,10 @@ impl Live {
                 points.clone_from(next);
             }
             self.roads.wall_preview = None;
-            return Ok(());
+            return match self.queued_points.pop_front() {
+                Some(at) => self.aim_wall(at.into(), Some(false)),
+                None => Ok(()),
+            };
         };
         self.execute(action)?;
         match &mut self.roads.tool {
