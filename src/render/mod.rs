@@ -233,6 +233,9 @@ pub(crate) struct Frame {
     pub(crate) surface_moves: bool,
     #[cfg(test)]
     stale_room_sun: bool,
+    /// Leave the water out: the image is the bed it covers.
+    #[cfg(test)]
+    dry: bool,
     walkers: Vec<Walker>,
     counts: Vec<usize>,
     carts: Vec<Rigid>,
@@ -249,6 +252,8 @@ impl Default for Frame {
             surface_moves: false,
             #[cfg(test)]
             stale_room_sun: false,
+            #[cfg(test)]
+            dry: false,
             walkers: Vec::new(),
             counts: vec![0; Load::hauling(VEHICLES.len()).0],
             carts: Vec::new(),
@@ -1130,6 +1135,10 @@ impl Renderer {
         // Only when some water can be in view; otherwise it is culled anyway.
         let wet = geometry.pages().any(|p| {
             #[cfg(test)]
+            if frame.dry {
+                return false;
+            }
+            #[cfg(test)]
             if geometry.disable_culling() {
                 return !p.water_run.is_empty();
             }
@@ -1278,18 +1287,12 @@ impl Renderer {
                     let first = *first_moving;
                     pass.draw_indexed(range, 0, first..first + 1);
                 };
-                // Water is drawn last, over the solid scene. It hides neither
-                // sun nor sky from its bed: only the eye sees it absorb.
+                // Water is each page's last run, drawn over the solid scene in
+                // its own pass. It hides neither sun nor sky from its bed:
+                // only the eye sees it absorb.
                 let water = &page.water_run;
-                if water.is_empty() {
-                    buildings.ranges(chunks, page.count, matrix, hidden, &sight, &mut draw);
-                } else {
-                    // Water lies on ground pages, which may carry span caps
-                    // as roofs but never building shells.
-                    debug_assert!(buildings.shells.is_empty());
-                    let count = page.count;
-                    visibility::ranges_without(chunks, count, water, matrix, hidden, &mut draw);
-                }
+                let [solid, _, _] = visibility::around(chunks, water);
+                buildings.ranges(solid, water.start, matrix, hidden, &sight, &mut draw);
             }
             let mut cube_bound = false;
             for blocks in geometry.pages().filter_map(|p| p.blocks.as_deref()) {

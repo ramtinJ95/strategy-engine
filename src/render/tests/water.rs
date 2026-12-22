@@ -237,67 +237,106 @@ fn the_water_pass_draws_each_water_face_once_and_keeps_span_cutaways() {
     let (_, cut) = draw(Some("ridge"));
     assert!(cap > 0);
     assert_eq!(full.camera - cut.camera, cap);
+    // Water is a finish, whatever draws it: the Terrace has no river, and
+    // its fountain's water is the run the water pass draws.
+    let terrace = renderer.upload(&load("terrace"), None).unwrap();
+    assert!(terrace.pages().any(|p| !p.water_run.is_empty()));
 }
 
 #[test]
 #[ignore = "offscreen water depth; requires a wgpu adapter"]
-fn shallow_water_shows_its_bed_and_deep_water_hides_it() {
-    let world = load("readiness");
+fn the_bed_shows_through_as_much_as_the_water_depth_lets_it() {
+    // The Terrace fountain: a flat stone floor under still water.
+    let world = load("terrace");
+    let basin = &world.sites["fountain"];
+    // Each block's bottom, top and whether it is water.
+    let blocks: Vec<_> = (basin.model.pieces.iter())
+        .filter_map(|&(shape, paint)| match shape {
+            crate::geometry::Shape::Block { center, axes } => {
+                let h = axes[1].y.abs();
+                Some((
+                    center.y - h,
+                    center.y + h,
+                    paint[3] == crate::geometry::finish::WATER,
+                ))
+            }
+            crate::geometry::Shape::Triangle(_) => None,
+        })
+        .collect();
+    let (_, surface, _) = blocks.iter().find(|b| b.2).copied().unwrap();
+    // The floor is the one stone block that stands on the ground.
+    let ground = basin.model.bounds[0].y as f32;
+    let floor = (blocks.iter())
+        .filter(|b| !b.2 && (b.0 - ground).abs() < 1e-3)
+        .map(|b| b.1)
+        .fold(f32::MIN, f32::max);
+    let depth = surface - floor;
+    assert!((0.2..1.).contains(&depth), "{depth}");
     let mut renderer = Renderer::new().unwrap();
     let geometry = renderer.upload(&world, None).unwrap();
+    let tilt = 60f32;
     let camera = Camera {
-        target: [140., 34.],
-        size: [320, 200],
-        span: 48.,
-        tilt: Some(50.),
+        target: basin.center.to_array().map(|v| v as f32),
+        target_y: surface,
+        size: [320, 320],
+        span: 8.,
+        tilt: Some(tilt),
         ..Camera::default()
     }
     .resolve()
     .unwrap();
     let target = renderer.target(camera.size);
-    let mut draw = |on: bool| {
-        let mut frame = Frame::default();
-        frame.effects.set(effects::Effect::WaterDepth, on);
+    let mut draw = |frame: Frame| {
         renderer.draw(&geometry, camera, &target, None, &frame);
         renderer.readback(&target.output).unwrap()
     };
-    let (on, off) = (draw(true), draw(false));
-    // How far the bed moves each water pixel away from opaque water, by depth.
-    let (mut shallow, mut deep) = (Vec::new(), Vec::new());
-    for i in 0..96 * 28 {
-        let p = glam::DVec2::new(
-            116. + 0.5 * f64::from(i % 96),
-            26. + 0.5 * f64::from(i / 96),
-        );
-        let water = world.water(p);
-        let Some(surface) = water.surface_elevation else {
-            continue;
-        };
-        let pixel = camera.project(Vec3::new(p.x as f32, surface as f32, p.y as f32));
-        let [x, y] = [pixel.x as usize, pixel.y as usize];
-        if x >= 320 || y >= 200 {
+    let mut off = Frame::default();
+    off.effects.set(effects::Effect::WaterDepth, false);
+    let (on, off, bed) = (
+        draw(Frame::default()),
+        draw(off),
+        draw(Frame {
+            dry: true,
+            ..Frame::default()
+        }),
+    );
+    let linear = |b: u8| {
+        let c = f32::from(b) / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    // Off, the water hides its bed; on, the target blends what the water
+    // lets through. Sample the open water between the central column (and
+    // what it hides) and the walls the slanted ray would reach.
+    let mut seen = Vec::new();
+    for i in 0..27 * 27 {
+        let o = Vec2::new((i % 27) as f32, (i / 27) as f32) * 0.1 - 1.3;
+        if o.abs().max_element() < 1. {
             continue;
         }
-        let at = (y * 320 + x) * 4;
-        let moved: u32 = (0..3)
-            .map(|c| on[at + c].abs_diff(off[at + c]) as u32)
-            .sum();
-        if water.depth < 0.15 {
-            shallow.push(moved);
-        } else if water.depth > 0.45 {
-            deep.push(moved);
+        let p = basin.center.as_vec2() + o;
+        let pixel = camera.project(Vec3::new(p.x, surface, p.y));
+        let at = (pixel.y as usize * 320 + pixel.x as usize) * 4;
+        let c = (0..3)
+            .max_by(|&a, &b| {
+                let spread = |c: usize| (linear(bed[at + c]) - linear(off[at + c])).abs();
+                spread(a).total_cmp(&spread(b))
+            })
+            .unwrap();
+        let (on, off, bed) = (linear(on[at + c]), linear(off[at + c]), linear(bed[at + c]));
+        if (bed - off).abs() > 0.03 {
+            seen.push((on - off) / (bed - off));
         }
     }
-    let mean = |v: &[u32]| v.iter().sum::<u32>() as f32 / v.len() as f32;
+    assert!(seen.len() > 100, "{}", seen.len());
+    seen.sort_by(f32::total_cmp);
+    let measured = seen[seen.len() / 2];
+    let expected = (-crate::render::water::EXTINCTION * depth / tilt.to_radians().sin()).exp();
     assert!(
-        shallow.len() > 20 && deep.len() > 20,
-        "{} {}",
-        shallow.len(),
-        deep.len()
-    );
-    let (shallow, deep) = (mean(&shallow), mean(&deep));
-    assert!(
-        shallow > 3. * deep.max(1.),
-        "shallow {shallow}, deep {deep}"
+        (measured - expected).abs() < 0.05,
+        "measured {measured}, expected {expected}"
     );
 }

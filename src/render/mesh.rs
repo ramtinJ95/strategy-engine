@@ -448,9 +448,14 @@ pub(super) struct Mesh<'a> {
     pub chunks: Vec<Chunk>,
     pub buildings: Buildings,
     pub sections: Vec<Section<'a>>,
-    /// The indices of the water surface, one run that its own chunks tile.
-    /// The camera draws it after every solid surface, in its own pass.
+    /// The indices of every water-finished face, the last run of the page,
+    /// tiled by its own chunks (see close_water). Only the camera draws it,
+    /// after every solid surface, in its own pass.
     pub water: std::ops::Range<u32>,
+    /// Water faces set aside until the page closes, and the end of each
+    /// chunk of them with its bounds.
+    pub wet: Vec<u32>,
+    pub wet_chunks: Vec<(usize, [DVec3; 2])>,
     /// The solved water that turns rotors on instanced shells.
     pub flow: Option<&'a (dyn Fn(DVec2) -> Option<crate::terrain::Water> + Sync)>,
 }
@@ -544,9 +549,6 @@ impl<'a> Mesh<'a> {
         }
         // One vertex per referenced lattice point, even on tile seams.
         let mut corners = vec![None; field.sample_count()];
-        // Each patch's water faces, in order, after every patch's land.
-        let mut water = Vec::new();
-        let mut wet = Vec::new();
         for (bounds, triangles) in field.patches(fills) {
             let start = self.indices.len();
             for triangle in triangles {
@@ -579,24 +581,32 @@ impl<'a> Mesh<'a> {
                             let current = field.current_on(triangle, p);
                             self.corner(p, finish::water(current, deep), &mut recent, false)
                         });
-                        water.extend(face);
+                        self.wet.extend(face);
                     }
                 }
             }
             self.chunks
                 .push(Chunk::new(start, self.indices.len(), bounds));
-            if wet.last().map_or(0, |&(end, _)| end) < water.len() {
-                wet.push((water.len(), bounds));
-            }
+            self.close_wet_chunk(bounds);
         }
+    }
+
+    fn close_wet_chunk(&mut self, bounds: [DVec3; 2]) {
+        if self.wet_chunks.last().map_or(0, |&(end, _)| end) < self.wet.len() {
+            self.wet_chunks.push((self.wet.len(), bounds));
+        }
+    }
+
+    /// Append the water faces set aside, whatever drew them, as the
+    /// page's last run.
+    pub fn close_water(&mut self) {
         let start = self.indices.len();
         let mut from = start;
-        for (end, bounds) in wet {
-            let end = start + end;
-            self.chunks.push(Chunk::new(from, end, bounds));
-            from = end;
+        for (end, bounds) in self.wet_chunks.drain(..) {
+            self.chunks.push(Chunk::new(from, start + end, bounds));
+            from = start + end;
         }
-        self.indices.extend(water);
+        self.indices.append(&mut self.wet);
         self.water = start as u32..self.indices.len() as u32;
     }
 
@@ -1029,6 +1039,7 @@ impl<'a> Mesh<'a> {
                     }
                     continue;
                 }
+                let piece = self.indices.len();
                 if let Some(motion) = motion {
                     let Shape::Block {
                         center,
@@ -1075,7 +1086,9 @@ impl<'a> Mesh<'a> {
                     } => {
                         // Keep hinged quads, room tails and tagged lamp panes
                         // on their existing paths. Only static solids repeat.
-                        if instance_blocks && !(lamps.is_some() && paint == crate::geometry::GLASS)
+                        if instance_blocks
+                            && !(lamps.is_some() && paint == crate::geometry::GLASS)
+                            && paint[3] != finish::WATER
                         {
                             super::atlas::check_code(paint[3]);
                             self.blocks.poses.push(Block {
@@ -1099,6 +1112,10 @@ impl<'a> Mesh<'a> {
                         }
                     }
                 }
+                if paint[3] == finish::WATER {
+                    let face: Vec<_> = self.indices.drain(piece..).collect();
+                    self.wet.extend(face);
+                }
             }
             if part == Part::Roof && block_start < self.blocks.poses.len() {
                 self.blocks.roofs.insert(
@@ -1117,6 +1134,7 @@ impl<'a> Mesh<'a> {
                 .chunks
                 .push(Chunk::new(first, self.blocks.poses.len(), model.bounds));
         }
+        self.close_wet_chunk(model.bounds);
     }
 
     // One instance per placement. A placement on a rotor turns with it;

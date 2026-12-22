@@ -2,12 +2,9 @@
 // (see render::water::shader), so water takes exactly the light, haze and
 // exposure of every solid surface before it lets the bed through.
 
+// WATER_EXTINCTION comes from render::water::EXTINCTION.
 // The solid pass's depth, read-only in the water pass.
 @group(1) @binding(0) var bed_depth: texture_depth_multisampled_2d;
-
-// Light lost per metre of water along the view ray: a silty river, where
-// a hand's depth shows its bed and an arm's length hides it.
-const WATER_EXTINCTION = 2.5;
 
 // The standard positions of render::SAMPLES = 4, from the pixel centre.
 const SAMPLE_OFFSETS = array(vec2f(-0.125, -0.375), vec2f(0.375, -0.125),

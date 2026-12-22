@@ -16,10 +16,15 @@ pub(super) fn shader() -> String {
         common,
         "fn lit_surface(s: Surface) -> vec4f {",
         lighting,
+        &format!("const WATER_EXTINCTION = {EXTINCTION:?};\n"),
         include_str!("water.wgsl"),
     ]
     .concat()
 }
+
+/// Light lost per metre of water along the view ray: a silty river, where
+/// a hand's depth shows its bed and an arm's length hides it.
+pub(super) const EXTINCTION: f32 = 2.5;
 
 /// The water's alpha is what it hides of the bed. The target's alpha stays opaque.
 pub(super) const BLEND: gpu::BlendState = gpu::BlendState {

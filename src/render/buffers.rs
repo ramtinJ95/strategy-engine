@@ -571,6 +571,8 @@ impl RegionMeshes {
             indices,
             chunks,
             buildings,
+            wet,
+            wet_chunks,
             ..
         } = mesh;
         Self {
@@ -584,6 +586,8 @@ impl RegionMeshes {
                 indices,
                 chunks,
                 buildings,
+                wet,
+                wet_chunks,
                 ..Default::default()
             },
         }
@@ -784,7 +788,9 @@ impl Renderer {
                 .with_ribbons(&snapshot)
                 .with_dressing(&crate::dressing::resident(&snapshot));
             if base.bytes() <= 64 * 1024 {
-                debug_assert!(base.sections.is_empty() && base.chunks.is_empty());
+                debug_assert!(
+                    base.sections.is_empty() && base.chunks.is_empty() && base.wet.is_empty()
+                );
                 let mut blocks = super::mesh::Blocks::default();
                 blocks.placed = base.blocks.placed;
                 blocks.placed_bounds = base.blocks.placed_bounds;
@@ -1078,9 +1084,10 @@ impl Renderer {
 
     fn indexed_page(
         &self,
-        mesh: Mesh<'_>,
+        mut mesh: Mesh<'_>,
         roofs: BTreeMap<String, Range<u32>>,
     ) -> Result<Page, String> {
+        mesh.close_water();
         let bytes = bytemuck::cast_slice(&mesh.vertices);
         let index_bytes = bytemuck::cast_slice(&mesh.indices);
         let poses = bytemuck::cast_slice(&mesh.blocks.poses);
