@@ -50,3 +50,5 @@
 {"op":"click","label":"Frame terrain"}
 {"op":"advance","frames":1}
 {"op":"capture"}
+{"op":"click","label":"Heatmap"}
+{"op":"click","label":"Soil soak"}

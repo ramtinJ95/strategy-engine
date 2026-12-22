@@ -323,6 +323,7 @@ impl Survey {
                 self.moving = true;
                 response.ctx.request_repaint();
             }
+            self.withhold_brush(self.displayed);
             return Ok(None);
         }
         self.poll_valley(renderer, std::time::Duration::ZERO);
@@ -347,10 +348,22 @@ impl Survey {
         )?;
         status.ready &= !self.live.preparing();
         self.status = Some(status);
+        // A held image keeps the view it already shows.
+        self.withhold_brush(camera.or(self.displayed));
         if self.autoplay || !self.ready() {
             response.ctx.request_repaint();
         }
         Ok(camera)
+    }
+
+    /// The brush is drawn on the picture and paints at the requested view's
+    /// centre, so it waits while the picture still shows another view, as
+    /// after an overview jump to terrain that is not loaded yet.
+    fn withhold_brush(&mut self, shown: Option<Camera>) {
+        let requested = self.navigation.camera().target;
+        if shown.is_none_or(|c| c.target != requested) {
+            self.brush = None;
+        }
     }
 
     pub fn held(

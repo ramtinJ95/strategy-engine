@@ -907,17 +907,22 @@ fn pixel(p: [f32; 2], size: [u32; 2]) -> Result<Pos2, String> {
 }
 
 /// The one control of this kind named `label`, shown or clipped. A disabled
-/// control is found but refused, as a player could not use it either.
+/// control is found but refused, as a player could not use it either. While
+/// a popup is open, its options answer first: a name there outranks the same
+/// name anywhere else, such as another dropdown's current choice.
 fn resolve(
     controls: &[Widget],
     labels: &[(String, [f32; 2])],
     label: &str,
     kind: impl Fn(&Widget) -> bool,
 ) -> Result<Widget, String> {
-    let matches: Vec<&Widget> = controls
+    let mut matches: Vec<&Widget> = controls
         .iter()
         .filter(|w| w.names.iter().any(|n| n == label) && kind(w))
         .collect();
+    if matches.iter().any(|w| w.popup) {
+        matches.retain(|w| w.popup);
+    }
     let shown: Vec<&Widget> = matches.iter().copied().filter(|w| w.shown()).collect();
     match (shown.as_slice(), matches.as_slice()) {
         ([one], _) | ([], [one]) if !one.enabled => Err(format!("label is disabled: {label}")),
@@ -941,6 +946,8 @@ struct Widget {
     /// Interaction area clipped to its scroll area and panel.
     rect: Rect,
     enabled: bool,
+    /// In an open popup or menu.
+    popup: bool,
 }
 
 impl Widget {
@@ -962,13 +969,17 @@ fn controls(ctx: &egui::Context, update: Option<egui::accesskit::TreeUpdate>) ->
         return Vec::new();
     };
     // The pass that just ended; egui swapped it out of `this_pass`.
-    let laid_out: std::collections::HashMap<u64, (Rect, bool)> = ctx.viewport(|v| {
+    // Popups and menus are the only foreground layers.
+    let laid_out: std::collections::HashMap<u64, (Rect, bool, bool)> = ctx.viewport(|v| {
         v.prev_pass
             .widgets
             .layers()
             .flat_map(|(_, widgets)| widgets)
             .filter(|w| w.sense.is_focusable() && w.sense.interactive())
-            .map(|w| (w.id.value(), (w.interact_rect, w.enabled)))
+            .map(|w| {
+                let popup = w.layer_id.order == egui::Order::Foreground;
+                (w.id.value(), (w.interact_rect, w.enabled, popup))
+            })
             .collect()
     });
     let text = |node: &egui::accesskit::Node| node.label().or(node.value()).map(str::to_owned);
@@ -1012,13 +1023,14 @@ fn controls(ctx: &egui::Context, update: Option<egui::accesskit::TreeUpdate>) ->
             if names.is_empty() {
                 return None;
             }
-            let (rect, enabled) = *laid_out.get(&id.0)?;
+            let (rect, enabled, popup) = *laid_out.get(&id.0)?;
             Some(Widget {
                 names,
                 role: node.role(),
                 node: *id,
                 rect,
                 enabled,
+                popup,
             })
         })
         .collect()
@@ -1910,6 +1922,12 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 assert_eq!((brush.input.as_str(), brush.radius), ("soak", 30.));
                 let valley = serde_json::to_value(frame.view.valley).unwrap();
                 assert_eq!(valley["draft"]["relief"]["peak"], 12.);
+            }
+            // The open Heatmap popup's Soil soak outranks the brush
+            // dropdown, whose current choice is also Soil soak.
+            53 => {
+                let heatmap = serde_json::to_value(&frame.view.heatmap).unwrap();
+                assert_eq!(heatmap["field"], "soak");
             }
             _ => {}
         }
