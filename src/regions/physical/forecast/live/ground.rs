@@ -1,7 +1,13 @@
 //! Fit a rigid foundation and a short walk on the baked terrain. Neither
 //! the land nor its halo changes when the plot moves or a page reloads.
 use super::{Map, Navigation, Reads, routes};
-use crate::{Site, geometry::Foundation, regions::navigation::Approach, terrain::Field};
+use crate::{
+    Site,
+    geometry::Foundation,
+    regions::navigation::Approach,
+    spatial::{Bounds, Frame, Rect},
+    terrain::Field,
+};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 
 impl Navigation {
@@ -19,7 +25,7 @@ impl Navigation {
             .flat_map(|other| {
                 [
                     Some(other.setback()),
-                    other.high_crown.then(|| other.crown_envelope()),
+                    other.high_crown.then(|| other.crown_envelope().into()),
                 ]
             })
             .flatten()
@@ -57,7 +63,7 @@ impl Map<'_> {
         Field::profile_with(line, 0., self.sim.side / 2, |p| self.height(p))
     }
 
-    fn relief_range(&mut self, plot: crate::spatial::Bounds) -> Result<(f64, f64), String> {
+    fn relief_range(&mut self, plot: Rect) -> Result<(f64, f64), String> {
         // The clipped facets attain their extrema at enclosed lattice
         // samples or at an edge (including each cell's diagonal cut).
         let [a, b, c, d] = plot.corners();
@@ -70,12 +76,38 @@ impl Map<'_> {
         for p in self.surface_line(&[a, b, c, d, a])? {
             include(p.y);
         }
-        for x in a.x.ceil() as i32..=c.x.floor() as i32 {
-            for z in a.y.ceil() as i32..=c.y.floor() as i32 {
-                include(self.height(DVec2::new(x.into(), z.into()))?);
+        let around = plot.bounds();
+        for x in around.min.x.ceil() as i32..=around.max.x.floor() as i32 {
+            for z in around.min.y.ceil() as i32..=around.max.y.floor() as i32 {
+                let at = DVec2::new(x.into(), z.into());
+                if plot.contains(at) {
+                    include(self.height(at)?);
+                }
             }
         }
         Ok((low, high))
+    }
+
+    /// Whether any water lies under a plot at any angle. The water query
+    /// moves an upright square, so a turned plot is walked in metre lanes,
+    /// whose corners reach at most 21 cm past its edge.
+    pub(super) fn wet_plot(&mut self, plot: Rect) -> Result<bool, String> {
+        if plot.frame == Frame::UPRIGHT {
+            let at = plot.center();
+            return (&mut *self).wet(at, at, plot.size());
+        }
+        let Bounds { min, max } = plot.local;
+        let lanes = (max.y - min.y).ceil().max(1.);
+        let half = (max.y - min.y) / lanes * 0.5;
+        let inset = half.min((max.x - min.x) * 0.5);
+        for lane in 0..lanes as u32 {
+            let y = min.y + half * (2. * f64::from(lane) + 1.);
+            let [a, b] = [min.x + inset, max.x - inset].map(|x| plot.frame.world(DVec2::new(x, y)));
+            if (&mut *self).wet(a, b, DVec2::splat(2. * half))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn foundation(&mut self, site: &crate::PlacedSite) -> Result<Foundation, String> {
@@ -83,8 +115,7 @@ impl Map<'_> {
         let mut low = f64::INFINITY;
         let mut high = f64::NEG_INFINITY;
         for &pad in &pads {
-            let at = pad.min.midpoint(pad.max);
-            if (&mut *self).wet(at, at, pad.max - pad.min)? {
+            if self.wet_plot(pad)? {
                 return Err("site footprint would enter the river".into());
             }
             let (a, b) = self.relief_range(pad)?;
@@ -103,7 +134,8 @@ impl Map<'_> {
         let sill = pads
             .iter()
             .filter(|pad| pad.expanded(routes::PATH_RADIUS).contains(door))
-            .map(|pad| (pad.max - door).dot(n).max((pad.min - door).dot(n)))
+            .flat_map(|pad| pad.corners())
+            .map(|corner| (corner - door).dot(n))
             .fold(0., f64::max);
         let mut base = Foundation {
             elevation: level,

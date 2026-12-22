@@ -38,11 +38,15 @@ pub(crate) enum SiteTool {
     Place {
         id: String,
         role: crate::Archetype,
+        /// Line up with the street it comes near, until the player turns it.
+        square: bool,
         repeat: bool,
     },
     Move {
         id: String,
         offset: DVec2,
+        /// It stood square to its street, so it will to the next one.
+        square: bool,
     },
     /// The placed points of a wall line: an end, then its tower.
     Wall {
@@ -53,9 +57,7 @@ pub(crate) enum SiteTool {
         repeat: bool,
     },
     /// Fit a gate into a standing wall.
-    Gate {
-        repeat: bool,
-    },
+    Gate { repeat: bool },
 }
 
 /// The wall or gate under the cursor. The pieces are laid here at once by
@@ -387,16 +389,23 @@ impl Live {
                 role,
                 center,
                 door,
+                turn,
             } => self.cache.worker.navigation()?.new_building(
                 id,
                 seed,
                 *role,
                 (*center).into(),
                 *door,
+                *turn,
             )?,
-            SiteEdit::MoveSite { id, center, door } => {
+            SiteEdit::MoveSite {
+                id,
+                center,
+                door,
+                turn,
+            } => {
                 let mut site = existing(id)?;
-                preview.wings_removed = site.relocate(*center, *door, seed)?;
+                preview.wings_removed = site.relocate(*center, *door, *turn, seed)?;
                 site
             }
             SiteEdit::RefitSite(fit) => {
@@ -1125,6 +1134,7 @@ impl Live {
                     self.roads.tool = Some(SiteTool::Place {
                         id: self.new_site_id(),
                         role,
+                        square: true,
                         repeat: false,
                     });
                 }
@@ -1229,6 +1239,11 @@ impl Cache {
             .find_map(|r| r.chunk.sites.get(id))
             .filter(|s| s.door.is_some() || s.defence())
             .map(|s| s.model.as_ref())
+    }
+
+    /// The turn nearest to `turn` that lines up with the street by `at`.
+    pub(crate) fn squared(&self, at: DVec2, turn: f64) -> Option<f64> {
+        self.worker.navigation().ok()?.squared(at, turn)
     }
 
     pub(crate) fn loaded_site(&self, id: &str) -> Option<&crate::Site> {

@@ -73,7 +73,7 @@ impl Site {
         }
         let model = crate::geometry::Model::build("", self, 0., 0.);
         let (_, leaves) = model.parts().find(|(part, _)| *part == crate::Part::Door)?;
-        let leaves = crate::geometry::Model::footprint(leaves.map(|(shape, _)| shape));
+        let leaves = crate::geometry::Model::extent(leaves.map(|(shape, _)| shape));
         Some(crate::routes::projection(leaves))
     }
 
@@ -85,7 +85,7 @@ impl Site {
         }
         let axis = self.line_axis();
         let across = 1 - axis;
-        let bounds = self.parcel(crate::routes::ROAD_RADIUS);
+        let bounds = self.parcel(crate::routes::ROAD_RADIUS).local;
         let mut cuts = road.windows(2).filter(|p| bounds.cuts(p[0], p[1]));
         let Some(p) = cuts.next() else { return false };
         p[0][axis] == self.center[axis]

@@ -711,12 +711,7 @@ impl Lattice {
             return false;
         }
         let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
-        let cast = Cast {
-            start: flat(a),
-            delta: flat(b - a),
-            half: flat(size * 0.5),
-            limit: 1.,
-        };
+        let cast = Cast::segment(flat(a), flat(b), flat(size));
         self.tiles
             .iter()
             .filter(|t| t.wet && cast.reaches(t.bounds.map(|p| p.with_y(0.))))

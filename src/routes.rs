@@ -1,5 +1,5 @@
 use super::{DVec2, Side, Site, World, terrain::GROUND};
-use crate::spatial::{Bounds, Index};
+use crate::spatial::{Bounds, Frame, Index, Rect};
 use glam::{DVec3, Vec3Swizzles};
 use std::{
     cell::{Cell, OnceCell},
@@ -328,7 +328,7 @@ impl World {
         if site.level.is_none() {
             return Ok(None);
         }
-        let plot = site.parcel(0.);
+        let plot = site.parcel(0.).bounds();
         let outline = projection(site.model.bounds);
         let min = plot.min.min(outline.min);
         let max = plot.max.max(outline.max);
@@ -352,7 +352,7 @@ impl World {
                 return Err(format!("house must clear underside of {id}"));
             }
             // Span::validate already clears the maximum walking height.
-            if !fits(apron) {
+            if !fits(apron.bounds()) {
                 return Err(format!("door apron must fit inside opening of {id}"));
             }
             if blocks(span.links().ground) {
@@ -480,11 +480,48 @@ impl Bounds {
 }
 
 impl Site {
-    pub(crate) fn padded(&self, margin: f64) -> Bounds {
+    /// How the plot stands on the ground. Every footprint, door and yard is
+    /// worked out for the upright plot and turned through this.
+    pub(crate) fn frame(&self) -> Frame {
+        if self.turn == 0. {
+            return Frame::UPRIGHT;
+        }
+        // A quarter turn is exact, so its walls stay on the grid.
+        let quarters = self.turn / 90.;
+        let along = if quarters.fract() == 0. {
+            (0..quarters.rem_euclid(4.) as u8).fold(DVec2::X, |v, _| v.perp())
+        } else {
+            DVec2::from_angle(self.turn.to_radians())
+        };
+        Frame::new(self.center, along)
+    }
+
+    /// The same plot before its turn.
+    pub(crate) fn upright(&self) -> std::borrow::Cow<'_, Site> {
+        if self.turn == 0. {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut plan = self.clone();
+        plan.turn = 0.;
+        std::borrow::Cow::Owned(plan)
+    }
+
+    fn turned(&self, local: Bounds) -> Rect {
+        Rect {
+            frame: self.frame(),
+            local,
+        }
+    }
+
+    pub(crate) fn padded(&self, margin: f64) -> Rect {
+        self.turned(self.upright().upright_padded(margin))
+    }
+
+    fn upright_padded(&self, margin: f64) -> Bounds {
         if self.high_crown {
             return self.trunk().expanded(margin);
         }
-        let mut b = self.parcel(margin);
+        let mut b = self.upright_parcel(margin);
         // Measure clearance for paths, roads and neighbouring sites from
         // the projecting structure rather than the wall behind it.
         let projection = if self.loading_bay() {
@@ -500,7 +537,7 @@ impl Site {
         b
     }
 
-    pub(crate) fn setback(&self) -> Bounds {
+    pub(crate) fn setback(&self) -> Rect {
         self.padded(SETBACK)
     }
 
@@ -522,7 +559,11 @@ pub(super) fn projection([lo, hi]: [DVec3; 2]) -> Bounds {
 }
 
 impl Site {
-    pub(crate) fn parcel(&self, margin: f64) -> Bounds {
+    pub(crate) fn parcel(&self, margin: f64) -> Rect {
+        self.turned(self.upright_parcel(margin))
+    }
+
+    fn upright_parcel(&self, margin: f64) -> Bounds {
         let half = self.size * 0.5 + DVec2::splat(margin);
         Bounds {
             min: self.center - half,
@@ -538,27 +579,27 @@ impl Site {
         ))
     }
 
-    pub(crate) fn door_apron(&self) -> Option<Bounds> {
+    pub(crate) fn door_apron(&self) -> Option<Rect> {
         Some(apron(self.entrance()?))
     }
 
     // The door stands in the middle of the body's front wall, which a
     // side wing moves along the parcel's front.
-    fn door_on(&self, b: Bounds) -> Option<DVec2> {
-        let mid = self.body().center;
-        Some(match self.door? {
+    fn door_on(&self, Rect { frame, local: b }: Rect) -> Option<DVec2> {
+        let mid = self.upright().body().center;
+        Some(frame.world(match self.door? {
             Side::North => DVec2::new(mid.x, b.min.y),
             Side::East => DVec2::new(b.max.x, mid.y),
             Side::South => DVec2::new(mid.x, b.max.y),
             Side::West => DVec2::new(b.min.x, mid.y),
-        })
+        }))
     }
 }
 
 /// The doorstep reserved in front of an entrance line, round end included.
-pub(crate) fn apron((door, start): (DVec2, DVec2)) -> Bounds {
+pub(crate) fn apron((door, start): (DVec2, DVec2)) -> Rect {
     let end = door + (start - door).normalize() * DOOR_LANDING;
-    Bounds::segment(door, end).expanded(PATH_RADIUS)
+    Rect::strip(door, end, 0.).expanded(PATH_RADIUS)
 }
 
 impl crate::Relief {
@@ -635,7 +676,7 @@ impl crate::Relief {
             && self
                 .ungraded(bench, 0.)
                 .iter()
-                .any(|b| b.crowds(site.parcel(2.)))
+                .any(|&b| site.parcel(2.).crowds(b))
     }
 }
 
@@ -680,9 +721,7 @@ impl crate::Terrace {
     pub(crate) fn conflicts(self, site: &Site) -> bool {
         // Keep the entire footprint, doorstep and road end caps on a level.
         let a = site.parcel(2.);
-        self.blocked(0.)
-            .iter()
-            .any(|b| a.min.cmplt(b.max).all() && b.min.cmplt(a.max).all())
+        self.blocked(0.).iter().any(|&b| a.crowds(b))
     }
 }
 
@@ -1273,46 +1312,14 @@ fn round_bends(world: &World, level: &str, points: Vec<DVec2>) -> Vec<DVec2> {
 // Extra corner space lets wider roads turn without clipping a footprint.
 struct Visibility {
     index: Index,
-    bounds: Vec<Bounds>,
-    /// Deck footprints, oriented along their spans.
-    slabs: Vec<Slab>,
+    bounds: Vec<Rect>,
     corners: Vec<DVec2>,
 }
 
-/// A deck's footprint padded by a clearance: a box in the deck's own
-/// frame, so a diagonal deck blocks only the ground it covers.
-#[derive(Clone, Copy)]
-struct Slab {
-    at: DVec2,
-    along: DVec2,
-    local: Bounds,
-}
-
-impl Slab {
-    fn new(deck: &crate::terrain::Deck, pad: f64) -> Self {
-        let span = deck.b - deck.a;
-        Self {
-            at: deck.a,
-            along: span.normalize(),
-            local: Bounds {
-                min: DVec2::new(-pad, -deck.half - pad),
-                max: DVec2::new(span.length() + pad, deck.half + pad),
-            },
-        }
-    }
-
-    fn local(&self, p: DVec2) -> DVec2 {
-        let d = p - self.at;
-        DVec2::new(d.dot(self.along), self.along.perp_dot(d))
-    }
-
-    fn cuts(&self, a: DVec2, b: DVec2) -> bool {
-        self.local.cuts(self.local(a), self.local(b))
-    }
-
-    fn corners(&self) -> [DVec2; 4] {
-        (self.local.corners()).map(|c| self.at + self.along * c.x + self.along.perp() * c.y)
-    }
+/// A deck's footprint padded by a clearance, along the deck, so a diagonal
+/// one blocks only the ground it covers.
+fn slab(deck: &crate::terrain::Deck, pad: f64) -> Rect {
+    Rect::strip(deck.a, deck.b, deck.half).expanded(pad)
 }
 
 impl Visibility {
@@ -1323,15 +1330,15 @@ impl Visibility {
             .flat_map(|s| s.padded(clearance + extra).corners())
             .collect();
         if let Some(t) = world.terrace {
-            bounds.extend(t.blocked(clearance));
+            bounds.extend(t.blocked(clearance).map(Rect::from));
             let [_, _, right, left] = t.blocked(clearance + extra)[1].corners();
             corners.extend([left, right]);
         }
         for (id, r) in world.spans.iter() {
             if level == GROUND {
-                bounds.extend(r.ground_barriers(clearance));
+                bounds.extend(r.ground_barriers(clearance).map(Rect::from));
             } else if level == id {
-                bounds.extend(r.bounds().rim(clearance));
+                bounds.extend(r.bounds().rim(clearance).map(Rect::from));
             } else {
                 continue;
             }
@@ -1357,13 +1364,12 @@ impl Visibility {
             .or(world.streamed_decks.as_ref())
             .into_iter()
             .flat_map(|ds| ds.iter());
-        let mut slabs = Vec::new();
         for deck in decks.filter(|_| level == GROUND) {
-            slabs.push(Slab::new(deck, clearance));
-            corners.extend(Slab::new(deck, clearance + extra).corners());
+            bounds.push(slab(deck, clearance));
+            corners.extend(slab(deck, clearance + extra).corners());
         }
         if let Some((plan, bench)) = world.grading() {
-            bounds.extend(plan.ungraded(bench, clearance));
+            bounds.extend(plan.ungraded(bench, clearance).into_iter().map(Rect::from));
             corners.extend(
                 plan.ungraded(bench, clearance + extra)
                     .iter()
@@ -1371,19 +1377,16 @@ impl Visibility {
             );
         }
         Self {
-            index: Index::new(&bounds),
+            index: Index::new(&bounds.iter().map(|b| b.bounds()).collect::<Vec<_>>()),
             bounds,
-            slabs,
             corners,
         }
     }
 
     fn blocked(&self, a: DVec2, b: DVec2) -> bool {
-        self.slabs.iter().any(|s| s.cuts(a, b))
-            || self
-                .index
-                .candidates(Bounds::segment(a, b))
-                .any(|i| self.bounds[i].cuts(a, b))
+        self.index
+            .candidates(Bounds::segment(a, b))
+            .any(|i| self.bounds[i].cuts(a, b))
     }
 
     fn router(&self, roads: &[&[DVec2]]) -> impl Fn(DVec2) -> Option<(f64, Vec<DVec2>)> {

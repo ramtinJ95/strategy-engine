@@ -4,7 +4,7 @@ use super::{
     controls::{self, Control, Stage},
     egui,
 };
-use crate::viewer::hud::{self, APPLY, BACK, CANCEL, MOVE, ROTATE, UNDO, VACATE};
+use crate::viewer::hud::{self, APPLY, BACK, CANCEL, MOVE, ROTATE, TURN, UNDO, VACATE};
 use crate::{
     Archetype, Side,
     regions::{RefitSite, SiteEdit, view::SiteTool},
@@ -14,6 +14,7 @@ fn refit(
     id: &str,
     previous: Option<&RefitSite>,
     door: Option<Side>,
+    turn: Option<f64>,
     size: Option<[f64; 2]>,
     role: Option<Archetype>,
 ) -> Action {
@@ -21,10 +22,48 @@ fn refit(
         edit: SiteEdit::RefitSite(RefitSite {
             id: id.into(),
             door: door.or_else(|| previous?.door),
+            turn: turn.or_else(|| previous?.turn),
             size: size.or_else(|| previous?.size),
             role: role.or_else(|| previous?.role),
         }),
     }
+}
+
+/// Degrees a building turns at each press.
+pub(super) const STEP: f64 = 15.;
+
+/// How the player turns a building: its door to the next wall, the whole
+/// building to the next step, or to an angle of their own.
+#[derive(Clone, Copy)]
+enum Rotate {
+    Door,
+    Step,
+    To(f64),
+}
+
+impl Rotate {
+    fn from(self, door: Side, turn: f64) -> (Side, f64) {
+        match self {
+            Self::Door => (Side::facing(door.normal().perp()), turn),
+            Self::Step => {
+                let next = ((turn / STEP).floor() + 1.) * STEP;
+                (door, if next >= 180. { next - 360. } else { next })
+            }
+            Self::To(turn) => (door, turn),
+        }
+    }
+}
+
+/// The angle a building stands at, to drag or type.
+fn angle(ui: &mut Ui, turn: f64) -> Option<Rotate> {
+    let mut to = turn;
+    let field = egui::DragValue::new(&mut to)
+        .range(-180. ..=179.)
+        .speed(0.5)
+        .max_decimals(1)
+        .suffix("°");
+    let hint = format!("Turn the building · {} by {}°", TURN.name(), STEP);
+    (ui.add(field).on_hover_text(hint).changed() && to != turn).then_some(Rotate::To(to))
 }
 
 fn refit_controls(ui: &mut Ui, id: &str, staged: Option<&RefitSite>) -> Option<Action> {
@@ -35,7 +74,14 @@ fn refit_controls(ui: &mut Ui, id: &str, staged: Option<&RefitSite>) -> Option<A
             ui.horizontal(|ui| {
                 for z in 4..=6 {
                     if ui.button(format!("{x} × {z}")).clicked() {
-                        action = Some(refit(id, staged, None, Some([x.into(), z.into()]), None));
+                        action = Some(refit(
+                            id,
+                            staged,
+                            None,
+                            None,
+                            Some([x.into(), z.into()]),
+                            None,
+                        ));
                         ui.close();
                     }
                 }
@@ -73,7 +119,7 @@ fn role_menu(
                     .on_hover_text(purpose(role))
                     .clicked()
                 {
-                    action = Some(refit(id, staged, None, None, Some(role)));
+                    action = Some(refit(id, staged, None, None, None, Some(role)));
                     ui.close();
                 }
             }
@@ -108,7 +154,10 @@ impl Survey {
     fn begin_move(&mut self, id: String, offset: glam::DVec2) {
         if self.can_move(&id) {
             self.live.clear_feedback();
-            self.live.roads.tool = Some(SiteTool::Move { id, offset });
+            let square = self.live.cache.loaded_site(&id).is_some_and(|site| {
+                self.live.cache.squared(site.center, site.turn) == Some(site.turn)
+            });
+            self.live.roads.tool = Some(SiteTool::Move { id, offset, square });
         }
     }
 
@@ -174,20 +223,27 @@ impl Survey {
                     self.point_back();
                 }
             } else {
-                let center = self.live.roads.preview.as_ref().and_then(|p| match p.edit {
+                let preview = self.live.roads.preview.as_ref();
+                let center = preview.and_then(|p| match p.edit {
                     SiteEdit::PlaceSite { center, .. } | SiteEdit::MoveSite { center, .. } => {
                         Some(center)
                     }
                     _ => None,
                 });
+                let turn = preview.and_then(|p| Some(p.plan.as_ref()?.turn));
                 if ui
                     .add_enabled(center.is_some(), egui::Button::new(ROTATE.label("Rotate")))
-                    .on_hover_text(ROTATE.label("Turn the door"))
+                    .on_hover_text(ROTATE.label("Door to the next wall"))
                     .on_disabled_hover_text("Point at the site first")
                     .clicked()
                     && let Some(center) = center
                 {
-                    self.live.error = self.aim_site(center, true, false).err();
+                    self.live.error = self.aim_site(center, Some(Rotate::Door), false).err();
+                }
+                if let (Some(center), Some(turn)) = (center, turn)
+                    && let Some(to) = angle(ui, turn)
+                {
+                    self.live.error = self.aim_site(center, Some(to), false).err();
                 }
             }
             if ui
@@ -292,7 +348,7 @@ impl Survey {
         let mut control = None;
         let mut moving = false;
         let mut cancel = false;
-        let mut rotate = false;
+        let mut rotate = None;
         let mut apply = false;
         if self.entrances.iter().any(|name| name == id) {
             let enabled = self.can_move(id);
@@ -333,7 +389,7 @@ impl Survey {
                     if ui
                         .add_enabled(enabled, egui::Button::new("Refit"))
                         .on_hover_text(format!(
-                            "Door side or size · {} rotates the door",
+                            "Door side, angle or size · {} rotates the door",
                             ROTATE.name()
                         ))
                         .clicked()
@@ -385,11 +441,16 @@ impl Survey {
                 }
             } else {
                 let side = staged.and_then(|fit| fit.door).or(site.door);
+                let turn = staged.and_then(|fit| fit.turn).unwrap_or(site.turn);
                 ui.horizontal(|ui| {
-                    rotate = ui
+                    if ui
                         .button(ROTATE.label("Rotate"))
-                        .on_hover_text(ROTATE.label("Turn the door"))
-                        .clicked();
+                        .on_hover_text(ROTATE.label("Door to the next wall"))
+                        .clicked()
+                    {
+                        rotate = Some(Rotate::Door);
+                    }
+                    rotate = angle(ui, turn).or(rotate);
                     for (name, door) in [
                         ("N", Side::North),
                         ("E", Side::East),
@@ -399,12 +460,13 @@ impl Survey {
                         if ui
                             .add_sized(
                                 [36., 32.],
-                                egui::Button::selectable(side == Some(door), name),
+                                egui::Button::selectable(side == Some(door) && turn == 0., name),
                             )
                             .on_hover_text(format!("Face {door:?}  ·  {} rotates", ROTATE.name()))
                             .clicked()
                         {
-                            action = Some(refit(id, staged, Some(door), None, None));
+                            let turn = (turn != 0.).then_some(0.);
+                            action = Some(refit(id, staged, Some(door), turn, None, None));
                         }
                     }
                 });
@@ -438,8 +500,8 @@ impl Survey {
         }
         if cancel {
             self.cancel_site();
-        } else if rotate {
-            self.rotate_selection();
+        } else if let Some(rotate) = rotate {
+            self.rotate_selection(rotate);
         } else if apply {
             self.live.error = self.live.confirm().err();
         } else if moving {
@@ -459,7 +521,9 @@ impl Survey {
             let key = |k: hud::Binding| scene_keys && k.hit(i);
             (
                 key(CANCEL),
-                key(ROTATE),
+                key(TURN)
+                    .then_some(Rotate::Step)
+                    .or(key(ROTATE).then_some(Rotate::Door)),
                 key(MOVE),
                 key(VACATE),
                 key(APPLY),
@@ -556,8 +620,8 @@ impl Survey {
             return;
         }
         if self.live.roads.tool.is_none() {
-            if rotate {
-                self.rotate_selection();
+            if let Some(rotate) = rotate {
+                self.rotate_selection(rotate);
                 response.ctx.request_repaint();
                 return;
             }
@@ -677,45 +741,75 @@ impl Survey {
             self.live.clear_feedback();
             self.live.error = Some(error);
         }
-        if rotate || clicked || dropped {
+        if rotate.is_some() || clicked || dropped {
             response.ctx.request_repaint();
         }
     }
 
-    fn aim_site(&mut self, center: [f64; 2], rotate: bool, commit: bool) -> Result<(), String> {
+    fn aim_site(
+        &mut self,
+        center: [f64; 2],
+        rotate: Option<Rotate>,
+        commit: bool,
+    ) -> Result<(), String> {
         let roads = &self.live.roads;
-        let door = roads.preview.as_ref().and_then(|p| match p.edit {
-            SiteEdit::PlaceSite { door, .. } | SiteEdit::MoveSite { door, .. } => door,
+        let (door, mut turn) = (roads.preview.as_ref())
+            .and_then(|p| match p.edit {
+                SiteEdit::PlaceSite { door, turn, .. } | SiteEdit::MoveSite { door, turn, .. } => {
+                    Some((door, turn))
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        // A new building with no door named faces its street by itself.
+        let street = match roads.tool.as_ref() {
+            Some(SiteTool::Place { square: true, .. }) => door.map(|_| 0.),
+            Some(SiteTool::Move {
+                square: true, id, ..
+            }) => self.live.cache.loaded_site(id).map(|site| site.turn),
             _ => None,
-        });
+        };
+        if let Some(stands) = street {
+            let squared = self.live.cache.squared(center.into(), stands);
+            turn = squared.filter(|&turn| turn != stands);
+        }
         let mut edit = match roads.tool.as_ref().expect("active placement") {
             SiteTool::Place { id, role, .. } => SiteEdit::PlaceSite {
                 id: id.clone(),
                 role: *role,
                 center,
                 door,
+                turn,
             },
             SiteTool::Move { id, .. } => SiteEdit::MoveSite {
                 id: id.clone(),
                 center,
                 door,
+                turn,
             },
             SiteTool::Wall { .. } | SiteTool::Gate { .. } => unreachable!("not a building"),
         };
         self.live
             .execute(Action::PreviewSite { edit: edit.clone() })?;
-        if rotate {
-            let side = self
-                .live
-                .roads
-                .preview
-                .as_ref()
+        if let Some(rotate) = rotate {
+            let roads = &mut self.live.roads;
+            let (side, stands) = (roads.preview.as_ref())
                 .and_then(|p| p.plan.as_ref())
-                .and_then(|site| site.door)
+                .and_then(|site| Some((site.door?, site.turn)))
                 .ok_or("no door to rotate")?;
+            if !matches!(rotate, Rotate::Door)
+                && let Some(SiteTool::Place { square, .. } | SiteTool::Move { square, .. }) =
+                    &mut roads.tool
+            {
+                *square = false;
+            }
             match &mut edit {
-                SiteEdit::PlaceSite { door, .. } | SiteEdit::MoveSite { door, .. } => {
-                    *door = Some(Side::facing(side.normal().perp()));
+                SiteEdit::PlaceSite { door, turn, .. } | SiteEdit::MoveSite { door, turn, .. } => {
+                    let (to, angle) = rotate.from(side, stands);
+                    *door = Some(to);
+                    if turn.is_some() || angle != 0. {
+                        *turn = Some(angle);
+                    }
                 }
                 _ => unreachable!(),
             }
@@ -727,7 +821,7 @@ impl Survey {
         Ok(())
     }
 
-    fn rotate_selection(&mut self) {
+    fn rotate_selection(&mut self, rotate: Rotate) {
         let Some(id) = self.selected.as_ref().filter(|id| self.can_move(id)) else {
             return;
         };
@@ -740,16 +834,21 @@ impl Survey {
                 SiteEdit::RefitSite(fit) => Some(fit),
                 _ => None,
             });
-        let Some(side) = staged
-            .and_then(|fit| fit.door)
-            .or_else(|| self.live.cache.loaded_site(id)?.door)
+        let Some((side, stands)) = (self.live.cache.loaded_site(id))
+            .and_then(|site| Some((site.door?, site.turn)))
+            .map(|(side, stands)| match staged {
+                Some(fit) => (fit.door.unwrap_or(side), fit.turn.unwrap_or(stands)),
+                None => (side, stands),
+            })
         else {
             return;
         };
+        let (door, turn) = rotate.from(side, stands);
         let edit = refit(
             id,
             staged,
-            Some(Side::facing(side.normal().perp())),
+            Some(door).filter(|&d| d != side),
+            Some(turn).filter(|&t| t != stands),
             None,
             None,
         );

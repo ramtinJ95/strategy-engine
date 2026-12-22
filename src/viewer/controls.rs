@@ -50,6 +50,8 @@ pub enum Control {
     ConnectSite { id: String, connected: bool },
     /// Fit a building for another use.
     SetRole { id: String, role: crate::Archetype },
+    /// Turn a standing building to an angle, in degrees clockwise.
+    TurnSite { id: String, turn: f64 },
     /// Lift one roof (or reveal one tunnel), or lower it again with null.
     Cutaway { id: Option<String> },
     /// Centre the shown scene's camera on one loaded site.
@@ -125,6 +127,10 @@ pub(super) enum LayoutEdit {
     Role {
         id: String,
         role: crate::Archetype,
+    },
+    Turn {
+        id: String,
+        turn: f64,
     },
 }
 
@@ -216,6 +222,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             stage.layout(LayoutEdit::Connect { id, connected })?
         }
         Control::SetRole { id, role } => stage.layout(LayoutEdit::Role { id, role })?,
+        Control::TurnSite { id, turn } => stage.layout(LayoutEdit::Turn { id, turn })?,
         Control::Select { id } => {
             if let Some(id) = &id
                 && stage.site(id).is_none()
@@ -378,7 +385,7 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
         (
             "Door",
             site.door
-                .map_or_else(|| "None".into(), |d| format!("{d:?}")),
+                .map_or_else(|| "None".into(), |d| bearing(d, site.turn)),
         ),
     ];
     // Size is the body's, as a refit sets it; the wings add to the parcel.
@@ -415,6 +422,27 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
                 ui.end_row();
             }
         });
+}
+
+/// Where a door faces: its side, or the nearest wind and the compass angle.
+pub(super) fn bearing(door: crate::Side, turn: f64) -> String {
+    if turn == 0. {
+        return format!("{door:?}");
+    }
+    const WINDS: [&str; 8] = [
+        "North",
+        "North-east",
+        "East",
+        "South-east",
+        "South",
+        "South-west",
+        "West",
+        "North-west",
+    ];
+    let n = door.normal();
+    let angle = (n.x.atan2(-n.y).to_degrees() + turn).rem_euclid(360.);
+    let wind = WINDS[(angle / 45.).round() as usize % 8];
+    format!("{wind} · {angle:.0}°")
 }
 
 pub(super) fn kind(site: &Site) -> &'static str {

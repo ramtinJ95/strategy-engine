@@ -829,6 +829,8 @@ impl Driver {
                     (name, Modifiers::CTRL)
                 } else if let Some(name) = key.strip_prefix("Cmd+") {
                     (name, Modifiers::MAC_CMD | Modifiers::COMMAND)
+                } else if let Some(name) = key.strip_prefix("Shift+") {
+                    (name, Modifiers::SHIFT)
                 } else {
                     (key.as_str(), Modifiers::NONE)
                 };

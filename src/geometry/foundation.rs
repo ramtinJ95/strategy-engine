@@ -1,7 +1,7 @@
 //! A level stone plinth on an unmodified slope. The doorway's first
 //! tread runs under the kit sill. The rest descend to the actual path.
 use super::{Model, Part, STONE, Site, Vec3, ground};
-use crate::spatial::Bounds;
+use crate::spatial::{Bounds, Rect};
 #[cfg(feature = "viewer")]
 use glam::Vec3Swizzles;
 use glam::{DVec2, DVec3};
@@ -12,8 +12,11 @@ impl Model {
     /// seating it. Include thin paving but never a moving leaf or rotor.
     /// Merge touching courses into one plinth; detached shoes keep their
     /// own piers rather than closing off the space under a canopy.
-    pub(crate) fn footings(&self, site: &Site) -> Vec<Bounds> {
-        let parcel = site.parcel(0.);
+    pub(crate) fn footings(&self, site: &Site) -> Vec<Rect> {
+        let Rect {
+            frame,
+            local: parcel,
+        } = site.parcel(0.);
         let mut slab = parcel;
         let mut pads: Vec<Bounds> = Vec::new();
         for section in &self.sections {
@@ -24,7 +27,7 @@ impl Model {
                 if self.rotors.iter().any(|r| r.pieces.contains(&i)) {
                     continue;
                 }
-                let extent = Self::footprint(std::iter::once(self.pieces[i].0));
+                let extent = Self::extent_in(frame, std::iter::once(self.pieces[i].0));
                 if extent[0].y > 0.01 {
                     continue;
                 }
@@ -45,7 +48,9 @@ impl Model {
             }
         }
         pads.push(slab);
-        pads
+        (pads.into_iter())
+            .map(|local| Rect { frame, local })
+            .collect()
     }
 }
 
@@ -56,7 +61,7 @@ pub(crate) struct Foundation {
     pub steps: u32,
     pub drop: f64,
     #[serde(skip)]
-    pub pads: Arc<[Bounds]>,
+    pub pads: Arc<[Rect]>,
     pub sill: f64,
 }
 
@@ -75,17 +80,16 @@ impl Foundation {
         self.edge(steps - 1) + (crate::traffic::LOADED_WIDTH * 0.5 - Self::RUN) + 0.01
     }
 
-    pub fn footprints(&self, line: (DVec2, DVec2)) -> impl Iterator<Item = Bounds> + '_ {
+    pub fn footprints(&self, line: (DVec2, DVec2)) -> impl Iterator<Item = Rect> + '_ {
         self.pads
             .iter()
             .copied()
             .chain(std::iter::once(self.stairs(line)))
     }
 
-    pub fn stairs(&self, (door, outside): (DVec2, DVec2)) -> Bounds {
+    pub fn stairs(&self, (door, outside): (DVec2, DVec2)) -> Rect {
         let n = (outside - door).normalize();
-        let side = n.perp() * Self::HALF_WIDTH;
-        Bounds::segment(door - side, door + n * self.edge(self.steps - 1) + side)
+        Rect::strip(door, door + n * self.edge(self.steps - 1), Self::HALF_WIDTH)
     }
 
     fn level(&self, i: u32) -> f64 {
@@ -94,35 +98,27 @@ impl Foundation {
 
     pub fn extend(&self, model: &mut Model, site: &Site) {
         let (door, outside) = site.entrance().expect("building");
-        let n = ground((outside - door).normalize(), 0.);
-        let across = Vec3::Y.cross(n).abs();
         model.section(Part::Floor, |m| {
             let base = self.bottom as f32;
-            let block = |m: &mut Model, at, size: Vec3, top: f32| {
-                m.block(
-                    ground(at, (top + base) * 0.5),
-                    size + Vec3::Y * (top - base),
+            let block = |m: &mut Model, area: Rect, top: f32| {
+                let half = area.size() * 0.5;
+                m.oriented_block(
+                    ground(area.center(), (top + base) * 0.5),
+                    ground(area.frame.turn(DVec2::X * half.x), 0.),
+                    Vec3::Y * ((top - base) * 0.5),
+                    ground(area.frame.turn(DVec2::Y * half.y), 0.),
                     STONE,
                 );
             };
-            for pad in self.pads.iter() {
-                block(
-                    m,
-                    pad.min.midpoint(pad.max),
-                    ground(pad.max - pad.min, 0.),
-                    self.elevation as f32,
-                );
+            for &pad in self.pads.iter() {
+                block(m, pad, self.elevation as f32);
             }
+            let n = (outside - door).normalize();
             let mut from = self.sill;
             for i in 0..self.steps {
                 let to = self.edge(i);
-                let at = door + (outside - door).normalize() * ((from + to) * 0.5);
-                block(
-                    m,
-                    at,
-                    n.abs() * (to - from) as f32 + across * (2. * Self::HALF_WIDTH) as f32,
-                    self.level(i) as f32,
-                );
+                let tread = Rect::strip(door + n * from, door + n * to, Self::HALF_WIDTH);
+                block(m, tread, self.level(i) as f32);
                 from = to;
             }
         });

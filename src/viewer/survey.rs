@@ -164,8 +164,16 @@ impl Stage for Survey {
             LayoutEdit::Role { id, role } => Action::RefitSite(crate::regions::RefitSite {
                 id,
                 door: None,
+                turn: None,
                 size: None,
                 role: Some(role),
+            }),
+            LayoutEdit::Turn { id, turn } => Action::RefitSite(crate::regions::RefitSite {
+                id,
+                door: None,
+                turn: Some(turn),
+                size: None,
+                role: None,
             }),
         })
     }

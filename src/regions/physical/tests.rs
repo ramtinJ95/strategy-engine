@@ -76,6 +76,7 @@ fn moved_roof_is_found_from_across_the_seam_but_not_at_its_old_address() {
             id: "plot4".into(),
             center: house.center.to_array(),
             door: None,
+            turn: None,
         })
         .unwrap();
     world.place("plot4".into(), house).unwrap();
@@ -140,6 +141,7 @@ fn streamed_door_approach_goes_round_the_abutment() {
         id: "plot3".into(),
         center: (at + DVec2::X * 5.).to_array(),
         door: Some(crate::Side::West),
+        turn: None,
     };
     let Update::Preview(p) = prepare(
         Action::PreviewSite { edit },
@@ -174,6 +176,7 @@ fn canopy_feet_on_a_slope_reach_the_ground_beside_the_stairs() {
             role: crate::Archetype::Store,
             center: [112., -48.],
             door: Some(crate::Side::East),
+            turn: None,
         })
         .unwrap();
     // Above the grass but below the shoes: until the foundation followed
@@ -212,6 +215,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         site.center += shift;
         let edit = Action::MoveSite {
             door: None,
+            turn: None,
             id: "plot3".into(),
             center: site.center.to_array(),
         };
@@ -224,6 +228,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         .unwrap();
     let place = |at: DVec2| Action::PlaceSite {
         door: None,
+        turn: None,
         id: "new_bakery".into(),
         role: crate::Archetype::Bakery,
         center: at.to_array(),
@@ -234,6 +239,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
             id: "new_bakery".into(),
             center: (bakery.center - across * 0.4).to_array(),
             door: None,
+            turn: None,
         })
         .unwrap();
     // At this offset a 6 m shell would put the foundation margin off the bench.
@@ -242,6 +248,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
             id: "new_bakery".into(),
             size: Some([side; 2]),
             door: None,
+            turn: None,
             role: None,
         })
     };
@@ -252,6 +259,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         id: "new_bakery".into(),
         size: None,
         door: None,
+        turn: None,
         role: Some(crate::Archetype::Watermill),
     });
     let Ok(Reply::SiteRefitted(fit)) = stream.execute(wheel) else {
@@ -263,6 +271,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
     let mill = &resident.world.sites["plot2"].plan;
     let stay = Action::MoveSite {
         door: None,
+        turn: None,
         id: "plot2".into(),
         center: mill.center.to_array(),
     };
@@ -273,6 +282,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         id: "plot2".into(),
         size: None,
         door: mill.door,
+        turn: None,
         role: None,
     });
     let Ok(Reply::SiteRefitted(fit)) = stream.execute(door) else {
@@ -285,6 +295,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         let center = (mill.center + DVec2::from(shift)).to_array();
         let edit = Action::MoveSite {
             door: None,
+            turn: None,
             id: "plot2".into(),
             center,
         };

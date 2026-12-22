@@ -1141,7 +1141,7 @@ impl Recipe {
                     if let Some(field) = &world.relief
                         && (field.bench.is_some_and(|b| {
                             b.parcels()
-                                .any(|p| p.bounds().expanded(3.).overlaps(site.setback()))
+                                .any(|p| site.setback().overlaps(p.bounds().expanded(3.)))
                         }) || !site.on_slope(prop, &field.grid, |p| field.height(p)))
                     {
                         return false;

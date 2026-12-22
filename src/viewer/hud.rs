@@ -11,6 +11,7 @@ pub(super) struct Binding {
     key: Key,
     alternate: Option<Key>,
     command: bool,
+    shift: bool,
 }
 
 impl Binding {
@@ -19,6 +20,7 @@ impl Binding {
             key,
             alternate: None,
             command: false,
+            shift: false,
         }
     }
 
@@ -29,6 +31,7 @@ impl Binding {
     pub fn hit(self, i: &egui::InputState) -> bool {
         (pressed_once(i, self.key) || self.alternate.is_some_and(|k| pressed_once(i, k)))
             && (!self.command || (i.modifiers.ctrl || i.modifiers.command) && !i.modifiers.shift)
+            && (!self.shift || i.modifiers.shift)
     }
 
     pub fn name(self) -> String {
@@ -43,6 +46,8 @@ impl Binding {
                 "Ctrl"
             };
             format!("{modifier}+{key}")
+        } else if self.shift {
+            format!("Shift+{key}")
         } else {
             key.into()
         }
@@ -56,6 +61,11 @@ impl Binding {
 pub(super) const REPEAT: (&str, egui::Modifiers) = ("Shift", egui::Modifiers::SHIFT);
 pub(super) const CANCEL: Binding = Binding::new(Key::Escape);
 pub(super) const ROTATE: Binding = Binding::new(Key::R);
+/// Held with shift, the whole building turns by a step.
+pub(super) const TURN: Binding = Binding {
+    shift: true,
+    ..ROTATE
+};
 pub(super) const MOVE: Binding = Binding::new(Key::M);
 pub(super) const VACATE: Binding = Binding {
     alternate: Some(Key::Backspace),

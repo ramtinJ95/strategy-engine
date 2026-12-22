@@ -811,7 +811,7 @@ impl BuildingKit {
 /// parcel grows out on that side by the wing's depth.
 fn joined(site: &Site, wing: Wing, n: DVec2) -> Site {
     let mut grown = site.clone();
-    grown.center += n * f64::from(wing.depth() * 0.5);
+    grown.center += site.frame().turn(n * f64::from(wing.depth() * 0.5));
     grown.size += n.abs() * f64::from(wing.depth());
     let c = grown.construction.as_mut().expect("a fitted building");
     let wings: Vec<_> = c.wings.iter().copied().chain([wing]).collect();

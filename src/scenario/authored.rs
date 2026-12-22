@@ -289,7 +289,10 @@ impl AuthoredBounds {
         }
         // Check full authored parcels, even when only a trunk blocks travel.
         // Span envelopes include the oriented deck, banks and stair flight.
-        if !world.sites.values().all(|site| covers(site.parcel(0.)))
+        if !world
+            .sites
+            .values()
+            .all(|site| covers(site.parcel(0.).bounds()))
             || !world
                 .spans
                 .values()

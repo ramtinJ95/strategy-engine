@@ -187,7 +187,9 @@ impl Change {
 pub struct RefitSite {
     pub id: String,
     pub door: Option<crate::Side>,
-    /// Width (X) and depth (Z) in metres, 4..6 each.
+    /// Degrees the whole building stands turned, -180..180.
+    pub turn: Option<f64>,
+    /// Width (X) and depth (Z) in metres before its turn, 4..6 each.
     pub size: Option<[f64; 2]>,
     /// Fit a different shell; supply and production remain assigned by site ID.
     pub role: Option<crate::Archetype>,
@@ -197,6 +199,8 @@ pub struct RefitSite {
 pub struct RefittedSite {
     pub id: String,
     pub door: crate::Side,
+    #[serde(skip_serializing_if = "crate::upright")]
+    pub turn: f64,
     pub size: [f64; 2],
     pub shell: crate::Archetype,
     pub production_changed: bool,
@@ -219,11 +223,13 @@ pub enum SiteEdit {
         role: crate::Archetype,
         center: [f64; 2],
         door: Option<crate::Side>,
+        turn: Option<f64>,
     },
     MoveSite {
         id: String,
         center: [f64; 2],
         door: Option<crate::Side>,
+        turn: Option<f64>,
     },
     RefitSite(RefitSite),
     ConnectSite {
@@ -251,13 +257,25 @@ impl From<SiteEdit> for Action {
                 role,
                 center,
                 door,
+                turn,
             } => Self::PlaceSite {
                 id,
                 role,
                 center,
                 door,
+                turn,
             },
-            SiteEdit::MoveSite { id, center, door } => Self::MoveSite { id, center, door },
+            SiteEdit::MoveSite {
+                id,
+                center,
+                door,
+                turn,
+            } => Self::MoveSite {
+                id,
+                center,
+                door,
+                turn,
+            },
             SiteEdit::RefitSite(change) => Self::RefitSite(change),
             SiteEdit::ConnectSite { id, connected } => Self::ConnectSite { id, connected },
         }
@@ -268,7 +286,8 @@ impl From<SiteEdit> for Action {
 pub struct SitePreview {
     pub edit: SiteEdit,
     pub plan: Option<Site>,
-    pub reserved: Option<[DVec2; 2]>,
+    /// The corners of the plot with its setback, in order round it.
+    pub reserved: Option<[DVec2; 4]>,
     pub path: Vec<DVec2>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) foundation: Option<crate::geometry::Foundation>,
@@ -414,22 +433,26 @@ pub enum Action {
     PreviewSite {
         edit: SiteEdit,
     },
-    /// Fit a new 5 m building. Without a door override it faces the closest road.
+    /// Fit a new 5 m building. Without a door or turn it faces the closest
+    /// road squarely; a door alone faces its side of the grid.
     PlaceSite {
         id: String,
         role: crate::Archetype,
         center: [f64; 2],
         door: Option<crate::Side>,
+        turn: Option<f64>,
     },
     VacateSite {
         id: String,
     },
     RefitSite(RefitSite),
-    /// Move an idle building; the new centre owns its entire assembly.
+    /// Move an idle building; the new centre owns its entire assembly. It
+    /// keeps the door and turn it is not given.
     MoveSite {
         id: String,
         center: [f64; 2],
         door: Option<crate::Side>,
+        turn: Option<f64>,
     },
     /// Take up a building's path to the road, or lay it again. The building
     /// stays; nothing can be delivered to a disconnected door.
@@ -604,18 +627,26 @@ impl Action {
                 role,
                 center,
                 door,
+                turn,
             } => Self::PlaceSite {
                 id: id.clone(),
                 role: *role,
                 center: *center,
                 door: *door,
+                turn: *turn,
             },
             Self::VacateSite { id } => Self::VacateSite { id: id.clone() },
             Self::RefitSite(edit) => Self::RefitSite(edit.clone()),
-            Self::MoveSite { id, center, door } => Self::MoveSite {
+            Self::MoveSite {
+                id,
+                center,
+                door,
+                turn,
+            } => Self::MoveSite {
                 id: id.clone(),
                 center: *center,
                 door: *door,
+                turn: *turn,
             },
             Self::Road {
                 id,
@@ -1434,6 +1465,7 @@ impl Cache {
                     ),
                     SiteChange::Refit {
                         door,
+                        turn,
                         size,
                         shell,
                         wings_removed,
@@ -1442,6 +1474,7 @@ impl Cache {
                         Reply::SiteRefitted(RefittedSite {
                             id,
                             door,
+                            turn,
                             size,
                             shell,
                             production_changed: false,

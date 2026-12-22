@@ -34,6 +34,7 @@ const APPROACH: f64 = 16.;
 pub(in crate::regions) enum SiteChange {
     Refit {
         door: crate::Side,
+        turn: f64,
         size: [f64; 2],
         shell: crate::Archetype,
         /// The walls whose wings the refit took off.
@@ -185,7 +186,7 @@ impl Map<'_> {
         let key = owner(side, center);
         let bench = self.nav.bench;
         let natural = relief.conflicts(plan, bench);
-        if !natural && (&mut *self).wet(center, center, plan.size)? {
+        if !natural && self.wet_plot(plan.parcel(0.))? {
             return Err("site footprint would enter the river".into());
         }
         // Graded plots keep to one level of the plan by its own rule.
@@ -885,6 +886,7 @@ fn prepare_layout(
             role,
             center,
             door,
+            turn,
         } => {
             crate::validate_id(id)?;
             let at = DVec2::from(*center);
@@ -897,7 +899,7 @@ fn prepare_layout(
             if nav.paths.len() >= 16 {
                 return Err("at most 16 streamed buildings".into());
             }
-            let site = nav.new_building(id, recipe.seed, *role, at, *door)?;
+            let site = nav.new_building(id, recipe.seed, *role, at, *door, *turn)?;
             let plot = stage.building(sim, store, id, site, None, true)?;
             (id.clone(), owner(sim.side, at), plot)
         }
@@ -936,9 +938,12 @@ fn prepare_layout(
                     .1
                     .plan
                     .clone();
-                if let Action::MoveSite { center, door, .. } = &action {
+                if let Action::MoveSite {
+                    center, door, turn, ..
+                } = &action
+                {
                     check_point(sim.side, (*center).into())?;
-                    wings_removed = plan.relocate(*center, *door, recipe.seed)?;
+                    wings_removed = plan.relocate(*center, *door, *turn, recipe.seed)?;
                 } else if let Action::RefitSite(edit) = &action {
                     wings_removed = edit.apply(&mut plan, recipe.seed)?;
                 } else if let Action::ConnectSite { connected, .. } = action {
@@ -1065,8 +1070,7 @@ impl SitePreview {
     }
 
     pub(in crate::regions) fn fit(&mut self, site: crate::Site) {
-        let b = site.setback();
-        self.reserved = Some([b.min, b.max]);
+        self.reserved = Some(site.setback().corners());
         self.plan = Some(site);
     }
 }
@@ -1076,12 +1080,16 @@ impl crate::Site {
         &mut self,
         center: [f64; 2],
         door: Option<crate::Side>,
+        turn: Option<f64>,
         seed: u32,
     ) -> Result<Vec<crate::Side>, String> {
-        let removed = if door.is_some() && self.door != door {
+        let door = door.filter(|&d| self.door != Some(d));
+        let turn = turn.filter(|&t| self.turn != t);
+        let removed = if door.is_some() || turn.is_some() {
             RefitSite {
                 id: String::new(),
                 door,
+                turn,
                 role: None,
                 size: None,
             }
@@ -1106,12 +1114,16 @@ impl RefitSite {
         site: &mut crate::Site,
         seed: u32,
     ) -> Result<Vec<crate::Side>, String> {
-        if self.door.is_none() && self.size.is_none() && self.role.is_none() {
-            return Err("choose a door side, size or shell".into());
+        if self.door.is_none() && self.turn.is_none() && self.size.is_none() && self.role.is_none()
+        {
+            return Err("choose a door side, turn, size or shell".into());
         }
         let old = std::mem::replace(site, site.body().into_owned());
         if let Some(side) = self.door {
             site.door = Some(side);
+        }
+        if let Some(turn) = self.turn {
+            site.turn = turn;
         }
         if let Some(size) = self.size {
             if !size.iter().all(|v| (4.0..=MAX_PARCEL).contains(v)) {
@@ -1152,6 +1164,27 @@ fn fit_shell(site: &mut crate::Site, role: crate::Archetype, seed: u32) -> Resul
 }
 
 impl Navigation {
+    /// How the street nearest to `at` runs, as the least turn from the grid
+    /// that lines a building up with it, and the way to it.
+    fn street(&self, at: DVec2) -> Option<(f64, DVec2)> {
+        (self.roads().flat_map(|(_, road)| road.windows(2)))
+            .filter(|leg| leg[0] != leg[1])
+            .map(|leg| (leg[1] - leg[0], routes::closest(at, leg) - at))
+            .min_by(|(_, a), (_, b)| a.length().total_cmp(&b.length()))
+            .map(|(along, to)| {
+                let turn = within(along.to_angle().to_degrees(), 90.);
+                (within((turn * 10.).round() / 10., 90.), to)
+            })
+    }
+
+    /// The turn nearest to `turn` that stands square to the street a door
+    /// at `at` can reach, if there is one.
+    pub(in crate::regions) fn squared(&self, at: DVec2, turn: f64) -> Option<f64> {
+        const REACH: f64 = 16.;
+        let (street, _) = self.street(at).filter(|(_, to)| to.length() <= REACH)?;
+        Some(within(turn + within(street - turn, 90.), 360.))
+    }
+
     pub(in crate::regions) fn new_building(
         &self,
         id: &str,
@@ -1159,18 +1192,17 @@ impl Navigation {
         role: crate::Archetype,
         at: DVec2,
         facing: Option<crate::Side>,
+        turn: Option<f64>,
     ) -> Result<crate::Site, String> {
         use crate::Side;
         // Roll once per identity: a hovering shell must not change style each metre.
         let seed = id.bytes().fold(seed, |seed, byte| {
             seed.wrapping_mul(16_777_619) ^ u32::from(byte)
         });
-        let nearest = self
-            .roads()
-            .map(|(_, road)| routes::closest(at, road))
-            .min_by(|a, b| at.distance(*a).total_cmp(&at.distance(*b)))
-            .ok_or("place a road first")?;
-        let d = nearest - at;
+        let (street, to) = self.street(at).ok_or("place a road first")?;
+        // A door named alone faces its side of the grid.
+        let turn = turn.unwrap_or(if facing.is_none() { street } else { 0. });
+        let d = DVec2::from_angle(-turn.to_radians()).rotate(to);
         let door = if d.x.abs() >= d.y.abs() {
             if d.x < 0. { Side::West } else { Side::East }
         } else if d.y < 0. {
@@ -1179,11 +1211,17 @@ impl Navigation {
             Side::South
         };
         let mut site = crate::Site::new(at.to_array(), [5., 5.], Some(facing.unwrap_or(door)));
+        site.turn = turn;
         site.door_angle = Some(90.);
         fit_shell(&mut site, role, seed)?;
         crate::validate_site(&site)?;
         Ok(site)
     }
+}
+
+/// An angle in degrees brought within half of `span` to either side of none.
+fn within(angle: f64, span: f64) -> f64 {
+    (angle + span * 0.5).rem_euclid(span) - span * 0.5
 }
 
 /// The delivery was planned for what each of its buildings does now.
@@ -1276,6 +1314,7 @@ fn prepare_edit(
             };
             Some(SiteChange::Refit {
                 door: site.door.expect("building"),
+                turn: site.turn,
                 // The body's size, as the refit sets it.
                 size: site.body().size.to_array(),
                 shell: site.role(),
