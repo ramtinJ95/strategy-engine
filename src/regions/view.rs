@@ -264,11 +264,14 @@ impl Live {
         all.into_iter()
     }
 
-    /// Every gate, in the order the View drawer numbers them.
-    pub fn gate_centers(&self) -> impl Iterator<Item = DVec2> {
+    /// Every gate and where it stands, loaded or not.
+    pub fn gates(&self) -> impl Iterator<Item = (&str, DVec2)> {
         let nav = self.cache.worker.navigation.as_deref();
-        nav.into_iter()
-            .flat_map(|nav| nav.gates.values().map(|gate| gate.center))
+        nav.into_iter().flat_map(|nav| {
+            nav.gates
+                .iter()
+                .map(|(id, gate)| (id.as_str(), gate.center))
+        })
     }
 
     pub fn snap(&self, at: DVec2) -> DVec2 {

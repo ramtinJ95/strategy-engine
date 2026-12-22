@@ -33,29 +33,24 @@ impl Survey {
     /// Every named building, gate and bridge, one-of-a-kind places first.
     pub(super) fn places(&self) -> Vec<Place> {
         let cache = &self.live.cache;
-        let mut places: Vec<_> = (self.live.buildings())
-            .map(|(id, at)| Place {
+        let buildings = self.live.buildings().map(|(id, at)| (id, at, 32.));
+        let gates = self.live.gates().map(|(id, at)| (id, at, 40.));
+        let mut places: Vec<_> = (buildings.chain(gates))
+            .map(|(id, at, span)| Place {
                 name: self.site_name(id),
                 at: at.as_vec2(),
-                span: 32.,
+                span,
             })
             .collect();
-        let mut numbered = |kind: &str, found: Vec<(Vec2, f32)>| {
-            let many = found.len() > 1;
-            for (i, (at, span)) in found.into_iter().enumerate() {
-                let name = if many {
-                    format!("{kind} {}", i + 1)
-                } else {
-                    kind.to_owned()
-                };
-                places.push(Place { name, at, span });
-            }
-        };
-        let gates = self.live.gate_centers().map(|at| (at.as_vec2(), 40.));
-        numbered("Gate", gates.collect());
-        let decks = cache.decks().iter();
-        let decks = decks.map(|d| (d.a.midpoint(d.b).as_vec2(), 24. + d.len() as f32));
-        numbered("Bridge", decks.collect());
+        let decks = cache.decks();
+        places.extend(decks.iter().enumerate().map(|(i, d)| Place {
+            name: match decks.len() {
+                1 => "Bridge".into(),
+                _ => format!("Bridge {}", i + 1),
+            },
+            at: d.a.midpoint(d.b).as_vec2(),
+            span: 24. + d.len() as f32,
+        }));
         places.sort_by_key(Place::numbered);
         places
     }
