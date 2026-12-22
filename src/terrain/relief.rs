@@ -1347,7 +1347,7 @@ impl World {
             }
         }
         for site in self.sites.values_mut() {
-            site.seat(&terrain.grid);
+            site.seat(|p| terrain.grid.water_within(p));
         }
         self.relief = Some(terrain);
         self.hydrology = hydrology;

@@ -47,6 +47,8 @@ struct Facade<'a> {
     plaster: Paint,
     center: Panel,
     flanks: Bay,
+    /// Spans along the wall, from its centre, that joined wings cover.
+    joins: &'a [[f32; 2]],
 }
 
 pub(super) struct RoofFrame {
@@ -96,6 +98,17 @@ fn body_roof(site: &Site, kit: &BuildingKit, c: Vec3, front: Vec3, plaster: Pain
 
 pub(super) fn bays(length: f32) -> u32 {
     ((length / 2.).round() as u32).clamp(1, 11) | 1
+}
+
+/// Whether bay `i` of `count` along a wall of `length` keeps clear of
+/// every span a joined wing covers. A wing that covers or cuts a bay
+/// leaves it solid wall: no opening, frame or bracket shows at the join
+/// outside or inside the wing.
+pub(super) fn clear(joins: &[[f32; 2]], i: u32, count: u32, length: f32) -> bool {
+    let bay = length / count as f32;
+    let lo = i as f32 * bay - length * 0.5;
+    let hi = lo + bay;
+    joins.iter().all(|&[a, b]| b <= lo + 1e-3 || a >= hi - 1e-3)
 }
 
 impl Site {
@@ -191,6 +204,7 @@ impl Model {
             for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                 let (length, across) = if n.x == 0. { (w, d) } else { (d, w) };
                 let entrance = n.dot(front) > 0.;
+                let joins: Vec<_> = wings.iter().filter_map(|wing| wing.join(n)).collect();
                 let line = if fitted && entrance {
                     entry
                 } else {
@@ -221,13 +235,14 @@ impl Model {
                         plaster,
                         center,
                         flanks,
+                        joins: &joins,
                     },
                 );
                 if site.workshop() {
                     m.stone_plinth(n, length, across, entrance.then_some(opening));
                 }
                 if wheel_end.is_some() || site.loading_bay() {
-                    m.loft_bays(n, length, across, site);
+                    m.loft_bays(n, length, across, site, &joins);
                 }
             }
             if let Some((rotor, end)) = site.rotor() {
@@ -459,6 +474,7 @@ impl Model {
             plaster,
             center,
             flanks,
+            joins,
         } = style;
         let timber = kit.frame.paint();
         let t = UP.cross(n);
@@ -496,10 +512,13 @@ impl Model {
                 break;
             }
             let mid = post + t * (bay * 0.5);
-            let panel = if i == count / 2 {
-                center
-            } else {
-                Panel::Bay(flanks)
+            let panel = match (i == count / 2, clear(joins, i, count, length)) {
+                (true, true) => center,
+                (false, true) => Panel::Bay(flanks),
+                (middle, false) => {
+                    debug_assert!(!middle || matches!(center, Panel::Bay(_)), "wing at a door");
+                    Panel::Bay(Bay::Solid)
+                }
             };
             let (width, bottom, top, part) = match panel {
                 Panel::Entrance(width) => (width, FLOOR, kit.door.head, kit.door.part.as_str()),

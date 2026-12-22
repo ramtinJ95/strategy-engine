@@ -57,6 +57,8 @@ pub(super) fn halo(recipe: Recipe) -> i32 {
 pub(super) struct Header {
     pub recipe: Recipe,
     pub bounds: [f32; 2],
+    /// The longest side of any baked plot, and at least a pass plot's.
+    pub plot: f32,
     /// Every baked road keeps its kind: plain graded strips or native ribbons.
     pub roads: Vec<crate::Road>,
     /// The IDs of `roads`, in order: the recipe's own roads and the bake
@@ -598,12 +600,22 @@ impl Store {
             _ if Recipe::bake_only(recipe.side) => None,
             _ => recipe.hydrology.map(|h| (recipe.highland_relief(), h)),
         };
+        // Packages baked before plots grew wings hold none longer than 5 m.
+        let longest: Option<f64> = db.query_row(
+            "SELECT max(side) FROM (SELECT max(json_extract(plan, '$.size[0]'),
+                                               json_extract(plan, '$.size[1]')) AS side
+                                    FROM sites)",
+            [],
+            |r| r.get(0),
+        )?;
+        let plot = longest.unwrap_or(0.).max(5.);
         let header = Header {
             scene,
             land,
             races,
             recipe,
             bounds: [floor, ceiling],
+            plot: plot as f32,
             roads,
             road_ids,
             paths: serde_json::from_str(&paths)?,
@@ -632,7 +644,11 @@ impl Store {
             size: [1024; 2],
             ..Default::default()
         };
-        let noon = widest.region_reach(header.bounds, crate::environment::Light::NOON.direction);
+        let noon = widest.region_reach(
+            header.bounds,
+            header.plot,
+            crate::environment::Light::NOON.direction,
+        );
         if noon[0].max(noon[1]).max_element() > super::PREFETCH_LIMIT {
             return Err("region height range exceeds survey prefetch at maximum span".into());
         }
@@ -701,6 +717,34 @@ impl Store {
         Ok(plan)
     }
 
+    /// Build a site on its region's `grid`. A rotor whose lowest point
+    /// lies beyond that window stands on the water of the region that owns
+    /// the point, as it does in the resident world.
+    pub(super) fn assemble(
+        &self,
+        id: &str,
+        plan: Site,
+        elevation: f32,
+        grid: &Lattice,
+    ) -> Result<PlacedSite> {
+        let mut site = PlacedSite::assemble(id, plan, elevation, Some(grid));
+        let mut beyond = Vec::new();
+        for p in site.model.rotors.iter().map(|r| r.bottom()) {
+            if grid.water_within(p).is_none() && super::check_point(self.side, p).is_ok() {
+                beyond.push((p, self.grid(owner(self.side, p))?));
+            }
+        }
+        if !beyond.is_empty() {
+            site.seat(|p| {
+                grid.water_within(p).or_else(|| {
+                    let (_, owner) = beyond.iter().find(|(q, _)| *q == p)?;
+                    owner.water_within(p)
+                })
+            });
+        }
+        Ok(site)
+    }
+
     pub fn load(&self, coord: Key) -> Result<Chunk> {
         let grid = self.grid(coord)?;
         let mut sites = BTreeMap::new();
@@ -710,7 +754,7 @@ impl Store {
             } else {
                 grid.height(plan.center) as f32
             };
-            let placed = PlacedSite::assemble(&id, plan, y, Some(&grid));
+            let placed = self.assemble(&id, plan, y, &grid)?;
             sites.insert(id, placed);
             Ok(())
         })?;

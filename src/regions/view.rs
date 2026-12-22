@@ -476,7 +476,7 @@ impl Cache {
         // receiver or a low sun can extend the shadow footprint. Trim
         // speculative prefetch, never coverage or the two-ring limit.
         let sun = self.environment.sample(false).light.direction;
-        let area = super::Area::view(camera, self.window.bounds, sun)?;
+        let area = super::Area::view(camera, &self.window, sun)?;
         let limit = super::Area::around(at, [DVec2::splat(f64::from(super::PREFETCH_LIMIT)); 2]);
         let prefetch = area.grow(8.).within(limit);
         let mut pins = self.pin_keys(self.delivery().map_or_else(Vec::new, Traffic::actor_pins))?;

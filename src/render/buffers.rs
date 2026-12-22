@@ -33,6 +33,9 @@ pub(crate) struct Page {
     pub(super) blocks: Option<Box<BlockBatch>>,
     pub(super) count: u32,
     pub(super) chunks: Vec<Chunk>,
+    /// The water surface's indices, which the camera draws in its own
+    /// pass after every solid surface. Empty without water.
+    pub(super) water_run: Range<u32>,
     pub(super) kind: Kind,
     #[cfg(any(test, feature = "viewer"))]
     water: Water,
@@ -682,8 +685,11 @@ fn daylight_emission_uses_the_low_byte_on_a_moving_quad() {
     let lit = draw(131, 0);
     assert!(lit[red] > 180);
     assert!(lit == draw(131, 4), "moving bit suppressed emission");
-    // Night mist lifts even a black quad, so compare with the still one.
-    assert!(draw(0, 4) == draw(0, 0), "moving bit alone emitted");
+    // Night mist lifts even a black quad, so compare with the still one,
+    // and keep a quad that never emits well below the lit one.
+    let dark = draw(0, 0);
+    assert!(dark[red] < lit[red] / 2, "{} vs {}", dark[red], lit[red]);
+    assert!(draw(0, 4) == dark, "moving bit alone emitted");
 }
 
 impl super::Emission {
@@ -1050,6 +1056,7 @@ impl Renderer {
                     usage: gpu::BufferUsages::VERTEX,
                 }),
             chunks: stand.chunks,
+            water_run: 0..0,
             kind: Kind::Trees {
                 fir,
                 max_radius: stand
@@ -1150,6 +1157,7 @@ impl Renderer {
             #[cfg(any(test, feature = "viewer"))]
             water,
             count: mesh.indices.len() as u32,
+            water_run: mesh.water,
             chunks: mesh.chunks,
             kind: Kind::Indexed {
                 buildings: mesh.buildings,

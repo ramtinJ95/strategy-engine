@@ -80,6 +80,37 @@ pub(super) fn ranges(
     });
 }
 
+/// The chunks before, inside and after `run`, for chunks in index order.
+pub(super) fn around<'c>(chunks: &'c [Chunk], run: &Range<u32>) -> [&'c [Chunk]; 3] {
+    let start = chunks.partition_point(|c| c.range.start < run.start);
+    let end = chunks.partition_point(|c| c.range.start < run.end);
+    [&chunks[..start], &chunks[start..end], &chunks[end..]]
+}
+
+/// Like [`ranges`] for a page without building shells, leaving out the
+/// run `skip` that another pass draws.
+pub(super) fn ranges_without(
+    chunks: &[Chunk],
+    count: u32,
+    skip: &Range<u32>,
+    matrix: Mat4,
+    hidden: Option<&Range<u32>>,
+    mut emit: impl FnMut(Range<u32>),
+) {
+    let [before, _, after] = around(chunks, skip);
+    for (chunks, span) in [(before, 0..skip.start), (after, skip.end..count)] {
+        runs(chunks, span, matrix, 1, |range| {
+            without_roof(range, hidden, &mut emit);
+        });
+    }
+}
+
+/// Whether any chunk of `run` can be in view. Unchunked, it always can.
+pub(super) fn any_in_view(chunks: &[Chunk], run: &Range<u32>, matrix: Mat4) -> bool {
+    let [_, inside, _] = around(chunks, run);
+    !run.is_empty() && (inside.is_empty() || inside.iter().any(|c| !c.outside(matrix)))
+}
+
 /// Visible runs of `span`, whose chunks tile it in order.
 pub(super) fn runs(
     chunks: &[Chunk],
