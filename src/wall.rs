@@ -73,15 +73,17 @@ impl Site {
         }
     }
 
-    /// Ground where closed leaves physically stand, from the leaf geometry.
-    pub(crate) fn closed_leaves(&self) -> Option<crate::spatial::Bounds> {
-        if !self.gate_closed() {
-            return None;
+    /// The ground of this piece where nobody gets through its passage: its
+    /// closed leaves, from their geometry, or what its damage left standing
+    /// and lying there.
+    pub(crate) fn shut_ground(&self) -> Vec<crate::spatial::Bounds> {
+        let mut shut = self.wreckage().unwrap_or_default();
+        if self.gate_closed() {
+            let model = crate::geometry::Model::build("", self, 0., 0.);
+            let leaves = crate::geometry::Model::footprint(model.leaves());
+            shut.push(crate::routes::projection(leaves));
         }
-        let model = crate::geometry::Model::build("", self, 0., 0.);
-        let (_, leaves) = model.parts().find(|(part, _)| *part == crate::Part::Door)?;
-        let leaves = crate::geometry::Model::footprint(leaves.map(|(shape, _)| shape));
-        Some(crate::routes::projection(leaves))
+        shut
     }
 
     // One straight stretch must cross the whole reservation, so no bend can
@@ -461,6 +463,23 @@ impl World {
         let mut free = (1..).map(|n| format!("{wall}-gate{n}"));
         let mut fitted = None;
         let mut pieces = lay(&kit, top, wall, &points, &openings)?;
+        // Damage stays with the plot it was done to.
+        let mut damaged: Vec<&Site> = (ids.iter())
+            .map(|id| &self.sites[id].plan)
+            .filter(|old| !old.broken.is_empty())
+            .collect();
+        for (_, site) in &mut pieces {
+            damaged.retain(|old| {
+                let same = (old.center, old.size) == (site.center, site.size);
+                if same {
+                    site.broken.clone_from(&old.broken);
+                }
+                !same
+            });
+        }
+        if !damaged.is_empty() {
+            return Err("a broken piece cannot be laid again: take it down first".into());
+        }
         for (name, site) in &mut pieces {
             if !site.gate() {
                 continue;

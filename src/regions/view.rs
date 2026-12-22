@@ -141,6 +141,9 @@ pub(crate) struct Roads {
     pub road_preview: Option<RoadAim>,
     /// The latest wall edit: pieces laid or re-laid, and pieces taken down.
     pub last_wall: Option<WallChange>,
+    /// The part the last edit broke, and what came down with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_break: Option<super::Broken>,
     pub wall_preview: Option<WallAim>,
     pub undo_depth: usize,
     pub undone: Option<String>,
@@ -341,6 +344,7 @@ impl Live {
         self.roads.width_preview = None;
         self.roads.last_link = None;
         self.roads.last_wall = None;
+        self.roads.last_break = None;
         self.roads.wall_preview = None;
         self.roads.undone = None;
         self.roads.toast_start = None;
@@ -879,7 +883,8 @@ impl Live {
             | Action::GateClosure { .. }
             | Action::Wall { .. }
             | Action::FitOpening { .. }
-            | Action::RemoveBarrier { .. } => {
+            | Action::RemoveBarrier { .. }
+            | Action::Break { .. } => {
                 self.pending = Some(self.cache.request_live(action)?);
                 self.clear_feedback();
             }
@@ -1145,6 +1150,10 @@ impl Live {
             Reply::Plots { added, removed } => {
                 self.removed.clone_from(&removed);
                 self.roads.last_wall = Some(WallChange { added, removed });
+                false
+            }
+            Reply::Broken(broken) => {
+                self.roads.last_break = Some(broken);
                 false
             }
             Reply::Road(report) | Reply::RoadClosure(report) => {

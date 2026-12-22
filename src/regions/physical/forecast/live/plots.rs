@@ -20,6 +20,7 @@ pub(super) struct Planned {
     pub gates: BTreeMap<String, Arc<crate::Site>>,
     pub added: Vec<String>,
     pub removed: Vec<String>,
+    pub broken: Option<super::Broken>,
 }
 
 impl Planned {
@@ -37,6 +38,7 @@ impl Planned {
             gates: gates.clone(),
             added: Vec::new(),
             removed: Vec::new(),
+            broken: None,
         }
     }
 }
@@ -102,7 +104,7 @@ fn check(
     sim: &mut Simulation,
     store: &Store,
     doors: &mut Vec<DoorPath>,
-) -> Result<Navigation, String> {
+) -> Result<(Navigation, RoadClosure), String> {
     let nav = stage.nav;
     let next = nav.rebuild_with_gates(
         nav.layout(),
@@ -116,9 +118,20 @@ fn check(
         ..
     }) = &prepared
     {
-        // An open gate admits the road its carriers are on.
-        for site in standing.iter().filter(|s| !s.gate() || s.gate_closed()) {
-            t.check_retained_paths(site.padded(0.))?;
+        for site in &standing {
+            // An open gate admits the road its carriers are on, and damage
+            // stops them only where something still stands or lies.
+            let blocked = match site.wreckage() {
+                Some(left) => left,
+                None if site.gate() && !site.gate_closed() => Vec::new(),
+                None => vec![site.padded(0.)],
+            };
+            for area in blocked {
+                t.check_retained_paths(area)?;
+            }
+            if planned.broken.is_some() {
+                t.check_fall(site.parcel(0.))?;
+            }
         }
     }
     let mut map = Map {
@@ -161,7 +174,7 @@ fn check(
     if let Some(no) = report.stranded.first() {
         return Err(format!("cannot edit {}: {}", planned.id, no.error));
     }
-    Ok(next)
+    Ok((next, report))
 }
 
 /// Stage and check a planned edit exactly as publishing it would, then
@@ -192,8 +205,8 @@ pub(super) fn publish(
 ) -> Result<(Update, Undo), String> {
     let staged = Staged::put(&planned.plots, sim, store)?;
     let result = check(stage, &planned, &mut prepared, sim, store, &mut Vec::new());
-    let navigation = match result {
-        Ok(next) => Arc::new(next),
+    let (navigation, report) = match result {
+        Ok((next, report)) => (Arc::new(next), report),
         Err(error) => {
             staged.restore(sim, store);
             return Err(error);
@@ -205,7 +218,11 @@ pub(super) fn publish(
         .fold(0., f32::max);
     let Staged { previous, dirty } = staged;
     let Planned {
-        id, added, removed, ..
+        id,
+        added,
+        removed,
+        broken,
+        ..
     } = planned;
     let undo = Undo::plots(id, before, previous, dirty.clone(), stage.revision);
     Ok((
@@ -214,6 +231,8 @@ pub(super) fn publish(
             prepared,
             added,
             removed,
+            broken,
+            report,
             dirty,
             plot_reach: reach,
         },

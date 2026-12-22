@@ -80,6 +80,8 @@ pub enum Control {
         #[serde(default)]
         line: bool,
     },
+    /// Break one standing part of a site, by the name its kit gives it.
+    Break { id: String, part: String },
     /// Open or close one gate.
     Gate {
         id: String,
@@ -105,6 +107,10 @@ pub(super) enum WallEdit {
     Closure {
         id: String,
         action: crate::ClosureAction,
+    },
+    Break {
+        id: String,
+        part: String,
     },
 }
 
@@ -268,6 +274,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         })?,
         Control::FitGate { wall, at } => stage.wall(WallEdit::Fit { wall, at })?,
         Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
+        Control::Break { id, part } => stage.wall(WallEdit::Break { id, part })?,
         Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,
     }
     Ok(None)

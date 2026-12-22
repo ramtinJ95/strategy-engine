@@ -522,9 +522,13 @@ impl Site {
         self.obstructs(road, ROAD_RADIUS)
     }
 
+    // A damaged piece stands in the way only where something of it does.
     pub(super) fn obstructs(&self, road: &[DVec2], clearance: f64) -> bool {
-        let bounds = self.padded(clearance);
-        road.windows(2).any(|p| bounds.cuts(p[0], p[1]))
+        let blocks = |b: Bounds| road.windows(2).any(|p| b.cuts(p[0], p[1]));
+        match self.wreckage() {
+            Some(left) => left.into_iter().any(|b| blocks(b.expanded(clearance))),
+            None => blocks(self.padded(clearance)),
+        }
     }
 }
 

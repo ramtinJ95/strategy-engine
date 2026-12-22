@@ -39,6 +39,24 @@ fn title(id: &str) -> String {
     }
 }
 
+/// A kit part as the player reads it: the `leaf_a` of a line that runs
+/// east is its "west leaf".
+fn part_name(part: &str, axis: usize) -> String {
+    let side = |end: usize| [["west", "east"], ["north", "south"]][axis][end];
+    let (name, side) = match (part.strip_suffix("_a"), part.strip_suffix("_b")) {
+        (Some(name), _) => (name, Some(side(0))),
+        (_, Some(name)) => (name, Some(side(1))),
+        _ => (part, None),
+    };
+    let name = name.replace('_', " ");
+    side.map_or(name.clone(), |side| format!("{side} {name}"))
+}
+
+fn part_list(parts: &[String], axis: usize) -> String {
+    let names: Vec<_> = parts.iter().map(|p| part_name(p, axis)).collect();
+    names.join(", ")
+}
+
 fn line_name(line: &str) -> String {
     let name = title(line);
     if line.starts_with("wall") {
@@ -87,6 +105,23 @@ impl Survey {
 
     /// What the last wall edit did, for the notice.
     pub(super) fn wall_outcome(&self) -> Option<String> {
+        if let Some(broken) = &self.live.roads.last_break {
+            let axis = (self.live.cache.loaded_site(&broken.id)).map_or(0, Site::line_axis);
+            let also = match broken.dropped.as_slice() {
+                [] => String::new(),
+                dropped => format!(" · Down with it: {}", part_list(dropped, axis)),
+            };
+            let moved: usize = broken.rerouted.iter().map(|g| g.ids.len()).sum();
+            let moved = match moved {
+                0 => String::new(),
+                n => format!(" · {n} rerouted"),
+            };
+            return Some(format!(
+                "{} · {} broken{also}{moved}",
+                self.barrier_name(&broken.id),
+                title(&part_name(&broken.part, axis)),
+            ));
+        }
         let change = self.live.roads.last_wall.as_ref()?;
         // Only a new line lays a tower; a gate re-lays the panels beside it.
         let tower = change.added.iter().find(|id| line_of(id).1.is_none());
@@ -118,17 +153,22 @@ impl Survey {
         };
         let kit = site.barrier.as_ref().map_or("", |b| b.kit.name());
         let (is_gate, closed) = (site.gate(), site.gate_closed());
-        let state = match (is_gate, closed) {
-            (false, _) => String::new(),
-            (true, true) => " · Closed".into(),
-            (true, false) => " · Open".into(),
+        let hung = !is_gate || site.can_close();
+        let state = match (is_gate, closed, hung) {
+            (true, _, false) => " · Off its hinges",
+            (true, true, _) => " · Closed",
+            (true, false, _) => " · Open",
+            (false, ..) if !site.broken.is_empty() => " · Broken",
+            (false, ..) => "",
         };
+        let axis = site.line_axis();
+        let parts = site.breakable();
         ui.colored_label(MUTED, format!("{}{state}", title(kit)));
         let line = line_of(id).0;
         let shut = |id: &str| self.live.roads.gates.get(id) == Some(&true);
         let line_shut = (self.live.roads.gates.keys()).any(|g| line_of(g).0 == line && shut(g));
         let mut control = None;
-        if is_gate {
+        if is_gate && hung {
             let (label, action) = if closed {
                 ("Reopen gate", ClosureAction::Open)
             } else {
@@ -172,6 +212,24 @@ impl Survey {
         });
         ui.horizontal(|ui| {
             control = super::controls::roof_button(ui, self, id).or(control.take());
+            ui.add_enabled_ui(!parts.is_empty(), |ui| {
+                ui.menu_button("Break", |ui| {
+                    for (part, dropped) in &parts {
+                        let name = title(&part_name(part, axis));
+                        let label = match dropped.as_slice() {
+                            [] => name,
+                            dropped => format!("{name} · brings down {}", part_list(dropped, axis)),
+                        };
+                        if ui.button(label).clicked() {
+                            control = Some(Control::Break {
+                                id: id.into(),
+                                part: (*part).into(),
+                            });
+                            ui.close();
+                        }
+                    }
+                });
+            });
             if ui.button("Focus").clicked() {
                 control = Some(Control::Focus { id: id.into() });
             }
@@ -387,6 +445,7 @@ impl Survey {
             }
         }
         let (at, text) = match &aim.preview.edit {
+            WallEdit::Break { .. } => return Rect::NOTHING,
             WallEdit::FitOpening { at, .. } => (*at, "Click to fit a gate".into()),
             WallEdit::Wall {
                 points, openings, ..

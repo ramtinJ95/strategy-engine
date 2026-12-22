@@ -38,6 +38,10 @@ pub(super) enum Edit<'a> {
         id: &'a str,
         line: bool,
     },
+    Break {
+        id: &'a str,
+        part: &'a str,
+    },
 }
 
 impl<'a> Edit<'a> {
@@ -58,6 +62,7 @@ impl<'a> Edit<'a> {
             },
             Action::FitOpening { wall, at } => Self::Fit { wall, at: *at },
             Action::RemoveBarrier { id, line } => Self::Remove { id, line: *line },
+            Action::Break { id, part } => Self::Break { id, part },
             _ => return None,
         })
     }
@@ -80,6 +85,7 @@ impl<'a> From<&'a WallEdit> for Edit<'a> {
                 top: *top,
             },
             WallEdit::FitOpening { wall, at } => Self::Fit { wall, at: *at },
+            WallEdit::Break { id, part } => Self::Break { id, part },
         }
     }
 }
@@ -89,6 +95,7 @@ fn same_piece(a: &crate::Site, b: &crate::Site) -> bool {
         && a.size == b.size
         && a.piece() == b.piece()
         && a.gate_closed() == b.gate_closed()
+        && a.broken == b.broken
 }
 
 impl Map<'_> {
@@ -141,6 +148,9 @@ impl Map<'_> {
         header: &Header,
         edit: Edit<'_>,
     ) -> Result<Planned, String> {
+        if let Edit::Break { id, part } = edit {
+            return self.plan_break(id, part);
+        }
         let side = self.sim.side;
         let (id, line, lo, hi) = match edit {
             Edit::Lay { id, points, .. } => {
@@ -159,6 +169,7 @@ impl Map<'_> {
                 let reach = DVec2::splat(LINE_REACH);
                 (id, line, tower.center - reach, tower.center + reach)
             }
+            Edit::Break { .. } => unreachable!("planned above"),
         };
         let mut world = self.candidate(header, lo, hi)?;
         let before: BTreeMap<String, crate::Site> = world
@@ -203,6 +214,7 @@ impl Map<'_> {
                     world.sites.remove(name);
                 }
             }
+            Edit::Break { .. } => unreachable!("planned above"),
         }
         let after: BTreeMap<&String, &crate::Site> = world
             .sites
@@ -251,6 +263,30 @@ impl Map<'_> {
             gates,
             added,
             removed,
+            broken: None,
+        })
+    }
+
+    /// Take one part out of a standing piece. The plot stays; what rested
+    /// on the part comes down with it.
+    fn plan_break(&mut self, id: &str, part: &str) -> Result<Planned, String> {
+        let mut site = self.standing(id)?;
+        let dropped = site.break_part(part)?;
+        let baked = self.store.baked_owner(id).map_err(|e| e.to_string())?;
+        let mut gates = self.nav.gates.clone();
+        if site.gate() {
+            gates.insert(id.into(), Arc::new(site.clone()));
+        }
+        Ok(Planned {
+            id: id.into(),
+            plots: vec![(id.into(), Some(Plot::barrier(id, site, baked)))],
+            gates,
+            added: Vec::new(),
+            removed: Vec::new(),
+            broken: Some(super::Broken {
+                part: part.into(),
+                dropped,
+            }),
         })
     }
 

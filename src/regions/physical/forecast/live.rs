@@ -99,9 +99,20 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         added: Vec<String>,
         removed: Vec<String>,
+        /// The part a break took out and what came down with it.
+        broken: Option<Broken>,
+        /// The carriers the edit sent another way.
+        report: RoadClosure,
         dirty: Vec<crate::regions::Key>,
         plot_reach: f32,
     },
+}
+
+/// One part lost to a break command, and the parts that rested on it.
+#[derive(Clone, Debug)]
+pub(in crate::regions) struct Broken {
+    pub part: String,
+    pub dropped: Vec<String>,
 }
 
 impl Update {
@@ -1031,7 +1042,9 @@ fn prepare_layout(
         && report.stranded.is_empty()
     {
         dirty.push(key);
-        if !report.closed && store.plots[&id].baked().is_some() {
+        let plot = &store.plots[&id];
+        let whole = plot.site().is_some_and(|site| site.broken.is_empty());
+        if !report.closed && whole && plot.baked().is_some() {
             store.plots.remove(&id);
         }
     } else if stage.preview.is_some() || !matches!(result, Ok(Update::Site { .. })) {

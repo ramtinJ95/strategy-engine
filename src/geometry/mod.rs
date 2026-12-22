@@ -11,6 +11,7 @@ mod house;
 mod landmark;
 pub(crate) mod nature;
 mod probe;
+mod rubble;
 mod store;
 mod support;
 mod watermill;
@@ -21,6 +22,7 @@ use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
 pub(crate) use house::{FLOOR, bays, wing_clears, wing_room};
 pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};
+pub(crate) use rubble::drawn_parts;
 use std::ops::Range;
 pub use support::{SupportGroup, SupportSlot, SupportState};
 
@@ -141,6 +143,8 @@ pub(crate) enum Shape {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Section {
     pub part: Part,
+    /// The kit part it draws, or empty where a kit names none.
+    pub name: &'static str,
     pub range: Range<usize>,
 }
 
@@ -300,40 +304,41 @@ impl Model {
         model
     }
 
-    /// A barrier piece on the ground of its seat.
+    /// A barrier piece on the ground of its seat, without what is broken of
+    /// it and all that rested on that, which lies there as rubble.
     pub(crate) fn barrier(site: &Site, barrier: &crate::Barrier, seat: &Seat) -> Self {
+        let kit = barrier.kit.kit();
+        let mut model = Self::whole(site, kit, barrier, seat);
+        if !site.broken.is_empty() {
+            model.wreck(site, kit, barrier.piece, seat);
+        }
+        model.translate(ground(site.center, seat.level));
+        model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
+        model
+    }
+
+    // The piece as built, about the middle of its plot.
+    fn whole(
+        site: &Site,
+        kit: &'static crate::barrier::Kit,
+        barrier: &crate::Barrier,
+        seat: &Seat,
+    ) -> Self {
         use crate::barrier::{Piece, Top, TowerForm};
         let mut model = Self::default();
-        let kit = barrier.kit.kit();
         match barrier.piece {
-            Piece::Opening => return Self::gatehouse(site, kit, barrier.closed, seat),
-            Piece::Panel => model.section(Part::Wall, |m| m.courses(site, kit, seat)),
+            Piece::Opening => model.gatehouse(site, kit, barrier.closed, seat),
+            Piece::Panel => model.courses(site, kit, seat),
             Piece::Tower => {
                 let roofed = barrier.top() == Top::Roofed;
                 match &kit.tower.form {
-                    TowerForm::Masonry => {
-                        model.section(Part::Wall, |m| m.lookout(kit, roofed, seat));
-                        if roofed {
-                            model.section(Part::Roof, |m| m.lookout_roof(kit));
-                        }
-                    }
+                    TowerForm::Masonry => model.lookout(kit, roofed, seat),
                     TowerForm::Frame(frame) => {
-                        let size = kit.tower.size as f32;
-                        model.section(Part::Wall, |m| {
-                            m.frame_tower(kit, size, frame, roofed, seat);
-                        });
-                        if roofed {
-                            model.section(Part::Roof, |m| m.frame_roof(kit, size, frame));
-                        }
+                        model.frame_tower(kit, kit.tower.size as f32, frame, roofed, seat);
                     }
                 }
             }
         }
-        model.translate(ground(site.center, 0.));
-        if seat.level != 0. {
-            model.translate(Vec3::Y * seat.level);
-        }
-        model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
         model
     }
 
@@ -465,10 +470,16 @@ impl Model {
     }
 
     fn section(&mut self, part: Part, emit: impl FnOnce(&mut Self)) {
+        self.named(part, "", emit);
+    }
+
+    /// A section that draws the kit part `name`.
+    fn named(&mut self, part: Part, name: &'static str, emit: impl FnOnce(&mut Self)) {
         let start = self.pieces.len();
         emit(self);
         self.sections.push(Section {
             part,
+            name,
             range: start..self.pieces.len(),
         });
     }

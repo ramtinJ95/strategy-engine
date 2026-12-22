@@ -10,8 +10,17 @@
       "leaf": [124, 94, 66, "oak"],
       "leaf_shade": [106, 80, 56, "oak"]
     },
-    "panel": { "thickness": 1.2, "length": [2, 5] },
-    "tower": { "size": 4.5, "top": "roofed", "form": { "frame": {
+    "panel": { "thickness": 1.2, "length": [2, 5], "parts": {
+      "stakes": { "falls": "logs" },
+      "rails": { "on": ["stakes"], "falls": "sticks" }
+    } },
+    "tower": { "size": 4.5, "top": "roofed", "parts": {
+      "stakes": { "falls": "logs" },
+      "rails": { "on": ["stakes"], "falls": "sticks" },
+      "frame": { "falls": "wreck" },
+      "breastwork": { "on": ["frame"], "falls": "logs" },
+      "roof": { "on": ["frame"], "falls": "logs" }
+    }, "form": { "frame": {
       "post": 0.38, "deck": 3.5, "eave": 2.0, "roof": 1.5,
       "breastwork": [
         { "stakes": { "spacing": 0.3, "width": 0.22, "height": 1.15, "vary": 0.12, "point": 0.25, "paint": "body", "tip": "cap" } },
@@ -19,7 +28,15 @@
       ]
     } } },
     "seating": { "follows": { "slope": 0.5, "bow": 0.4, "fall": 1.2 } },
-    "opening": { "width": 3.5, "depth": 3, "rise": 0.4, "form": { "frame": {
+    "opening": { "width": 3.5, "depth": 3, "rise": 0.4, "parts": {
+      "post_a": { "falls": "logs" },
+      "post_b": { "falls": "logs" },
+      "walk": { "on": ["post_a", "post_b"], "needs": 2, "falls": "logs" },
+      "hinge_a": { "on": ["post_a"], "falls": "sticks" },
+      "hinge_b": { "on": ["post_b"], "falls": "sticks" },
+      "leaf_a": { "on": ["hinge_a"], "falls": "boards" },
+      "leaf_b": { "on": ["hinge_b"], "falls": "boards" }
+    }, "form": { "frame": {
       "post": 0.35, "height": 5.0, "walk": 3.7,
       "top": [
         { "course": { "y": 0, "height": 0.24, "depth": 1.4, "paint": "timber" } },
@@ -27,12 +44,22 @@
         { "course": { "y": 0.85, "height": 0.14, "depth": 0.36, "paint": "trim" } }
       ]
     } } },
+    "rubble": {
+      "logs": { "chunk": [1.3, 0.2, 0.22], "bulk": 0.5, "most": 34, "height": 0.6, "way": 2.4, "spread": 0.9 },
+      "sticks": { "chunk": [0.9, 0.09, 0.12], "bulk": 0.5, "most": 6, "height": 0.2, "way": 9, "spread": 0.9 },
+      "boards": { "chunk": [1.3, 0.08, 0.24], "bulk": 0.8, "most": 9, "height": 0.2, "way": 9, "spread": 0.4 },
+      "wreck": { "chunk": [1.6, 0.26, 0.28], "bulk": 0.7, "most": 40, "height": 1.3, "way": 0, "spread": 0.8 }
+    },
     "section": [
-      { "batter": { "toe": [0.02, 0.6], "shoulder": [0.45, 0.3], "paint": "footing" } },
-      { "course": { "y": 0.235, "height": 0.43, "depth": 0.6, "paint": "footing" } },
-      { "stakes": { "spacing": 0.3, "width": 0.26, "height": 3.4, "vary": 0.35, "point": 0.4, "paint": "body", "tip": "cap" } },
-      { "course": { "y": 1.1, "height": 0.16, "depth": 0.42, "paint": "trim" } },
-      { "course": { "y": 2.55, "height": 0.16, "depth": 0.42, "paint": "trim" } }
+      { "part": "stakes", "layers": [
+        { "batter": { "toe": [0.02, 0.6], "shoulder": [0.45, 0.3], "paint": "footing" } },
+        { "course": { "y": 0.235, "height": 0.43, "depth": 0.6, "paint": "footing" } },
+        { "stakes": { "spacing": 0.3, "width": 0.26, "height": 3.4, "vary": 0.35, "point": 0.4, "paint": "body", "tip": "cap" } }
+      ] },
+      { "part": "rails", "layers": [
+        { "course": { "y": 1.1, "height": 0.16, "depth": 0.42, "paint": "trim" } },
+        { "course": { "y": 2.55, "height": 0.16, "depth": 0.42, "paint": "trim" } }
+      ] }
     ]
   },
   "stone": {
@@ -46,22 +73,52 @@
       "leaf": [146, 83, 42, "timber"],
       "leaf_shade": [127, 70, 37, "timber"]
     },
-    "panel": { "thickness": 1.5, "length": [2, 5] },
-    "tower": { "size": 4, "form": "masonry", "top": "roofed" },
+    "panel": { "thickness": 1.5, "length": [2, 5], "parts": {
+      "wall": { "falls": "masonry" },
+      "walk": { "on": ["wall"], "falls": "blocks" },
+      "crenels": { "on": ["walk"], "falls": "blocks" }
+    } },
+    "tower": { "size": 4, "form": "masonry", "top": "roofed", "parts": {
+      "wall": { "falls": "wreck" },
+      "crenels": { "on": ["wall"], "falls": "blocks" },
+      "posts": { "on": ["wall"], "falls": "boards" },
+      "roof": { "on": ["posts"], "falls": "boards" }
+    } },
     "seating": { "steps": { "fall": 1.2 } },
-    "opening": { "width": 4, "depth": 3, "rise": 0.4, "form": "arch" },
+    "opening": { "width": 4, "depth": 3, "rise": 0.4, "form": "arch", "parts": {
+      "jamb_a": { "falls": "masonry" },
+      "jamb_b": { "falls": "masonry" },
+      "vault": { "on": ["jamb_a", "jamb_b"], "needs": 2, "falls": "masonry" },
+      "crenels": { "on": ["vault"], "falls": "blocks" },
+      "hinge_a": { "on": ["jamb_a"], "falls": "boards" },
+      "hinge_b": { "on": ["jamb_b"], "falls": "boards" },
+      "leaf_a": { "on": ["hinge_a"], "falls": "boards" },
+      "leaf_b": { "on": ["hinge_b"], "falls": "boards" }
+    } },
+    "rubble": {
+      "masonry": { "chunk": [0.56, 0.3, 0.42], "bulk": 0.4, "most": 60, "height": 1.0, "way": 2.4, "spread": 1.1 },
+      "blocks": { "chunk": [0.46, 0.26, 0.36], "bulk": 0.6, "most": 14, "height": 0.2, "way": 9, "spread": 1.0 },
+      "boards": { "chunk": [1.2, 0.08, 0.22], "bulk": 0.8, "most": 9, "height": 0.2, "way": 9, "spread": 0.4 },
+      "wreck": { "chunk": [0.62, 0.34, 0.48], "bulk": 0.4, "most": 90, "height": 1.7, "way": 0, "spread": 1.2 }
+    },
     "section": [
-      { "course": { "y": 1.97, "height": 3.94, "depth": 1.2, "paint": "body" } },
-      { "course": { "y": 0.36, "height": 0.72, "depth": 1.5, "paint": "footing" } },
-      { "batter": { "toe": [0.72, 0.75], "shoulder": [1.02, 0.6], "paint": "footing" } },
-      { "course": { "y": 1.09, "height": 0.14, "depth": 1.32, "paint": "trim" } },
-      { "course": { "y": 3.6, "height": 0.18, "depth": 1.33, "paint": "footing" } },
-      { "course": { "y": 3.92, "height": 0.2, "depth": 1.5, "paint": "trim" } },
-      { "bays": { "spacing": 1.4, "pieces": [
-        { "y": 3.72, "width": { "metres": 0.35 }, "height": 0.28, "depth": 1.42, "paint": "trim" },
-        { "y": 4.43, "width": { "share": 0.57 }, "height": 0.87, "depth": 1.16, "paint": "body" },
-        { "y": 4.88, "width": { "share": 0.65 }, "height": 0.16, "depth": 1.3, "paint": "cap" }
-      ] } }
+      { "part": "wall", "layers": [
+        { "course": { "y": 1.97, "height": 3.94, "depth": 1.2, "paint": "body" } },
+        { "course": { "y": 0.36, "height": 0.72, "depth": 1.5, "paint": "footing" } },
+        { "batter": { "toe": [0.72, 0.75], "shoulder": [1.02, 0.6], "paint": "footing" } },
+        { "course": { "y": 1.09, "height": 0.14, "depth": 1.32, "paint": "trim" } }
+      ] },
+      { "part": "walk", "layers": [
+        { "course": { "y": 3.6, "height": 0.18, "depth": 1.33, "paint": "footing" } },
+        { "course": { "y": 3.92, "height": 0.2, "depth": 1.5, "paint": "trim" } }
+      ] },
+      { "part": "crenels", "layers": [
+        { "bays": { "spacing": 1.4, "pieces": [
+          { "y": 3.72, "width": { "metres": 0.35 }, "height": 0.28, "depth": 1.42, "paint": "trim" },
+          { "y": 4.43, "width": { "share": 0.57 }, "height": 0.87, "depth": 1.16, "paint": "body" },
+          { "y": 4.88, "width": { "share": 0.65 }, "height": 0.16, "depth": 1.3, "paint": "cap" }
+        ] } }
+      ] }
     ]
   }
 }

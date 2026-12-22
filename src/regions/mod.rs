@@ -282,6 +282,17 @@ pub struct SitePreview {
     pub reaches: usize,
 }
 
+/// A part broken out of a standing site.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Broken {
+    pub id: String,
+    pub part: String,
+    /// The parts that rested on it, now rubble too.
+    pub dropped: Vec<String>,
+    /// The carriers that took another way at once.
+    pub rerouted: Vec<crate::closure::Carriers>,
+}
+
 /// A wall or gate a tool is aiming, judged as the finished edit would be.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -302,6 +313,10 @@ pub enum WallEdit {
     FitOpening {
         wall: String,
         at: [i32; 2],
+    },
+    Break {
+        id: String,
+        part: String,
     },
 }
 
@@ -326,6 +341,10 @@ impl WallEdit {
             Self::FitOpening { wall, at } => Action::FitOpening {
                 wall: wall.clone(),
                 at: *at,
+            },
+            Self::Break { id, part } => Action::Break {
+                id: id.clone(),
+                part: part.clone(),
             },
         })
     }
@@ -515,6 +534,12 @@ pub enum Action {
         #[serde(default)]
         line: bool,
     },
+    /// Break one standing part of a site by the name its kit gives it. All
+    /// that rested on it comes down with it, and the routes follow at once.
+    Break {
+        id: String,
+        part: String,
+    },
     /// Compile every lane before replacing the current trial. Requires --navigation.
     Traffic {
         #[schemars(length(min = 1, max = 256))]
@@ -667,6 +692,10 @@ impl Action {
                 wall: wall.clone(),
                 at: *at,
             },
+            Self::Break { id, part } => Self::Break {
+                id: id.clone(),
+                part: part.clone(),
+            },
             Self::RemoveBarrier { id, line } => Self::RemoveBarrier {
                 id: id.clone(),
                 line: *line,
@@ -806,6 +835,7 @@ pub enum Reply<'a> {
         added: Vec<String>,
         removed: Vec<String>,
     },
+    Broken(Broken),
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -1509,6 +1539,8 @@ impl Cache {
                 prepared,
                 added,
                 removed,
+                broken,
+                report,
                 dirty,
                 plot_reach,
             } => {
@@ -1518,7 +1550,15 @@ impl Cache {
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
                 self.edits.extend(edit);
-                Reply::Plots { added, removed }
+                match broken {
+                    Some(physical::Broken { part, dropped }) => Reply::Broken(Broken {
+                        id: report.id,
+                        part,
+                        dropped,
+                        rerouted: report.rerouted,
+                    }),
+                    None => Reply::Plots { added, removed },
+                }
             }
         }
     }
@@ -1739,7 +1779,8 @@ impl Cache {
             | Action::GateClosure { .. }
             | Action::Wall { .. }
             | Action::FitOpening { .. }
-            | Action::RemoveBarrier { .. } => {
+            | Action::RemoveBarrier { .. }
+            | Action::Break { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()

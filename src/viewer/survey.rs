@@ -197,6 +197,7 @@ impl Stage for Survey {
             WallEdit::Fit { wall, at } => Action::FitOpening { wall, at },
             WallEdit::Remove { id, line } => Action::RemoveBarrier { id, line },
             WallEdit::Closure { id, action } => Action::GateClosure { id, action },
+            WallEdit::Break { id, part } => Action::Break { id, part },
         })
     }
     fn set_selected(&mut self, id: Option<String>) {
