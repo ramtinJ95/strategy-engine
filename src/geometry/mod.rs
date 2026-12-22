@@ -14,8 +14,9 @@ mod store;
 mod support;
 mod watermill;
 use crate::{Finish, Landmark, Part, Site, kit::parts::PartId};
-pub(crate) use gatehouse::{blocked_passage, leaf_sweep};
+pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3};
+pub(crate) use house::FLOOR;
 pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};
 use std::ops::Range;
@@ -41,7 +42,7 @@ fn painted(surface: &str, [r, g, b]: [u8; 3]) -> Paint {
 }
 
 impl Finish {
-    fn paint(self) -> Paint {
+    pub(crate) fn paint(self) -> Paint {
         match self {
             Self::Lime => painted("plaster", [238, 210, 164]),
             Self::Ochre => painted("plaster", [230, 187, 131]),
@@ -268,22 +269,29 @@ impl Model {
             let kit = crate::kit::kit().expect("building kit validated at placement");
             model.house(site, plaster, tile, kit);
         } else if let Some(barrier) = &site.barrier {
-            use crate::barrier::{Piece, TowerForm};
+            use crate::barrier::{Piece, Top, TowerForm};
             let kit = barrier.kit.kit();
             match barrier.piece {
                 Piece::Opening => return Self::gatehouse(site, kit, barrier.closed, elevation),
                 Piece::Panel => model.section(Part::Wall, |m| m.courses(site, kit)),
-                Piece::Tower => match &kit.tower.form {
-                    TowerForm::Masonry => {
-                        model.section(Part::Wall, |m| m.lookout(kit));
-                        model.section(Part::Roof, |m| m.lookout_roof(kit));
+                Piece::Tower => {
+                    let roofed = barrier.top() == Top::Roofed;
+                    match &kit.tower.form {
+                        TowerForm::Masonry => {
+                            model.section(Part::Wall, |m| m.lookout(kit, roofed));
+                            if roofed {
+                                model.section(Part::Roof, |m| m.lookout_roof(kit));
+                            }
+                        }
+                        TowerForm::Frame(frame) => {
+                            let size = kit.tower.size as f32;
+                            model.section(Part::Wall, |m| m.frame_tower(kit, size, frame, roofed));
+                            if roofed {
+                                model.section(Part::Roof, |m| m.frame_roof(kit, size, frame));
+                            }
+                        }
                     }
-                    TowerForm::Frame(frame) => {
-                        let size = kit.tower.size as f32;
-                        model.section(Part::Wall, |m| m.frame_tower(kit, size, frame));
-                        model.section(Part::Roof, |m| m.frame_roof(kit, size, frame));
-                    }
-                },
+                }
             }
             model.translate(ground(site.center, 0.));
         } else if let Some(prop) = site.prop {

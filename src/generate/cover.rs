@@ -416,6 +416,7 @@ mod tests {
             points: [[-6, -2], [-6, -6], [4, -6]],
             openings: vec![[0, -6]],
             kit: crate::barrier::default_kit(),
+            top: None,
         };
         session.execute(wall).unwrap();
         // An authored boulder on a generated tree: the tree gives way.
@@ -475,6 +476,7 @@ mod tests {
                 points: [[-6, -2], [-6, -6], [4, -6]],
                 openings: vec![[0, -6]],
                 kit: crate::barrier::default_kit(),
+                top: None,
             };
             session.execute(wall).unwrap();
             for line in [
@@ -527,6 +529,7 @@ mod tests {
                 points: [[0, 2], [0, 6], [10, 6]],
                 openings: vec![],
                 kit: crate::barrier::default_kit(),
+                top: None,
             },
             Command::FitOpening {
                 wall: "w".into(),

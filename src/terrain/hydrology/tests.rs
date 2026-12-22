@@ -309,7 +309,7 @@ fn bank_survey() {
             ];
             for (release, runoff) in [(50, 0), (50, 100), (1450, 20), (8000, 0), (8000, 100)] {
                 plan.spillway.release_lps = release;
-                plan.runoff_mm_day = runoff;
+                plan.water = WaterInput::Runoff(runoff);
                 if let Ok(river) = graph.river(plan, seed, height) {
                     coverage.check(&river, &land);
                 }
@@ -431,6 +431,37 @@ fn spillway_survey() {
     assert_eq!(coverage.maps + additions.maps, 1463);
     assert_eq!(coverage.maps, 1448);
     assert_eq!((coverage.boundary, coverage.receded), (78, 1));
+}
+
+#[test]
+fn rain_soaks_into_old_soil_and_legacy_runoff_is_unchanged() {
+    // A legacy plan stays direct runoff, on the wire and in the water.
+    let legacy = r#"{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":40}"#;
+    let plan: Hydrology = serde_json::from_str(legacy).unwrap();
+    assert_eq!(plan.water, WaterInput::Runoff(40));
+    assert_eq!(serde_json::to_string(&plan).unwrap(), legacy);
+    let both = r#"{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":40,"rainfall_mm_day":40}"#;
+    assert!(serde_json::from_str::<Hydrology>(both).is_err());
+    let flood = legacy.replace("\"runoff_mm_day\":40", "\"rainfall_mm_day\":101");
+    assert!(serde_json::from_str::<Hydrology>(&flood).is_err());
+    // The most water the course carries, on land of this age.
+    let peak_flow = |age: f32, water| {
+        let relief = crate::Relief {
+            age,
+            ..recipe().highland_relief()
+        };
+        let land = relief.bake().unwrap();
+        let height = lattice_height(&land);
+        let graph = relief.drainage(|p| height(p) as f32);
+        let path = graph.course(Hydrology { water, ..plan }, &height).unwrap();
+        path.iter().map(|s| s.q).fold(0., f64::max)
+    };
+    let rain = WaterInput::Rainfall(40);
+    let young = peak_flow(0., rain);
+    // The same rain gives older, soiled land a smaller river.
+    assert!(peak_flow(12., rain) < young);
+    // Soil only takes water away: rain never beats the same direct runoff.
+    assert!(young < peak_flow(0., plan.water));
 }
 
 #[test]
@@ -586,7 +617,7 @@ fn wet_footprint_is_connected_level_and_contained_to_the_last_bank() {
                     at,
                     release_lps,
                 },
-                runoff_mm_day,
+                water: WaterInput::Runoff(runoff_mm_day),
             };
             let river = graph
                 .river(plan, seed, height)
@@ -1119,7 +1150,7 @@ fn shoreline_facets_never_climb_towards_a_dry_corner() {
     let mut h = recipe().hydrology.unwrap();
     h.spillway.at = [24, -24];
     h.spillway.release_lps = 8000;
-    h.runoff_mm_day = 100;
+    h.water = WaterInput::Runoff(100);
     world.set_terrain(relief, Some(h)).unwrap();
     let grid = &world.relief.as_ref().unwrap().grid;
     check_water_faces(grid);

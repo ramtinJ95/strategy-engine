@@ -5,6 +5,7 @@ mod candidate;
 mod closure;
 #[cfg(feature = "luau-dispatch")]
 mod dispatch;
+mod dressing;
 mod environment;
 mod fingerprint;
 mod generate;
@@ -31,7 +32,7 @@ pub mod viewer;
 mod wall;
 mod workers;
 
-pub use barrier::{Barrier, Piece};
+pub use barrier::{Barrier, Piece, Top};
 pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
@@ -51,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
     Bank, Bench, CalmReach, Crossing, Fill, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
-    SpanOrientation, Spillway, Support, Terrace, Water,
+    SpanOrientation, Spillway, Support, Terrace, Water, WaterInput,
 };
 use traffic::{Flow, Traffic};
 
@@ -128,7 +129,8 @@ pub enum Command {
     Wall {
         id: String,
         points: [[i32; 2]; 3],
-        /// Gate centres on the arms, at least 4 m from the tower and 2 m from an end.
+        /// Gate centres on the arms, clear of the tower and of the arm's end
+        /// by the kit's tower and opening sizes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         openings: Vec<[i32; 2]>,
         /// A kit from assets/barriers.json; defaults to stone.
@@ -137,6 +139,9 @@ pub enum Command {
             skip_serializing_if = "barrier::is_default_kit"
         )]
         kit: String,
+        /// The tower's top; defaults to the kit's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top: Option<barrier::Top>,
     },
     /// Fit one more opening into the line laid under a tower id, at a whole
     /// metre on one of its arms. Existing openings keep their ids and poses.
@@ -502,8 +507,13 @@ impl Site {
                 .is_some_and(|b| b.piece == Piece::Tower)
     }
 
+    /// An open hall and an open fighting top have no roof to lift.
     fn open_roof(&self) -> bool {
         self.construction.is_some_and(|c| c.roof == Roof::Open)
+            || self
+                .barrier
+                .as_ref()
+                .is_some_and(|b| b.piece == Piece::Tower && b.top() == Top::Crenellated)
     }
 
     pub fn rise(&self) -> f32 {
@@ -1618,7 +1628,8 @@ impl Session {
                 points,
                 openings,
                 kit,
-            } => world.wall(&kit, id, points, &openings)?,
+                top,
+            } => world.wall(&kit, top, id, points, &openings)?,
             Command::FitOpening { wall, at } => {
                 let id = world.fit_opening(&wall, at)?;
                 return Ok(Reply::Opening { id });

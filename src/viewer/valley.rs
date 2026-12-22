@@ -1,7 +1,7 @@
 //! Resident river plans. A seed edits the land under the current layout:
 //! authored sites and roads stay and must fit, generated cover follows.
 use super::{Editor, GOLD, MUTED, Ui, Workbench, egui};
-use crate::{Command, Hydrology, Relief, Session, World};
+use crate::{Command, Hydrology, Relief, Session, WaterInput, World};
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 
@@ -28,12 +28,19 @@ impl Inputs {
         if !(1.0..=16.).contains(&self.relief.peak)
             || !(4..=18).contains(&self.relief.half_pass)
             || !(0.0..=16.).contains(&self.relief.age)
-            || self.hydrology.runoff_mm_day > 100
+            || self.hydrology.water.mm_day() > 100
             || !(50..=8000).contains(&self.hydrology.spillway.release_lps)
         {
             return Err("Terrain draft exceeds the viewer control ranges".into());
         }
         Ok(self)
+    }
+}
+
+fn water_name(water: WaterInput) -> &'static str {
+    match water {
+        WaterInput::Runoff(_) => "Runoff",
+        WaterInput::Rainfall(_) => "Rainfall",
     }
 }
 
@@ -56,7 +63,9 @@ impl Draft {
         r.peak = self.peak.unwrap_or(r.peak);
         r.half_pass = self.half_pass.unwrap_or(r.half_pass);
         r.age = self.age.unwrap_or(r.age);
-        h.runoff_mm_day = self.runoff_mm_day.unwrap_or(h.runoff_mm_day);
+        if let Some(mm) = self.runoff_mm_day {
+            h.water = WaterInput::Runoff(mm);
+        }
         h.spillway.release_lps = self.release_lps.unwrap_or(h.spillway.release_lps);
         inputs
     }
@@ -168,8 +177,14 @@ impl Panel {
         ui.colored_label(GOLD, format!("Valley · spillway {}", h.spillway.id));
         if !matches!(self.phase, Phase::Idle) {
             ui.label(format!(
-                "Seed {} · {} m peak\n{} m half-pass · age {} m²\n{} mm/day runoff · {} L/s",
-                r.seed, r.peak, r.half_pass, r.age, h.runoff_mm_day, h.spillway.release_lps
+                "Seed {} · {} m peak\n{} m half-pass · age {} m²\n{} mm/day {} · {} L/s",
+                r.seed,
+                r.peak,
+                r.half_pass,
+                r.age,
+                h.water.mm_day(),
+                water_name(h.water).to_lowercase(),
+                h.spillway.release_lps
             ));
         } else {
             ui.add_enabled_ui(!self.locked, |ui| {
@@ -207,12 +222,10 @@ impl Panel {
                             .suffix(" m²"),
                     );
                     ui.end_row();
-                    ui.label("Runoff");
-                    ui.add(
-                        egui::DragValue::new(&mut h.runoff_mm_day)
-                            .range(0..=100)
-                            .suffix(" mm/day"),
-                    );
+                    // The recipe's own water input: direct runoff or rain.
+                    ui.label(water_name(h.water));
+                    let (WaterInput::Runoff(mm) | WaterInput::Rainfall(mm)) = &mut h.water;
+                    ui.add(egui::DragValue::new(mm).range(0..=100).suffix(" mm/day"));
                     ui.end_row();
                     ui.label("Release");
                     ui.add(

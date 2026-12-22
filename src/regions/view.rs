@@ -238,15 +238,22 @@ impl Live {
             .filter_map(|(.., r)| r.map(|p| p.to_vec()))
             .collect();
         let mut pages = renderer.region_base(&roads, &paths, None)?;
-        if let Some(bytes) = bytes {
-            *bytes += pages.iter().map(super::Page::bytes).sum::<u64>();
-        }
+        let mut uploaded = pages.iter().map(super::Page::bytes).sum::<u64>();
         let ribbon = pages.pop().expect("base includes ribbons");
         self.cache.window.upload = crate::render::StaticUpload {
             ribbon_bytes: ribbon.bytes(),
             ..Default::default()
         };
         self.cache.window.fixed[1] = ribbon;
+        // Every yard keeps clear of the new roads, paths and doorsteps.
+        let clear = super::clearance(&self.cache.worker, &self.cache.baked);
+        for resident in self.cache.window.residents.values_mut() {
+            resident.dressing = resident.chunk.dress(renderer, &clear)?;
+            uploaded += resident.dressing.as_ref().map_or(0, super::Page::bytes);
+        }
+        if let Some(bytes) = bytes {
+            *bytes += uploaded;
+        }
         self.publish_road = false;
         Ok(true)
     }

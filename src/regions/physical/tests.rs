@@ -154,7 +154,8 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
         // Rotors add 24 bytes per model; 65288 + 24 × 15 = 65648.
         // Part placements add 24 bytes per model and 88 per placement;
         // 65648 + 24 × 15 + 88 × 8 = 66712.
-        (2, 32, 66_712)
+        // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
+        (2, 32, 66_832)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -822,7 +823,8 @@ fn revisits_pin_cache_and_work() {
         // Rotors add 24 bytes per model; 63894 + 24 × 10 = 64134.
         // Part placements add 24 bytes per model and 88 per placement;
         // 64134 + 24 × 10 + 88 × 8 = 65078.
-        (12, 65_078, 527_216)
+        // A tower top adds 8 bytes per site; 65078 + 8 × 10 = 65158.
+        (12, 65_158, 527_216)
     );
 }
 
@@ -861,6 +863,59 @@ fn replacing_an_evicted_page_charges_the_whole_payload_again() {
     assert_eq!(cache.window.sizes(), before);
 }
 
+#[test]
+fn streamed_yards_match_the_resident_valley_and_survive_a_reload() {
+    use crate::{regions::Cache, render::Renderer};
+    let pkg = Package::new(RIVER);
+    let world = pkg.resident().world;
+    let mut expected = crate::dressing::resident(&world.snapshot());
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let renderer = Renderer::with_device(device, queue, "noop".into()).unwrap();
+    let mut cache = Cache::open(&pkg.0, Some(&renderer)).unwrap();
+    let side = i32::from(pkg.1.side);
+    let homes: std::collections::BTreeSet<Key> = world
+        .sites
+        .values()
+        .filter(|s| s.door.is_some())
+        .map(|s| owner(side, s.center))
+        .collect();
+    let yards = |cache: &mut Cache| {
+        cache.wanted = homes.iter().copied().collect();
+        while homes
+            .iter()
+            .any(|k| !cache.window.residents.contains_key(k))
+        {
+            cache.schedule().unwrap();
+            cache.worker.stage(None).unwrap();
+            cache.pump(Some(&renderer), None).unwrap();
+        }
+        assert!(cache.worker.navigation().is_ok());
+        let clear = crate::regions::clearance(&cache.worker, &cache.baked);
+        let mut props: Vec<_> = (cache.window.residents.values())
+            .flat_map(|r| r.chunk.props(&clear))
+            .collect();
+        props.sort_by(|a, b| {
+            a.center
+                .to_array()
+                .partial_cmp(&b.center.to_array())
+                .unwrap()
+        });
+        let pages = cache.window.residents.values().flat_map(|r| &r.dressing);
+        (props, pages.map(crate::render::Page::bytes).sum::<u64>())
+    };
+    let first = yards(&mut cache);
+    assert!(first.1 > 0);
+    cache.retain(|_| false);
+    assert_eq!(yards(&mut cache), first);
+    // The streamed valley sets out the same yards as the resident world.
+    expected.sort_by(|a, b| {
+        a.center
+            .to_array()
+            .partial_cmp(&b.center.to_array())
+            .unwrap()
+    });
+    assert_eq!(first.0, expected);
+}
 #[test]
 fn simulation_never_changes_the_presentation_lane() {
     let pkg = Package::new(RANGE);

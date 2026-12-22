@@ -515,6 +515,8 @@ fn partial_door_pixels_never_use_world_mapping() {
         }
         hut.door_angle = Some(45.);
         world.place("hut".into(), hut).unwrap();
+        // Its yard props are world-mapped too: keep the built leaf, drop the yard.
+        world.sites.get_mut("hut").unwrap().plan.door = None;
         // Isolate each leaf: the control must detect coverage on that leaf
         // even if the other leaf would hide its grazing edge.
         let model =
@@ -875,7 +877,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
                 at: [88, 20],
                 release_lps: 1450,
             },
-            runoff_mm_day: 20,
+            water: crate::WaterInput::Runoff(20),
         }),
         ..Recipe::default()
     }
@@ -1066,6 +1068,8 @@ fn an_invisible_house_can_still_shadow_the_view() {
         let mut site = crate::Site::new([x, 3.], [5., 5.], Some(crate::Side::North));
         site.wall_height = Some(6.);
         world.place(id.into(), site).unwrap();
+        // Keep the built house but no yard props on the ground page.
+        world.sites.get_mut(id).unwrap().plan.door = None;
     }
     let (counts, shade) = render(&world);
     assert_eq!(counts.camera, 2, "only ground is visible");
@@ -1150,9 +1154,11 @@ fn edited_pages_match_fresh_pixels_after_moves_deletion_and_reset() {
         assert_eq!(next.upload.site_pages, pages);
         assert_eq!(next.upload.rerouted, rerouted);
         assert_eq!(next.upload.terrain_bytes, 0);
+        // The ribbon page also carries the yard props.
+        let dressed = !crate::dressing::resident(&world.snapshot()).is_empty();
         assert_eq!(
             next.upload.ribbon_bytes > 0,
-            rerouted && !world.roads.is_empty()
+            rerouted && (dressed || !world.roads.is_empty())
         );
         let reference = renderer.upload(world, None).unwrap();
         for cutaway in [None, Some("right")] {
