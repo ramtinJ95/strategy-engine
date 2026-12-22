@@ -8,11 +8,18 @@ use glam::Vec2;
 
 pub(super) const WHOLE: &str = "Whole valley";
 pub(super) const SETTLEMENT: &str = "Settlement";
-/// The map's side and the list beside it, in points.
+/// The widest map and the list beside it, in points.
 const SIDE: f32 = 320.;
-const LIST: f32 = 150.;
-pub(super) const WIDTH: f32 = SIDE + LIST + 12.;
+const LIST: f32 = 128.;
+const GAP: f32 = 12.;
 const ROAD: Color32 = Color32::from_rgb(232, 206, 158);
+
+/// The panel's width in a scene this wide: the whole map, or as much of it
+/// as leaves the selection card its place.
+pub(super) fn width(scene: f32) -> f32 {
+    let room = scene - super::hud::CARD_WIDTH - 8. - 2. * super::hud::PAD;
+    room.clamp(200. + GAP + LIST, SIDE + GAP + LIST)
+}
 
 /// Somewhere to go: its player name and the view that shows it.
 pub(super) struct Place {
@@ -63,7 +70,8 @@ impl Survey {
         let roads = self.live.roads.lines.values().flat_map(|r| r.iter());
         let points = river
             .chain(roads.map(|p| p.as_vec2()))
-            .chain(self.live.buildings().map(|(_, at)| at.as_vec2()));
+            .chain(self.live.buildings().map(|(_, at)| at.as_vec2()))
+            .chain(self.live.gates().map(|(_, at)| at.as_vec2()));
         points
             .fold(None, |bounds, p| {
                 let [min, max] = bounds.unwrap_or([p, p]);
@@ -95,13 +103,14 @@ impl Survey {
     /// The map with its list of places. Returns the place a click chose.
     pub(super) fn map_panel(&mut self, ui: &mut Ui) -> Option<String> {
         ui.heading("Map");
+        let side = ui.available_width() - GAP - LIST;
         let mut chosen = None;
         ui.horizontal_top(|ui| {
-            self.overview(ui, SIDE);
+            self.overview(ui, side);
             ui.add_space(4.);
             egui::ScrollArea::vertical()
                 .id_salt("places")
-                .max_height(SIDE)
+                .max_height(side)
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
                         let views = [WHOLE, SETTLEMENT].map(str::to_owned);

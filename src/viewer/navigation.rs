@@ -206,6 +206,14 @@ impl Navigation {
         for i in 0..2 {
             self.current.target[i] = follow(self.current.target[i], self.goal.target[i]);
         }
+        // Off the land there is nothing to load or rest on. At its edge the
+        // point under the pointer gives way.
+        if let Some(side) = self.land {
+            let edge = Vec2::splat(0.5 * side as f32);
+            for camera in [&mut self.current, &mut self.goal] {
+                camera.target = Vec2::from(camera.target).clamp(-edge, edge).into();
+            }
+        }
         self.current.target != self.goal.target
             || self.current.target_y != self.goal.target_y
             || self.current.span != self.goal.span

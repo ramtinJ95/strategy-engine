@@ -178,6 +178,20 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
     assert_eq!(*spans.last().unwrap(), whole.0.span);
     spans.dedup();
     assert!(spans.len() > 6, "{spans:?}");
+
+    // A zoom at the land's edge gives up the pointer, not the land.
+    for line in [
+        r#"{"op":"control","control":"home"}"#,
+        r#"{"op":"settle"}"#,
+        r#"{"op":"click_map","at":[191.9,-13]}"#,
+        r#"{"op":"click","label":"Map"}"#,
+        r#"{"op":"settle"}"#,
+        r#"{"op":"scroll","at":[1100,620],"delta":-60}"#,
+        r#"{"op":"settle"}"#,
+    ] {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.camera.unwrap().target[0] <= 192., "{line}");
+    }
 }
 
 #[test]

@@ -25,6 +25,10 @@ pub(super) struct Hud {
     pub(super) card: usize,
 }
 
+/// The selection card with its frame, in points.
+pub(super) const CARD_WIDTH: f32 = 352.;
+/// Space inside a drawer's frame.
+pub(super) const PAD: f32 = 14.;
 /// Selection card corners, in order of preference.
 pub(super) const CARD: [egui::Align2; 4] = [
     egui::Align2::LEFT_BOTTOM,
@@ -358,7 +362,7 @@ impl Survey {
                 _ => (rect.right_bottom(), egui::Align2::RIGHT_BOTTOM),
             };
             let width = if drawer == Drawer::Map {
-                super::map::WIDTH
+                super::map::width(rect.width())
             } else {
                 288.
             };
@@ -467,13 +471,13 @@ fn popup(
             egui::Frame::NONE
                 .fill(INK)
                 .corner_radius(8)
-                .inner_margin(14)
+                .inner_margin(PAD)
                 .show(ui, |ui| {
                     ui.set_width(width);
                     // A previous, shorter layout must not cap the next one.
-                    ui.set_max_height(height - 28.);
+                    ui.set_max_height(height - 2. * PAD);
                     egui::ScrollArea::vertical()
-                        .max_height(height - 28.)
+                        .max_height(height - 2. * PAD)
                         .show(ui, draw);
                 });
         })
