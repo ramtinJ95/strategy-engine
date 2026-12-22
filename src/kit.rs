@@ -597,13 +597,7 @@ impl BuildingKit {
                 width,
                 depth,
             };
-            let mut grown = plot.clone();
-            grown.center += n * f64::from(depth * 0.5);
-            grown.size += n.abs() * f64::from(depth);
-            grown.construction = Some(Construction {
-                wings: [wing][..].try_into().unwrap(),
-                ..c
-            });
+            let grown = joined(plot, wing, n);
             if grown.size.max_element() <= longest {
                 out.push(grown);
             }
@@ -745,6 +739,50 @@ impl BuildingKit {
         }
         Ok(())
     }
+}
+
+/// `site` with `wing` joined outside its body on the wall facing `n`: the
+/// parcel grows out on that side by the wing's depth.
+fn joined(site: &Site, wing: Wing, n: DVec2) -> Site {
+    let mut grown = site.clone();
+    grown.center += n * f64::from(wing.depth() * 0.5);
+    grown.size += n.abs() * f64::from(wing.depth());
+    let c = grown.construction.as_mut().expect("a fitted building");
+    let wings: Vec<_> = c.wings.iter().copied().chain([wing]).collect();
+    c.wings = wings[..].try_into().expect("one wing per wall");
+    grown
+}
+
+/// A refitted `site` with `wing`, which stood on the wall facing `n`, on
+/// that same wall: its side follows the new door, its place along the wall
+/// stays. With `snap`, the wall may have changed length, and the wing
+/// takes its generated place on the wall's bays again. None when that wall
+/// now holds the door or the wing no longer fits.
+pub(crate) fn rejoin(site: &Site, wing: Wing, n: DVec2, snap: bool) -> Option<Site> {
+    let door = site.door?;
+    let side = [Flank::Back, Flank::Left, Flank::Right]
+        .into_iter()
+        .find(|f| f.normal(door) == n)?;
+    let Wing::Joined {
+        mut offset,
+        mut width,
+        depth,
+        ..
+    } = wing;
+    if snap {
+        let wall = n.perp().abs().dot(site.body().size) as f32;
+        let back = DVec2::new(n.y, -n.x).dot(-door.normal()) > 0.;
+        (width, offset) = on_bays(wall, width, side, back);
+    }
+    let wing = Wing::Joined {
+        side,
+        offset,
+        width,
+        depth,
+    };
+    let grown = joined(site, wing, n);
+    (crate::validate_site(&grown).is_ok() && grown.size.max_element() <= crate::MAX_BAKED_PARCEL)
+        .then_some(grown)
 }
 
 /// The narrowest joined wing, along its wall.
