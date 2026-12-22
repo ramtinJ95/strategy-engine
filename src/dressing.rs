@@ -69,9 +69,13 @@ impl<'a> Clearance<'a> {
     pub(crate) fn road(&mut self, road: &'a Road) {
         let (radius, kind) = match *road {
             Road::Native {
-                native_width, cart, ..
+                native_width,
+                cart,
+                earthwork,
+                ..
             } => (
-                native_width * 0.5,
+                // A bed's whole level formation is kept clear, not just its paint.
+                earthwork.map_or(native_width * 0.5, |bed| bed.level(native_width)),
                 if cart { Ribbon::Cart } else { Ribbon::Native },
             ),
             _ => (ROAD_RADIUS, Ribbon::Graded),
@@ -464,6 +468,7 @@ mod tests {
             native_width: 1.,
             cart: true,
             points: vec![DVec2::new(0., -8.), DVec2::ZERO, DVec2::new(8., 0.)],
+            earthwork: None,
         };
         let mut clear = Clearance::default();
         clear.road(&road);

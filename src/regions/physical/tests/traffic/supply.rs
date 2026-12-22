@@ -1079,43 +1079,62 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
     drop(s);
 
     // Each region paints only the cells it owns, from its own baked ground,
-    // and together they lay exactly the resident ribbon.
+    // and together they lay exactly the resident ribbon: on natural ground
+    // and on a cut-and-fill bed.
     let (store, header) = crate::regions::storage::Store::open(&pkg.0).unwrap();
-    let crate::Road::Native { native_width, .. } = road else {
-        unreachable!()
-    };
     let bits = |f: [DVec3; 3]| f.map(|p| p.to_array().map(f64::to_bits));
-    let mut want = Vec::new();
-    r.world
-        .relief
-        .as_ref()
-        .unwrap()
-        .native_ribbon(&road, native_width, |f| want.push(bits(f)))
-        .unwrap();
     let side = i32::from(header.recipe.side);
-    let lo = road.iter().copied().reduce(DVec2::min).unwrap() - 2.;
-    let hi = road.iter().copied().reduce(DVec2::max).unwrap() + 2.;
-    let ([x0, z0], [x1, z1]) = (owner(side, lo), owner(side, hi));
-    let mut got = Vec::new();
-    let mut painted = 0;
-    for x in x0..=x1 {
-        for z in z0..=z1 {
-            let chunk = store.load([x, z]).unwrap();
-            let before = got.len();
-            crate::terrain::paint_ribbon(
-                &road,
-                native_width,
-                crate::regions::worker::region_cell(side, [x, z], &chunk.grid),
-                |f| got.push(bits(f)),
-            )
+    let mut beds = 0;
+    for road in r.world.roads.values() {
+        let crate::Road::Native { native_width, .. } = *road else {
+            continue;
+        };
+        beds += usize::from(road.shapes_ground());
+        let line = &road[..];
+        let mut want = Vec::new();
+        r.world
+            .relief
+            .as_ref()
+            .unwrap()
+            .native_ribbon(line, native_width, |f| want.push(bits(f)))
             .unwrap();
-            painted += usize::from(got.len() > before);
+        let lo = line.iter().copied().reduce(DVec2::min).unwrap() - 2.;
+        let hi = line.iter().copied().reduce(DVec2::max).unwrap() + 2.;
+        let ([x0, z0], [x1, z1]) = (owner(side, lo), owner(side, hi));
+        let mut got = Vec::new();
+        let mut painted = 0;
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                let chunk = store.load([x, z]).unwrap();
+                let before = got.len();
+                crate::terrain::paint_ribbon(
+                    line,
+                    native_width,
+                    crate::regions::worker::region_cell(side, [x, z], &chunk.grid),
+                    |f| got.push(bits(f)),
+                )
+                .unwrap();
+                painted += usize::from(got.len() > before);
+            }
+        }
+        assert!(painted >= 2, "the ribbon spans a seam");
+        want.sort_unstable();
+        got.sort_unstable();
+        assert_eq!(got, want);
+    }
+    assert_eq!(beds, 1);
+    // Live streamed edits judge the same final ground: the land under the
+    // package now with the header's beds dug, vertex for vertex.
+    let resident = r.world.relief.as_ref().unwrap();
+    let dug = header.ground().unwrap().unwrap();
+    let half = side / 2;
+    for x in -half..=half {
+        for z in -half..=half {
+            let p = DVec2::new(x.into(), z.into());
+            assert_eq!(dug.height(p).to_bits(), resident.height(p).to_bits());
         }
     }
-    assert!(painted >= 2, "the ribbon spans a seam");
-    want.sort_unstable();
-    got.sort_unstable();
-    assert_eq!(got, want);
+    assert!(!dug.moved.is_empty() && dug.moved == resident.moved);
     drop(store);
 
     // A package baked before road kinds were kept must be baked again.

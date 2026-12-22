@@ -429,6 +429,8 @@ struct TerrainKey {
     terrace: Option<Terrace>,
     hydrology: Option<crate::Hydrology>,
     spans: BTreeMap<String, crate::Span>,
+    /// Road beds reshape the ground they cross.
+    beds: Vec<crate::Road>,
 }
 
 pub(crate) struct Geometry {
@@ -822,6 +824,12 @@ impl Renderer {
             terrace: world.terrace,
             hydrology: world.hydrology,
             spans: (*world.spans).clone(),
+            beds: world
+                .roads
+                .values()
+                .filter(|r| r.shapes_ground())
+                .cloned()
+                .collect(),
         };
         // In a one-page village the two species draws would otherwise
         // cost more than all the plots. Fold the small plane/terrace and

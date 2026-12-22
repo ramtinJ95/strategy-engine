@@ -301,6 +301,7 @@ impl Canonical for Relief {
     }
 }
 record!(crate::Fill: toe, end, top);
+record!(crate::Earthwork: max_grade, max_cut, max_fill, cut_slope, fill_slope, shoulder);
 impl Canonical for Vec<crate::Fill> {
     fn feed(&self, out: &mut Section) {
         // Old plans go straight to hydrology's option tag (0 or 1).
@@ -468,10 +469,16 @@ impl Canonical for Road {
                 native_width,
                 cart,
                 points,
+                earthwork,
             } => {
                 (if *cart { 3u8 } else { 2u8 }).feed(out);
                 native_width.feed(out);
                 points.feed(out);
+                // Roads on natural ground keep their earlier identity.
+                if let Some(e) = earthwork {
+                    "earthwork.v1".feed(out);
+                    e.feed(out);
+                }
             }
         }
     }
