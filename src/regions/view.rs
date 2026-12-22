@@ -1253,7 +1253,7 @@ impl Cache {
     /// stands to its own.
     pub(crate) fn restood(&self, id: &str, at: DVec2) -> Option<f64> {
         let nav = self.worker.navigation().ok()?;
-        nav.restood(self.loaded_site(id)?, at)
+        nav.restood(id, self.loaded_site(id)?, at)
     }
 
     /// The turn that faces a loaded building's door to its nearest road.

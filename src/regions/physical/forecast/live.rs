@@ -1169,11 +1169,22 @@ impl Navigation {
     /// How the street nearest to `at` runs, as the least turn from the grid
     /// that lines a building up with it, and the way to it.
     fn street(&self, at: DVec2) -> Option<(f64, DVec2)> {
+        self.street_by(at, at)
+    }
+
+    /// The street nearest to `join`, as a building at `at` stands to it.
+    fn street_by(&self, at: DVec2, join: DVec2) -> Option<(f64, DVec2)> {
+        let off = |leg: &[DVec2], p: DVec2| routes::closest(p, leg).distance(p);
         (self.roads().flat_map(|(_, road)| road.windows(2)))
             .filter(|leg| leg[0] != leg[1])
-            .map(|leg| (leg[1] - leg[0], routes::closest(at, leg) - at))
-            .min_by(|(_, a), (_, b)| a.length().total_cmp(&b.length()))
-            .map(|(along, to)| (within(along.to_angle().to_degrees(), 90.), to))
+            // Two legs meet at a corner: take the one the building is by.
+            .min_by(|a, b| {
+                (off(a, join).total_cmp(&off(b, join))).then(off(a, at).total_cmp(&off(b, at)))
+            })
+            .map(|leg| {
+                let along = (leg[1] - leg[0]).to_angle().to_degrees();
+                (within(along, 90.), routes::closest(at, leg) - at)
+            })
     }
 
     /// The street a door at `at` can reach, if there is one.
@@ -1190,20 +1201,29 @@ impl Navigation {
 
     /// The turn at which a building moved to `at` stands to the street
     /// there as it stands to its own: a door that faces the road still
-    /// does. None if it stands askew, or either place has no street by it.
-    pub(in crate::regions) fn restood(&self, site: &crate::Site, at: DVec2) -> Option<f64> {
-        self.within_reach(site.center).and(self.within_reach(at))?;
+    /// does. Its own is the one its path joins, or without a path the
+    /// nearest. None if it stands askew, or either place has no street.
+    pub(in crate::regions) fn restood(
+        &self,
+        id: &str,
+        site: &crate::Site,
+        at: DVec2,
+    ) -> Option<f64> {
+        let path = self.paths.get(id).and_then(|e| e.road.as_ref());
+        let own = match path.and_then(|path| path.last()) {
+            Some(&join) => self.street_by(site.center, join),
+            None => self.within_reach(site.center),
+        };
         let door = site.door?;
-        let off = within(site.turn - self.facing(site.center, door)?, 360.);
-        (off % 90. == 0.).then_some(within(self.facing(at, door)? + off, 360.))
+        let off = within(site.turn - faced(own?, door), 360.);
+        let there = faced(self.within_reach(at)?, door);
+        (off % 90. == 0.).then_some(within(there + off, 360.))
     }
 
     /// The turn that brings a building's door round to the road nearest
     /// to `at`, every wall staying where it is on the building.
     pub(in crate::regions) fn facing(&self, at: DVec2, door: crate::Side) -> Option<f64> {
-        let (street, to) = self.street(at)?;
-        let quarters = door.normal().angle_to(front(street, to).normal());
-        Some(within(street + quarters.to_degrees(), 360.))
+        Some(faced(self.street(at)?, door))
     }
 
     pub(in crate::regions) fn new_building(
@@ -1230,6 +1250,12 @@ impl Navigation {
         crate::validate_site(&site)?;
         Ok(site)
     }
+}
+
+/// The turn that brings `door` round to a street that runs and lies so.
+fn faced((street, to): (f64, DVec2), door: crate::Side) -> f64 {
+    let quarters = door.normal().angle_to(front(street, to).normal());
+    within(street + quarters.to_degrees(), 360.)
 }
 
 /// The wall of a building standing at `turn` that looks the way of `to`.

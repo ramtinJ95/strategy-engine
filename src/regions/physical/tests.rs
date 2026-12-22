@@ -1717,6 +1717,13 @@ fn a_house_turned_to_a_slanted_lane_takes_a_delivery_and_turns_back_on_undo() {
         let reply = stream.execute(serde_json::from_value(op).unwrap())?;
         Ok::<_, String>(serde_json::to_value(reply).unwrap())
     };
+    // The mill's nearest road runs past its side wall. Moved to the street,
+    // its door still faces the road, as it does the one its path joins.
+    let mill = crate::Site::new([142., -41.], [7., 5.], Some(crate::Side::West));
+    for (at, turn) in [(DVec2::new(141., -1.), 0.), (DVec2::new(131., -1.), -180.)] {
+        let nav = stream.navigation().unwrap();
+        assert_eq!(nav.restood("plot2", &mill, at), Some(turn));
+    }
     for id in ["plot9", "plot11"] {
         run(&mut stream, json!({"op":"vacate_site","id":id})).unwrap();
     }
