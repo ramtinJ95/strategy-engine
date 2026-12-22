@@ -340,8 +340,10 @@ impl Reads<'static> for &mut Map<'_> {
         &self,
         from: &str,
         to: &str,
+        width: f64,
     ) -> Result<Vec<(RoutePoint<'static>, crate::routes::Ribbon)>, String> {
-        self.nav.between_with(from, to, |p, native| (p, native))
+        self.nav
+            .between_with(from, to, width, |p, native| (p, native))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'static>, String> {
         if let Some(id) = level

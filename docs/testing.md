@@ -179,7 +179,7 @@ after its effect lands, so captions and controls match the world.
 | `{"op":"control","control":"drawer","panel":"scenario"}` | Open a streamed panel (`clock`, `map`, `scenario`, `overlays` or `view`). Pass null to close it. Check `drawer` in the reply. |
 | `{"op":"control","control":"home"}` | Return to the starting view and close the open drawer. |
 | `{"op":"click_map","at":[-150,-150]}` | Click the survey overview at a world location in metres. If hidden, the driver clicks **Map** before and after the jump. |
-| `{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}` | Run ordinary display frames until the carrier reaches a loaded door. Also accepts `carrying` or `returning` (units), `working` (site id), `walking` or `on_deck` (agent), `across_seam` or `together` (two agents), `returning_on` (agents and road), `shortage`, or `complete`. Fails if paused or the deadline (1–3,600 frames) expires. |
+| `{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}` | Run ordinary display frames until the carrier reaches a loaded door. Also accepts `carrying` or `returning` (units), `working` (site id), `walking` or `on_deck` (agent), `hauling_on` (agent and road), `across_seam` or `together` (two agents), `returning_on` (agents and road), `shortage`, or `complete`. Fails if paused or the deadline (1–3,600 frames) expires. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels: the scene, or text that isn't a control. Equal endpoints click. |
 | `{"op":"scroll","at":[680,325],"delta":180}` | Zoom over the scene or scroll the inspector. |
 | `{"op":"advance","frames":60}` | Run 1–1,200 display frames. Read the trial tick rather than assuming it advanced. |
@@ -505,6 +505,21 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive scenes/riverside-cart-road.jsonl < tests/tra
 jq -se '[.[] | select(.png_base64)] | length == 3 and
   (.[0].editor_error | contains("crosses water")) and .[1].editor_error == null and
   .[1].world.roads.cart1.deck.kit == "timber"' target/crossing-deck.jsonl
+```
+
+#### Carry a footway down a bank
+
+The `steps` kit in the same file lays a flight wherever the road's ground is
+too steep to walk: `"deck":{"kit":"steps"}`. Loaded crews and carts keep off
+it while another road goes round. A recipe's `terrace` builds the fall
+between two riverside parcels this way, behind a retaining wall from
+`assets/terraces.json`. In the default valley the trace stops with the
+loaded cart on the ramp, then with the same carrier on the stairs.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-terrace.jsonl > target/live-terrace.jsonl
+jq -se '[.[] | select(.png_base64)] | length == 2 and all(.editor_error == null) and
+  .[0].traffic.agents[0].position[0] == 142 and .[1].traffic.agents[0].position[0] == 136' target/live-terrace.jsonl
 ```
 
 ### Stream a mountain pass and revisit a save

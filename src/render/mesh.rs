@@ -719,6 +719,9 @@ impl<'a> Mesh<'a> {
                 self.deck(deck, field, &legs);
             }
         }
+        if let Some(field) = &scene.world.relief {
+            self.retaining(field, |_| true);
+        }
         for (id, lines) in lifted {
             self.wear = self
                 .wear
@@ -1432,6 +1435,275 @@ impl<'a> Mesh<'a> {
         self.block_faces(center, x, y, z, paint);
     }
 
+    /// The retaining masonry of a graded plan: a coped wall over every cell
+    /// where the ground steps down, a pier where a run ends or turns, and
+    /// paving from the coping to the level ground behind it. A flight
+    /// breaks the wall with its own cheeks. `owned` picks this page's cells.
+    pub(crate) fn retaining(
+        &mut self,
+        field: &crate::terrain::Field,
+        owned: impl Fn(DVec2) -> bool,
+    ) {
+        let Some(bench) = field.bench else { return };
+        let Some(step) = bench.incline.and_then(|r| r.step) else {
+            return;
+        };
+        let kit = step.wall.kit();
+        let flat = |v: DVec2| Vec3::new(v.x as f32, 0., v.y as f32);
+        let mut cells = field.retained();
+        cells.retain(|c| {
+            let mid = c.nw.as_dvec2() + 0.5;
+            !field.decks.iter().any(|d| d.station(mid).is_some())
+        });
+        let runs = |at: glam::IVec2, out| cells.iter().any(|c| c.nw == at && c.out == Some(out));
+        let [rise, depth, proud] = kit.cope;
+        for cell in &cells {
+            let mid = cell.nw.as_dvec2() + 0.5;
+            if !owned(cell.nw.as_dvec2()) {
+                continue;
+            }
+            let foot = cell.low - 0.35;
+            let pier = |mesh: &mut Self, at: DVec2, top: f32| {
+                let half = kit.pier[0] * 0.5;
+                let cap = top + (rise + kit.pier[1]) as f32;
+                let tall = Vec3::Y * ((cap - foot) * 0.5);
+                let [x, z] = [Vec3::X, Vec3::Z].map(|v| v * half as f32);
+                let base = flat(at) + Vec3::Y * foot;
+                mesh.oriented_block(base + tall, x, tall, z, kit.pier_paint());
+                let slab = Vec3::Y * 0.05;
+                let lip = 1. + (proud / half) as f32;
+                let top = base + tall * 2. + slab;
+                mesh.oriented_block(top, x * lip, slab, z * lip, kit.cope_paint());
+            };
+            // The face stands a hand's breadth inside the low edge of the
+            // cell, so that the coping's lip hides the ground's own facet.
+            let front = 0.5 - proud;
+            let axis = front - depth * 0.5;
+            // One cell's masonry facing `out`, along part of its side.
+            let course =
+                |mesh: &mut Self, out: glam::IVec2, [from, to]: [f64; 2], ends: [f32; 2]| {
+                    let along = out.perp().as_dvec2();
+                    let out = out.as_dvec2();
+                    let level = |t: f64| {
+                        let [a, b] = ends.map(f64::from);
+                        a + (b - a) * (t + 0.5)
+                    };
+                    let stones = ((to - from) / kit.block).round().max(1.) as usize;
+                    for k in 0..stones {
+                        let [t0, t1] =
+                            [k, k + 1].map(|k| from + (to - from) * k as f64 / stones as f64);
+                        let t = (t0 + t1) * 0.5;
+                        let half = along * ((t1 - t0) * 0.5);
+                        let z = flat(half) + Vec3::Y * ((level(t1) - level(t0)) * 0.5) as f32;
+                        let tone = |[r, g, b, finish]: Paint| {
+                            let p = mid + along * t;
+                            let k = (p.x * 7.3 + p.y * 12.7).rem_euclid(5.) as i8 * 4 - 8;
+                            let [r, g, b] = [r, g, b].map(|c| c.saturating_add_signed(k));
+                            [r, g, b, finish]
+                        };
+                        // Where two runs cross at a corner, one lies lower.
+                        let top = level(t) - out.x.abs() * 0.008;
+                        for (back, face, low, high, paint, gap) in [
+                            (
+                                front - depth,
+                                front,
+                                f64::from(foot),
+                                top,
+                                kit.face_paint(),
+                                1.,
+                            ),
+                            (
+                                front - depth,
+                                0.5,
+                                top,
+                                top + rise,
+                                tone(kit.cope_paint()),
+                                0.97,
+                            ),
+                            (
+                                -0.75,
+                                front - depth,
+                                top - 0.6,
+                                top + 0.04,
+                                tone(kit.paving_paint()),
+                                0.97,
+                            ),
+                        ] {
+                            let center = mid + along * t + out * ((back + face) * 0.5);
+                            mesh.oriented_block(
+                                flat(center) + Vec3::Y * ((low + high) * 0.5) as f32,
+                                flat(out * ((face - back) * 0.5)),
+                                Vec3::Y * ((high - low) * 0.5) as f32,
+                                z * gap,
+                                paint,
+                            );
+                        }
+                    }
+                };
+            let Some(out) = cell.out else {
+                // The runs beside a corner carry on until they meet, and
+                // the pier stands where they do.
+                let ways = [
+                    glam::IVec2::X,
+                    glam::IVec2::Y,
+                    glam::IVec2::NEG_X,
+                    glam::IVec2::NEG_Y,
+                ];
+                let arms: Vec<_> = (ways.into_iter())
+                    .filter_map(|way| {
+                        let next = cells.iter().find(|c| c.nw == cell.nw + way)?;
+                        next.out
+                            .filter(|out| out.dot(way) == 0)
+                            .map(|out| (way, out))
+                    })
+                    .collect();
+                let meet = |along: bool| {
+                    let held = arms.iter().find(|(way, _)| (way.x != 0) == along);
+                    held.map_or(DVec2::ZERO, |(_, out)| out.as_dvec2() * axis)
+                };
+                let at = meet(true) + meet(false);
+                for &(way, out) in &arms {
+                    let side = out.perp();
+                    let stop = at.dot(side.as_dvec2());
+                    let span = if way == side {
+                        [stop, 0.5]
+                    } else {
+                        [-0.5, stop]
+                    };
+                    course(self, out, span, cell.top);
+                }
+                pier(self, mid + at, cell.top[0]);
+                continue;
+            };
+            course(self, out, [-0.5, 0.5], cell.top);
+            let side = out.perp();
+            for (way, end, top) in [(side, 0.5_f64, cell.top[1]), (-side, -0.5, cell.top[0])] {
+                let next = cell.nw + way;
+                let turns = cells.iter().any(|c| c.nw == next && c.out.is_none());
+                if !turns && !runs(next, out) {
+                    let inset = end - end.signum() * kit.pier[0] * 0.5;
+                    let at = side.as_dvec2() * inset + out.as_dvec2() * axis;
+                    pier(self, mid + at, top);
+                }
+            }
+        }
+    }
+
+    /// A flight from its kit: solid treads with a proud lip, down to the
+    /// ground they stand on, between coped cheek walls, and a paved landing
+    /// on the ground at each end.
+    fn flight(
+        &mut self,
+        deck: &crate::terrain::Deck,
+        kit: &crate::terrain::Steps,
+        field: &crate::terrain::Field,
+    ) {
+        let flat = (deck.b - deck.a) / deck.len();
+        let falls = deck.top(0.) > deck.top(deck.len());
+        let down = if falls { flat } else { -flat };
+        let brow = if falls { deck.a } else { deck.b };
+        let [along, across] = [down, down.perp()].map(|v| Vec3::new(v.x as f32, 0., v.y as f32));
+        let at = |d: f64, y: f64| {
+            let p = brow + down * d;
+            Vec3::new(p.x as f32, y as f32, p.y as f32)
+        };
+        let half = deck.half as f32;
+        let wall = (deck.kerb() * 0.75) as f32;
+        let low = deck.top(0.).min(deck.top(deck.len()));
+        let foot = low - 0.35;
+        let mut solid =
+            |from: f64, to: f64, bottom: f64, top: f64, side: [f32; 2], paint: Paint| {
+                let mid = at((from + to) * 0.5, (top + bottom) * 0.5);
+                let [l, r] = side;
+                self.oriented_block(
+                    mid + across * ((l + r) * 0.5),
+                    along * ((to - from) * 0.5) as f32,
+                    Vec3::Y * ((top - bottom) * 0.5) as f32,
+                    across * ((r - l) * 0.5),
+                    paint,
+                );
+            };
+        let run = deck.len();
+        let tread = run / deck.treads().count() as f64;
+        let inner = half - wall;
+        for (k, (_, level)) in deck.treads().enumerate() {
+            let from = k as f64 * tread;
+            // The top tread is the last course of the landing above it.
+            let level = if k == 0 { level + 0.04 } else { level };
+            let [r, g, b, finish] = kit.tread_paint();
+            let shade = |c: u8| c.saturating_add_signed(((k * 7) % 3) as i8 * 4 - 4);
+            let slab = 0.05;
+            solid(
+                from,
+                from + tread,
+                foot,
+                level - slab,
+                [-inner, inner],
+                kit.riser_paint(),
+            );
+            solid(
+                from,
+                from + tread + kit.nosing,
+                level - slab,
+                level,
+                [-inner, inner],
+                [shade(r), shade(g), shade(b), finish],
+            );
+            // The cheeks step down with the treads.
+            for side in [[-half, -inner], [inner, half]] {
+                solid(
+                    from,
+                    from + tread,
+                    foot,
+                    level + kit.cheek - slab,
+                    side,
+                    kit.cheek_paint(),
+                );
+                solid(
+                    from,
+                    from + tread + kit.nosing,
+                    level + kit.cheek - slab,
+                    level + kit.cheek,
+                    side,
+                    [shade(r), shade(g), shade(b), finish],
+                );
+            }
+        }
+        // Flags on the ground at both ends, clear of the flight.
+        let [length, width] = kit.landing;
+        for start in [-length, run] {
+            let courses = (length / 0.55).round().max(1.);
+            // Mortar under the flags, so neither grass nor road shows in the
+            // joints. The ground at a landing is level.
+            let half = (width * 0.5) as f32;
+            let ground = field.height(brow + down * (start + length * 0.5));
+            let bed = [ground - 0.1, ground + 0.026];
+            let mortar = kit.riser_paint();
+            solid(start, start + length, bed[0], bed[1], [-half, half], mortar);
+            for i in 0..courses as usize {
+                let flags = 3 + i % 2;
+                let from = start + length * i as f64 / courses;
+                let to = from + length / courses - 0.03;
+                for j in 0..flags {
+                    let [l, r] = [j, j + 1].map(|j| width * (j as f64 / flags as f64 - 0.5));
+                    let level = field.height(brow + down * ((from + to) * 0.5));
+                    let [r8, g, b, finish] = kit.paving_paint();
+                    let tone = ((i * 5 + j * 3) % 4) as i8 * 4 - 6;
+                    let [r8, g, b] = [r8, g, b].map(|c| c.saturating_add_signed(tone));
+                    let side = [l as f32, r as f32 - 0.03];
+                    solid(
+                        from,
+                        to,
+                        level - 0.1,
+                        level + 0.04,
+                        side,
+                        [r8, g, b, finish],
+                    );
+                }
+            }
+        }
+    }
+
     // A deck from its kit: boards at the deck's own top over a stringer
     // under each edge, a kerb rail on posts, bents standing on the bed
     // under a long span, and a seat across each end where it meets the
@@ -1442,7 +1714,10 @@ impl<'a> Mesh<'a> {
         field: &crate::terrain::Field,
         legs: &[([glam::DVec2; 2], f64)],
     ) {
-        let kit = deck.kit();
+        let kit = match &deck.kit().form {
+            crate::terrain::Form::Steps(steps) => return self.flight(deck, steps, field),
+            crate::terrain::Form::Span(span) => span,
+        };
         let thick = kit.deck_thickness as f32;
         let half = deck.half as f32;
         let length = deck.len();

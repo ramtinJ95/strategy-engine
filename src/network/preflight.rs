@@ -241,7 +241,7 @@ mod tests {
         );
         assert_eq!((c.nodes(), c.cuts(), c.arcs()), (62, 134, 206));
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(c.bytes(), 24_552);
+        assert_eq!(c.bytes(), 25_048);
         println!(
             "{roads} road + {doors} door points; {c:?}; {} nodes, {} cuts, {} arcs, {requested} bytes requested, {} bound",
             c.nodes(),
@@ -276,7 +276,7 @@ mod tests {
         };
         let measured = expected.bytes();
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(measured, 10_466_352);
+        assert_eq!(measured, 10_470_832);
         assert!(measured > BUDGET);
         let err = refused(&input, BUDGET);
         assert_eq!(

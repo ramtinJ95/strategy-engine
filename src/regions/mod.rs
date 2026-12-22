@@ -110,10 +110,10 @@ pub(crate) fn owner(side: i32, at: DVec2) -> Key {
 }
 
 /// One region owns a whole deck. Approach roads can cross seams, but a
-/// rail or seat must not depend on a neighbour keeping the owner loaded.
+/// rail, seat or landing must not depend on a neighbour keeping the owner loaded.
 pub(crate) fn contains_deck(side: i32, d: &crate::terrain::Deck) -> bool {
     let dir = (d.b - d.a).normalize();
-    let rim = dir.abs() * (d.kit().seat * 0.5) + dir.perp().abs() * d.half;
+    let rim = dir.abs() * (d.kit().reach()) + dir.perp().abs() * d.half;
     owner(side, d.a.min(d.b) - rim) == owner(side, d.a.max(d.b) + rim)
 }
 

@@ -66,6 +66,7 @@ fn riverside_faces_the_wheel_toward_moving_calm_water_without_recutting_it() {
             seed,
             homes: 4,
             crossing: None,
+            terrace: None,
             walls: Default::default(),
             trees: 0,
             rocks: 0,
