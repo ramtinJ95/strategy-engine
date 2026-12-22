@@ -365,11 +365,19 @@ impl Live {
     }
 }
 
-impl crate::motion::Footing for super::Lattice {
-    fn seat(&self, _: &crate::Motion, _: usize, p: &mut DVec3, _: f64) {
-        // Navigation v1 is ground-only. Both feet fit in the actor page's
-        // halo, even when the planted foot is across a region boundary.
-        p.y = self.height(p.xz());
+impl crate::motion::Footing for super::Chunk {
+    fn seat(&self, trip: &crate::Motion, next: usize, p: &mut DVec3, _: f64) {
+        // Both feet fit in the actor page's halo, even when the planted
+        // foot is across a region boundary. Ride the same leg as the body.
+        let deck = (next > 0 && !self.decks.is_empty())
+            .then(|| {
+                let [a, b] = [next - 1, next].map(|i| trip.points[i].xz());
+                crate::terrain::Decks(&self.decks)
+                    .ride_height(&mut &self.grid, a, b, trip.size.xz(), p.xz())
+                    .expect("resident actor page")
+            })
+            .flatten();
+        p.y = deck.unwrap_or_else(|| self.grid.height(p.xz()));
     }
 }
 
@@ -442,13 +450,25 @@ impl Cache {
                     self.window
                         .residents
                         .get(&super::owner(self.side, p.xz()))
-                        .map(|r| &r.chunk.grid)
+                        .map(|r| &r.chunk)
                 },
                 frame,
                 camera,
                 self.window.bounds[0],
             );
         }
+    }
+
+    pub(crate) fn on_deck(&self, p: DVec2) -> bool {
+        self.window
+            .residents
+            .get(&super::owner(self.side, p))
+            .is_some_and(|r| {
+                r.chunk.decks.iter().any(|d| {
+                    d.station(p)
+                        .is_some_and(|s| (0.4..=0.6).contains(&(s / d.len())))
+                })
+            })
     }
 
     pub(crate) fn side(&self) -> i32 {

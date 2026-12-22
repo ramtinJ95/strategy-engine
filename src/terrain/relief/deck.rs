@@ -3,7 +3,7 @@
 //! refusals use; the code knows no kit by name.
 use super::Field;
 use crate::{Road, geometry::Paint};
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -24,6 +24,10 @@ pub struct DeckPlan {
 }
 
 impl DeckPlan {
+    pub(crate) fn kit(name: &str) -> Result<(&'static str, f64), String> {
+        let (name, kit) = &kits()[kit(name)?];
+        Ok((name, kit.max_span))
+    }
     /// Half the deck's width over a road of `width`, kerbs included.
     pub(crate) fn half(&self, width: f64) -> f64 {
         let kerb = kit(&self.kit).map_or(0., |i| kits()[i].1.kerb);
@@ -253,7 +257,11 @@ impl Deck {
                 continue;
             }
             let size = DVec2::splat(width);
-            if self.carries(field, a, b, half_body(a, b, size)).is_some() {
+            if self
+                .carries(&mut &*field, a, b, half_body(a, b, size))
+                .expect("resident ground")
+                .is_some()
+            {
                 continue;
             }
             let reach = width * 0.5 + margin;
@@ -365,11 +373,11 @@ impl Deck {
     /// deck crosses its side, so it never rides.
     pub(crate) fn carries(
         &self,
-        field: &Field,
+        ground: &mut impl Ground,
         a: DVec2,
         b: DVec2,
         half_body: f64,
-    ) -> Option<[(f64, f64); 2]> {
+    ) -> Result<Option<[(f64, f64); 2]>, String> {
         let length = self.len();
         let along = (self.b - self.a) / length;
         let s = |p: DVec2| (p - self.a).dot(along);
@@ -378,7 +386,7 @@ impl Deck {
         // The part of the leg between the deck's two end lines.
         let [t0, t1] = if (sb - sa).abs() < 1e-12 {
             if sa < 0. || sa > length {
-                return None;
+                return Ok(None);
             }
             [0., 1.]
         } else {
@@ -386,7 +394,7 @@ impl Deck {
             [u.min(v).max(0.), u.max(v).min(1.)]
         };
         if (t1 - t0) * a.distance(b) < 1e-6 {
-            return None;
+            return Ok(None);
         }
         let room = self.half - half_body + 1e-9;
         let step = self.kit().landing_step;
@@ -396,14 +404,14 @@ impl Deck {
         });
         for &(_, station, p) in &ends {
             if l(p).abs() > room {
-                return None;
+                return Ok(None);
             }
             let on_end = station <= 1e-9 || station >= length - 1e-9;
-            if on_end && (field.height(p) - self.top(station)).abs() > step {
-                return None;
+            if on_end && (ground.height(p)? - self.top(station)).abs() > step {
+                return Ok(None);
             }
         }
-        Some(ends.map(|(t, station, _)| (t, station)))
+        Ok(Some(ends.map(|(t, station, _)| (t, station))))
     }
 
     /// The deck's top along its centre line, one point per sample.
@@ -457,20 +465,85 @@ impl Field {
         Ok(())
     }
 
+    pub(crate) fn decks(&self) -> Decks<'_> {
+        Decks(&self.decks)
+    }
+
+    // The resident field reads its own ground, which never fails.
+
+    pub(crate) fn grounded(&self, a: DVec2, b: DVec2, size: DVec2) -> Vec<[DVec2; 2]> {
+        self.decks()
+            .grounded(&mut &*self, a, b, size)
+            .expect("resident ground")
+    }
+
+    pub(crate) fn wet_uncarried(&self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
+        self.decks().wet_uncarried(&mut &*self, a, b, size)
+    }
+
+    pub(crate) fn ride_height(&self, a: DVec2, b: DVec2, size: DVec2, p: DVec2) -> Option<f64> {
+        self.decks()
+            .ride_height(&mut &*self, a, b, size, p)
+            .expect("resident ground")
+    }
+}
+
+/// What a deck stands on and a walk rests on: the resident field, or the
+/// streamed pages of a baked package. Both answer the same deck rules.
+pub(crate) trait Ground {
+    fn height(&mut self, p: DVec2) -> Result<f64, String>;
+    fn wet_footprint(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String>;
+}
+
+impl Ground for &Field {
+    fn height(&mut self, p: DVec2) -> Result<f64, String> {
+        Ok(Field::height(self, p))
+    }
+
+    fn wet_footprint(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
+        Ok(self.grid.wet_footprint(a, b, size))
+    }
+}
+
+impl Ground for &super::Lattice {
+    fn height(&mut self, p: DVec2) -> Result<f64, String> {
+        Ok(super::Lattice::height(self, p))
+    }
+
+    fn wet_footprint(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
+        Ok(super::Lattice::wet_footprint(self, a, b, size))
+    }
+}
+
+/// Entry and exit as (fraction of the leg, metres along the deck).
+type Ride<'a> = (&'a Deck, [(f64, f64); 2]);
+
+/// The decks laid on some ground.
+#[derive(Clone, Copy)]
+pub(crate) struct Decks<'d>(pub &'d [Deck]);
+
+impl<'d> Decks<'d> {
     /// Every deck that carries a leg from `a` to `b` whose footprint is the
     /// axis-aligned `size`, with its entry and exit, in order along the leg.
     /// This is the one rule for what rides a deck: walkers, carts and the
     /// road ribbons all ask it, so a leg under or beside a deck never rides.
-    pub(crate) fn rides(&self, a: DVec2, b: DVec2, size: DVec2) -> Vec<(&Deck, [(f64, f64); 2])> {
+    pub(crate) fn rides(
+        self,
+        ground: &mut impl Ground,
+        a: DVec2,
+        b: DVec2,
+        size: DVec2,
+    ) -> Result<Vec<Ride<'d>>, String> {
         if a == b {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let half_body = half_body(a, b, size);
-        let mut rides: Vec<_> = self
-            .decks
-            .iter()
-            .filter_map(|deck| Some((deck, deck.carries(self, a, b, half_body)?)))
-            .collect();
+        let mut rides = Vec::new();
+        for deck in self.0 {
+            if let Some(ends) = deck.carries(ground, a, b, half_body)? {
+                rides.push((deck, ends));
+            }
+        }
         // Decks that overlap along the leg cannot both carry it: the
         // first one it reaches does.
         rides.sort_by(|x, y| x.1[0].0.total_cmp(&y.1[0].0));
@@ -482,16 +555,22 @@ impl Field {
             }
             clear
         });
-        rides
+        Ok(rides)
     }
 
     /// The stretches of a leg that rest on the ground: everything except
     /// the decks that carry it. Each stretch ends where its footprint
     /// reaches a deck's end.
-    pub(crate) fn grounded(&self, a: DVec2, b: DVec2, size: DVec2) -> Vec<[DVec2; 2]> {
-        let rides = self.rides(a, b, size);
+    pub(crate) fn grounded(
+        self,
+        ground: &mut impl Ground,
+        a: DVec2,
+        b: DVec2,
+        size: DVec2,
+    ) -> Result<Vec<[DVec2; 2]>, String> {
+        let rides = self.rides(ground, a, b, size)?;
         if rides.is_empty() {
-            return vec![[a, b]];
+            return Ok(vec![[a, b]]);
         }
         let length = a.distance(b);
         let reach = ((b - a) / length).abs().dot(size) * 0.5 / length;
@@ -506,7 +585,7 @@ impl Field {
         if from < 1. - 1e-9 {
             parts.push([a.lerp(b, from), b]);
         }
-        parts
+        Ok(parts)
     }
 
     /// Whether the footprint of a leg meets water anywhere a deck does not
@@ -516,17 +595,22 @@ impl Field {
     /// otherwise it would climb onto the deck from beside or pass through
     /// its structure. Roads are admitted by this same rule, so every
     /// junction the network makes on a deck is one a walker can take.
-    pub(crate) fn wet_uncarried(&self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
-        let parts = self.grounded(a, b, size);
-        if parts
-            .iter()
-            .any(|&[p, q]| self.grid.wet_footprint(p, q, size))
-        {
-            return Ok(true);
+    pub(crate) fn wet_uncarried(
+        self,
+        ground: &mut impl Ground,
+        a: DVec2,
+        b: DVec2,
+        size: DVec2,
+    ) -> Result<bool, String> {
+        let parts = self.grounded(ground, a, b, size)?;
+        for &[p, q] in &parts {
+            if ground.wet_footprint(p, q, size)? {
+                return Ok(true);
+            }
         }
         let reach = half_body(a, b, size);
         for &[p, q] in &parts {
-            for deck in self.decks.iter() {
+            for deck in self.0 {
                 let Some([t0, t1]) = deck.overlap(p, q, reach) else {
                     continue;
                 };
@@ -536,7 +620,7 @@ impl Field {
                     .map(|s| t0 + (t1 - t0) * (s - s0) / (s1 - s0));
                 for t in [t0].into_iter().chain(inner).chain([t1]) {
                     let x = p.lerp(q, t);
-                    let gap = deck.top(deck.station_along(x)) - self.height(x);
+                    let gap = deck.top(deck.station_along(x)) - ground.height(x)?;
                     let step = deck.kit().landing_step;
                     if gap.abs() > step {
                         return Err(format!(
@@ -552,12 +636,62 @@ impl Field {
         Ok(false)
     }
 
-    /// The deck's top under `p`, when a leg from `a` to `b` by a body of
-    /// footprint `size` rides a deck there.
-    pub(crate) fn ride_height(&self, a: DVec2, b: DVec2, size: DVec2, p: DVec2) -> Option<f64> {
-        self.rides(a, b, size)
+    /// The height profile of a walk over `ground` by a body of footprint
+    /// `size`: ground where the legs rest on it, the deck's top where a
+    /// deck carries them. `half` bounds the ground's grid.
+    pub(crate) fn profile(
+        self,
+        ground: &mut impl Ground,
+        points: Vec<DVec3>,
+        lift: f64,
+        size: DVec2,
+        half: i32,
+    ) -> Result<Vec<DVec3>, String> {
+        if self.0.is_empty() {
+            return Field::profile_with(points, lift, half, |p| ground.height(p));
+        }
+        let mut path = vec![points[0]];
+        let rest = |ground: &mut _, path: &mut Vec<DVec3>, to: DVec3| -> Result<(), String> {
+            let from = *path.last().unwrap();
+            if from.xz() != to.xz() {
+                let leg =
+                    Field::profile_with(vec![from, to], lift, half, |p| Ground::height(ground, p))?;
+                path.extend_from_slice(&leg[1..]);
+            }
+            Ok(())
+        };
+        for pair in points.windows(2) {
+            let (a, b) = (pair[0].xz(), pair[1].xz());
+            for (deck, ends) in self.rides(ground, a, b, size)? {
+                let on = deck.walk(a, b, ends, lift);
+                // A leg that starts on the deck starts at its top.
+                let last = path.last_mut().unwrap();
+                if last.xz() == on[0].xz() {
+                    *last = on[0];
+                }
+                rest(ground, &mut path, on[0])?;
+                path.extend(on.into_iter().skip(1));
+            }
+            rest(ground, &mut path, pair[1])?;
+            if path.len() > 4096 {
+                return Err("terrain profile exceeds 4096 points".into());
+            }
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn ride_height(
+        self,
+        ground: &mut impl Ground,
+        a: DVec2,
+        b: DVec2,
+        size: DVec2,
+        p: DVec2,
+    ) -> Result<Option<f64>, String> {
+        Ok(self
+            .rides(ground, a, b, size)?
             .into_iter()
-            .find_map(|(deck, _)| Some(deck.top(deck.station(p)?)))
+            .find_map(|(deck, _)| Some(deck.top(deck.station(p)?))))
     }
 }
 

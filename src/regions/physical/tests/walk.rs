@@ -137,6 +137,32 @@ fn exact_seams_and_fractional_positions_survive_churn() {
 }
 
 #[test]
+fn a_baked_deck_carries_streamed_walkers_like_the_resident_deck() {
+    use glam::Vec3Swizzles;
+    let pkg = Package::with(include_str!("../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let field = r.world.relief.as_ref().unwrap();
+    let deck = &field.decks[0];
+    let (a, b) = (deck.a, deck.b);
+    let half = deck.half;
+    let mid = (a + b) * 0.5;
+    let water = r.world.water(mid).surface_elevation.unwrap();
+    let side = i32::from(field.plan.side);
+    assert_eq!(owner(side, a), owner(side, b), "{a}..{b}");
+    // Split a leg above water: even there both walks must keep their feet
+    // on the boards, not return to the bed between segments.
+    let walk = json!({"points":[a,mid,b]});
+    let end = replay(&mut s, &mut r, travel(walk, 2.));
+    assert!(matches!(end.status, MotionStatus::Arrived));
+    let over = end.points.iter().filter(|p| p.xz().distance(mid) < 0.5);
+    assert!(over.clone().count() > 0 && over.clone().all(|p| p.y > water + 0.9));
+    let offset = (b - a).normalize().perp() * (half + 0.6);
+    let beside = json!({"points":[a+offset,b+offset]});
+    send(&mut s, &mut r, travel(beside, 2.)).unwrap_err();
+}
+
+#[test]
 fn blocked_and_stalled_bodies_keep_the_raw_contact() {
     let pkg = Package::new(RANGE);
     let mut s = pkg.stream();

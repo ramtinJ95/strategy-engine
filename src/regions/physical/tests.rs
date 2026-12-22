@@ -1101,7 +1101,7 @@ fn saves_invalidate_unpublished_reads_and_partial_casts() {
     s.execute(Action::Settle {}).unwrap();
     drop(s);
     let (mut store, header) = Store::open(&pkg.0).unwrap();
-    let mut sim = Simulation::new(384, header.revision);
+    let mut sim = Simulation::new(&header).unwrap();
     sim.start(
         &store,
         1,

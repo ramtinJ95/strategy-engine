@@ -169,7 +169,13 @@ impl World {
         }
         // A race may cut the bench beside what stands on it, all judged
         // above; a road bed may not regrade it.
-        if let Some(bench) = self.relief.as_ref().and_then(|f| f.bench) {
+        for bench in self
+            .relief
+            .as_ref()
+            .and_then(|f| f.bench)
+            .into_iter()
+            .flat_map(crate::Bench::parcels)
+        {
             footings.push((
                 "the bench".into(),
                 Footing::Area(bench.bounds(), Cut::Races),

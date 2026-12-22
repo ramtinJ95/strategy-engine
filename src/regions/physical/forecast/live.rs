@@ -72,6 +72,9 @@ impl Map<'_> {
     }
 
     fn bench(&self, header: &Header) -> Option<crate::Bench> {
+        if let Some(Some(field)) = &self.sim.ground {
+            return field.bench;
+        }
         self.nav
             .roads()
             .find(|(name, _)| *name == "pass")

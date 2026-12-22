@@ -547,25 +547,37 @@ impl RegionMeshes {
     pub(crate) fn with_roads<'r>(
         mut self,
         roads: impl Iterator<Item = &'r crate::Road>,
+        ground: Option<&crate::terrain::Field>,
+        legs: &[([DVec2; 2], f64)],
         cell: impl FnMut(DVec2) -> Option<[DVec3; 4]>,
     ) -> Result<Self, &'static str> {
-        self.terrain = std::mem::take(&mut self.terrain).native_ribbons(roads, cell)?;
+        let mut cell = cell;
+        if let Some(field) = ground {
+            for deck in field.decks.iter() {
+                if cell(((deck.a + deck.b) * 0.5).floor()).is_some() {
+                    self.terrain.deck(deck, field, legs);
+                }
+            }
+        }
+        self.terrain = std::mem::take(&mut self.terrain).native_ribbons(roads, ground, cell)?;
         Ok(self)
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare(
         grid: &crate::terrain::Lattice,
         sites: &BTreeMap<String, PlacedSite>,
     ) -> Self {
-        Self::prepare_with::<false>(grid, sites)
+        Self::prepare_with::<false>(grid, sites, None)
     }
 
-    pub(super) fn prepare_with<const REFERENCE: bool>(
+    pub(crate) fn prepare_with<const REFERENCE: bool>(
         grid: &crate::terrain::Lattice,
         sites: &BTreeMap<String, PlacedSite>,
+        ground: Option<&crate::terrain::Field>,
     ) -> Self {
         let mut terrain = Mesh::default();
-        terrain.add_terrain(grid, &[]);
+        terrain.add_terrain(grid, &[], ground);
         let mut members = Vec::new();
         let mut stands = [Vec::new(), Vec::new()];
         for (id, s) in sites {

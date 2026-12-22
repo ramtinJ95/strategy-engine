@@ -1165,6 +1165,7 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
                 crate::terrain::paint_ribbon(
                     line,
                     native_width,
+                    None,
                     crate::regions::worker::region_cell(side, [x, z], &chunk.grid),
                     |f| got.push(bits(f)),
                 )

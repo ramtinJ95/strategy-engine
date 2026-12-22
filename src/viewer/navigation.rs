@@ -223,7 +223,14 @@ impl Navigation {
         {
             let along = (*b - *a).as_vec2().normalize();
             camera.span = (a.distance(*b) as f32 + 12.).clamp(30., 56.);
-            camera.target = (b.as_vec2() - along * (camera.span * 0.38)).to_array();
+            // A deck continues the street out onto the water. Frame
+            // both its near landing and the approach through the gate.
+            let inland = if live.roads.lines.values().any(crate::Road::decked) {
+                0.15
+            } else {
+                0.38
+            };
+            camera.target = (b.as_vec2() - along * (camera.span * inland)).to_array();
             camera.yaw = along.x.atan2(along.y).to_degrees() + 45.;
         }
         Self {

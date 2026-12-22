@@ -756,7 +756,12 @@ fn tone_map(rgb: vec3f) -> vec3f {
     let qx = dpdx(s.quad);
     let qy = dpdy(s.quad);
     let p = s.relative;
-    let light = clip(scene.light, p);
+    var light = clip(scene.light, p);
+    // A shadow texel at a crease can belong to the neighbouring slope,
+    // where the rasterizer's slope bias no longer covers this receiver.
+    let rows = transpose(scene.light.columns);
+    let texel = 2. / (length(rows[0].xyz) * f32(textureDimensions(shadow_map).x));
+    light.z -= min(texel, 0.015) * length(rows[2].xyz);
     let uv = light.xy * vec2f(0.5, -0.5) + 0.5;
     let inside = all(uv >= vec2f(0.)) && all(uv <= vec2f(1.)) && light.z >= 0. && light.z <= 1.;
     let key = lighting();
@@ -796,12 +801,7 @@ fn tone_map(rgb: vec3f) -> vec3f {
             let stone = mix(vec3f(0.34,0.34,0.33),vec3f(0.81,0.75,0.62),
                 0.5*fleck + 0.25*rough + 0.25*meadow);
             let exposure = 1. - n.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
-            let wet = clamp((151. - 255. * s.pigment.g) / 35., 0., 1.);
-            rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure) * (1. - wet));
-            // Wet earth darkens and flattens under the water, rather
-            // than reflecting a different grey from each bed triangle.
-            rgb = mix(rgb, vec3f(0.17,0.32,0.33), wet);
-            normal = normalize(mix(n, vec3f(0.,1.,0.), wet));
+            rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
         }
     } else if material == WATER {
         // Water surface: ripples, current streaks and foam.

@@ -90,6 +90,11 @@ impl Section {
             "bench.v1".feed(&mut section);
             bench.min.feed(&mut section);
             bench.max.feed(&mut section);
+            if let Some([min, max]) = bench.landing {
+                "landing.v1".feed(&mut section);
+                min.feed(&mut section);
+                max.feed(&mut section);
+            }
         }
         section
     }

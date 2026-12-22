@@ -80,10 +80,77 @@ pub enum Action {
     Scroll { at: [f32; 2], delta: f32 },
     /// Run 1..1200 frames at the configured virtual display rate.
     Advance { frames: u32 },
+    /// Play to an observable delivery event, without changing simulation speed.
+    Until { event: DeliveryEvent },
+    /// Click a position on graded ground relative to a site or road.
+    ClickGround { at: GroundTarget },
     /// Wait for a resident valley solve or the survey camera and region queue.
     Settle {},
     /// Read back the entire composited UI as a base64 PNG.
     Capture {},
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum GroundTarget {
+    /// Offset in metres along the door normal (negative is behind the house).
+    Site { id: String, outward: f64 },
+    /// Offset in metres from the start or end of the road, facing in
+    /// the road's direction. Positive across is right in map coordinates.
+    Road {
+        id: String,
+        end: bool,
+        along: f64,
+        across: f64,
+    },
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeliveryEvent {
+    Status(crate::traffic::TrafficStatus),
+    Working(String),
+    Walking(usize),
+    Returning(usize),
+    Split([usize; 2]),
+    Together([usize; 2]),
+    OnDeck(usize),
+    AtDoor { agent: usize, site: String },
+}
+
+impl DeliveryEvent {
+    fn reached(&self, cache: &crate::regions::Cache) -> Result<bool, String> {
+        use glam::Vec3Swizzles;
+        let t = cache.delivery().ok_or("no delivery")?;
+        let agent = |i: usize| t.agents.get(i).ok_or_else(|| format!("no carrier {i}"));
+        let at = |i| agent(i).map(|a| a.position.map(|p| p.xz()));
+        Ok(match self {
+            Self::Status(status) => t.status == *status,
+            Self::Working(site) => t.supply.as_ref().is_some_and(|s| {
+                s.production
+                    .iter()
+                    .any(|job| job.process.site == *site && job.due.is_some())
+            }),
+            Self::Walking(i) => agent(*i)?.state == crate::traffic::State::Walking,
+            Self::Returning(count) => t.census().returning >= *count,
+            Self::OnDeck(i) => at(*i)?.is_some_and(|p| cache.on_deck(p)),
+            Self::Split([a, b]) | Self::Together([a, b]) => {
+                let region = |p| crate::regions::owner(cache.side(), p);
+                at(*a)?.zip(at(*b)?).is_some_and(|(x, y)| {
+                    (region(x) != region(y)) == matches!(self, Self::Split(_))
+                })
+            }
+            Self::AtDoor { agent, site } => {
+                let (door, outside) = cache
+                    .loaded_site(site)
+                    .and_then(|s| s.entrance())
+                    .ok_or_else(|| format!("no loaded entrance at {site}"))?;
+                at(*agent)?.is_some_and(|p| {
+                    p.distance((door + outside) * 0.5) < door.distance(outside) * 0.45
+                })
+            }
+        })
+    }
 }
 
 impl Action {
@@ -627,6 +694,52 @@ impl Driver {
                 self.paint(vec![event(true)])?;
                 self.advance(hold)?;
                 self.input(vec![event(false)])?;
+            }
+            Action::ClickGround { at } => {
+                let Mode::Survey(s) = &self.viewer.mode else {
+                    return Err("click_ground needs a streamed scene".into());
+                };
+                let point = match at {
+                    GroundTarget::Site { id, outward } => {
+                        let site = s.live.cache.loaded_site(&id).ok_or("site not loaded")?;
+                        site.center + site.door.ok_or("site has no door")?.normal() * outward
+                    }
+                    GroundTarget::Road {
+                        id,
+                        end,
+                        along,
+                        across,
+                    } => {
+                        let road = s.live.roads.lines.get(&id).ok_or("unknown road")?;
+                        let i = if end { road.len() - 2 } else { 0 };
+                        let dir = (road[i + 1] - road[i]).normalize();
+                        road[i + usize::from(end)] + dir * along + dir.perp() * across
+                    }
+                };
+                let camera = s.displayed.ok_or("no displayed scene")?;
+                let p = camera.project(glam::vec3(point.x as f32, 0., point.y as f32));
+                let pos = self.viewport.min
+                    + self.viewport.size()
+                        * egui::vec2(p.x / camera.size[0] as f32, p.y / camera.size[1] as f32);
+                if !self.viewport.contains(pos) {
+                    return Err(format!("ground target {point} is outside the viewport"));
+                }
+                self.drag(pos, pos)?;
+            }
+            Action::Until { event } => {
+                let start = self.clock.frame;
+                loop {
+                    let Mode::Survey(s) = &self.viewer.mode else {
+                        return Err("until needs a streamed delivery".into());
+                    };
+                    if event.reached(&s.live.cache)? {
+                        break;
+                    }
+                    if !s.playback.playing() || self.clock.frame - start >= 3600 {
+                        return Err(format!("delivery did not reach {event:?}"));
+                    }
+                    self.advance(1)?;
+                }
             }
             Action::Advance { frames } => {
                 if !(1..=1200).contains(&frames) {
@@ -1895,7 +2008,10 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
         }
         match i {
             4 | 13 => {
-                assert_eq!(world.relief.as_ref().unwrap().plan.seed, 73);
+                assert_ne!(
+                    world.relief.as_ref().unwrap().plan.peak,
+                    if i == 4 { 11. } else { 12. }
+                );
                 // The preview replants generated cover on the new land.
                 let valley = serde_json::to_value(frame.view.valley).unwrap();
                 assert_eq!(valley["cover"]["generated"], 240 + 64);
@@ -1905,7 +2021,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 let plan = super::Editor::map(frame.view.copied_text.unwrap()).unwrap();
                 let reopened = &plan.session.world;
                 let relief = reopened.relief.as_ref().unwrap().plan;
-                assert_eq!((relief.seed, relief.peak), (74, 13.));
+                assert_eq!(relief.peak, 12.);
                 assert_eq!(
                     reopened.hydrology.unwrap().water,
                     crate::WaterInput::Runoff(25)

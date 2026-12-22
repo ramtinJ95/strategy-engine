@@ -37,7 +37,7 @@ pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
-pub use generate::{Cover, Few, Landscape, Recipe, RecipeWall, Siting};
+pub use generate::{Cover, Few, Landscape, Recipe, RecipeBridge, RecipeWall, Siting};
 pub use geometry::{Doorway, Hit, SupportGroup, SupportSlot, SupportState};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
@@ -1725,9 +1725,8 @@ impl Session {
                 // layout was built in.
                 let (beds, rest): (Vec<_>, Vec<_>) =
                     plan.roads.into_iter().partition(|(_, r)| r.shapes_ground());
-                let (decks, rest): (Vec<_>, Vec<_>) = rest
-                    .into_iter()
-                    .partition(|(_, r)| matches!(r, Road::Native { deck: Some(_), .. }));
+                let (decks, rest): (Vec<_>, Vec<_>) =
+                    rest.into_iter().partition(|(_, r)| r.decked());
                 for (id, road) in beds.into_iter().chain(decks).chain(rest) {
                     let (level, points, width, earthwork, deck) = match road {
                         Road::Plain(points) => (None, points, None, None, None),

@@ -9,7 +9,7 @@ use crate::{
     motion::Reads,
     network::Routing,
     regions::Navigation,
-    terrain::{Field, GROUND},
+    terrain::{Deck, Decks, GROUND, Ground},
     traffic::{Flow, Leg, SupplyMap, SupplyPlan, Traffic},
 };
 use glam::{DVec2, DVec3};
@@ -272,6 +272,37 @@ impl Map<'_> {
         check_point(side, p)?;
         Ok(self.page(owner(side, p))?.grid.map_height(side, p))
     }
+
+    fn decks(&self) -> Arc<Vec<Deck>> {
+        self.sim.decks.clone()
+    }
+}
+
+// The streamed pages answer the same deck rules the resident field does.
+impl Ground for Map<'_> {
+    fn height(&mut self, p: DVec2) -> Result<f64, String> {
+        Map::height(self, p)
+    }
+
+    fn wet_footprint(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
+        if !self.store.wet {
+            return Ok(false);
+        }
+        let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
+        let mut query = Query::cast(
+            None,
+            self.sim.side,
+            self.revision,
+            Cast::segment(flat(a), flat(b), flat(size)),
+        )
+        .map_err(|e| e.to_string())?;
+        while let Some(key) = query.next() {
+            if self.page(key)?.grid.wet_footprint(a, b, size) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 impl Reads<'static> for &mut Map<'_> {
@@ -311,27 +342,18 @@ impl Reads<'static> for &mut Map<'_> {
     fn road_height(&mut self, p: RoutePoint<'static>) -> Result<f64, String> {
         self.height(p.at)
     }
-    fn profile(&mut self, points: Vec<DVec3>, lift: f64, _: DVec2) -> Result<Vec<DVec3>, String> {
-        Field::profile_with(points, lift, self.sim.side / 2, |p| self.height(p))
+    fn profile(
+        &mut self,
+        points: Vec<DVec3>,
+        lift: f64,
+        size: DVec2,
+    ) -> Result<Vec<DVec3>, String> {
+        let (decks, half) = (self.decks(), self.sim.side / 2);
+        Decks(&decks).profile(&mut **self, points, lift, size, half)
     }
     fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
-        if !self.store.wet {
-            return Ok(false);
-        }
-        let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
-        let mut query = Query::cast(
-            None,
-            self.sim.side,
-            self.revision,
-            Cast::segment(flat(a), flat(b), flat(size)),
-        )
-        .map_err(|e| e.to_string())?;
-        while let Some(key) = query.next() {
-            if self.page(key)?.grid.wet_footprint(a, b, size) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let decks = self.decks();
+        Decks(&decks).wet_uncarried(&mut **self, a, b, size)
     }
     fn sweep(&mut self, cast: Cast) -> Result<Option<(f64, Hit)>, String> {
         let side = self.sim.side;

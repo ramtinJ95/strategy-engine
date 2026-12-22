@@ -1,12 +1,12 @@
 {"op":"capture"}
-{"op":"stage_valley","seed":74}
+{"op":"stage_valley","peak":11}
 {"op":"click","label":"Preview valley"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Cancel"}
 {"op":"capture"}
-{"op":"stage_valley","seed":74}
-{"op":"stage_valley","peak":13}
+{"op":"stage_valley","peak":11}
+{"op":"stage_valley","peak":12}
 {"op":"stage_valley","runoff_mm_day":25}
 {"op":"stage_valley","release_lps":1600}
 {"op":"click","label":"Preview valley"}
