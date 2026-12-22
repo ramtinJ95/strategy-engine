@@ -2424,9 +2424,10 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     let atlas = json!({"width":64,"height":64,"layers":26,"mip_count":7,"format":"Rgba8Unorm","estimated_resident_bytes":atlas_bytes});
     let bytes = 320 * 224 * 36
         + 2048 * 2048 * 4
+        + 1024 * 1024 * 4 // top-down sky depth
         + 4 * 16
         + 6 * 4
-        + 192
+        + 2 * 192 // camera and sky frames
         + 36 * 4 // shared building cube indices
         + (5 * (132 + 36) + 4 * 12 + 30 + 2 * 52 + 94 + 48 + 132 + 12 + 252) * 6 * 32 // bodies, harnesses, grips, cargo, the hauler at the shafts and the weapons bundle (quads)
         + 21_384 * 32 // one kit cart per load, its bed packed with that load
@@ -2443,7 +2444,8 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
             "bind_group_sets":2,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
-            "dynamic_upload_bytes":192,"estimated_renderer_bytes":bytes
+            "dynamic_upload_bytes":2*192,"estimated_renderer_bytes":bytes,
+            "sky":{"draw_calls":1,"bind_group_sets":1,"triangles":2}
         })
     );
     assert_eq!(
@@ -2453,7 +2455,8 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
             "bind_group_sets":4,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
-            "dynamic_upload_bytes":192+32,"estimated_renderer_bytes":bytes
+            "dynamic_upload_bytes":2*192+32,"estimated_renderer_bytes":bytes,
+            "sky":{"draw_calls":2,"bind_group_sets":2,"triangles":266}
         })
     );
     assert_eq!(replies[2]["stats"], replies[4]["stats"]);

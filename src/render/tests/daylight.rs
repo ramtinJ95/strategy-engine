@@ -97,7 +97,10 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     let target = r.target(c.size);
     let mut draw = |frame: &Frame| {
         let stats = r.draw(&g, c, &target, None, frame);
-        assert_eq!(stats.dynamic_upload_bytes, 192 + 32 * frame.len() as u64);
+        assert_eq!(
+            stats.dynamic_upload_bytes,
+            2 * 192 + 32 * frame.len() as u64
+        );
         r.readback(&target.output).unwrap()
     };
     let a = draw(&empty);
@@ -184,7 +187,11 @@ fn daylight_lit_walls_follow_the_authored_rays() {
     let mut west = [0; 2];
     for (i, (minute, ray)) in wall_rays().into_iter().enumerate() {
         world.environment = crate::Environment::new(minute).unwrap();
-        let mut frame = Frame::default();
+        // The eave hides some sky; this follows the direct rays alone.
+        let mut frame = Frame {
+            open_sky: true,
+            ..Frame::default()
+        };
         frame.prepare(world.environment.sample(false));
         r.draw(&g, cam, &target, None, &frame);
         let pixels = r.readback(&target.output).unwrap();
@@ -215,6 +222,52 @@ fn daylight_lit_walls_follow_the_authored_rays() {
         west[1].saturating_sub(west[0]) >= 31 && west[1] <= 226,
         "{west:?}"
     );
+}
+
+#[test]
+#[ignore = "read back sky light at a wall foot and in the open; requires a wgpu adapter"]
+fn sky_pass_dims_the_foot_of_a_wall_and_leaves_the_open_alone() {
+    let mut world = World::default();
+    let hall = crate::Site::new([0.; 2], [6.; 2], Some(crate::Side::North));
+    world.place("hall".into(), hall).unwrap();
+    let cam = Camera {
+        size: [320, 200],
+        span: 20.,
+        tilt: Some(45.),
+        yaw: -45.,
+        target_y: 0.,
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    let mut r = Renderer::new().unwrap();
+    let target = r.target(cam.size);
+    let g = r.upload(&world, None).unwrap();
+    // The sunlit side, so both points take the same direct light.
+    let out = [Vec3::NEG_X, Vec3::X, Vec3::Z, Vec3::NEG_Z]
+        .into_iter()
+        .max_by(|a, b| a.dot(camera::SUN).total_cmp(&b.dot(camera::SUN)))
+        .unwrap();
+    let points = [out * 3.4, out * 6.5];
+    let mut red = [[0; 2]; 2];
+    for (open, row) in [false, true].into_iter().zip(&mut red) {
+        let frame = Frame {
+            open_sky: open,
+            ..Frame::default()
+        };
+        let stats = r.draw(&g, cam, &target, None, &frame);
+        // Off, the pass is not encoded at all.
+        assert_eq!(stats.sky.draw_calls == 0, open, "{:?}", stats.sky);
+        let pixels = r.readback(&target.output).unwrap();
+        for (p, red) in points.iter().zip(row.iter_mut()) {
+            let p = cam.project(*p);
+            *red = pixels[(p.y as usize * cam.size[0] as usize + p.x as usize) * 4];
+        }
+    }
+    let [[foot, field], [open_foot, open_field]] = red;
+    eprintln!("foot {foot} of {open_foot}, field {field} of {open_field}");
+    assert!(foot + 4 <= open_foot, "{red:?}");
+    assert!(field.abs_diff(open_field) <= 1, "{red:?}");
 }
 
 #[test]
@@ -299,7 +352,11 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
     let buildings = r.upload(&world, None).unwrap();
     for (minute, ray) in wall_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
-        let mut frame = Frame::default();
+        // Sun shadows only: the sky dims the ground at every wall foot.
+        let mut frame = Frame {
+            open_sky: true,
+            ..Frame::default()
+        };
         frame.prepare(world.environment.sample(false));
         let [empty, actual] = [&bare, &buildings].map(|g| {
             r.draw(g, cam, &target, None, &frame);

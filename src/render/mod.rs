@@ -35,6 +35,8 @@ const COLOR: gpu::TextureFormat = gpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 const SHADOW_SIDE: u32 = 2048;
+/// Texels on a side of the sky pass's top-down map.
+const SKY_SIDE: u32 = 1024;
 const WAIT: Duration = Duration::from_secs(10);
 
 #[cfg(test)]
@@ -145,12 +147,37 @@ pub struct DrawStats {
     pub scene_index_bytes: u64,
     pub atlas: AtlasStats,
     pub estimated_renderer_bytes: u64,
+    /// The sky pass, kept apart so the scene's own counts stay comparable.
+    pub sky: SkyDraws,
+}
+
+/// Draws and triangles of the top-down sky pass in one image.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct SkyDraws {
+    pub draw_calls: u32,
+    pub bind_group_sets: u32,
+    pub triangles: u64,
 }
 
 impl DrawStats {
     fn record(&mut self, elements: usize, count: u32) {
         self.draw_calls += 1;
         self.triangles += (elements / 3) as u64 * u64::from(count);
+    }
+
+    /// Add one pass's draws, the sky pass's to its own counts.
+    fn add(&mut self, pass: Self, sky: bool) {
+        if sky {
+            self.sky = SkyDraws {
+                draw_calls: pass.draw_calls,
+                bind_group_sets: pass.bind_group_sets,
+                triangles: pass.triangles,
+            };
+        } else {
+            self.draw_calls += pass.draw_calls;
+            self.bind_group_sets += pass.bind_group_sets;
+            self.triangles += pass.triangles;
+        }
     }
 
     #[cfg(feature = "viewer")]
@@ -187,6 +214,9 @@ pub(crate) struct Frame {
     pub(crate) surface_moves: bool,
     #[cfg(test)]
     stale_room_sun: bool,
+    /// Skip the sky pass, so every surface sees the open sky.
+    #[cfg(test)]
+    open_sky: bool,
     walkers: Vec<Walker>,
     counts: Vec<usize>,
     carts: Vec<Rigid>,
@@ -202,6 +232,8 @@ impl Default for Frame {
             surface_moves: false,
             #[cfg(test)]
             stale_room_sun: false,
+            #[cfg(test)]
+            open_sky: false,
             walkers: Vec::new(),
             counts: vec![0; Load::hauling(VEHICLES.len()).0],
             carts: Vec::new(),
@@ -214,6 +246,16 @@ impl Frame {
     // Shadow visibility only multiplies the direct key, never the sky.
     pub(crate) fn shadow_direction(&self) -> Option<glam::Vec3> {
         (self.light.direct != glam::Vec3::ZERO).then_some(self.light.direction)
+    }
+
+    /// Whether nearby surfaces hide part of the sky: the sky pass runs.
+    /// Unlike shadows it runs at night, when the sky is the only light.
+    pub(crate) fn sky_occlusion(&self) -> bool {
+        #[cfg(test)]
+        if self.open_sky {
+            return false;
+        }
+        true
     }
 
     #[cfg(feature = "viewer")]
@@ -309,6 +351,14 @@ enum Input {
     Rigid,
 }
 
+/// The passes of one image, in order: sun depth, sky depth, camera.
+#[derive(Clone, Copy)]
+enum Role {
+    Sun,
+    Sky,
+    Eye,
+}
+
 struct Pass {
     scene: Batch,
     blocks: Batch,
@@ -326,9 +376,12 @@ pub(crate) struct Renderer {
     #[cfg(test)]
     paint: gpu::TextureView,
     sun: Pass,
+    sky: Pass,
     color: Pass,
     shadow: gpu::TextureView,
+    sky_map: gpu::TextureView,
     uniform: gpu::Buffer,
+    sky_frame: gpu::Buffer,
     template: gpu::Buffer,
     bodies: Vec<std::ops::Range<u32>>,
     carts: Vec<std::ops::Range<u32>>,
@@ -739,18 +792,27 @@ impl Renderer {
             mipmap_filter: gpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let uniform = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("camera and sun"),
-            size: size_of::<SceneUniform>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let scene_binding = gpu::BindGroupEntry {
-            binding: 0,
-            resource: uniform.as_entire_binding(),
+        let frame = |label| {
+            device.create_buffer(&gpu::BufferDescriptor {
+                label: Some(label),
+                size: size_of::<SceneUniform>() as u64,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         };
+        let uniform = frame("camera and sun");
+        let sky_frame = frame("sky view");
+        let sky_map = texture(
+            &device,
+            "sky depth",
+            [SKY_SIDE; 2],
+            DEPTH,
+            1,
+            gpu::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
+        // The camera pass's bindings after its frame at binding 0.
         let entries = [
-            scene_binding,
             gpu::BindGroupEntry {
                 binding: 1,
                 resource: gpu::BindingResource::TextureView(&shadow),
@@ -766,6 +828,14 @@ impl Renderer {
             gpu::BindGroupEntry {
                 binding: 4,
                 resource: gpu::BindingResource::Sampler(&brush),
+            },
+            gpu::BindGroupEntry {
+                binding: 7,
+                resource: gpu::BindingResource::TextureView(&sky_map),
+            },
+            gpu::BindGroupEntry {
+                binding: 8,
+                resource: sky_frame.as_entire_binding(),
             },
         ];
         let directions = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -786,18 +856,25 @@ impl Renderer {
             (mask, module)
         });
         let wear_bytes = fixture.as_ref().map_or(0, |(mask, _)| mask.size());
-        let make_pass = |light: bool| {
-            let batch = |input| {
+        // A depth-only pass draws through the shadow entries from its own
+        // frame; the sky pass shares the sun's pipelines.
+        let make_pass = |light: bool, scene: &gpu::Buffer, shared: Option<&Pass>| {
+            let batch = |input, shared: Option<&Batch>| {
                 let worn = fixture
                     .as_ref()
                     .filter(|_| !light && matches!(input, Input::Static));
                 let module = worn.map_or(&shader, |(_, module)| module);
-                let pipeline = pipeline(&device, module, light, input);
-                let mut bindings = if light {
-                    entries[..1].to_vec()
-                } else {
-                    entries.to_vec()
-                };
+                let pipeline = shared.map_or_else(
+                    || pipeline(&device, module, light, input),
+                    |b| b.pipeline.clone(),
+                );
+                let mut bindings = vec![gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: scene.as_entire_binding(),
+                }];
+                if !light {
+                    bindings.extend(entries.iter().cloned());
+                }
                 if let Some((buffer, _)) = worn {
                     bindings.push(gpu::BindGroupEntry {
                         binding: 6,
@@ -818,16 +895,17 @@ impl Renderer {
                 Batch { pipeline, group }
             };
             Pass {
-                scene: batch(Input::Static),
-                blocks: batch(Input::Blocks),
-                parts: batch(Input::Parts),
-                trees: batch(Input::Trees),
-                walkers: batch(Input::Walkers),
-                rigid: batch(Input::Rigid),
+                scene: batch(Input::Static, shared.map(|p| &p.scene)),
+                blocks: batch(Input::Blocks, shared.map(|p| &p.blocks)),
+                parts: batch(Input::Parts, shared.map(|p| &p.parts)),
+                trees: batch(Input::Trees, shared.map(|p| &p.trees)),
+                walkers: batch(Input::Walkers, shared.map(|p| &p.walkers)),
+                rigid: batch(Input::Rigid, shared.map(|p| &p.rigid)),
             }
         };
-        let sun = make_pass(true);
-        let color = make_pass(false);
+        let sun = make_pass(true, &uniform, None);
+        let sky = make_pass(true, &sky_frame, Some(&sun));
+        let color = make_pass(false, &uniform, None);
         let cube = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("shared building cube"),
             contents: bytemuck::cast_slice(&*mesh::CUBE),
@@ -867,9 +945,12 @@ impl Renderer {
             wear_bytes,
             wear_upload: wear_bytes,
             sun,
+            sky,
             color,
             shadow,
+            sky_map,
             uniform,
+            sky_frame,
         })
     }
 
@@ -921,13 +1002,15 @@ impl Renderer {
         target: Option<&Target>,
     ) -> DrawStats {
         // RGBA8 and Depth32 each cost four logical bytes per sample.
-        // Count MSAA colour + depth, resolved colour, and the sun map once.
+        // Count MSAA colour + depth, resolved colour, and the sun and sky
+        // maps once.
         let pixels = target.map_or(0, |t| {
             u64::from(t.output.width()) * u64::from(t.output.height())
         });
         let attachments = 4
             * (pixels * u64::from(2 * SAMPLES + 1)
-                + u64::from(self.shadow.texture().width()).pow(2));
+                + u64::from(self.shadow.texture().width()).pow(2)
+                + u64::from(self.sky_map.texture().width()).pow(2));
         let (scene_vertex_bytes, scene_index_bytes) = geometry.sizes();
         DrawStats {
             last_upload: geometry.last_upload(),
@@ -940,6 +1023,7 @@ impl Renderer {
                 + scene_vertex_bytes
                 + scene_index_bytes
                 + self.uniform.size()
+                + self.sky_frame.size()
                 + self.template.size()
                 + self.cube.size()
                 + size_of_val(&*crate::geometry::nature::DIRECTIONS) as u64
@@ -1004,11 +1088,25 @@ impl Renderer {
         // Visibility bounds are still in absolute world space.
         let shift = glam::Mat4::from_translation(glam::Vec3::new(-origin[0], 0., -origin[1]));
         let [view, light] = [view * shift, light * shift];
-        self.queue
-            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
-        stats.dynamic_upload_bytes += self.uniform.size();
-        #[cfg(test)]
-        submitted_bytes(bytemuck::bytes_of(&data).len());
+        // The sky pass draws the same frame from straight above. Off, its
+        // frame carries no projection, which tells the shader the map is
+        // stale.
+        let sky = frame.sky_occlusion().then(|| {
+            let sky = camera.sky(geometry.height_bounds(), origin, SKY_SIDE);
+            (sky, sky * shift)
+        });
+        let sky_data = SceneUniform {
+            light: sky.map_or_else(bytemuck::Zeroable::zeroed, |(m, _)| {
+                Projection::pack(m, frame.light.direct, frame.light.direction.z)
+            }),
+            ..data
+        };
+        for (buffer, data) in [(&self.uniform, &data), (&self.sky_frame, &sky_data)] {
+            self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(data));
+            stats.dynamic_upload_bytes += buffer.size();
+            #[cfg(test)]
+            submitted_bytes(bytemuck::bytes_of(data).len());
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let attachments = [Some(gpu::RenderPassColorAttachment {
             view: &target.color,
@@ -1046,12 +1144,15 @@ impl Renderer {
         } else {
             room_sun
         };
-        for (batches, depth_view, colors, matrix, sight, skip, total) in [
+        let mut sky_triangles = 0;
+        let mut totals = stats;
+        for (role, batches, depth_view, colors, matrix, sight, skip, total) in [
             (
+                Role::Sun,
                 &self.sun,
                 &self.shadow,
                 &[][..],
-                light,
+                frame.shadow_direction().map(|_| light),
                 visibility::View::Sun(room_sun),
                 // Same physical pages as the eye: a missing roof is already
                 // absent. A cutaway must never remove a caster.
@@ -1059,22 +1160,42 @@ impl Renderer {
                 &mut submitted.shadow,
             ),
             (
+                Role::Sky,
+                &self.sky,
+                &self.sky_map,
+                &[][..],
+                sky.map(|(_, culled)| culled),
+                // Rooms open to the zenith. Unlike a caster, a cutaway roof
+                // leaves the sky too, so the room it opens isn't black.
+                visibility::View::Sun(glam::Vec3::Y),
+                cutaway,
+                &mut sky_triangles,
+            ),
+            (
+                Role::Eye,
                 &self.color,
                 &target.depth,
                 &attachments[..],
-                view,
+                Some(view),
                 visibility::View::Eye(camera.direction()),
                 cutaway,
                 &mut submitted.camera,
             ),
         ] {
             #[cfg(test)]
-            let draws = &mut self.tree_draws[usize::from(colors.is_empty())];
+            let mut scratch = Vec::new();
+            #[cfg(test)]
+            let draws = match role {
+                Role::Sky => &mut scratch,
+                _ => &mut self.tree_draws[usize::from(colors.is_empty())],
+            };
             #[cfg(test)]
             draws.clear();
-            if matches!(sight, visibility::View::Sun(_)) && frame.shadow_direction().is_none() {
+            // A pass that is off is never encoded.
+            let Some(matrix) = matrix else {
                 continue;
-            }
+            };
+            let mut stats = DrawStats::default();
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 color_attachments: colors,
                 depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
@@ -1245,7 +1366,10 @@ impl Renderer {
                     &frame.cart_counts,
                 );
             }
+            drop(pass);
+            totals.add(stats, matches!(role, Role::Sky));
         }
+        let mut stats = totals;
         stats.last_static = submitted;
         self.queue.submit([encoder.finish()]);
         stats

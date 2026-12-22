@@ -44,7 +44,8 @@ pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
 pub use network::RoutePoint;
 pub use render::{
-    AtlasStats, Camera, Capture, DrawStats, PickCamera, StaticTriangles, StaticUpload, finish_code,
+    AtlasStats, Camera, Capture, DrawStats, PickCamera, SkyDraws, StaticTriangles, StaticUpload,
+    finish_code,
 };
 pub use routes::Road;
 use schemars::JsonSchema;

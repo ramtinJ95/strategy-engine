@@ -23,6 +23,11 @@ struct Scene {
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var atlas: texture_2d_array<f32>;
 @group(0) @binding(4) var brush: sampler;
+// The sky pass: the highest surface over each texel of a level square
+// around the camera target, and its frame, whose light projection is the
+// top-down view (Renderer::sky_frame).
+@group(0) @binding(7) var sky_map: texture_depth_2d;
+@group(0) @binding(8) var<uniform> sky: Scene;
 
 fn clip(projection: Projection, p: vec3f) -> vec4f {
     return vec4f((projection.columns * vec4f(p, 1.)).xyz, 1.);
@@ -634,10 +639,59 @@ fn shadow_visibility(uv: vec2f, depth: f32, n: vec3f, sun_dir: vec3f) -> f32 {
     return sum * 0.1;
 }
 
+// The share of a face's cosine-weighted sky that no nearby surface hides,
+// read from the sky pass for every surface the engine draws. In each of
+// eight directions the horizon is the steepest rise to the highest surface
+// half a metre or a metre and a half away; a horizon at elevation e hides
+// sin²(e) of a level face's sky that way. Directions weigh by how much the
+// face looks along them, so a wall ignores the building behind it. The map
+// is a height field: it cannot see under an eave or through a crown, so it
+// never hides more than three quarters of the sky. Beyond the mapped square
+// the sky is open, faded over its outer rim, and the term fades out where a
+// texel grows too coarse to resolve a pace. Only the sky dims; light the
+// ground bounces up arrives from below.
+fn sky_visibility(p: vec3f, n: vec3f) -> f32 {
+    let rows = transpose(sky.light.columns);
+    // The pass is off: its frame carries no projection and the map is stale.
+    if rows[0].x == 0. {
+        return 1.;
+    }
+    let size = vec2f(textureDimensions(sky_map));
+    let texel = 2. / (rows[0].x * size.x);
+    let range = -1. / rows[2].y;
+    let top = rows[2].w * range;
+    let rim = clip(sky.light, p).xy;
+    let strength = (1. - smoothstep(0.25, 0.6, texel))
+        * (1. - smoothstep(0.85, 0.97, max(abs(rim.x), abs(rim.y))));
+    if strength <= 0. {
+        return 1.;
+    }
+    let q = p + vec3f(n.x, 0., n.z) * 0.15;
+    var hidden = 0.;
+    var total = 0.;
+    for (var k = 0u; k < 8u; k++) {
+        let u = vec2f(cos(f32(k) * 0.7853982), sin(f32(k) * 0.7853982));
+        let w = max(0., 1. + 2. * dot(u, n.xz));
+        var s = 0.;
+        for (var r = 0u; r < 2u; r++) {
+            let reach = 0.5 + f32(r);
+            let tap = q.xz + u * reach;
+            let uv = clip(sky.light, vec3f(tap.x, p.y, tap.y)).xy * vec2f(0.5, -0.5) + 0.5;
+            if all(uv >= vec2f(0.)) && all(uv < vec2f(1.)) {
+                let rise = top - textureLoad(sky_map, vec2i(uv * size), 0) * range - p.y;
+                s = max(s, rise * inverseSqrt(rise * rise + reach * reach));
+            }
+        }
+        hidden += w * s * s;
+        total += w;
+    }
+    return 1. - 0.75 * strength * hidden / total;
+}
+
 // Light reflected up from the ground, for every surface the engine draws.
 // The open ground under the sky is a warm earth that takes the sun by its
 // elevation and the sky in full; a face receives the share of it that lies
-// below its horizon. Sky occlusion and shaded ground are not modelled yet.
+// below its horizon. Shaded ground is not modelled yet.
 fn ground_bounce(key: Light, normal: vec3f, sun_dir: vec3f) -> vec3f {
     // Linear albedo of sunlit earth, dirt and dry grass.
     const GROUND = vec3f(0.21, 0.17, 0.11);
@@ -759,7 +813,7 @@ fn tone_map(rgb: vec3f) -> vec3f {
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
     let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
-    var indirect = key.ambient * (0.84 + 0.16 * normal.y);
+    var indirect = key.ambient * (0.84 + 0.16 * normal.y) * sky_visibility(p, n);
     indirect += ground_bounce(key, normal, sun_dir);
     var lit = color * cavity * (indirect + direct * key.direct);
     // Night floor red is .085; the first lit minute is above .086.
