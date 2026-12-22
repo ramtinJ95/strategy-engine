@@ -34,8 +34,24 @@ fn still(driver: &mut Driver) -> String {
         .renderer
         .png_base64(&v.surface.as_ref().unwrap().0.output)
         .unwrap();
-    let super::Mode::Survey(s) = &v.mode else {
-        return actual;
+    let s = match &v.mode {
+        super::Mode::Survey(s) => s,
+        super::Mode::Edit(w) => {
+            let (camera, cutaway, _) = w.rendered.as_ref().unwrap();
+            let target = v.renderer.target(camera.size);
+            v.renderer.draw(
+                w.geometry.as_ref().unwrap(),
+                *camera,
+                &target,
+                cutaway.as_deref(),
+                &w.last_frame,
+            );
+            assert!(
+                actual == v.renderer.png_base64(&target.output).unwrap(),
+                "resident scene differs from redraw"
+            );
+            return actual;
+        }
     };
     let camera = s.displayed.unwrap();
     let target = v.renderer.target(camera.size);
@@ -50,7 +66,7 @@ fn still(driver: &mut Driver) -> String {
     };
     assert!(
         actual == draw(s.surface_seconds()),
-        "stale scene after return"
+        "streamed scene differs from redraw"
     );
     draw(0.)
 }
@@ -1364,36 +1380,34 @@ fn the_cached_sky_map_matches_a_redrawn_one_capture_for_capture() {
         ),
     ];
     for (name, trace) in cases {
-        let [cached, redrawn] = [false, true].map(|uncached| {
-            let (mut driver, path) = match name {
-                "steps" => (Driver::at_rate(None, 10).unwrap(), None),
-                "valley" => {
-                    let river = std::path::Path::new("scenes/river.jsonl");
-                    (Driver::new(Some(river)).unwrap(), None)
-                }
-                _ => {
-                    let (driver, _, path) = live_river(&format!("sky-{name}-{uncached}"), 10);
-                    (driver, Some(path))
-                }
-            };
-            driver.viewer.renderer.uncached_sky = uncached;
-            let shots: Vec<_> = trace
-                .lines()
-                .filter_map(|line| {
-                    let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
-                    frame.view.png_base64
-                })
-                .collect();
-            drop(driver);
-            if let Some(path) = path {
-                std::fs::remove_file(path).unwrap();
+        let (mut driver, path) = match name {
+            "steps" => (Driver::at_rate(None, 10).unwrap(), None),
+            "valley" => {
+                let river = std::path::Path::new("scenes/river.jsonl");
+                (Driver::new(Some(river)).unwrap(), None)
             }
-            shots
-        });
-        assert!(!cached.is_empty(), "{name}");
-        assert_eq!(cached.len(), redrawn.len(), "{name}");
-        for (i, (a, b)) in cached.iter().zip(&redrawn).enumerate() {
-            assert!(a == b, "{name}: capture {} differs", i + 1);
+            _ => {
+                let (driver, _, path) = live_river(&format!("sky-{name}"), 10);
+                (driver, Some(path))
+            }
+        };
+        // Settling a live edit can take a different number of display
+        // frames per run. Redraw this very scene at its actual clock;
+        // comparing two replays would also compare the moving water.
+        let mut captured = false;
+        for line in trace.lines() {
+            let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+            if frame.view.png_base64.is_some() {
+                captured = true;
+                driver.viewer.renderer.uncached_sky = true;
+                still(&mut driver);
+                driver.viewer.renderer.uncached_sky = false;
+            }
+        }
+        assert!(captured, "{name}");
+        drop(driver);
+        if let Some(path) = path {
+            std::fs::remove_file(path).unwrap();
         }
     }
 }
