@@ -386,7 +386,7 @@ impl Model {
     fn ground_blocks(&self, ground: impl Fn(DVec2) -> f32) -> Vec<Bounds> {
         let head = BODY_CLEARANCE + crate::traffic::BODY.y;
         (self.pieces.iter())
-            .map(|&(shape, _)| Self::footprint(std::iter::once(shape)))
+            .map(|&(shape, _)| Self::extent(std::iter::once(shape)))
             .filter(|[lo, hi]| {
                 let y = f64::from(ground((lo.xz() + hi.xz()) * 0.5));
                 hi.y > y + BODY_CLEARANCE && lo.y < y + head

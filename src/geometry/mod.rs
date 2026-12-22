@@ -15,7 +15,12 @@ mod rubble;
 mod store;
 mod support;
 mod watermill;
-use crate::{Finish, Landmark, Part, Site, barrier::seat::Seat, kit::parts::PartId};
+use crate::{
+    Finish, Landmark, Part, Site,
+    barrier::seat::Seat,
+    kit::parts::PartId,
+    spatial::{Frame, Rect},
+};
 pub(crate) use foundation::Foundation;
 pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
@@ -117,6 +122,10 @@ pub(crate) fn surface_paint(
 
 pub(crate) fn ground(p: DVec2, elevation: f32) -> Vec3 {
     Vec3::new(p.x as f32, elevation, p.y as f32)
+}
+
+fn turned(frame: Frame, v: Vec3) -> Vec3 {
+    ground(frame.turn(v.as_dvec3().xz()), v.y)
 }
 
 pub(crate) const BODY_CLEARANCE: f64 = house::FLOOR as f64 + 0.04;
@@ -275,6 +284,12 @@ impl Model {
     }
 
     pub fn build(id: &str, site: &Site, elevation: f32, crown_rise: f32) -> Self {
+        // Every kit is assembled upright; the finished building turns.
+        if site.turn != 0. {
+            let mut model = Self::build(id, &site.upright(), elevation, crown_rise);
+            model.turn(site.frame());
+            return model;
+        }
         let mut model = Self::default();
         if site.door.is_some() {
             let (plaster, tile) = pigments(id, site);
@@ -302,6 +317,30 @@ impl Model {
             Self::extent(model.pieces.iter().map(|&(s, _)| s))
         };
         model
+    }
+
+    /// Turn the finished assembly, with every rotor and placement.
+    fn turn(&mut self, frame: Frame) {
+        let at = |p: Vec3| ground(frame.world(p.as_dvec3().xz()), p.y);
+        let along = |v: Vec3| turned(frame, v);
+        for (piece, _) in &mut self.pieces {
+            match piece {
+                Shape::Block { center, axes } => {
+                    *center = at(*center);
+                    *axes = axes.map(along);
+                }
+                Shape::Triangle(points) => *points = points.map(at),
+            }
+        }
+        for rotor in &mut self.rotors {
+            rotor.hub = at(rotor.hub);
+            rotor.axle = along(rotor.axle);
+        }
+        for placement in &mut self.placements {
+            placement.center = at(placement.center);
+            placement.units = placement.units.map(along);
+        }
+        self.bounds = Self::extent(self.pieces.iter().map(|&(s, _)| s));
     }
 
     /// A barrier piece on the ground of its seat, without what is broken of
@@ -423,15 +462,11 @@ impl Model {
         })
     }
 
-    pub(crate) fn footprint(pieces: impl Iterator<Item = Shape>) -> [DVec3; 2] {
-        Self::extent(pieces)
-    }
-
-    /// The extent of every piece that reaches out of the plan `skin`,
-    /// leaving out the sections in `skip`.
+    /// The extent of every piece that reaches out of the plan `skin`, in
+    /// its frame, leaving out the sections in `skip`.
     pub(crate) fn outside(
         &self,
-        skin: crate::spatial::Bounds,
+        Rect { frame, local: skin }: Rect,
         skip: &[Part],
     ) -> impl Iterator<Item = [DVec3; 2]> {
         let skipped: Vec<_> = (self.sections.iter())
@@ -440,7 +475,7 @@ impl Model {
             .collect();
         (self.pieces.iter().enumerate())
             .filter(move |(i, _)| !skipped.iter().any(|r| r.contains(i)))
-            .map(|(_, &(shape, _))| Self::footprint(std::iter::once(shape)))
+            .map(move |(_, &(shape, _))| Self::extent_in(frame, std::iter::once(shape)))
             .filter(move |[lo, hi]| {
                 !(lo.xz().cmpge(skin.min).all() && hi.xz().cmple(skin.max).all())
             })
@@ -448,20 +483,28 @@ impl Model {
 
     // Include roof overhangs, open leaves and attachments outside
     // the parcel. Use the same double precision as the sweep.
-    fn extent(pieces: impl Iterator<Item = Shape>) -> [DVec3; 2] {
+    pub(crate) fn extent(pieces: impl Iterator<Item = Shape>) -> [DVec3; 2] {
+        Self::extent_in(Frame::UPRIGHT, pieces)
+    }
+
+    fn extent_in(frame: Frame, pieces: impl Iterator<Item = Shape>) -> [DVec3; 2] {
+        let flat = |p: DVec2, y| DVec3::new(p.x, y, p.y);
+        let at = |p: DVec3| flat(frame.local(p.xz()), p.y);
+        let along = |v: DVec3| flat(frame.unturn(v.xz()), v.y);
         let mut lo = DVec3::splat(f64::INFINITY);
         let mut hi = -lo;
         for piece in pieces {
             match piece {
                 Shape::Block { center, axes } => {
-                    let extent: DVec3 = axes.iter().map(|axis| axis.as_dvec3().abs()).sum();
-                    lo = lo.min(center.as_dvec3() - extent);
-                    hi = hi.max(center.as_dvec3() + extent);
+                    let extent: DVec3 = axes.iter().map(|axis| along(axis.as_dvec3()).abs()).sum();
+                    let center = at(center.as_dvec3());
+                    lo = lo.min(center - extent);
+                    hi = hi.max(center + extent);
                 }
                 Shape::Triangle(points) => {
-                    for p in points {
-                        lo = lo.min(p.as_dvec3());
-                        hi = hi.max(p.as_dvec3());
+                    for p in points.map(|p| at(p.as_dvec3())) {
+                        lo = lo.min(p);
+                        hi = hi.max(p);
                     }
                 }
             }

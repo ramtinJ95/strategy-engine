@@ -1007,8 +1007,8 @@ fn overlay(
     }
     if let Some((id, site)) = editor.selection() {
         let to_screen = |corner: Vec2| {
-            let v =
-                site.center.as_vec2() + corner * (site.size.as_vec2() * 0.5 + Vec2::splat(0.23));
+            let reach = corner.as_dvec2() * (site.size * 0.5 + 0.23);
+            let v = (site.center + site.frame().turn(reach)).as_vec2();
             project(Vec3::new(
                 v.x,
                 site_elevation(editor.displayed_world(), id, v.as_dvec2()),

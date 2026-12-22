@@ -904,7 +904,7 @@ impl Store {
             }));
         }
         if let Some(barrier) = &site.plan.barrier
-            && !grid.holds(site.parcel(0.))
+            && !grid.holds(site.parcel(0.).bounds())
         {
             let mut windows: Vec<(Key, Lattice)> = Vec::new();
             let seat = Seat::on(&site.plan, |p| {

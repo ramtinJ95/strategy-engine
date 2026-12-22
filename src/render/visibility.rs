@@ -197,8 +197,8 @@ impl Room {
     // The per-frame test still uses each group's actual bounds.
     pub fn furnishing_order(&self) -> (i8, i8, u32) {
         (
-            self.front.x as i8,
-            self.front.z as i8,
+            (self.front.x * 127.) as i8,
+            (self.front.z * 127.) as i8,
             self.reach.max(0.).to_bits(),
         )
     }

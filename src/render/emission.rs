@@ -99,7 +99,7 @@ impl Lamps {
                 (local - jamb).dot(front).abs() < 0.01
                     && axes
                         .iter()
-                        .any(|a| a.dot(front).abs() == geometry::PANE_DEPTH * 0.5)
+                        .any(|a| (a.dot(front).abs() - geometry::PANE_DEPTH * 0.5).abs() < 1e-4)
             }
             _ => false,
         }

@@ -122,7 +122,7 @@ fn check(
             // An open gate admits the road its carriers are on, and damage
             // stops them only where something still stands or lies.
             let blocked = match site.wreckage() {
-                Some(left) => left,
+                Some(left) => left.into_iter().map(Into::into).collect(),
                 None if site.gate() && !site.gate_closed() => Vec::new(),
                 None => vec![site.padded(0.)],
             };
@@ -130,7 +130,7 @@ fn check(
                 t.check_retained_paths(area)?;
             }
             if planned.broken.is_some() {
-                t.check_fall(site.parcel(0.))
+                t.check_fall(site.parcel(0.).bounds())
                     .map_err(|e| format!("cannot break {}: {e}", planned.id))?;
             }
         }

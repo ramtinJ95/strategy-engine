@@ -289,11 +289,8 @@ impl Traffic {
         None
     }
 
-    pub(crate) fn check_retained_paths(
-        &self,
-        bounds: crate::spatial::Bounds,
-    ) -> Result<(), String> {
-        let keep_clear = bounds.expanded(crate::routes::PATH_RADIUS);
+    pub(crate) fn check_retained_paths(&self, area: crate::spatial::Rect) -> Result<(), String> {
+        let keep_clear = area.expanded(crate::routes::PATH_RADIUS);
         if self
             .retained_carrier(|a, b| keep_clear.cuts(a, b))
             .is_some()

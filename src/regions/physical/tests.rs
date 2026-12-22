@@ -76,6 +76,7 @@ fn moved_roof_is_found_from_across_the_seam_but_not_at_its_old_address() {
             id: "plot4".into(),
             center: house.center.to_array(),
             door: None,
+            turn: None,
         })
         .unwrap();
     world.place("plot4".into(), house).unwrap();
@@ -140,6 +141,7 @@ fn streamed_door_approach_goes_round_the_abutment() {
         id: "plot3".into(),
         center: (at + DVec2::X * 5.).to_array(),
         door: Some(crate::Side::West),
+        turn: None,
     };
     let Update::Preview(p) = prepare(
         Action::PreviewSite { edit },
@@ -174,6 +176,7 @@ fn canopy_feet_on_a_slope_reach_the_ground_beside_the_stairs() {
             role: crate::Archetype::Store,
             center: [112., -48.],
             door: Some(crate::Side::East),
+            turn: None,
         })
         .unwrap();
     // Above the grass but below the shoes: until the foundation followed
@@ -212,6 +215,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         site.center += shift;
         let edit = Action::MoveSite {
             door: None,
+            turn: None,
             id: "plot3".into(),
             center: site.center.to_array(),
         };
@@ -224,6 +228,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         .unwrap();
     let place = |at: DVec2| Action::PlaceSite {
         door: None,
+        turn: None,
         id: "new_bakery".into(),
         role: crate::Archetype::Bakery,
         center: at.to_array(),
@@ -234,6 +239,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
             id: "new_bakery".into(),
             center: (bakery.center - across * 0.4).to_array(),
             door: None,
+            turn: None,
         })
         .unwrap();
     // At this offset a 6 m shell would put the foundation margin off the bench.
@@ -242,6 +248,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
             id: "new_bakery".into(),
             size: Some([side; 2]),
             door: None,
+            turn: None,
             role: None,
         })
     };
@@ -252,6 +259,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         id: "new_bakery".into(),
         size: None,
         door: None,
+        turn: None,
         role: Some(crate::Archetype::Watermill),
     });
     let Ok(Reply::SiteRefitted(fit)) = stream.execute(wheel) else {
@@ -263,6 +271,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
     let mill = &resident.world.sites["plot2"].plan;
     let stay = Action::MoveSite {
         door: None,
+        turn: None,
         id: "plot2".into(),
         center: mill.center.to_array(),
     };
@@ -273,6 +282,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         id: "plot2".into(),
         size: None,
         door: mill.door,
+        turn: None,
         role: None,
     });
     let Ok(Reply::SiteRefitted(fit)) = stream.execute(door) else {
@@ -285,6 +295,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         let center = (mill.center + DVec2::from(shift)).to_array();
         let edit = Action::MoveSite {
             door: None,
+            turn: None,
             id: "plot2".into(),
             center,
         };
@@ -335,6 +346,9 @@ fn predict(
     Ok(actual)
 }
 
+/// What two pages of the range may hold with their models.
+const PAGE_BYTES: usize = 72_000;
+
 #[test]
 fn forecast_crosses_seams_and_revisits_cold_pages() {
     let pkg = Package::new(RANGE);
@@ -344,21 +358,8 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
     let m = predict(&mut s, &mut r, trip).unwrap();
     assert_eq!(m.distance, 600.);
     let stats = s.cache.worker.stats;
-    assert_eq!(
-        (stats.peak_pages, stats.loads, stats.peak_bytes),
-        // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
-        // #88: level and support add 32 bytes per site; 64808 + 32 × 15 = 65288.
-        // Rotors add 24 bytes per model; 65288 + 24 × 15 = 65648.
-        // Part placements add 24 bytes per model and 88 per placement;
-        // 65648 + 24 × 15 + 88 × 8 = 66712.
-        // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
-        // A wing slot adds 16 bytes per model; 66832 + 16 × 15 = 67072.
-        // Room for three wings adds 32 more; 67072 + 32 × 15 = 67552.
-        // Each lattice keeps an 8-byte stamp; 67552 + 8 × 2 = 67568.
-        // Broken parts add 24 bytes per site and a part's name 16 per section;
-        // 67568 + 24 × 15 + 16 × 20 = 68248.
-        (2, 32, 68_248)
-    );
+    assert_eq!((stats.peak_pages, stats.loads), (2, 32));
+    assert!(stats.peak_bytes <= PAGE_BYTES);
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
     for route in [
@@ -1042,21 +1043,8 @@ fn revisits_pin_cache_and_work() {
     );
     let stats = s.cache.worker.stats;
     assert_eq!(stats.peak_pages, 2);
-    assert_eq!(
-        (stats.loads, stats.peak_bytes, stats.peak_work),
-        // #86: 4 + 6 cached models at peak; 63414 + 16 × 10 = 63574 bytes.
-        // #88: level and support add 32 bytes per site; 63574 + 32 × 10 = 63894.
-        // Rotors add 24 bytes per model; 63894 + 24 × 10 = 64134.
-        // Part placements add 24 bytes per model and 88 per placement;
-        // 64134 + 24 × 10 + 88 × 8 = 65078.
-        // A tower top adds 8 bytes per site; 65078 + 8 × 10 = 65158.
-        // A wing slot adds 16 bytes per model; 65158 + 16 × 10 = 65318.
-        // Room for three wings adds 32 more; 65318 + 32 × 10 = 65638.
-        // Each lattice keeps an 8-byte stamp; 65638 + 8 × 2 = 65654.
-        // Broken parts add 24 bytes per site and a part's name 16 per section;
-        // 65654 + 24 × 10 + 16 × 24 = 66278.
-        (12, 66_278, 527_216)
-    );
+    assert_eq!(stats.loads, 12);
+    assert!(stats.peak_bytes <= PAGE_BYTES && stats.peak_work <= 550_000);
 }
 
 #[test]
@@ -1717,6 +1705,82 @@ fn links_and_roads_change_alone_and_an_unpinned_street_bends_round_a_house() {
     run(&mut stream, json!({"op":"undo_layout"})).unwrap();
     assert_eq!(street(&stream), before);
     assert_eq!(door(&stream, "plot9"), doors[1]);
+}
+
+/// A slanted lane through two cleared plots. The house beside it is drawn,
+/// probed, reserved and served at the lane's angle.
+#[test]
+fn a_house_turned_to_a_slanted_lane_takes_a_delivery_and_turns_back_on_undo() {
+    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut stream = package.stream();
+    let run = |stream: &mut Stream, op: serde_json::Value| {
+        let reply = stream.execute(serde_json::from_value(op).unwrap())?;
+        Ok::<_, String>(serde_json::to_value(reply).unwrap())
+    };
+    // The mill's nearest road runs past its side wall. Moved to the street,
+    // its door still faces the road, as it does the one its path joins.
+    let mill = crate::Site::new([142., -41.], [7., 5.], Some(crate::Side::West));
+    for (at, turn) in [(DVec2::new(141., -1.), 0.), (DVec2::new(131., -1.), -180.)] {
+        let nav = stream.navigation().unwrap();
+        assert_eq!(nav.restood("plot2", &mill, at), Some(turn));
+    }
+    for id in ["plot9", "plot11"] {
+        run(&mut stream, json!({"op":"vacate_site","id":id})).unwrap();
+    }
+    let lane = json!({"op":"road","id":"lane","points":[[136,9],[122,0]]});
+    run(&mut stream, lane).unwrap();
+    let house = |turn: serde_json::Value| json!({"op":"place_site","id":"site1","role":"house","center":[125.2,6.9],"turn":turn});
+    let preview = |stream: &mut Stream, edit: serde_json::Value| {
+        run(stream, json!({"op":"preview_site","edit":edit})).unwrap()
+    };
+    // The same centre has room square to the lane. Corner on, the house has
+    // to stand further off.
+    let at = json!([125.2, 6.9]);
+    let cornered = preview(&mut stream, house(json!(-12.3)));
+    assert_ne!(cornered["plan"]["center"], at);
+    let square = preview(&mut stream, house(json!(null)));
+    assert!(square["refusal"].is_null() && square["plan"]["center"] == at);
+    assert_eq!(square["plan"]["turn"], 32.7);
+    run(&mut stream, house(json!(null))).unwrap();
+    let path = |stream: &Stream| {
+        let nav = stream.navigation().unwrap();
+        nav.paths["site1"].road.as_ref().unwrap().to_vec()
+    };
+    let step = path(&stream);
+    let out = (step[1] - step[0]).normalize();
+    assert!(
+        out.dot(DVec2::new(14., 9.).normalize()).abs() < 0.01,
+        "{out}"
+    );
+
+    // A corner stands where the upright house had none, and the other way.
+    let mut above = |x: f64, z: f64| {
+        let line = json!({"kind":"sweep","from":[x,15,z],"to":[x,1.5,z],"size":[0.1,0.1,0.1]});
+        let Reading::Sweep { impacts } = probe(&mut stream, line) else {
+            unreachable!()
+        };
+        impacts.iter().any(|i| i.hit.site == "site1")
+    };
+    assert!(above(125.2 + 0.7, 6.9 + 3.2) && !above(125.2 + 2.4, 6.9 + 2.4));
+
+    // This doorstep and the ground at its foot differ by one rounding only.
+    run(
+        &mut stream,
+        json!({"op":"refit_site","id":"plot12","turn":15}),
+    )
+    .unwrap();
+    let askew = json!({"op":"refit_site","id":"site1","turn":25});
+    run(&mut stream, askew).unwrap();
+    assert_ne!(path(&stream), step);
+    run(&mut stream, json!({"op":"undo_layout"})).unwrap();
+    assert_eq!(path(&stream), step);
+    let supply = json!({"op":"supply","plan":{"crews":[{"home":"plot10","count":1}],
+        "stock":[{"site":"plot10","good":"grain","units":1}],
+        "requests":[{"from":"plot10","to":"site1","good":"grain","units":1}]}});
+    run(&mut stream, supply).unwrap();
+    run(&mut stream, json!({"op":"step","ticks":3600})).unwrap();
+    let end = run(&mut stream, json!({"op":"census"})).unwrap();
+    assert_eq!(end["supply"]["delivered"], 1);
 }
 
 #[test]

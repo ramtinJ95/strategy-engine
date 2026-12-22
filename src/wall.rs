@@ -80,7 +80,7 @@ impl Site {
         let mut shut = self.wreckage().unwrap_or_default();
         if self.gate_closed() {
             let model = crate::geometry::Model::build("", self, 0., 0.);
-            let leaves = crate::geometry::Model::footprint(model.leaves());
+            let leaves = crate::geometry::Model::extent(model.leaves());
             shut.push(crate::routes::projection(leaves));
         }
         shut
@@ -96,7 +96,7 @@ impl Site {
         }
         let axis = self.line_axis();
         let across = 1 - axis;
-        let bounds = self.parcel(road.radius());
+        let bounds = self.parcel(road.radius()).local;
         let legs = road.array_windows().enumerate();
         let mut cuts = legs.filter(|(_, [a, b])| bounds.cuts(*a, *b));
         let Some((first, &[start, mut end])) = cuts.next() else {

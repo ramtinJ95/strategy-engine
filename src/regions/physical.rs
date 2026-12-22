@@ -165,10 +165,12 @@ impl Query {
     // Water uses the same footprint but needs no overhanging site owners.
     fn cast(store: Option<&Store>, side: i32, revision: i64, cast: Cast) -> Result<Self> {
         let mut cells = Owners([0; 64]);
+        // A box meets each building square to its plot.
+        let reach = store.map_or(cast, |_| cast.any_way());
         let touches = |lo, hi| {
             let a = start(side, lo);
             let b = start(side, hi) + DVec2::splat(SIDE.into());
-            cast.reaches([
+            reach.reaches([
                 DVec3::new(a.x, f64::NEG_INFINITY, a.y),
                 DVec3::new(b.x, f64::INFINITY, b.y),
             ])

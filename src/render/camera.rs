@@ -151,10 +151,8 @@ impl PickCamera {
         // each clip divides (point - start) by that very same difference.
         let start = point + eye * (depth - 0.1);
         let ray = Cast {
-            start,
-            delta: point - start,
-            half: DVec3::ZERO,
             limit: (2. * depth - 0.1) / (depth - 0.1),
+            ..Cast::segment(start, point, DVec3::ZERO)
         };
         (ray, point)
     }

@@ -57,7 +57,7 @@ impl Seat {
             return Ok(None);
         };
         let plot = site.parcel(0.);
-        let ground = under(plot, &mut height)?;
+        let ground = under(plot.bounds(), &mut height)?;
         let mut corners = [0.; 4];
         for (at, p) in corners.iter_mut().zip(plot.corners()) {
             *at = height(p)?;

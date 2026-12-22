@@ -2,7 +2,7 @@
 //! No route graph, camera visibility or graphics adapter is involved.
 use super::Shape;
 use crate::{Part, World};
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use serde::Serialize;
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -34,6 +34,8 @@ pub(crate) struct Cast {
     pub(crate) delta: DVec3,
     pub(crate) half: DVec3,
     pub(crate) limit: f64,
+    /// Which way the box's x side runs on the ground.
+    pub(crate) along: DVec2,
 }
 
 fn point(p: [f64; 3]) -> Result<DVec3, String> {
@@ -58,6 +60,7 @@ impl Cast {
             delta: to - from,
             half: size * 0.5,
             limit: 1.,
+            along: DVec2::X,
         }
     }
 
@@ -68,6 +71,7 @@ impl Cast {
             delta: DVec3::Y - drift,
             half: DVec3::ZERO,
             limit: f64::INFINITY,
+            along: DVec2::X,
         }
     }
 
@@ -111,6 +115,20 @@ impl Cast {
         self.interval(bounds).map(|(enter, _)| enter)
     }
 
+    /// The box as `site` meets it: square to the plot, however it stands.
+    /// A door is then as wide to a carrier at any angle as it is upright.
+    fn square_to(mut self, site: &crate::Site) -> Self {
+        self.along = site.frame().turn(DVec2::X);
+        self
+    }
+
+    /// Room for the box turned to any angle.
+    pub(crate) fn any_way(mut self) -> Self {
+        let reach = self.half.x.hypot(self.half.z);
+        (self.half.x, self.half.z) = (reach, reach);
+        self
+    }
+
     pub(crate) fn broad_phase(mut self) -> Self {
         // Conservative relative to the nanometre tolerance in contact().
         self.half += DVec3::splat(1e-8);
@@ -127,11 +145,19 @@ impl Cast {
     pub(crate) fn contact(self, shape: Shape) -> Option<f64> {
         let mut enter = 0.0_f64;
         let mut leave = self.limit;
+        let upright = self.along == DVec2::X;
+        let flat = |v: DVec2| DVec3::new(v.x, 0., v.y);
+        let axes = [flat(self.along), DVec3::Y, flat(self.along.perp())];
         let mut clip = |axis: DVec3, min: f64, max: f64| {
             // A point crosses a thin roof at one instant. Parallel axes can
             // round that instant in opposite directions, leaving false holes.
             // Expand by a nanometre in world units, not a fraction of travel.
-            let radius = axis.abs().dot(self.half) + 1e-9 * axis.length();
+            let spread = if upright {
+                axis
+            } else {
+                DVec3::from(axes.map(|a| axis.dot(a)))
+            };
+            let radius = spread.abs().dot(self.half) + 1e-9 * axis.length();
             let speed = axis.dot(self.delta);
             let (low, high) = (min - radius, max + radius);
             if speed == 0. {
@@ -142,7 +168,6 @@ impl Cast {
             leave = leave.min(a.max(b));
             enter <= leave
         };
-        let axes = [DVec3::X, DVec3::Y, DVec3::Z];
         let overlaps = match shape {
             Shape::Block {
                 center,
@@ -155,10 +180,20 @@ impl Cast {
                     let r = axis.dot(x).abs() + axis.dot(y).abs() + axis.dot(z).abs();
                     clip(axis, mid - r, mid + r)
                 };
-                // Every current block rotates around one world axis. For
-                // hinges that's Y, but for sails it's X or Z. Test all
-                // local normals; the common axis makes edge crosses redundant.
-                axes.into_iter().all(&mut test) && [x, y, z].into_iter().all(test)
+                // Most blocks rotate around one world axis: Y for hinges and
+                // walls, X or Z for upright sails and braces. Then the common
+                // axis makes edge crosses redundant. The sloping parts of a
+                // building that stands turned share none.
+                let shared = upright
+                    && [x, y, z]
+                        .iter()
+                        .any(|a| a.to_array().into_iter().filter(|v| *v != 0.).count() == 1);
+                axes.into_iter().all(&mut test)
+                    && [x, y, z].into_iter().all(&mut test)
+                    && (shared
+                        || [x, y, z]
+                            .into_iter()
+                            .all(|edge| axes.into_iter().all(|axis| test(edge.cross(axis)))))
             }
             Shape::Triangle(points) => {
                 let [a, b, c] = points.map(|p| p.as_dvec3() - self.start);
@@ -201,7 +236,8 @@ impl Cast {
             }
         }
         for (id, site) in sites {
-            if !casts.iter().any(|cast| cast.reaches(site.model.bounds)) {
+            let casts = casts.map(|cast| cast.square_to(site));
+            if !(casts.iter()).any(|cast| cast.any_way().reaches(site.model.bounds)) {
                 continue;
             }
             let mut nearest = [None; N];

@@ -247,7 +247,7 @@ pub(super) fn ghost(
     checking: bool,
     y: f32,
 ) -> Rect {
-    let (Some(site), Some([min, max])) = (&preview.plan, preview.reserved) else {
+    let (Some(site), Some(reserved)) = (&preview.plan, preview.reserved) else {
         return Rect::NOTHING;
     };
     let tint = if preview.refusal.is_some() {
@@ -278,11 +278,12 @@ pub(super) fn ghost(
         ));
     };
     // Outer clearance ring, then the actual canopy or wheel reservation.
-    let base = corners(min, max).map(ground);
+    let base = reserved.map(ground);
     let mut bounds = Rect::from_points(&base);
     polygon(base.to_vec(), tint, 30);
-    let walls = site.parcel(0.);
-    let fitted = site.padded(0.);
+    let frame = site.frame();
+    let walls = site.parcel(0.).local;
+    let fitted = site.padded(0.).local;
     if fitted != walls {
         let mut a = fitted.min;
         let mut b = fitted.max;
@@ -294,7 +295,8 @@ pub(super) fn ghost(
                 a[i] = walls.max[i];
             }
         }
-        polygon(corners(a, b).map(ground).to_vec(), GOLD, 122);
+        let strip = corners(a, b).map(|c| ground(frame.world(c)));
+        polygon(strip.to_vec(), GOLD, 122);
     }
     let id = preview.edit.id();
     let mut model = crate::geometry::Model::build(id, site, y, 0.);

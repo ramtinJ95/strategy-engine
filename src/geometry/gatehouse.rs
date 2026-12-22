@@ -24,7 +24,7 @@ fn open(kit: &Kit) -> Model {
 /// the line, measured on the geometry the opening draws.
 pub(crate) fn leaf_sweep(kit: &Kit) -> f32 {
     let model = open(kit);
-    let [lo, hi] = Model::footprint(model.leaves());
+    let [lo, hi] = Model::extent(model.leaves());
     lo.z.abs().max(hi.z.abs()) as f32
 }
 

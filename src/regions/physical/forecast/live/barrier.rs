@@ -311,7 +311,7 @@ impl Map<'_> {
         site: &crate::Site,
     ) -> Result<(), String> {
         let parcel = site.parcel(0.);
-        for p in [parcel.min, parcel.max] {
+        for p in parcel.corners() {
             check_point(self.sim.side, p)?;
         }
         let relief = header.relief();

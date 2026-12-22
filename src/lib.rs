@@ -419,6 +419,11 @@ pub struct Site {
     #[schemars(with = "[f64; 2]")]
     pub size: DVec2,
     pub door: Option<Side>,
+    /// Degrees a whole building stands turned about its centre, clockwise
+    /// from above: a north door at 30 faces 30 east of north. The door,
+    /// size and wings keep their walls. In -180..180.
+    #[serde(default, skip_serializing_if = "upright")]
+    pub turn: f64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disconnected: bool,
     /// Wall height in metres (2.6..6); defaults to 3.
@@ -457,6 +462,10 @@ pub struct Site {
     pub asset_seed: Option<u32>,
 }
 
+pub(crate) fn upright(turn: &f64) -> bool {
+    *turn == 0.
+}
+
 // Read every site through one shim so plans saved before barrier kits
 // open as stone lines. Only the current form is ever written.
 impl<'de> Deserialize<'de> for Site {
@@ -484,6 +493,7 @@ impl<'de> Deserialize<'de> for Site {
             "center",
             "size",
             "door",
+            "turn",
             "disconnected",
             "wall_height",
             "roof_rise",
@@ -511,6 +521,8 @@ struct SiteFields {
     size: DVec2,
     door: Option<Side>,
     #[serde(default)]
+    turn: f64,
+    #[serde(default)]
     disconnected: bool,
     wall_height: Option<f32>,
     roof_rise: Option<f32>,
@@ -533,6 +545,7 @@ impl Site {
             center: center.into(),
             size: size.into(),
             door,
+            turn: 0.,
             disconnected: false,
             wall_height: None,
             roof_rise: None,
@@ -579,10 +592,11 @@ impl Site {
             return std::borrow::Cow::Borrowed(self);
         };
         let mut body = self.clone();
+        let frame = self.frame();
         for wing in wings.iter() {
             let strip = f64::from(wing.depth());
             let out = wing.side().normal(door);
-            body.center -= out * (strip * 0.5);
+            body.center -= frame.turn(out * (strip * 0.5));
             body.size -= out.abs() * strip;
         }
         if let Some(c) = body.construction.as_mut() {
@@ -1058,6 +1072,9 @@ fn validate_site(site: &Site) -> Result<(), String> {
     if !in_bounds(site.center) || !in_bounds(site.size) || site.size.min_element() < MIN_SITE {
         return Err("site center must be within +/-10000 m and dimensions in 1..10000 m".into());
     }
+    if !(-180.0..180.).contains(&site.turn) || (site.turn != 0. && site.door.is_none()) {
+        return Err("only a building turns, by -180..180 degrees".into());
+    }
     if let Some(door) = site.door {
         let kit = kit::kit()?;
         if let Some(construction) = site.construction {
@@ -1355,7 +1372,7 @@ impl World {
             field
                 .fills
                 .iter()
-                .any(|f| f.bounds().overlaps(site.setback()))
+                .any(|f| site.setback().overlaps(f.bounds()))
         }) {
             return Err("retained fill would displace a plot".into());
         }
@@ -1453,7 +1470,7 @@ impl World {
                 || (other
                     .construction
                     .is_some_and(|c| c.crown_clearance == CrownClearance::Setback)
-                    && crown.is_some_and(|c| c.overlaps(other.setback())))
+                    && crown.is_some_and(|c| other.setback().overlaps(c)))
             {
                 return Err(format!(
                     "tree would intersect the building's kit setback at {key}"

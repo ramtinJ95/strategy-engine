@@ -421,8 +421,7 @@ impl Survey {
         }
         for (_, site) in &pieces {
             let plot = site.parcel(0.);
-            let [Some(a), Some(b), Some(c), Some(d)] =
-                preview::corners(plot.min, plot.max).map(|at| pixel(at, 0.02))
+            let [Some(a), Some(b), Some(c), Some(d)] = plot.corners().map(|at| pixel(at, 0.02))
             else {
                 continue;
             };
