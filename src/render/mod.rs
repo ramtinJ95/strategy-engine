@@ -1165,10 +1165,11 @@ impl Renderer {
                 &self.sky_map,
                 &[][..],
                 sky.map(|(_, culled)| culled),
-                // Rooms open to the zenith. Unlike a caster, a cutaway roof
-                // leaves the sky too, so the room it opens isn't black.
+                // Rooms open to the zenith. As for the sun, a cutaway is a
+                // view of the room under its roof: it never changes the
+                // light, inside or next door.
                 visibility::View::Sun(glam::Vec3::Y),
-                cutaway,
+                None,
                 &mut sky_triangles,
             ),
             (

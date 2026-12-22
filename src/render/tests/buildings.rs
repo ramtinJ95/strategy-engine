@@ -471,7 +471,16 @@ fn roof_loss_keeps_the_exposed_room_and_releases_the_shadow() {
     // The floor pick at (-2, 0) stays in the west wall's shade.
     let floor = (224 * 640 + 240) * 4;
     assert_ne!(roof[floor..floor + 4], lifted[floor..floor + 4]);
-    assert_eq!(lifted[floor..floor + 4], exposed[floor..floor + 4]);
+    // The cutaway shows the floor under its roof, which hides most of its
+    // sky; losing the roof opens it. Either way the floor stays legible.
+    let (under, open) = (&lifted[floor..floor + 3], &exposed[floor..floor + 3]);
+    assert!(
+        under
+            .iter()
+            .zip(open)
+            .all(|(&u, &o)| u < o && 3 * u16::from(u) > u16::from(o)),
+        "{under:?} vs {open:?}"
+    );
 
     // The lower ceiling changes the sun matrices. Prove shadow loss
     // on the grass, not by comparing depth bytes across those projections.
