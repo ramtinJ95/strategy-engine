@@ -45,6 +45,20 @@ const FIELDS: [Row; 4] = [
     }),
 ];
 
+/// A field and each shown grid's stamp, first point and side.
+type Key = (&'static str, Vec<(u64, DVec2, usize)>);
+
+thread_local! {
+    /// The last range scanned. Stamps never repeat, so a hit is that land.
+    static RANGE: std::cell::RefCell<Option<(Key, Option<[f64; 2]>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The shown land: each grid with the square of metre points it owns
 /// (first point and side), and the solved relief when the scene keeps
 /// its drainage graph.
@@ -102,7 +116,21 @@ impl Land<'_> {
 
     /// The field over every lattice point the shown land owns, outer edges
     /// included; drawing samples more sparsely, but the range is exact.
+    /// Painting and reporting share one scan until the field or a shown
+    /// grid changes.
     fn range(&self, row: &Row) -> Option<[f64; 2]> {
+        let key = (
+            row.0,
+            self.grids
+                .iter()
+                .map(|&(min, side, g)| (g.stamp(), min, side))
+                .collect(),
+        );
+        if let Some(range) = RANGE.with_borrow(|c| c.as_ref().filter(|c| c.0 == key).map(|c| c.1)) {
+            return range;
+        }
+        #[cfg(test)]
+        SCANS.set(SCANS.get() + 1);
         // Each grid's closed square, keeping the points it owns.
         let owned = self.grids.iter().flat_map(|&(min, side, grid)| {
             let n = side + 1;
@@ -110,11 +138,13 @@ impl Land<'_> {
                 .map(move |i| (grid, min + DVec2::new((i % n) as f64, (i / n) as f64)))
                 .filter(|&(grid, p)| self.owner(p).is_some_and(|o| std::ptr::eq(o, grid)))
         });
-        owned
+        let range = owned
             .filter_map(|(grid, p)| self.value(row, grid, p))
             .fold(None, |r, v| {
                 Some(r.map_or([v, v], |[a, b]: [f64; 2]| [a.min(v), b.max(v)]))
-            })
+            });
+        RANGE.set(Some((key, range)));
+        range
     }
 
     /// Refuse a field this land does not store anywhere.
@@ -228,6 +258,10 @@ fn every_field_reads_the_solved_land_and_changes_nothing() {
         .unwrap();
     let at = |land: &Land, p: DVec2, id| land.summary(id, p.as_vec2().to_array()).unwrap();
     let slope = at(&land, steep, "slope");
+    // A second query of the same land reuses the scan.
+    let scans = SCANS.get();
+    assert_eq!(at(&land, DVec2::ZERO, "slope").max, slope.max);
+    assert_eq!(SCANS.get(), scans);
     assert_eq!((slope.value, slope.at), (Some(slope.max), steep.to_array()));
     // Section discharge on a dry bank is not water.
     let dry = points.clone().find(|&p| {

@@ -184,7 +184,8 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
         // Part placements add 24 bytes per model and 88 per placement;
         // 65648 + 24 × 15 + 88 × 8 = 66712.
         // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
-        (2, 32, 66_832)
+        // Each lattice keeps an 8-byte stamp; 66832 + 8 × 2 = 66848.
+        (2, 32, 66_848)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -877,7 +878,8 @@ fn revisits_pin_cache_and_work() {
         // Part placements add 24 bytes per model and 88 per placement;
         // 64134 + 24 × 10 + 88 × 8 = 65078.
         // A tower top adds 8 bytes per site; 65078 + 8 × 10 = 65158.
-        (12, 65_158, 527_216)
+        // Each lattice keeps an 8-byte stamp; 65158 + 8 × 2 = 65174.
+        (12, 65_174, 527_216)
     );
 }
 

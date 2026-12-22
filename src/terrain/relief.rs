@@ -119,6 +119,9 @@ pub(crate) struct Lattice {
     // Rendering only: pieces of the level base, never solid relief.
     base: Vec<[usize; 3]>,
     tiles: Vec<Tile>,
+    /// Unique per built lattice. A lattice never changes once built, so
+    /// the stamp names one land for the lifetime of the process.
+    stamp: u64,
 }
 
 #[derive(Debug)]
@@ -387,6 +390,7 @@ impl Lattice {
                 }
             }
         }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
             origin,
             stride,
@@ -394,7 +398,12 @@ impl Lattice {
             water,
             base,
             tiles,
+            stamp: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
+    }
+
+    pub(crate) fn stamp(&self) -> u64 {
+        self.stamp
     }
 
     pub(crate) fn vertex(&self, index: usize) -> Vec3 {
