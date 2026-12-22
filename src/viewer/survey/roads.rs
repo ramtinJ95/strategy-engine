@@ -405,13 +405,17 @@ impl Survey {
         {
             let [x, z] = fit.size;
             format!(
-                "{}  ·  {:?} shell  ·  {x} × {z} m  ·  Door {:?}  ·  Production unchanged",
-                fit.id, fit.shell, fit.door
+                "{}  ·  {:?} shell  ·  {x} × {z} m  ·  Door {:?}  ·  Production unchanged{}",
+                fit.id,
+                fit.shell,
+                fit.door,
+                still(&fit.dry)
             )
         } else if let Some(at) = &roads.last_place
             && recent
         {
-            format!("{:?} {} built  ·  Approach connected", at.role, at.id)
+            let dry = still(&at.dry);
+            format!("{:?} {} built  ·  Approach connected{dry}", at.role, at.id)
         } else if let Some(id) = &roads.moving_site {
             format!("Move {id}  ·  Click the new centre on graded ground in the same region.")
         } else if let Some(site) = &roads.last_move
@@ -419,8 +423,9 @@ impl Survey {
         {
             let [x, z] = site.center;
             format!(
-                "{} moved to {x:.1}, {z:.1} m  ·  Approach connected",
-                site.id
+                "{} moved to {x:.1}, {z:.1} m  ·  Approach connected{}",
+                site.id,
+                still(&site.dry)
             )
         } else if let Some(reply) = &roads.last_edit
             && recent
@@ -487,4 +492,10 @@ fn along(profile: &[(glam::DVec2, Option<f64>)], t: f64) -> Option<(glam::DVec2,
         left -= step;
     }
     profile.last().copied()
+}
+
+/// A wheel's reason to stand still, appended to a site edit's line.
+fn still(dry: &Option<String>) -> String {
+    dry.as_ref()
+        .map_or_else(String::new, |why| format!("  ·  {why}"))
 }
