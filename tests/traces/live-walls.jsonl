@@ -25,7 +25,7 @@
 {"op":"settle"}
 {"op":"world_pointer","at":[125,19],"action":"click"}
 {"op":"settle"}
-{"op":"click_map","at":[135,-12]}
+{"op":"click_map","at":[130,-20]}
 {"op":"settle"}
 {"op":"world_pointer","at":[125,-26],"action":"click"}
 {"op":"settle"}
