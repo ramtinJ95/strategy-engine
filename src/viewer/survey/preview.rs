@@ -4,25 +4,16 @@ use crate::regions::{SiteEdit, SitePreview};
 use egui::{Color32, Painter, Pos2, Shape, Stroke};
 use glam::{DVec2, Vec3Swizzles};
 
-const CLEAR: Color32 = Color32::from_rgb(116, 255, 215);
-const BLOCKED: Color32 = Color32::from_rgb(255, 102, 79);
+pub(super) const CLEAR: Color32 = Color32::from_rgb(116, 255, 215);
+pub(super) const BLOCKED: Color32 = Color32::from_rgb(255, 102, 79);
 
 // Use the very same painted pieces as the static model, including doors,
 // joined wings and expanded kit parts. A single overlay mesh keeps the
 // ghost visible through the building being moved, without publishing any
 // geometry to the streamed world.
-fn shell(
-    p: &Painter,
-    rect: Rect,
-    camera: Camera,
-    id: &str,
-    site: &crate::Site,
-    y: f32,
-    tint: Color32,
-) {
-    use crate::geometry::{Model, Shape};
+fn shell(p: &Painter, rect: Rect, camera: Camera, model: &crate::geometry::Model, tint: Color32) {
+    use crate::geometry::Shape;
     use glam::Vec3;
-    let model = Model::build(id, site, y, 0.);
     let view = camera.view(model.bounds.map(|b| b.y as f32));
     let eye = camera.direction();
     let mut faces = Vec::new();
@@ -190,6 +181,13 @@ pub(super) fn caption(
     p.galley(at, label, color);
 }
 
+pub(super) fn cross(p: &Painter, center: Pos2) {
+    p.circle_filled(center, 12., INK);
+    for delta in [egui::vec2(6., 6.), egui::vec2(-6., 6.)] {
+        p.line_segment([center - delta, center + delta], Stroke::new(3., BLOCKED));
+    }
+}
+
 pub(super) fn ghost(
     p: &Painter,
     rect: Rect,
@@ -216,6 +214,10 @@ pub(super) fn ghost(
                 v.y * rect.height() / camera.size[1] as f32,
             )
     };
+    let y = preview
+        .foundation
+        .as_ref()
+        .map_or(y, |f| f.elevation as f32);
     let ground = |at| project(at, y);
     let polygon = |points: Vec<Pos2>, color: Color32, alpha: u8| {
         p.add(Shape::convex_polygon(
@@ -247,29 +249,60 @@ pub(super) fn ghost(
         SiteEdit::PlaceSite { id, .. } | SiteEdit::MoveSite { id, .. } => id,
         SiteEdit::RefitSite(fit) => &fit.id,
     };
-    shell(p, rect, camera, id, site, y, tint);
+    let mut model = crate::geometry::Model::build(id, site, y, 0.);
+    if let Some(base) = &preview.foundation {
+        base.extend(&mut model, site);
+    }
+    shell(p, rect, camera, &model, tint);
+    if preview.refusal.is_some() {
+        // Diagonals clipped to the projected reservation, not the screen box.
+        let [a, b, c, d] = base;
+        let count = ((a.distance(b) + b.distance(c)) / 14.).ceil() as usize;
+        for i in 1..count {
+            let t = i as f32 / count as f32;
+            for ends in [[a.lerp(b, t), a.lerp(d, t)], [c.lerp(d, t), c.lerp(b, t)]] {
+                p.line_segment(ends, Stroke::new(2., INK.gamma_multiply(0.6)));
+            }
+        }
+        cross(p, bounds.center());
+    }
     let Some((door, outside)) = site.entrance() else {
         return bounds;
     };
     bounds.extend_with(ground(outside));
-    // Show the actual 0.8 m sweep in plan view underneath the centreline.
-    if let Some(loaded) = &preview.loaded {
+    // The loaded sweep runs from the road to half a metre inside.
+    // Trace its actual profile, including the individual risers.
+    let path: Vec<_> = if let Some(loaded) = &preview.loaded {
         let width = loaded.size.x as f32 * rect.width() / camera.span;
+        let lift = loaded.size.y * 0.5 + crate::geometry::BODY_CLEARANCE;
+        let foot = |v: glam::DVec3| project(v.xz(), (v.y - lift) as f32);
         for pair in loaded.points.windows(2) {
-            let line = [ground(pair[0].xz()), ground(pair[1].xz())];
-            p.line_segment(line, Stroke::new(width, INK.gamma_multiply(0.65)));
+            p.line_segment(
+                [foot(pair[0]), foot(pair[1])],
+                Stroke::new(width, INK.gamma_multiply(0.65)),
+            );
         }
         if let crate::MotionStatus::Blocked { hit } = &loaded.status {
-            p.circle_stroke(ground(hit.position.xz()), 8., Stroke::new(3., BLOCKED));
+            p.circle_stroke(foot(hit.position), 8., Stroke::new(3., BLOCKED));
         }
+        loaded
+            .points
+            .iter()
+            .rev()
+            .skip(1)
+            .copied()
+            .map(foot)
+            .collect()
+    } else {
+        preview.path.iter().copied().map(ground).collect()
+    };
+    for &[a, b] in path.array_windows() {
+        bounds.extend_with(b);
+        p.line_segment([a, b], Stroke::new(3., GOLD));
     }
-    for pair in preview.path.windows(2) {
-        bounds.extend_with(ground(pair[1]));
-        p.line_segment([ground(pair[0]), ground(pair[1])], Stroke::new(3., GOLD));
-    }
-    if let Some(&landing) = preview.path.last() {
-        p.circle_filled(ground(landing), 5., GOLD);
-        p.circle_stroke(ground(landing), 5., Stroke::new(1.5, INK));
+    if let Some(&landing) = path.last() {
+        p.circle_filled(landing, 5., GOLD);
+        p.circle_stroke(landing, 5., Stroke::new(1.5, INK));
     }
     let arrow = ground(door) - ground(outside);
     p.arrow(ground(outside), arrow, Stroke::new(5., INK));

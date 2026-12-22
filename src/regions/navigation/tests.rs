@@ -12,6 +12,7 @@ impl Navigation {
             Entrance {
                 side: Side::West,
                 disconnected: false,
+                approach: None,
                 road: Some(Road::Plain(vec![at])),
                 line: (at, at),
                 center: at,

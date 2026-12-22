@@ -209,6 +209,8 @@ pub struct RefittedSite {
     pub wings_removed: Vec<crate::Side>,
 }
 
+const LAYOUT_HISTORY: usize = 16;
+
 /// Only edits that fit a building can be staged. The embedded operation
 /// is also the command to submit after inspection, not a cached approval.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -254,6 +256,8 @@ pub struct SitePreview {
     pub plan: Option<Site>,
     pub reserved: Option<[DVec2; 2]>,
     pub path: Vec<DVec2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) foundation: Option<crate::geometry::Foundation>,
     pub loaded: Option<crate::Motion>,
     pub refusal: Option<String>,
     /// The walls whose wings a refit would take off.
@@ -309,6 +313,14 @@ pub enum Action {
         id: String,
         center: [f64; 2],
         door: Option<crate::Side>,
+    },
+    /// Revert the latest accepted layout edit without rewinding the delivery.
+    UndoLayout {},
+    /// Check the first road point or a proposed polyline without publishing it.
+    PreviewRoad {
+        id: String,
+        #[schemars(length(min = 1, max = 32))]
+        points: Vec<[f64; 2]>,
     },
     /// Add a session road to the graded ground. Requires --navigation.
     Road {
@@ -532,6 +544,15 @@ pub enum Reply<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         dry: Option<String>,
     },
+    LayoutUndone {
+        id: String,
+        removed_site: bool,
+        remaining: usize,
+    },
+    RoadPreview {
+        points: Vec<[f64; 2]>,
+        refusal: Option<String>,
+    },
     Road(crate::RoadClosure),
     RoadClosure(crate::RoadClosure),
     GateClosure(crate::RoadClosure),
@@ -611,8 +632,7 @@ struct Baked {
 }
 
 impl Chunk {
-    // The same rule as the resident world. Sites are seated as the store
-    // seats them: on the grid at their centre.
+    // Yard kits assume level ground. Do not float props around a raised plinth.
     fn dress(&self, renderer: &Renderer, clear: &Clearance) -> Result<Option<Page>, String> {
         renderer.dressing_page(&self.props(clear))
     }
@@ -625,6 +645,9 @@ impl Chunk {
         }
         let mut props = Vec::new();
         for (id, site) in &self.sites {
+            if site.support.is_some() {
+                continue;
+            }
             let floor = self.grid.height(site.center) as f32;
             yard(id, site, floor, &clear, &mut props);
         }
@@ -785,7 +808,13 @@ impl Cache {
         let mut upload = StaticUpload::default();
         let fixed = if let Some(r) = renderer {
             let wet_side = header.recipe.hydrology.map(|_| header.recipe.side);
-            let pages = r.region_base(&header.roads, &header.paths, wet_side, header.bench)?;
+            let pages = r.region_base(
+                &header.roads,
+                &header.paths,
+                std::iter::empty(),
+                wet_side,
+                header.bench,
+            )?;
             upload.terrain_bytes = pages[0].bytes();
             upload.ribbon_bytes = pages[1].bytes();
             pages
@@ -1029,10 +1058,34 @@ impl Cache {
 
     // Both the CLI barrier and viewer poll publish a complete snapshot.
     fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
-        let edit = self.requested.take();
+        let mut edit = self.requested.take();
         match update {
             physical::Update::Delivery(p) => Reply::trial(&self.prepared.insert(p).trial),
             physical::Update::Preview(p) => Reply::SitePreview(p),
+            physical::Update::RoadPreview { points, refusal } => {
+                Reply::RoadPreview { points, refusal }
+            }
+            physical::Update::Undone {
+                id,
+                navigation,
+                prepared,
+                dirty,
+                remaining,
+            } => {
+                let current = self.worker.navigation.as_ref().expect("live layout");
+                let removed_site =
+                    current.paths.contains_key(&id) && !navigation.paths.contains_key(&id);
+                self.worker.navigation = Some(navigation);
+                self.prepared = prepared;
+                self.retain(|key| !dirty.contains(key));
+                self.layout += 1;
+                self.edits.pop().expect("undo of a published layout");
+                Reply::LayoutUndone {
+                    id,
+                    removed_site,
+                    remaining,
+                }
+            }
             physical::Update::Site {
                 navigation,
                 prepared,
@@ -1048,6 +1101,16 @@ impl Cache {
                     .as_ref()
                     .and_then(|n| n.paths.get(&id))
                     .map(|e| e.owner);
+                // Replay the accepted plot, not a cursor position that
+                // could snap somewhere else on different terrain.
+                if let Some(
+                    Action::PlaceSite { center, door, .. } | Action::MoveSite { center, door, .. },
+                ) = &mut edit
+                {
+                    let entry = &navigation.paths[&id];
+                    *center = entry.center.to_array();
+                    *door = Some(entry.side);
+                }
                 let (key, reply) = match change {
                     SiteChange::Vacate => {
                         let previous =
@@ -1236,9 +1299,21 @@ impl Cache {
         }
         let mut next = session(next);
         for (n, edit) in self.edits.iter().enumerate() {
-            let edit = edit.replay().expect("only replayable edits are kept");
-            take(&mut next, edit)
+            let replay = edit.replay().expect("only replayable edits are kept");
+            take(&mut next, replay)
                 .and_then(|()| {
+                    if let Action::PlaceSite { id, center, .. }
+                    | Action::MoveSite { id, center, .. } = edit
+                        && !next
+                            .as_mut()
+                            .worker
+                            .navigation()?
+                            .paths
+                            .get(id)
+                            .is_some_and(|p| p.center.to_array() == *center)
+                    {
+                        return Err("the building would have to move".into());
+                    }
                     // A route check that strands a building keeps no edit.
                     (next.as_mut().edits.len() == n + 1)
                         .then_some(())
@@ -1313,6 +1388,8 @@ impl Cache {
             }
             Action::PlaceSite { .. }
             | Action::PreviewSite { .. }
+            | Action::PreviewRoad { .. }
+            | Action::UndoLayout {}
             | Action::RefitSite(_)
             | Action::VacateSite { .. }
             | Action::MoveSite { .. }

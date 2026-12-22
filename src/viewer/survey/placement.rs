@@ -261,15 +261,19 @@ impl Survey {
     }
 
     pub(super) fn site_input(&mut self, response: &egui::Response) {
-        let unfocused = response.ctx.memory(|m| m.focused().is_none());
-        let (cancel, rotate, moving, vacate, enter, origin) = response.ctx.input(|i| {
-            let key = |k| unfocused && super::super::pressed_once(i, k);
+        let scene_keys = response.ctx.memory(|m| m.focused().is_none());
+        let (cancel, rotate, moving, vacate, enter, undo, back, origin) = response.ctx.input(|i| {
+            let key = |k| scene_keys && super::super::pressed_once(i, k);
             (
                 key(egui::Key::Escape),
                 key(egui::Key::R),
                 key(egui::Key::M),
                 key(egui::Key::Delete) || key(egui::Key::Backspace),
                 key(egui::Key::Enter),
+                key(egui::Key::Z)
+                    && (i.modifiers.ctrl || i.modifiers.command)
+                    && !i.modifiers.shift,
+                key(egui::Key::Backspace),
                 i.pointer.press_origin(),
             )
         });
@@ -291,11 +295,15 @@ impl Survey {
             }
             return;
         }
-        if self.live.preparing() && !self.live.roads.checking
-            || self.live.roads.confirming
+        if self.live.committing()
             || self.valley.as_ref().is_some_and(super::land::Valley::busy)
             || !self.status.as_ref().is_some_and(|s| s.covered)
         {
+            return;
+        }
+        if undo || (back && self.live.roads.draft.is_some()) {
+            self.undo_action();
+            response.ctx.request_repaint();
             return;
         }
         let Some(camera) = self.displayed else { return };
@@ -310,9 +318,30 @@ impl Survey {
         let clicked = response.clicked_by(primary);
         let dropped = response.drag_stopped_by(primary);
         if self.live.roads.draft.is_some() {
-            if clicked && let Some(pos) = response.interact_pointer_pos() {
-                self.road_point(camera, pixel(pos).as_dvec2());
+            let double = response.double_clicked_by(primary) || response.triple_clicked_by(primary);
+            if enter || (double && self.live.roads.confirming) {
+                self.live.error = self.live.finish_road().err();
+            } else if !self.live.roads.confirming {
+                let pos = response
+                    .hover_pos()
+                    .or_else(|| response.interact_pointer_pos());
+                if let Some(at) = pos.and_then(|pos| {
+                    let p = self.live.cache.ground_pick(camera, pixel(pos).as_dvec2())?;
+                    Some(self.live.snap(glam::dvec2(p.x, p.z)).to_array())
+                }) {
+                    if let Err(error) = self.live.aim_road(at, clicked, double) {
+                        self.live.error = Some(error);
+                    }
+                } else {
+                    self.live.roads.road_preview = None;
+                }
             }
+            if clicked || enter {
+                response.ctx.request_repaint();
+            }
+            return;
+        }
+        if self.live.roads.confirming {
             return;
         }
         if self.live.roads.tool.is_none() {
@@ -385,7 +414,10 @@ impl Survey {
             };
             let site = self.live.cache.loaded_site(&id).expect("picked site");
             // Keep the grabbed point under the pointer, even for roof hits.
-            let offset = site.center - camera.plane(at, 0.).as_dvec2();
+            let Some(grab) = self.live.cache.ground_pick(camera, at.as_dvec2()) else {
+                return;
+            };
+            let offset = site.center - glam::dvec2(grab.x, grab.z);
             self.begin_move(id, offset);
         }
         let pos = response
@@ -406,18 +438,11 @@ impl Survey {
             self.live.error = Some("Choose loaded ground".into());
             return;
         };
-        let place = matches!(self.live.roads.tool, Some(SiteTool::Place { .. }));
-        let target = match self.live.roads.tool.as_ref().unwrap() {
-            SiteTool::Place { .. } => glam::dvec2(ground.x, ground.z),
-            SiteTool::Move { offset, .. } => camera.plane(at, 0.).as_dvec2() + *offset,
-        };
-        let mut center = ((target * 10.).round() / 10.).to_array();
-        if place
-            && let Some(vacant) = &self.live.roads.vacancy
-            && target.distance(vacant.center.into()) < 0.4
-        {
-            center = vacant.center;
+        let mut target = glam::dvec2(ground.x, ground.z);
+        if let Some(SiteTool::Move { offset, .. }) = &self.live.roads.tool {
+            target += *offset;
         }
+        let center = ((target * 10.).round() / 10.).to_array();
         if (clicked || dropped)
             && let Some(SiteTool::Place { repeat, .. }) = &mut self.live.roads.tool
         {
@@ -452,7 +477,6 @@ impl Survey {
                 door,
             },
         };
-        self.live.snap_site(&mut edit)?;
         self.live
             .execute(Action::PreviewSite { edit: edit.clone() })?;
         if rotate {

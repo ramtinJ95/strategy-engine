@@ -594,9 +594,9 @@ jq -se 'all(.[]; .editor_error == null) and
 
 ### Preview a building edit
 
-The starting street is full. Select an idle house and **Vacate** it, then
-pick a building type or drag a neighbour into the gap. The fitted shell follows the
-pointer while a worker checks access. The delivery holds at its current tick.
+Pick **House** and try the grass beyond either end of the starting street.
+No vacancy is needed. The fitted shell follows the pointer while a worker
+checks access. The delivery holds at its current tick.
 Mint means the edit fits. The outer line marks the setback; gold ground
 marks a canopy or wheel. The arrow shows the path to the door; the dark strip
 is the loaded approach. A red ghost explains the refusal beside the building.
@@ -609,7 +609,7 @@ cancels the tool, then clears the selection. **P** pauses play.
 
 The [default valley trace](../tests/traces/live-placement.jsonl) uses
 `world_pointer` for `click`, `hover`, `press`, `release` and `right_click`.
-`shift_click` keeps the tool. `pointer` takes the same actions with `at` in
+`shift_click` keeps the tool and `double_click` finishes a road. `pointer` takes the same actions with `at` in
 full-window pixels instead of metres. Use `settle` before inspecting
 `roads.preview`; `roads.checking` distinguishes a fitted ghost from a checked one.
 
@@ -631,21 +631,63 @@ In `--regions --navigation`, wrap any `place_site`, `move_site` or
 ```
 
 The reply includes the plan, reserved bounds, door path, loaded motion and
-any refusal. Nothing is pending on the engine. Send just the inner command
-to commit, or discard the reply to cancel.
+any refusal. On a slope, `foundation` gives the level, base, tread count and
+drop per step. The worker can snap a crowded aim to a nearby clear shoulder:
+compare `edit.center` (where you aimed) with `plan.center` (where it fits).
+Send the inner command to commit, or discard the reply to cancel.
+
+### Undo a layout change
+
+Use the toast's **Undo** for six seconds after an edit, or **Ctrl+Z** even
+after it fades. The last 16 accepted site, road and gate changes are
+reversible in order. Undo restores the layout, not a save of the delivery:
+the clock, stock and loads stay current. If a door is busy or a carrier
+would be stranded, finish the delivery and retry. A building still assigned
+to the order cannot be removed until you clear it.
+
+[Try it during a delivery](../tests/traces/live-undo.jsonl). The trace
+clicks a blocked site, Shift-builds a house and clicks Undo. It then
+tries two bad road points, removes a good one, double-clicks to finish
+and uses Ctrl+Z.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-undo.jsonl > target/live-undo.jsonl
+jq -se '[.[] | select(.png_base64)] |
+  any(.[]; .roads.undone == "site1") and
+  any(.[]; .roads.road_preview.refusal != null) and
+  .[-1].roads.undone == "road1" and .[-1].roads.lines.road1 == null and
+  .[-1].traffic.tick > .[0].traffic.tick' target/live-undo.jsonl
+```
+
+With `--regions --navigation`, send `{"op":"undo_layout"}`. A package
+save is a boundary: you cannot undo earlier layout changes across it.
 
 ### Place or vacate during play
 
 On a navigation-baked settlement, choose a house, store, mill,
-watermill or bakery. Click the centre of a free, dry, graded 5 m plot. The
-door faces the nearest road. The centre determines the owning region;
-the building may span a seam. Leave room for a loaded approach and a route
-to another building.
-The session supports up to 16 buildings.
+watermill or bakery. Click the centre of a free, dry 5 m plot. The door
+faces the nearest road. The centre determines the owning region; the
+building may span a seam. The session supports up to 16 buildings.
+
+Off the graded street the stone base accepts up to 1 m of relief under
+the building. Steps lead to a dry path within 16 m of the centre. It
+follows the ground at up to 25% grade, with room for a loaded carrier.
+The terrain, river and baked roads do not change. A later road can shorten
+a graded connector but does not move a fitted flight of steps.
+
+The [natural ground trace](../tests/traces/live-foundations.jsonl) checks
+water and steep land, builds two houses, leaves the valley centre and
+returns. Watch the carriers climb the steps to deliver grain.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-foundations.jsonl > target/foundations.jsonl
+jq -se '.[-1].traffic.status == "complete" and
+  any(.[-1].traffic.supply.requests[]; .from == "site1" and .to == "site2" and .delivered == 2)' target/foundations.jsonl
+```
 
 Select a building. **Vacate** (**Delete** or **Backspace**) removes it and its approach. The last
 building and sites still referenced by the trial (including stock and pending
-orders) cannot be vacated. Aim at the last vacancy to snap to its centre.
+orders) cannot be vacated.
 After clearing a finished delivery, select the new site in a destination dropdown.
 
 The equivalent `--regions --navigation` operations are `vacate_site` with
@@ -686,7 +728,7 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-
 ### Move a building during a streamed delivery
 
 Drag an idle building, or select it and choose **Move** (**M**), then click
-the new centre on dry, graded ground. A busy door, running
+the new centre on dry, gentle ground. A busy door, running
 batch, collision, blocked approach or broken route refuses the edit without
 ending the trial. Moves last for this session, including after camera eviction.
 
@@ -748,14 +790,19 @@ and choose **Draw road**. Click graded, dry
 ground to lay out a new centreline. Click anywhere on the pavement to snap
 to its centreline, or near a path junction to snap to it. An isolated road
 can be extended later, but it cannot take a door off its existing network,
-even before dispatch. **Undo** removes the last point; **Cancel** discards the draft.
-Click **Build road** to commit. The viewer names new roads `road1`, `road2`,
+even before dispatch. The line follows the pointer. A blocked point shows a
+cross and a reason; clicking it adds nothing. **Backspace** or **Ctrl+Z**
+removes the last point while drawing. **Esc** discards the draft. Double-click
+the last point or press **Enter** to build the confirmed points, excluding
+any unclicked hover. The viewer names new roads `road1`, `road2`,
 and so on. Each can have 2–32 points, up to 16 roads including the bake.
 
 Click the road for **Close road** or **Reopen road**. The drive control
 `{"op":"control","control":"select_road","id":"pass"}` selects the same road.
-While checking an edit the worker holds the delivery at its current tick; the camera stays
-interactive. Play resumes automatically if it was running. If an edit
+In `--regions --navigation`, `preview_road` takes `id` and `points` like
+`road`, starting with one point. See `refusal` before extending it.
+The delivery runs while aiming. Only applying a change holds the tick; the
+camera stays interactive. If an edit
 would strand a load, the old layout and routes stay in effect. **Clear**
 keeps road edits for the next delivery, not for the next session.
 

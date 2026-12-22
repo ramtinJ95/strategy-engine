@@ -162,7 +162,11 @@ impl Room {
         range: Range<u32>,
     ) -> Self {
         let (front, local) = site.jamb();
-        let door = local + crate::geometry::ground(site.center, site.model.bounds[0].y as f32);
+        let floor = site
+            .support
+            .as_ref()
+            .map_or(site.model.bounds[0].y, |s| s.elevation);
+        let door = local + crate::geometry::ground(site.center, floor as f32);
         let kit = crate::kit::kit().expect("validated building kit");
         let across = Vec3::Y.cross(front);
         // Enclose the actual pieces in jamb coordinates. Widen all three

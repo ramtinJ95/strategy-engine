@@ -1,0 +1,202 @@
+//! Fit a rigid foundation and a short walk on the baked terrain. Neither
+//! the land nor its halo changes when the plot moves or a page reloads.
+use super::{Map, Navigation, Reads, routes};
+use crate::{Site, geometry::Foundation, regions::navigation::Approach, terrain::Field};
+use glam::{DVec2, DVec3, Vec3Swizzles};
+
+impl Navigation {
+    /// Preserve a clear aim at full precision. Only nudge out of an
+    /// obstruction, in half-metre steps within the pointer's footprint.
+    /// The viewer can predict this from its window; the worker repeats
+    /// it on the full neighbourhood for both preview and commit.
+    pub(in crate::regions) fn snap_site<'a>(
+        &self,
+        site: &mut Site,
+        neighbours: impl Iterator<Item = &'a Site>,
+    ) {
+        let area = site.setback().expanded(3.);
+        let nearby: Vec<_> = neighbours
+            .flat_map(|other| {
+                [
+                    Some(other.setback()),
+                    other.high_crown.then(|| other.crown_envelope()),
+                ]
+            })
+            .flatten()
+            .filter(|b| b.crowds(area))
+            .collect();
+        static STEPS: std::sync::LazyLock<Vec<DVec2>> = std::sync::LazyLock::new(|| {
+            let mut offsets: Vec<_> = (-5..=5)
+                .flat_map(|x| (-5..=5).map(move |z| DVec2::new(x as f64, z as f64) * 0.5))
+                .collect();
+            offsets.sort_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
+            offsets
+        });
+        let at = site.center;
+        for &offset in STEPS.iter() {
+            site.center = at + offset;
+            let reserved = site.setback();
+            if !nearby.iter().any(|b| b.crowds(reserved))
+                && !self.roads().any(|(_, road)| site.crosses(road))
+            {
+                return;
+            }
+        }
+        site.center = at;
+    }
+}
+
+const MAX_GRADE: f64 = 0.25;
+
+impl Map<'_> {
+    fn surface_line(&mut self, points: &[DVec2]) -> Result<Vec<DVec3>, String> {
+        let line = points
+            .iter()
+            .map(|&at| Ok(DVec3::new(at.x, self.height(at)?, at.y)))
+            .collect::<Result<_, String>>()?;
+        Field::profile_with(line, 0., self.sim.side / 2, |p| self.height(p))
+    }
+
+    fn relief_range(&mut self, plot: crate::spatial::Bounds) -> Result<(f64, f64), String> {
+        // The clipped facets attain their extrema at enclosed lattice
+        // samples or at an edge (including each cell's diagonal cut).
+        let [a, b, c, d] = plot.corners();
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        let mut include = |y: f64| {
+            low = low.min(y);
+            high = high.max(y);
+        };
+        for p in self.surface_line(&[a, b, c, d, a])? {
+            include(p.y);
+        }
+        for x in a.x.ceil() as i32..=c.x.floor() as i32 {
+            for z in a.y.ceil() as i32..=c.y.floor() as i32 {
+                include(self.height(DVec2::new(x.into(), z.into()))?);
+            }
+        }
+        Ok((low, high))
+    }
+
+    pub(super) fn foundation(&mut self, site: &crate::PlacedSite) -> Result<Foundation, String> {
+        let pads = site.model.footings(site);
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for &pad in &pads {
+            let at = pad.min.midpoint(pad.max);
+            if (&mut *self).wet(at, at, pad.max - pad.min)? {
+                return Err("site footprint would enter the river".into());
+            }
+            let (a, b) = self.relief_range(pad)?;
+            low = low.min(a);
+            high = high.max(b);
+        }
+        if high - low > 1. {
+            return Err("site too steep for a level foundation".into());
+        }
+        // Bury at most 10 cm of the 14 cm stone lip at the high edge.
+        let (door, outside) = site.entrance().expect("building");
+        let n = (outside - door).normalize();
+        let level = (high - 0.10).max(self.height(door)?);
+        // A projecting apron is part of the level landing. Start the
+        // descent beyond it, without extending it out to detached feet.
+        let sill = pads
+            .iter()
+            .filter(|pad| pad.expanded(routes::PATH_RADIUS).contains(door))
+            .map(|pad| (pad.max - door).dot(n).max((pad.min - door).dot(n)))
+            .fold(0., f64::max);
+        let mut base = Foundation {
+            elevation: level,
+            bottom: low - 0.1,
+            steps: 1,
+            drop: 0.,
+            sill,
+            pads: pads.into(),
+        };
+        for steps in 1..=7 {
+            let toe = door + n * base.landing(steps);
+            let ground = self.height(toe)?;
+            let elevation = level.max(ground);
+            let drop = (elevation - ground) / f64::from(steps);
+            // Leave room under the loaded body for the last quarter
+            // metre of rising path before the first riser.
+            if drop <= 0.155 && elevation - low <= 1. {
+                base.elevation = elevation;
+                base.steps = steps;
+                base.drop = drop;
+                // On a cross slope the downhill corner of a tread can
+                // be lower than both the sill and its centreline landing.
+                let (side, _) = self.relief_range(base.stairs((door, outside)))?;
+                base.bottom = low.min(ground).min(side) - 0.1;
+                return Ok(base);
+            }
+        }
+        Err("door needs too many steps".into())
+    }
+
+    pub(super) fn approach(
+        &mut self,
+        base: Foundation,
+        path: &[DVec2],
+    ) -> Result<Approach, String> {
+        let width = 2. * routes::PATH_RADIUS;
+        for pair in path.windows(2) {
+            if (&mut *self).wet(pair[0], pair[1], DVec2::splat(width))? {
+                return Err("path would cross water".into());
+            }
+        }
+        let mut paint = Vec::new();
+        let mut missing = None;
+        let result = crate::terrain::paint_ribbon(
+            path,
+            width,
+            None, // A door approach is routed around every deck.
+            |nw| {
+                let mut points = [DVec3::ZERO; 4];
+                for (p, d) in points
+                    .iter_mut()
+                    .zip([DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y])
+                {
+                    let at = nw + d;
+                    match self.height(at) {
+                        Ok(y) => *p = DVec3::new(at.x, y, at.y),
+                        Err(e) => {
+                            missing = Some(e);
+                            return None;
+                        }
+                    }
+                }
+                Some(points)
+            },
+            |face| paint.push(face.map(|p| p.as_vec3())),
+        );
+        if let Some(e) = missing {
+            return Err(e);
+        }
+        result?;
+        let mut walk = base.walk(path[0], (path[1] - path[0]).normalize());
+        let landing = walk.len() - 1;
+        let toe = walk[landing].xz();
+        let mut ground = vec![toe];
+        ground.extend(
+            path[1..]
+                .iter()
+                .copied()
+                .skip_while(|p| p.distance(toe) <= crate::network::EPS),
+        );
+        let ground = self.surface_line(&ground)?;
+        if ground
+            .windows(2)
+            .any(|p| (p[1].y - p[0].y).abs() > MAX_GRADE * p[0].xz().distance(p[1].xz()) + 1e-8)
+        {
+            return Err("path to the road is too steep".into());
+        }
+        walk.extend_from_slice(&ground[1..]);
+        Ok(Approach {
+            base,
+            walk: walk.into(),
+            landing,
+            paint: paint.into(),
+        })
+    }
+}

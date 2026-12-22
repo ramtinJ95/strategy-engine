@@ -34,7 +34,7 @@ pub const MAX_AGENTS: usize = 16_384;
 pub const MAX_FLOWS: usize = 256;
 const SPEED: f64 = 2.;
 const WIDTH: f64 = 0.6;
-const LOADED_WIDTH: f64 = 0.8;
+pub(crate) const LOADED_WIDTH: f64 = 0.8;
 const HEIGHT: f64 = 1.8;
 /// The body every resident is drawn with; load recipes are authored on it.
 pub(crate) const BODY: DVec3 = DVec3::new(WIDTH, HEIGHT, WIDTH);

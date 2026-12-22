@@ -155,7 +155,8 @@ impl Lane {
 impl Traffic {
     // Migration recompiles the current routes, but a carrier past the fork
     // can still be walking a door approach no longer in the road graph.
-    fn retained_carrier(&self, site: &crate::Site) -> Option<usize> {
+    fn retained_carrier(&self, bounds: crate::spatial::Bounds) -> Option<usize> {
+        let keep_clear = bounds.expanded(crate::routes::PATH_RADIUS);
         use glam::Vec3Swizzles;
         for (i, a) in self.agents.iter().enumerate() {
             let (Some(_), Some(at)) = (a.tail, a.position) else {
@@ -164,7 +165,7 @@ impl Traffic {
             let leg = self.lanes[a.lane].leg_for(a);
             let mut start = at.xz();
             for end in &leg.forecast.points[a.next..] {
-                if site.obstructs(&[start, end.xz()], crate::routes::PATH_RADIUS) {
+                if keep_clear.cuts(start, end.xz()) {
                     return Some(i);
                 }
                 start = end.xz();
@@ -173,8 +174,11 @@ impl Traffic {
         None
     }
 
-    pub(crate) fn check_retained_paths(&self, site: &crate::Site) -> Result<(), String> {
-        if self.retained_carrier(site).is_some() {
+    pub(crate) fn check_retained_paths(
+        &self,
+        bounds: crate::spatial::Bounds,
+    ) -> Result<(), String> {
+        if self.retained_carrier(bounds).is_some() {
             return Err("building would block a carrier still on the old route".into());
         }
         Ok(())
@@ -182,7 +186,7 @@ impl Traffic {
 
     pub(crate) fn check_gate(&self, gate: &crate::Site, reply: &mut RoadClosure) {
         if reply.stranded.is_empty()
-            && let Some(i) = self.retained_carrier(gate)
+            && let Some(i) = self.retained_carrier(gate.padded(0.))
         {
             let index = self.agents[i].lane;
             let lane = &self.lanes[index];

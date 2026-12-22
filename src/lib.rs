@@ -737,6 +737,9 @@ pub struct World {
     /// not resident. Door approaches keep off the same ungraded ground.
     #[serde(skip)]
     graded: Option<(Relief, Option<terrain::Bench>)>,
+    /// Deck obstacles in a local edit without a resident field.
+    #[serde(skip)]
+    streamed_decks: Option<Arc<Vec<terrain::Deck>>>,
 }
 
 #[derive(Clone, Debug)]

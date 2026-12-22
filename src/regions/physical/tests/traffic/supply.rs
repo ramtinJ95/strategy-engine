@@ -144,14 +144,37 @@ fn live_pass_edits_match_resident_admission_and_custody() {
     // The carrier is still on the old detour even though the next trip
     // has switched to the pass. Only the unfinished leg reserves ground.
     let traffic = s.cache.traffic().unwrap();
-    assert!(traffic.check_retained_paths(&parcel).is_err());
+    assert!(traffic.check_retained_paths(parcel.padded(0.)).is_err());
     step(&mut s, &mut r, 2200);
     let traffic = s.cache.traffic().unwrap();
-    traffic.check_retained_paths(&parcel).unwrap();
+    traffic.check_retained_paths(parcel.padded(0.)).unwrap();
     assert_eq!(traffic.status, TrafficStatus::Complete);
     same(&mut s, &mut r, closure("west", "close")).unwrap();
     assert_eq!(s.navigation().unwrap().closed.as_deref(), Some("west"));
     same(&mut s, &mut r, closure("west", "open")).unwrap();
+}
+
+#[test]
+fn a_busy_door_keeps_its_inverse_until_the_load_is_safe() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    let old = s.navigation().unwrap().paths["plot3"].line;
+    s.execute(action(
+        json!({"op":"refit_site","id":"plot3","door":"south"}),
+    ))
+    .unwrap();
+    let fitted = s.navigation().unwrap().paths["plot3"].line;
+    assert_ne!(old, fitted);
+    s.execute(action(supply())).unwrap();
+    s.execute(Action::Step { ticks: 48 }).unwrap();
+    assert!(s.cache.traffic().unwrap().site_in_use("plot3"));
+    assert!(s.execute(Action::UndoLayout {}).is_err());
+    assert_eq!(s.navigation().unwrap().paths["plot3"].line, fitted);
+    s.execute(Action::Step { ticks: 3600 }).unwrap();
+    s.execute(Action::UndoLayout {}).unwrap();
+    assert_eq!(s.navigation().unwrap().paths["plot3"].line, old);
+    let t = s.cache.traffic().unwrap();
+    assert!(t.status == TrafficStatus::Complete && t.census().supply.unwrap().delivered == 2);
 }
 
 #[test]

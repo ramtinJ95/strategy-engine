@@ -11,13 +11,18 @@
 {"op":"settle"}
 {"op":"click","label":"Draw road"}
 {"op":"world_pointer","at":[136,15],"action":"click"}
+{"op":"settle"}
 {"op":"world_pointer","at":[136,19],"action":"click"}
+{"op":"settle"}
 {"op":"world_pointer","at":[125,19],"action":"click"}
+{"op":"settle"}
 {"op":"world_pointer","at":[125,-26],"action":"click"}
+{"op":"settle"}
 {"op":"world_pointer","at":[136,-26],"action":"click"}
+{"op":"settle"}
 {"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
-{"op":"click","label":"Build road"}
+{"op":"key","key":"Enter"}
 {"op":"settle"}
 {"op":"click","label":"Gates"}
 {"op":"click","label":"Close gate 1"}
