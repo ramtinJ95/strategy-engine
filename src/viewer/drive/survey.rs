@@ -1039,6 +1039,8 @@ fn cross_range(name: &str, scene: &str) {
     println!("{name}");
     if let Some(h) = recipe.hydrology {
         let start = driver.frame(Action::Settle {}).unwrap();
+        // No editable land here, so no valley panel whose edits must fail.
+        assert!(start.view.valley.is_none());
         assert_eq!(
             start.view.camera.unwrap().target,
             h.spillway.at.map(|v| v as f32)
@@ -1171,4 +1173,55 @@ fn benchmark_survey() {
     assert!(published > 30 && peak < 3 * 1024 * 1024);
     drop(driver);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "built-in live valley; requires a wgpu adapter"]
+fn streamed_valley_previews_commits_and_undoes_new_land() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    // A recording spans the swaps between committed and previewed land.
+    driver.execute(Action::ProfileStart {}).unwrap();
+    let mut shots = Vec::new();
+    let mut refused = None;
+    for line in include_str!("../../../tests/traces/streamed-valley.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        let valley = f.view.valley.clone().unwrap();
+        // A held preview refuses other edits; Cancel resumes the delivery.
+        if line.contains("set_time") {
+            assert!(f.view.editor_error.is_some());
+        }
+        if line.contains("Cancel") {
+            assert!(f.view.playing && f.traffic.is_some());
+        }
+        // The pass too narrow for the plots is refused; the delivery runs on.
+        if refused.is_none() && valley["error"].is_string() {
+            assert!(f.traffic.is_some());
+            refused = Some(valley.clone());
+        }
+        if f.view.png_base64.is_some() {
+            shots.push((valley, f.traffic.map(|t| t.tick)));
+        }
+    }
+    let refused = refused.expect("a refused valley edit");
+    assert!(
+        refused["error"].as_str().unwrap().contains("plot1"),
+        "{refused}"
+    );
+    assert_eq!(refused["land"]["relief"]["half_pass"], 10);
+    let seed = |shot: usize| shots[shot].0["land"]["relief"]["seed"].as_u64().unwrap();
+    let phase = |shot: usize| shots[shot].0["phase"].as_str().unwrap().to_owned();
+    assert_eq!(shots.len(), 4);
+    // Opening: the bread delivery on the recipe's land.
+    assert_eq!((seed(0), phase(0)), (73, "idle".into()));
+    assert!(shots[0].1.is_some());
+    // Preview shows seed 74 with no trial; the committed land is unchanged.
+    assert_eq!((seed(1), phase(1)), (73, "preview".into()));
+    assert_eq!(shots[1].0["draft"]["relief"]["seed"], 74);
+    assert!(shots[1].1.is_none());
+    // Commit publishes the new land and ends the delivery; undo returns.
+    assert_eq!((seed(2), phase(2)), (74, "idle".into()));
+    assert_eq!(shots[2].0["undo"]["relief"]["seed"], 73);
+    assert!(shots[2].1.is_none());
+    assert_eq!((seed(3), phase(3)), (73, "idle".into()));
+    assert!(shots[3].0["undo"].is_null());
 }

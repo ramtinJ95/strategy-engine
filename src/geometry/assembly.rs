@@ -1374,7 +1374,8 @@ fn opening_limits(cases: &[OpeningCase]) {
                 data["door"]["width"] = width.into();
                 data["door"]["head"] = head.into();
                 for name in ["window", "slit"] {
-                    data[name] = serde_json::json!({"width":span,"sill":sill,"head":top});
+                    data[name] =
+                        serde_json::json!({"width":span,"sill":sill,"head":top,"part":"glazed"});
                 }
                 let kit = BuildingKit::load(&data.to_string()).unwrap();
                 for side in SIDES {

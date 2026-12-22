@@ -89,11 +89,12 @@ impl Water {
             .map(|bounds| Chunk::new(0, 0, bounds))
             .collect();
         // A turning rotor moves as the water does, wherever it stands.
+        let parts = crate::kit::parts::parts();
         for bounds in mesh
             .blocks
-            .turning
+            .placed
             .iter()
-            .filter_map(super::mesh::Turning::sweep)
+            .filter_map(|(part, p)| p.sweep(parts.reach(*part)))
         {
             water.turning += 1;
             water.moving.push(Chunk::new(0, 0, bounds));
@@ -111,11 +112,55 @@ impl Water {
 pub(super) struct BlockBatch {
     pub poses: gpu::Buffer,
     pub count: u32,
-    /// Rotor pieces, if the page has any, with the copy a rebuilt page
-    /// carries each rotor's phase from.
-    pub turning: Option<(gpu::Buffer, Vec<super::mesh::Turning>)>,
+    /// Shared part placements, if the page has any.
+    pub parts: Option<PartBatch>,
     pub chunks: Vec<Chunk>,
     pub roofs: BTreeMap<String, Range<u32>>,
+}
+
+pub(super) struct PartBatch {
+    pub instances: gpu::Buffer,
+    /// Contiguous instances of one part in one 16 m cell, with the
+    /// bounds that every pass culls them by.
+    pub chunks: Vec<Chunk>,
+    /// Each part's run of `chunks`, which tile its instances in order.
+    pub parts: Vec<(crate::kit::parts::PartId, Range<usize>)>,
+    /// Sorted instance indices in each site's roof, hidden with it.
+    pub roofs: BTreeMap<String, Vec<u32>>,
+    /// The placements on rotors, which a rebuilt page carries each
+    /// rotor's phase from.
+    pub turning: Vec<super::mesh::Placed>,
+}
+
+// Placements are grouped by part and sites arrive in cell order, so
+// every run of one part in one cell is contiguous.
+fn part_chunks(
+    placed: &[(crate::kit::parts::PartId, super::mesh::Placed)],
+    bounds: &[[glam::DVec3; 2]],
+) -> (Vec<Chunk>, Vec<(crate::kit::parts::PartId, Range<usize>)>) {
+    let cell = |[lo, hi]: [glam::DVec3; 2]| {
+        let c = (lo + hi) * 0.5;
+        ((c.z / 16.).floor() as i64, (c.x / 16.).floor() as i64)
+    };
+    let (mut chunks, mut parts) = (Vec::new(), Vec::<(_, Range<usize>)>::new());
+    let mut start = 0;
+    while start < placed.len() {
+        let key = (placed[start].0, cell(bounds[start]));
+        let mut end = start + 1;
+        let [mut lo, mut hi] = bounds[start];
+        while end < placed.len() && (placed[end].0, cell(bounds[end])) == key {
+            lo = lo.min(bounds[end][0]);
+            hi = hi.max(bounds[end][1]);
+            end += 1;
+        }
+        match parts.last_mut() {
+            Some((part, run)) if *part == key.0 => run.end += 1,
+            _ => parts.push((key.0, chunks.len()..chunks.len() + 1)),
+        }
+        chunks.push(Chunk::new(start, end, [lo, hi]));
+        start = end;
+    }
+    (chunks, parts)
 }
 
 pub(super) enum Kind {
@@ -142,7 +187,7 @@ impl Page {
     pub(crate) fn vertex_bytes(&self) -> u64 {
         self.vertices.size()
             + self.blocks.as_ref().map_or(0, |b| {
-                b.poses.size() + b.turning.as_ref().map_or(0, |(t, _)| t.size())
+                b.poses.size() + b.parts.as_ref().map_or(0, |p| p.instances.size())
             })
     }
 
@@ -829,14 +874,14 @@ impl Renderer {
                 // The rotors this group drew before keep the angle reached.
                 let before = previous
                     .and_then(|g| g.sites.get(&key))
-                    .and_then(|s| s.page.blocks.as_deref()?.turning.as_ref())
-                    .map_or(&[][..], |(_, t)| t.as_slice());
+                    .and_then(|s| s.page.blocks.as_deref()?.parts.as_ref())
+                    .map_or(&[][..], |p| p.turning.as_slice());
                 fn carry<'m>(
                     mut mesh: Mesh<'m>,
-                    before: &[super::mesh::Turning],
+                    before: &[super::mesh::Placed],
                     clock: f32,
                 ) -> Mesh<'m> {
-                    super::mesh::carry(&mut mesh.blocks.turning, before, clock);
+                    super::mesh::carry(&mut mesh.blocks.placed, before, clock);
                     mesh
                 }
                 let page = match kind {
@@ -997,22 +1042,23 @@ impl Renderer {
         let bytes = bytemuck::cast_slice(&mesh.vertices);
         let index_bytes = bytemuck::cast_slice(&mesh.indices);
         let poses = bytemuck::cast_slice(&mesh.blocks.poses);
-        let turning: &[u8] = bytemuck::cast_slice(&mesh.blocks.turning);
+        let placed: Vec<_> = mesh.blocks.placed.iter().map(|(_, p)| *p).collect();
+        let instances: &[u8] = bytemuck::cast_slice(&placed);
         if bytes
             .len()
             .max(index_bytes.len())
             .max(poses.len())
-            .max(turning.len()) as u64
+            .max(instances.len()) as u64
             > self.device.limits().max_buffer_size
             || mesh.indices.len() > u32::MAX as usize
         {
             return Err("scene exceeds the device vertex or index buffer limit".into());
         }
         #[cfg(test)]
-        super::submitted_bytes(bytes.len() + index_bytes.len() + poses.len() + turning.len());
+        super::submitted_bytes(bytes.len() + index_bytes.len() + poses.len() + instances.len());
         #[cfg(any(test, feature = "viewer"))]
         let water = Water::of(&mesh);
-        let blocks = (!poses.is_empty() || !turning.is_empty()).then(|| {
+        let blocks = (!poses.is_empty() || !instances.is_empty()).then(|| {
             Box::new(BlockBatch {
                 poses: self
                     .device
@@ -1022,15 +1068,28 @@ impl Renderer {
                         usage: gpu::BufferUsages::VERTEX,
                     }),
                 count: mesh.blocks.poses.len() as u32,
-                turning: (!turning.is_empty()).then(|| {
-                    let buffer = self
-                        .device
-                        .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                            label: Some("turning blocks"),
-                            contents: turning,
-                            usage: gpu::BufferUsages::VERTEX,
-                        });
-                    (buffer, mesh.blocks.turning.clone())
+                parts: (!instances.is_empty()).then(|| {
+                    let (chunks, parts) =
+                        part_chunks(&mesh.blocks.placed, &mesh.blocks.placed_bounds);
+                    PartBatch {
+                        instances: self.device.create_buffer_init(
+                            &gpu::util::BufferInitDescriptor {
+                                label: Some("part placements"),
+                                contents: instances,
+                                usage: gpu::BufferUsages::VERTEX,
+                            },
+                        ),
+                        chunks,
+                        parts,
+                        roofs: mesh.blocks.placed_roofs,
+                        turning: mesh
+                            .blocks
+                            .placed
+                            .iter()
+                            .map(|(_, t)| *t)
+                            .filter(super::mesh::Placed::turns)
+                            .collect(),
+                    }
                 }),
                 chunks: mesh.blocks.chunks,
                 roofs: mesh.blocks.roofs,
