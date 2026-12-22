@@ -78,27 +78,15 @@ impl Road {
         let Self::Native { cart, .. } = self else {
             return Ribbon::Graded;
         };
-        match (self.holds(a, b), cart) {
-            (false, _) => Ribbon::Graded,
-            (true, false) => Ribbon::Native,
-            (true, true) => Ribbon::Cart,
-        }
-    }
-
-    pub(crate) fn holds(&self, a: DVec2, b: DVec2) -> bool {
-        self.windows(2).any(|segment| {
+        let on = self.windows(2).any(|segment| {
             [a, b]
                 .into_iter()
                 .all(|p| project(p, segment).distance <= crate::network::EPS)
-        })
-    }
-
-    /// The widest body this road admits: its native ribbon, or a graded
-    /// road's full width.
-    pub(crate) fn width(&self) -> f64 {
-        match self {
-            Self::Native { native_width, .. } => *native_width,
-            Self::Plain(_) | Self::On { .. } => 2. * ROAD_RADIUS,
+        });
+        match (on, cart) {
+            (false, _) => Ribbon::Graded,
+            (true, false) => Ribbon::Native,
+            (true, true) => Ribbon::Cart,
         }
     }
 }

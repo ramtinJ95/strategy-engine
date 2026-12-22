@@ -807,6 +807,28 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
     plan["plan"]["roads"]["foot"] = json!({"native_width":0.6,
         "points":[[128,-42],[132,-66]],"deck":{"kit":"timber"}});
     send(&mut Session::default(), plan);
+
+    // Traffic sends a loaded carrier wider than a 0.6 m foot road along it:
+    // a deck whose side that carrier would meet off its top is refused.
+    let foot = |points: Value| json!({"native_width":0.6,"points":points});
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"map","plan":{
+            "relief":{"seed":73,"peak":14,"half_pass":10,"side":384},
+            "bench":{"min":[126,-46],"max":[146,-24]},
+            "hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":20},
+            "roads":{"left":foot(json!([[130,-40],[130,-49]])),
+                "cross":foot(json!([[130,-49],[134.75,-49]])),
+                "right":foot(json!([[134.75,-49],[134.75,-40]]))},
+            "sites":{"a":at(130., -34.),"b":at(134.75, -34.)}}}),
+    );
+    let supply = json!({"op":"supply","plan":{"crews":[{"home":"a","count":1}],
+        "stock":[{"site":"a","good":"grain","units":1}],
+        "requests":[{"from":"a","to":"b","good":"grain","units":1}]}});
+    send(&mut s, supply);
+    let error = reject(&mut s, decked("bridge", json!([[136, -42], [136, -66]])));
+    assert!(error.contains("off its top"), "{error}");
 }
 
 #[test]

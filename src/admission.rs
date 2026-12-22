@@ -97,26 +97,23 @@ impl World {
 
     /// Every leg routing will hand to motion, road legs split at their
     /// junctions and every door approach, must pass motion's own walking
-    /// rule against the decks, for the widest body that travels them: the
-    /// widest road holding a leg, or an approach's path. A junction or
-    /// approach a walker could not take is refused here, by whichever
-    /// command made it.
+    /// rule against the decks, for the widest body traffic sends along it.
+    /// A junction or approach that body could not take is refused here, by
+    /// whichever command made it.
     fn check_decks(&self) -> Result<(), String> {
-        use crate::network::Routing;
+        use crate::{network::Routing, routes::Ribbon, traffic::widest_body};
         let Some(field) = self.relief.as_ref() else {
             return Ok(());
         };
         let snapshot = self.snapshot();
-        let roads = snapshot.graph()?.legs().map(|[a, b]| {
+        let body = |ribbon| DVec2::splat(widest_body(ribbon));
+        let roads = (snapshot.graph()?.legs()).map(|[a, b]| {
             let (a, b) = (a.at, b.at);
-            let held = snapshot.roads().filter(|road| road.holds(a, b));
-            // A flight or grade link holds no road: graded width.
-            let width = held.map(crate::Road::width).reduce(f64::max);
-            [a, b, DVec2::splat(width.unwrap_or(2. * ROAD_RADIUS))]
+            [a, b, body(snapshot.ribbon(a, b))]
         });
-        let paths = (snapshot.paths.values().flatten()).flat_map(|path| {
-            (path.windows(2)).map(|w| [w[0], w[1], DVec2::splat(2. * PATH_RADIUS)])
-        });
+        // A door approach is never a ribbon leg.
+        let paths = (snapshot.paths.values().flatten())
+            .flat_map(|path| path.windows(2).map(|w| [w[0], w[1], body(Ribbon::Graded)]));
         for [a, b, body] in roads.chain(paths).filter(|[a, b, _]| a != b) {
             let near = format!("the leg [{:.1},{:.1}]-[{:.1},{:.1}]", a.x, a.y, b.x, b.y);
             if field
