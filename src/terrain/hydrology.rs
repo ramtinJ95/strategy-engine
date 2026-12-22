@@ -261,6 +261,20 @@ impl Drainage {
             - DVec2::splat(self.half.into())
     }
 
+    /// The soak the 4 m cell nearest `p` subtracts from rain, in mm/day;
+    /// None off the graph and on the level pass.
+    pub(crate) fn soak_mm(&self, p: DVec2) -> Option<u16> {
+        let [x, z] = ((p + f64::from(self.half)) / f64::from(STEP))
+            .round()
+            .to_array()
+            .map(|c| c as i32);
+        if !(0..self.stride).contains(&x) || !(0..self.stride).contains(&z) {
+            return None;
+        }
+        let node = &self.nodes[(z * self.stride + x) as usize];
+        (node.receiver != ABSENT).then_some(node.soak_mm)
+    }
+
     /// Priority flood. Each newly discovered node drains to an already
     /// settled neighbour. Compare spill height, steps across a flat, then
     /// world row and column. The reverse order sums exact square metres.
