@@ -23,7 +23,7 @@
     "side_bays": ["window", "window", "window", "window", "slit", "slit", "slit", "solid"],
     "plaster": ["lime", "ochre", "sage", "chalk"],
     "tiles": ["tile", "clay", "slate"],
-    "wings": [{ "width": 2.5, "depth": 2 }, { "width": 3, "depth": 2 }, { "width": 3.5, "depth": 2 }]
+    "wings": [{ "width": 2.5, "depth": 2 }, { "width": 3, "depth": 2 }, { "width": 3.5, "depth": 2 }, { "plan": "round", "width": 2.5, "depth": 2 }]
   },
   "store": {
     "wall_cm": [290, 410], "rise_cm": [105, 320],
@@ -32,7 +32,7 @@
     "side_bays": ["window", "slit"],
     "plaster": ["sage"],
     "tiles": ["slate"],
-    "wings": [{ "width": 2.5, "depth": 2 }, { "width": 3, "depth": 2 }, { "width": 3.5, "depth": 2 }]
+    "wings": [{ "plan": "round", "width": 2.5, "depth": 2 }, { "width": 2.5, "depth": 2 }]
   },
   "bakery": {
     "wall_cm": [315, 355], "rise_cm": [155, 195],

@@ -1094,3 +1094,66 @@ fn joined_wings_stand_outside_the_body_under_its_eaves() {
         );
     }
 }
+
+#[test]
+fn round_wings_close_the_back_in_a_half_circle_under_the_body() {
+    use crate::geometry::{Model, Shape};
+    let mut terrace = Session::default();
+    for line in include_str!("../../scenes/terrace.jsonl").lines() {
+        terrace
+            .execute(serde_json::from_str(line).unwrap())
+            .unwrap();
+    }
+    // An 8 x 5 m body facing north at (0, -1.25), with a round end 4 m
+    // wide on its back wall: 0.5 m of straight wall, then a half circle
+    // of 2 m radius about (1.5, 1.75).
+    let mut site = terrace.world.sites["range"].plan.clone();
+    site.center = glam::DVec2::ZERO;
+    site.size = [8., 7.5].into();
+    let c = site.construction.as_mut().unwrap();
+    let round = Wing::Round {
+        side: Flank::Back,
+        offset: 1.5,
+        width: 4.,
+        depth: 2.5,
+    };
+    c.wings = [round][..].try_into().unwrap();
+    let mut w = World::default();
+    w.place("range".into(), site.clone()).unwrap();
+    // Rain meets the cone over the half circle, but not on the parcel's
+    // corner beyond it: the roof is round, not the strip's rectangle.
+    let cover = |x, z| w.shelter([x, 2., z], [0.; 2]).unwrap().map(|h| h.part);
+    assert_eq!(cover(1.5, 3.4), Some(Part::Roof));
+    assert_eq!(cover(3.4, 3.7), None);
+    // Its apex carries the ridge out over the circle's centre, under the
+    // body's eaves beyond 1.53 m, and the stone base under the body
+    // reaches the wing.
+    let (eave, rise) = round.walls(&site.body());
+    let model = Model::build("range", &site, 0., 0.);
+    let apex = (model.pieces.iter())
+        .filter_map(|&(shape, _)| match shape {
+            Shape::Triangle(points) => points
+                .iter()
+                .filter(|p| p.z > 1.6)
+                .map(|p| p.y)
+                .reduce(f32::max),
+            Shape::Block { .. } => None,
+        })
+        .reduce(f32::max);
+    assert_eq!(apex, Some(eave + rise));
+    assert!(eave + rise < site.wall_height.unwrap());
+    let pads = model.footings(&site);
+    assert!(pads.iter().any(|p| p.contains([1.5, 3.7].into())));
+    // Too shallow a strip leaves no straight wall before the half circle.
+    let shallow = Wing::Round {
+        side: Flank::Back,
+        offset: 1.5,
+        width: 4.,
+        depth: 2.2,
+    };
+    let c = Construction {
+        wings: [shallow][..].try_into().unwrap(),
+        ..site.construction.unwrap()
+    };
+    assert!(kit().unwrap().validate(&site, Side::North, c).is_err());
+}
