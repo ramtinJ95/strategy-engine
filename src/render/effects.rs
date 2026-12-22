@@ -13,7 +13,6 @@ pub enum Effect {
     Shadows,
     Materials,
     Water,
-    Lamps,
 }
 
 /// The work an effect saves when it is off.
@@ -34,7 +33,7 @@ pub struct Row {
     pub skips: Skips,
 }
 
-pub const EFFECTS: [Row; 4] = [
+pub const EFFECTS: [Row; 3] = [
     Row {
         effect: Effect::Shadows,
         label: "Sun shadows",
@@ -51,12 +50,6 @@ pub const EFFECTS: [Row; 4] = [
         effect: Effect::Water,
         label: "Water surface",
         flag: 4,
-        skips: Skips::Branch,
-    },
-    Row {
-        effect: Effect::Lamps,
-        label: "Night lamps",
-        flag: 8,
         skips: Skips::Branch,
     },
 ];

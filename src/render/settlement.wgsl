@@ -713,7 +713,7 @@ fn tone_map(rgb: vec3f) -> vec3f {
     // Night floor red is .085; the first lit minute is above .086.
     const NIGHT_FLOOR_LIMIT = 0.086;
     // Night lamps.
-    if effect(8u) && emitting && key.ambient.r < NIGHT_FLOOR_LIMIT {
+    if emitting && key.ambient.r < NIGHT_FLOOR_LIMIT {
         // Provisional linear swatch, not illumination of other surfaces.
         const LAMP_COLOR = vec3f(1., 0.6, 0.25);
         const LAMP_STRENGTH = 0.50;

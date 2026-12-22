@@ -1,13 +1,32 @@
-use super::{Action, Driver, Source};
+use super::{Action, Driver, Source, survey::live_river};
 use crate::{
-    render::EFFECTS,
+    render::{EFFECTS, Effect},
     viewer::{Control, Editor},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+const DIR: &str = "target/effects";
+
+// The scene texture, written to target/effects/{name}.png.
+fn save(d: &Driver, name: &str) -> String {
+    let v = &d.viewer;
+    let png = v
+        .renderer
+        .png_base64(&v.surface.as_ref().unwrap().0.output)
+        .unwrap();
+    let path = std::path::Path::new(DIR).join(format!("{name}.png"));
+    std::fs::write(path, STANDARD.decode(&png).unwrap()).unwrap();
+    png
+}
+
+fn effect(effect: Effect, on: bool) -> Action {
+    Action::Control(Control::Effect { effect, on })
+}
+
 // Effects are presentation only. Switching every one of them mid-play
 // leaves the street's tick and fingerprint where an untouched run is, while
-// the picture changes. Captures of each effect off go to target/effects.
+// the picture changes. The working street has no water, so the streamed
+// river shows that switch. Captures go to target/effects.
 #[test]
 #[ignore = "offscreen effects; requires a wgpu adapter"]
 fn effects_change_the_picture_but_not_the_street() {
@@ -16,32 +35,17 @@ fn effects_change_the_picture_but_not_the_street() {
         .take(4)
         .collect::<Vec<_>>()
         .join("\n");
-    let dir = std::path::Path::new("target/effects");
-    std::fs::create_dir_all(dir).unwrap();
-    let key = |k: &str| Action::Key {
-        key: k.into(),
-        hold: 0,
-    };
+    std::fs::create_dir_all(DIR).unwrap();
     let advance = || Action::Advance { frames: 60 };
-    let effect = |effect, on| Action::Control(Control::Effect { effect, on });
     let run = |toggle: bool| {
         let editor = Editor::load(&street).unwrap();
         let mut d =
             Driver::from_source(Source::Editor(Box::new(editor)), crate::TICK_HZ, false).unwrap();
-        let save = |d: &Driver, name: &str| {
-            let v = &d.viewer;
-            let png = v
-                .renderer
-                .png_base64(&v.surface.as_ref().unwrap().0.output)
-                .unwrap();
-            std::fs::write(
-                dir.join(format!("{name}.png")),
-                STANDARD.decode(&png).unwrap(),
-            )
-            .unwrap();
-            png
-        };
-        d.execute(key("P")).unwrap();
+        d.execute(Action::Key {
+            key: "P".into(),
+            hold: 0,
+        })
+        .unwrap();
         d.execute(advance()).unwrap();
         if toggle {
             let on = save(&d, "all-on");
@@ -60,27 +64,27 @@ fn effects_change_the_picture_but_not_the_street() {
         d.execute(advance()).unwrap();
         let f = d.frame(Action::Observe {}).unwrap();
         let t = f.traffic.unwrap();
-        let state = (t.tick, t.fingerprint(f.world.unwrap()));
-        if toggle {
-            // The F8 panel reaches the same control: lamps at night.
-            for row in &EFFECTS {
-                d.execute(effect(row.effect, true)).unwrap();
-            }
-            d.execute(key("F8")).unwrap();
-            d.execute(Action::Control(Control::SetTime { minute: 1320 }))
-                .unwrap();
-            save(&d, "night-on");
-            let f = d
-                .frame(Action::Click {
-                    label: "Night lamps".into(),
-                })
-                .unwrap();
-            assert_eq!(f.view.effects_off, [crate::render::Effect::Lamps]);
-            save(&d, "night-lamps-off");
-        }
-        state
+        (t.tick, t.fingerprint(f.world.unwrap()))
     };
     let plain = run(false);
     assert!(plain.0 > 60);
     assert_eq!(run(true), plain);
+
+    // The F8 panel reaches the same control in the streamed valley.
+    let (mut d, _, path) = live_river("effects", 10);
+    d.execute(Action::Settle {}).unwrap();
+    let on = save(&d, "river-on");
+    d.execute(Action::Key {
+        key: "F8".into(),
+        hold: 0,
+    })
+    .unwrap();
+    let f = d
+        .frame(Action::Click {
+            label: "Water surface".into(),
+        })
+        .unwrap();
+    assert_eq!(f.view.effects_off, [Effect::Water]);
+    assert_ne!(save(&d, "river-water-off"), on);
+    std::fs::remove_file(path).ok();
 }
