@@ -1628,6 +1628,53 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
 }
 
 #[test]
+fn a_gate_on_the_streamed_cart_ramp_turns_a_delivery_up_the_stairs() {
+    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: serde_json::Value| {
+        let reply = s.execute(serde_json::from_value(line).unwrap())?;
+        Ok::<_, String>(serde_json::to_value(&reply).unwrap())
+    };
+    let gate = |action| json!({"op":"gate_closure","id":"wall1-gate1","action":action});
+    let wall = json!({"op":"wall","id":"wall1","points":[[153,-34],[148,-34],[140,-34]],
+        "openings":[[142,-34]]});
+    let laid = run(&mut s, wall).unwrap();
+    assert!(laid["added"].as_array().unwrap().len() >= 3);
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":1}],
+            "stock":[{"site":"plot1","good":"grain","units":1}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]}}),
+    )
+    .unwrap();
+    // Close it with the grain on its way down to the ramp.
+    let (mut closed, mut through, mut delivered) = (false, false, false);
+    for _ in 0..600 {
+        let t = run(&mut s, json!({"op":"step","ticks":15})).unwrap();
+        let census = run(&mut s, json!({"op":"census"})).unwrap();
+        let supply = &census["supply"];
+        delivered = supply["delivered"] == 1;
+        if delivered {
+            break;
+        }
+        let at = &t["agents"][0]["position"];
+        let Ok([x, _, z]) = serde_json::from_value::<[f64; 3]>(at.clone()) else {
+            continue;
+        };
+        if !closed && supply["carried"] == 1 && z < 0. {
+            let report = run(&mut s, gate("close")).unwrap();
+            assert_eq!(report["stranded"], json!([]));
+            closed = true;
+        }
+        through |= closed && (x - 142.).abs() < 1. && (z + 34.).abs() < 2.;
+    }
+    assert!(closed && delivered && !through);
+    run(&mut s, gate("open")).unwrap();
+    run(&mut s, json!({"op":"undo_layout"})).unwrap();
+    run(&mut s, gate("close")).unwrap_err();
+}
+
+#[test]
 fn a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go() {
     let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
