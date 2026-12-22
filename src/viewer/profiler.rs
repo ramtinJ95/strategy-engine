@@ -85,10 +85,15 @@ impl Profiler {
 
     pub fn paint(&self, ui: &Ui, rect: Rect, sample: Sample) {
         let p = ui.painter_at(rect);
-        let gpu = gpu_lines(sample.gpu.as_ref());
-        // One line per two timed passes under the title. The panel grows
-        // upward to fit them, so everything below keeps its place.
-        let extra = 17. * gpu.len() as f32;
+        let d = sample.draws;
+        let mut header = gpu_lines(sample.gpu.as_ref());
+        header.push(format!(
+            "Sky map {} draws · {} tri",
+            d.sky.draw_calls, d.sky.triangles
+        ));
+        // GPU and sky lines sit under the title. The panel grows upward to
+        // fit them, so everything below keeps its place.
+        let extra = 17. * header.len() as f32;
         let origin = rect.right_bottom() - egui::vec2(286., 241. + extra);
         let panel = Rect::from_min_size(origin, egui::vec2(274., 229. + extra));
         p.rect_filled(panel, 6., INK);
@@ -102,7 +107,7 @@ impl Profiler {
             );
         };
         text(10., format!("F4   {}", self.rates()), GOLD);
-        for (i, line) in gpu.into_iter().enumerate() {
+        for (i, line) in header.into_iter().enumerate() {
             text(27. + 17. * i as f32, line, Color32::WHITE);
         }
         let baseline = origin + egui::vec2(252., 72. + extra);
@@ -125,7 +130,6 @@ impl Profiler {
                 Stroke::new(1., color),
             );
         }
-        let d = sample.draws;
         let state = if sample.rebuilt {
             "rebuild"
         } else if d.draw_calls == 0 {
@@ -157,8 +161,8 @@ impl Profiler {
         text(
             133. + extra,
             format!(
-                "{} draws  ·  {} passes  ·  {} triangles  ·  sky {} / {}",
-                d.draw_calls, d.passes, d.triangles, d.sky.draw_calls, d.sky.triangles
+                "{} draws · {} passes · {} tri",
+                d.draw_calls, d.passes, d.triangles
             ),
             Color32::WHITE,
         );
