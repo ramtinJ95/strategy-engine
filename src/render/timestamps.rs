@@ -1,5 +1,6 @@
-//! Sparse offscreen UI pass probes. Neither scene passes nor presentation.
-//! No callbacks capture the renderer or reach back into simulation state.
+//! GPU timestamps: sparse offscreen UI pass probes, and the scene pass
+//! clock in `passes`. Neither covers presentation. No callbacks capture the
+//! renderer or reach back into simulation state.
 use super::Renderer;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -55,19 +56,24 @@ struct Buffers {
 
 impl Buffers {
     fn new(device: &wgpu::Device) -> Self {
+        Self::with_pairs(device, 1)
+    }
+
+    /// Room for `pairs` start and end stamps.
+    fn with_pairs(device: &wgpu::Device, pairs: u32) -> Self {
         let buffer = |usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("GPU probe"),
-                size: BYTES,
+                size: BYTES * u64::from(pairs),
                 usage,
                 mapped_at_creation: false,
             })
         };
         Self {
             queries: device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("UI probe"),
+                label: Some("GPU probe"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 2,
+                count: 2 * pairs,
             }),
             resolve: buffer(Usage::QUERY_RESOLVE | Usage::COPY_SRC),
             read: buffer(Usage::MAP_READ | Usage::COPY_DST),
@@ -75,19 +81,47 @@ impl Buffers {
     }
 
     fn resolve(&self, encoder: &mut wgpu::CommandEncoder, signal: Signal) {
-        encoder.resolve_query_set(&self.queries, 0..2, &self.resolve, 0);
-        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, BYTES);
+        self.resolve_pairs(encoder, signal, 1);
+    }
+
+    /// Resolve only the pairs written, then map them for reading.
+    fn resolve_pairs(&self, encoder: &mut wgpu::CommandEncoder, signal: Signal, pairs: u32) {
+        if pairs != 0 {
+            encoder.resolve_query_set(&self.queries, 0..2 * pairs, &self.resolve, 0);
+            let bytes = BYTES * u64::from(pairs);
+            encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, bytes);
+        }
         encoder.map_buffer_on_submit(&self.read, wgpu::MapMode::Read, .., move |result| {
             signal.mapped(result.is_ok());
         });
     }
 
     fn read_ns(&self, period: f64) -> Result<Option<f64>, ()> {
+        let mut first = None;
+        self.read_pairs(period, 1, |_, ns| first = ns)?;
+        Ok(first)
+    }
+
+    /// Each written pair's duration in order; None where it is invalid.
+    fn read_pairs(
+        &self,
+        period: f64,
+        pairs: usize,
+        mut each: impl FnMut(usize, Option<f64>),
+    ) -> Result<(), ()> {
         let bytes = self.read.slice(..).get_mapped_range().map_err(|_| ())?;
-        let duration = ui_ns(&bytes, period);
+        for (i, pair) in bytes
+            .as_chunks::<{ BYTES as usize }>()
+            .0
+            .iter()
+            .take(pairs)
+            .enumerate()
+        {
+            each(i, ui_ns(pair, period));
+        }
         drop(bytes);
         self.read.unmap();
-        Ok(duration)
+        Ok(())
     }
 }
 
@@ -114,8 +148,9 @@ impl Probes {
     }
 
     pub(crate) fn open(enabled: bool) -> Result<(Renderer, Self), String> {
-        let features = if enabled { FEATURE } else { Features::empty() };
-        let renderer = Renderer::offscreen(features)?;
+        // Scene passes are always timed where the adapter can; only the
+        // UI probe is opt-in.
+        let renderer = Renderer::offscreen(FEATURE)?;
         let probes = Self::inactive(enabled, renderer.device.features()).unwrap_or_else(|| {
             Self::Enabled(Box::new(Sampler {
                 period: f64::from(renderer.queue.get_timestamp_period()),
@@ -212,6 +247,19 @@ impl Ring {
     fn paint(
         &mut self,
         serial: Option<u64>,
+        join: impl FnMut(u64, GpuSample) -> bool,
+        poll: impl FnOnce(wgpu::PollType) -> bool,
+        resolve: impl FnMut(usize, Signal),
+        read: impl FnMut(usize) -> Result<Option<f64>, ()>,
+    ) -> (GpuSample, Option<(usize, Signal)>) {
+        self.paint_every(EVERY, serial, join, poll, resolve, read)
+    }
+
+    /// Like `paint`, arming a slot on every `every`th paint.
+    fn paint_every(
+        &mut self,
+        every: u64,
+        serial: Option<u64>,
         mut join: impl FnMut(u64, GpuSample) -> bool,
         poll: impl FnOnce(wgpu::PollType) -> bool,
         mut resolve: impl FnMut(usize, Signal),
@@ -259,7 +307,7 @@ impl Ring {
                 }
             }
         }
-        if !self.paints.is_multiple_of(EVERY) {
+        if !self.paints.is_multiple_of(every) {
             return (GpuSample::NotSampled, None);
         }
         let Some(i) = self.slots.iter().position(|s| s.0.load(Acquire) == FREE) else {
@@ -274,5 +322,9 @@ impl Ring {
     }
 }
 
+mod passes;
 #[cfg(test)]
 mod tests;
+
+pub use passes::GpuPasses;
+pub(crate) use passes::Passes;

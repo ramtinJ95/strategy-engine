@@ -1,4 +1,5 @@
-//! Frame intervals are between focused UI updates, not GPU timings.
+//! Frame intervals are between focused UI updates; GPU times are per
+//! scene pass, from timestamps where the adapter offers them.
 use super::{GOLD, INK, MUTED, pressed_once};
 use crate::DrawStats;
 use eframe::egui::{self, Color32, Key, Rect, Stroke, Ui};
@@ -22,6 +23,7 @@ pub(super) struct Sample {
     pub draws: DrawStats,
     pub rebuilt: bool,
     pub streaming: Option<(usize, usize)>,
+    pub gpu: Option<crate::render::timestamps::GpuPasses>,
 }
 
 impl Profiler {
@@ -83,8 +85,8 @@ impl Profiler {
 
     pub fn paint(&self, ui: &Ui, rect: Rect, sample: Sample) {
         let p = ui.painter_at(rect);
-        let origin = rect.right_bottom() - egui::vec2(286., 241.);
-        let panel = Rect::from_min_size(origin, egui::vec2(274., 229.));
+        let origin = rect.right_bottom() - egui::vec2(286., 258.);
+        let panel = Rect::from_min_size(origin, egui::vec2(274., 246.));
         p.rect_filled(panel, 6., INK);
         let text = |y, label: String, color| {
             p.text(
@@ -179,11 +181,28 @@ impl Profiler {
             ),
             GOLD,
         );
+        text(201., gpu_line(sample.gpu.as_ref()), Color32::WHITE);
         let line = match sample.streaming {
-            Some((count, missing)) => format!("GPU n/a · {count} loaded · {missing} needed"),
-            None => "GPU time / streaming: unavailable".into(),
+            Some((count, missing)) => format!("Streaming {count} loaded · {missing} needed"),
+            None => "Streaming: n/a".into(),
         };
-        text(201., line, MUTED);
+        text(218., line, MUTED);
+    }
+}
+
+/// Mean GPU time of each scene pass drawn, in milliseconds.
+fn gpu_line(gpu: Option<&crate::render::timestamps::GpuPasses>) -> String {
+    use crate::render::timestamps::GpuPasses;
+    match gpu {
+        None | Some(GpuPasses::NotMeasured) => "GPU passes: not measured".into(),
+        Some(GpuPasses::Measured { passes }) if passes.is_empty() => "GPU passes: waiting".into(),
+        Some(GpuPasses::Measured { passes }) => {
+            let mut line = String::from("GPU");
+            for p in passes {
+                line += &format!(" {} {:.2}", p.pass, p.mean_ms);
+            }
+            line + " ms"
+        }
     }
 }
 

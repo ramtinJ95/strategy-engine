@@ -230,10 +230,11 @@ impl Frame {
 
     #[cfg(feature = "viewer")]
     /// Run the surface clock only while water that carries a current can be
-    /// in the camera's view, so every other view keeps comparing equal and
-    /// reusing its last image.
+    /// in the camera's view and its surface is drawn, so every other view
+    /// keeps comparing equal and reusing its last image. Set effects first.
     pub(crate) fn set_clock(&mut self, scene: &impl Scene, camera: Camera, seconds: f64) {
-        self.surface_moves = scene.moving_water_in(camera.view(scene.height_bounds()));
+        self.surface_moves = self.effects.on(effects::Effect::Water)
+            && scene.moving_water_in(camera.view(scene.height_bounds()));
         self.seconds = if self.surface_moves {
             (seconds % MOTION_PERIOD) as f32
         } else {
@@ -353,6 +354,8 @@ pub(crate) struct Renderer {
     cart_poses: gpu::Buffer,
     wear_bytes: u64,
     wear_upload: u64,
+    /// GPU time of each scene pass, where the device offers timestamps.
+    passes: timestamps::Passes,
 }
 
 /// Every kit part's mesh, uploaded once and drawn by each placement.
@@ -860,6 +863,7 @@ impl Renderer {
             return Err(err.to_string());
         }
         Ok(Self {
+            passes: timestamps::Passes::new(&device, &queue),
             device,
             queue,
             backend,
@@ -883,6 +887,11 @@ impl Renderer {
             shadow,
             uniform,
         })
+    }
+
+    /// GPU time of each scene pass over the last frames drawn.
+    pub(crate) fn gpu_passes(&self) -> timestamps::GpuPasses {
+        self.passes.report()
     }
 
     pub fn target(&self, size: [u32; 2]) -> Target {
@@ -1023,6 +1032,7 @@ impl Renderer {
         #[cfg(test)]
         submitted_bytes(bytemuck::bytes_of(&data).len());
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.passes.begin(&self.device, &mut encoder);
         let attachments = [Some(gpu::RenderPassColorAttachment {
             view: &target.color,
             depth_slice: None,
@@ -1059,8 +1069,9 @@ impl Renderer {
         } else {
             room_sun
         };
-        for (batches, depth_view, colors, matrix, sight, skip, total) in [
+        for (name, batches, depth_view, colors, matrix, sight, skip, total) in [
             (
+                "shadow",
                 &self.sun,
                 &self.shadow,
                 &[][..],
@@ -1072,6 +1083,7 @@ impl Renderer {
                 &mut submitted.shadow,
             ),
             (
+                "camera",
                 &self.color,
                 &target.depth,
                 &attachments[..],
@@ -1101,6 +1113,7 @@ impl Renderer {
                         store: gpu::StoreOp::Store,
                     }),
                 }),
+                timestamp_writes: self.passes.writes(name),
                 ..Default::default()
             });
             batches.scene.bind(&mut pass, &mut stats);

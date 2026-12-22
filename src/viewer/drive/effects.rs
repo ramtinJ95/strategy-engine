@@ -1,6 +1,6 @@
 use super::{Action, Driver, Source};
 use crate::{
-    render::{EFFECTS, Effect},
+    render::{EFFECTS, Effect, timestamps::GpuPasses},
     viewer::{Control, Editor},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -17,6 +17,15 @@ fn save(d: &Driver, name: &str) -> String {
     let path = std::path::Path::new(DIR).join(format!("{name}.png"));
     std::fs::write(path, STANDARD.decode(&png).unwrap()).unwrap();
     png
+}
+
+// The scene passes timed on the last frames, or None where the adapter
+// has no timestamp queries.
+fn timed(d: &mut Driver) -> Option<Vec<&'static str>> {
+    match d.frame(Action::GpuStatus {}).unwrap().view.passes.unwrap() {
+        GpuPasses::NotMeasured => None,
+        GpuPasses::Measured { passes } => Some(passes.iter().map(|p| p.pass).collect()),
+    }
 }
 
 fn effect(effect: Effect, on: bool) -> Action {
@@ -48,6 +57,11 @@ fn effects_change_the_picture_but_not_the_street() {
         .unwrap();
         d.execute(advance()).unwrap();
         if toggle {
+            let passes = timed(&mut d);
+            eprintln!("timed passes: {passes:?}");
+            if let Some(passes) = passes {
+                assert_eq!(passes, ["shadow", "camera"]);
+            }
             let on = save(&d, "all-on");
             for row in &EFFECTS {
                 d.execute(effect(row.effect, false)).unwrap();
@@ -62,6 +76,10 @@ fn effects_change_the_picture_but_not_the_street() {
             assert!(save(&d, "all-off") != on, "no effect changed the street");
         }
         d.execute(advance()).unwrap();
+        // With sun shadows off the shadow pass is neither drawn nor timed.
+        if toggle && let Some(passes) = timed(&mut d) {
+            assert_eq!(passes, ["camera"]);
+        }
         let f = d.frame(Action::Observe {}).unwrap();
         let t = f.traffic.unwrap();
         (t.tick, t.fingerprint(f.world.unwrap()))

@@ -168,8 +168,11 @@ current tick. Coordinates above assume 1160 × 740; if you change
 
 **F4** shows the viewer counters. In `--drive` use `profile_start`, exercise
 the control, then `profile_stop` and `profile_read` to inspect per-paint CPU
-work and uploads. `gpu_status` reports GPU probe availability. CPU submission
-time isn't GPU completion time; estimated renderer bytes aren't measured VRAM.
+work and uploads. `gpu_status` reports GPU probe availability and, in
+`passes`, the mean GPU time of each scene pass over the last 60 frames drawn
+(the **GPU** line in F4). A pass an effect skips drops out; without timestamp
+queries the adapter reports `not_measured`. CPU submission time isn't GPU
+completion time; estimated renderer bytes aren't measured VRAM.
 
 - **Static mesh:** move a site and check the last upload. A camera move
   shouldn't need to rebuild the whole layout.
