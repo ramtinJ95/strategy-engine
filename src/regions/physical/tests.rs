@@ -73,13 +73,16 @@ fn a_streamed_road_is_refused_on_ground_a_baked_bed_moved() {
         level: None,
         points: vec![[9., 8.], [9., 14.]],
     };
-    let error = pkg.stream().execute(lane()).err().expect("lane accepted");
+    let Err(error) = pkg.stream().execute(lane()) else {
+        panic!("lane accepted")
+    };
     assert!(
         error.contains("the bed of road deep would move the ground under road lane"),
         "{error}"
     );
 }
 
+#[test]
 fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
     let mut scene: serde_json::Value = serde_json::from_str(RIVER).unwrap();
     scene["recipe"]["siting"] = json!("riverside");
