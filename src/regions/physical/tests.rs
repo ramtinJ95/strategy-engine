@@ -1770,6 +1770,11 @@ fn a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go() {
     let before = flow(&mut s);
     let line = json!([[136, -45], [136, -66], [127, -72]]);
     let timber = json!({"kit":"timber"});
+    // A lane as close to the slope beside the pass as its width allows still
+    // stands there when the bridge judges every road again.
+    let lane = |x: f64| json!({"op":"road","id":"lane","width":1.2,"points":[[x,0],[x,3]]});
+    run(&mut s, lane(9.5)).unwrap_err();
+    run(&mut s, lane(9.2)).unwrap();
     // Water needs a crossing, and a crossing needs both banks.
     run(&mut s, road(line.clone(), json!(null))).unwrap_err();
     run(

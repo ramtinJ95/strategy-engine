@@ -1123,7 +1123,11 @@ impl World {
             if self.bank_at(points[0]).is_some() {
                 return Err("native road cannot lie on a span bank".into());
             }
-        } else if self.relief.as_ref().is_some_and(|f| f.blocks_road(&points)) {
+        } else if self
+            .relief
+            .as_ref()
+            .is_some_and(|f| f.blocks_road(&points, routes::ROAD_RADIUS))
+        {
             return Err("road would enter an ungraded relief band".into());
         }
         let road = match native {

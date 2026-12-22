@@ -640,8 +640,8 @@ impl crate::Relief {
 }
 
 impl crate::terrain::Field {
-    pub(crate) fn blocks_road(&self, points: &[DVec2]) -> bool {
-        self.plan.blocks_road(points, self.bench)
+    pub(crate) fn blocks_road(&self, points: &[DVec2], radius: f64) -> bool {
+        self.plan.blocks_strip(points, self.bench, radius)
     }
 
     pub(crate) fn conflicts(&self, site: &Site) -> bool {
