@@ -21,9 +21,13 @@ struct Package(PathBuf, Recipe, Vec<Command>);
 impl Package {
     // A scene: one generate line, then any road lines to bake with it.
     fn new(source: &str) -> Self {
+        Self::with(source, |recipe| recipe.homes = 4)
+    }
+
+    fn with(source: &str, edit: impl FnOnce(&mut Recipe)) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let (mut recipe, roads) = crate::regions::scene_source(source).unwrap();
-        recipe.homes = 4;
+        edit(&mut recipe);
         let path = std::env::temp_dir().join(format!(
             "physical-{}-{}.sqlite",
             std::process::id(),
@@ -54,6 +58,28 @@ impl Drop for Package {
 }
 
 #[test]
+fn a_streamed_road_is_refused_on_ground_a_baked_bed_moved() {
+    // The lane clears the relief bands, but the bed beside it raises its
+    // ground. Streamed admission judges the package's dug ground.
+    let scene = [
+        json!({"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":1,"trees":0,"rocks":0}}),
+        json!({"op":"road","id":"deep","level":"native","points":[[11,8],[11,14]],"earthwork":{"cut_slope":2}}),
+    ]
+    .map(|line| line.to_string())
+    .join("\n");
+    let pkg = Package::with(&scene, |_| {});
+    let lane = || Action::Road {
+        id: "lane".into(),
+        level: None,
+        points: vec![[9., 8.], [9., 14.]],
+    };
+    let error = pkg.stream().execute(lane()).err().expect("lane accepted");
+    assert!(
+        error.contains("the bed of road deep would move the ground under road lane"),
+        "{error}"
+    );
+}
+
 fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
     let mut scene: serde_json::Value = serde_json::from_str(RIVER).unwrap();
     scene["recipe"]["siting"] = json!("riverside");
