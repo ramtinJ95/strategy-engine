@@ -1,0 +1,499 @@
+//! Live valley chrome. The strips own fixed space. Opening a drawer never
+//! changes the world viewport, the hit transform or the other controls.
+//! Panels that open over the scene take a spot clear of each other and of
+//! what the player is working on, and keep it until that spot is covered.
+use super::{
+    GOLD, INK, MUTED, Rect, Survey, Ui,
+    controls::{self, Stage},
+    egui,
+};
+use crate::viewer::{
+    hud::{self, ACCENT, CLOCK, HOME, MARGIN, VIEW},
+    recording::Recorder,
+};
+
+use controls::{Control, Drawer};
+
+#[derive(Default)]
+pub(super) struct Hud {
+    pub(super) drawer: Option<Drawer>,
+    pub(super) confirm_clear: bool,
+    pub(super) debug_map: bool,
+    /// Panels already drawn over the scene in this pass.
+    pub(super) panels: Vec<Rect>,
+    /// Index into [`CARD`] of the selection card's corner.
+    pub(super) card: usize,
+}
+
+/// Selection card corners, in order of preference.
+pub(super) const CARD: [egui::Align2; 4] = [
+    egui::Align2::LEFT_BOTTOM,
+    egui::Align2::LEFT_TOP,
+    egui::Align2::RIGHT_BOTTOM,
+    egui::Align2::RIGHT_TOP,
+];
+
+/// Notice spots, in order of preference.
+const NOTICE: [egui::Align2; 3] = [
+    egui::Align2::RIGHT_TOP,
+    egui::Align2::CENTER_TOP,
+    egui::Align2::LEFT_TOP,
+];
+
+/// Where a panel of `size` goes in `rect`: `keep` while nothing in `avoid`
+/// is under it, otherwise the first spot that covers the least of `avoid`.
+pub(super) fn clear_spot(
+    rect: Rect,
+    size: egui::Vec2,
+    spots: &[egui::Align2],
+    keep: usize,
+    avoid: &[Rect],
+) -> usize {
+    let covered = |i: usize| -> f32 {
+        let at = spots[i].align_size_within_rect(size, rect);
+        avoid
+            .iter()
+            .map(|r| at.intersect(*r))
+            .filter(|r| r.is_positive())
+            .map(|r| r.area())
+            .sum()
+    };
+    let best = (0..spots.len())
+        .min_by(|&a, &b| covered(a).total_cmp(&covered(b)))
+        .unwrap_or(keep);
+    if covered(keep) <= covered(best) {
+        keep
+    } else {
+        best
+    }
+}
+
+/// A notice in the scene's top edge, clear of the open panels so it never
+/// hides or swallows clicks meant for their controls.
+pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui::Area {
+    let rect = rect.shrink(MARGIN);
+    let size = ui
+        .ctx()
+        .memory(|m| m.area_rect(id))
+        .map_or(egui::Vec2::ZERO, |r| r.size());
+    let spot = NOTICE[clear_spot(rect, size, &NOTICE, 0, panels)];
+    egui::Area::new(id)
+        .fixed_pos(spot.pos_in_rect(&rect))
+        .pivot(spot)
+        .movable(false)
+        .fade_in(false)
+}
+
+impl Survey {
+    /// Running deliveries need no extra HUD. A stopped one should say
+    /// why, even when the camera is nowhere near the blocked station.
+    pub(super) fn delivery_notice(&mut self, ui: &Ui, rect: Rect) {
+        use crate::traffic::TrafficStatus;
+        if self.hud.drawer.is_some() {
+            return;
+        }
+        let Some(t) = self.live.cache.delivery() else {
+            return;
+        };
+        let text = match t.status {
+            TrafficStatus::Running => return,
+            TrafficStatus::Shortage => t
+                .supply
+                .as_ref()
+                .and_then(|b| {
+                    b.production.iter().find_map(|job| {
+                        let item = job.missing(&b.stock)?;
+                        Some(format!(
+                            "{} needs {}",
+                            self.site_name(&job.process.site),
+                            item.good
+                        ))
+                    })
+                })
+                .unwrap_or_else(|| "Delivery short of supplies".into()),
+            TrafficStatus::Stalled => "Delivery blocked".into(),
+            TrafficStatus::Complete => "Delivery complete".into(),
+        };
+        let color = if t.status == TrafficStatus::Complete {
+            ACCENT
+        } else {
+            GOLD
+        };
+        notice(
+            ui,
+            egui::Id::unique("delivery status"),
+            rect,
+            &self.hud.panels,
+        )
+        .show(ui.ctx(), |ui| {
+            hud::style(ui);
+            egui::Frame::NONE
+                .fill(INK)
+                .corner_radius(6)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(color, text);
+                        if ui.button("Orders").clicked() {
+                            self.toggle(Drawer::Scenario);
+                        }
+                    });
+                });
+        });
+    }
+
+    fn toggle(&mut self, drawer: Drawer) {
+        let panel = (self.hud.drawer != Some(drawer)).then_some(drawer);
+        self.control(Control::Drawer { panel });
+    }
+}
+
+fn strip(panel: egui::Panel, ui: &mut Ui, height: f32, draw: impl FnOnce(&mut Ui)) {
+    panel
+        .exact_size(height)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE.fill(INK))
+        .show(ui, |ui| {
+            let rect = ui.max_rect().shrink2(egui::vec2(MARGIN, 0.));
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                draw,
+            );
+        });
+}
+
+fn clock(minute: u16) -> String {
+    let light = match minute {
+        360..480 => "Dawn",
+        480..720 => "Morning",
+        720..780 => "Noon",
+        780..1020 => "Afternoon",
+        1020..1200 => "Dusk",
+        _ => "Night",
+    };
+    format!("{:02}:{:02} · {light}", minute / 60, minute % 60)
+}
+
+impl Survey {
+    fn stock(&self, ui: &mut Ui) {
+        let board = self.live.cache.delivery().and_then(|t| t.supply.as_ref());
+        let Some(board) = board else {
+            ui.add(egui::Label::new(&self.title).truncate());
+            return;
+        };
+        let store = &board.requests[0].demand.from;
+        for (id, name) in [("grain", "Grain"), ("flour", "Flour"), ("bread", "Bread")] {
+            let units = board
+                .stock
+                .iter()
+                .find(|b| &b.site == store && b.good == id)
+                .map_or(0, |b| b.units);
+            ui.label(egui::RichText::new(name).color(MUTED));
+            ui.label(egui::RichText::new(units.to_string()).strong().monospace())
+                .on_hover_text(format!("{units} {id} in storage"));
+            ui.add_space(6.);
+        }
+    }
+
+    fn compass(&mut self, ui: &mut Ui) {
+        let (r, needle) = ui.allocate_exact_size(egui::vec2(34., 36.), egui::Sense::click());
+        let p = ui.painter();
+        let c = r.center();
+        let camera = self.navigation.camera();
+        let north = camera.project(glam::Vec3::NEG_Z) - camera.project(glam::Vec3::ZERO);
+        let d = egui::vec2(north.x, north.y).normalized();
+        let w = egui::vec2(-d.y, d.x) * 3.5;
+        p.circle_stroke(c, 14., egui::Stroke::new(1., MUTED));
+        for (v, color) in [(d, ACCENT), (-d, MUTED)] {
+            p.add(egui::Shape::convex_polygon(
+                vec![c + v * 12., c - w, c + w],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+        if ui
+            .add(
+                egui::Button::new("Map")
+                    .selected(self.hud.drawer == Some(Drawer::Map))
+                    .min_size(egui::vec2(52., 32.)),
+            )
+            .clicked()
+            || needle.on_hover_text("North · Open map").clicked()
+        {
+            self.toggle(Drawer::Map);
+        }
+        if ui
+            .add(egui::Button::new(HOME.name()).min_size(egui::vec2(60., 32.)))
+            .on_hover_text(HOME.label("Return to settlement"))
+            .clicked()
+            || ui.ctx().current_pass_index() == 0
+                && ui.memory(|m| m.focused().is_none())
+                && ui.input(|i| HOME.hit(i))
+        {
+            self.control(Control::Home {});
+        }
+    }
+
+    pub(in crate::viewer) fn strips(
+        &mut self,
+        ui: &mut Ui,
+        recording: &mut Recorder,
+        profiler: &mut crate::viewer::Profiler,
+        terrace: bool,
+    ) -> bool {
+        let debug = profiler.enabled();
+        hud::style(ui);
+        self.panel = None;
+        self.brush = None;
+        self.hud.panels.clear();
+        if ui.ctx().current_pass_index() == 0 {
+            if ui.input(|i| CLOCK.hit(i)) {
+                self.toggle(Drawer::Clock);
+            }
+            if ui.input(|i| VIEW.hit(i)) {
+                self.toggle(Drawer::View);
+            }
+        }
+        strip(egui::Panel::top("status"), ui, 66., |ui| {
+            let r = ui.max_rect();
+            let stock = Rect::from_min_max(r.left_top(), r.center_bottom() - egui::vec2(178., 0.));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(stock), |ui| self.stock(ui));
+            let center = Rect::from_center_size(r.center(), egui::vec2(342., r.height()));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
+                let label = CLOCK.label(&clock(self.environment().minute()));
+                if ui
+                    .add_sized(
+                        [152., 34.],
+                        egui::Button::new(label).selected(self.hud.drawer == Some(Drawer::Clock)),
+                    )
+                    .on_hover_text(CLOCK.label("Set time of day"))
+                    .clicked()
+                {
+                    self.toggle(Drawer::Clock);
+                }
+                ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
+                    self.playback.clock_controls(ui, &mut self.live, recording);
+                });
+            });
+            let right = Rect::from_min_max(r.right_top() - egui::vec2(166., 0.), r.right_bottom());
+            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                self.compass(ui)
+            });
+        });
+        strip(egui::Panel::bottom("build dock"), ui, 72., |ui| {
+            if !self.live.roads.lines.is_empty() {
+                ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
+                    self.build_bar(ui)
+                });
+            }
+            // Lay out in reading order so Tab follows the visible dock.
+            let r = ui.max_rect();
+            let tools = Rect::from_min_max(r.right_top() - egui::vec2(270., 0.), r.right_bottom());
+            ui.scope_builder(egui::UiBuilder::new().max_rect(tools), |ui| {
+                for (drawer, name) in [
+                    (Drawer::Overlays, "Overlays".to_owned()),
+                    (Drawer::View, VIEW.label("View")),
+                    (Drawer::Scenario, "Scenario".to_owned()),
+                ] {
+                    if ui
+                        .add_enabled(
+                            drawer != Drawer::Scenario || self.entrances.len() >= 2,
+                            egui::Button::new(&name)
+                                .selected(self.hud.drawer == Some(drawer))
+                                .min_size(egui::vec2(86., 40.)),
+                        )
+                        .on_disabled_hover_text("Connect two buildings for a delivery")
+                        .on_hover_text(name)
+                        .clicked()
+                    {
+                        self.toggle(drawer);
+                    }
+                }
+            });
+        });
+        let rect = ui.available_rect_before_wrap().shrink(MARGIN);
+        self.hud.debug_map = debug && self.hud.drawer != Some(Drawer::Map);
+        if debug {
+            let panel = popup(
+                ui,
+                "development",
+                rect.left_top(),
+                egui::Align2::LEFT_TOP,
+                310.,
+                rect.height(),
+                |ui| {
+                    ui.heading(&self.title);
+                    if let Some(s) = &self.status {
+                        ui.label(format!(
+                            "{} m · Save {} · {:.1}, {:.1}",
+                            s.side, s.revision, s.requested[0], s.requested[1]
+                        ));
+                    }
+                    if self.hud.debug_map {
+                        self.overview(ui, true);
+                    }
+                    if self.valley.is_some() {
+                        self.valley_controls(ui);
+                    }
+                    if let Some(t) = self.live.cache.delivery() {
+                        self.playback.traffic_status(ui, t, self.live.committing());
+                        if self.hud.drawer != Some(Drawer::Scenario) {
+                            let enabled = !self.busy() && !self.live.preparing();
+                            self.playback.supply_controls(ui, &mut self.live, enabled);
+                        }
+                    }
+                },
+            );
+            self.hud.panels.push(panel);
+        }
+        let mut switch = false;
+        if let Some(drawer) = self.hud.drawer {
+            let (at, pivot) = match drawer {
+                Drawer::Clock => (rect.center_top(), egui::Align2::CENTER_TOP),
+                Drawer::Map => (rect.right_top(), egui::Align2::RIGHT_TOP),
+                _ => (rect.right_bottom(), egui::Align2::RIGHT_BOTTOM),
+            };
+            let panel = popup(
+                ui,
+                drawer,
+                at,
+                pivot,
+                288.,
+                rect.height(),
+                |ui| match drawer {
+                    Drawer::Clock => {
+                        let _refresh = controls::daylight(ui, self);
+                    }
+                    Drawer::Map => {
+                        ui.heading("Map");
+                        self.overview(ui, false);
+                    }
+                    Drawer::View => {
+                        if terrace
+                            && ui
+                                .add_enabled(self.ready(), egui::Button::new("Terrace"))
+                                .clicked()
+                        {
+                            switch = true;
+                            self.hud.drawer = None;
+                        }
+                        if ui
+                            .add(egui::Button::new(hud::STATS.label("Developer")).selected(debug))
+                            .on_hover_text(
+                                hud::STATS.label("Region grid, delivery ledger and timings"),
+                            )
+                            .clicked()
+                        {
+                            profiler.toggle();
+                            self.hud.drawer = None;
+                            ui.ctx().request_repaint();
+                        }
+                        controls::graphics(ui, self);
+                        ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
+                            self.gates(ui)
+                        });
+                        if self.live.roads.draft.is_none()
+                            && ui
+                                .add_enabled(
+                                    self.live.roads.undo_depth > 0
+                                        && !self.busy()
+                                        && !self.live.committing(),
+                                    egui::Button::new(hud::UNDO.label("Undo layout")),
+                                )
+                                .on_hover_text(hud::UNDO.label("Undo the last layout change"))
+                                .clicked()
+                        {
+                            self.undo_action();
+                        }
+                        Self::camera_help(ui);
+                    }
+                    Drawer::Overlays => {
+                        ui.heading("Overlays");
+                        for (id, name) in std::iter::once((None, "None")).chain(
+                            crate::viewer::heatmap::choices().map(|(id, name)| (Some(id), name)),
+                        ) {
+                            if ui.selectable_label(self.heatmap() == id, name).clicked() {
+                                self.control(controls::Control::Heatmap {
+                                    field: id.map(str::to_owned),
+                                });
+                                self.hud.drawer = None;
+                            }
+                        }
+                    }
+                    Drawer::Scenario => {
+                        // Hold the same space through dispatch, work and shortages.
+                        ui.set_min_height(216.);
+                        ui.heading("Scenario");
+                        if self.entrances.len() >= 2 {
+                            ui.add_enabled_ui(!self.busy() && !self.live.preparing(), |ui| {
+                                self.delivery_controls(ui)
+                            });
+                        }
+                        if let Some(error) = &self.live.error {
+                            ui.colored_label(GOLD, error);
+                        }
+                    }
+                },
+            );
+            self.hud.panels.push(panel);
+        }
+        switch
+    }
+}
+
+fn popup(
+    ui: &Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    at: egui::Pos2,
+    pivot: egui::Align2,
+    width: f32,
+    height: f32,
+    draw: impl FnOnce(&mut Ui),
+) -> Rect {
+    egui::Area::new(egui::Id::unique(("live drawer", id)))
+        .fixed_pos(at)
+        .pivot(pivot)
+        .movable(false)
+        .fade_in(false)
+        .show(ui.ctx(), |ui| {
+            hud::style(ui);
+            egui::Frame::NONE
+                .fill(INK)
+                .corner_radius(8)
+                .inner_margin(14)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    // A previous, shorter layout must not cap the next one.
+                    ui.set_max_height(height - 28.);
+                    egui::ScrollArea::vertical()
+                        .max_height(height - 28.)
+                        .show(ui, draw);
+                });
+        })
+        .response
+        .rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CARD, Rect, clear_spot, egui};
+
+    #[test]
+    fn card_moves_only_when_the_selection_is_under_it() {
+        let scene = Rect::from_min_size(egui::pos2(0., 66.), egui::vec2(1160., 602.));
+        let card = egui::vec2(352., 190.);
+        let bakery = Rect::from_min_max(egui::pos2(150., 345.), egui::pos2(280., 500.));
+        let left_top = clear_spot(scene, card, &CARD, 0, &[bakery]);
+        assert_eq!(CARD[left_top], egui::Align2::LEFT_TOP);
+        // Nothing under the card: it stays, even where it would not start.
+        assert_eq!(clear_spot(scene, card, &CARD, left_top, &[]), left_top);
+        assert_eq!(clear_spot(scene, card, &CARD, 0, &[]), 0);
+        // A drawer and the selection both on the left send it right.
+        let drawer = Rect::from_min_size(scene.left_top(), egui::vec2(340., 200.));
+        let spot = clear_spot(scene, card, &CARD, 0, &[bakery, drawer]);
+        assert!(CARD[spot].x() == egui::Align::Max, "{:?}", CARD[spot]);
+    }
+}

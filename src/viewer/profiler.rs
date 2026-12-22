@@ -1,8 +1,8 @@
 //! Frame intervals are between focused UI updates; GPU times are per
 //! scene pass, from timestamps where the adapter offers them.
-use super::{GOLD, INK, MUTED, pressed_once};
+use super::{GOLD, INK, MUTED};
 use crate::DrawStats;
-use eframe::egui::{self, Color32, Key, Rect, Stroke, Ui};
+use eframe::egui::{self, Color32, Rect, Stroke, Ui};
 use std::{collections::VecDeque, time::Duration};
 
 const WINDOW: usize = 240;
@@ -40,10 +40,14 @@ impl Profiler {
         self.enabled
     }
 
+    pub fn toggle(&mut self) {
+        self.enabled = !self.enabled;
+    }
+
     pub fn begin(&mut self, ui: &Ui) -> bool {
-        let (toggle, focused, now) = ui.input(|i| (pressed_once(i, Key::F4), i.focused, i.time));
-        if toggle {
-            self.enabled = !self.enabled;
+        let (toggle, focused, now) = ui.input(|i| (super::hud::STATS.hit(i), i.focused, i.time));
+        if toggle && ui.ctx().current_pass_index() == 0 {
+            self.toggle();
         }
         if !self.enabled || !focused {
             self.last = None;
@@ -105,11 +109,15 @@ impl Profiler {
                 origin + egui::vec2(12., y),
                 egui::Align2::LEFT_TOP,
                 label,
-                egui::FontId::monospace(12.),
+                egui::FontId::monospace(super::hud::SMALL),
                 color,
             );
         };
-        text(10., format!("F4   {}", self.rates()), GOLD);
+        text(
+            10.,
+            format!("{}   {}", super::hud::STATS.name(), self.rates()),
+            GOLD,
+        );
         for (i, line) in header.into_iter().enumerate() {
             text(27. + 17. * i as f32, line, Color32::WHITE);
         }
@@ -301,7 +309,7 @@ mod tests {
                 events: if toggle {
                     [true, false]
                         .map(|pressed| Event::Key {
-                            key: Key::F4,
+                            key: egui::Key::F4,
                             physical_key: None,
                             pressed,
                             repeat: false,

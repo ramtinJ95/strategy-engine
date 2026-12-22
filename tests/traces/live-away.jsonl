@@ -5,7 +5,10 @@
 {"op":"capture"}
 {"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
 {"op":"capture"}
-{"op":"click","label":"Add 1 fuel at plot3"}
+{"op":"advance","frames":10}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Add 1 fuel"}
+{"op":"click","label":"Scenario"}
 {"op":"key","key":"P"}
 {"op":"wait_for","until":{"state":"working","id":"plot3"},"max_frames":1800}
 {"op":"settle"}
@@ -19,6 +22,7 @@
 {"op":"wait_for","until":{"state":"complete"},"max_frames":3000}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Return to pass"}
+{"op":"advance","frames":10}
+{"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"capture"}

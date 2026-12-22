@@ -2,16 +2,20 @@
 {"op":"key","key":"P"}
 {"op":"scroll","at":[700,370],"delta":-500}
 {"op":"settle"}
-{"op":"click_map","at":[138,-20]}
+{"op":"click_map","at":[134,-32]}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"House"}
 {"op":"world_pointer","at":[127,-53],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click_map","at":[138,-20]}
+{"op":"settle"}
 {"op":"world_pointer","at":[145,10],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click_map","at":[127,-30]}
+{"op":"settle"}
 {"op":"world_pointer","at":[120,-44],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
@@ -19,28 +23,35 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"House"}
+{"op":"click_map","at":[137,-6]}
+{"op":"settle"}
 {"op":"world_pointer","at":[137,13],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"world_pointer","at":[137,13],"action":"click"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Clear"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Clear…"}
+{"op":"click","label":"End delivery"}
+{"op":"click","label":"Scenario"}
 {"op":"settle"}
 {"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Return to pass"}
+{"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"control","control":"focus","id":"site2"}
 {"op":"scroll","at":[700,370],"delta":400}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"plot1"}
-{"op":"click","label":"site1"}
-{"op":"click","label":"plot2"}
-{"op":"click","label":"site2"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Source"}
+{"op":"click","label":"House 10"}
+{"op":"click","label":"First stop"}
+{"op":"click","label":"House 11"}
 {"op":"click","label":"Deliver 2 grain"}
+{"op":"click","label":"Scenario"}
 {"op":"settle"}
 {"op":"key","key":"P"}
 {"op":"wait_for","until":{"state":"at_door","agent":0,"id":"site2"},"max_frames":1600}

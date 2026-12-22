@@ -107,6 +107,7 @@ pub(crate) struct Live {
     pending: Option<Receiver<LiveResult>>,
     last_point_accepted: bool,
     finish_after_point: bool,
+    queued_points: std::collections::VecDeque<[f64; 2]>,
     after_check: Option<Action>,
     publish_road: bool,
     displayed_layout: u64,
@@ -144,6 +145,7 @@ impl Live {
             pending: None,
             last_point_accepted: false,
             finish_after_point: false,
+            queued_points: Default::default(),
             after_check: None,
             publish_road: false,
             displayed_layout: 0,
@@ -184,6 +186,10 @@ impl Live {
                     && !self.roads.lines.contains_key(id)
             })
             .unwrap()
+    }
+
+    pub fn role(&self, id: &str) -> Option<crate::Archetype> {
+        Some(self.cache.worker.navigation.as_ref()?.paths.get(id)?.role)
     }
 
     pub fn entrances(&self) -> Vec<String> {
@@ -237,6 +243,7 @@ impl Live {
         self.last_vacated = false;
         self.last_point_accepted = false;
         self.finish_after_point = false;
+        self.queued_points.clear();
         self.after_check = None;
         self.roads.added = false;
     }
@@ -348,6 +355,22 @@ impl Live {
         if double && self.last_point_accepted {
             return self.finish_road();
         }
+        // A click is a promise, not another hover sample. Validate queued
+        // points in order against the last accepted prefix.
+        if self.roads.confirming {
+            let last = self
+                .queued_points
+                .back()
+                .or_else(|| self.roads.road_preview.as_ref()?.points.last());
+            if click && last != Some(&at) {
+                if draft.len() + 1 + self.queued_points.len() >= 32 {
+                    self.roads.toast_start = None;
+                    return Err("Road full · Finish this stretch first".into());
+                }
+                self.queued_points.push_back(at);
+            }
+            return Ok(());
+        }
         if draft.last() == Some(&at) {
             self.roads.road_preview = None;
             return Ok(());
@@ -385,11 +408,19 @@ impl Live {
         {
             self.last_point_accepted = true;
             self.roads.draft = self.roads.road_preview.take().map(|p| p.points);
+            if let Some(at) = self.queued_points.pop_front() {
+                return self.aim_road(at, true, false);
+            }
             if std::mem::take(&mut self.finish_after_point) {
                 return self.finish_road();
             }
         } else {
             self.finish_after_point = false;
+            if !self.queued_points.is_empty() {
+                self.queued_points.clear();
+                self.roads.toast_start = None;
+                return Err("Road point blocked · Later points not added".into());
+            }
         }
         Ok(())
     }

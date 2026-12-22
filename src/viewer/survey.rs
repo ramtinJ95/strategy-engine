@@ -1,5 +1,6 @@
 //! A live moving lens over a baked map. The scene uses the viewer's
 //! existing device and texture; the grid shows residency, not a second map.
+mod hud;
 mod land;
 mod placement;
 mod preview;
@@ -8,7 +9,7 @@ mod roads;
 use super::{
     Camera, Frame, GOLD, INK, MUTED, Navigation, Playback, Rect, Renderer, Target, Ui,
     controls::{self, Stage},
-    egui, heading,
+    egui,
     playback::PlaybackTarget,
     recording::Recorder,
 };
@@ -20,7 +21,7 @@ use crate::{
     },
     traffic::{Crew, Demand, Stock, SupplyPlan},
 };
-use egui::{Color32, RichText};
+use egui::Color32;
 use std::path::Path;
 
 const LOADED: Color32 = Color32::from_rgb(79, 159, 144);
@@ -90,12 +91,19 @@ impl Stage for Survey {
         self.live.cache.trial()
     }
     fn site_name(&self, id: &str) -> String {
+        if let Some(role) = self.live.role(id) {
+            let peers = self
+                .entrances
+                .iter()
+                .filter(|e| self.live.role(e) == Some(role));
+            if peers.clone().nth(1).is_some()
+                && let Some(n) = peers.into_iter().position(|name| name == id)
+            {
+                return format!("{role:?} {}", n + 1);
+            }
+            return format!("{role:?}");
+        }
         match self.site(id) {
-            Some(site) if site.door.is_some() => format!(
-                "{:?}",
-                site.construction
-                    .map_or(crate::Archetype::House, |kit| kit.archetype)
-            ),
             Some(site) if site.gate() => "Gate".into(),
             Some(site) => controls::kind(site).into(),
             None => "Building".into(),
@@ -106,6 +114,15 @@ impl Stage for Survey {
     }
     fn cutaway(&self) -> Option<&str> {
         self.cutaway.as_deref()
+    }
+    fn set_drawer(&mut self, panel: Option<controls::Drawer>) -> Result<(), String> {
+        self.hud.drawer = panel;
+        self.hud.confirm_clear = false;
+        Ok(())
+    }
+    fn home(&mut self) -> Result<(), String> {
+        self.navigation = Navigation::survey(&self.live, self.entrances.len() >= 2);
+        self.set_drawer(None)
     }
     fn select_road(&mut self, id: String) -> Result<(), String> {
         if !self.live.roads.lines.contains_key(&id) {
@@ -176,7 +193,8 @@ pub(super) struct Survey {
     // Drop after Live has joined the region worker.
     _lease: Option<crate::regions::identity::valley::Lease>,
     pub playback: Playback,
-    title: RichText,
+    title: String,
+    hud: hud::Hud,
     autoplay: bool,
     entrances: Vec<String>,
     from: usize,
@@ -211,7 +229,7 @@ impl Survey {
         };
         let (cache, lease) =
             crate::regions::identity::valley::open(host.cache_root()?, recipe, renderer)?;
-        let mut survey = Self::from_cache(cache, RichText::new("Riverside Valley").size(27.));
+        let mut survey = Self::from_cache(cache, "Riverside Valley".into());
         survey._lease = Some(lease);
         survey
             .live
@@ -229,11 +247,11 @@ impl Survey {
     pub fn new(path: &Path, renderer: &Renderer) -> Result<Self, String> {
         Ok(Self::from_cache(
             Cache::open(path, Some(renderer))?,
-            RichText::new(package_name(path)).size(30.),
+            package_name(path),
         ))
     }
 
-    fn from_cache(cache: Cache, title: RichText) -> Self {
+    fn from_cache(cache: Cache, title: String) -> Self {
         let live = Live::new(cache);
         let valley = land::Valley::new(&live);
         let entrances = live.entrances();
@@ -249,6 +267,7 @@ impl Survey {
             _lease: None,
             playback: Playback::default(),
             title,
+            hud: hud::Hud::default(),
             autoplay: false,
             entrances,
             from: 0,
@@ -271,6 +290,10 @@ impl Survey {
             relief: None,
             moving: false,
         }
+    }
+
+    pub fn drawer(&self) -> Option<controls::Drawer> {
+        self.hud.drawer
     }
 
     pub fn ready(&self) -> bool {
@@ -363,9 +386,6 @@ impl Survey {
         }
         self.poll_valley(renderer, std::time::Duration::ZERO);
         // Keep both axes within 72 m, even in a tall portrait viewport.
-        if response.ctx.input(|i| i.key_pressed(egui::Key::Home)) {
-            self.navigation = Navigation::survey(&self.live, self.entrances.len() >= 2);
-        }
         self.site_input(response);
         self.navigation.resize(size);
         self.moving = self
@@ -456,7 +476,7 @@ impl Survey {
         })
     }
 
-    pub fn sidebar(&mut self, ui: &mut Ui, recording: &mut Recorder) {
+    fn overview(&mut self, ui: &mut Ui, debug: bool) {
         if let Some((width, pixels)) = self.live.cache.take_overview() {
             self.relief = Some(ui.ctx().load_texture(
                 "baked overview",
@@ -464,47 +484,8 @@ impl Survey {
                 egui::TextureOptions::LINEAR,
             ));
         }
-        let playable = self.entrances.len() >= 2;
-        heading(
-            ui,
-            if playable {
-                "STRATEGY ENGINE   /   LIVE"
-            } else {
-                "STRATEGY ENGINE   /   SURVEY"
-            },
-        );
-        ui.add(egui::Label::new(self.title.clone().strong().color(Color32::WHITE)).truncate())
-            .on_hover_text(self.title.text());
-        let Some(s) = &self.status else {
-            ui.label("Opening region package…");
-            return;
-        };
-        ui.colored_label(
-            MUTED,
-            format!(
-                "{} m  ·  Save {}  ·  {}",
-                s.side,
-                s.revision,
-                if !self.live.roads.lines.is_empty() {
-                    "Unsaved play"
-                } else {
-                    "Read only"
-                }
-            ),
-        );
-        // Keep the station status and shortage action in reach at settlement zoom.
-        let producing = self
-            .live
-            .cache
-            .delivery()
-            .and_then(|t| t.supply.as_ref())
-            .is_some_and(|board| !board.production.is_empty());
-        if !producing {
-            ui.add_space(12.);
-            heading(ui, "GO TO LOCATION");
-        }
-        const OVERVIEW_WIDTH: f32 = 200.;
-        let side = if producing { 132. } else { OVERVIEW_WIDTH };
+        let Some(s) = &self.status else { return };
+        let side = if debug { 180. } else { 246. };
         let (map, response) =
             ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click_and_drag());
         response
@@ -514,50 +495,13 @@ impl Survey {
             && (response.clicked() || response.dragged())
             && let Some(pos) = response.interact_pointer_pos()
         {
-            let target = (map.clamp(pos) - map.center()) * (s.side as f32 / map.width());
+            let target = (map.clamp(pos) - map.center()) / map.width() * s.side as f32;
             self.navigation.jump(target.into());
         }
-        ui.allocate_space(egui::vec2(OVERVIEW_WIDTH, 60.));
+        if debug {
+            ui.allocate_space(egui::vec2(210., 62.));
+        }
         self.panel = Some((ui.painter().clone(), map));
-        let active = self.live.cache.delivery().is_some();
-        ui.horizontal(|ui| {
-            if ui.button("Return to pass").clicked() && first {
-                self.navigation = Navigation::survey(&self.live, playable);
-            }
-            if active {
-                ui.menu_button("Camera", Self::camera_help);
-            }
-        });
-        let busy = self.busy();
-        if !self.live.roads.lines.is_empty() && !busy {
-            self.road_controls(ui);
-        }
-        if playable && (active || !self.live.editing_site()) && !busy {
-            if !active {
-                ui.add_space(10.);
-                heading(ui, "SUPPLY");
-            }
-            self.delivery_controls(ui, recording);
-        }
-        if self.valley.is_some() {
-            ui.add_space(10.);
-            heading(ui, "VALLEY");
-            self.valley_controls(ui);
-        }
-        // Last, so it never pushes the overview map out of view while the
-        // supply and valley controls above are in use.
-        if let Some(control) = controls::heatmap_row(ui, self) {
-            self.control(control);
-            ui.ctx().request_repaint();
-        }
-        if !active {
-            if let Some(error) = &self.live.error {
-                ui.colored_label(GOLD, error);
-            }
-            ui.add_space(10.);
-            heading(ui, "CAMERA");
-            Self::camera_help(ui);
-        }
     }
 
     /// Run a shared control and move this scene's camera when it asks.
@@ -568,52 +512,56 @@ impl Survey {
     }
 
     fn camera_help(ui: &mut Ui) {
-        for line in [
-            "Click to inspect  ·  Drag to move",
-            "R rotate door  ·  L lift roof",
-            "WASD or right drag  ·  Pan",
-            "Q / E or middle drag  ·  Orbit",
-            "Scroll  ·  Zoom",
-            "Home  ·  Reset     F4  ·  Stats",
-        ] {
-            ui.colored_label(MUTED, line);
-        }
+        use super::hud::{ORBIT, PAN};
+        let pan = PAN.map(|key| key.name()).join("");
+        let orbit = ORBIT.map(|key| key.name()).join(" / ");
+        ui.colored_label(
+            MUTED,
+            format!("{pan} or right drag · Pan\n{orbit} or middle drag · Orbit\nScroll · Zoom"),
+        );
     }
 
-    fn delivery_controls(&mut self, ui: &mut Ui, recording: &mut Recorder) {
-        if let Some(t) = self.live.cache.delivery() {
-            if let Some(board) = &t.supply {
-                if board.production.is_empty() {
-                    let (from, to) = board.bins(0);
-                    ui.label(format!(
-                        "{} to {}  ·  {} in store",
-                        from.site, to.site, to.units
-                    ));
+    fn delivery_controls(&mut self, ui: &mut Ui) {
+        let names: Vec<_> = self.entrances.iter().map(|id| self.site_name(id)).collect();
+        if self.live.cache.delivery().is_some() {
+            let entrances = &self.entrances;
+            self.playback.orders(ui, &mut self.live, |id| {
+                entrances
+                    .iter()
+                    .position(|e| e == id)
+                    .map_or("Building", |n| names[n].as_str())
+            });
+            ui.separator();
+            // Keep the row stationary: a second click in the same spot
+            // cancels, never discards a running delivery.
+            ui.horizontal(|ui| {
+                if self.hud.confirm_clear {
+                    if ui.button("Keep playing").clicked() {
+                        self.hud.confirm_clear = false;
+                    }
+                    if ui
+                        .button("End delivery")
+                        .on_hover_text("Discard this delivery and all its stock")
+                        .clicked()
+                    {
+                        self.playback.pause();
+                        self.live.clear();
+                        self.hud.confirm_clear = false;
+                    }
                 } else {
-                    let (_, store) = board.bins(board.requests.len() - 1);
-                    ui.label(format!(
-                        "{} · {} {} in store",
-                        store.site, store.units, store.good
-                    ));
+                    if ui.button("Clear…").clicked() {
+                        self.hud.confirm_clear = true;
+                    }
+                    ui.colored_label(MUTED, "Ends delivery and discards stock");
                 }
-            }
-            self.playback.traffic_status(ui, t, self.live.committing());
-            if self.live.committing() {
-                return;
-            }
-            self.playback.transport(ui, &mut self.live, recording);
-            if self.live.editing_site() || self.live.roads.draft.is_some() {
-                return;
-            }
-            self.playback
-                .supply_controls(ui, &mut self.live, ui.input(|i| i.focused));
+            });
         } else if !self.live.preparing() && !self.live.editing_site() {
             let chain = self.entrances.len() >= 3;
             let mut site = |name: &str, selected: &mut usize| {
                 egui::ComboBox::from_label(name)
-                    .selected_text(&self.entrances[*selected])
+                    .selected_text(&names[*selected])
                     .show_ui(ui, |ui| {
-                        for (i, id) in self.entrances.iter().enumerate() {
+                        for (i, id) in names.iter().enumerate() {
                             if ui.selectable_value(selected, i, id).changed() {
                                 self.live.error = None;
                             }
@@ -621,9 +569,9 @@ impl Survey {
                     });
             };
             if chain {
-                site("Store", &mut self.from);
-                site("Mill", &mut self.to);
-                site("Bakery", &mut self.bakery);
+                site("Source", &mut self.from);
+                site("First stop", &mut self.to);
+                site("Second stop", &mut self.bakery);
             } else {
                 site("From", &mut self.from);
                 site("To", &mut self.to);
@@ -701,34 +649,47 @@ impl Survey {
                 Color32::WHITE,
             );
             (0.25, 0.)
-        } else {
+        } else if self.hud.debug_map {
             for z in 0..s.cells {
                 for x in 0..s.cells {
                     p.rect_filled(patch([x, z]).shrink(1.), 2., Color32::from_rgb(51, 70, 76));
                 }
             }
             (1., 2.)
+        } else {
+            p.rect_filled(*map, 6., Color32::from_rgb(51, 70, 76));
+            (0., 0.)
         };
-        for key in &s.resident {
-            p.rect_filled(patch(*key).shrink(gap), round, LOADED);
-        }
-        for key in &s.missing {
-            p.rect_filled(patch(*key).shrink(gap), round, MUTED);
-        }
-        for key in &s.pins {
-            p.rect_stroke(
-                patch(*key).shrink(gap),
-                round,
-                egui::Stroke::new(2., GOLD),
-                egui::StrokeKind::Inside,
-            );
-        }
-        // After a jump the worker may still be finishing an old request.
-        if let Some(key) = s.pending {
-            p.rect_filled(patch(key).shrink(gap), round, GOLD);
+        if self.hud.debug_map {
+            for key in &s.resident {
+                p.rect_filled(patch(*key).shrink(gap), round, LOADED);
+            }
+            for key in &s.missing {
+                p.rect_filled(patch(*key).shrink(gap), round, MUTED);
+            }
+            for key in &s.pins {
+                p.rect_stroke(
+                    patch(*key).shrink(gap),
+                    round,
+                    egui::Stroke::new(2., GOLD),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            // After a jump the worker may still be finishing an old request.
+            if let Some(key) = s.pending {
+                p.rect_filled(patch(key).shrink(gap), round, GOLD);
+            }
         }
         let point =
             |[x, z]: [f32; 2]| map.center() + egui::vec2(x, z) * (map.width() / s.side as f32);
+        if !self.hud.debug_map {
+            for road in self.live.roads.lines.values() {
+                p.add(egui::Shape::line(
+                    road.iter().map(|v| point(v.as_vec2().to_array())).collect(),
+                    egui::Stroke::new(2., GOLD),
+                ));
+            }
+        }
         if let Some(shown) = self.displayed {
             let [w, h] = shown.size.map(|n| n as f32);
             let corners = [[0., 0.], [w, 0.], [w, h], [0., h]]
@@ -744,6 +705,9 @@ impl Survey {
         }
         if !s.covered {
             p.circle_stroke(point(s.requested), 6., egui::Stroke::new(2., GOLD));
+        }
+        if !self.hud.debug_map {
+            return;
         }
         for (i, label) in [
             if s.pins.is_empty() {
@@ -769,7 +733,7 @@ impl Survey {
                 map.left_bottom() + egui::vec2(0., 6. + i as f32 * 19.),
                 egui::Align2::LEFT_TOP,
                 label,
-                egui::FontId::proportional(13.),
+                egui::FontId::proportional(super::hud::BODY),
                 if i == 0 { LOADED } else { MUTED },
             );
         }
@@ -778,16 +742,6 @@ impl Survey {
     pub fn overlay(&mut self, ui: &Ui, rect: Rect) {
         let Some(s) = &self.status else { return };
         self.paint_map(s);
-        let text = if !s.covered {
-            format!("Loading  ·  {:.0}, {:.0} m", s.requested[0], s.requested[1])
-        } else if let Some(c) = self.displayed {
-            format!(
-                "{:.1}, {:.1} m   /   {:.1} m wide   /   {:.0}°",
-                c.target[0], c.target[1], c.span, c.yaw
-            )
-        } else {
-            return;
-        };
         let p = ui.painter_at(rect);
         if let (Some(id), Some(camera)) = (&self.heatmap, self.displayed) {
             self.land().paint(&p, rect, camera, id);
@@ -795,21 +749,26 @@ impl Survey {
         if let (Some(brush), Some(camera)) = (&self.brush, self.displayed) {
             self.land().footprint(&p, rect, camera, brush);
         }
-        let label = p.layout_no_wrap(
-            text,
-            egui::FontId::proportional(14.),
-            if s.covered { Color32::WHITE } else { GOLD },
-        );
-        let at = rect.left_top() + egui::vec2(20., 16.);
-        p.rect_filled(
-            Rect::from_min_size(at, label.size()).expand2(egui::vec2(10., 6.)),
-            5.,
-            INK,
-        );
-        p.galley(at, label, Color32::WHITE);
-
         let card = self.selection(ui, rect);
-        self.road_overlay(&p, rect, card);
+        let subject = self.road_overlay(&p, rect, card);
+        if card.is_positive() {
+            // Keep what the player is working on in sight. Redo this pass
+            // rather than show the card over it for a frame.
+            let mut avoid = self.hud.panels.clone();
+            avoid.push(subject.expand(8.));
+            let corner = hud::clear_spot(
+                rect.shrink(super::hud::MARGIN),
+                card.size(),
+                &hud::CARD,
+                self.hud.card,
+                &avoid,
+            );
+            if corner != self.hud.card {
+                self.hud.card = corner;
+                ui.ctx().request_discard("selection card moves clear");
+            }
+            self.hud.panels.push(card);
+        }
         self.outcome_toast(ui, rect);
     }
 }
