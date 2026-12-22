@@ -686,12 +686,26 @@ impl<'a> Mesh<'a> {
             }
         }
         // Decks belong to the ground level and wear with it.
-        if let Some(field) = &scene.world.relief {
+        if scene.world.relief.is_some() {
             self.wear = self
                 .wear
                 .map(|_| super::wear::level(scene.world, crate::terrain::GROUND).unwrap());
+        }
+        if let Some(field) = &scene.world.relief
+            && !field.decks.is_empty()
+        {
+            // A deck's sides stay open wherever an admitted leg meets them.
+            // Only a decked world is admitted with its graph.
+            let legs: Vec<_> = (scene.walked_legs())
+                .expect("a decked world was admitted with its graph")
+                .into_iter()
+                .map(|(leg, ribbon)| {
+                    let widest = crate::traffic::bodies(ribbon).fold(0., f64::max);
+                    (leg, widest)
+                })
+                .collect();
             for deck in field.decks.iter() {
-                self.deck(deck);
+                self.deck(deck, field, &legs);
             }
         }
         for (id, lines) in lifted {
@@ -1401,37 +1415,114 @@ impl<'a> Mesh<'a> {
         self.block_faces(center, x, y, z, paint);
     }
 
-    // A deck from its kit: planking at the deck's own top, a stringer
-    // under each edge and a seat across each end where it meets the bank.
-    fn deck(&mut self, deck: &crate::terrain::Deck) {
+    // A deck from its kit: boards at the deck's own top over a stringer
+    // under each edge, a kerb rail on posts, bents standing on the bed
+    // under a long span, and a seat across each end where it meets the
+    // bank. Every dimension comes from the kit.
+    fn deck(
+        &mut self,
+        deck: &crate::terrain::Deck,
+        field: &crate::terrain::Field,
+        legs: &[([glam::DVec2; 2], f64)],
+    ) {
         let kit = deck.kit();
         let thick = kit.deck_thickness as f32;
         let half = deck.half as f32;
-        let tops: Vec<Vec3> = deck.samples().map(|p| p.as_vec3()).collect();
-        let along = (tops[tops.len() - 1] - tops[0]).with_y(0.).normalize();
+        let length = deck.len();
+        let flat = (deck.b - deck.a) / length;
+        let along = Vec3::new(flat.x as f32, 0., flat.y as f32);
         let across = Vec3::new(-along.z, 0., along.x);
-        // Planks and stringers share the kit's deck thickness, the depth
+        let at = |s: f64| {
+            let p = deck.a + flat * s;
+            Vec3::new(p.x as f32, deck.top(s) as f32, p.y as f32)
+        };
+        // Spread `spacing` evenly over the deck: the stations of n + 1
+        // marks, both ends included.
+        let marks = |spacing: f64| {
+            let n = (length / spacing).ceil().max(1.) as usize;
+            (0..=n).map(move |k| length * k as f64 / n as f64)
+        };
+        // Boards and stringers share the kit's deck thickness, the depth
         // the design keeps clear of the water.
         let [plank, stringer] = [thick * 0.3, thick * 0.7];
         let [plank_mid, stringer_mid] = [plank * 0.5, plank + stringer * 0.5].map(|d| Vec3::Y * d);
-        for pair in tops.windows(2) {
-            let [p, q] = [pair[0], pair[1]];
-            self.beam(
-                Vec3::ZERO,
-                p - plank_mid,
-                q - plank_mid,
-                [2. * half, plank],
-                kit.deck_paint(),
-            );
-            for side in [-1., 1.] {
-                let edge = across * (side * (half - 0.15));
+        let tops: Vec<Vec3> = deck.samples().map(|p| p.as_vec3()).collect();
+        if kit.board > 0. {
+            // Each board stops short of the next; weathering varies its tone.
+            let stations: Vec<f64> = marks(kit.board).collect();
+            for (k, pair) in stations.windows(2).enumerate() {
+                let [r, g, b, finish] = kit.deck_paint();
+                let shade = |c: u8| c.saturating_add_signed(((k * 7) % 5) as i8 * 3 - 6);
+                let gap = (pair[1] - pair[0]) * 0.1;
                 self.beam(
                     Vec3::ZERO,
-                    p + edge - stringer_mid,
-                    q + edge - stringer_mid,
-                    [0.2, stringer],
-                    kit.beam_paint(),
+                    at(pair[0]) - plank_mid,
+                    at(pair[1] - gap) - plank_mid,
+                    [2. * half, plank],
+                    [shade(r), shade(g), shade(b), finish],
                 );
+            }
+        } else {
+            for pair in tops.windows(2) {
+                let [p, q] = [pair[0], pair[1]].map(|t| t - plank_mid);
+                self.beam(Vec3::ZERO, p, q, [2. * half, plank], kit.deck_paint());
+            }
+        }
+        for pair in tops.windows(2) {
+            for side in [-1., 1.] {
+                let edge = across * (side * (half - 0.15)) - stringer_mid;
+                let [p, q] = [pair[0], pair[1]].map(|t| t + edge);
+                self.beam(Vec3::ZERO, p, q, [0.2, stringer], kit.beam_paint());
+            }
+        }
+        if kit.rail_height > 0. {
+            // Posts stand flush with each edge, inside the kerb. Each side's
+            // rail runs only between its openings, with a post at both ends
+            // of every run.
+            let rise = kit.rail_height as f32;
+            let post = kit.post as f32;
+            let openings = deck.openings(field, legs, kit.post * 0.5);
+            for (side, open) in [-1_f32, 1.].into_iter().zip(openings) {
+                let edge = across * (side * (half - post * 0.5));
+                let ends = open.iter().map(|o| o[0]).chain([length]);
+                let starts = open.iter().map(|o| o[1]);
+                let runs: Vec<[f64; 2]> = std::iter::once(0.)
+                    .chain(starts)
+                    .zip(ends)
+                    .filter(|&(lo, hi)| hi - lo >= kit.post)
+                    .map(|(lo, hi)| [lo, hi])
+                    .collect();
+                for [lo, hi] in runs {
+                    // Keep each end post on the deck, beside its opening.
+                    let (lo, hi) = (lo + kit.post * 0.5, hi - kit.post * 0.5);
+                    let n = ((hi - lo) / kit.post_spacing).ceil().max(1.) as usize;
+                    let posts: Vec<f64> = (0..=n)
+                        .map(|k| lo + (hi - lo) * k as f64 / n as f64)
+                        .collect();
+                    for &s in &posts {
+                        let up = Vec3::Y * (rise * 0.5);
+                        let [x, z] = [along, across].map(|v| v * (post * 0.5));
+                        self.oriented_block(at(s) + edge + up, x, up, z, kit.beam_paint());
+                    }
+                    let top = Vec3::Y * (rise - kit.rail as f32 * 0.5);
+                    for pair in posts.windows(2) {
+                        let [p, q] = [pair[0], pair[1]].map(|s| at(s) + edge + top);
+                        let rail = kit.rail as f32;
+                        self.beam(Vec3::ZERO, p, q, [rail, rail], kit.beam_paint());
+                    }
+                }
+            }
+        }
+        for bent in deck.bents(field) {
+            use crate::terrain::{BENT_CAP, BENT_FOOT};
+            let cap = at(bent.station) - Vec3::Y * (thick + BENT_CAP as f32);
+            let [x, y] = [along * 0.12, Vec3::Y * BENT_CAP as f32];
+            self.oriented_block(cap, x, y, across * half, kit.beam_paint());
+            for (footing, foot) in bent.posts {
+                let top = Vec3::new(footing.x as f32, cap.y - BENT_CAP as f32, footing.y as f32);
+                let mid = Vec3::Y * ((top.y - foot as f32) * 0.5);
+                let [x, z] = [along, across].map(|v| v * BENT_FOOT as f32);
+                self.oriented_block(top - mid, x, mid, z, kit.beam_paint());
             }
         }
         let seat = kit.seat as f32 * 0.5;

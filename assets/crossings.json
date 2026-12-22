@@ -9,9 +9,15 @@
     "kerb": 0.3,
     "landing_step": 0.1,
     "loads": ["foot", "cart"],
+    "board": 0.32,
+    "rail_height": 0.95,
+    "post": 0.12,
+    "rail": 0.1,
+    "post_spacing": 1.8,
+    "bent_spacing": 4.5,
     "palette": {
-      "deck": [124, 92, 62, "floorboards"],
-      "beam": [92, 66, 46, "timber"],
+      "deck": [126, 108, 86, "floorboards"],
+      "beam": [94, 80, 64, "timber"],
       "seat": [118, 112, 98, "stone"]
     }
   }
