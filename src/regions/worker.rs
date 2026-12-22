@@ -124,6 +124,7 @@ impl Worker {
                             if matches!(
                                 update,
                                 Ok(super::physical::Update::Site { .. }
+                                    | super::physical::Update::Undone { .. }
                                     | super::physical::Update::Edit {
                                         gate_owner: Some(_),
                                         ..

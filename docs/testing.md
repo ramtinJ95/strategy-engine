@@ -601,7 +601,7 @@ cancels the tool, then clears the selection. **P** pauses play.
 
 The [default valley trace](../tests/traces/live-placement.jsonl) uses
 `world_pointer` for `click`, `hover`, `press`, `release` and `right_click`.
-`shift_click` keeps the tool. `pointer` takes the same actions with `at` in
+`shift_click` keeps the tool and `double_click` finishes a road. `pointer` takes the same actions with `at` in
 full-window pixels instead of metres. Use `settle` before inspecting
 `roads.preview`; `roads.checking` distinguishes a fitted ghost from a checked one.
 
@@ -627,6 +627,32 @@ any refusal. On a slope, `foundation` gives the level, base, tread count and
 drop per step. The worker can snap a crowded aim to a nearby clear shoulder:
 compare `edit.center` (where you aimed) with `plan.center` (where it fits).
 Send the inner command to commit, or discard the reply to cancel.
+
+### Undo a layout change
+
+Use the toast's **Undo** for six seconds after an edit, or **Ctrl+Z** even
+after it fades. The last 16 accepted site, road and gate changes are
+reversible in order. Undo restores the layout, not a save of the delivery:
+the clock, stock and loads stay current. If a door is busy or a carrier
+would be stranded, finish the delivery and retry. A building still assigned
+to the order cannot be removed until you clear it.
+
+[Try it during a delivery](../tests/traces/live-undo.jsonl). The trace
+clicks a blocked site, Shift-builds a house and clicks Undo. It then
+tries two bad road points, removes a good one, double-clicks to finish
+and uses Ctrl+Z.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-undo.jsonl > target/live-undo.jsonl
+jq -se '[.[] | select(.png_base64)] |
+  any(.[]; .roads.undone == "site1") and
+  any(.[]; .roads.road_preview.refusal != null) and
+  .[-1].roads.undone == "road1" and .[-1].roads.lines.road1 == null and
+  .[-1].traffic.tick > .[0].traffic.tick' target/live-undo.jsonl
+```
+
+With `--regions --navigation`, send `{"op":"undo_layout"}`. A package
+save is a boundary: you cannot undo earlier layout changes across it.
 
 ### Place or vacate during play
 
@@ -717,14 +743,19 @@ and choose **Draw road**. Click graded, dry
 ground to lay out a new centreline. Click anywhere on the pavement to snap
 to its centreline, or near a path junction to snap to it. An isolated road
 can be extended later, but it cannot take a door off its existing network,
-even before dispatch. **Undo** removes the last point; **Cancel** discards the draft.
-Click **Build road** to commit. The viewer names new roads `road1`, `road2`,
+even before dispatch. The line follows the pointer. A blocked point shows a
+cross and a reason; clicking it adds nothing. **Backspace** or **Ctrl+Z**
+removes the last point while drawing. **Esc** discards the draft. Double-click
+the last point or press **Enter** to build the confirmed points, excluding
+any unclicked hover. The viewer names new roads `road1`, `road2`,
 and so on. Each can have 2–32 points, up to 16 roads including the bake.
 
 Click the road for **Close road** or **Reopen road**. The drive control
 `{"op":"control","control":"select_road","id":"pass"}` selects the same road.
-While checking an edit the worker holds the delivery at its current tick; the camera stays
-interactive. Play resumes automatically if it was running. If an edit
+In `--regions --navigation`, `preview_road` takes `id` and `points` like
+`road`, starting with one point. See `refusal` before extending it.
+The delivery runs while aiming. Only applying a change holds the tick; the
+camera stays interactive. If an edit
 would strand a load, the old layout and routes stay in effect. **Clear**
 keeps road edits for the next delivery, not for the next session.
 

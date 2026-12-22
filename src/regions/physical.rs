@@ -19,7 +19,7 @@ pub use crossing::{CrossingStream, import_crossing};
 mod forecast;
 pub use forecast::Forecast;
 pub(super) use forecast::Request;
-pub(super) use forecast::live::{SiteChange, Update, prepare};
+pub(super) use forecast::live::{SiteChange, Undo, Update, prepare};
 #[cfg(test)]
 mod tests;
 

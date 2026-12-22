@@ -286,10 +286,10 @@ impl Survey {
                 self.playback.play(ui, t.tick);
             }
         }
-        // A held preview keeps the committed delivery where it was, so
-        // Cancel resumes it as it was running.
+        // Layout previews own a read-only traffic clone. Only committing a
+        // migration must hold the tick that will be published by the worker.
         let previewing = self.valley.as_ref().is_some_and(land::Valley::previewing);
-        if (self.live.preparing() || self.live.editing_site() || previewing)
+        if (self.live.committing() || previewing)
             && let Some(t) = self.committed().cache.delivery()
         {
             self.playback.hold(ui, t.tick);
@@ -299,8 +299,13 @@ impl Survey {
         self.live.poll();
         if std::mem::take(&mut self.live.entrances_changed) {
             // A vacated plot keeps no selection or lifted roof.
-            if let Some(vacated) = &self.live.roads.vacancy {
-                let id = Some(vacated.id.as_str());
+            let removed = if std::mem::take(&mut self.live.removed_by_undo) {
+                self.live.roads.undone.as_deref()
+            } else {
+                self.live.roads.vacancy.as_ref().map(|v| v.id.as_str())
+            };
+            if removed.is_some() {
+                let id = removed;
                 if self.selected.as_deref() == id {
                     self.selected = None;
                 }
@@ -590,12 +595,14 @@ impl Survey {
                     ));
                 }
             }
-            self.playback
-                .traffic_status(ui, t, self.live.editing_site());
-            if self.live.preparing() || self.live.editing_site() {
+            self.playback.traffic_status(ui, t, self.live.committing());
+            if self.live.committing() {
                 return;
             }
             self.playback.transport(ui, &mut self.live, recording);
+            if self.live.editing_site() || self.live.roads.draft.is_some() {
+                return;
+            }
             self.playback
                 .supply_controls(ui, &mut self.live, ui.input(|i| i.focused));
         } else if !self.live.preparing() && !self.live.editing_site() {
@@ -801,6 +808,7 @@ impl Survey {
 
         let card = self.selection(ui, rect);
         self.road_overlay(&p, rect, card);
+        self.outcome_toast(ui, rect);
     }
 }
 

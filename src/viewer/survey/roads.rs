@@ -87,7 +87,9 @@ impl Survey {
             return;
         }
         let mut action = None;
-        if self.live.roads.draft.is_none() {
+        if self.live.roads.draft.is_some() {
+            ui.label("Double-click or Enter to finish");
+        } else {
             ui.colored_label(GOLD, "BUILD");
             ui.horizontal_wrapped(|ui| {
                 for role in Archetype::ALL {
@@ -103,24 +105,13 @@ impl Survey {
             });
         }
         ui.horizontal(|ui| {
-            if let Some(points) = &mut self.live.roads.draft {
+            if let Some(points) = &self.live.roads.draft {
                 if ui
-                    .add_enabled(points.len() >= 2, egui::Button::new("Build road"))
+                    .add_enabled(!points.is_empty(), egui::Button::new("Remove · Backspace"))
+                    .on_hover_text("Backspace · Remove the last road point")
                     .clicked()
                 {
-                    let id = (1..)
-                        .map(|i| format!("road{i}"))
-                        .find(|id| !self.live.roads.lines.contains_key(id))
-                        .unwrap();
-                    action = Some(Action::Road {
-                        id,
-                        level: None,
-                        points: points.clone(),
-                    });
-                }
-                if ui.button("Undo").clicked() {
-                    points.pop();
-                    self.live.clear_feedback();
+                    self.undo_action();
                 }
                 if ui.button("Cancel").clicked() {
                     self.live.roads.draft = None;
@@ -157,25 +148,124 @@ impl Survey {
         }
     }
 
-    pub(super) fn road_point(&mut self, camera: super::Camera, pixel: glam::DVec2) {
-        let Some(ground) = self.live.cache.ground_pick(camera, pixel) else {
-            self.live.error = Some("Click loaded ground".into());
+    /// Backspace and undo edit the stroke until it is finished. In the
+    /// scene, undo always means the most recent accepted layout change.
+    pub(super) fn undo_action(&mut self) {
+        if let Some(points) = &mut self.live.roads.draft {
+            points.pop();
+            self.live.clear_feedback();
+            return;
+        }
+        self.refitting = false;
+        self.live.roads.tool = None;
+        self.live.error = self.live.after_preview(Action::UndoLayout {}).err();
+    }
+
+    pub(super) fn outcome_toast(&mut self, ui: &Ui, rect: Rect) {
+        let roads = &self.live.roads;
+        let mut offer_undo = roads.undo_depth > 0;
+        let note = if let Some(error) = &self.live.error {
+            offer_undo = false;
+            self.blocker(error)
+        } else if roads.undone.is_some() {
+            "Last change undone".into()
+        } else if let Some(fit) = &roads.last_refit {
+            format!(
+                "{} refitted · Door {:?}{}",
+                self.site_name(&fit.id),
+                fit.door,
+                still(&fit.dry)
+            )
+        } else if let Some(at) = &roads.last_place {
+            format!("{:?} built{}", at.role, still(&at.dry))
+        } else if let Some(site) = &roads.last_move {
+            format!("{} moved{}", self.site_name(&site.id), still(&site.dry))
+        } else if let Some(reply) = &roads.last_edit {
+            let name = self.road_name(&reply.id);
+            if let Some(no) = reply.stranded.first() {
+                offer_undo = false;
+                format!("{name} unchanged · {}", self.blocker(&no.error))
+            } else {
+                let moved: usize = reply.rerouted.iter().map(|g| g.ids.len()).sum();
+                let state = if roads.added {
+                    "built"
+                } else if reply.closed {
+                    "closed"
+                } else {
+                    "reopened"
+                };
+                if moved > 0 {
+                    format!("{name} {state} · {moved} rerouted")
+                } else {
+                    format!("{name} {state}")
+                }
+            }
+        } else if roads.vacancy.is_some() && self.live.last_vacated {
+            "Building vacated · Plot kept".into()
+        } else {
             return;
         };
-        let ground = glam::DVec2::new(ground.x, ground.z);
-        let at = self.live.snap(ground).to_array();
-        let points = self.live.roads.draft.as_mut().unwrap();
-        if points.len() == 32 {
-            self.live.error = Some("Road limit: 32 points".into());
-        } else if points.last() != Some(&at) {
-            points.push(at);
-            self.live.clear_feedback();
+        // One actionable notice, always for the top of the undo stack. Use
+        // display time, not simulation ticks: Pause must not pin it forever.
+        let now = ui.input(|i| i.time);
+        let start = *self.live.roads.toast_start.get_or_insert(now);
+        let left = 6. - (now - start);
+        if left <= 0. {
+            return;
         }
+        let mut undo = false;
+        egui::Area::new(egui::Id::unique("layout outcome"))
+            .fixed_pos(rect.right_top() + egui::vec2(-16., 16.))
+            .pivot(egui::Align2::RIGHT_TOP)
+            .movable(false)
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                ui.set_opacity((left * 3.).min(1.) as f32);
+                egui::Frame::NONE
+                    .fill(INK)
+                    .corner_radius(6)
+                    .inner_margin(10)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.set_max_width(if offer_undo { 254. } else { 360. });
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(note).color(egui::Color32::WHITE),
+                                )
+                                .wrap(),
+                            );
+                            if offer_undo {
+                                undo = ui
+                                    .add_enabled(
+                                        !self.busy() && !self.live.committing(),
+                                        egui::Button::new("Undo  Ctrl+Z")
+                                            .min_size(egui::vec2(98., 32.)),
+                                    )
+                                    .on_hover_text("Undo the last layout change · Ctrl+Z")
+                                    .clicked();
+                            }
+                        });
+                    });
+            });
+        if undo {
+            self.undo_action();
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64((left - 0.35).max(0.)));
     }
 
     fn blocker(&self, reason: &str) -> String {
+        if let Some(id) = reason.strip_prefix("road would cross site ") {
+            return format!("Road overlaps the {}", self.site_name(id));
+        }
+        if let Some(id) = reason
+            .strip_prefix("new approach would disconnect ")
+            .and_then(|s| s.strip_suffix(" from its road"))
+        {
+            return format!("Would cut off the {}", self.site_name(id));
+        }
         if let Some(id) = reason.strip_prefix("sites require 1.5 m of clearance from ") {
-            return format!("Too close to the {} · Leave 1.5 m", self.site_name(id));
+            return format!("Too close to {} · 1.5\u{a0}m gap", self.site_name(id));
         }
         if let Some(id) = reason.strip_prefix("building would block the approach to ") {
             return format!("Blocks the path to the {}", self.site_name(id));
@@ -207,6 +297,15 @@ impl Survey {
             {
                 "Too close to a tree"
             }
+            "road would enter an ungraded relief band" => "Too steep for a road",
+            "road would intersect a site or its setback" => "Road too close to a building or tree",
+            "road would cross water" => "Road crosses water",
+            "a road can cross a wall only straight through a gate" => {
+                "Go straight through the gate"
+            }
+            "road segments must be at least 0.01 m long" => "Move farther from the last point",
+            "a streamed road needs 2..32 points" => "Road full · Finish with Enter",
+            "at most 16 streamed roads" => "No more roads fit in the valley",
             "at most 16 streamed buildings" => "Town full · Vacate a building first",
             "site footprint would enter the river" => "In the water · Move inland",
             "no road approach for this building" => "No path to the road · Try R to turn the door",
@@ -366,6 +465,57 @@ impl Survey {
             if let Some(points) = &roads.draft {
                 let line: Vec<glam::DVec2> = points.iter().map(|&p| p.into()).collect();
                 stroke(&on_ground(&line), egui::Stroke::new(3., GOLD));
+                if let Some(aim) = &roads.road_preview {
+                    let end = glam::DVec2::from(*aim.points.last().expect("road aim"));
+                    let blocked = aim.refusal.is_some();
+                    let color = if blocked {
+                        super::preview::BLOCKED
+                    } else if roads.checking {
+                        GOLD
+                    } else {
+                        super::preview::CLEAR
+                    };
+                    let origin = line.last().and_then(|&start| {
+                        let profile = on_ground(&[start, end]);
+                        stroke(&profile, egui::Stroke::new(6., INK));
+                        stroke(&profile, egui::Stroke::new(3., color));
+                        profile.first().copied().and_then(at)
+                    });
+                    if let Some(center) = on_ground(&[end]).pop().and_then(at) {
+                        if blocked {
+                            super::preview::cross(p, center);
+                        } else {
+                            p.circle_filled(center, 7., INK);
+                            p.circle_stroke(center, 5., egui::Stroke::new(2., color));
+                        }
+                        // Keep the hint off the last stretch, even for
+                        // a short stroke whose start is near the cursor.
+                        let mut bounds = Rect::from_center_size(center, egui::Vec2::ZERO);
+                        if let Some(origin) = origin {
+                            let delta = origin - center;
+                            bounds
+                                .extend_with(center + delta.normalized() * delta.length().min(80.));
+                        }
+                        let text = if let Some(no) = &aim.refusal {
+                            self.blocker(no)
+                        } else if roads.checking {
+                            "Checking road…".into()
+                        } else if line.is_empty() {
+                            "Click to start road".into()
+                        } else {
+                            "Click to add · Double-click to finish".into()
+                        };
+                        super::preview::caption(
+                            p,
+                            rect,
+                            card,
+                            bounds,
+                            format!("{text}\nEnter finish · Backspace undo"),
+                            color,
+                        );
+                    }
+                }
+
                 for &point in &line {
                     let Some(center) = on_ground(&[point]).pop().and_then(at) else {
                         continue;
@@ -375,10 +525,6 @@ impl Survey {
                 }
             }
         }
-        let recent = roads
-            .edit_tick
-            .zip(delivery)
-            .is_none_or(|(at, t)| t.tick < at + 5 * u64::from(crate::TICK_HZ));
         let note = if let Some(preview) = &roads.preview {
             if roads.checking {
                 "Checking access…".into()
@@ -412,67 +558,6 @@ impl Survey {
                     site.body().size.y
                 )
             }
-        } else if let Some(error) = self.live.error.as_ref().filter(|_| delivery.is_some()) {
-            error.clone()
-        } else if let Some(SiteTool::Place { role, .. }) = &roads.tool {
-            format!("Place {role:?}  ·  Choose level ground near a road")
-        } else if let Some(fit) = &roads.last_refit
-            && recent
-        {
-            let [x, z] = fit.size;
-            format!(
-                "{}  ·  {:?} shell  ·  {x} × {z} m  ·  Door {:?}  ·  Production unchanged{}",
-                self.site_name(&fit.id),
-                fit.shell,
-                fit.door,
-                still(&fit.dry)
-            )
-        } else if let Some(at) = &roads.last_place
-            && recent
-        {
-            let dry = still(&at.dry);
-            format!("{:?} built  ·  Approach connected{dry}", at.role)
-        } else if let Some(site) = &roads.last_move
-            && recent
-        {
-            format!(
-                "{} moved  ·  Approach connected{}",
-                self.site_name(&site.id),
-                still(&site.dry)
-            )
-        } else if let Some(reply) = &roads.last_edit
-            && recent
-        {
-            if let Some(no) = reply.stranded.first() {
-                format!(
-                    "{} unchanged  ·  {}",
-                    self.road_name(&reply.id),
-                    self.blocker(&no.error)
-                )
-            } else {
-                let moved: usize = reply.rerouted.iter().map(|g| g.ids.len()).sum();
-                let past: usize = reply.past_fork.iter().map(|g| g.ids.len()).sum();
-                let state = if roads.added {
-                    "built"
-                } else if reply.closed {
-                    "closed"
-                } else {
-                    "open"
-                };
-                format!(
-                    "{} {state}  ·  {moved} rerouted  ·  {past} past fork",
-                    self.road_name(&reply.id)
-                )
-            }
-        } else if let Some(points) = &roads.draft {
-            format!(
-                "{} points  ·  Click graded ground to draw. Snap to roads and door paths.",
-                points.len()
-            )
-        } else if roads.vacancy.is_some() && recent {
-            "Plot vacant  ·  Approach removed".into()
-        } else if let Some(id) = &roads.closed_road {
-            format!("{} closed", self.road_name(id))
         } else {
             return;
         };
@@ -488,21 +573,7 @@ impl Survey {
                 "R rotate · Esc cancel"
             };
             super::preview::caption(p, rect, card, anchor, format!("{note}\n{keys}"), color);
-            return;
         }
-        let label = p.layout(
-            note,
-            egui::FontId::proportional(14.),
-            GOLD,
-            rect.width() - 40.,
-        );
-        let at = rect.right_top() + egui::vec2(-26. - label.size().x, 24.);
-        p.rect_filled(
-            Rect::from_min_size(at, label.size()).expand2(egui::vec2(10., 6.)),
-            5.,
-            INK,
-        );
-        p.galley(at, label, GOLD);
     }
 }
 
@@ -524,7 +595,10 @@ fn along(profile: &[(glam::DVec2, Option<f64>)], t: f64) -> Option<(glam::DVec2,
 }
 
 /// A wheel's reason to stand still, appended to a site edit's line.
-fn still(dry: &Option<String>) -> String {
-    dry.as_ref()
-        .map_or_else(String::new, |why| format!("  ·  {why}"))
+fn still(dry: &Option<String>) -> &'static str {
+    if dry.is_some() {
+        "\nWheel idle · No water here"
+    } else {
+        ""
+    }
 }

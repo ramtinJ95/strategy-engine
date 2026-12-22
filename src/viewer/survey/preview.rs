@@ -4,8 +4,8 @@ use crate::regions::{SiteEdit, SitePreview};
 use egui::{Color32, Painter, Pos2, Shape, Stroke};
 use glam::{DVec2, Vec3Swizzles};
 
-const CLEAR: Color32 = Color32::from_rgb(116, 255, 215);
-const BLOCKED: Color32 = Color32::from_rgb(255, 102, 79);
+pub(super) const CLEAR: Color32 = Color32::from_rgb(116, 255, 215);
+pub(super) const BLOCKED: Color32 = Color32::from_rgb(255, 102, 79);
 
 // Use the very same painted pieces as the static model, including doors,
 // joined wings and expanded kit parts. A single overlay mesh keeps the
@@ -181,6 +181,13 @@ pub(super) fn caption(
     p.galley(at, label, color);
 }
 
+pub(super) fn cross(p: &Painter, center: Pos2) {
+    p.circle_filled(center, 12., INK);
+    for delta in [egui::vec2(6., 6.), egui::vec2(-6., 6.)] {
+        p.line_segment([center - delta, center + delta], Stroke::new(3., BLOCKED));
+    }
+}
+
 pub(super) fn ghost(
     p: &Painter,
     rect: Rect,
@@ -247,6 +254,18 @@ pub(super) fn ghost(
         base.extend(&mut model, site);
     }
     shell(p, rect, camera, &model, tint);
+    if preview.refusal.is_some() {
+        // Diagonals clipped to the projected reservation, not the screen box.
+        let [a, b, c, d] = base;
+        let count = ((a.distance(b) + b.distance(c)) / 14.).ceil() as usize;
+        for i in 1..count {
+            let t = i as f32 / count as f32;
+            for ends in [[a.lerp(b, t), a.lerp(d, t)], [c.lerp(d, t), c.lerp(b, t)]] {
+                p.line_segment(ends, Stroke::new(2., INK.gamma_multiply(0.6)));
+            }
+        }
+        cross(p, bounds.center());
+    }
     let Some((door, outside)) = site.entrance() else {
         return bounds;
     };

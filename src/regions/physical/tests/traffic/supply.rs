@@ -155,6 +155,29 @@ fn live_pass_edits_match_resident_admission_and_custody() {
 }
 
 #[test]
+fn a_busy_door_keeps_its_inverse_until_the_load_is_safe() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    let old = s.navigation().unwrap().paths["plot3"].line;
+    s.execute(action(
+        json!({"op":"refit_site","id":"plot3","door":"south"}),
+    ))
+    .unwrap();
+    let fitted = s.navigation().unwrap().paths["plot3"].line;
+    assert_ne!(old, fitted);
+    s.execute(action(supply())).unwrap();
+    s.execute(Action::Step { ticks: 48 }).unwrap();
+    assert!(s.cache.traffic().unwrap().site_in_use("plot3"));
+    assert!(s.execute(Action::UndoLayout {}).is_err());
+    assert_eq!(s.navigation().unwrap().paths["plot3"].line, fitted);
+    s.execute(Action::Step { ticks: 3600 }).unwrap();
+    s.execute(Action::UndoLayout {}).unwrap();
+    assert_eq!(s.navigation().unwrap().paths["plot3"].line, old);
+    let t = s.cache.traffic().unwrap();
+    assert!(t.status == TrafficStatus::Complete && t.census().supply.unwrap().delivered == 2);
+}
+
+#[test]
 fn a_preview_rolls_back_and_commit_checks_the_door_again() {
     let pkg = Package::new(RIVER);
     let mut s = pkg.stream();

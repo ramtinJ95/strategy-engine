@@ -514,6 +514,7 @@ fn write_package(
 
 // Session overlay. A refitted baked door still takes its angle from saves;
 // a new plot has no database row, and a vacancy masks an existing row.
+#[derive(Clone)]
 pub(super) enum Plot {
     Building {
         site: Box<Site>,
@@ -556,6 +557,7 @@ impl Plot {
 pub(super) struct Store {
     db: Connection,
     pub(super) plots: BTreeMap<String, Plot>,
+    pub(super) undo: std::collections::VecDeque<super::physical::Undo>,
     side: i32,
     halo: i32,
     legacy: bool,
@@ -688,6 +690,7 @@ impl Store {
             Self {
                 db,
                 plots: BTreeMap::new(),
+                undo: Default::default(),
                 side: recipe.side.into(),
                 halo: halo(recipe),
                 legacy,

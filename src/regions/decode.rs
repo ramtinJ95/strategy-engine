@@ -160,6 +160,11 @@ enum Operation {
         center: [f64; 2],
         door: Option<crate::Side>,
     },
+    UndoLayout {},
+    PreviewRoad {
+        id: String,
+        points: Vec<[f64; 2]>,
+    },
     Road {
         id: String,
         level: Option<String>,
@@ -277,6 +282,8 @@ impl<'de> Deserialize<'de> for Action {
             Operation::VacateSite { id } => Self::VacateSite { id },
             Operation::RefitSite(edit) => Self::RefitSite(edit),
             Operation::MoveSite { id, center, door } => Self::MoveSite { id, center, door },
+            Operation::UndoLayout {} => Self::UndoLayout {},
+            Operation::PreviewRoad { id, points } => Self::PreviewRoad { id, points },
             Operation::Road { id, level, points } => Self::Road { id, level, points },
             Operation::RoadClosure { id, action } => Self::RoadClosure { id, action },
             Operation::GateClosure { id, action } => Self::GateClosure { id, action },
