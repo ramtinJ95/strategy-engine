@@ -1722,8 +1722,9 @@ fn daylight_sets_the_clock_of_a_package_without_navigation() {
     // Opening the panel alone does not redraw the held scene.
     assert_eq!((f.view.minute, f.view.stats.draw_calls), (720, 0));
     let f = driver
-        .frame(Action::Click {
-            label: "10:00".into(),
+        .frame(Action::Set {
+            label: "Time".into(),
+            value: 600.,
         })
         .unwrap();
     assert!(f.view.editor_error.is_none());

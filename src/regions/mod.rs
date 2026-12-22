@@ -602,6 +602,17 @@ pub enum Action {
         #[serde(deserialize_with = "crate::environment::read_minute")]
         minute: u16,
     },
+    /// Let a day last this many minutes at normal speed, or stop the clock
+    /// with null. Only the light changes, never the trial.
+    SetDayLength {
+        minutes: Option<u16>,
+    },
+    /// Hold one part of the light or air at a value in percent, or let it
+    /// follow the clock again with null.
+    Hold {
+        quantity: crate::Quantity,
+        value: Option<u16>,
+    },
     /// Advance the prepared trial, without reading any region pages.
     Step {
         ticks: u32,
@@ -1900,6 +1911,14 @@ impl Cache {
             }
             Action::SetTime { minute } => {
                 self.environment.set_minute(minute)?;
+                return Ok(Reply::Applied);
+            }
+            Action::SetDayLength { minutes } => {
+                self.environment.set_day_length(minutes)?;
+                return Ok(Reply::Applied);
+            }
+            Action::Hold { quantity, value } => {
+                self.environment.hold(quantity, value)?;
                 return Ok(Reply::Applied);
             }
             Action::Terrain { relief, hydrology } => {

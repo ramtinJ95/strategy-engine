@@ -4,7 +4,7 @@
 {"op":"click","label":"Details"}
 {"op":"key","key":"L"}
 {"op":"key","key":"F6"}
-{"op":"click","label":"Dusk"}
+{"op":"set","label":"Time","value":1020}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"View  F8"}
@@ -16,7 +16,7 @@
 {"op":"advance","frames":20}
 {"op":"key","key":"L"}
 {"op":"key","key":"F6"}
-{"op":"click","label":"Night"}
+{"op":"set","label":"Time","value":1320}
 {"op":"capture"}
 {"op":"click","label":"Scenes  F9"}
 {"op":"click","label":"Live valley"}

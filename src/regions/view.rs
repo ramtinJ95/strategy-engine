@@ -864,7 +864,7 @@ impl Live {
 
     pub fn execute(&mut self, action: Action) -> Result<(), String> {
         // Light never waits for a route check: it changes no page or trial.
-        if let Action::SetTime { .. } = action {
+        if let Action::SetTime { .. } | Action::SetDayLength { .. } | Action::Hold { .. } = action {
             return self.cache.execute(action, None).map(|_| ());
         }
         if let Some(why) = self.locked {

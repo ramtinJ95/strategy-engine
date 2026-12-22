@@ -7,10 +7,13 @@ use super::{
     controls::{self, Stage},
     egui,
 };
-use crate::viewer::{
-    hud::{self, ACCENT, CANCEL, CLOCK, HOME, INTERFACE, MARGIN, SCENES, VIEW},
-    recording::Recorder,
-    scenes::{BuiltinScene, Scenes},
+use crate::{
+    environment::hour,
+    viewer::{
+        hud::{self, ACCENT, CANCEL, CLOCK, HOME, INTERFACE, MARGIN, SCENES, VIEW},
+        recording::Recorder,
+        scenes::{BuiltinScene, Scenes},
+    },
 };
 
 use controls::{Control, Drawer};
@@ -218,7 +221,7 @@ fn clock(minute: u16) -> String {
         1020..1200 => "Dusk",
         _ => "Night",
     };
-    format!("{:02}:{:02} · {light}", minute / 60, minute % 60)
+    format!("{} · {light}", hour(minute))
 }
 
 impl Survey {
@@ -329,7 +332,7 @@ impl Survey {
                         [152., 34.],
                         egui::Button::new(label).selected(self.hud.drawer == Some(Drawer::Clock)),
                     )
-                    .on_hover_text(CLOCK.label("Set time of day"))
+                    .on_hover_text(CLOCK.label("Time, light and air"))
                     .clicked()
                 {
                     self.toggle(Drawer::Clock);
@@ -422,10 +425,10 @@ impl Survey {
                 Drawer::Map => (rect.right_top(), egui::Align2::RIGHT_TOP),
                 _ => (rect.right_bottom(), egui::Align2::RIGHT_BOTTOM),
             };
-            let width = if drawer == Drawer::Map {
-                super::map::width(rect.width())
-            } else {
-                288.
+            let width = match drawer {
+                Drawer::Map => super::map::width(rect.width()),
+                Drawer::Clock => 370.,
+                _ => 288.,
             };
             let panel = popup(
                 ui,
@@ -436,7 +439,7 @@ impl Survey {
                 rect.height(),
                 |ui| match drawer {
                     Drawer::Clock => {
-                        let _refresh = controls::daylight(ui, self);
+                        let _refresh = controls::environment(ui, self);
                     }
                     Drawer::Map => {
                         if let Some(place) = self.map_panel(ui) {

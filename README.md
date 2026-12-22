@@ -241,7 +241,7 @@ onto the road is rejected rather than moving the road.
 | Pin or unpin a building-to-building trip | T |
 | Pause and advance one tick | N |
 | Show [frame and renderer counters](docs/testing.md#read-frame-and-renderer-counters) | F4 |
-| Show [time controls](docs/testing.md#set-resident-time) (00:00–23:59) | F6 |
+| Show [time, light and air](docs/testing.md#set-resident-time) | F6 |
 | Cancel a move | Esc |
 | Pan | WASD or right drag |
 | Orbit | Q / E or middle drag |

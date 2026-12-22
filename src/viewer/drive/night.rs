@@ -123,7 +123,7 @@ fn daylight_first_bread_at_night() {
         assert_eq!(traffic.census().worker_limit, workers);
         assert_eq!(stop.world.unwrap().environment, env);
         assert_eq!(stop.view.replay_state.unwrap().fingerprint, expected);
-        for label in ["TIME   19:19", "3 · bread to store · 1/4"] {
+        for label in ["19:19", "3 · bread to store · 1/4"] {
             assert!(
                 stop.view.labels.iter().any(|(s, _)| s == label),
                 "{hz} Hz: {label}"
@@ -304,10 +304,7 @@ fn daylight_grain_through_dusk() {
                 *resident
             );
             assert_eq!(frame.view.replay_state.unwrap().fingerprint, *expected);
-            for label in [
-                format!("TIME   {time}"),
-                format!("1 · grain to mill · {credit}/4"),
-            ] {
+            for label in [time.to_string(), format!("1 · grain to mill · {credit}/4")] {
                 assert!(
                     frame.view.labels.iter().any(|(s, _)| s == &label),
                     "{hz} Hz, tick {tick}: {label}"

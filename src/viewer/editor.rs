@@ -1,6 +1,6 @@
 use crate::{
-    Camera, Command, Part, Recipe, Reply, Session, Side, Site, Trial, World, journal::Comparison,
-    scenario::Scenario,
+    Camera, Command, Part, Recipe, Reply, Session, Side, Site, Trial, World, environment::Key,
+    journal::Comparison, scenario::Scenario,
 };
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::sync::Arc;
@@ -81,8 +81,14 @@ impl super::controls::Stage for Editor {
     fn environment(&self) -> crate::Environment {
         self.session.world.environment
     }
-    fn set_time(&mut self, minute: u16) -> Result<(), String> {
-        self.edit(Command::SetTime { minute });
+    fn dial(&mut self, key: Key, value: Option<u16>) -> Result<(), String> {
+        self.edit(match (key, value) {
+            (Key::Time, minute) => Command::SetTime {
+                minute: minute.ok_or(super::controls::NO_TIME)?,
+            },
+            (Key::DayLength, minutes) => Command::SetDayLength { minutes },
+            (Key::Quantity(quantity), value) => Command::Hold { quantity, value },
+        });
         self.error.take().map_or(Ok(()), Err)
     }
     fn busy(&self) -> bool {
@@ -562,7 +568,10 @@ impl Editor {
     pub fn edit(&mut self, command: Command) {
         let geometry_edit = !matches!(
             command,
-            Command::SetTime { .. } | Command::SetWeather { .. }
+            Command::SetTime { .. }
+                | Command::SetDayLength { .. }
+                | Command::Hold { .. }
+                | Command::SetWeather { .. }
         );
         self.error = self.execute(command).err();
         self.dirty |= geometry_edit && self.error.is_none();

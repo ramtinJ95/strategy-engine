@@ -173,6 +173,8 @@ pub(crate) fn effect(cmd: &Command) -> Effect {
         | Reorder { .. }
         | Reassign { .. }
         | SetTime { .. }
+        | SetDayLength { .. }
+        | Hold { .. }
         | SetWeather { .. }
         | TrackDistance {} => Effect::Order,
         Traffic { .. } | Supply { .. } => Effect::Start,
@@ -232,6 +234,8 @@ pub(crate) fn replay_only(cmd: &Command) -> Option<&'static str> {
         Command::TrackDistance {} => Some("checkpoint does not support track_distance"),
         Command::Reassign { .. } => Some("checkpoint does not support reassign"),
         Command::SetTime { .. } => Some("checkpoint does not support set_time"),
+        Command::SetDayLength { .. } => Some("checkpoint does not support set_day_length"),
+        Command::Hold { .. } => Some("checkpoint does not support hold"),
         Command::SetWeather { .. } => Some("checkpoint does not support set_weather"),
         _ => None,
     }

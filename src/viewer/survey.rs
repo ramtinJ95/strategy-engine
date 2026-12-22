@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     Archetype, DrawStats, Trial,
+    environment::Key,
     regions::{
         Action, Cache,
         view::{Live, Status},
@@ -90,8 +91,14 @@ impl Stage for Survey {
     fn environment(&self) -> crate::Environment {
         self.live.cache.environment
     }
-    fn set_time(&mut self, minute: u16) -> Result<(), String> {
-        self.live.execute(Action::SetTime { minute })
+    fn dial(&mut self, key: Key, value: Option<u16>) -> Result<(), String> {
+        self.live.execute(match (key, value) {
+            (Key::Time, minute) => Action::SetTime {
+                minute: minute.ok_or(controls::NO_TIME)?,
+            },
+            (Key::DayLength, minutes) => Action::SetDayLength { minutes },
+            (Key::Quantity(quantity), value) => Action::Hold { quantity, value },
+        })
     }
     // A valley edit holds the session, as it does the resident editor.
     fn busy(&self) -> bool {
@@ -338,6 +345,9 @@ impl Survey {
         if let Some(error) = survey.live.error.take() {
             return Err(error);
         }
+        survey.live.execute(Action::SetDayLength {
+            minutes: Some(crate::Environment::DAY_LENGTH),
+        })?;
         // Dispatch before the first focus so actor pins participate in it.
         survey.live.execute(Action::Step { ticks: 1 })?;
         survey.autoplay = true;

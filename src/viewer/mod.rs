@@ -1243,7 +1243,7 @@ impl Viewer {
                 self.scene_controls(ui);
                 let mut clock = None;
                 if self.daylight_panel {
-                    clock = Some(controls::daylight(ui, self.mode.stage()));
+                    clock = Some(controls::environment(ui, self.mode.stage()));
                     ui.separator();
                 }
                 if self.graphics_panel {

@@ -37,7 +37,7 @@ mod workers;
 pub use barrier::{Barrier, Piece, Top};
 pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
-pub use environment::{Environment, RainSample, Weather};
+pub use environment::{Environment, Quantity, RainSample, Weather};
 pub use fingerprint::Fingerprint;
 pub use generate::{
     Cover, Few, Landscape, Recipe, RecipeBridge, RecipeTerrace, RecipeWall, Siting,
@@ -83,6 +83,17 @@ pub enum Command {
         #[schemars(range(min = 0, max = 1439))]
         #[serde(deserialize_with = "environment::read_minute")]
         minute: u16,
+    },
+    /// Let a day last this many minutes at normal speed, or stop the clock
+    /// with null. Only the light changes, never the trial.
+    SetDayLength {
+        minutes: Option<u16>,
+    },
+    /// Hold one part of the light or air at a value in percent, or let it
+    /// follow the clock again with null.
+    Hold {
+        quantity: Quantity,
+        value: Option<u16>,
     },
     /// Replace the entire preset on a resident map that opted in.
     SetWeather {
@@ -1886,6 +1897,14 @@ impl Session {
             }
             Command::SetTime { minute } => {
                 world.environment.set_minute(minute)?;
+                return Ok(Reply::Applied);
+            }
+            Command::SetDayLength { minutes } => {
+                world.environment.set_day_length(minutes)?;
+                return Ok(Reply::Applied);
+            }
+            Command::Hold { quantity, value } => {
+                world.environment.hold(quantity, value)?;
                 return Ok(Reply::Applied);
             }
             Command::SetWeather { weather } => {
