@@ -8,6 +8,7 @@ use super::{RecipeWall, Street};
 use crate::World;
 use glam::IVec2;
 
+#[derive(Clone)]
 struct Line {
     id: String,
     points: [IVec2; 3],
@@ -24,13 +25,9 @@ impl Line {
 
     // Pull one arm's end a metre towards the tower.
     fn shorter(&self, end: usize) -> Self {
-        self.shorter_by(1, end)
-    }
-
-    fn shorter_by(&self, metres: i32, end: usize) -> Self {
         let mut points = self.points;
         let arm = points[end] - points[1];
-        points[end] -= arm.signum() * metres;
+        points[end] -= arm.signum();
         Self {
             id: self.id.clone(),
             points,
@@ -107,25 +104,26 @@ fn lay(world: &mut World, wall: &RecipeWall, line: &Line, street: Street) -> boo
     (world.wall(kit, wall.top, line.id.clone(), points, &openings)).is_ok()
 }
 
-// Shorten the given arms in turn, a metre at a time, down to the shortest
-// arm that still lays a whole panel past the tower.
-fn fit(world: &mut World, wall: &RecipeWall, given: Line, street: Street, ends: &[usize]) -> bool {
+// Shorten the far arm, a metre at a time, down to the shortest arm that
+// still lays a whole panel past the tower. With `near`, then shorten the
+// near arm the same way, first beside the far arm as given, then beside
+// the far arm at its shortest.
+fn fit(world: &mut World, wall: &RecipeWall, given: Line, street: Street, near: bool) -> bool {
     let kit = wall.kit.kit();
     let shortest = (kit.tower.size * 0.5 + f64::from(kit.panel.length[0])).ceil() as i32;
-    // Each end gives way from the line as given, as the frontage survey did.
-    for &end in ends {
-        let mut line = given.shorter_by(0, end);
-        loop {
-            if lay(world, wall, &line, street) {
-                return true;
-            }
-            if line.arms()[end / 2].abs().max_element() <= shortest.max(4) {
-                break;
-            }
-            line = line.shorter(end);
+    let mut shrink = |mut line: Line, end: usize| loop {
+        if lay(world, wall, &line, street) {
+            return Ok(());
         }
-    }
-    false
+        if line.arms()[end / 2].abs().max_element() <= shortest.max(4) {
+            return Err(line);
+        }
+        line = line.shorter(end);
+    };
+    let Err(short) = shrink(given.clone(), 2) else {
+        return true;
+    };
+    near && (shrink(given, 0).is_ok() || shrink(short, 0).is_ok())
 }
 
 impl super::Recipe {
@@ -142,7 +140,7 @@ impl super::Recipe {
                 let before = world.clone();
                 if pair
                     .into_iter()
-                    .all(|line| fit(world, wall, line, street, &[2]))
+                    .all(|line| fit(world, wall, line, street, false))
                 {
                     continue;
                 }
@@ -153,7 +151,7 @@ impl super::Recipe {
                 points: wall.points.map(IVec2::from),
                 openings: wall.openings.iter().copied().map(IVec2::from).collect(),
             };
-            fit(world, wall, line, street, &[2, 0]);
+            fit(world, wall, line, street, true);
         }
     }
 }

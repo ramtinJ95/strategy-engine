@@ -176,10 +176,11 @@ impl Layout {
 
 impl Street {
     fn fit(self, field: &Field, recipe: &Recipe, surface: f64) -> Option<(f64, Layout)> {
+        // The street's gates must fit the map. Any other line is fitted to
+        // the ground after the layout, or left out.
         let walls_fit = |gate: Self| {
-            recipe
-                .walls
-                .iter()
+            (recipe.walls.iter())
+                .filter(|w| !w.openings.is_empty())
                 .all(|w| w.fits(recipe.side, |[x, z]| gate.at(x, z).to_array()))
         };
         // A short street fits on one pad. With a second pair of
