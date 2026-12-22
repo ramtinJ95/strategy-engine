@@ -5,6 +5,7 @@ pub use controls::Control;
 use controls::Stage;
 pub mod drive;
 mod editor;
+mod heatmap;
 mod navigation;
 mod playback;
 mod probe;
@@ -473,6 +474,10 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
             workbench.valley_controls(ui);
         });
     }
+    // Presentation only, so it stays while a valley preview holds the rest.
+    if let Some(control) = controls::heatmap_row(ui, &workbench.editor) {
+        controls::run(&mut workbench.editor, control);
+    }
     if workbench.editor.valley_busy() {
         return;
     }
@@ -908,6 +913,9 @@ fn overlay(
     playback: &Playback,
 ) {
     let painter = ui.painter_at(rect);
+    if let Some(id) = &editor.heatmap {
+        editor.land().paint(&painter, rect, camera, id);
+    }
     let project = |point| {
         let p = camera.project(point);
         rect.min

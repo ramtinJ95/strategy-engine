@@ -346,7 +346,13 @@ renderer has uploaded. It rises with the 1900 L/s release and falls back
 after undo. Water moves on the display clock whenever that value is above
 zero, paused or not; the `advance` and `capture` after the reset show the
 surface moving while the land stands still. It then previews and commits
-`{"op":"stage_valley","age":4}` and undoes it.
+`{"op":"stage_valley","age":4}` and undoes it. Last, it lays the soil-soak
+heatmap on the ground and previews age 4 again: the frame's `heatmap`
+(`field`, `unit`, `min`, `max`, and `value` at the camera target `at`)
+follows the held preview. `{"op":"control","control":"heatmap","field":…}`
+chooses `slope`, `soak` (the drainage graph's per-cell mm/day, resident
+only), `discharge` or `depth`, or null for none, in either scene and while
+an edit is held; the sidebar's **Heatmap** row is the same control.
 
 ```sh
 "$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
@@ -356,7 +362,8 @@ jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
   .[30].valley.cover.moved > 0 and .[31].world.relief.age == 4 and
   [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450] and
   .[19].surface_current_mps > .[21].surface_current_mps and
-  .[24].surface_current_mps == .[0].surface_current_mps' target/valley.jsonl
+  .[24].surface_current_mps == .[0].surface_current_mps and
+  .[39].heatmap.max > .[35].heatmap.max' target/valley.jsonl
 jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.json
 "$bin" --viewer target/plan.json  # seed 111, 13 m peak, 25 mm/day runoff, 1600 L/s
 ```
@@ -378,12 +385,16 @@ water row chooses **Runoff** (the same mm/day off every square metre) or
 **Rainfall** (soil from slope and landscape age soaks part of it);
 `stage_valley` takes `runoff_mm_day` or `rainfall_mm_day`. In
 `--regions --navigation`, `{"op":"terrain","relief":{...},"hydrology":{...}}`
-is the same edit as one command.
+is the same edit as one command. With the heavy-rain preview held, the
+trace clicks the spillway on the overview map, is refused the soak heatmap (streamed regions keep
+their solved water, not the drainage graph) and captures slope, discharge
+and depth on the previewed land.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-valley.jsonl > target/streamed-valley.jsonl
-jq -se '[.[] | select(.png_base64)] | length == 6 and
-  [.[].valley.land.relief.seed] == [73,73,74,73,73,73] and
+jq -se '[.[] | select(.png_base64)] | length == 9 and
+  [.[].heatmap.field] == [null,null,null,null,null,null,"slope","discharge","depth"] and
+  [.[].valley.land.relief.seed] == [73,73,74,73,73,73,73,73,73] and
   .[1].valley.phase == "preview" and .[2].traffic == null and
   .[5].valley.river_lps > .[4].valley.river_lps' target/streamed-valley.jsonl
 ```

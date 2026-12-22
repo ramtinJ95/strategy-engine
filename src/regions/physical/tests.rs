@@ -185,7 +185,8 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
         // 65648 + 24 × 15 + 88 × 8 = 66712.
         // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
         // A wing slot adds 16 bytes per model; 66832 + 16 × 15 = 67072.
-        (2, 32, 67_072)
+        // Each lattice keeps an 8-byte stamp; 67072 + 8 × 2 = 67088.
+        (2, 32, 67_088)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -593,6 +594,30 @@ fn sweep(
 }
 
 #[test]
+fn neighbouring_regions_agree_on_slope_and_water_along_their_seam() {
+    let mut s = Package::new(RIVER).stream();
+    for line in [json!({"op":"focus","at":[0,0]}), json!({"op":"settle"})] {
+        s.execute(serde_json::from_value(line).unwrap()).unwrap();
+    }
+    let grids: Vec<_> = s.cache.owned_grids().collect();
+    let mut seams = 0;
+    for &(a, side, left) in &grids {
+        for &(b, _, right) in grids
+            .iter()
+            .filter(|g| g.0 == a + DVec2::new(side as f64, 0.))
+        {
+            for z in 0..side {
+                let p = b + DVec2::new(0., z as f64);
+                assert_eq!(left.slope(p).to_bits(), right.slope(p).to_bits(), "{p}");
+                assert_eq!(left.sample(p), right.sample(p), "{p}");
+                seams += 1;
+            }
+        }
+    }
+    assert!(seams >= 48, "{seams}");
+}
+
+#[test]
 fn cold_samples_and_vertical_casts_match_resident_bits() {
     for source in [RANGE, HIGHLANDS, RIVER] {
         let pkg = Package::new(source);
@@ -855,7 +880,8 @@ fn revisits_pin_cache_and_work() {
         // 64134 + 24 × 10 + 88 × 8 = 65078.
         // A tower top adds 8 bytes per site; 65078 + 8 × 10 = 65158.
         // A wing slot adds 16 bytes per model; 65158 + 16 × 10 = 65318.
-        (12, 65_318, 527_216)
+        // Each lattice keeps an 8-byte stamp; 65318 + 8 × 2 = 65334.
+        (12, 65_334, 527_216)
     );
 }
 

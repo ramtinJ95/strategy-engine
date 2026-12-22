@@ -106,6 +106,25 @@ impl super::controls::Stage for Editor {
     fn report(&mut self, error: Option<String>) {
         self.error = error;
     }
+    fn land(&self) -> super::heatmap::Land<'_> {
+        let relief = self.displayed_world().relief.as_ref();
+        super::heatmap::Land {
+            grids: relief
+                .map(|r| {
+                    let (min, stride) = r.grid.extent();
+                    (min, stride - 1, &*r.grid)
+                })
+                .into_iter()
+                .collect(),
+            relief,
+        }
+    }
+    fn heatmap(&self) -> Option<&str> {
+        self.heatmap.as_deref()
+    }
+    fn set_heatmap(&mut self, field: Option<String>) {
+        self.heatmap = field;
+    }
 }
 
 /// A move is reversible until release, including a suspended travel trial.
@@ -115,6 +134,7 @@ pub(super) struct Editor {
     pub session: Session,
     pub selected: Option<String>,
     pub cutaway: Option<String>,
+    pub heatmap: Option<String>,
     pub error: Option<String>,
     pub dirty: bool,
     pub recipe: Option<Recipe>,
@@ -261,6 +281,7 @@ impl Editor {
             session,
             selected: None,
             cutaway: None,
+            heatmap: None,
             road_draft: None,
             road_deck: None,
             error: None,
