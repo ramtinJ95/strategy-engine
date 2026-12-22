@@ -101,6 +101,9 @@ impl Stage for Survey {
         self.scene_dirty |= self.cutaway != id;
         self.cutaway = id;
     }
+    fn effects(&mut self) -> &mut crate::render::Effects {
+        &mut self.effects
+    }
     fn report(&mut self, error: Option<String>) {
         self.live.error = error;
     }
@@ -156,6 +159,7 @@ pub(super) struct Survey {
     last_frame: Frame,
     selected: Option<String>,
     cutaway: Option<String>,
+    pub(super) effects: crate::render::Effects,
     heatmap: Option<String>,
     scene_dirty: bool,
     navigation: Navigation,
@@ -223,6 +227,7 @@ impl Survey {
             last_frame: Frame::default(),
             selected: None,
             cutaway: None,
+            effects: Default::default(),
             heatmap: None,
             scene_dirty: false,
             navigation,
@@ -380,6 +385,7 @@ impl Survey {
         self.live.cache.prepare_frame(&mut self.frame, camera);
         self.frame
             .set_clock(self.live.cache.scene(), camera, seconds);
+        self.frame.effects = self.effects;
         if !self.scene_dirty && self.displayed == Some(camera) && self.frame == self.last_frame {
             return self.held(renderer, Some(target), previous);
         }

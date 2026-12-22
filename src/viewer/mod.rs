@@ -207,6 +207,7 @@ struct Viewer {
     parked: Option<Mode>,
     rebase: bool,
     daylight_panel: bool,
+    graphics_panel: bool,
     profiler: Profiler,
     recording: recording::Recorder,
     stats: crate::DrawStats,
@@ -238,6 +239,14 @@ impl Mode {
                 }
             }
             Self::Survey(s) => s.control(control),
+        }
+    }
+
+    /// Effects the shown scene draws.
+    fn effects(&self) -> crate::render::Effects {
+        match self {
+            Self::Edit(w) => w.editor.effects,
+            Self::Survey(s) => s.effects,
         }
     }
 
@@ -1063,6 +1072,7 @@ impl Viewer {
             parked,
             rebase: false,
             daylight_panel: false,
+            graphics_panel: false,
             profiler: Profiler::default(),
             recording: recording::Recorder::default(),
             stats: crate::DrawStats::default(),
@@ -1151,6 +1161,9 @@ impl Viewer {
             if ui.input(|i| pressed_once(i, Key::F6)) {
                 self.daylight_panel = !self.daylight_panel;
             }
+            if ui.input(|i| pressed_once(i, Key::F8)) {
+                self.graphics_panel = !self.graphics_panel;
+            }
             controls::keys(ui, self.mode.stage());
         }
         egui::Panel::left("tools")
@@ -1162,6 +1175,10 @@ impl Viewer {
                 let mut clock = None;
                 if self.daylight_panel {
                     clock = Some(controls::daylight(ui, self.mode.stage()));
+                    ui.separator();
+                }
+                if self.graphics_panel {
+                    controls::graphics(ui, self.mode.stage());
                     ui.separator();
                 }
                 egui::ScrollArea::vertical()
@@ -1340,6 +1357,7 @@ impl Workbench {
                 .prepare_frame(&mut self.frame, camera, geometry.height_bounds()[0]);
         }
         self.frame.set_clock(geometry, camera, seconds);
+        self.frame.effects = self.editor.effects;
         // A saved minute can change under a steady moon without changing
         // the light in Frame. Key the picture on it, not the geometry.
         let minute = self.editor.session.world.environment.minute();
