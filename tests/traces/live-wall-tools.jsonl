@@ -21,6 +21,7 @@
 {"op":"click","label":"Vacate  Delete"}
 {"op":"settle"}
 {"op":"click","label":"Wall"}
+{"op":"key","key":"Backspace"}
 {"op":"click","label":"Gates at roads"}
 {"op":"world_pointer","at":[128,-1],"action":"click"}
 {"op":"settle"}
@@ -45,6 +46,8 @@
 {"op":"settle"}
 {"op":"click","label":"Gate"}
 {"op":"world_pointer","at":[119,2],"action":"hover"}
+{"op":"settle"}
+{"op":"key","key":"Backspace"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"world_pointer","at":[119,2],"action":"click"}

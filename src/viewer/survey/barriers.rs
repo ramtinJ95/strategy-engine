@@ -201,18 +201,6 @@ impl Survey {
         });
     }
 
-    /// Take back the last placed wall point. False when there is none.
-    pub(super) fn wall_back(&mut self) -> bool {
-        let Some(SiteTool::Wall { points, .. }) = &mut self.live.roads.tool else {
-            return false;
-        };
-        let back = points.pop().is_some();
-        if back {
-            self.live.clear_feedback();
-        }
-        back
-    }
-
     /// Aim the active barrier tool under the cursor. `click` holds whether
     /// the click also keeps the tool.
     pub(super) fn barrier_input(

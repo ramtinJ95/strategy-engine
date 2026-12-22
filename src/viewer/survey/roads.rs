@@ -189,15 +189,29 @@ impl Survey {
         }
     }
 
-    /// Backspace and undo edit the stroke until it is finished. In the
-    /// scene, undo always means the most recent accepted layout change.
-    pub(super) fn undo_action(&mut self) {
-        if let Some(points) = &mut self.live.roads.draft {
-            points.pop();
+    /// Take back the last point of the road or wall being drawn, or a wall
+    /// click still being checked. False when there is none: only undo may
+    /// go on to the layout.
+    pub(super) fn point_back(&mut self) -> bool {
+        let roads = &mut self.live.roads;
+        let back = match (&mut roads.draft, &mut roads.tool) {
+            (Some(points), _) => {
+                points.pop();
+                true
+            }
+            (_, Some(SiteTool::Wall { points, .. })) => points.pop().is_some() || roads.confirming,
+            _ => false,
+        };
+        if back {
             self.live.clear_feedback();
-            return;
         }
-        if self.wall_back() {
+        back
+    }
+
+    /// Undo edits the stroke until it is finished. In the scene, it always
+    /// means the most recent accepted layout change.
+    pub(super) fn undo_action(&mut self) {
+        if self.point_back() {
             return;
         }
         self.refitting = false;

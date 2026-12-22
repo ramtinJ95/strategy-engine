@@ -117,7 +117,7 @@ impl Survey {
                     .on_hover_text(BACK.label("Remove last point"))
                     .clicked()
                 {
-                    self.undo_action();
+                    self.point_back();
                 }
             } else if self.barrier_tool() {
                 if let Some(SiteTool::Wall { points, .. }) = &self.live.roads.tool
@@ -126,7 +126,7 @@ impl Survey {
                         .on_hover_text(BACK.label("Remove last point"))
                         .clicked()
                 {
-                    self.undo_action();
+                    self.point_back();
                 }
             } else {
                 let center = self.live.roads.preview.as_ref().and_then(|p| match p.edit {
@@ -398,8 +398,13 @@ impl Survey {
         {
             return;
         }
-        if undo || (back && (self.live.roads.draft.is_some() || self.barrier_tool())) {
-            self.undo_action();
+        let drawing = self.live.roads.draft.is_some() || self.barrier_tool();
+        if undo || (back && drawing) {
+            if undo {
+                self.undo_action();
+            } else {
+                self.point_back();
+            }
             response.ctx.request_repaint();
             return;
         }
