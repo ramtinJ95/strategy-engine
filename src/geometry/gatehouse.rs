@@ -24,9 +24,15 @@ pub(crate) fn leaf_sweep(kit: &Kit) -> f32 {
     lo.z.abs().max(hi.z.abs()) as f32
 }
 
+/// How far every part of an open opening keeps clear of the passage, so
+/// the check made at the origin holds once the gate stands at any height
+/// and its single-precision geometry is moved there.
+pub(crate) const PASSAGE_MARGIN: f64 = 0.02;
+
 /// The first part of a kit's open opening standing in the passage the
 /// router assumes: a road's width, a resident's height above the ground
-/// clearance every moving body keeps, through the whole depth.
+/// clearance every moving body keeps, through the whole depth, grown by
+/// the margin on every side.
 pub(crate) fn blocked_passage(kit: &Kit) -> Option<Part> {
     let height = crate::traffic::BODY.y;
     let y = super::BODY_CLEARANCE + height * 0.5;
@@ -34,7 +40,7 @@ pub(crate) fn blocked_passage(kit: &Kit) -> Option<Part> {
     let passage = Cast::segment(
         DVec3::new(0., y, -reach),
         DVec3::new(0., y, reach),
-        DVec3::new(2. * crate::routes::ROAD_RADIUS, height, 0.),
+        DVec3::new(2. * crate::routes::ROAD_RADIUS, height, 0.) + 2. * PASSAGE_MARGIN,
     );
     open(kit).parts().find_map(|(part, mut shapes)| {
         shapes
