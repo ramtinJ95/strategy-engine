@@ -1759,13 +1759,10 @@ fn a_gate_on_the_streamed_cart_ramp_turns_a_delivery_up_the_stairs() {
         "openings":[[142,-34]]});
     let laid = run(&mut s, wall).unwrap();
     assert!(laid["added"].as_array().unwrap().len() >= 3);
-    run(
-        &mut s,
-        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":1}],
-            "stock":[{"site":"plot1","good":"grain","units":1}],
-            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]}}),
-    )
-    .unwrap();
+    let supply = json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":1}],
+        "stock":[{"site":"plot1","good":"grain","units":1}],
+        "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]}});
+    run(&mut s, supply.clone()).unwrap();
     // Close it with the grain on its way down to the ramp.
     let (mut closed, mut through, mut delivered) = (false, false, false);
     for _ in 0..600 {
@@ -1788,6 +1785,20 @@ fn a_gate_on_the_streamed_cart_ramp_turns_a_delivery_up_the_stairs() {
         through |= closed && (x - 142.).abs() < 1. && (z + 34.).abs() < 2.;
     }
     assert!(closed && delivered && !through);
+    run(&mut s, gate("open")).unwrap();
+    // The leaves wait for the whole cart, not only for the one who pulls it.
+    run(&mut s, supply).unwrap();
+    let past = (0..6000).find_map(|_| {
+        let t = run(&mut s, json!({"op":"step","ticks":5})).unwrap();
+        let at = &t["agents"][0]["position"];
+        let [x, _, z] = serde_json::from_value::<[f64; 3]>(at.clone()).ok()?;
+        // How far down the ramp the puller is, round its turn.
+        let past = (-34. - z) + (142. - x);
+        let on_ramp = (z > -36.9 && (x - 142.).abs() < 0.1) || (z + 37.).abs() < 0.1;
+        (on_ramp && past > 0. && run(&mut s, gate("close")).unwrap()["stranded"] == json!([]))
+            .then_some(past)
+    });
+    assert!(past.unwrap() > 3.75, "closed on the cart at {past:?}");
     run(&mut s, gate("open")).unwrap();
     run(&mut s, json!({"op":"undo_layout"})).unwrap();
     run(&mut s, gate("close")).unwrap_err();
