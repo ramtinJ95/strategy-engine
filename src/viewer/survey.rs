@@ -1,5 +1,6 @@
 //! A live moving lens over a baked map. The scene uses the viewer's
 //! existing device and texture; the grid shows residency, not a second map.
+mod barriers;
 mod hud;
 mod land;
 mod placement;
@@ -104,8 +105,10 @@ impl Stage for Survey {
             return format!("{role:?}");
         }
         match self.site(id) {
-            Some(site) if site.gate() => "Gate".into(),
+            Some(site) if site.defence() => self.barrier_name(id),
             Some(site) => controls::kind(site).into(),
+            // A wall piece in a region that is not loaded still has a line.
+            None if crate::wall::line_of(id).1.is_some() => self.barrier_name(id),
             None => "Building".into(),
         }
     }
@@ -135,11 +138,15 @@ impl Stage for Survey {
     fn wall(&mut self, edit: controls::WallEdit) -> Result<(), String> {
         use controls::WallEdit;
         self.live.execute(match edit {
-            WallEdit::Lay { points, openings } => Action::Wall {
+            WallEdit::Lay {
+                points,
+                openings,
+                kit,
+            } => Action::Wall {
                 id: self.live.new_wall_id(),
                 points,
                 openings,
-                kit: crate::barrier::default_kit(),
+                kit: kit.unwrap_or_else(crate::barrier::default_kit),
                 top: None,
             },
             WallEdit::Fit { wall, at } => Action::FitOpening { wall, at },
@@ -335,22 +342,16 @@ impl Survey {
             self.playback.begin_frame(ui, &mut self.live, recording);
         }
         self.live.poll();
-        if std::mem::take(&mut self.live.entrances_changed) {
-            // A vacated plot keeps no selection or lifted roof.
-            let removed = if std::mem::take(&mut self.live.removed_by_undo) {
-                self.live.roads.undone.as_deref()
-            } else {
-                self.live.roads.vacancy.as_ref().map(|v| v.id.as_str())
-            };
-            if removed.is_some() {
-                let id = removed;
-                if self.selected.as_deref() == id {
-                    self.selected = None;
-                }
-                if self.cutaway.as_deref() == id {
-                    self.set_cutaway(None);
-                }
+        // What is gone keeps no selection or lifted roof.
+        for id in std::mem::take(&mut self.live.removed) {
+            if self.selected.as_ref() == Some(&id) {
+                self.selected = None;
             }
+            if self.cutaway.as_ref() == Some(&id) {
+                self.set_cutaway(None);
+            }
+        }
+        if std::mem::take(&mut self.live.entrances_changed) {
             let next = self.live.entrances();
             // Keep each selection by identity. If one disappears, use
             // an unclaimed door instead of silently aliasing two endpoints.
