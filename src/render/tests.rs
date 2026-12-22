@@ -883,6 +883,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
                 release_lps: 1450,
             },
             water: crate::WaterInput::Runoff(20),
+            paint: Default::default(),
         }),
         ..Recipe::default()
     }

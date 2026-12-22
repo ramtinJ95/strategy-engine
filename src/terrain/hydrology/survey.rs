@@ -11,6 +11,7 @@ fn plan(at: [i32; 2], release_lps: u32, runoff_mm_day: u16) -> Hydrology {
             release_lps,
         },
         water: super::WaterInput::Runoff(runoff_mm_day),
+        paint: Default::default(),
     }
 }
 

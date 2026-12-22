@@ -40,3 +40,11 @@
 {"op":"capture"}
 {"op":"control","control":"heatmap","field":"depth"}
 {"op":"capture"}
+{"op":"click","label":"Commit valley"}
+{"op":"control","control":"heatmap","field":"rain"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"stage_valley","paint":{"input":"rain","at":[48,-40],"radius":40,"strength":-60}}
+{"op":"click","label":"Preview valley"}
+{"op":"settle"}
+{"op":"capture"}

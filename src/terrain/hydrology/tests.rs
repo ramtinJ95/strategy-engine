@@ -467,6 +467,53 @@ fn rain_soaks_into_old_soil_and_legacy_runoff_is_unchanged() {
 }
 
 #[test]
+fn painted_rain_and_soak_scale_the_river_and_survive_the_wire() {
+    let mut session = crate::Session::default();
+    let terrain = r#"{"op":"terrain","relief":{"seed":73,"side":384,"peak":14,"half_pass":10,"age":4},"hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"rainfall_mm_day":30}}"#;
+    session
+        .apply(serde_json::from_str(terrain).unwrap())
+        .unwrap();
+    let original = session.world.hydrology.unwrap();
+    let print = |s: &crate::Session| crate::fingerprint::Section::plan(&s.world).finish();
+    let unpainted = print(&session);
+    let land = session.world.relief.clone().unwrap();
+    let height = lattice_height(&land);
+    let graph = land.plan.drainage(|p| height(p) as f32);
+    let flow = |plan| {
+        let path = graph.course(plan, &height).unwrap();
+        path.iter().map(|s| s.q).fold(0., f64::max)
+    };
+    let paint = |session: &mut crate::Session, input: &str, strength: i16, erase: bool| {
+        let stroke = serde_json::json!({"op": "paint", "input": input, "at": [0, 0],
+            "radius": 192, "strength": strength, "erase": erase});
+        session
+            .apply(serde_json::from_value(stroke).unwrap())
+            .map(drop)
+    };
+    // More rain over the valley swells the river; more soak takes it back.
+    paint(&mut session, "rain", 100, false).unwrap();
+    let rained = session.world.hydrology.unwrap();
+    assert!(flow(rained) > flow(original));
+    paint(&mut session, "soak", 150, false).unwrap();
+    let soaked = session.world.hydrology.unwrap();
+    assert!(flow(soaked) < flow(rained));
+    // The layers export, reopen equal and enter the plan's identity.
+    let wire = serde_json::to_string(&soaked).unwrap();
+    assert!(wire.contains(r#""paint":{"rain":[["#) && wire.contains(r#""soak":[["#));
+    assert_eq!(serde_json::from_str::<Hydrology>(&wire).unwrap(), soaked);
+    assert_ne!(print(&session), unpainted);
+    // A refused stroke leaves the session as it was.
+    let world = serde_json::to_string(&session.world).unwrap();
+    assert!(paint(&mut session, "wind", 50, false).is_err());
+    assert_eq!(serde_json::to_string(&session.world).unwrap(), world);
+    // Erasing both layers is the unpainted plan again, hash included.
+    paint(&mut session, "rain", 0, true).unwrap();
+    paint(&mut session, "soak", 0, true).unwrap();
+    assert_eq!(session.world.hydrology, Some(original));
+    assert_eq!(print(&session), unpainted);
+}
+
+#[test]
 fn no_cycles_and_each_confluence_and_outlet_conserves_runoff() {
     let relief = recipe().highland_relief();
     let dry = relief.bake().unwrap();
@@ -620,6 +667,7 @@ fn wet_footprint_is_connected_level_and_contained_to_the_last_bank() {
                     release_lps,
                 },
                 water: WaterInput::Runoff(runoff_mm_day),
+                paint: Default::default(),
             };
             let river = graph
                 .river(plan, seed, height)

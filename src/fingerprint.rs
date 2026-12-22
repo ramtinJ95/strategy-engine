@@ -335,7 +335,11 @@ impl Canonical for Vec<crate::Fill> {
 }
 impl Canonical for Hydrology {
     fn feed(&self, out: &mut Section) {
-        let Hydrology { spillway, water } = self;
+        let Hydrology {
+            spillway,
+            water,
+            paint,
+        } = self;
         spillway.feed(out);
         match *water {
             // Direct runoff keeps the hash it had before rainfall existed.
@@ -344,6 +348,13 @@ impl Canonical for Hydrology {
             crate::WaterInput::Rainfall(mm) => {
                 u16::MAX.feed(out);
                 mm.feed(out);
+            }
+        }
+        // An unpainted plan keeps the hash it had before paint existed.
+        if !paint.is_blank() {
+            254u8.feed(out);
+            for layer in paint.layers() {
+                layer.as_slice().feed(out);
             }
         }
     }
