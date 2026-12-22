@@ -187,10 +187,9 @@ impl Model {
                 kit.foundation.paint(),
             );
             // Don't expose the plank edge coplanar with the outside plaster.
-            let inset = if fitted { 0.02 } else { 0. };
             m.block(
                 c + UP * 0.16,
-                Vec3::new(w - inset, 0.04, d - inset),
+                Vec3::new(w - 0.02, 0.04, d - 0.02),
                 kit.floor.paint(),
             );
             if let Some(end) = wheel_end {
@@ -492,7 +491,7 @@ impl Model {
         let thickness = if fitted { THICKNESS + 2. * PLATE } else { 0.29 };
         self.block(line + UP * plate, size(span, 0.20, thickness), timber);
         // Stop the plaster inside the plate, including on cutaway tops.
-        let wall = if fitted { plate + 0.04 } else { wall };
+        let wall = plate + 0.04;
         let lap = if fitted { LAP } else { 0. };
         // Keep both flanking posts behind the hinge plane, even
         // with the widest legal leaves on the narrowest plot.
@@ -537,7 +536,7 @@ impl Model {
             };
             // Return the jambs into the opening. Coplanar plaster and
             // timber on the reveals flicker at an oblique street view.
-            let rough = if fitted { width + 0.04 } else { width };
+            let rough = width + 0.04;
             let reveal = 0.24;
             let side = (bay - rough) * 0.5;
             for sign in [-1., 1.] {
@@ -554,7 +553,7 @@ impl Model {
                     );
                 }
             }
-            let above = if fitted { top + 0.02 } else { top };
+            let above = top + 0.02;
             self.block(
                 mid + UP * ((wall + above) * 0.5),
                 size(rough + 2. * lap, wall - above, THICKNESS - lap * 0.5),
@@ -708,8 +707,16 @@ impl Model {
             out * 0.045,
             kit.door.leaf.paint(),
         );
+        // Braces stop short of the board's edges, as on the inward leaves.
+        let brace = along * (width * 0.5 - 0.05);
         for y in [0.55, 1.87] {
-            self.oriented_block(mid + UP * y, half, UP * 0.05, out * 0.07, kit.frame.paint());
+            self.oriented_block(
+                mid + UP * y,
+                brace,
+                UP * 0.05,
+                out * 0.07,
+                kit.frame.paint(),
+            );
         }
         self.oriented_block(
             mid + UP * 1.17 + along * (width * 0.32),
@@ -758,7 +765,7 @@ impl Model {
         for sign in [-1., 1.] {
             self.block(
                 c + UP * 0.032 + t * (sign * 1.08),
-                size(0.07, 0.01, if fitted { 1.72 } else { 1.76 }),
+                size(0.07, 0.01, 1.72),
                 Finish::Brass.paint(),
             );
             for end in [-1., 1.] {

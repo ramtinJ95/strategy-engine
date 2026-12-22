@@ -177,8 +177,8 @@ fn check_haul(mut renderer: Option<&mut Renderer>) {
         (83, Vec3::NEG_Z, 4),
         (432, Vec3::NEG_Z, 10),
         (705, Vec3::X, 12),
-        (1040, Vec3::X, 12),
-        (1041, Vec3::X, 12),
+        (1042, Vec3::X, 12),
+        (1043, Vec3::X, 12),
         (1313, Vec3::X, 12),
     ] {
         s.execute(Command::Step {
@@ -194,9 +194,9 @@ fn check_haul(mut renderer: Option<&mut Renderer>) {
         assert!(lead.carrying);
         assert_eq!(
             lead.agent.state == crate::traffic::State::Blocked,
-            tick >= 1041
+            tick >= 1043
         );
-        if tick >= 1041 {
+        if tick >= 1043 {
             assert_eq!(t.first_blocker().unwrap().part, Part::Door);
         }
         let m = t.shipments().next().unwrap().1;

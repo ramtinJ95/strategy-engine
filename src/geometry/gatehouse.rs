@@ -1,7 +1,7 @@
 //! An opening bay. The long axis follows the line; the short axis is the
 //! road. Both leaf poses stay inside the reserved bay.
 use super::{Cast, Model, Part, Site, TIMBER, Vec3, painted};
-use crate::barrier::{Kit, OpeningForm, OpeningFrame, Role};
+use crate::barrier::{Kit, Layer, OpeningForm, OpeningFrame, Role};
 use glam::DVec3;
 use std::f32::consts::PI;
 
@@ -75,10 +75,25 @@ impl Model {
         let [rubble, field, dress, cap] =
             [Role::Footing, Role::Body, Role::Trim, Role::Cap].map(|r| kit.paint(r));
         let size = |w, h, d| t * w + UP * h + n.abs() * d;
+        // Each jamb is a short run of the plinth, the wall and the cap, so
+        // the wall stops where they wrap it rather than sharing their
+        // faces on the passage.
+        let course = |y, height, depth, paint| Layer::Course {
+            y,
+            height,
+            depth,
+            paint,
+        };
+        let jamb = [
+            course(2.315, 4.63, 2.52, Role::Body),
+            course(0.36, 0.72, 2.97, Role::Footing),
+            course(SPRING, 0.18, 2.96, Role::Cap),
+        ];
         for side in [-1., 1.] {
             let at = t * (side * 1.66);
-            self.block(at + UP * 2.35, size(0.68, 4.7, 2.52), field);
-            self.block(at + UP * 0.36, size(0.68, 0.72, 2.97), rubble);
+            let start = self.pieces.len();
+            self.run(t, 0.68, &jamb, kit);
+            self.shift(start, at);
             for j in 0..5 {
                 self.block(
                     at + UP * (0.95 + j as f32 * 0.47),
@@ -86,7 +101,6 @@ impl Model {
                     dress,
                 );
             }
-            self.block(at + UP * SPRING, size(0.68, 0.18, 2.96), cap);
         }
         let base = UP * SPRING;
         let radial = |i: usize| {
@@ -122,7 +136,8 @@ impl Model {
                 self.quad([p + v, p + front, q + front, q + v], rubble);
             }
         }
-        self.block(UP * 4.74, size(4., 0.22, 2.96), rubble);
+        // The lintel course meets the dressed course above it, with no overlap.
+        self.block(UP * 4.7375, size(4., 0.215, 2.96), rubble);
         self.block(UP * 4.95, size(4., 0.21, 3.), dress);
         for side in [-1., 1.] {
             for j in -1..=1 {
@@ -175,9 +190,11 @@ impl Model {
             let face = if closed { n } else { -t * side };
             let size = |w, h, d| along.abs() * w + UP * h + face.abs() * d;
             let mid = hinge + along * (width * 0.5);
+            // The backing board stops just inside the planks' outer and
+            // bottom edges.
             self.block(
-                mid + UP * (height * 0.5 + 0.03),
-                size(width, height, 0.14),
+                mid + UP * (height * 0.5 + 0.035),
+                size(width - 0.004, height - 0.01, 0.14),
                 oak,
             );
             for i in 0..6 {

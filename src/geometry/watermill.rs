@@ -50,26 +50,40 @@ impl Model {
         let base = n * (depth * 0.5);
         // Return the plinth at the jambs. Keep both stone courses below
         // the sills and clear of the paired leaves and the landing.
-        let opening = door.map_or(0., |w| w + 0.28);
-        let span = (length - opening) * 0.5;
+        // A wall without a door gets one unbroken run. At the corners each
+        // course wraps round by its own projection to meet the next wall's,
+        // so no course end shares a face with the plaster behind it.
+        let half = length * 0.5;
+        let runs = match door {
+            Some(w) => vec![[-half, -(w + 0.28) * 0.5], [(w + 0.28) * 0.5, half]],
+            None => vec![[-half, half]],
+        };
+        // The wall course starts on the deeper plinth so their ends at
+        // the jambs never share a face either.
+        // The ashlar sill laps the jambs by a centimetre.
+        let courses = [
+            (0.32, 0.92, 0.17, 0., [132, 125, 104, finish::STONE]),
+            (0., 0.32, 0.20, 0., [106, 101, 83, finish::STONE]),
+            (0.855, 0.985, 0.24, 0.01, ASHLAR),
+        ];
+        for [a, b] in runs {
+            for (low, high, thick, lap, paint) in courses {
+                let wrap = |end: f32| if end.abs() == half { thick * 0.5 } else { lap };
+                let [a, b] = [a - wrap(a), b + wrap(b)];
+                self.block(
+                    base + t * ((a + b) * 0.5) + UP * ((low + high) * 0.5),
+                    size(b - a, high - low, thick),
+                    paint,
+                );
+            }
+        }
         for sign in [-1., 1.] {
-            let foot = base + t * (sign * (length - span) * 0.5);
-            self.block(
-                foot + UP * 0.46,
-                size(span, 0.92, 0.17),
-                [132, 125, 104, finish::STONE],
-            );
-            self.block(
-                foot + UP * 0.16,
-                size(span, 0.32, 0.20),
-                [106, 101, 83, finish::STONE],
-            );
-            self.block(foot + UP * 0.92, size(span + 0.02, 0.13, 0.24), ASHLAR);
+            // Each quoin stands proud of the wrapped course ends beside it.
             for j in 0..3 {
                 let corner = base + t * (sign * (length * 0.5 - 0.1));
                 self.block(
                     corner + UP * (0.15 + j as f32 * 0.3),
-                    size(if j == 1 { 0.4 } else { 0.56 }, 0.28, 0.26),
+                    size(if j == 1 { 0.42 } else { 0.56 }, 0.28, 0.26),
                     ASHLAR,
                 );
             }
@@ -279,7 +293,8 @@ impl Model {
                     vent + end * 0.42 + UP * 0.27,
                     vent + UP * 0.48,
                     n,
-                    0.13,
+                    // Proud of the 13 cm vent board it hoods.
+                    0.15,
                     OAK,
                 );
                 self.brace(
