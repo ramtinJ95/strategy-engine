@@ -1,7 +1,36 @@
 use super::hud::{Binding, ORBIT, PAN};
-use crate::Camera;
+use crate::{
+    Camera,
+    regions::{Cache, SURVEY_NEAR_SPAN, SURVEY_TILT},
+};
 use eframe::egui;
 use glam::Vec2;
+
+/// Tilt of the streamed camera once a view spans the whole land.
+const FAR_TILT: f32 = 74.;
+/// The widest view a camera takes.
+const MAX_SPAN: f32 = 512.;
+/// The widest land the streamed camera pulls back over. Larger packages
+/// keep the near limit, which bounds the regions they hold.
+const WHOLE_SIDE: i32 = 384;
+
+/// A steady tilt near the ground, then steeper as the view widens, so the
+/// far view reads like a map.
+fn survey_tilt(span: f32, side: i32) -> f32 {
+    let far = (span / SURVEY_NEAR_SPAN).ln() / (side as f32 / SURVEY_NEAR_SPAN).ln();
+    let t = far.clamp(0., 1.);
+    SURVEY_TILT + (FAR_TILT - SURVEY_TILT) * t * t * (3. - 2. * t)
+}
+
+/// The span that shows `size` metres of ground from any height the far
+/// tilt reaches, at this heading and window shape.
+fn fit_span(size: Vec2, yaw: f32, [w, h]: [u32; 2]) -> f32 {
+    let (sin, cos) = yaw.to_radians().sin_cos();
+    let (sin, cos) = (sin.abs(), cos.abs());
+    let wide = cos * size.x + sin * size.y;
+    let deep = sin * size.x + cos * size.y;
+    wide.max(deep * FAR_TILT.to_radians().sin() * w as f32 / h as f32)
+}
 
 /// Keep an unwrapped heading so a smooth orbit across north is a short turn.
 /// The camera given to the renderer is resolved only after interpolation.
@@ -10,6 +39,10 @@ pub(super) struct Navigation {
     current: Camera,
     goal: Camera,
     zoom_anchor: Option<(Vec2, f32)>,
+    /// Side of the streamed land, whose camera tilts with its span.
+    land: Option<i32>,
+    /// The ground a streamed view of the present span may centre on.
+    reach: Option<[Vec2; 2]>,
 }
 
 impl Navigation {
@@ -31,7 +64,19 @@ impl Navigation {
     }
 
     pub fn camera(&self) -> Camera {
-        self.current.resolve_view().expect("bounded editor camera")
+        self.resolved(self.current)
+    }
+
+    /// Where the camera is going.
+    pub fn goal(&self) -> Camera {
+        self.resolved(self.goal)
+    }
+
+    fn resolved(&self, mut camera: Camera) -> Camera {
+        if let Some(side) = self.land {
+            camera.tilt = Some(survey_tilt(camera.span, side));
+        }
+        camera.resolve_view().expect("bounded editor camera")
     }
 
     pub fn resize(&mut self, size: [u32; 2]) {
@@ -118,11 +163,13 @@ impl Navigation {
     }
 
     fn zoom(&mut self, pixel: Vec2, elevation: f32, factor: f32) {
-        self.goal.span = (self.goal.span * factor).clamp(4., 512.);
+        self.goal.span = (self.goal.span * factor).clamp(4., MAX_SPAN);
         self.zoom_anchor = Some((pixel, elevation));
     }
 
-    fn advance(&mut self, dt: f32) -> bool {
+    /// `rest` gives the ground a streamed view centres on, and `widen` lets
+    /// it pull back further.
+    fn advance(&mut self, dt: f32, rest: &dyn Fn([f32; 2]) -> Option<f32>, widen: bool) -> bool {
         let t = 1. - (-14. * dt).exp();
         let follow = |x: f32, y: f32| {
             let next = x + (y - x) * t;
@@ -134,21 +181,40 @@ impl Navigation {
         };
         let old = self.camera();
         self.current.yaw = follow(self.current.yaw, self.goal.yaw);
-        self.current.span = follow(self.current.span, self.goal.span);
+        if widen || self.goal.span < self.current.span {
+            self.current.span = follow(self.current.span, self.goal.span);
+        }
         self.current.target_y = follow(self.current.target_y, self.goal.target_y);
         if let Some((pixel, y)) = self.zoom_anchor {
             // Correct for both the changing span and the automatic tilt.
-            let delta = old.plane(pixel, y) - self.camera().plane(pixel, y);
-            self.pan(delta);
-            self.current.target = (Vec2::from(self.current.target) + delta)
-                .clamp(Vec2::splat(-10_000.), Vec2::splat(10_000.))
-                .into();
+            let seen = |mut camera: Camera| {
+                camera.target_y = rest(camera.target).unwrap_or(camera.target_y);
+                camera.plane(pixel, y)
+            };
+            let fixed = seen(old);
+            // Moving the centre changes the ground it rests on, so close in
+            // on the point under the pointer.
+            for _ in 0..3 {
+                let delta = fixed - seen(self.camera());
+                self.pan(delta);
+                self.current.target = (Vec2::from(self.current.target) + delta)
+                    .clamp(Vec2::splat(-10_000.), Vec2::splat(10_000.))
+                    .into();
+            }
             if self.current.span == self.goal.span {
                 self.zoom_anchor = None;
             }
         }
         for i in 0..2 {
             self.current.target[i] = follow(self.current.target[i], self.goal.target[i]);
+        }
+        // Off the land there is nothing to load or rest on. At its edge the
+        // point under the pointer gives way.
+        if let Some(side) = self.land {
+            let edge = Vec2::splat(0.5 * side as f32);
+            for camera in [&mut self.current, &mut self.goal] {
+                camera.target = Vec2::from(camera.target).clamp(-edge, edge).into();
+            }
         }
         self.current.target != self.goal.target
             || self.current.target_y != self.goal.target_y
@@ -173,7 +239,7 @@ impl Navigation {
             let (anchor, _, _, _) = camera.terrain(world, pixel, cutaway);
             self.zoom(pixel, anchor.y, zoom);
         }
-        if self.advance(dt) || active {
+        if self.advance(dt, &|_| None, true) || active {
             response.ctx.request_repaint();
         }
     }
@@ -215,7 +281,7 @@ impl Navigation {
     pub fn survey(live: &crate::regions::view::Live, settlement: bool) -> Self {
         let mut camera = Camera {
             span: if settlement { 30. } else { 54. },
-            tilt: Some(crate::regions::SURVEY_TILT),
+            tilt: Some(SURVEY_TILT),
             ..Camera::default()
         };
         // A bank street runs inland end first. Look up it from the water
@@ -234,7 +300,7 @@ impl Navigation {
             // The full-width view between the strips is wider than tall.
             // Keep both rows and the river end clear of the dock; leave
             // room above the street for pitched roofs.
-            camera.span = (a.distance(*b) as f32 + 16.).clamp(30., crate::regions::SURVEY_MAX_SPAN);
+            camera.span = (a.distance(*b) as f32 + 16.).clamp(30., SURVEY_NEAR_SPAN);
             camera.target = (a.midpoint(*b).as_vec2() + along.perp() * 2.).to_array();
             camera.yaw = along.x.atan2(along.y).to_degrees() + 67.5;
         }
@@ -242,28 +308,104 @@ impl Navigation {
             current: camera,
             goal: camera,
             zoom_anchor: None,
+            land: Some(live.cache.side()),
+            reach: None,
         }
     }
 
-    pub fn jump(&mut self, target: [f32; 2]) {
-        self.focus(target, 0.);
-        self.current.target = target;
+    /// Give up a pose that cannot be shown for the one on screen.
+    pub fn restore(&mut self, shown: Camera) {
+        let target_y = self.goal.target_y;
+        self.current = Camera { target_y, ..shown };
+        self.goal = self.current;
+        self.zoom_anchor = None;
     }
 
-    pub fn survey_input(&mut self, response: &egui::Response, side: i32) -> bool {
+    /// Go to another pose. Glide there when either view shows the other's
+    /// centre; cut to it otherwise, as nothing in between is loaded.
+    pub fn travel(&mut self, to: Camera) {
+        let size = self.current.size;
+        self.goal = Camera { size, ..to };
+        // Turn the short way, and end on the exact heading asked for.
+        let turn = (self.current.yaw - self.goal.yaw + 180.).rem_euclid(360.) - 180.;
+        self.current.yaw = self.goal.yaw + turn;
+        let apart = Vec2::from(self.current.target).distance(self.goal.target.into());
+        if apart > 0.5 * self.current.span.max(self.goal.span) {
+            self.current = self.goal;
+        }
+        self.zoom_anchor = None;
+    }
+
+    /// Travel to a point at a span, keeping the heading.
+    pub fn visit(&mut self, target: [f32; 2], span: f32) {
+        self.travel(Camera {
+            target,
+            span,
+            ..self.goal
+        });
+    }
+
+    /// Travel out until this rectangle of ground is in view.
+    pub fn frame(&mut self, [min, max]: [Vec2; 2]) {
+        let span = fit_span(max - min, self.goal.yaw, self.current.size) * 1.12;
+        self.visit(((min + max) * 0.5).into(), span.clamp(30., MAX_SPAN));
+    }
+
+    /// Cut to a point, or as near it as a view this wide may centre.
+    pub fn jump(&mut self, target: [f32; 2]) {
+        let at = Vec2::from(target);
+        let at = self.reach.map_or(at, |[min, max]| at.clamp(min, max));
+        self.focus(at.into(), 0.);
+        self.current.target = self.goal.target;
+    }
+
+    /// `shown` is the picture on screen, which a zoom holds still under the
+    /// pointer. Until the ground of this view is loaded it widens no more.
+    pub fn survey_input(
+        &mut self,
+        response: &egui::Response,
+        cache: &Cache,
+        shown: Option<Camera>,
+        covered: bool,
+        middle: Vec2,
+    ) -> bool {
         let [w, h] = self.current.size.map(|n| n as f32);
         let scale = Vec2::new(w / response.rect.width(), h / response.rect.height());
         let (dt, zoom, active) = self.controls(response, scale);
-        let limit = crate::regions::SURVEY_MAX_SPAN * (w / h).min(1.);
-        if response.hovered() {
-            self.goal.span *= zoom;
+        // Keep both axes of a near view within 72 m, even in a tall window.
+        let near = SURVEY_NEAR_SPAN * (w / h).min(1.);
+        let side = cache.side();
+        let whole = if side <= WHOLE_SIDE {
+            fit_span(Vec2::splat(side as f32), self.goal.yaw, self.current.size)
+        } else {
+            near
+        };
+        let limit = whole.min(MAX_SPAN);
+        if zoom != 1.
+            && response.hovered()
+            && let (Some(at), Some(shown)) = (response.hover_pos(), shown)
+        {
+            let at = at - response.rect.min;
+            let pixel = Vec2::new(at.x, at.y) * scale;
+            let ground = cache.ground_pick(shown, pixel.as_dvec2());
+            self.zoom(pixel, ground.map_or(shown.target_y, |p| p.y as f32), zoom);
         }
         self.current.span = self.current.span.min(limit);
         self.goal.span = self.goal.span.clamp(4., limit);
-        for x in &mut self.goal.target {
-            *x = x.clamp(-0.5 * side as f32, 0.5 * side as f32);
-        }
-        self.advance(dt) || active
+        // The wider the view, the closer it stays to the valley's middle,
+        // so pulling back ends on the valley and not beside it.
+        let room = if whole > near {
+            ((whole - self.goal.span) / (whole - near)).clamp(0., 1.)
+        } else {
+            1.
+        };
+        let reach = 0.5 * side as f32 * room;
+        let middle = middle * (1. - room);
+        let [min, max] = [middle - reach, middle + reach];
+        self.reach = Some([min, max]);
+        self.goal.target = Vec2::from(self.goal.target).clamp(min, max).into();
+        let rest = |at: [f32; 2]| cache.rest(glam::Vec2::from(at).as_dvec2());
+        self.advance(dt, &rest, covered) || active
     }
 }
 
@@ -277,7 +419,7 @@ mod tests {
         let fixed = rig.camera().plane(pixel, 2.88);
         rig.zoom(pixel, 2.88, 0.4);
         for _ in 0..90 {
-            rig.advance(1. / 60.);
+            rig.advance(1. / 60., &|_| None, true);
             assert!(rig.camera().plane(pixel, 2.88).distance(fixed) < 0.002);
         }
         assert_eq!(rig.camera().span, 44. * 0.4);
@@ -290,7 +432,7 @@ mod tests {
             rig.goal.yaw = 38.;
             rig.pan(Vec2::new(10., 0.));
             for _ in 0..fps / 10 {
-                rig.advance(1. / fps as f32);
+                rig.advance(1. / fps as f32, &|_| None, true);
             }
             let t = 1. - (-1.4f32).exp();
             assert!((rig.current.yaw - (-22. + 60. * t)).abs() < 0.001);

@@ -14,7 +14,6 @@
 {"op":"control","control":"lay_wall","points":[[128,-1],[132,-1],[144,-1]],"openings":[[136,-1]]}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"scroll","at":[700,370],"delta":-400}
 {"op":"settle"}
 {"op":"control","control":"focus","id":"plot6"}
 {"op":"settle"}
@@ -27,9 +26,9 @@
 {"op":"settle"}
 {"op":"click_map","at":[130,-20]}
 {"op":"settle"}
-{"op":"world_pointer","at":[125,-26],"action":"click"}
+{"op":"world_pointer","at":[125,-27],"action":"click"}
 {"op":"settle"}
-{"op":"world_pointer","at":[136,-26],"action":"click"}
+{"op":"world_pointer","at":[136,-27],"action":"click"}
 {"op":"settle"}
 {"op":"click_map","at":[-150,-150]}
 {"op":"settle"}

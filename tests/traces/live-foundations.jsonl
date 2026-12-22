@@ -1,6 +1,5 @@
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"scroll","at":[700,370],"delta":-500}
 {"op":"settle"}
 {"op":"click_map","at":[134,-32]}
 {"op":"settle"}
@@ -9,7 +8,7 @@
 {"op":"world_pointer","at":[127,-53],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click_map","at":[138,-20]}
+{"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"world_pointer","at":[145,10],"action":"hover"}
 {"op":"settle"}

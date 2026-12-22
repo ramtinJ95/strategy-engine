@@ -23,8 +23,14 @@ pub(super) struct Hud {
     pub(super) panels: Vec<Rect>,
     /// Index into [`CARD`] of the selection card's corner.
     pub(super) card: usize,
+    /// The names and dots on the map, as last painted.
+    pub(super) marks: Vec<super::map::Mark>,
 }
 
+/// The selection card with its frame, in points.
+pub(super) const CARD_WIDTH: f32 = 352.;
+/// Space inside a drawer's frame.
+pub(super) const PAD: f32 = 14.;
 /// Selection card corners, in order of preference.
 pub(super) const CARD: [egui::Align2; 4] = [
     egui::Align2::LEFT_BOTTOM,
@@ -333,7 +339,9 @@ impl Survey {
                         ));
                     }
                     if self.hud.debug_map {
-                        self.overview(ui, true);
+                        // The grid names no places.
+                        let _ = self.overview(ui, 180.);
+                        ui.allocate_space(egui::vec2(210., 62.));
                     }
                     if self.valley.is_some() {
                         self.valley_controls(ui);
@@ -356,20 +364,26 @@ impl Survey {
                 Drawer::Map => (rect.right_top(), egui::Align2::RIGHT_TOP),
                 _ => (rect.right_bottom(), egui::Align2::RIGHT_BOTTOM),
             };
+            let width = if drawer == Drawer::Map {
+                super::map::width(rect.width())
+            } else {
+                288.
+            };
             let panel = popup(
                 ui,
                 drawer,
                 at,
                 pivot,
-                288.,
+                width,
                 rect.height(),
                 |ui| match drawer {
                     Drawer::Clock => {
                         let _refresh = controls::daylight(ui, self);
                     }
                     Drawer::Map => {
-                        ui.heading("Map");
-                        self.overview(ui, false);
+                        if let Some(place) = self.map_panel(ui) {
+                            self.control(Control::GoTo { place });
+                        }
                     }
                     Drawer::View => {
                         if terrace
@@ -460,13 +474,13 @@ fn popup(
             egui::Frame::NONE
                 .fill(INK)
                 .corner_radius(8)
-                .inner_margin(14)
+                .inner_margin(PAD)
                 .show(ui, |ui| {
                     ui.set_width(width);
                     // A previous, shorter layout must not cap the next one.
-                    ui.set_max_height(height - 28.);
+                    ui.set_max_height(height - 2. * PAD);
                     egui::ScrollArea::vertical()
-                        .max_height(height - 28.)
+                        .max_height(height - 2. * PAD)
                         .show(ui, draw);
                 });
         })

@@ -1,0 +1,41 @@
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Map"}
+{"op":"capture"}
+{"op":"click","label":"Go to Whole valley"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Map"}
+{"op":"click","label":"Go to Bridge"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Map"}
+{"op":"click","label":"Watch gate on the map"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Map"}
+{"op":"click","label":"Go to Whole valley"}
+{"op":"settle"}
+{"op":"click_map","at":[-168,-184]}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Map"}
+{"op":"click","label":"Go to Whole valley"}
+{"op":"settle"}
+{"op":"scroll","at":[250,150],"delta":600}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Home"}
+{"op":"settle"}
+{"op":"click_map","at":[191.9,-13]}
+{"op":"settle"}
+{"op":"scroll","at":[1100,620],"delta":-60}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"go_to","place":"Lighthouse"}
+{"op":"scroll","at":[300,250],"delta":-2000}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Home"}
+{"op":"settle"}
+{"op":"capture"}
