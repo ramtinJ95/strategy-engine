@@ -1,5 +1,7 @@
 //! Live valley chrome. The strips own fixed space. Opening a drawer never
 //! changes the world viewport, the hit transform or the other controls.
+//! Panels that open over the scene take a spot clear of each other and of
+//! what the player is working on, and keep it until that spot is covered.
 use super::{
     GOLD, INK, MUTED, Rect, Survey, Ui,
     controls::{self, Stage},
@@ -17,6 +19,69 @@ pub(super) struct Hud {
     pub(super) drawer: Option<Drawer>,
     pub(super) confirm_clear: bool,
     pub(super) debug_map: bool,
+    /// Panels already drawn over the scene in this pass.
+    pub(super) panels: Vec<Rect>,
+    /// Index into [`CARD`] of the selection card's corner.
+    pub(super) card: usize,
+}
+
+/// Selection card corners, in order of preference.
+pub(super) const CARD: [egui::Align2; 4] = [
+    egui::Align2::LEFT_BOTTOM,
+    egui::Align2::LEFT_TOP,
+    egui::Align2::RIGHT_BOTTOM,
+    egui::Align2::RIGHT_TOP,
+];
+
+/// Notice spots, in order of preference.
+const NOTICE: [egui::Align2; 3] = [
+    egui::Align2::RIGHT_TOP,
+    egui::Align2::CENTER_TOP,
+    egui::Align2::LEFT_TOP,
+];
+
+/// Where a panel of `size` goes in `rect`: `keep` while nothing in `avoid`
+/// is under it, otherwise the first spot that covers the least of `avoid`.
+pub(super) fn clear_spot(
+    rect: Rect,
+    size: egui::Vec2,
+    spots: &[egui::Align2],
+    keep: usize,
+    avoid: &[Rect],
+) -> usize {
+    let covered = |i: usize| -> f32 {
+        let at = spots[i].align_size_within_rect(size, rect);
+        avoid
+            .iter()
+            .map(|r| at.intersect(*r))
+            .filter(|r| r.is_positive())
+            .map(|r| r.area())
+            .sum()
+    };
+    let best = (0..spots.len())
+        .min_by(|&a, &b| covered(a).total_cmp(&covered(b)))
+        .unwrap_or(keep);
+    if covered(keep) <= covered(best) {
+        keep
+    } else {
+        best
+    }
+}
+
+/// A notice in the scene's top edge, clear of the open panels so it never
+/// hides or swallows clicks meant for their controls.
+pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui::Area {
+    let rect = rect.shrink(MARGIN);
+    let size = ui
+        .ctx()
+        .memory(|m| m.area_rect(id))
+        .map_or(egui::Vec2::ZERO, |r| r.size());
+    let spot = NOTICE[clear_spot(rect, size, &NOTICE, 0, panels)];
+    egui::Area::new(id)
+        .fixed_pos(spot.pos_in_rect(&rect))
+        .pivot(spot)
+        .movable(false)
+        .fade_in(false)
 }
 
 impl Survey {
@@ -54,26 +119,27 @@ impl Survey {
         } else {
             GOLD
         };
-        egui::Area::new(egui::Id::unique("delivery status"))
-            .fixed_pos(rect.shrink(MARGIN).right_top())
-            .pivot(egui::Align2::RIGHT_TOP)
-            .movable(false)
-            .fade_in(false)
-            .show(ui.ctx(), |ui| {
-                hud::style(ui);
-                egui::Frame::NONE
-                    .fill(INK)
-                    .corner_radius(6)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(color, text);
-                            if ui.button("Orders").clicked() {
-                                self.toggle(Drawer::Scenario);
-                            }
-                        });
+        notice(
+            ui,
+            egui::Id::unique("delivery status"),
+            rect,
+            &self.hud.panels,
+        )
+        .show(ui.ctx(), |ui| {
+            hud::style(ui);
+            egui::Frame::NONE
+                .fill(INK)
+                .corner_radius(6)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(color, text);
+                        if ui.button("Orders").clicked() {
+                            self.toggle(Drawer::Scenario);
+                        }
                     });
-            });
+                });
+        });
     }
 
     fn toggle(&mut self, drawer: Drawer) {
@@ -182,6 +248,7 @@ impl Survey {
         hud::style(ui);
         self.panel = None;
         self.brush = None;
+        self.hud.panels.clear();
         if ui.ctx().current_pass_index() == 0 {
             if ui.input(|i| CLOCK.hit(i)) {
                 self.toggle(Drawer::Clock);
@@ -250,7 +317,7 @@ impl Survey {
         let rect = ui.available_rect_before_wrap().shrink(MARGIN);
         self.hud.debug_map = debug && self.hud.drawer != Some(Drawer::Map);
         if debug {
-            popup(
+            let panel = popup(
                 ui,
                 "development",
                 rect.left_top(),
@@ -280,6 +347,7 @@ impl Survey {
                     }
                 },
             );
+            self.hud.panels.push(panel);
         }
         let mut switch = false;
         if let Some(drawer) = self.hud.drawer {
@@ -288,7 +356,7 @@ impl Survey {
                 Drawer::Map => (rect.right_top(), egui::Align2::RIGHT_TOP),
                 _ => (rect.right_bottom(), egui::Align2::RIGHT_BOTTOM),
             };
-            popup(
+            let panel = popup(
                 ui,
                 drawer,
                 at,
@@ -370,6 +438,7 @@ impl Survey {
                     }
                 },
             );
+            self.hud.panels.push(panel);
         }
         switch
     }
@@ -383,7 +452,7 @@ fn popup(
     width: f32,
     height: f32,
     draw: impl FnOnce(&mut Ui),
-) {
+) -> Rect {
     egui::Area::new(egui::Id::unique(("live drawer", id)))
         .fixed_pos(at)
         .pivot(pivot)
@@ -403,5 +472,28 @@ fn popup(
                         .max_height(height - 28.)
                         .show(ui, draw);
                 });
-        });
+        })
+        .response
+        .rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CARD, Rect, clear_spot, egui};
+
+    #[test]
+    fn card_moves_only_when_the_selection_is_under_it() {
+        let scene = Rect::from_min_size(egui::pos2(0., 66.), egui::vec2(1160., 602.));
+        let card = egui::vec2(352., 190.);
+        let bakery = Rect::from_min_max(egui::pos2(150., 345.), egui::pos2(280., 500.));
+        let left_top = clear_spot(scene, card, &CARD, 0, &[bakery]);
+        assert_eq!(CARD[left_top], egui::Align2::LEFT_TOP);
+        // Nothing under the card: it stays, even where it would not start.
+        assert_eq!(clear_spot(scene, card, &CARD, left_top, &[]), left_top);
+        assert_eq!(clear_spot(scene, card, &CARD, 0, &[]), 0);
+        // A drawer and the selection both on the left send it right.
+        let drawer = Rect::from_min_size(scene.left_top(), egui::vec2(340., 200.));
+        let spot = clear_spot(scene, card, &CARD, 0, &[bakery, drawer]);
+        assert!(CARD[spot].x() == egui::Align::Max, "{:?}", CARD[spot]);
+    }
 }

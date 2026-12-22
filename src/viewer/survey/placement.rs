@@ -152,9 +152,10 @@ impl Survey {
         {
             return egui::Rect::NOTHING;
         }
+        let corner = super::hud::CARD[self.hud.card];
         egui::Area::new(egui::Id::unique("selection"))
-            .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(rect.shrink(hud::MARGIN).left_bottom())
+            .pivot(corner)
+            .fixed_pos(corner.pos_in_rect(&rect.shrink(hud::MARGIN)))
             .movable(false)
             .fade_in(false)
             .show(ui.ctx(), |ui| {

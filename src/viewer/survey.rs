@@ -763,7 +763,25 @@ impl Survey {
             self.land().footprint(&p, rect, camera, brush);
         }
         let card = self.selection(ui, rect);
-        self.road_overlay(&p, rect, card);
+        let subject = self.road_overlay(&p, rect, card);
+        if card.is_positive() {
+            // Keep what the player is working on in sight. Redo this pass
+            // rather than show the card over it for a frame.
+            let mut avoid = self.hud.panels.clone();
+            avoid.push(subject.expand(8.));
+            let corner = hud::clear_spot(
+                rect.shrink(super::hud::MARGIN),
+                card.size(),
+                &hud::CARD,
+                self.hud.card,
+                &avoid,
+            );
+            if corner != self.hud.card {
+                self.hud.card = corner;
+                ui.ctx().request_discard("selection card moves clear");
+            }
+            self.hud.panels.push(card);
+        }
         self.outcome_toast(ui, rect);
     }
 }
