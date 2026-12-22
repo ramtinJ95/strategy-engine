@@ -28,7 +28,7 @@ pub(super) struct Hud {
     /// Middle and side of the land the map shows once the player moved it.
     pub(super) map: Option<(glam::Vec2, f32)>,
     /// The pins over the scene, as last painted.
-    pub(super) pins: Vec<Rect>,
+    pub(super) pins: Vec<super::pins::Pin>,
     /// Only the scene is drawn, and only the camera answers.
     pub(super) hidden: bool,
     /// When the hint that says how to bring the interface back came up.

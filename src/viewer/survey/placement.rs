@@ -516,7 +516,7 @@ impl Survey {
             }) else {
                 return;
             };
-            if self.hud.pins.iter().any(|pin| pin.contains(pos)) {
+            if self.hud.pins.iter().any(|pin| pin.0.contains(pos)) {
                 return;
             }
             let at = pixel(pos);

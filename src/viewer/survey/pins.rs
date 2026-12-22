@@ -20,6 +20,9 @@ const PADDING: Vec2 = Vec2::new(7., 3.);
 const GLYPH: f32 = 16.;
 const DOT: f32 = 3.;
 
+/// What a pin covers, its name to a screen reader and what a click runs.
+pub(super) type Pin = (Rect, String, Control);
+
 /// A notched arrowhead, `size` points from its middle to its tip.
 pub(super) fn arrowhead(p: &egui::Painter, at: Pos2, way: Vec2, size: f32, color: Color32) {
     let v = |along: f32, across: f32| at + (way * along + way.rot90() * across) * size;
@@ -76,9 +79,25 @@ impl Survey {
         }
     }
 
-    /// Paint the pins and run the one a click chose. `subject` is what the
+    /// Run the pin a click chose, where the last frame painted them.
+    pub(super) fn click_pins(&mut self, ui: &Ui) {
+        let enabled = ui.ctx().current_pass_index() == 0 && !self.busy() && !self.live.committing();
+        for (rect, action, control) in std::mem::take(&mut self.hud.pins) {
+            let pin = ui.interact(rect, ui.scope_id().with(&action), egui::Sense::click());
+            pin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &action));
+            if enabled && pin.clicked() {
+                self.navigation.drop_wheel();
+                self.control(control);
+                ui.ctx().request_repaint();
+            }
+            pin.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+    }
+
+    /// Paint the pins. `subject` is what the
     /// scene outlines as selected.
     pub(super) fn pins(&mut self, ui: &Ui, rect: Rect, subject: Rect) {
+        let mut pins: Vec<Pin> = Vec::new();
         self.hud.pins.clear();
         let Some(camera) = self.displayed else { return };
         let roads = &self.live.roads;
@@ -134,10 +153,8 @@ impl Survey {
         });
         let p = ui.painter_at(rect);
         let safe = rect.shrink(MARGIN);
-        let first = ui.ctx().current_pass_index() == 0;
-        let enabled = first && !self.busy() && !self.live.committing();
         let hover = ui.input(|i| i.pointer.hover_pos());
-        let mut chosen = None;
+        let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
 
         if let Some((at, _, place)) = spots
@@ -146,23 +163,15 @@ impl Survey {
         {
             let c = edge(safe.shrink(MARGIN), *at, &taken);
             let hit = Rect::from_center_size(c, Vec2::splat(2. * MARGIN));
-            let arrow = ui.interact(hit, ui.scope_id().with("edge arrow"), egui::Sense::click());
-            let action = format!("{} arrow", place.name);
-            arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &action));
             let way = (*at - c).normalized();
             p.circle_filled(c, MARGIN, INK);
             p.circle_stroke(c, MARGIN - 1., Stroke::new(1.5, ACCENT));
             arrowhead(&p, c, way, 11., ACCENT);
-            if enabled && arrow.clicked() {
-                chosen = Some(Control::GoTo {
-                    place: place.name.clone(),
-                });
-            }
-            arrow
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("Go to {}", place.name));
             taken.push(hit);
-            self.hud.pins.push(hit);
+            let control = Control::GoTo {
+                place: place.name.clone(),
+            };
+            pins.push((hit, format!("{} arrow", place.name), control));
         }
 
         spots.retain(|(at, ..)| camera.span > NEAR && rect.contains(*at));
@@ -192,18 +201,20 @@ impl Survey {
             let mut spot = stems.iter().map(|&stem| plate(stem)).find(free);
             // Without room for its name a place is a dot that gives it up
             // under the pointer.
-            if spot.is_none() && hover.is_some_and(|at| dot.contains(at)) {
+            if spot.is_none() && over(dot) {
                 spot = Some(plate(STEMS[0]));
             }
-            let hit = spot.unwrap_or(dot);
-            let action = format!("{} pin", place.name);
-            let pin = ui.interact(hit, ui.scope_id().with(&action), egui::Sense::click());
-            pin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &action));
+            // A name brought up by its dot still answers on the dot.
+            let hit = match spot {
+                Some(plate) if over(dot) => plate.union(dot),
+                Some(plate) => plate,
+                None => dot,
+            };
             if let Some(plate) = spot {
                 let foot = plate.clamp(at);
                 p.line_segment([at, foot], Stroke::new(1.5, INK));
                 p.circle_filled(at, 2., INK);
-                let under = pin.hovered();
+                let under = over(plate);
                 p.rect_filled(plate, 4., if under { super::map::UNDER } else { INK });
                 if selected {
                     p.rect_stroke(
@@ -226,17 +237,9 @@ impl Survey {
             } else {
                 p.circle(at, DOT, super::map::ROAD, Stroke::new(1., INK));
             }
-            if enabled && pin.clicked() {
-                chosen = Some(self.pick(&place));
-            }
-            pin.on_hover_cursor(egui::CursorIcon::PointingHand);
-            self.hud.pins.push(hit);
+            pins.push((hit, format!("{} pin", place.name), self.pick(&place)));
         }
-        if let Some(control) = chosen {
-            self.navigation.drop_wheel();
-            self.control(control);
-            ui.ctx().request_repaint();
-        }
+        self.hud.pins = pins;
     }
 }
 

@@ -818,6 +818,7 @@ impl Survey {
             self.way_back(ui, rect);
             return;
         }
+        self.click_pins(ui);
         let Some(s) = &self.status else { return };
         self.hud.marks = self.paint_map(s);
         let p = ui.painter_at(rect);
