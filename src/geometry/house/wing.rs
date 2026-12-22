@@ -144,25 +144,29 @@ impl Model {
         if f.plan == Plan::Round {
             // The plinth under the straight walls; the half circle's
             // plinth runs round with its walls. The boards fill the
-            // straight part and the square inside the half circle.
+            // straight part up to the half circle's centre line, then two
+            // strips whose outer corners stand on the circle inside the
+            // round walls, so no board shows past them.
             let (radius, neck, center) = f.round();
             self.block(
                 f.root() + f.out * (neck * 0.5 + 0.0175) + UP * 0.07,
                 size(f.width + 0.09, 0.14, neck - 0.035),
                 kit.foundation.paint(),
             );
-            let inner = radius * std::f32::consts::FRAC_1_SQRT_2 - THICKNESS;
-            let reach = neck + inner;
             self.block(
-                f.root() + f.out * (reach * 0.5) + UP * 0.16,
-                size(f.width - 0.02, 0.04, reach),
+                f.root() + f.out * (neck * 0.5) + UP * 0.16,
+                size(f.width - 0.02, 0.04, neck),
                 kit.floor.paint(),
             );
-            self.block(
-                center + UP * 0.16,
-                size(inner * 2., 0.04, inner * 2.),
-                kit.floor.paint(),
-            );
+            let inside = radius * (PI / (2 * FACES) as f32).cos() - THICKNESS;
+            let (sin, cos) = (PI / 6.).sin_cos();
+            for [from, to, half] in [[0., sin, cos], [sin, cos, sin]] {
+                self.block(
+                    center + f.out * (inside * (from + to) * 0.5) + UP * 0.16,
+                    size(inside * half * 2., 0.04, inside * (to - from)),
+                    kit.floor.paint(),
+                );
+            }
             return;
         }
         // The plinth laps out on the three open sides only. Its fourth

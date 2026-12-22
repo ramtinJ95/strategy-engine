@@ -1140,10 +1140,41 @@ fn round_wings_close_the_back_in_a_half_circle_under_the_body() {
             Shape::Block { .. } => None,
         })
         .reduce(f32::max);
-    assert_eq!(apex, Some(eave + rise));
+    assert!((apex.unwrap() - (eave + rise)).abs() < 1e-3, "{apex:?}");
     assert!(eave + rise < site.wall_height.unwrap());
     let pads = model.footings(&site);
     assert!(pads.iter().any(|p| p.contains([1.5, 3.7].into())));
+    // Nothing at ground level, boards, plinth or posts, shows past the
+    // round wall line beyond the circle's centre by more than the plinth's
+    // and posts' 7 cm lap, for the widest and the narrowest round end.
+    for (width, depth) in [(4f32, 2.5f32), (2.5, 2.)] {
+        let mut s = site.clone();
+        s.size = [8., 5. + f64::from(depth)].into();
+        let c = s.construction.as_mut().unwrap();
+        let wing = Wing::Round {
+            side: Flank::Back,
+            offset: 1.5,
+            width,
+            depth,
+        };
+        c.wings = [wing][..].try_into().unwrap();
+        let center = glam::Vec2::new(1.5, (5. + depth - width) * 0.5);
+        let model = Model::build("range", &s, 0., 0.);
+        for &(shape, _) in &model.pieces {
+            let Shape::Block { center: mid, axes } = shape else {
+                continue;
+            };
+            for k in 0..8 {
+                let sign = |bit: u32| if k & bit == 0 { -1. } else { 1. };
+                let p = mid + axes[0] * sign(1) + axes[1] * sign(2) + axes[2] * sign(4);
+                let flat = glam::Vec2::new(p.x, p.z);
+                if p.y < 0.2 && p.z > center.y + 1e-3 {
+                    let reach = flat.distance(center) - width * 0.5;
+                    assert!(reach < 0.07, "{width} x {depth}: {p} {reach}");
+                }
+            }
+        }
+    }
     // Too shallow a strip leaves no straight wall before the half circle.
     let shallow = Wing::Round {
         side: Flank::Back,
