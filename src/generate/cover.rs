@@ -232,6 +232,7 @@ mod tests {
                 ..world.relief.as_ref().unwrap().plan
             },
             hydrology: world.hydrology.unwrap(),
+            bench: None,
         }
     }
 

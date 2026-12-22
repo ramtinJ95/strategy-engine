@@ -10,6 +10,7 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"View  F8"}
+{"op":"click","label":"Scenes  F9"}
 {"op":"click","label":"Terrace"}
 {"op":"click","label":"bakery"}
 {"op":"key","key":"L"}
@@ -18,6 +19,7 @@
 {"op":"key","key":"F6"}
 {"op":"advance","frames":50}
 {"op":"capture"}
+{"op":"click","label":"Scenes  F9"}
 {"op":"click","label":"Live valley"}
 {"op":"capture"}
 {"op":"advance","frames":3}

@@ -635,7 +635,7 @@ impl BuildingKit {
     /// than `longest` are left out; placement decides which of the others
     /// has room.
     pub(crate) fn grown(&self, plot: &Site, longest: f64, roll: &mut Stream) -> Vec<Site> {
-        let (Some(c), Some(door)) = (plot.construction, plot.door) else {
+        let Some(c) = plot.construction else {
             return Vec::new();
         };
         let sizes = self.wings(c.archetype);
@@ -652,20 +652,82 @@ impl BuildingKit {
             if fits.is_empty() {
                 continue;
             }
-            let &WingSize { plan, width, depth } = fits[roll.pick(fits.len() as u32) as usize];
-            let n = side.normal(door);
-            // The direction a positive offset moves the wing along its wall.
-            let along = DVec2::new(n.y, -n.x);
-            let wall = n.perp().abs().dot(plot.size) as f32;
-            let back = along.dot(-door.normal()) > 0.;
-            let (width, offset) = on_bays(wall, width, side, back);
-            let wing = Wing::new(plan, side, offset, width, depth);
-            let grown = joined(plot, wing, n);
-            if grown.size.max_element() <= longest {
-                out.push(grown);
-            }
+            let size = *fits[roll.pick(fits.len() as u32) as usize];
+            out.extend(winged(plot, size, side).filter(|g| g.size.max_element() <= longest));
         }
         out
+    }
+
+    /// Every body a generated building of this kind can have: each roof,
+    /// plain and with each wing. Heights and finishes are a seed's own roll,
+    /// the first that builds the body and repeats the fewest finishes.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn variants(
+        &self,
+        archetype: Archetype,
+        door: Side,
+    ) -> Result<Vec<(crate::showcase::Variant, Site)>, String> {
+        let b = self.building(archetype);
+        let kind = format!("{archetype:?}");
+        let metres = |[low, high]: [u16; 2]| {
+            let [low, high] = [low, high].map(|cm| f32::from(cm) / 100.);
+            format!("{low:.2}–{high:.2} m")
+        };
+        let mut roofs: Vec<Roof> = Vec::new();
+        for &roof in &b.roofs {
+            if !roofs.contains(&roof) {
+                roofs.push(roof);
+            }
+        }
+        let mut out: Vec<(crate::showcase::Variant, Site)> = Vec::new();
+        for &roof in &roofs {
+            let body = match roofs.len() {
+                1 => kind.clone(),
+                _ => format!("{roof:?} {}", kind.to_lowercase()),
+            };
+            for size in std::iter::once(None).chain(b.wings.iter().map(Some)) {
+                let name = match size {
+                    None => body.clone(),
+                    Some(s) if s.plan == Plan::Round => format!("{body}, {} m round end", s.width),
+                    Some(s) => format!("{body}, {} m wing", s.width),
+                };
+                let used = |finish: Finish| {
+                    let mine = out.iter().filter_map(|(_, s)| s.construction);
+                    mine.filter(|c| c.plaster == finish || c.tile == finish)
+                        .count()
+                };
+                let site = (0..256)
+                    .filter_map(|seed| {
+                        let mut site = Site::new([0.; 2], [5.; 2], Some(door));
+                        self.roll(&mut site, archetype, seed);
+                        site.door_angle = Some(90.);
+                        site.disconnected = true;
+                        let c = site.construction?;
+                        let sides = [Flank::Right, Flank::Left, Flank::Back];
+                        let fits = |s: &Site| crate::validate_site(s).is_ok();
+                        let site = match size {
+                            None => Some(site).filter(fits),
+                            Some(&s) => (sides.into_iter())
+                                .filter(|&f| s.plan == Plan::Joined || f == Flank::Back)
+                                .find_map(|f| winged(&site, s, f).filter(fits)),
+                        }?;
+                        (c.roof == roof).then(|| (used(c.plaster) + used(c.tile), site))
+                    })
+                    .min_by_key(|(repeats, _)| *repeats)
+                    .map(|(_, site)| site)
+                    .ok_or_else(|| format!("no roll builds {name}"))?;
+                let facts = vec![
+                    (
+                        "Footprint",
+                        format!("{:.1} × {:.1} m", site.size.x, site.size.y),
+                    ),
+                    ("Wall height", metres(b.wall_cm)),
+                    ("Roof rise", metres(b.rise_cm)),
+                ];
+                out.push((crate::showcase::Variant { name, facts }, site));
+            }
+        }
+        Ok(out)
     }
 
     /// The rotor every building of this kind carries, if any.
@@ -805,6 +867,19 @@ impl BuildingKit {
         }
         Ok(())
     }
+}
+
+/// `plot` grown by one wing of this size on `side`, on that wall's bays.
+/// None without a door.
+fn winged(plot: &Site, WingSize { plan, width, depth }: WingSize, side: Flank) -> Option<Site> {
+    let door = plot.door?;
+    let n = side.normal(door);
+    // The direction a positive offset moves the wing along its wall.
+    let along = DVec2::new(n.y, -n.x);
+    let wall = n.perp().abs().dot(plot.size) as f32;
+    let back = along.dot(-door.normal()) > 0.;
+    let (width, offset) = on_bays(wall, width, side, back);
+    Some(joined(plot, Wing::new(plan, side, offset, width, depth), n))
 }
 
 /// `site` with `wing` joined outside its body on the wall facing `n`: the

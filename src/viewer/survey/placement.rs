@@ -298,7 +298,13 @@ impl Survey {
                         ui.add_enabled_ui(
                             !self.busy() && (!self.live.preparing() || self.live.roads.checking),
                             |ui| {
-                                if let Some(id) = self.selected.clone() {
+                                let shown = self.selected.as_ref();
+                                let shown = shown.or(self.live.roads.selected.as_ref());
+                                if let Some(id) = shown.cloned()
+                                    && self.exhibit(&id).is_some()
+                                {
+                                    self.kit_card(ui, &id);
+                                } else if let Some(id) = self.selected.clone() {
                                     self.building_controls(ui, &id);
                                 } else if let Some(id) = self.live.roads.selected.clone() {
                                     self.road_card(ui, &id);
@@ -314,9 +320,33 @@ impl Survey {
             .rect
     }
 
+    /// A kit in a comparison: what its registry states, and its roof.
+    fn kit_card(&mut self, ui: &mut Ui, id: &str) {
+        let Some(kit) = self.exhibit(id) else { return };
+        let (name, at) = (kit.name.clone(), kit.name.clone());
+        let facts = kit.facts.clone();
+        self.card_title(ui, name);
+        egui::Grid::new("kit").spacing([18., 6.]).show(ui, |ui| {
+            for (label, value) in facts {
+                ui.colored_label(MUTED, label);
+                ui.colored_label(egui::Color32::WHITE, value);
+                ui.end_row();
+            }
+        });
+        let mut control = None;
+        ui.horizontal(|ui| {
+            if ui.button("Go to").clicked() {
+                control = Some(Control::GoTo { place: at });
+            }
+            control = controls::roof_button(ui, self, id).or(control.take());
+        });
+        if let Some(control) = control {
+            self.control(control);
+        }
+    }
+
     pub(super) fn card_title(&mut self, ui: &mut Ui, title: String) {
         ui.horizontal(|ui| {
-            ui.heading(egui::RichText::new(title).color(egui::Color32::WHITE));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button(CANCEL.label("Dismiss"))
@@ -325,6 +355,11 @@ impl Survey {
                 {
                     self.control(Control::Select { id: None });
                 }
+                // The title has the rest of the row, over two lines if long.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let title = egui::RichText::new(title).heading();
+                    ui.add(egui::Label::new(title.color(egui::Color32::WHITE)).wrap());
+                });
             });
         });
     }
@@ -588,6 +623,13 @@ impl Survey {
         {
             return;
         }
+        if let Some(why) = self.live.locked
+            && (rotate.is_some() || moving || vacate || undo)
+        {
+            self.live.error = Some(why.into());
+            response.ctx.request_repaint();
+            return;
+        }
         let drawing = self.live.roads.draft.is_some() || self.barrier_tool();
         if undo || (back && drawing) {
             if undo {
@@ -719,8 +761,12 @@ impl Survey {
                 return;
             }
             if !clicked && !dragging {
-                self.hovered = id.filter(|id| self.entrances.contains(id) || self.is_barrier(id));
-                if self.hovered.as_ref().is_some_and(|id| self.is_barrier(id)) {
+                self.hovered = id.filter(|id| {
+                    self.entrances.contains(id) || self.is_barrier(id) || self.exhibit(id).is_some()
+                });
+                if (self.hovered.as_ref())
+                    .is_some_and(|id| self.is_barrier(id) || self.exhibit(id).is_some())
+                {
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 } else if self.hovered.as_ref().is_some_and(|id| self.can_move(id)) {
                     response.ctx.set_cursor_icon(egui::CursorIcon::Grab);

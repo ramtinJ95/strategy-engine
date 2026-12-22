@@ -335,6 +335,56 @@ fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
 }
 
 #[test]
+#[ignore = "built-in live valley and kit comparisons; requires a wgpu adapter"]
+fn kit_comparisons_name_every_kit_take_no_edit_and_return_to_the_same_tick() {
+    use crate::viewer::BuiltinScene::{Barriers, Buildings, Crossings, Valley};
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shots = Vec::new();
+    let mut refused = 0;
+    let mut last = None;
+    for line in include_str!("../../../tests/traces/live-scenes.jsonl").lines() {
+        let edit = ["Draw road", "lay_wall"].iter().any(|t| line.contains(t));
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(f.view.editor_error.is_some(), edit, "{line}");
+        refused += usize::from(edit);
+        last = f.view.scene;
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        let scene = f.view.scene.unwrap();
+        let tick = f.traffic.map(|t| t.tick);
+        let target = f.view.camera.unwrap().target;
+        let crate::viewer::Mode::Survey(s) = &driver.viewer.mode else {
+            panic!("a comparison is a live view")
+        };
+        let pins = s.pinned().count();
+        shots.push((scene, tick, pins, still(&mut driver), target));
+    }
+    assert_eq!(refused, 2);
+    let [left, noon, dusk, walls, crossings, back, later] = &shots[..] else {
+        panic!("{} captures", shots.len())
+    };
+    for (shot, scene, least) in [
+        (noon, Buildings, crate::Archetype::ALL.len()),
+        (dusk, Buildings, crate::Archetype::ALL.len()),
+        (walls, Barriers, crate::barrier::kit_names().count()),
+        (crossings, Crossings, crate::DeckPlan::variants().count()),
+    ] {
+        assert_eq!((shot.0, shot.1), (scene, None));
+        assert!(shot.2 >= least, "{scene:?} names {} kits", shot.2);
+    }
+    assert!(noon.3 != dusk.3, "dusk changed nothing");
+    assert_eq!((left.0, back.0), (Valley, Valley));
+    assert_eq!(
+        left.4, back.4,
+        "the valley's camera moved while it was parked"
+    );
+    assert_eq!(last, Some(Valley), "the Terrace's typed menu leads back");
+    assert!(back.1.is_some() && back.1 >= left.1 && back.1 <= left.1.map(|t| t + 60));
+    assert!(later.1 > back.1, "the delivery did not carry on");
+}
+
+#[test]
 #[ignore = "built-in live valley and parked terrace; requires a wgpu adapter"]
 fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
     use crate::viewer::BuiltinScene::{Terrace, Valley};
@@ -1829,7 +1879,7 @@ fn survey_river_matches_resident_at_spring_seam_corner_and_pass() {
 }
 
 fn check_relayout(driver: &mut Driver) {
-    use super::{Mode, egui};
+    use super::egui;
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -1853,7 +1903,7 @@ fn check_relayout(driver: &mut Driver) {
     });
     assert_eq!(passes, 2);
     assert_eq!(driver.viewer.stats.draw_calls, draws);
-    let Mode::Survey(s) = &driver.viewer.mode else {
+    let crate::viewer::Mode::Survey(s) = &driver.viewer.mode else {
         unreachable!()
     };
     assert!(!s.ready());
@@ -1861,7 +1911,7 @@ fn check_relayout(driver: &mut Driver) {
         ui.set_max_width(920.);
         driver.viewer.show(ui).unwrap();
     });
-    let Mode::Survey(s) = &driver.viewer.mode else {
+    let crate::viewer::Mode::Survey(s) = &driver.viewer.mode else {
         unreachable!()
     };
     assert_eq!(s.displayed.unwrap().size, [920, 582]);
@@ -1998,7 +2048,7 @@ fn benchmark_survey() {
             driver.advance(1).unwrap();
             drain(&driver.viewer);
             times.push(t.elapsed());
-            let Mode::Survey(s) = &driver.viewer.mode else {
+            let crate::viewer::Mode::Survey(s) = &driver.viewer.mode else {
                 unreachable!()
             };
             let status = s.status.as_ref().unwrap();
@@ -2147,10 +2197,12 @@ fn the_cached_sky_map_matches_a_redrawn_one_capture_for_capture() {
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"View  F8"}
+{"op":"click","label":"Scenes  F9"}
 {"op":"click","label":"Terrace"}
 {"op":"capture"}
 {"op":"click","label":"Close gate: watch-gate1"}
 {"op":"capture"}
+{"op":"click","label":"Scenes  F9"}
 {"op":"click","label":"Live valley"}
 {"op":"settle"}
 {"op":"capture"}"#;

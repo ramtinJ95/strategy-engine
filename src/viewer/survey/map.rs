@@ -11,6 +11,8 @@ use glam::{DVec2, Vec2};
 
 pub(super) const WHOLE: &str = "Whole valley";
 pub(super) const SETTLEMENT: &str = "Settlement";
+/// A comparison's one view of its own.
+const EVERY: &str = "Every kit";
 /// The widest map and the list beside it, in points.
 const SIDE: f32 = 320.;
 const LIST: f32 = 128.;
@@ -104,6 +106,19 @@ impl Place {
 impl Survey {
     /// Every named building, gate, bridge and stair, minor buildings last.
     pub(super) fn places(&self) -> Vec<Place> {
+        if !self.kits.is_empty() {
+            let place = |kit: &crate::showcase::Exhibit| Place {
+                name: kit.name.clone(),
+                at: kit.at.as_vec2(),
+                span: 14. + 1.4 * kit.size.max_element() as f32,
+                thing: match self.live.roads.lines.contains_key(&kit.id) {
+                    true => Thing::Road(kit.id.clone()),
+                    false => Thing::Site(kit.id.clone()),
+                },
+                sign: None,
+            };
+            return self.kits.iter().map(place).collect();
+        }
         let buildings = self.live.buildings().map(|(id, at)| (id, at, 32.));
         let gates = self.live.gates().map(|(id, at)| (id, at, 40.));
         let mut places: Vec<_> = (buildings.chain(gates))
@@ -267,6 +282,11 @@ impl Survey {
     /// The ground that makes this valley: its river, roads and places.
     /// Bare land has none and shows its whole side.
     pub(super) fn extent(&self) -> [Vec2; 2] {
+        let kits = (self.kits.iter())
+            .map(|kit| [-0.5, 0.5].map(|side| (kit.at + kit.size * side).as_vec2()));
+        if let Some([min, max]) = kits.reduce(|[a, b], [c, d]| [a.min(c), b.max(d)]) {
+            return [min - 2., max + 2.];
+        }
         let half = 0.5 * self.live.cache.side() as f32;
         let river = self.live.cache.overview().river.into_iter().flatten();
         let roads = self.live.roads.lines.values().flat_map(|r| r.iter());
@@ -288,6 +308,7 @@ impl Survey {
     pub(super) fn visit(&mut self, name: &str) -> Result<(), String> {
         match name {
             SETTLEMENT => return self.home(),
+            EVERY if !self.kits.is_empty() => return self.home(),
             WHOLE => {
                 let extent = self.extent();
                 self.navigation.frame(extent);
@@ -315,10 +336,15 @@ impl Survey {
                 .max_height(side)
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
-                        let views = [WHOLE, SETTLEMENT].map(str::to_owned);
+                        let views: &[&str] = match self.kits.is_empty() {
+                            true => &[WHOLE, SETTLEMENT],
+                            false => &[EVERY],
+                        };
+                        let first = views.len();
+                        let views = views.iter().map(|name| (*name).to_owned());
                         let places = self.places().into_iter().map(|p| p.name);
-                        for (i, name) in views.into_iter().chain(places).enumerate() {
-                            if i == 2 {
+                        for (i, name) in views.chain(places).enumerate() {
+                            if i == first {
                                 ui.separator();
                             }
                             let size = egui::vec2(LIST - 10., 32.);

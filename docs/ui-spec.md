@@ -81,7 +81,7 @@ Target clicks are as in v1: place 2, move 1 drag, refit door 3, vacate 2 (+undo)
 ## 6. For the owner to decide
 
 - **World-editor mode:** take land and river editing out of play into its own mode (Cities: Skylines style). This proposal recommends it, but it is a product call.
-- **Scenes menu:** move the Terrace from a top-level toggle into a Scenes menu. Also recommended, also the owner's call.
+- **Scenes menu:** the Terrace has moved from a top-level toggle into a Scenes menu (F9, or View → Scenes), beside the kit comparisons. Built as recommended here; the owner has not ruled on it yet, and it is one menu over one typed `scene` command.
 
 ## Where following a principle would make this UI worse
 

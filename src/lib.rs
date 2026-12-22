@@ -19,6 +19,8 @@ pub mod regions;
 mod render;
 mod routes;
 pub mod scenario;
+#[cfg(feature = "viewer")]
+mod showcase;
 mod spatial;
 mod terrain;
 #[cfg(test)]
@@ -102,9 +104,13 @@ pub enum Command {
         stroke: terrain::Stroke,
     },
     /// Validate new relief and drainage together, without fitting either intermediate river.
+    /// A bench cuts level parcels into the new land; without one the bench
+    /// already there stays.
     Terrain {
         relief: Relief,
         hydrology: Hydrology,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bench: Option<Bench>,
     },
     /// Slide the terrace flight along its edge to this x coordinate.
     MoveStairs {
@@ -1894,8 +1900,19 @@ impl Session {
             Command::Relief { plan } => {
                 world.stage(false, |next| next.set_terrain(plan, next.hydrology))?;
             }
-            Command::Terrain { relief, hydrology } => {
-                world.stage(false, |next| next.set_terrain(relief, Some(hydrology)))?;
+            Command::Terrain {
+                relief,
+                hydrology,
+                bench,
+            } => {
+                world.stage(false, |next| match bench {
+                    None => next.set_terrain(relief, Some(hydrology)),
+                    Some(_) => {
+                        let fills = next.relief.as_ref().map(|f| f.fills.clone());
+                        let fills = fills.unwrap_or_default();
+                        next.set_terrain_with_fills(relief, Some(hydrology), fills, bench)
+                    }
+                })?;
             }
             // `apply` turns a stroke into the hydrology edit it makes.
             Command::Paint { .. } => return Err("paint is applied as a hydrology edit".into()),
