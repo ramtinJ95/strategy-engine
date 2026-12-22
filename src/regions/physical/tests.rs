@@ -1339,9 +1339,12 @@ fn generated_wings_keep_their_doors_and_stream_like_resident() {
         recipe.wings = 2;
     });
     let winged = pkg.resident().world;
-    let plain = Package::with(RIVER, |recipe| recipe.homes = 4)
-        .resident()
-        .world;
+    let plain = Package::with(RIVER, |recipe| {
+        recipe.homes = 4;
+        recipe.wings = 0;
+    })
+    .resident()
+    .world;
     let grown: Vec<_> = (winged.sites.iter())
         .filter(|(_, s)| s.construction.is_some_and(|c| !c.wings.is_empty()))
         .collect();

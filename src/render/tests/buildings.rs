@@ -160,7 +160,7 @@ fn bakery_instances_keep_the_silhouette_and_cutaway_shadow() {
 
 #[test]
 fn turned_store_keeps_its_loading_canopy_when_the_roof_is_lifted() {
-    let mut store = load("river").sites["plot1"].plan.clone();
+    let mut store = load("river").sites["plot1"].plan.body().into_owned();
     assert!(store.loading_bay());
     store.center = glam::DVec2::ZERO;
     store.door = Some(crate::Side::South);
