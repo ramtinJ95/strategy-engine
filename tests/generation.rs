@@ -22,6 +22,16 @@ fn riverside_plan_reopens_with_a_working_grain_route() {
             .count()
             >= 2
     );
+    // Two crenellated stone towers flank the gate; a timber palisade with
+    // its own watchtower stands on the graded frontage beside them.
+    let towers = |kit: &str| {
+        plots
+            .values()
+            .filter(|p| p["barrier"]["kit"] == kit && p["barrier"]["piece"] == "tower")
+            .count()
+    };
+    assert_eq!(towers("stone"), 2);
+    assert!(towers("palisade") >= 1);
     let mut s = Session::default();
     send(&mut s, json!({"op":"map","plan":plan}));
     let gate = |action| json!({"op":"gate_closure","id":"watch-gate1","action":action});
@@ -43,6 +53,18 @@ fn riverside_plan_reopens_with_a_working_grain_route() {
     );
     s.execute(Command::Step { ticks: 2400 }).unwrap();
     assert_eq!(s.traffic().unwrap().census().supply.unwrap().delivered, 1);
+}
+
+#[test]
+fn a_dry_pass_keeps_its_settlement_and_leaves_out_walls_its_ground_refuses() {
+    let mut scene: Value = serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap();
+    // This seed's river has no calm bench, so the street keeps the pass.
+    scene["recipe"]["seed"] = json!(74);
+    let plan = send(&mut Session::default(), scene)["plan"].take();
+    assert!(plan["bench"].is_null());
+    let plots = plan["sites"].as_object().unwrap();
+    assert!(plots.contains_key("watch-gate1"));
+    assert!(!plots.values().any(|p| p["barrier"]["kit"] == "palisade"));
 }
 
 #[cfg(not(debug_assertions))]
