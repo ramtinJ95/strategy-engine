@@ -876,8 +876,9 @@ fn check_bound(
                         let hidden = cut
                             .and_then(|id| parts.roofs.get(id))
                             .map_or(&[][..], Vec::as_slice);
+                        let all = super::super::Content::All;
                         r.parts
-                            .draws(parts, Some(matrix), hidden, |_, _, _| kit += 1);
+                            .draws(parts, Some(matrix), hidden, all, |_, _, _| kit += 1);
                     }
                 }
                 [n, kit]

@@ -2424,7 +2424,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     let atlas = json!({"width":64,"height":64,"layers":26,"mip_count":7,"format":"Rgba8Unorm","estimated_resident_bytes":atlas_bytes});
     let bytes = 320 * 224 * 36
         + 2048 * 2048 * 4
-        + 1024 * 1024 * 4 // top-down sky depth
+        + 2 * 1024 * 1024 * 4 // top-down sky depth and its still copy
         + 4 * 16
         + 6 * 4
         + 2 * 192 // camera and sky frames
@@ -2441,7 +2441,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[0]["stats"],
         json!({
             "draw_calls":2,"triangles":4,"scene_vertex_bytes":64,"scene_index_bytes":24,
-            "bind_group_sets":2,"passes":3,"atlas":atlas,
+            "bind_group_sets":2,"passes":4,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":2*192,"estimated_renderer_bytes":bytes,
@@ -2452,7 +2452,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[2]["stats"],
         json!({
             "draw_calls":4,"triangles":532,"scene_vertex_bytes":64,"scene_index_bytes":24,
-            "bind_group_sets":4,"passes":3,"atlas":atlas,
+            "bind_group_sets":4,"passes":4,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":2*192+32,"estimated_renderer_bytes":bytes,

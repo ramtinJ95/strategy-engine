@@ -1263,3 +1263,80 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     assert_eq!(rain(10)[..2], [40., 100.]);
     assert!(rain(10)[2] < 100. && river(10) < river(9));
 }
+
+#[test]
+#[ignore = "cached sky map against a redrawn one through every edit; requires a wgpu adapter"]
+fn the_cached_sky_map_matches_a_redrawn_one_capture_for_capture() {
+    // Zoom across quarter-octave steps, switch scene, close a gate and
+    // come back: every input of the still map's key changes somewhere.
+    const STEPS: &str = r#"{"op":"settle"}
+{"op":"capture"}
+{"op":"scroll","at":[700,370],"delta":-60}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"scroll","at":[700,370],"delta":-60}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"scroll","at":[700,370],"delta":120}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Terrace"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Close gate: watch-gate1"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Live valley"}
+{"op":"settle"}
+{"op":"capture"}"#;
+    // Streaming over a seam with load and evict, a move, refits, a place
+    // and walkers passing wall feet; a valley preview and commit.
+    let cases = [
+        ("steps", STEPS),
+        (
+            "move",
+            include_str!("../../../tests/traces/streamed-move.jsonl"),
+        ),
+        (
+            "plots",
+            include_str!("../../../tests/traces/streamed-plots.jsonl"),
+        ),
+        (
+            "valley",
+            include_str!("../../../tests/traces/valley-preview.jsonl"),
+        ),
+    ];
+    for (name, trace) in cases {
+        let [cached, redrawn] = [false, true].map(|uncached| {
+            let (mut driver, path) = match name {
+                "steps" => (Driver::at_rate(None, 10).unwrap(), None),
+                "valley" => {
+                    let river = std::path::Path::new("scenes/river.jsonl");
+                    (Driver::new(Some(river)).unwrap(), None)
+                }
+                _ => {
+                    let (driver, _, path) = live_river(&format!("sky-{name}-{uncached}"), 10);
+                    (driver, Some(path))
+                }
+            };
+            driver.viewer.renderer.uncached_sky = uncached;
+            let shots: Vec<_> = trace
+                .lines()
+                .filter_map(|line| {
+                    let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+                    frame.view.png_base64
+                })
+                .collect();
+            drop(driver);
+            if let Some(path) = path {
+                std::fs::remove_file(path).unwrap();
+            }
+            shots
+        });
+        assert!(!cached.is_empty(), "{name}");
+        assert_eq!(cached.len(), redrawn.len(), "{name}");
+        for (i, (a, b)) in cached.iter().zip(&redrawn).enumerate() {
+            assert!(a == b, "{name}: capture {} differs", i + 1);
+        }
+    }
+}

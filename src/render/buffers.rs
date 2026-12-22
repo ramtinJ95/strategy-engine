@@ -37,8 +37,17 @@ pub(crate) struct Page {
     /// pass after every solid surface. Empty without water.
     pub(super) water_run: Range<u32>,
     pub(super) kind: Kind,
+    /// Unique in this process. A page never changes after upload, so a
+    /// different list of serials is a different resident scene.
+    pub(super) serial: u64,
     #[cfg(any(test, feature = "viewer"))]
     water: Water,
+}
+
+fn next_serial() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// What the page's water shows of the solved flow.
@@ -133,6 +142,9 @@ pub(super) struct PartBatch {
     /// The placements on rotors, which a rebuilt page carries each
     /// rotor's phase from.
     pub turning: Vec<super::mesh::Placed>,
+    /// Sorted indices of the instances that turn now: their pose
+    /// follows the clock, so a cached depth map can't hold them.
+    pub moving: Vec<u32>,
 }
 
 // Placements are grouped by part and sites arrive in cell order, so
@@ -1048,6 +1060,7 @@ impl Renderer {
         super::submitted_bytes(contents.len());
         Ok(Page {
             blocks: None,
+            serial: next_serial(),
             vertices: self
                 .device
                 .create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -1131,6 +1144,10 @@ impl Renderer {
                             .map(|(_, t)| *t)
                             .filter(super::mesh::Placed::turns)
                             .collect(),
+                        moving: (0..)
+                            .zip(&placed)
+                            .filter_map(|(i, t)| t.moves().then_some(i))
+                            .collect(),
                     }
                 }),
                 chunks: mesh.blocks.chunks,
@@ -1154,6 +1171,7 @@ impl Renderer {
         Ok(Page {
             blocks,
             vertices,
+            serial: next_serial(),
             #[cfg(any(test, feature = "viewer"))]
             water,
             count: mesh.indices.len() as u32,
