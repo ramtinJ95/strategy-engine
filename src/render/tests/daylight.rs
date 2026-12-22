@@ -234,7 +234,8 @@ fn sky_pass_dims_the_foot_of_a_wall_and_leaves_the_open_alone() {
         size: [320, 200],
         span: 20.,
         tilt: Some(45.),
-        yaw: -45.,
+        // Look at the east face: the noon sun stands west.
+        yaw: 90.,
         target_y: 0.,
         ..Camera::default()
     }
@@ -243,10 +244,10 @@ fn sky_pass_dims_the_foot_of_a_wall_and_leaves_the_open_alone() {
     let mut r = Renderer::new().unwrap();
     let target = r.target(cam.size);
     let g = r.upload(&world, None).unwrap();
-    // The sunlit side, so both points take the same direct light.
+    // The shaded side, where the sky is most of the light.
     let out = [Vec3::NEG_X, Vec3::X, Vec3::Z, Vec3::NEG_Z]
         .into_iter()
-        .max_by(|a, b| a.dot(camera::SUN).total_cmp(&b.dot(camera::SUN)))
+        .min_by(|a, b| a.dot(camera::SUN).total_cmp(&b.dot(camera::SUN)))
         .unwrap();
     let points = [out * 3.4, out * 6.5];
     let mut red = [[0; 2]; 2];

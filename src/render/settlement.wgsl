@@ -646,7 +646,8 @@ fn shadow_visibility(uv: vec2f, depth: f32, n: vec3f, sun_dir: vec3f) -> f32 {
 // sin²(e) of a level face's sky that way. Directions weigh by how much the
 // face looks along them, so a wall ignores the building behind it. The map
 // is a height field: it cannot see under an eave or through a crown, so it
-// never hides more than three quarters of the sky. Beyond the mapped square
+// never hides more than half the sky, and a room seen through a cutaway
+// stays legible under its roof. Beyond the mapped square
 // the sky is open, faded over its outer rim, and the term fades out where a
 // texel grows too coarse to resolve a pace. Only the sky dims; light the
 // ground bounces up arrives from below.
@@ -685,7 +686,7 @@ fn sky_visibility(p: vec3f, n: vec3f) -> f32 {
         hidden += w * s * s;
         total += w;
     }
-    return 1. - 0.75 * strength * hidden / total;
+    return 1. - 0.5 * strength * hidden / total;
 }
 
 // Light reflected up from the ground, for every surface the engine draws.

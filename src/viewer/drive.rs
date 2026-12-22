@@ -1311,7 +1311,7 @@ fn daylight_changes_the_paused_image_once() {
         driver.paint(vec![button(false)]).unwrap();
         let stats = driver.viewer.stats;
         assert!(stats.draw_calls > 0);
-        assert_eq!(stats.dynamic_upload_bytes, 192 + 32);
+        assert_eq!(stats.dynamic_upload_bytes, 2 * 192 + 32);
         assert_eq!(
             stats.estimated_renderer_bytes,
             initial.estimated_renderer_bytes
@@ -1494,7 +1494,7 @@ fn daylight_progression_follows_accepted_ticks_not_paints() {
             assert_eq!(serde_json::to_value(stats.last_upload).unwrap(), upload);
             if tick > (frame - 1) * 60 / hz {
                 assert!(stats.draw_calls > 0);
-                assert_eq!(stats.dynamic_upload_bytes, 192 + 32);
+                assert_eq!(stats.dynamic_upload_bytes, 2 * 192 + 32);
                 draws += 1;
             } else {
                 assert_eq!((stats.draw_calls, stats.dynamic_upload_bytes), (0, 0));
@@ -1545,7 +1545,8 @@ fn daylight_progression_redraws_only_the_changed_light_between_departures() {
     .unwrap();
     // At tick 690 one walker arrived. No more departures until tick
     // 3600. The minute rolls over at 692, not at every phase change.
-    for (tick, minute, bytes) in [(691, 772, 0), (692, 773, 192), (693, 773, 0)] {
+    // A redraw uploads the camera's and the sky pass's 192-byte frames.
+    for (tick, minute, bytes) in [(691, 772, 0), (692, 773, 2 * 192), (693, 773, 0)] {
         let f = d.frame(Action::Advance { frames: 1 }).unwrap();
         let c = f.traffic.unwrap().census();
         assert_eq!((c.tick, c.on_road), (tick, 0));
@@ -2051,7 +2052,10 @@ fn measure(
             expected.contains(&visible),
             "{visible} visible, expected {expected:?}"
         );
-        assert_eq!(driver.viewer.stats.dynamic_upload_bytes, 192 + visible * 32);
+        assert_eq!(
+            driver.viewer.stats.dynamic_upload_bytes,
+            2 * 192 + visible * 32
+        );
     }
     let report = |mut samples: Vec<Duration>| {
         samples.sort_unstable();

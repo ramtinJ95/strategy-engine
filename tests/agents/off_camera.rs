@@ -153,7 +153,7 @@ fn compare(scene: &str, home: &str, start: u64, expected: &[Value]) {
                         redrew_motion |= walkers > 0
                             && c["tick"] != prev["census"]["tick"]
                             && c["on_road"] == prev["census"]["on_road"];
-                        192 + 32 * walkers
+                        2 * 192 + 32 * walkers
                     };
                     assert_eq!(
                         f["stats"]["dynamic_upload_bytes"], bytes,

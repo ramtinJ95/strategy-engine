@@ -437,7 +437,7 @@ fn captures_show_replayable_daylight_without_advancing_a_trial() {
         ] {
             assert_eq!(r[1]["stats"][key], r[i]["stats"][key]);
         }
-        assert_eq!(r[i]["stats"]["dynamic_upload_bytes"], 192 + 32);
+        assert_eq!(r[i]["stats"]["dynamic_upload_bytes"], 2 * 192 + 32);
     }
 }
 
@@ -1760,7 +1760,7 @@ mod drive {
         assert_eq!(agents.len(), 50);
         assert!(agents.iter().all(|a| a["position"].is_array()));
         assert_eq!(mid["stats"]["draw_calls"], 8);
-        assert_eq!(mid["stats"]["dynamic_upload_bytes"], 192 + 50 * 32);
+        assert_eq!(mid["stats"]["dynamic_upload_bytes"], 2 * 192 + 50 * 32);
         let end = f.last().unwrap();
         assert_eq!(end["traffic"]["arrived"], 50);
         assert_eq!(end["traffic"]["status"], "complete");
@@ -2058,7 +2058,7 @@ mod drive {
             &json!({"at_source":11,"carried":1,"delivered":0})
         );
         assert_eq!(f[4]["stats"]["draw_calls"], 10);
-        assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 192 + 12 * 32);
+        assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 2 * 192 + 12 * 32);
         let crossing = decode_png(&f[4], [1160, 740]);
         let red = (321..431)
             .flat_map(|y| (630..704).map(move |x| (y * 1160 + x) * 4))
