@@ -157,10 +157,11 @@ impl Land<'_> {
         painter.add(mesh);
         let label = format!("{}  {min:.2} – {max:.2} {}", row.1, row.2);
         let font = egui::FontId::proportional(14.);
-        let corner = rect.left_bottom() + egui::vec2(20., -16.);
+        // Bottom right, clear of each scene's own badges.
+        let corner = rect.right_bottom() + egui::vec2(-20., -16.);
         painter.text(
             corner,
-            egui::Align2::LEFT_BOTTOM,
+            egui::Align2::RIGHT_BOTTOM,
             label,
             font,
             egui::Color32::WHITE,
