@@ -540,6 +540,12 @@ fn streaks(q: vec2f, along: vec2f) -> f32 {
     return sum * 0.2;
 }
 
+// The depth swatch the surface is drawn over; with the water surface
+// effect off, it is all that remains. Swatches are sRGB, like vertex paint.
+fn still_water(shade: f32) -> vec3f {
+    return mix(vec3f(0.40, 0.52, 0.46), vec3f(0.23, 0.38, 0.39), shade);
+}
+
 // Two layers carry the painted water finish and the streaks downstream at
 // the solved surface velocity, each restarting half a cycle apart and
 // faded out at its restart. Everything that moves samples continuous
@@ -548,8 +554,6 @@ fn streaks(q: vec2f, along: vec2f) -> f32 {
 // Where the solver says still, nothing depends on the clock.
 fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Water {
     // Swatches are sRGB, like vertex paint.
-    const WATER_SHALLOW = vec3f(0.40, 0.52, 0.46);
-    const WATER_DEEP = vec3f(0.23, 0.38, 0.39);
     const WATER_CREST = vec3f(0.86, 0.83, 0.72);
     const WATER_SHEEN = vec3f(0.66, 0.71, 0.69);
     const CREST_STRENGTH = 0.62;
@@ -582,7 +586,7 @@ fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Wate
     }
     // Streak contrast collapses with the blend; restore its spread.
     streak = 0.5 + (streak - 0.5) * (1. + 0.6 * (1. - abs(2. * weight - 1.)));
-    var rgb = mix(WATER_SHALLOW, WATER_DEEP, shade);
+    var rgb = still_water(shade);
     rgb *= mix(vec3f(1.), tint.rgb * (255. / 128.), 0.3 + 0.7 * agitation);
     let near = 1. - smoothstep(0.2, 0.7, footprint);
     let crest = smoothstep(0.55, 0.8, streak) * agitation * near;
@@ -699,10 +703,13 @@ fn tone_map(rgb: vec3f) -> vec3f {
         }
     } else if material == WATER {
         // Water surface: ripples, current streaks and foam.
+        // The vertex paint carries current and depth, not colour.
         if effect(4u) {
             let surface = water(p, s.current, s.pigment.b, footprint, n);
             rgb = surface.rgb;
             normal = surface.normal;
+        } else {
+            rgb = still_water(s.pigment.b);
         }
     } else if material != PLAIN && painted {
         var m: Mapping;
