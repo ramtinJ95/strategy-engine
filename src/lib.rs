@@ -532,18 +532,25 @@ impl Site {
                 .is_some_and(|b| b.piece == Piece::Tower && b.top() == Top::Crenellated)
     }
 
-    /// The main body of a building with a back wing: the parcel less the
-    /// strip behind it that the wing stands on. The front, and so the door,
-    /// stays where the parcel puts it. Otherwise the parcel itself.
+    /// The main body of a building with wings: the parcel less the strip
+    /// each wing stands on, without the wings. The front stays on the
+    /// parcel's front; a side wing moves the door along it. Everything
+    /// that finds the door reads it here. Otherwise the parcel itself.
     pub(crate) fn body(&self) -> std::borrow::Cow<'_, Site> {
-        let (Some(door), Some(wing)) = (self.door, self.construction.and_then(|c| c.wing)) else {
+        let wings = self.construction.map(|c| c.wings).unwrap_or_default();
+        let Some(door) = self.door.filter(|_| !wings.is_empty()) else {
             return std::borrow::Cow::Borrowed(self);
         };
-        let strip = f64::from(wing.depth());
-        let front = door.normal();
         let mut body = self.clone();
-        body.center += front * (strip * 0.5);
-        body.size -= front.abs() * strip;
+        for wing in wings.iter() {
+            let strip = f64::from(wing.depth());
+            let out = wing.side().normal(door);
+            body.center -= out * (strip * 0.5);
+            body.size -= out.abs() * strip;
+        }
+        if let Some(c) = body.construction.as_mut() {
+            c.wings = Default::default();
+        }
         std::borrow::Cow::Owned(body)
     }
 

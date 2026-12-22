@@ -3,7 +3,7 @@
 {"op":"site","id":"mill","center":[9,-4],"size":[6,7],"door":"west","wall_height":4.3,"roof_rise":2.5,"construction":{"archetype":"watermill","roof":"gable","front_bay":"window","side_bay":"slit","plaster":"lime","tile":"tile"}}
 {"op":"site","id":"store","center":[-14.75,-2],"size":[5.5,5],"door":"south","wall_height":4.05,"roof_rise":1.75,"landmark":"lantern","construction":{"archetype":"store","roof":"hip","front_bay":"loading","side_bay":"slit","plaster":"sage","tile":"slate"}}
 {"op":"site","id":"fountain","center":[-6,2],"size":[4,4]}
-{"op":"site","id":"range","center":[-4,16],"size":[8,9],"door":"north","wall_height":4.5,"roof_rise":1.6,"construction":{"archetype":"house","roof":"gable","front_bay":"window","side_bay":"window","plaster":"lime","tile":"clay","wing":{"plan":"joined","offset":1.5,"width":4,"depth":4}}}
+{"op":"site","id":"range","center":[-5.5,16],"size":[11,9],"door":"north","wall_height":4.5,"roof_rise":1.6,"construction":{"archetype":"house","roof":"gable","front_bay":"window","side_bay":"window","plaster":"lime","tile":"clay","wings":[{"plan":"joined","side":"back","offset":1.5,"width":4,"depth":4},{"plan":"joined","side":"left","offset":0,"width":3,"depth":3}]}}
 {"op":"wall","id":"watch","points":[[6,4],[18,4],[18,-8]],"openings":[[14,4]]}
 {"op":"inspect"}
 {"op":"preview"}
