@@ -15,6 +15,8 @@ struct Scene {
     exposure: f32,
     // A set bit turns off one row of render::effects::EFFECTS.
     effects_off: u32,
+    // Metres from the world origin to the land's edge, or zero for none.
+    land: f32,
     // Lowest ground, mist height, mist and haze extinction per metre.
     air: vec4f,
     // Light the air scatters toward the eye; clip depth of the camera target.
@@ -724,8 +726,9 @@ fn ground_bounce(key: Light, normal: vec3f, sun_dir: vec3f) -> vec3f {
 // Air between a surface and the orthographic eye, far above and behind
 // the view. Mist thins exponentially with height above the lowest ground,
 // so its optical depth along the slanted ray is closed-form; haze grows
-// with view depth behind the camera target. Every surface, water included,
-// fades toward the same scattered light.
+// with view depth behind the camera target. Past the land's edge there is
+// nothing to see, so the air closes over the ground that fills the view.
+// Every surface, water included, fades toward the same scattered light.
 fn through_air(p: vec3f, lit: vec3f) -> vec3f {
     let air = scene.air;
     let depth_row = transpose(scene.view.columns)[2].xyz;
@@ -735,7 +738,14 @@ fn through_air(p: vec3f, lit: vec3f) -> vec3f {
     let above = max(0., p.y - air.x);
     let mist = air.z * air.y / rise * exp(-above / max(air.y, 1e-3));
     let behind = max(0., (clip(scene.view, p).z - scene.scatter.w) / depth_per_m);
-    return mix(scene.scatter.rgb, lit, exp(-(mist + air.w * behind)));
+    var clear = exp(-(mist + air.w * behind));
+    if scene.land > 0. {
+        let at = abs(p.xz + scene.origin);
+        // Rounded, so the haze gathers around the land and not in a square.
+        let past = length(max(at - scene.land + 40., vec2f(0.))) - 40.;
+        clear *= 1. - 0.78 * smoothstep(-6., 80., past);
+    }
+    return mix(scene.scatter.rgb, lit, clear);
 }
 
 // Leave the painted palette alone until the brightest channel approaches

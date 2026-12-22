@@ -2,9 +2,12 @@
 //! player can go by name. Places are read off the live layout, so an edit
 //! or another valley lists what stands there now.
 use super::{INK, Rect, Survey, Ui, controls::Stage, egui};
-use crate::viewer::hud::SMALL;
+use crate::{
+    traffic::{State, TrafficStatus},
+    viewer::{hud::SMALL, navigation::Over},
+};
 use egui::Color32;
-use glam::Vec2;
+use glam::{DVec2, Vec2};
 
 pub(super) const WHOLE: &str = "Whole valley";
 pub(super) const SETTLEMENT: &str = "Settlement";
@@ -12,9 +15,9 @@ pub(super) const SETTLEMENT: &str = "Settlement";
 const SIDE: f32 = 320.;
 const LIST: f32 = 128.;
 const GAP: f32 = 12.;
-const ROAD: Color32 = Color32::from_rgb(232, 206, 158);
+pub(super) const ROAD: Color32 = Color32::from_rgb(232, 206, 158);
 /// A name under the pointer.
-const UNDER: Color32 = Color32::from_rgb(32, 99, 90);
+pub(super) const UNDER: Color32 = Color32::from_rgb(32, 99, 90);
 
 /// The panel's width in a scene this wide: the whole map, or as much of it
 /// as leaves the selection card its place.
@@ -26,25 +29,81 @@ pub(super) fn width(scene: f32) -> f32 {
 /// Where a place shows on the map, what clicking it does, and its name.
 pub(super) type Mark = (Rect, String, String);
 
+/// What stands at a place, for the controls that select it.
+pub(super) enum Thing {
+    Site(String),
+    Road(String),
+    Ground,
+}
+
+/// Why nothing passes or gets done at a place, as the engine reports it.
+pub(super) enum Sign {
+    Closed,
+    /// Work waits here for this good.
+    Short(String),
+    Blocked,
+}
+
 /// Somewhere to go: its player name and the view that shows it.
 pub(super) struct Place {
     pub name: String,
     pub at: Vec2,
     /// Metres of ground the view of it spans.
     pub span: f32,
+    pub thing: Thing,
+    pub sign: Option<Sign>,
+}
+
+/// Half the side of a square around each point that meets no other's, at
+/// most `most`.
+pub(super) fn apart(points: &[egui::Pos2], most: f32) -> Vec<f32> {
+    let gap = |i: usize, j: usize| {
+        let d = (points[i] - points[j]).abs();
+        0.5 * d.x.max(d.y)
+    };
+    (0..points.len())
+        .map(|i| {
+            let others = (0..points.len()).filter(|&j| j != i);
+            others.map(|j| gap(i, j)).fold(most, f32::min)
+        })
+        .collect()
+}
+
+/// The point halfway along a line.
+fn halfway(line: &[DVec2]) -> Option<DVec2> {
+    let length = |e: &[DVec2]| e[0].distance(e[1]);
+    let mut left = 0.5 * line.windows(2).map(length).sum::<f64>();
+    for edge in line.windows(2) {
+        let long = length(edge);
+        if left <= long && long > 0. {
+            return Some(edge[0].lerp(edge[1], left / long));
+        }
+        left -= long;
+    }
+    line.last().copied()
 }
 
 impl Place {
-    /// One of several of its kind, as House 3.
-    fn numbered(&self) -> bool {
-        self.name.ends_with(|c: char| c.is_ascii_digit())
+    /// One of several buildings of its kind, as House 3. These give way
+    /// where there is no room for all. A crossing never does.
+    pub fn minor(&self) -> bool {
+        matches!(self.thing, Thing::Site(_)) && self.name.ends_with(|c: char| c.is_ascii_digit())
+    }
+
+    /// The name and what is wrong there.
+    pub fn label(&self) -> String {
+        match &self.sign {
+            None => self.name.clone(),
+            Some(Sign::Closed) => format!("{} · closed", self.name),
+            Some(Sign::Blocked) => format!("{} · blocked", self.name),
+            Some(Sign::Short(good)) => format!("{} · needs {good}", self.name),
+        }
     }
 }
 
 impl Survey {
-    /// Every named building, gate, bridge and stair, one-of-a-kind places first.
+    /// Every named building, gate, bridge and stair, minor buildings last.
     pub(super) fn places(&self) -> Vec<Place> {
-        let cache = &self.live.cache;
         let buildings = self.live.buildings().map(|(id, at)| (id, at, 32.));
         let gates = self.live.gates().map(|(id, at)| (id, at, 40.));
         let mut places: Vec<_> = (buildings.chain(gates))
@@ -52,22 +111,157 @@ impl Survey {
                 name: self.site_name(id),
                 at: at.as_vec2(),
                 span,
+                thing: Thing::Site(id.to_owned()),
+                sign: self.sign(id),
             })
             .collect();
+        places.extend(self.crossings());
+        places.sort_by_key(Place::minor);
+        places
+    }
+
+    /// Every bridge and stair. It stands for the road it carries.
+    pub(super) fn crossings(&self) -> Vec<Place> {
+        let roads = &self.live.roads;
+        let carried = |at: DVec2| {
+            let on = |line: &[DVec2]| crate::routes::closest(at, line).distance(at) < 0.5;
+            roads.lines.iter().find(|(_, line)| on(line)).map(|r| r.0)
+        };
+        let mut crossings = Vec::new();
         for (kind, steps) in [("Bridge", false), ("Stairs", true)] {
-            let decks = cache.decks().iter();
+            let decks = self.live.cache.decks().iter();
             let decks: Vec<_> = decks.filter(|d| d.is_steps() == steps).collect();
-            places.extend(decks.iter().enumerate().map(|(i, d)| Place {
-                name: match decks.len() {
-                    1 => kind.into(),
-                    _ => format!("{kind} {}", i + 1),
-                },
-                at: d.a.midpoint(d.b).as_vec2(),
-                span: 24. + d.len() as f32,
+            crossings.extend(decks.iter().enumerate().map(|(i, d)| {
+                Place {
+                    name: match decks.len() {
+                        1 => kind.into(),
+                        _ => format!("{kind} {}", i + 1),
+                    },
+                    at: d.a.midpoint(d.b).as_vec2(),
+                    span: 24. + d.len() as f32,
+                    thing: carried(d.a.midpoint(d.b))
+                        .map_or(Thing::Ground, |id| Thing::Road(id.clone())),
+                    sign: carried(d.a.midpoint(d.b))
+                        .filter(|id| roads.closed_road.as_ref() == Some(*id))
+                        .map(|_| Sign::Closed),
+                }
             }));
         }
-        places.sort_by_key(Place::numbered);
-        places
+        crossings
+    }
+
+    /// What the engine reports stopped at a building or gate.
+    fn sign(&self, id: &str) -> Option<Sign> {
+        if self.live.roads.gates.get(id) == Some(&true) {
+            return Some(Sign::Closed);
+        }
+        let t = self.live.cache.delivery()?;
+        let board = (t.supply.as_ref()).filter(|_| t.status == TrafficStatus::Shortage)?;
+        let mut jobs = board.production.iter().filter(|j| j.process.site == id);
+        let item = jobs.find_map(|job| job.missing(&board.stock))?;
+        Some(Sign::Short(item.good.clone()))
+    }
+
+    /// Every place, and what else needs finding: a selection that is no
+    /// place of its own, the closed road and carriers that cannot pass.
+    pub(super) fn spots(&self) -> Vec<Place> {
+        let roads = &self.live.roads;
+        let mut spots = Vec::new();
+        let road = |id: &String, sign| {
+            let at = halfway(roads.lines.get(id)?)?;
+            Some(Place {
+                name: self.road_name(id),
+                at: at.as_vec2(),
+                span: 48.,
+                thing: Thing::Road(id.clone()),
+                sign,
+            })
+        };
+        // A closed gate says so itself, and a crossing speaks for its road.
+        let places = self.places();
+        let told = |id: &String| {
+            let is = |p: &Place| matches!(&p.thing, Thing::Road(road) if road == id);
+            roads.gates.contains_key(id) || places.iter().any(is)
+        };
+        let closed = roads.closed_road.as_ref();
+        let selected = roads.selected.as_ref().filter(|id| Some(*id) != closed);
+        for (id, sign) in [(closed, Some(Sign::Closed)), (selected, None)] {
+            let id = id.filter(|id| !told(id));
+            spots.extend(id.and_then(|id| road(id, sign)));
+        }
+        if let Some(id) = &self.selected
+            && !(places.iter()).any(|p| matches!(&p.thing, Thing::Site(s) if s == id))
+            && let Some(site) = self.live.cache.loaded_site(id)
+        {
+            spots.push(Place {
+                name: self.site_name(id),
+                at: site.center.as_vec2(),
+                span: 32.,
+                thing: Thing::Site(id.clone()),
+                sign: None,
+            });
+        }
+        let agents = self
+            .live
+            .cache
+            .delivery()
+            .into_iter()
+            .flat_map(|t| &t.agents);
+        spots.extend(agents.enumerate().filter_map(|(i, a)| {
+            let at = a.position.filter(|_| a.state == State::Blocked)?;
+            Some(Place {
+                name: format!("Carrier {}", i + 1),
+                at: glam::vec2(at.x as f32, at.z as f32),
+                span: 32.,
+                thing: Thing::Ground,
+                sign: Some(Sign::Blocked),
+            })
+        }));
+        spots.extend(places);
+        spots
+    }
+
+    /// The square of land the map shows: its middle and side in metres.
+    /// It opens on the valley, and the player can move and zoom it.
+    pub(super) fn window(&self) -> (Vec2, f32) {
+        let land = self.live.cache.side() as f32;
+        if self.hud.debug_map {
+            return (Vec2::ZERO, land);
+        }
+        let (at, side) = self.hud.map.unwrap_or_else(|| {
+            let [min, max] = self.extent();
+            let size = max - min;
+            ((min + max) * 0.5, 1.12 * size.x.max(size.y))
+        });
+        let side = side.clamp(48., land);
+        let room = Vec2::splat(0.5 * (land - side));
+        (at.clamp(-room, room), side)
+    }
+
+    /// Wheel over the map zooms it at the pointer, a drag moves it.
+    pub(super) fn move_map(&mut self, response: &egui::Response) {
+        let factor = self.navigation.wheel.zoom(Over::Map, response);
+        let map = response.rect;
+        let (at, side) = self.window();
+        let drag = response.drag_delta() * (side / map.width());
+        let mut next = (at - Vec2::new(drag.x, drag.y), side);
+        if let Some(pointer) = response.hover_pos() {
+            let land = self.live.cache.side() as f32;
+            let wide = (side * factor).clamp(48., land);
+            let off = (pointer - map.center()) / map.width() * (side - wide);
+            next = (next.0 + Vec2::new(off.x, off.y), wide);
+        }
+        if next != (at, side) && !self.hud.debug_map {
+            self.hud.map = Some(next);
+            self.hud.map = Some(self.window());
+        }
+    }
+
+    /// Where a point of the land lies on the map drawn in `map`.
+    pub(super) fn on_map(&self, map: Rect, at: Vec2) -> egui::Pos2 {
+        let (middle, side) = self.window();
+        let off = (at - middle) * (map.width() / side);
+        map.center() + egui::vec2(off.x, off.y)
     }
 
     /// The ground that makes this valley: its river, roads and places.
@@ -99,7 +293,7 @@ impl Survey {
                 self.navigation.frame(extent);
             }
             _ => {
-                let place = (self.places().into_iter())
+                let place = (self.spots().into_iter())
                     .find(|p| p.name == name)
                     .ok_or_else(|| format!("no place called {name} in this valley"))?;
                 self.navigation.visit(place.at.into(), place.span);
@@ -162,21 +356,27 @@ impl Survey {
             }
         }
         let places = self.places();
-        let dots: Vec<_> = (places.iter())
-            .map(|place| Rect::from_center_size(point(place.at.into()), egui::Vec2::splat(6.)))
-            .collect();
-        for dot in &dots {
-            p.circle(dot.center(), 2.5, ROAD, egui::Stroke::new(1., INK));
-        }
-        let mut marks: Vec<_> = (places.iter().zip(&dots))
-            .map(|(place, dot)| {
-                let action = format!("{} dot on the map", place.name);
-                (dot.expand(1.), action, place.name.clone())
-            })
+        let at: Vec<_> = places.iter().map(|place| point(place.at.into())).collect();
+        // Each dot answers for the ground nearest to it and no other's.
+        let dots: Vec<_> = (at.iter().zip(apart(&at, 6.)))
+            .map(|(at, room)| Rect::from_center_size(*at, egui::Vec2::splat(2. * room)))
             .collect();
         let pointer = p.ctx().input(|i| i.pointer.hover_pos());
+        for dot in dots.iter().filter(|dot| map.contains(dot.center())) {
+            let under = pointer.is_some_and(|at| dot.contains(at));
+            let fill = if under { Color32::WHITE } else { ROAD };
+            p.circle(dot.center(), 3.5, fill, egui::Stroke::new(1., INK));
+        }
+        let mut marks: Vec<_> = (places.iter().zip(&dots))
+            .filter(|(_, dot)| map.contains(dot.center()))
+            .map(|(place, dot)| {
+                let action = format!("{} dot on the map", place.name);
+                (dot.intersect(map), action, place.name.clone())
+            })
+            .collect();
         let mut taken = Vec::new();
-        for (place, dot) in places.iter().zip(&dots).filter(|(p, _)| !p.numbered()) {
+        let named = places.iter().zip(&dots).filter(|(p, _)| !p.minor());
+        for (place, dot) in named.filter(|(_, dot)| map.contains(dot.center())) {
             let font = egui::FontId::proportional(SMALL);
             let text = p.layout_no_wrap(place.name.clone(), font, Color32::WHITE);
             let size = text.size() + egui::vec2(8., 2.);

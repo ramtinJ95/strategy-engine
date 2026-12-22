@@ -85,6 +85,7 @@ pub(super) const CLOCK: Binding = Binding::new(Key::F6);
 pub(super) const VIEW: Binding = Binding::new(Key::F8);
 pub(super) const STATS: Binding = Binding::new(Key::F4);
 pub(super) const HOME: Binding = Binding::new(Key::Home);
+pub(super) const INTERFACE: Binding = Binding::new(Key::H);
 
 pub(super) fn style(ui: &mut Ui) {
     use egui::{FontId, TextStyle};

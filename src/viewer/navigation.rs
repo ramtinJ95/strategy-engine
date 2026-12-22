@@ -43,6 +43,89 @@ pub(super) struct Navigation {
     land: Option<i32>,
     /// The ground a streamed view of the present span may centre on.
     reach: Option<[Vec2; 2]>,
+    pub wheel: Wheel,
+}
+
+/// What a turn of the wheel can act on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Over {
+    Scene,
+    Map,
+    /// Any other panel, which scrolls itself.
+    Panel,
+    /// Dropped by a click: the rest of the turn does nothing.
+    Nothing,
+}
+
+/// The owner of a turn of the wheel: whatever it began over, until it stops
+/// or times out. It acts only there, and what is left never spills over.
+#[derive(Default)]
+pub(super) struct Wheel {
+    turning: bool,
+    /// Time of the latest wheel event.
+    last: f64,
+    over: Option<Over>,
+    /// This frame's turn, kept from panels it does not belong to.
+    held: f32,
+}
+
+impl Wheel {
+    /// Before anything reads the wheel: see whether a new turn began, and
+    /// keep one that belongs to the scene or map from scrolling a panel.
+    pub fn begin(&mut self, ctx: &egui::Context) {
+        ctx.input_mut(|i| {
+            let source = i.scroll_source();
+            let last = i.time - f64::from(i.time_since_last_scroll());
+            // As long as egui waits for more of a turn. One can also run
+            // out unseen, while nothing is drawn.
+            let rest = match source {
+                Some(egui::MouseWheelSource::Trackpad) => 1.,
+                _ => 0.15,
+            };
+            let again = !self.turning || last - self.last > rest;
+            // Momentum is the end of the turn the fingers made.
+            if again && source.is_some_and(|s| s != egui::MouseWheelSource::Momentum) {
+                self.over = None;
+            }
+            self.turning = source.is_some();
+            self.last = last;
+            self.held = 0.;
+            if self.turning && !matches!(self.over, None | Some(Over::Panel)) {
+                self.held = std::mem::take(&mut i.smooth_scroll_delta).y;
+            }
+        });
+    }
+
+    /// How far this frame's turn or pinch over `response` zooms it. The
+    /// first to ask with the pointer on it owns a new turn. The scene lies
+    /// under everything and asks last.
+    pub fn zoom(&mut self, over: Over, response: &egui::Response) -> f32 {
+        let hovered = response.hovered();
+        if self.turning && self.over.is_none() {
+            if hovered {
+                self.over = Some(over);
+            } else if over == Over::Scene {
+                self.over = Some(Over::Panel);
+            }
+        }
+        if !hovered || (self.turning && self.over != Some(over)) {
+            return 1.;
+        }
+        let held = std::mem::take(&mut self.held);
+        response.ctx.input_mut(|i| {
+            let turn = held + std::mem::take(&mut i.smooth_scroll_delta).y;
+            zoom_factor(turn, i.zoom_delta())
+        })
+    }
+
+    /// Ignore the rest of a turn that began before a click.
+    pub fn drop(&mut self) {
+        self.over = Some(Over::Nothing);
+    }
+}
+
+fn zoom_factor(turn: f32, pinch: f32) -> f32 {
+    (-turn * 0.003).exp() / pinch
 }
 
 impl Navigation {
@@ -231,7 +314,8 @@ impl Navigation {
         cutaway: Option<&str>,
     ) {
         let camera = self.camera();
-        let (dt, zoom, active) = self.controls(response, scale);
+        let (dt, active) = self.controls(response, scale);
+        let zoom = (response.ctx).input(|i| zoom_factor(i.smooth_scroll_delta().y, i.zoom_delta()));
         if let Some(pixel) = pixel
             && response.hovered()
             && zoom != 1.
@@ -244,9 +328,9 @@ impl Navigation {
         }
     }
 
-    fn controls(&mut self, response: &egui::Response, scale: Vec2) -> (f32, f32, bool) {
+    fn controls(&mut self, response: &egui::Response, scale: Vec2) -> (f32, bool) {
         let camera = self.camera();
-        let (dt, pan, turn, zoom) = response.ctx.input(|input| {
+        let (dt, pan, turn) = response.ctx.input(|input| {
             let axis =
                 |a: Binding, b: Binding| a.held(input) as i32 as f32 - b.held(input) as i32 as f32;
             let [up, left, down, right] = PAN;
@@ -254,7 +338,6 @@ impl Navigation {
                 input.stable_dt.min(0.06),
                 Vec2::new(axis(right, left), axis(down, up)).normalize_or_zero(),
                 axis(ORBIT[1], ORBIT[0]),
-                (-input.smooth_scroll_delta().y * 0.003).exp() / input.zoom_delta(),
             )
         });
         let delta = response.drag_delta();
@@ -275,7 +358,7 @@ impl Navigation {
             self.goal.yaw += orbit;
             self.zoom_anchor = None;
         }
-        (dt, zoom, pan != Vec2::ZERO || turn != 0.)
+        (dt, pan != Vec2::ZERO || turn != 0.)
     }
 
     pub fn survey(live: &crate::regions::view::Live, settlement: bool) -> Self {
@@ -310,6 +393,7 @@ impl Navigation {
             zoom_anchor: None,
             land: Some(live.cache.side()),
             reach: None,
+            wheel: Wheel::default(),
         }
     }
 
@@ -324,6 +408,7 @@ impl Navigation {
     /// Go to another pose. Glide there when either view shows the other's
     /// centre; cut to it otherwise, as nothing in between is loaded.
     pub fn travel(&mut self, to: Camera) {
+        self.wheel.drop();
         let size = self.current.size;
         self.goal = Camera { size, ..to };
         // Turn the short way, and end on the exact heading asked for.
@@ -371,7 +456,8 @@ impl Navigation {
     ) -> bool {
         let [w, h] = self.current.size.map(|n| n as f32);
         let scale = Vec2::new(w / response.rect.width(), h / response.rect.height());
-        let (dt, zoom, active) = self.controls(response, scale);
+        let (dt, active) = self.controls(response, scale);
+        let zoom = self.wheel.zoom(Over::Scene, response);
         // Keep both axes of a near view within 72 m, even in a tall window.
         let near = SURVEY_NEAR_SPAN * (w / h).min(1.);
         let side = cache.side();
@@ -382,7 +468,6 @@ impl Navigation {
         };
         let limit = whole.min(MAX_SPAN);
         if zoom != 1.
-            && response.hovered()
             && let (Some(at), Some(shown)) = (response.hover_pos(), shown)
         {
             let at = at - response.rect.min;
@@ -412,6 +497,57 @@ impl Navigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wheel_turn_acts_only_on_what_it_began_over() {
+        let ctx = egui::Context::default();
+        let mut wheel = Wheel::default();
+        // The scene fills the window, with a map over its right half.
+        let mut turn = |time: f64, x: f32, delta: f32| {
+            let mut events = vec![egui::Event::PointerMoved(egui::pos2(x, 50.))];
+            if delta != 0. {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., delta),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut zooms = None;
+            let output = ctx.run_ui(input, |ui| {
+                wheel.begin(ui.ctx());
+                let [scene, map] = [0., 100.].map(|left| {
+                    let min = egui::pos2(left, 0.);
+                    let rect = egui::Rect::from_min_max(min, egui::pos2(200., 100.));
+                    ui.interact(
+                        rect,
+                        ui.scope_id().with(left as i32),
+                        egui::Sense::click_and_drag(),
+                    )
+                });
+                let map = wheel.zoom(Over::Map, &map) != 1.;
+                let scene = wheel.zoom(Over::Scene, &scene) != 1.;
+                zooms.get_or_insert([scene, map]);
+            });
+            output.drop_without_applying_deltas();
+            zooms.unwrap()
+        };
+        let (scene, map) = (50., 150.);
+        turn(0., scene, 0.);
+        assert_eq!(turn(0.1, scene, -5.), [true, false]);
+        assert_eq!(turn(0.2, map, -5.), [false, false]);
+        // No frame is drawn between turns, so nothing sees the last one end.
+        assert_eq!(turn(1.2, map, -5.), [false, true]);
+        assert_eq!(turn(1.3, scene, -5.), [false, false]);
+        assert_eq!(turn(2.3, scene, -5.), [true, false]);
+    }
+
     #[test]
     fn cursor_anchor_survives_zoom_and_auto_tilt() {
         let mut rig = Navigation::default();
