@@ -17,16 +17,30 @@ const LINE_REACH: f64 = 82. + 8.;
 /// Neighbours the resident rules weigh against a piece.
 const NEIGHBOURS: f64 = 28.;
 
+/// A piece's suffix after its tower id, as `World::wall` names them:
+/// `a1`, `b2`, `gate1`. Ids may hold hyphens of their own.
+fn piece_suffix(suffix: &str) -> bool {
+    let digits = suffix
+        .strip_prefix("gate")
+        .or_else(|| suffix.strip_prefix(['a', 'b']))
+        .unwrap_or("");
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The line a piece belongs to: the id of its tower.
 fn root(id: &str) -> &str {
-    id.split_once('-').map_or(id, |(root, _)| root)
+    match id.rsplit_once('-') {
+        Some((root, suffix)) if piece_suffix(suffix) => root,
+        _ => id,
+    }
 }
 
 fn in_line(root: &str, id: &str) -> bool {
     id == root
         || id
             .strip_prefix(root)
-            .is_some_and(|rest| rest.starts_with('-'))
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(piece_suffix)
 }
 
 fn same_piece(a: &crate::Site, b: &crate::Site) -> bool {
@@ -132,13 +146,13 @@ impl Map<'_> {
                 world.fit_opening(wall, *at)?;
             }
             Action::RemoveBarrier { id, line: whole } => {
+                if !before.contains_key(id) {
+                    return Err(format!("no wall piece {id}"));
+                }
                 let ids: Vec<&String> = before
                     .keys()
                     .filter(|name| if *whole { true } else { *name == id })
                     .collect();
-                if ids.is_empty() {
-                    return Err(format!("no wall piece {id}"));
-                }
                 if let Some(gate) = ids.iter().find(|name| before[**name].gate_closed()) {
                     return Err(format!("open {gate} before taking it down"));
                 }
@@ -164,7 +178,10 @@ impl Map<'_> {
             let baked = self.store.baked_owner(name).map_err(|e| e.to_string())?;
             let plot = match (before.get(name), after.get(name)) {
                 (Some(old), Some(new)) if same_piece(old, new) => continue,
-                (_, Some(new)) => {
+                (old, Some(new)) => {
+                    if old.is_none() && self.taken(name)? {
+                        return Err(format!("{name} is already in use"));
+                    }
                     self.check_ground(header, name, new)?;
                     if new.gate() {
                         gates.insert(name.clone(), Arc::new((*new).clone()));
@@ -193,6 +210,18 @@ impl Map<'_> {
             added,
             removed,
         })
+    }
+
+    /// Whether a new piece's id names anything else: a site anywhere in
+    /// the package, even unloaded, or a road. Only a piece of a wall taken
+    /// down earlier leaves its id free.
+    fn taken(&self, id: &str) -> Result<bool, String> {
+        let site = match self.store.plots.get(id) {
+            Some(Plot::Vacant) => !self.store.baked_defence(id).map_err(|e| e.to_string())?,
+            Some(_) => true,
+            None => self.store.has_site(id).map_err(|e| e.to_string())?,
+        };
+        Ok(site || self.nav.roads().any(|(name, _)| name == id))
     }
 
     /// What the candidate world cannot judge: the streamed ground under a

@@ -996,6 +996,18 @@ impl Store {
             .optional()?)
     }
 
+    /// Whether a baked row is a wall piece or opening.
+    pub(super) fn baked_defence(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT json_extract(plan, '$.barrier') IS NOT NULL FROM sites WHERE id=?",
+            )?
+            .query_row([id], |r| r.get(0))
+            .optional()?
+            .unwrap_or(false))
+    }
+
     /// Where a site stands now: its overlay plot, else its baked row.
     pub(super) fn site_owner(&self, id: &str) -> Result<Option<Key>> {
         match self.plots.get(id) {

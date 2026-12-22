@@ -1548,4 +1548,10 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
         panic!("opening refused")
     };
     assert!(added.contains(&"watch-gate2".into()) && !added.contains(&"watch-gate1".into()));
+    // The panel the opening replaced is gone: it no longer names the line.
+    let stale = Action::RemoveBarrier {
+        id: "watch-a2".into(),
+        line: true,
+    };
+    assert!(stream.execute(stale).is_err());
 }
