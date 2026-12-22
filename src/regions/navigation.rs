@@ -172,14 +172,17 @@ impl Navigation {
             let Some(approach) = &entry.approach else {
                 continue;
             };
-            let bytes = size_of_val(&*approach.walk) + size_of_val(&*approach.paint);
+            let bytes = size_of_val(&*approach.walk)
+                + size_of_val(&*approach.paint)
+                + size_of_val(&*approach.base.pads);
             limit = limit
                 .checked_sub(bytes)
                 .ok_or("fitted approaches exceed navigation budget")?;
-            let stairs = approach.base.footprint(entry.line);
             let blocks = |line: &[DVec2], radius| {
-                let b = stairs.expanded(radius);
-                line.windows(2).any(|s| b.cuts(s[0], s[1]))
+                approach.base.footprints(entry.line).any(|area| {
+                    let b = area.expanded(radius);
+                    line.windows(2).any(|s| b.cuts(s[0], s[1]))
+                })
             };
             if roads
                 .values()

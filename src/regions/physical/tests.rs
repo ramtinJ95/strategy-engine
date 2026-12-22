@@ -121,6 +121,37 @@ fn a_streamed_road_is_refused_on_ground_a_baked_bed_moved() {
 }
 
 #[test]
+fn canopy_feet_on_a_slope_reach_the_ground_beside_the_stairs() {
+    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut stream = package.stream();
+    stream
+        .execute(Action::PlaceSite {
+            id: "site1".into(),
+            role: crate::Archetype::Store,
+            center: [137., 13.],
+            door: Some(crate::Side::North),
+        })
+        .unwrap();
+    // Above the grass but below the shoes: until the foundation followed
+    // the assembled kit, a probe could pass under both posts here.
+    for x in [135.1, 138.9] {
+        let Reading::Sweep { impacts } = probe(
+            &mut stream,
+            json!({
+                "kind":"sweep", "from":[x,0.44,9.42], "to":[x,0.55,9.42], "size":[0.1,0.1,0.1]
+            }),
+        ) else {
+            unreachable!()
+        };
+        assert!(
+            impacts
+                .iter()
+                .any(|i| i.hit.site == "site1" && i.hit.part == crate::Part::Floor)
+        );
+    }
+}
+
+#[test]
 fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
     let mut scene: serde_json::Value = serde_json::from_str(RIVER).unwrap();
     scene["recipe"]["siting"] = json!("riverside");

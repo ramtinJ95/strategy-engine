@@ -525,7 +525,7 @@ fn live_houses_on_natural_ground_receive_grain_after_reload() {
                 crate::MotionStatus::Arrived
             );
             let plan = p.plan.as_ref().unwrap();
-            let base = p.foundation.unwrap();
+            let base = p.foundation.as_ref().unwrap();
             if base.steps > 1 {
                 raised = Some(base.elevation);
             }

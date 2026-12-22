@@ -78,8 +78,19 @@ impl Map<'_> {
         Ok((low, high))
     }
 
-    pub(super) fn foundation(&mut self, site: &Site) -> Result<Foundation, String> {
-        let (low, high) = self.relief_range(site.parcel(0.045))?;
+    pub(super) fn foundation(&mut self, site: &crate::PlacedSite) -> Result<Foundation, String> {
+        let pads = site.model.footings(site);
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for &pad in &pads {
+            let at = pad.min.midpoint(pad.max);
+            if (&mut *self).wet(at, at, pad.max - pad.min)? {
+                return Err("site footprint would enter the river".into());
+            }
+            let (a, b) = self.relief_range(pad)?;
+            low = low.min(a);
+            high = high.max(b);
+        }
         if high - low > 1. {
             return Err("site too steep for a level foundation".into());
         }
@@ -87,24 +98,36 @@ impl Map<'_> {
         let (door, outside) = site.entrance().expect("building");
         let n = (outside - door).normalize();
         let level = (high - 0.10).max(self.height(door)?);
+        // A projecting apron is part of the level landing. Start the
+        // descent beyond it, without extending it out to detached feet.
+        let sill = pads
+            .iter()
+            .filter(|pad| pad.expanded(routes::PATH_RADIUS).contains(door))
+            .map(|pad| (pad.max - door).dot(n).max((pad.min - door).dot(n)))
+            .fold(0., f64::max);
+        let mut base = Foundation {
+            elevation: level,
+            bottom: low - 0.1,
+            steps: 1,
+            drop: 0.,
+            sill,
+            pads: pads.into(),
+        };
         for steps in 1..=7 {
-            let toe = door + n * Foundation::landing(steps);
+            let toe = door + n * base.landing(steps);
             let ground = self.height(toe)?;
             let elevation = level.max(ground);
             let drop = (elevation - ground) / f64::from(steps);
             // Leave room under the loaded body for the last quarter
             // metre of rising path before the first riser.
             if drop <= 0.155 && elevation - low <= 1. {
-                let mut base = Foundation {
-                    elevation,
-                    bottom: low.min(ground) - 0.1,
-                    steps,
-                    drop,
-                };
+                base.elevation = elevation;
+                base.steps = steps;
+                base.drop = drop;
                 // On a cross slope the downhill corner of a tread can
                 // be lower than both the sill and its centreline landing.
-                let (side, _) = self.relief_range(base.footprint((door, outside)))?;
-                base.bottom = base.bottom.min(side - 0.1);
+                let (side, _) = self.relief_range(base.stairs((door, outside)))?;
+                base.bottom = low.min(ground).min(side) - 0.1;
                 return Ok(base);
             }
         }
