@@ -621,3 +621,228 @@ fn dry_plans_bytes_and_captures_match_baseline() {
         );
     }
 }
+
+// The riverside valley's generated layer: the mill street on a graded bank
+// above calm water that runs east just south of it.
+fn riverside() -> Session {
+    let mut s = Session::default();
+    let generate = include_str!("../scenes/riverside-cart-road.jsonl")
+        .lines()
+        .next();
+    s.execute(serde_json::from_str(generate.unwrap()).unwrap())
+        .unwrap();
+    s
+}
+
+fn decked(id: &str, points: Value) -> Value {
+    json!({"op":"road","id":id,"level":"native","points":points,"deck":{"kit":"timber"}})
+}
+
+fn walk(points: Value) -> Value {
+    json!({"op":"travel","route":{"points":points},"speed":2,"width":0.6,"height":1.8})
+}
+
+#[test]
+fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() {
+    let mut s = riverside();
+    let line = json!([[135, -42], [135, -64]]);
+    let mut bare = decked("crossing", line.clone());
+    bare.as_object_mut().unwrap().remove("deck");
+    assert!(reject(&mut s, bare).contains("crosses water"));
+    send(&mut s, decked("crossing", line.clone()));
+
+    // A walker on the road rides the deck: over the channel it stays at
+    // least the kit's freeboard and deck thickness (0.6 + 0.35 m) above
+    // the water, which still flows beneath. Its legs split where junctions
+    // would (on the dry approach and over the channel) chain across.
+    let trip = send(
+        &mut s,
+        walk(json!([[135, -42], [135, -49], [135, -55], [135, -64]])),
+    );
+    let start = send(&mut s, json!({"op":"water","at":[135,-42]}));
+    let water = send(&mut s, json!({"op":"water","at":[135,-54]}));
+    assert!(water["discharge_lps"].as_f64().unwrap() > 1000.);
+    let surface = water["surface_elevation"].as_f64().unwrap();
+    let points = trip["points"].as_array().unwrap();
+    let lift = points[0][1].as_f64().unwrap() - start["bed_elevation"].as_f64().unwrap();
+    let over: Vec<f64> = points
+        .iter()
+        .filter(|p| (p[2].as_f64().unwrap() + 54.).abs() < 0.5)
+        .map(|p| p[1].as_f64().unwrap() - lift)
+        .collect();
+    assert!(
+        !over.is_empty() && over.iter().all(|y| *y >= surface + 0.95 - 1e-9),
+        "{over:?}"
+    );
+    // Its feet stand on the deck it rides, not on the river bed.
+    send(&mut s, json!({"op":"step","ticks":360}));
+    let pose = send(&mut s, json!({"op":"pose","id":0}));
+    for foot in ["left", "right"] {
+        let y = pose[foot]["position"][1].as_f64().unwrap();
+        assert!(y >= surface + 0.95 - 1e-9, "{pose}");
+    }
+    let done = send(&mut s, json!({"op":"step","ticks":540}));
+    assert_eq!(done["status"], "arrived", "{done}");
+
+    // The same water refuses a walker under the deck or beside it, and a
+    // building at its abutment or over the channel.
+    for path in [
+        json!([[128, -53], [142, -53]]),
+        json!([[136.5, -42], [136.5, -64]]),
+    ] {
+        assert!(reject(&mut s, walk(path)).contains("crosses water"));
+    }
+    // Over the dry approach the deck stands half a metre off the ground: a leg
+    // from beside cannot step onto it.
+    let side = walk(json!([[133, -50], [135, -50], [135, -64]]));
+    assert!(reject(&mut s, side).contains("off its top"));
+    for center in [[135., -47.5], [135., -53.]] {
+        let store = json!({"op":"site","id":"store","center":center,"size":[2,2],"door":"south"});
+        assert!(reject(&mut s, store).contains("road"));
+    }
+
+    // Geometry, not the road's ID or kit, decides what a deck carries: a
+    // second road on the same line rides it without a deck of its own,
+    // so removing the decked road would strand it in the water. The plan
+    // reopens with both, whatever order the IDs sort in.
+    let rider =
+        json!({"op":"road","id":"approach","level":"native","points":[[135,-43],[135,-63]]});
+    send(&mut s, rider);
+    let error = reject(&mut s, json!({"op":"remove","id":"crossing"}));
+    assert!(
+        error.starts_with("road approach:") && error.contains("crosses water"),
+        "{error}"
+    );
+    let plan = serde_json::to_value(&s.world).unwrap();
+    send(&mut Session::default(), json!({"op":"map","plan":plan}));
+
+    // Admission splits roads where the network will: a deck is refused
+    // where a working road would meet it off its top, so the delivery
+    // that road carries keeps its forecast. Two decks that cross must
+    // meet within a landing step.
+    let mut s = Session::default();
+    let door = |x: i32| json!({"center":[x,-34],"size":[2,3],"door":"north","door_angle":90});
+    send(
+        &mut s,
+        json!({"op":"map","plan":{
+            "relief":{"seed":73,"peak":14,"half_pass":10,"side":384},
+            "bench":{"min":[126,-46],"max":[146,-24]},
+            "hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":20},
+            "roads":{},"sites":{"a":door(130),"b":door(136),"c":door(142)}
+        }}),
+    );
+    let old = json!([[130, -40], [130, -49], [136, -49], [136, -40]]);
+    send(
+        &mut s,
+        json!({"op":"road","id":"old","level":"native","points":old}),
+    );
+    let forecast = json!({"op":"forecast","route":{"between":{"from":"a","to":"b"}},
+        "speed":2,"width":0.8,"height":1.8});
+    let before = send(&mut s, forecast.clone());
+    assert_eq!(before["status"], "arrived");
+    let error = reject(&mut s, decked("bridge", json!([[133, -42], [133, -66]])));
+    assert!(error.contains("off its top"), "{error}");
+    assert_eq!(send(&mut s, forecast.clone())["tick"], before["tick"]);
+    send(&mut s, json!({"op":"remove","id":"old"}));
+    send(&mut s, decked("bridge", json!([[134, -42], [134, -66]])));
+    let error = reject(
+        &mut s,
+        decked("skew", json!([[142, -40], [150.5, -42], [128.5, -66]])),
+    );
+    assert!(error.contains("meets the deck of road bridge"), "{error}");
+
+    // Every leg routing hands to motion passes at admission, in either
+    // order and from a saved plan: a graded road's junction 0.12 m below
+    // a deck is refused. A door approach keeps off the deck instead.
+    let map = |sites: Value| {
+        json!({"op":"map","plan":{
+            "relief":{"seed":73,"peak":14,"half_pass":10,"side":384},
+            "bench":{"min":[120,-50],"max":[135,-24]},
+            "hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":20},
+            "roads":{},"sites":sites}})
+    };
+    let at = |x: f64, z: f64| json!({"center":[x,z],"size":[2,3],"door":"north","door_angle":90});
+    let graded = json!({"op":"road","id":"old",
+        "points":[[125,-34],[125,-48.9],[133.9,-48.9],[133.9,-34]]});
+    let bridge = decked("bridge", json!([[133.5, -42], [133.5, -66]]));
+    let mut s = Session::default();
+    send(&mut s, map(json!({"a":at(125., -29.),"b":at(131.5, -29.)})));
+    send(&mut s, graded.clone());
+    let before = send(&mut s, forecast.clone());
+    assert!(reject(&mut s, bridge.clone()).contains("off its top"));
+    assert_eq!(send(&mut s, forecast.clone())["tick"], before["tick"]);
+    let mut plan = serde_json::to_value(&s.world).unwrap();
+    send(&mut s, json!({"op":"remove","id":"old"}));
+    send(&mut s, bridge);
+    assert!(reject(&mut s, graded).contains("off its top"));
+    plan["roads"]["bridge"] = serde_json::to_value(&s.world).unwrap()["roads"]["bridge"].clone();
+    assert!(reject(&mut s, json!({"op":"map","plan":plan})).contains("off its top"));
+
+    let mut s = Session::default();
+    send(&mut s, map(json!({"a":at(130., -46.4),"b":at(130., -29.)})));
+    let road = json!([[125, -49], [125, -34], [134, -34]]);
+    send(
+        &mut s,
+        json!({"op":"road","id":"old","level":"native","points":road}),
+    );
+    let before = send(&mut s, forecast.clone());
+    send(&mut s, decked("bridge", json!([[134, -34], [134, -66]])));
+    assert_eq!(send(&mut s, forecast.clone())["tick"], before["tick"]);
+    // A diagonal deck blocks only the ground it covers: a's approach keeps
+    // its road. Every native road keeps its own rules beside a deck.
+    send(
+        &mut s,
+        decked("bridge", json!([[134, -34], [135, -42], [130, -66]])),
+    );
+    assert_eq!(send(&mut s, forecast)["tick"], before["tick"]);
+    for (points, error) in [
+        (json!([[40, 10], [60, 10]]), "too steep"),
+        (json!([[120, 15], [160, 15]]), "10% grade"),
+    ] {
+        let road = json!({"op":"road","id":"ramp","level":"native","points":points});
+        assert!(reject(&mut s, road).contains(error));
+    }
+    // A foot road's deck carries the bodies a foot road admits.
+    let mut plan = map(json!({}));
+    plan["plan"]["roads"]["foot"] = json!({"native_width":0.6,
+        "points":[[128,-42],[132,-66]],"deck":{"kit":"timber"}});
+    send(&mut Session::default(), plan);
+
+    // Traffic sends a loaded carrier wider than a 0.6 m foot road along it:
+    // a deck whose side that carrier would meet off its top is refused.
+    let foot = |points: Value| json!({"native_width":0.6,"points":points});
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"map","plan":{
+            "relief":{"seed":73,"peak":14,"half_pass":10,"side":384},
+            "bench":{"min":[126,-46],"max":[146,-24]},
+            "hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":20},
+            "roads":{"left":foot(json!([[130,-40],[130,-49]])),
+                "cross":foot(json!([[130,-49],[134.75,-49]])),
+                "right":foot(json!([[134.75,-49],[134.75,-40]]))},
+            "sites":{"a":at(130., -34.),"b":at(134.75, -34.)}}}),
+    );
+    let supply = json!({"op":"supply","plan":{"crews":[{"home":"a","count":1}],
+        "stock":[{"site":"a","good":"grain","units":1}],
+        "requests":[{"from":"a","to":"b","good":"grain","units":1}]}});
+    send(&mut s, supply);
+    let error = reject(&mut s, decked("bridge", json!([[136, -42], [136, -66]])));
+    assert!(error.contains("off its top"), "{error}");
+}
+
+#[test]
+fn a_crossing_kit_refuses_what_it_cannot_carry() {
+    let mut s = riverside();
+    for (points, refusal) in [
+        // From assets/crossings.json: max_span 24 m, bank_grade 0.5.
+        (json!([[111, -61], [153, -45]]), "longer than its kit's"),
+        (json!([[170, -42], [170, -64]]), "steeper than its kit's"),
+        // A deck must land on the bank within the road's straight run.
+        (json!([[135, -50], [135, -64]]), "meet the bank"),
+        (json!([[120, -20], [120, -30]]), "no water to cross"),
+    ] {
+        let error = reject(&mut s, decked("crossing", points));
+        assert!(error.contains(refusal), "{error}");
+    }
+}

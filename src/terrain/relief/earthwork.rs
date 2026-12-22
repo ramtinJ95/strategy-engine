@@ -110,7 +110,7 @@ impl Earthwork {
             .iter()
             .map(|&p| DVec3::new(p.x, field.height(p), p.y))
             .collect();
-        let profile = field.profile(knots, 0.)?;
+        let profile = field.profile(knots, 0., DVec2::splat(width))?;
         let ground: Vec<f64> = profile.iter().map(|p| p.y).collect();
         let mut stations = vec![0.];
         for leg in profile.windows(2) {

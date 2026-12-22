@@ -458,6 +458,7 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
                     cart,
                     points: line,
                     earthwork: None,
+                    deck: None,
                 },
                 None if !cart => Road::Plain(line),
                 None => return Err("invalid navigation road kind".into()),

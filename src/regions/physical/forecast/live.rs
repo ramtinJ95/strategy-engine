@@ -240,6 +240,7 @@ impl Map<'_> {
             level,
             points,
             earthwork: None,
+            deck: None,
         })?;
         for pair in line.windows(2) {
             if (&mut *self).wet(pair[0], pair[1], DVec2::splat(2. * routes::ROAD_RADIUS))? {

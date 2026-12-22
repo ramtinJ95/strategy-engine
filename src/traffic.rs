@@ -42,6 +42,15 @@ pub(crate) const BODY: DVec3 = DVec3::new(WIDTH, HEIGHT, WIDTH);
 // Neither body can cross that margin between consecutive samples.
 const RESERVE: f64 = 2. * SPEED / TICK_HZ as f64;
 
+/// The widest body traffic sends along a leg of this ribbon: a loaded
+/// carrier wherever carriers walk, and the vehicle the ribbon admits.
+/// Admission probes every leg with it, so a leg it accepts is one every
+/// dispatched body can travel.
+pub(crate) fn widest_body(ribbon: crate::routes::Ribbon) -> f64 {
+    let vehicle = VEHICLES.on(ribbon).map_or(0., |(_, v)| 2. * v.half_width);
+    WIDTH.max(LOADED_WIDTH).max(vehicle)
+}
+
 fn gap(size: DVec3) -> DVec3 {
     size + RESERVE
 }

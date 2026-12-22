@@ -1,5 +1,5 @@
-//! The one admission rule for a defended layout. Every edit that can change
-//! a defended world stages a candidate and replaces the current world only
+//! The one admission rule for a defended or decked layout. Every edit that
+//! can change such a world stages a candidate and replaces the current world only
 //! through [`World::commit`], including a whole imported plan. The rule reads
 //! the candidate alone, never the previous world or the order of the edits,
 //! so a layout the engine accepts also reopens from its own exported plan.
@@ -95,6 +95,37 @@ impl World {
         Ok(())
     }
 
+    /// Every leg routing will hand to motion, road legs split at their
+    /// junctions and every door approach, must pass motion's own walking
+    /// rule against the decks, for the widest body traffic sends along it.
+    /// A junction or approach that body could not take is refused here, by
+    /// whichever command made it.
+    fn check_decks(&self) -> Result<(), String> {
+        use crate::{network::Routing, routes::Ribbon, traffic::widest_body};
+        let Some(field) = self.relief.as_ref() else {
+            return Ok(());
+        };
+        let snapshot = self.snapshot();
+        let body = |ribbon| DVec2::splat(widest_body(ribbon));
+        let roads = (snapshot.graph()?.legs()).map(|[a, b]| {
+            let (a, b) = (a.at, b.at);
+            [a, b, body(snapshot.ribbon(a, b))]
+        });
+        // A door approach is never a ribbon leg.
+        let paths = (snapshot.paths.values().flatten())
+            .flat_map(|path| path.windows(2).map(|w| [w[0], w[1], body(Ribbon::Graded)]));
+        for [a, b, body] in roads.chain(paths).filter(|[a, b, _]| a != b) {
+            let near = format!("the leg [{:.1},{:.1}]-[{:.1},{:.1}]", a.x, a.y, b.x, b.y);
+            if field
+                .wet_uncarried(a, b, body)
+                .map_err(|e| format!("{near}: {e}"))?
+            {
+                return Err(format!("{near}: walking footprint crosses water"));
+            }
+        }
+        Ok(())
+    }
+
     /// Everything the ground layer paints or builds on this land, read from
     /// the snapshot's own lists: graded ground roads, authored or generated,
     /// door approaches, rigid plots, the bench, and every span's footprint,
@@ -148,7 +179,7 @@ impl World {
         may_defend: bool,
         edit: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        if !may_defend && !self.defended() && !self.beds() {
+        if !may_defend && !self.defended() && !self.beds() && !self.decked() {
             return edit(self);
         }
         let mut next = self.clone();
@@ -162,20 +193,29 @@ impl World {
     pub(crate) fn commit(&mut self, next: Self) -> Result<(), String> {
         if !next.cover_lifted() {
             next.admit()?;
+            // Removing the last deck can strand what rode it too.
+            if self.decked() || next.decked() {
+                next.check_decks()?;
+            }
         }
         *self = next;
         Ok(())
     }
 
-    /// Walls and gates may stand only where they leave every building the
-    /// access it would have without them. Gate poses are traffic state, not
-    /// layout, so the rule reads every opening open.
+    /// Walls, gates and decks may stand only where they leave every
+    /// building the access it would have without them. Gate poses are
+    /// traffic state, not layout, so the rule reads every opening open.
     pub(crate) fn admit(&self) -> Result<(), String> {
         use crate::network::Routing;
         self.check_ground()?;
-        if !self.defended() {
+        if !self.defended() && !self.decked() {
             return Ok(());
         }
+        let remedy = match (self.defended(), self.decked()) {
+            (true, false) => "leave an opening or fit a road gate",
+            (false, _) => "keep decks clear of its door",
+            (true, true) => "leave an opening, fit a road gate or keep decks clear of its door",
+        };
         for (id, site) in &self.sites {
             if site.gate() && self.roads.values().filter(|r| site.admits(r)).count() > 1 {
                 return Err(format!(
@@ -185,6 +225,9 @@ impl World {
         }
         let mut open = self.clone();
         let mut bare = self.clone();
+        if let Some(field) = bare.relief.as_mut() {
+            field.decks = Default::default();
+        }
         for (id, placed) in &self.sites {
             if placed.defence() {
                 bare.sites.remove(id);
@@ -213,16 +256,12 @@ impl World {
                     && (old.level != new.level || old.at != new.at)
                     && with.graph()?.shortest(old, new).is_none()
                 {
-                    return Err(format!(
-                        "would cut {id} off from its road; leave an opening or fit a road gate"
-                    ));
+                    return Err(format!("would cut {id} off from its road; {remedy}"));
                 }
                 continue;
             }
             if old.is_some() || !self.sites[id].disconnected {
-                return Err(format!(
-                    "{id} needs a road approach; leave an opening or fit a road gate"
-                ));
+                return Err(format!("{id} needs a road approach; {remedy}"));
             }
         }
         Ok(())
