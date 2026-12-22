@@ -1664,8 +1664,9 @@ fn daylight_progression_redraws_only_the_changed_light_between_departures() {
 #[test]
 #[ignore = "release performance probe; requires a wgpu adapter"]
 fn benchmark_highroad() {
-    benchmark_walk("scenes/highroad.json", None, 1440, 1..=1, 14);
-    benchmark_walk("scenes/highroad.json", Some("Send 50"), 1440, 50..=50, 14);
+    // Site water draws in the water pass since #317.
+    benchmark_walk("scenes/highroad.json", None, 1440, 1..=1, 15);
+    benchmark_walk("scenes/highroad.json", Some("Send 50"), 1440, 50..=50, 15);
 }
 
 #[test]
