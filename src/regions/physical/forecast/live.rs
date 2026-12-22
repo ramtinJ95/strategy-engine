@@ -330,9 +330,24 @@ impl Map<'_> {
         let relief = header.relief();
         let line: Vec<DVec2> = points.iter().copied().map(DVec2::from).collect();
         let side = self.sim.side;
-        let deck = match (self.road_ground(header, id, &line)?, deck) {
+        let kit = match (self.road_ground(header, id, &line)?, deck) {
             (false, _) => None,
-            (true, Some(deck)) => Some(deck),
+            (true, Some(Crossing { kit: Some(kit) })) => Some(kit),
+            (true, Some(Crossing { kit: None })) => {
+                // The first kit whose whole edit holds. The last asks the
+                // least of the banks: its refusal is the one to act on.
+                let mut refusal = "no crossing kit carries a cart road".to_owned();
+                for kit in crate::DeckPlan::over_water(true) {
+                    let deck = Some(Crossing {
+                        kit: Some(kit.into()),
+                    });
+                    match self.add_road(header, id, level.clone(), points.clone(), deck) {
+                        Ok(next) => return Ok(next),
+                        Err(e) => refusal = e,
+                    }
+                }
+                return Err(refusal);
+            }
             (true, None) => return Err(WET.into()),
         };
         let mut edit = Session {
@@ -379,12 +394,12 @@ impl Map<'_> {
                 }
             }
         }
-        let ground = match deck {
-            Some(deck) => {
+        let ground = match kit {
+            Some(kit) => {
                 if level.is_some_and(|l| l != crate::terrain::GROUND) {
                     return Err("a crossing carries a ground road".into());
                 }
-                let ground = self.carry(header, &mut edit.world, id, line, &deck)?;
+                let ground = self.carry(header, &mut edit.world, id, line, &kit)?;
                 edit.world.streamed_decks = Some(ground.decks.clone());
                 Some(ground)
             }
@@ -445,45 +460,33 @@ impl Map<'_> {
         Ok(ground)
     }
 
-    /// Lay `line` as a cart road carried over the water it meets, by the
-    /// first kit that fits, and return the ground with every deck on it.
+    /// Lay `line` as a cart road that `kit` carries over the water it meets,
+    /// and return the ground with every deck on it.
     fn carry(
         &mut self,
         header: &Header,
         world: &mut crate::World,
         id: &str,
         line: Vec<DVec2>,
-        deck: &Crossing,
+        kit: &str,
     ) -> Result<Arc<crate::terrain::Field>, String> {
-        let mut kits = crate::DeckPlan::over_water(true);
-        if let Some(kit) = &deck.kit {
-            crate::DeckPlan::span(kit)?;
-            kits.retain(|k| k == kit);
-            if kits.is_empty() {
-                return Err(format!("crossing kit {kit} does not carry carts"));
-            }
+        if !crate::DeckPlan::over_water(true).contains(&kit) {
+            return Err(format!(
+                "no crossing kit {kit} carries a cart road over water"
+            ));
         }
-        let land = self.land(header)?;
-        let mut refusal = "no crossing kit carries a cart road".to_owned();
-        for kit in kits {
-            let road = crate::Road::Native {
-                native_width: routes::CART_WIDTH,
-                cart: true,
-                points: line.clone(),
-                earthwork: None,
-                deck: Some(crate::DeckPlan { kit: kit.into() }),
-            };
-            world.check_barred(&road)?;
-            world.roads.insert(id.into(), road);
-            let mut ground = (*land).clone();
-            match ground.lay_decks(&world.roads) {
-                Ok(()) => return Ok(Arc::new(ground)),
-                // The last kit asks the least of the banks: its reason is
-                // the one to act on.
-                Err(e) => refusal = e,
-            }
-        }
-        Err(refusal)
+        let road = crate::Road::Native {
+            native_width: routes::CART_WIDTH,
+            cart: true,
+            points: line,
+            earthwork: None,
+            deck: Some(crate::DeckPlan { kit: kit.into() }),
+        };
+        world.check_barred(&road)?;
+        world.roads.insert(id.into(), road);
+        let mut ground = (*self.land(header)?).clone();
+        ground.lay_decks(&world.roads)?;
+        Ok(Arc::new(ground))
     }
 }
 

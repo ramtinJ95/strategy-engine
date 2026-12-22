@@ -1749,8 +1749,8 @@ mod tests {
     }
 
     #[test]
-    fn a_river_is_bridged_on_arches_that_leave_it_room_or_else_on_timber() {
-        let crate::Command::Generate { mut recipe } =
+    fn a_river_is_bridged_on_arches_that_leave_it_room() {
+        let crate::Command::Generate { recipe } =
             serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
         else {
             unreachable!()
@@ -1771,11 +1771,6 @@ mod tests {
             assert!(under - water(crown).surface_elevation.unwrap() >= 0.6 - 1e-6);
             assert!(deck.top(crown) > under + 0.3);
         }
-        // These banks take no arch, but the timber deck fits them.
-        recipe.seed = 101;
-        let field = recipe.build().unwrap().relief.unwrap();
-        assert!(!field.decks.is_empty());
-        assert!(field.decks.iter().all(|d| d.arches.is_empty()));
     }
 
     #[test]

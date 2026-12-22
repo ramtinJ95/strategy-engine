@@ -580,7 +580,7 @@ fn live_crossing_is_drawn_carries_bread_and_waits_for_its_carrier_to_be_undone()
         }
         shot += 1;
         let refused = f.view.editor_error.is_some();
-        assert_eq!(refused, shot == 5, "{:?}", f.view.editor_error);
+        assert_eq!(refused, shot == 6, "{:?}", f.view.editor_error);
         let s = f.view.regions.unwrap();
         assert!(s.covered && s.ready);
         let roads = f.view.roads.unwrap();
@@ -592,20 +592,25 @@ fn live_crossing_is_drawn_carries_bread_and_waits_for_its_carrier_to_be_undone()
             _ => None,
         };
         assert_eq!(kit("bridge"), Some("arch"));
-        assert_eq!(kit("road1"), matches!(shot, 4 | 5).then_some("timber"));
+        assert_eq!(kit("road1"), matches!(shot, 5 | 6).then_some("timber"));
         match shot {
+            // A second road cannot take the standing bridge for its own.
+            2 => {
+                let no = aim.unwrap().refusal.as_ref().unwrap();
+                assert!(no.contains("in the deck of road bridge"), "{no}");
+            }
             // Out over the river there is no bank to land on yet.
-            2 => assert!(aim.unwrap().refusal.is_some()),
-            3 => {
+            3 => assert!(aim.unwrap().refusal.is_some()),
+            4 => {
                 let aim = aim.unwrap();
                 assert!(aim.refusal.is_none());
                 assert_eq!(aim.crossing.as_ref().unwrap().kit, "timber");
             }
-            6 => assert_eq!(roads.undone.as_deref(), Some("road1")),
+            7 => assert_eq!(roads.undone.as_deref(), Some("road1")),
             _ => {}
         }
     }
-    assert_eq!(shot, 6);
+    assert_eq!(shot, 7);
 }
 
 fn assert_entry(at: glam::DVec3, door: glam::DVec2, outside: glam::DVec2) {

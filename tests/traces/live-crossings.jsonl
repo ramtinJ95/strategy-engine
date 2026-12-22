@@ -8,6 +8,17 @@
 {"op":"capture"}
 {"op":"key","key":"P"}
 {"op":"click","label":"Draw road"}
+{"op":"click","label":"Stone arch"}
+{"op":"world_pointer","at":[136,-45],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[127,-45],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[127,-72],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"Escape"}
+{"op":"settle"}
+{"op":"click","label":"Draw road"}
 {"op":"click","label":"Timber bridge"}
 {"op":"world_pointer","at":[136,-45],"action":"click"}
 {"op":"settle"}

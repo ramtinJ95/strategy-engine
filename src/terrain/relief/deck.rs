@@ -729,6 +729,26 @@ impl Deck {
         along.perp().abs().dot(size) * 0.5
     }
 
+    /// Whether two decks that run much the same way stand in each other's
+    /// space. At 15 degrees or more they only cross, at a junction; at less
+    /// they would share most of a river's width.
+    fn shares_run(&self, other: &Deck) -> bool {
+        let boxes = [self, other].map(|d| {
+            let along = (d.b - d.a) / d.len();
+            (
+                d.a.midpoint(d.b),
+                [along * d.len() * 0.5, along.perp() * d.half],
+            )
+        });
+        let [(p, x), (q, y)] = boxes;
+        let axes = [x, y].map(|sides| sides.map(DVec2::normalize));
+        axes[0][0].perp_dot(axes[1][0]).abs() < 15_f64.to_radians().sin()
+            && axes.iter().flatten().all(|&axis| {
+                let reach: f64 = x.iter().chain(&y).map(|s| s.dot(axis).abs()).sum();
+                (p - q).dot(axis).abs() < reach - 1e-6
+            })
+    }
+
     /// Whether a leg whose body reaches `reach` to each side meets the deck.
     pub(crate) fn meets(&self, a: DVec2, b: DVec2, reach: f64) -> bool {
         self.overlap(a, b, reach).is_some()
@@ -1165,11 +1185,19 @@ fn lay(field: &Field, roads: &BTreeMap<String, Road>) -> Result<Arc<Vec<Deck>>, 
         }
         owners.resize(decks.len(), id);
     }
-    // Where two decks cross, the network joins them: their tops must meet
-    // there within a landing step.
+    // One river crossing is one structure on one road, so closing the road
+    // closes it. Where two decks cross, the network joins them: their tops
+    // must meet there within a landing step.
     for i in 0..decks.len() {
         for j in i + 1..decks.len() {
             let [x, y] = [&decks[i], &decks[j]];
+            if owners[i] != owners[j] && x.shares_run(y) {
+                let at = y.a.midpoint(y.b);
+                return Err(format!(
+                    "road {}: deck would stand in the deck of road {} near [{:.1},{:.1}]",
+                    owners[j], owners[i], at.x, at.y
+                ));
+            }
             let (u, v) = (x.b - x.a, y.b - y.a);
             let d = u.perp_dot(v);
             if d == 0. {

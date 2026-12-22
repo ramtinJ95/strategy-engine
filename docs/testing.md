@@ -511,17 +511,20 @@ On **Live valley**, choose **Draw road** and what carries it **Over
 water**: **Best fit**, **Stone arch** or **Timber bridge**. The pointer
 shows the deck and its length, or why the banks refuse it. In JSONL the
 same choice is `"deck":{}` or `"deck":{"kit":"timber"}` on `road` and
-`preview_road`. In the trace flour crosses the default stone arch, a
-timber bridge is drawn beside it over the seam at z = -48, bread comes
-back over the timber, and undo waits for its carrier to step off:
+`preview_road`. A bridge cannot stand in another one: join the standing
+bridge's road past either end instead. In the trace flour crosses the
+default stone arch, a road traced over that arch is refused, a timber
+bridge is drawn beside it over the seam at z = -48, bread comes back over
+the timber, and undo waits for its carrier to step off:
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-crossings.jsonl > target/live-crossings.jsonl
-jq -se '[.[] | select(.png_base64)] | length == 6 and
-  .[2].roads.road_preview.crossing.kit == "timber" and
-  .[3].roads.lines.road1.deck.kit == "timber" and
-  (.[4].editor_error | contains("to clear the crossing")) and
-  .[5].roads.undone == "road1"' target/live-crossings.jsonl
+jq -se '[.[] | select(.png_base64)] | length == 7 and
+  (.[1].roads.road_preview.refusal | contains("in the deck of road bridge")) and
+  .[3].roads.road_preview.crossing.kit == "timber" and
+  .[4].roads.lines.road1.deck.kit == "timber" and
+  (.[5].editor_error | contains("to clear the crossing")) and
+  .[6].roads.undone == "road1"' target/live-crossings.jsonl
 ```
 
 #### Carry a footway down a bank

@@ -1658,6 +1658,28 @@ fn a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go() {
         road(json!([[136, -45], [136, -55]]), timber.clone()),
     )
     .unwrap_err();
+    // Nor may it stand in another crossing, along it or half beside it:
+    // closing one road would leave the same bridge open on the other.
+    for along in [
+        json!([[136, -45], [127, -45], [127, -79]]),
+        json!([[136, -46], [128, -46], [128, -72]]),
+    ] {
+        for deck in [json!({}), timber.clone()] {
+            let twin = run(&mut s, road(along.clone(), deck)).unwrap_err();
+            assert!(twin.contains("in the deck of road bridge"), "{twin}");
+        }
+    }
+    // The road turns too soon after the water for the arch, which would leave
+    // its last leg too steep to walk. The best fit is then the timber deck.
+    let short = json!([[136, -45], [136, -60.7], [127, -72]]);
+    run(&mut s, road(short.clone(), json!({"kit":"arch"}))).unwrap_err();
+    run(&mut s, road(short, json!({}))).unwrap();
+    let Some(crate::Road::Native { deck, .. }) = s.navigation().unwrap().layout().remove("span")
+    else {
+        unreachable!()
+    };
+    assert_eq!(deck.unwrap().kit, "timber");
+    run(&mut s, json!({"op":"undo_layout"})).unwrap();
     let supply = json!({"op":"supply","plan":{"crews":[{"home":"plot2","count":1}],
         "stock":[{"site":"plot2","good":"flour","units":1}],
         "requests":[{"from":"plot2","to":"plot3","good":"flour","units":1}]}});
@@ -1687,6 +1709,9 @@ fn a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go() {
             if !over[i] {
                 // Nobody takes the deck up from under a carrier.
                 run(&mut s, json!({"op":"undo_layout"})).unwrap_err();
+                // The river under it still answers for its flow.
+                focus(&mut s, [136, -48]);
+                assert_eq!(flow(&mut s), before);
             }
             over[i] = true;
         }

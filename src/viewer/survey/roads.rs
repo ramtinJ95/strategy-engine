@@ -344,6 +344,8 @@ impl Survey {
     }
 
     pub(super) fn blocker(&self, reason: &str) -> String {
+        let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
+        let reason = named.map_or(reason, |(_, why)| why);
         if let Some(words) = super::barriers::refusal(reason, |id| self.site_name(id)) {
             return words;
         }
@@ -373,8 +375,12 @@ impl Survey {
             );
         }
         match reason {
+            _ if named.is_some() && reason.contains("too steep") => "Too steep for a road",
             _ if reason.contains("would not meet the bank before the road turns") => {
                 "Bridge needs a longer run · Click farther from the water"
+            }
+            _ if reason.contains("deck would stand in the deck of road") => {
+                "A bridge stands here · Join its road past either end"
             }
             _ if reason.contains("deck would span") || reason.contains("wider than its kit's") => {
                 "Too wide to bridge here"
