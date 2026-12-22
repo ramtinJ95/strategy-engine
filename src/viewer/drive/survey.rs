@@ -124,12 +124,18 @@ fn live_road_keeps_clicks_that_arrive_before_the_first_reply() {
     let stroke = [[136., 15.], [136., 19.], [125., 19.]];
     for point in stroke {
         s.live.aim_road(point, true, false).unwrap();
+        // The clicked point is still being checked at the old width.
+        s.live.aim_width(None, 1.2).unwrap();
     }
     let f = driver.frame(Action::Settle {}).unwrap();
     assert_eq!(
         f.view.roads.unwrap().draft.as_deref(),
         Some(stroke.as_slice())
     );
+    let enter = r#"{"op":"key","key":"Enter"}"#;
+    driver.frame(serde_json::from_str(enter).unwrap()).unwrap();
+    let f = driver.frame(Action::Settle {}).unwrap();
+    assert_eq!(f.view.roads.unwrap().lines["road1"].width(), 1.2);
 }
 
 #[test]

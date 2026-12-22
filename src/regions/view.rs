@@ -641,7 +641,10 @@ impl Live {
     pub fn aim_width(&mut self, id: Option<String>, width: f64) -> Result<(), String> {
         let Some(id) = id else {
             self.roads.width = width;
-            self.roads.road_preview = None;
+            // A clicked point stays, and is checked again at this width.
+            if !self.roads.confirming {
+                self.roads.road_preview = None;
+            }
             return Ok(());
         };
         if self.roads.lines.get(&id).ok_or("unknown road")?.width() == width {
