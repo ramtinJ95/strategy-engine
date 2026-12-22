@@ -1014,7 +1014,14 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         // Water is drawn in its own pass after every solid surface, so the
         // solid pass keeps its samples for it and the water pass resolves.
-        let wet = geometry.pages().any(|p| !p.water_run.is_empty());
+        // Only when some water can be in view; otherwise it is culled anyway.
+        let wet = geometry.pages().any(|p| {
+            #[cfg(test)]
+            if geometry.disable_culling() {
+                return !p.water_run.is_empty();
+            }
+            visibility::any_in_view(&p.chunks, &p.water_run, view)
+        });
         let attachments = [Some(gpu::RenderPassColorAttachment {
             view: &target.color,
             depth_slice: None,
@@ -1130,15 +1137,15 @@ impl Renderer {
                     let first = *first_moving;
                     pass.draw_indexed(range, 0, first..first + 1);
                 };
-                let water = page.water_run.clone();
-                if colors.is_empty() || water.is_empty() {
+                let water = &page.water_run;
+                if colors.is_empty() || !wet || water.is_empty() {
                     buildings.ranges(chunks, page.count, matrix, hidden, &sight, &mut draw);
                 } else {
-                    // Only terrain carries water: no shells, no roofs.
-                    debug_assert!(buildings.shells.is_empty() && hidden.is_none());
-                    let [before, _, after] = visibility::around(chunks, &water);
-                    visibility::runs(before, 0..water.start, matrix, 1, &mut draw);
-                    visibility::runs(after, water.end..page.count, matrix, 1, &mut draw);
+                    // Water lies on ground pages, which may carry span caps
+                    // as roofs but never building shells.
+                    debug_assert!(buildings.shells.is_empty());
+                    let count = page.count;
+                    visibility::ranges_without(chunks, count, water, matrix, hidden, &mut draw);
                 }
             }
             let mut cube_bound = false;
@@ -1283,7 +1290,7 @@ impl Renderer {
                     stencil_ops: None,
                     depth_ops: Some(gpu::Operations {
                         load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
+                        store: gpu::StoreOp::Discard,
                     }),
                 }),
                 ..Default::default()

@@ -585,7 +585,7 @@ impl<'a> Mesh<'a> {
             }
             self.chunks
                 .push(Chunk::new(start, self.indices.len(), bounds));
-            if wet.last().is_none_or(|&(end, _)| end < water.len()) {
+            if wet.last().map_or(0, |&(end, _)| end) < water.len() {
                 wet.push((water.len(), bounds));
             }
         }
