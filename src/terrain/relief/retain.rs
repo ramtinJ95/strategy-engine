@@ -3,7 +3,10 @@
 //! the kits in `assets/terraces.json` say how high a step earns them and
 //! how they are built.
 use super::{Bench, deck::Pigment};
-use crate::{geometry::Paint, spatial::Bounds};
+use crate::{
+    geometry::Paint,
+    spatial::{Bounds, Rect},
+};
 use glam::{DVec2, IVec2};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -269,9 +272,9 @@ impl Bench {
 
     /// Whether a building on `area` or its door path would come up against
     /// a retaining wall.
-    pub(crate) fn walls_off(walls: &[Retained], area: Bounds, path: &[DVec2]) -> bool {
+    pub(crate) fn walls_off(walls: &[Retained], area: Rect, path: &[DVec2]) -> bool {
         (walls.iter().map(|c| c.bounds()))
-            .any(|wall| wall.crowds(area) || path.array_windows().any(|[a, b]| wall.cuts(*a, *b)))
+            .any(|wall| area.crowds(wall) || path.array_windows().any(|[a, b]| wall.cuts(*a, *b)))
     }
 
     /// Whether a site centred within `reach` of the step could meet its wall.

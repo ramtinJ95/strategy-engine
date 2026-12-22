@@ -2540,6 +2540,7 @@ mod tests {
                     delta,
                     half,
                     limit: 16.,
+                    along: glam::DVec2::X,
                 };
                 let drawn = mesh
                     .indices

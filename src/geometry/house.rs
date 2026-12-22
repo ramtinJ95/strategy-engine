@@ -1,5 +1,5 @@
 //! Emit the same parts for drawing, picking, collision and rain cover.
-use super::{Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground, painted};
+use super::{Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground, painted, turned};
 use crate::{
     Bay, Finish, Landmark, Roof, Side,
     kit::{BuildingKit, PLATE},
@@ -135,6 +135,11 @@ impl Site {
     // the parcel's centre. It stands in the body's front wall. Shared by
     // assembly and the renderer; the leaves do not move this plane.
     pub(crate) fn jamb(&self) -> (Vec3, Vec3) {
+        if self.turn != 0. {
+            let frame = self.frame();
+            let (front, at) = self.upright().jamb();
+            return (turned(frame, front), turned(frame, at));
+        }
         let body = self.body();
         let (front, depth) = match self.door.unwrap() {
             Side::North => (-Vec3::Z, body.size.y),

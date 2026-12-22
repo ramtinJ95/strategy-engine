@@ -751,8 +751,10 @@ After clearing a finished delivery, select the new site in a destination dropdow
 
 The equivalent `--regions --navigation` operations are `vacate_site` with
 `id`, and `place_site` with a fresh `id`, `role` and `center`. Both `place_site`
-and `move_site` accept an optional `door` side. The vacancy reply includes
-the centre. Neither command changes the source package.
+and `move_site` accept an optional `door` side and a `turn` in degrees, which
+turns the whole building clockwise about its centre. With neither, a new
+building faces the nearest road squarely, at whatever angle the road runs, and
+a moved one keeps the way it stood. The vacancy reply includes the centre. Neither command changes the source package.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-plots.jsonl > target/plots.jsonl
@@ -763,9 +765,20 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-
 Click a building, then **Refit** and a door side, **Size** or **Shell**. Stage
 one or more changes, even if an intermediate choice is blocked. Click on
 the map or press **Enter** to apply when the layout fits. **R** on a selected
-building previews the next door side directly.
-The centre and site ID stay fixed. Width and depth are world X and Z in
-metres (4–6 each); changing the door side does not swap them. Placing or
+building previews the next door side directly; **Shift+R** turns the whole
+building to the next 15°, the angle field to any degree and **Road** its door
+to the nearest road. `turn_site` does the same from `--drive`, with a `turn` or
+without one to face the road:
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-turned.jsonl > target/live-turned.jsonl
+jq -se '[.[] | select(.png_base64)] | .[1].roads.last_refit.turn == -61.4 and
+  .[2].roads.preview.plan.turn == 118.6 and .[3].roads.preview.edit.turn == 0 and
+  ([.[4].traffic.supply.requests[] | select(.to == "plot3").delivered] == [2])' target/live-turned.jsonl
+```
+
+The centre and site ID stay fixed. Width and depth are X and Z in metres
+(4–6 each) before the turn; changing the door side does not swap them. Placing or
 refitting a store reserves the 1.5 m loading canopy on the door side.
 
 The shell is architectural. Stock, crew homes, requests and production

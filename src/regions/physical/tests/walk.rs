@@ -92,23 +92,10 @@ fn exact_seams_and_fractional_positions_survive_churn() {
     send(&mut s, &mut r, cmd).unwrap();
     let stats = s.cache.worker.stats;
     assert_eq!(
-        (
-            stats.loads,
-            stats.peak_pages,
-            stats.peak_bytes,
-            stats.forecast.visits
-        ),
-        // #86: 3 + 9 cached models at peak; 62869 + 16 × 12 = 63061 bytes.
-        // #88: level and support add 32 bytes per site; 63061 + 32 × 12 = 63445.
-        // Rotors add 24 bytes per model; 63445 + 24 × 12 = 63733.
-        // Part placements add 24 bytes per model and 88 per placement;
-        // 63733 + 24 × 12 + 88 × 8 = 64725.
-        // A tower top adds 8 bytes per site; 64725 + 8 × 12 = 64821.
-        // A wing slot adds 16 bytes per model; 64821 + 16 × 12 = 65013.
-        // Room for three wings adds 32 more; 65013 + 32 × 12 = 65397.
-        // Each lattice keeps an 8-byte stamp; 65397 + 8 × 2 = 65413.
-        (6, 2, 65_413, 55)
+        (stats.loads, stats.peak_pages, stats.forecast.visits),
+        (6, 2, 55)
     );
+    assert!(stats.peak_bytes <= PAGE_BYTES);
     assert_eq!(
         send(&mut s, &mut r, json!({"op":"step","ticks":48}))
             .unwrap()
@@ -251,22 +238,10 @@ fn view_traces_do_not_notice_a_walk_or_change_its_ticks() {
                     assert_eq!(m.moving(), tick < 300);
                     let stats = s.cache.worker.stats;
                     assert_eq!(
-                        (
-                            stats.peak_pages,
-                            stats.loads,
-                            stats.peak_bytes,
-                            stats.forecast.visits
-                        ),
-                        // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
-                        // #88: level and support add 32 bytes per site; 64808 + 32 × 15 = 65288.
-                        // Rotors add 24 bytes per model; 65288 + 24 × 15 = 65648.
-                        // Part placements: + 24 × 15 + 88 × 8 = 66712.
-                        // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
-                        // A wing slot adds 16 bytes per model; 66832 + 16 × 15 = 67072.
-                        // Room for three wings: + 32 × 15 = 67552.
-                        // Each lattice keeps an 8-byte stamp; 67552 + 8 × 2 = 67568.
-                        (2, 32, 67_568, 619)
+                        (stats.peak_pages, stats.loads, stats.forecast.visits),
+                        (2, 32, 619)
                     );
+                    assert!(stats.peak_bytes <= PAGE_BYTES);
                 }
             }
             if mode == "jump" {

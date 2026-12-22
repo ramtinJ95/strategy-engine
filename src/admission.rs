@@ -8,7 +8,7 @@
 use crate::{
     World,
     routes::PATH_RADIUS,
-    spatial::Bounds,
+    spatial::Rect,
     terrain::{Field, Mover},
 };
 use glam::DVec2;
@@ -19,7 +19,7 @@ use glam::DVec2;
 #[derive(Clone, Copy)]
 pub(crate) enum Footing<'a> {
     Line(&'a [DVec2], f64),
-    Area(Bounds, Cut<'a>),
+    Area(Rect, Cut<'a>),
 }
 
 /// Which races may cut an area's ground: no bed may.
@@ -41,8 +41,8 @@ impl<'a> Footing<'a> {
         Self::Line(line, PATH_RADIUS)
     }
 
-    pub(crate) fn area(area: Bounds) -> Self {
-        Self::Area(area, Cut::None)
+    pub(crate) fn area(area: impl Into<Rect>) -> Self {
+        Self::Area(area.into(), Cut::None)
     }
 
     /// A rigid plot with its doorstep: its own race may run beside it,
@@ -183,7 +183,7 @@ impl World {
         {
             footings.push((
                 "the bench".into(),
-                Footing::Area(bench.bounds(), Cut::Races),
+                Footing::Area(bench.bounds().into(), Cut::Races),
             ));
         }
         for (id, span) in self.spans.iter() {

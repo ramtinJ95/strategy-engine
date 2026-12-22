@@ -7,7 +7,7 @@ use super::{
     map::{Place, Thing},
     placement::{plural, purpose},
 };
-use crate::viewer::hud::{self, APPLY, BACK, CANCEL, ROTATE, UNDO};
+use crate::viewer::hud::{self, APPLY, BACK, CANCEL, ROTATE, TURN, UNDO};
 use crate::{
     Archetype, ClosureAction,
     regions::{
@@ -294,6 +294,7 @@ impl Survey {
                 Dock::Build(role) => SiteTool::Place {
                     id: self.live.new_site_id(),
                     role,
+                    square: true,
                     repeat: false,
                 },
                 Dock::None => return,
@@ -363,9 +364,9 @@ impl Survey {
             "Last change undone".into()
         } else if let Some(fit) = &roads.last_refit {
             format!(
-                "{} refitted · Door {:?}{}",
+                "{} changed · Door {}{}",
                 self.site_name(&fit.id),
-                fit.door,
+                crate::viewer::controls::bearing(fit.door, fit.turn),
                 still(&fit.dry)
             )
         } else if let Some(change) = &roads.last_link {
@@ -953,8 +954,8 @@ impl Survey {
                     format!("{changed}{projection}{removed}\n{hint}")
                 } else {
                     format!(
-                        "{hint}  ·  Door {:?}\n{role:?}  ·  {} × {} m{projection}{removed}",
-                        site.door.unwrap(),
+                        "{hint}  ·  Door {}\n{role:?}  ·  {} × {} m{projection}{removed}",
+                        crate::viewer::controls::bearing(site.door.expect("a building"), site.turn),
                         site.body().size.x,
                         site.body().size.y
                     )
@@ -983,7 +984,12 @@ impl Survey {
             let keys = format!(
                 "{}{} cancel",
                 if turns {
-                    format!("{} rotate{repeat} · ", ROTATE.name())
+                    format!(
+                        "{} rotate · {} {}°{repeat} · ",
+                        ROTATE.name(),
+                        TURN.name(),
+                        super::placement::STEP
+                    )
                 } else {
                     String::new()
                 },

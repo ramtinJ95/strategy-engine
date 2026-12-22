@@ -9,7 +9,7 @@
 //! one bed that holds water; it writes its own over its bed.
 use super::race::Channel;
 use super::{Field, Lattice, Sample};
-use crate::{Road, spatial::Bounds};
+use crate::Road;
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -525,15 +525,16 @@ impl Field {
     /// included, other than those `allowed` there.
     pub(crate) fn moved_in(
         &self,
-        area: Bounds,
+        area: crate::spatial::Rect,
         allowed: impl Fn(&Mover) -> bool,
     ) -> Option<&Mover> {
+        let (frame, area) = (area.frame, area.local);
         let (min, max) = (area.min - 1., area.max + 1.);
         self.moved
             .iter()
             .filter(|(_, by)| !allowed(by))
             .find(|&(&i, _)| {
-                let p = self.vertex(i);
+                let p = frame.local(self.vertex(i));
                 p.cmpgt(min).all() && p.cmplt(max).all()
             })
             .map(|(_, by)| by)

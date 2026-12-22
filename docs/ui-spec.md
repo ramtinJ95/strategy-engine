@@ -21,7 +21,7 @@ Visual hierarchy: the scene comes first. Then whatever answers "what is happenin
 ## 2. Interaction rules (they hold in every scene, the Terrace included)
 
 1. **Hover, then select.** Hover draws a thin outline and a tooltip with name, state and stock, so inspecting takes no click. Left-click selects (thick outline plus the card). Clicking empty ground deselects.
-2. **One tool at a time.** Its dock button stays lit and the cursor carries the ghost or road line, with a **hint line** at the cursor: "Click to place · R rotate · Esc cancel". **Esc or a right-click without dragging** cancels the tool first and the selection second. Right-drag still pans.
+2. **One tool at a time.** Its dock button stays lit and the cursor carries the ghost or road line, with a **hint line** at the cursor: "Click to place · R rotate · Shift+R 15° · Esc cancel". **Esc or a right-click without dragging** cancels the tool first and the selection second. Right-drag still pans.
 3. **Say no before the click.** A blocked ghost differs in more than colour: it turns hatched with a ✕ glyph and a short reason at the cursor, in player words ("Too steep", "Overlaps the Bakery"). An invalid click does nothing.
 4. **The click is the confirmation.** There is no Commit. Shift+click keeps the tool. Roads: double-click or Enter finishes, Backspace removes the last point.
 5. **Everything can be undone** with Ctrl+Z or the toast's Undo, so there are no confirmation dialogs. The one exception is an edit that would end the delivery, and it should be made not to.

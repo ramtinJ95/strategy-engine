@@ -364,6 +364,7 @@ impl Model {
 /// body's roof above it, and no two wing roofs may overlap in plan. All
 /// roofs come from the frames that `house` builds.
 pub(crate) fn wing_clears(site: &Site, kit: &BuildingKit) -> bool {
+    let site = site.upright();
     let body = site.body();
     let (front, _) = body.jamb();
     let roof = |frame: &RoofFrame, landmark| {
@@ -470,6 +471,7 @@ fn crossing(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Option<f32> {
 /// landing. The body is built alone, as `house` builds it; its roof,
 /// which the wings stand under, is left to [`wing_clears`].
 pub(crate) fn wing_room(site: &Site, kit: &BuildingKit) -> bool {
+    let site = site.upright();
     let body = site.body();
     let mut m = Model::default();
     m.house(&body, TIMBER, TIMBER, kit);
@@ -478,7 +480,7 @@ pub(crate) fn wing_room(site: &Site, kit: &BuildingKit) -> bool {
             min: lo.xz(),
             max: hi.xz(),
         })
-        .chain([body.padded(0.)])
+        .chain([body.padded(0.).bounds()])
         .collect();
     let joined = site.construction.map(|c| c.wings).unwrap_or_default();
     // A wing touches the body along its join; only a true overlap counts.

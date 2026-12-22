@@ -375,8 +375,7 @@ impl Sites {
 #[derive(Clone, PartialEq)]
 struct Plot {
     support: Option<Arc<crate::SiteSupport>>,
-    min: DVec2,
-    max: DVec2,
+    reserved: crate::spatial::Rect,
     door: Option<Side>,
     disconnected: bool,
     yard: Option<crate::dressing::YardKey>,
@@ -405,16 +404,12 @@ enum Surface {
 
 impl Ribbons {
     fn plots(world: &World) -> impl Iterator<Item = Plot> {
-        world.sites.iter().map(|(id, s)| {
-            let bounds = s.setback();
-            Plot {
-                support: s.support.clone().filter(|_| s.level.is_some()),
-                min: bounds.min,
-                max: bounds.max,
-                door: s.door,
-                disconnected: s.disconnected,
-                yard: crate::dressing::yard_key(world, id, s),
-            }
+        world.sites.iter().map(|(id, s)| Plot {
+            support: s.support.clone().filter(|_| s.level.is_some()),
+            reserved: s.setback(),
+            door: s.door,
+            disconnected: s.disconnected,
+            yard: crate::dressing::yard_key(world, id, s),
         })
     }
 

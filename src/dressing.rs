@@ -20,7 +20,7 @@ use crate::kit::parts::PartId;
 use crate::kit::vehicles::VEHICLES;
 use crate::routes::Ribbon;
 use crate::routes::{PATH_RADIUS, ROAD_RADIUS, SETBACK};
-use crate::spatial::Bounds;
+use crate::spatial::{Bounds, Rect};
 use crate::{Archetype, PlacedSite, Road, Side, Site, generate::Stream};
 use glam::{DVec2, Vec3, Vec3Swizzles};
 use std::borrow::Cow;
@@ -71,9 +71,9 @@ pub(crate) struct Clearance<'a> {
     /// Centre lines and the half-width each keeps clear.
     pub ribbons: Vec<(Cow<'a, [DVec2]>, f64)>,
     /// Doorsteps, leaf swings, span shoulders and stairs.
-    pub reserved: Vec<Bounds>,
+    pub reserved: Vec<Rect>,
     /// Every site's reserved footprint, by ID.
-    pub sites: Vec<(&'a str, Bounds)>,
+    pub sites: Vec<(&'a str, Rect)>,
     /// Street junctions that may each hold a common, in position order.
     pub junctions: Vec<DVec2>,
 }
@@ -141,7 +141,8 @@ impl<'a> Clearance<'a> {
     pub(crate) fn span(&mut self, span: crate::Span, links: &'a crate::Crossing) {
         self.ribbons
             .push((Cow::Borrowed(&links.ground[..]), ROAD_RADIUS));
-        self.reserved.extend(span.shoulders());
+        self.reserved
+            .extend(span.shoulders().into_iter().map(Rect::from));
         if let Some(flight) = span.flight() {
             self.flight(flight);
         }
@@ -150,7 +151,7 @@ impl<'a> Clearance<'a> {
     /// A flight's treads and the street painted from each end to its
     /// landing disc.
     pub(crate) fn flight(&mut self, flight: crate::terrain::Flight) {
-        self.reserved.push(flight.bounds(0.));
+        self.reserved.push(flight.bounds(0.).into());
         let [top, bottom] = flight.landings();
         for (landing, end) in [(top, flight.edge_z), (bottom, flight.toe())] {
             let end = DVec2::new(flight.stair_x, end);
@@ -166,7 +167,8 @@ impl<'a> Clearance<'a> {
         self.sites.push((id, site.padded(0.)));
     }
 
-    fn clears(&self, id: &str, rect: Bounds) -> bool {
+    fn clears(&self, id: &str, rect: impl Into<Rect>) -> bool {
+        let rect = rect.into();
         self.reserved.iter().all(|a| !a.overlaps(rect))
             && self
                 .sites
@@ -184,15 +186,15 @@ impl<'a> Clearance<'a> {
 
 /// The reach of a door leaf at every angle, so that a yard never depends
 /// on how far a door stands open.
-fn swing((door, start): (DVec2, DVec2)) -> Bounds {
+fn swing((door, start): (DVec2, DVec2)) -> Rect {
     let out = (start - door).normalize() * (SWING - 0.05);
-    Bounds::segment(door, door + out).expanded(SWING)
+    Rect::strip(door, door + out, 0.).expanded(SWING)
 }
 
 /// The parts a building raises outside its own walls, up to the height of
 /// the tallest prop: a landing, canopy posts, a wheel, low eaves. Each
 /// keeps its height above the floor, so that only taller props avoid it.
-/// Door leaves are left to [`swing`].
+/// Door leaves are left to [`swing`]. All lie in the plot's own frame.
 fn low_parts(site: &PlacedSite, floor: f32) -> Vec<(Bounds, f64)> {
     let floor = f64::from(floor);
     let top = floor
@@ -230,8 +232,10 @@ pub(crate) fn yard(
         return;
     };
     let mut roll = Stream::new(seed(id, site), SLOT);
-    let band = site.setback();
-    let own = site.padded(0.);
+    // Set out in the upright plot and turned with it.
+    let frame = site.frame();
+    let band = site.setback().local;
+    let own = site.padded(0.).local;
     let parts = low_parts(site, floor);
     // Clockwise from the door: front, the two flanks, then the back.
     let mut sides = [Side::North, Side::East, Side::South, Side::West];
@@ -280,7 +284,7 @@ pub(crate) fn yard(
                         || rect.overlaps(own)
                         || parts.iter().any(|(p, low)| *low < h && p.overlaps(rect))
                         || taken.iter().any(|t| t.overlaps(rect))
-                        || !clear.clears(id, rect)
+                        || !clear.clears(id, Rect { frame, local: rect })
                     {
                         return None;
                     }
@@ -290,8 +294,12 @@ pub(crate) fn yard(
                 Some(rects)
             });
             let Some(rects) = found else { continue };
-            let units = [along, normal].map(|v| Vec3::new(v.x as f32, 0., v.y as f32));
+            let units = [along, normal].map(|v| {
+                let v = frame.turn(v);
+                Vec3::new(v.x as f32, 0., v.y as f32)
+            });
             for (item, (centre, rect)) in items.iter().zip(rects) {
+                let centre = frame.world(centre);
                 let half = Vec3::from(item.size) * 0.5;
                 out.push(Placed {
                     part: item.part,

@@ -38,11 +38,15 @@ pub(crate) enum SiteTool {
     Place {
         id: String,
         role: crate::Archetype,
+        /// Line up with the street it comes near, until the player turns it.
+        square: bool,
         repeat: bool,
     },
     Move {
         id: String,
         offset: DVec2,
+        /// Stand to the next street as to its own, until the player turns it.
+        square: bool,
     },
     /// The placed points of a wall line: an end, then its tower.
     Wall {
@@ -53,9 +57,7 @@ pub(crate) enum SiteTool {
         repeat: bool,
     },
     /// Fit a gate into a standing wall.
-    Gate {
-        repeat: bool,
-    },
+    Gate { repeat: bool },
 }
 
 /// The wall or gate under the cursor. The pieces are laid here at once by
@@ -391,16 +393,23 @@ impl Live {
                 role,
                 center,
                 door,
+                turn,
             } => self.cache.worker.navigation()?.new_building(
                 id,
                 seed,
                 *role,
                 (*center).into(),
                 *door,
+                *turn,
             )?,
-            SiteEdit::MoveSite { id, center, door } => {
+            SiteEdit::MoveSite {
+                id,
+                center,
+                door,
+                turn,
+            } => {
                 let mut site = existing(id)?;
-                preview.wings_removed = site.relocate(*center, *door, seed)?;
+                preview.wings_removed = site.relocate(*center, *door, *turn, seed)?;
                 site
             }
             SiteEdit::RefitSite(fit) => {
@@ -1109,7 +1118,9 @@ impl Live {
                 self.roads.last_link = Some(LinkChange::Pinned { id, pinned });
                 false
             }
-            Reply::SiteMoved { id, center, dry } => {
+            Reply::SiteMoved {
+                id, center, dry, ..
+            } => {
                 self.roads.last_move = Some(SiteLocation { id, center, dry });
                 self.roads.vacancy = None;
                 true
@@ -1127,11 +1138,13 @@ impl Live {
                 center,
                 role,
                 dry,
+                ..
             } => {
                 if self.roads.tool.is_some() {
                     self.roads.tool = Some(SiteTool::Place {
                         id: self.new_site_id(),
                         role,
+                        square: true,
                         repeat: false,
                     });
                 }
@@ -1236,6 +1249,25 @@ impl Cache {
             .find_map(|r| r.chunk.sites.get(id))
             .filter(|s| s.door.is_some() || s.defence())
             .map(|s| s.model.as_ref())
+    }
+
+    /// The turn that lines a new building up with the street by `at`.
+    pub(crate) fn squared(&self, at: DVec2) -> Option<f64> {
+        self.worker.navigation().ok()?.squared(at)
+    }
+
+    /// The turn that keeps a loaded building to the street by `at` as it
+    /// stands to its own.
+    pub(crate) fn restood(&self, id: &str, at: DVec2) -> Option<f64> {
+        let nav = self.worker.navigation().ok()?;
+        nav.restood(id, self.loaded_site(id)?, at)
+    }
+
+    /// The turn that faces a loaded building's door to its nearest road.
+    pub(crate) fn facing(&self, id: &str, door: Option<crate::Side>) -> Option<f64> {
+        let site = self.loaded_site(id)?;
+        let nav = self.worker.navigation().ok()?;
+        nav.facing(site.center, door.or(site.door)?)
     }
 
     pub(crate) fn loaded_site(&self, id: &str) -> Option<&crate::Site> {

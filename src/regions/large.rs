@@ -110,7 +110,7 @@ pub(super) fn write(
     let mut overview = vec![0u8; width * width];
     // The pass owns all buildings. Among neighbouring props only the
     // ground setbacks matter; don't retain two rows of assemblies.
-    let mut recent = BTreeMap::<Key, Vec<crate::spatial::Bounds>>::new();
+    let mut recent = BTreeMap::<Key, Vec<crate::spatial::Rect>>::new();
     let mut insert_site = tx.prepare("INSERT INTO sites VALUES(?,?,?,?)")?;
     for z in 0..count {
         recent.retain(|[_, row], _| *row >= z - 1);
