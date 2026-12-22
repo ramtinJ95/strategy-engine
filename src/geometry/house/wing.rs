@@ -132,43 +132,78 @@ pub(crate) fn wing_clears(site: &Site, kit: &BuildingKit) -> bool {
     over.roof(&frame, kit, body.landmark, TIMBER);
     let mut under = Model::default();
     under.roof(&wing.roof(TIMBER), kit, None, TIMBER);
-    // The lowest face of the body's roof straight above a plan point.
-    let underside = |p: Vec3| {
-        let mut low = f32::INFINITY;
-        for &(shape, _) in &over.pieces {
-            let Shape::Triangle([a, b, c]) = shape else {
-                continue;
-            };
-            let (u, v, w) = (b - a, c - a, p - a);
-            let det = u.x * v.z - u.z * v.x;
-            if det.abs() < 1e-6 {
-                continue;
-            }
-            let s = (w.x * v.z - w.z * v.x) / det;
-            let t = (u.x * w.z - u.z * w.x) / det;
-            if s >= 0. && t >= 0. && s + t <= 1. {
-                low = low.min(a.y + s * u.y + t * v.y);
-            }
-        }
-        low
+    let faces = |m: &Model| -> Vec<[Vec3; 3]> {
+        (m.pieces.iter())
+            .filter_map(|&(shape, _)| match shape {
+                Shape::Triangle(t) => Some(t),
+                Shape::Block { .. } => None,
+            })
+            .collect()
     };
+    // The body's roof seen from below: its sloping faces, not the upright
+    // fascias and aprons.
+    let roof: Vec<_> = faces(&over)
+        .into_iter()
+        .filter(|&t| height(t, t[0]).is_some())
+        .collect();
+    let underside = |p: Vec3| {
+        (roof.iter())
+            .filter_map(|&t| height(t, p))
+            .fold(f32::INFINITY, f32::min)
+    };
+    // Over any overlap of a wing face and a body face both are planes, so
+    // their gap is least at a corner of the overlap: a corner of one face
+    // inside the other, or a crossing of their edges in plan.
     let mut points = Vec::new();
     for &(shape, _) in &under.pieces {
-        match shape {
-            Shape::Triangle(corners) => {
-                for (i, &a) in corners.iter().enumerate() {
-                    let b = corners[(i + 1) % 3];
-                    let steps = (a.distance(b) / 0.02).ceil().max(1.) as u32;
-                    points.extend((0..=steps).map(|k| a.lerp(b, k as f32 / steps as f32)));
-                }
+        if let Shape::Block { center, axes } = shape {
+            for k in 0..8 {
+                let sign = |bit: u32| if k & bit == 0 { -1. } else { 1. };
+                points.push(center + axes[0] * sign(1) + axes[1] * sign(2) + axes[2] * sign(4));
             }
-            Shape::Block { center, axes } => {
-                for k in 0..8 {
-                    let sign = |bit: u32| if k & bit == 0 { -1. } else { 1. };
-                    points.push(center + axes[0] * sign(1) + axes[1] * sign(2) + axes[2] * sign(4));
+        }
+    }
+    for w in faces(&under) {
+        points.extend(w);
+        for t in &roof {
+            points.extend(t.iter().filter_map(|&v| Some(v.with_y(height(w, v)?))));
+            for i in 0..3 {
+                let (a, b) = (w[i], w[(i + 1) % 3]);
+                for j in 0..3 {
+                    let (c, d) = (t[j], t[(j + 1) % 3]);
+                    if let Some(s) = crossing(a, b, c, d) {
+                        points.push(a.lerp(b, s));
+                    }
                 }
             }
         }
     }
     points.into_iter().all(|p| p.y < underside(p))
+}
+
+/// The height of triangle `t` straight above or below `p`, if `p` lies
+/// within its plan; none for an upright triangle.
+fn height([a, b, c]: [Vec3; 3], p: Vec3) -> Option<f32> {
+    const EDGE: f32 = 1e-5;
+    let (u, v, w) = (b - a, c - a, p - a);
+    let det = u.x * v.z - u.z * v.x;
+    if det.abs() < 1e-6 {
+        return None;
+    }
+    let s = (w.x * v.z - w.z * v.x) / det;
+    let t = (u.x * w.z - u.z * w.x) / det;
+    (s >= -EDGE && t >= -EDGE && s + t <= 1. + EDGE).then_some(a.y + s * u.y + t * v.y)
+}
+
+/// Where segment `a`-`b` crosses segment `c`-`d` in plan, as a fraction
+/// along `a`-`b`.
+fn crossing(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Option<f32> {
+    let (r, q, e) = (b - a, d - c, c - a);
+    let det = r.x * q.z - r.z * q.x;
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let s = (e.x * q.z - e.z * q.x) / det;
+    let t = (e.x * r.z - e.z * r.x) / det;
+    ((0. ..=1.).contains(&s) && (0. ..=1.).contains(&t)).then_some(s)
 }

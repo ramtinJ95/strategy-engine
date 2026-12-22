@@ -1027,15 +1027,20 @@ fn joined_wing_stands_behind_the_body_under_its_eaves() {
             "{offset} {width}"
         );
     }
+    // The last two cross between any two points a fixed-step sampler of
+    // the roof edges would have tried.
     let mut steep = site.clone();
     steep.size = [8., 8.].into();
-    (steep.wall_height, steep.roof_rise) = (Some(6.), Some(4.));
-    c.eave_lip = Some(0.35);
+    steep.wall_height = Some(6.);
     c.wing = Some(Wing::Joined {
         offset: 1.5,
         width: 2.5,
         depth: 4.,
     });
-    steep.construction = Some(c);
-    assert!(kit.validate(&steep, Side::North, c).is_err());
+    for (rise, lip) in [(4., Some(0.35)), (3.33, Some(0.208)), (2.38, None)] {
+        steep.roof_rise = Some(rise);
+        c.eave_lip = lip;
+        steep.construction = Some(c);
+        assert!(kit.validate(&steep, Side::North, c).is_err(), "{rise}");
+    }
 }
