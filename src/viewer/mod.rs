@@ -132,12 +132,13 @@ fn run_native(source: Source, screenshot: Option<&Path>) -> Result<(), String> {
     }
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
-        // Time each scene pass for F4 where the adapter can; nothing else
-        // depends on it.
+        // Time each scene pass for F4 where the adapter can, and take its
+        // own sample counts so the scene can run 8x MSAA.
         let base = setup.device_descriptor.clone();
         setup.device_descriptor = Arc::new(move |adapter| {
             let mut desc = base(adapter);
-            desc.required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+            desc.required_features |= adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY | crate::render::MULTISAMPLE_FEATURES);
             desc
         });
     }
@@ -155,10 +156,15 @@ fn run_native(source: Source, screenshot: Option<&Path>) -> Result<(), String> {
                 .wgpu_render_state
                 .as_ref()
                 .ok_or("viewer requires wgpu")?;
+            let msaa = crate::render::Multisample::choose(&state.adapter, &state.device);
+            if msaa.fallback.is_some() {
+                eprintln!("{}", msaa.label());
+            }
             let renderer = Renderer::with_device(
                 state.device.clone(),
                 state.queue.clone(),
                 format!("{:?}", state.adapter.get_info().backend),
+                msaa,
             )?;
             let registry = state.renderer.clone();
             if matches!(source, Source::Valley) {
@@ -1330,6 +1336,7 @@ impl Viewer {
             sample.render = render;
             sample.draws = self.stats;
             sample.gpu = Some(self.renderer.gpu_passes());
+            sample.msaa = Some(self.renderer.msaa);
             self.profiler.paint(ui, rect, sample);
         }
         Ok(rect)

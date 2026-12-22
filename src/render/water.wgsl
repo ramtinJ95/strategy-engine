@@ -2,13 +2,10 @@
 // (see render::water::shader), so water takes exactly the light, haze and
 // exposure of every solid surface before it lets the bed through.
 
-// WATER_EXTINCTION comes from render::water::EXTINCTION.
+// WATER_EXTINCTION comes from render::water::EXTINCTION, and SAMPLES with
+// their SAMPLE_OFFSETS from the pixel centre from render::multisample.
 // The solid pass's depth, read-only in the water pass.
 @group(1) @binding(0) var bed_depth: texture_depth_multisampled_2d;
-
-// The standard positions of render::SAMPLES = 4, from the pixel centre.
-const SAMPLE_OFFSETS = array(vec2f(-0.125, -0.375), vec2f(0.375, -0.125),
-                             vec2f(-0.375, 0.125), vec2f(0.125, 0.375));
 
 @fragment fn shade_water(s: Surface, @builtin(sample_mask) covered: u32) -> @location(0) vec4f {
     let surface = lit_surface(s);
@@ -26,7 +23,7 @@ const SAMPLE_OFFSETS = array(vec2f(-0.125, -0.375), vec2f(0.375, -0.125),
     // a single sample can belong to the bank.
     var seen = 0.;
     var written = 0.;
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < SAMPLES; i++) {
         let water = s.clip.z + dot(slope, SAMPLE_OFFSETS[i]);
         let bed = textureLoad(bed_depth, pixel, i);
         if (covered & (1u << u32(i))) != 0u && water < bed {

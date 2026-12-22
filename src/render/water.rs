@@ -8,15 +8,21 @@ use wgpu as gpu;
 
 /// The settlement shader with its surface fragment kept as a helper, so
 /// `shade` itself and every solid pixel stay untouched.
-pub(super) fn shader() -> String {
+pub(super) fn shader(samples: u32) -> String {
     let (common, lighting) = include_str!("settlement.wgsl")
         .split_once("@fragment fn shade(s: Surface) -> @location(0) vec4f {")
         .expect("settlement fragment entry");
+    let offsets: Vec<_> = super::multisample::positions(samples)
+        .iter()
+        .map(|[x, y]| format!("vec2f({x}., {y}.) / 16."))
+        .collect();
     [
         common,
         "fn lit_surface(s: Surface) -> vec4f {",
         lighting,
         &format!("const WATER_EXTINCTION = {EXTINCTION:?};\n"),
+        &format!("const SAMPLES = {samples};\n"),
+        &format!("const SAMPLE_OFFSETS = array({});\n", offsets.join(", ")),
         include_str!("water.wgsl"),
     ]
     .concat()
@@ -61,12 +67,13 @@ pub(super) fn batch(
     device: &gpu::Device,
     scene: &gpu::Buffer,
     camera: &[gpu::BindGroupEntry<'_>],
+    samples: u32,
 ) -> Batch {
     let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("water"),
-        source: gpu::ShaderSource::Wgsl(shader().into()),
+        source: gpu::ShaderSource::Wgsl(shader(samples).into()),
     });
-    let pipeline = pipeline(device, &module, false, Input::Water);
+    let pipeline = pipeline(device, &module, false, Input::Water, samples);
     let group = device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("camera view"),
         layout: &pipeline.get_bind_group_layout(0),
