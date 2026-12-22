@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+pub(crate) mod dressing;
 pub(crate) mod parts;
 pub(crate) mod vehicles;
 pub(crate) mod villagers;
@@ -46,7 +47,9 @@ pub enum Finish {
 }
 
 /// Selects future rolls, independently of the current landmark.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Archetype {
     #[default]

@@ -92,7 +92,7 @@ impl Earthwork {
     // Half width of the level bed. A ribbon touches lattice facets whose
     // corners lie up to a cell diagonal beyond its edge; all of them must
     // be on the bed, not on a cut or fill face.
-    fn level(&self, width: f64) -> f64 {
+    pub(crate) fn level(&self, width: f64) -> f64 {
         width * 0.5 + self.shoulder.max(std::f64::consts::SQRT_2)
     }
 

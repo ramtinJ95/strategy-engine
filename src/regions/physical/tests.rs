@@ -893,6 +893,59 @@ fn replacing_an_evicted_page_charges_the_whole_payload_again() {
 }
 
 #[test]
+fn streamed_yards_match_the_resident_valley_and_survive_a_reload() {
+    use crate::{regions::Cache, render::Renderer};
+    let pkg = Package::new(RIVER);
+    let world = pkg.resident().world;
+    let mut expected = crate::dressing::resident(&world.snapshot());
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let renderer = Renderer::with_device(device, queue, "noop".into()).unwrap();
+    let mut cache = Cache::open(&pkg.0, Some(&renderer)).unwrap();
+    let side = i32::from(pkg.1.side);
+    let homes: std::collections::BTreeSet<Key> = world
+        .sites
+        .values()
+        .filter(|s| s.door.is_some())
+        .map(|s| owner(side, s.center))
+        .collect();
+    let yards = |cache: &mut Cache| {
+        cache.wanted = homes.iter().copied().collect();
+        while homes
+            .iter()
+            .any(|k| !cache.window.residents.contains_key(k))
+        {
+            cache.schedule().unwrap();
+            cache.worker.stage(None).unwrap();
+            cache.pump(Some(&renderer), None).unwrap();
+        }
+        assert!(cache.worker.navigation().is_ok());
+        let clear = crate::regions::clearance(&cache.worker, &cache.baked);
+        let mut props: Vec<_> = (cache.window.residents.values())
+            .flat_map(|r| r.chunk.props(&clear))
+            .collect();
+        props.sort_by(|a, b| {
+            a.center
+                .to_array()
+                .partial_cmp(&b.center.to_array())
+                .unwrap()
+        });
+        let pages = cache.window.residents.values().flat_map(|r| &r.dressing);
+        (props, pages.map(crate::render::Page::bytes).sum::<u64>())
+    };
+    let first = yards(&mut cache);
+    assert!(first.1 > 0);
+    cache.retain(|_| false);
+    assert_eq!(yards(&mut cache), first);
+    // The streamed valley sets out the same yards as the resident world.
+    expected.sort_by(|a, b| {
+        a.center
+            .to_array()
+            .partial_cmp(&b.center.to_array())
+            .unwrap()
+    });
+    assert_eq!(first.0, expected);
+}
+#[test]
 fn simulation_never_changes_the_presentation_lane() {
     let pkg = Package::new(RANGE);
     let run = |interleave: bool| {
