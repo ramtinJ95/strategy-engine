@@ -102,6 +102,16 @@ impl Map<'_> {
         }
     }
 
+    // A natural plot can approach a road beyond the bench, but the
+    // deck remains an obstacle to every door path, graded or not.
+    fn edit_world(&self) -> crate::World {
+        crate::World {
+            roads: self.nav.layout(),
+            streamed_decks: Some(self.sim.decks.clone()),
+            ..Default::default()
+        }
+    }
+
     fn refit_site(
         &mut self,
         header: &Header,
@@ -113,10 +123,7 @@ impl Map<'_> {
         use crate::network::Routing;
         let relief = header.relief();
         let side = self.sim.side;
-        let mut world = crate::World {
-            roads: self.nav.layout(),
-            ..Default::default()
-        };
+        let mut world = self.edit_world();
         // Include a full parcel beyond the approach search and snap range.
         let aim = plan.center;
         let [x0, z0] = owner(side, aim - 28.);
@@ -139,7 +146,7 @@ impl Map<'_> {
         }
         let center = plan.center;
         let key = owner(side, center);
-        let bench = self.nav.bench(header.recipe, relief);
+        let bench = self.nav.bench;
         let natural = relief.conflicts(plan, bench);
         if !natural && (&mut *self).wet(center, center, plan.size)? {
             return Err("site footprint would enter the river".into());
@@ -154,7 +161,7 @@ impl Map<'_> {
         let foundation = if natural {
             Some(self.foundation(&world.sites[id])?)
         } else {
-            world.on_graded_plan(relief, bench);
+            world.graded = Some((relief, bench));
             None
         };
         // Check both placement orders: a new pier beside an existing
@@ -237,7 +244,7 @@ impl Map<'_> {
             check_point(self.sim.side, p)?;
         }
         let relief = header.relief();
-        if relief.blocks_road(line, self.nav.bench(header.recipe, relief)) {
+        if relief.blocks_road(line, self.nav.bench) {
             return Err("road would enter an ungraded relief band".into());
         }
         self.on_dug(header, &format!("road {id}"), Footing::road(line))?;
@@ -285,10 +292,11 @@ impl Map<'_> {
         let line: Vec<DVec2> = points.iter().copied().map(DVec2::from).collect();
         let side = self.sim.side;
         self.road_ground(header, id, &line)?;
-        let mut edit = Session::default();
-        edit.world.roads = self.nav.layout();
-        edit.world
-            .on_graded_plan(relief, self.nav.bench(header.recipe, relief));
+        let mut edit = Session {
+            world: self.edit_world(),
+            ..Default::default()
+        };
+        edit.world.graded = Some((relief, self.nav.bench));
 
         // An added stroke can only shorten an approach. Bound every possible
         // improvement by the old length; keep more distant paths untouched.
@@ -790,16 +798,6 @@ fn fit_shell(site: &mut crate::Site, role: crate::Archetype, seed: u32) -> Resul
 }
 
 impl Navigation {
-    pub(in crate::regions) fn bench(
-        &self,
-        recipe: crate::Recipe,
-        relief: crate::Relief,
-    ) -> Option<crate::Bench> {
-        self.roads()
-            .find(|(name, _)| *name == "pass")
-            .and_then(|(_, pass)| recipe.baked_bench(pass, relief))
-    }
-
     pub(in crate::regions) fn new_building(
         &self,
         id: &str,

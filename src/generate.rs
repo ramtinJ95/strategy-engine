@@ -11,6 +11,7 @@ mod cover;
 pub use cover::Cover;
 /// The through road every Highlands recipe generates.
 pub(crate) const PASS: &str = "pass";
+pub(crate) const BRIDGE: &str = "bridge";
 pub(crate) const MAX_PLOTS: u8 = 12;
 /// The stream that orders generated wings, clear of plot and scatter slots.
 const WINGS: u32 = 0x5749_4e47;
@@ -90,6 +91,9 @@ pub struct Recipe {
     pub siting: Siting,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hydrology: Option<crate::Hydrology>,
+    /// Move one plot across a native deck where both banks can carry it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crossing: Option<RecipeBridge>,
     /// Highlands curtains, laid in order as wall commands watch, watch2, ...
     /// Coordinates follow the street: +Z towards the river, +X across it.
     #[serde(skip_serializing_if = "Few::is_empty", deserialize_with = "walls")]
@@ -100,6 +104,23 @@ pub struct Recipe {
     #[schemars(range(max = 4))]
     #[serde(skip_serializing_if = "none")]
     pub wings: u8,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeBridge {
+    pub plot: u8,
+    #[serde(deserialize_with = "crossing_kit")]
+    pub kit: DeckName,
+}
+
+// Names borrow the baked-in kit catalogue, never the input string.
+type DeckName = &'static str;
+
+fn crossing_kit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DeckName, D::Error> {
+    crate::DeckPlan::kit(&String::deserialize(d)?)
+        .map(|(name, _)| name)
+        .map_err(serde::de::Error::custom)
 }
 
 /// One wall command: end, tower, end, with gates at the openings.
@@ -246,6 +267,7 @@ impl Default for Recipe {
             rocks: 6,
             siting: Siting::Pass,
             hydrology: None,
+            crossing: None,
             walls: Few::default(),
             wings: 0,
         }
@@ -391,6 +413,7 @@ impl crate::Bench {
         Self {
             min: (a.min(b) - margin).to_array(),
             max: (a.max(b) + margin).to_array(),
+            landing: None,
         }
     }
 }
@@ -437,6 +460,80 @@ impl Street {
             }
         }
         Some(cut / count)
+    }
+
+    // Continue the street along the clear edge of the yard opposite the
+    // wheel. Work in the same frame as the plots and look across the
+    // solved channel for a second, dry parcel.
+    fn crossing(
+        self,
+        session: &mut Session,
+        bridge: RecipeBridge,
+    ) -> Result<Option<IVec2>, String> {
+        let (_, span) = crate::DeckPlan::kit(bridge.kit)?;
+        let near = Self::YARD;
+        let far = near + span.ceil() as i32 + 2;
+        let field = session.world.relief.as_ref().unwrap();
+        for offset in (0..Self::YARD).rev() {
+            let a = self.at(offset, near);
+            let b = self.at(offset, far + 8);
+            let across = self.right.perp();
+            let pad = self.right.abs();
+            let mut bench = self.bench();
+            let left = self.at(offset - 14, far);
+            let right = b + self.right * 3 + across * 6;
+            bench.landing = Some([left.min(right).to_array(), left.max(right).to_array()]);
+            if !bench.fits(field.plan) {
+                continue;
+            }
+            let reach = session
+                .world
+                .calm_reach((a.min(b) - pad).to_array(), (a.max(b) + pad).to_array())?;
+            if reach.wet_samples == 0 || reach.first_over_limit.is_some() {
+                continue;
+            }
+            let mut grade = field.clone();
+            if grade.grade(bench).is_err() {
+                continue;
+            }
+            let mut points = vec![self.at(0, near), a, b];
+            points.dedup();
+            let mut candidate = Session {
+                world: World {
+                    relief: Some(grade),
+                    ..session.world.clone()
+                },
+                ..Default::default()
+            };
+            if candidate
+                .execute(Command::Road {
+                    id: BRIDGE.into(),
+                    level: Some("native".into()),
+                    points: points
+                        .into_iter()
+                        .map(|p| p.as_dvec2().to_array())
+                        .collect(),
+                    deck: Some(crate::DeckPlan {
+                        kit: bridge.kit.to_owned(),
+                    }),
+                    earthwork: None,
+                })
+                .is_err()
+            {
+                continue;
+            }
+            let grade = candidate.world.relief.as_ref().unwrap();
+            if grade
+                .decks
+                .iter()
+                .any(|d| !crate::regions::contains_deck(i32::from(grade.plan.side), d))
+            {
+                continue;
+            }
+            session.world = candidate.world;
+            return Ok(Some(self.at(offset - 5, far + 6)));
+        }
+        Ok(None)
     }
 
     fn riverside(world: &World, recipe: &Recipe) -> Option<Self> {
@@ -530,6 +627,11 @@ impl Recipe {
         {
             return Err("wall must fit inside a 96, 192 or 384 m Highlands map".into());
         }
+        if let Some(bridge) = self.crossing
+            && (self.siting != Siting::Riverside || !(1..=self.homes).contains(&bridge.plot))
+        {
+            return Err("a crossing needs a riverside plot".into());
+        }
         if self.siting == Siting::Riverside
             && (self.hydrology.is_none() || self.homes < 2 || Self::bake_only(self.side))
         {
@@ -585,12 +687,6 @@ impl Recipe {
         }
     }
 
-    /// The roads a Highlands recipe generates. Region packages name every
-    /// other baked road from their bake scene.
-    pub(crate) fn road_ids(self) -> [&'static str; 1] {
-        [PASS]
-    }
-
     pub(crate) fn baked_bench(self, pass: &[DVec2], relief: crate::Relief) -> Option<crate::Bench> {
         // A river without a suitable bench has the original through road.
         let [a, b] = pass else { return None };
@@ -612,13 +708,21 @@ impl Recipe {
         let bank = (self.siting == Siting::Riverside)
             .then(|| Street::riverside(&session.world, &self))
             .flatten();
+        let landing = match (bank, self.crossing) {
+            (Some(street), Some(bridge)) => {
+                street.crossing(session, bridge)?.map(|p| (bridge.plot, p))
+            }
+            _ => None,
+        };
         let (street, points) = if let Some(street) = bank {
-            session
-                .world
-                .relief
-                .as_mut()
-                .unwrap()
-                .grade(street.bench())?;
+            if landing.is_none() {
+                session
+                    .world
+                    .relief
+                    .as_mut()
+                    .unwrap()
+                    .grade(street.bench())?;
+            }
             (
                 street,
                 street.ends().map(|p| p.as_dvec2().to_array()).to_vec(),
@@ -659,14 +763,14 @@ impl Recipe {
                 1 | 2 => 6,
                 _ => -6 - Street::extension(i),
             };
-            let mut plot = Site::new(
-                street
-                    .at(if east { 5 } else { -5 }, z)
-                    .as_dvec2()
-                    .to_array(),
-                [5., 5.],
-                Some(street.doors[usize::from(!east)]),
-            );
+            let (at, door) = match landing {
+                Some((slot, p)) if slot == i + 1 => (p, street.doors[1]),
+                _ => (
+                    street.at(if east { 5 } else { -5 }, z),
+                    street.doors[usize::from(!east)],
+                ),
+            };
+            let mut plot = Site::new(at.as_dvec2().to_array(), [5., 5.], Some(door));
             plot.door_angle = Some(90.);
             let seed = Stream::new(self.seed, u32::from(i) + 1).next();
             // Fit the default bread route's workshops at generation, not
@@ -681,7 +785,18 @@ impl Recipe {
                 (Some(_), _) => crate::kit::kit()?.roll(&mut plot, Archetype::House, seed),
                 _ => plot.vary_building(seed)?,
             }
-            session.world.place(format!("plot{}", i + 1), plot)?;
+            let id = format!("plot{}", i + 1);
+            let world = &mut session.world;
+            world.place(id.clone(), plot)?;
+            // Placement cuts the race and seats the wheel. If neither
+            // that race nor the river turns it, keep the same workshop
+            // on this plot but remove the water drive and its earthwork.
+            let built = &world.sites[&id];
+            if built.stalled(|p| Some(world.water(p))) {
+                let mut mill = built.plan.clone();
+                crate::kit::kit()?.roll(&mut mill, Archetype::Mill, seed);
+                world.place(id, mill)?;
+            }
         }
         for (i, wall) in self.walls.iter().enumerate() {
             let place = |[x, z]: [i32; 2]| street.at(x, z).to_array();
@@ -1024,10 +1139,10 @@ impl Recipe {
                         return false;
                     }
                     if let Some(field) = &world.relief
-                        && (field
-                            .bench
-                            .is_some_and(|b| b.bounds().expanded(3.).overlaps(site.setback()))
-                            || !site.on_slope(prop, &field.grid, |p| field.height(p)))
+                        && (field.bench.is_some_and(|b| {
+                            b.parcels()
+                                .any(|p| p.bounds().expanded(3.).overlaps(site.setback()))
+                        }) || !site.on_slope(prop, &field.grid, |p| field.height(p)))
                     {
                         return false;
                     }

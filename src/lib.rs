@@ -37,7 +37,7 @@ pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
-pub use generate::{Cover, Few, Landscape, Recipe, RecipeWall, Siting};
+pub use generate::{Cover, Few, Landscape, Recipe, RecipeBridge, RecipeWall, Siting};
 pub use geometry::{Doorway, Hit, SupportGroup, SupportSlot, SupportState};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
@@ -642,6 +642,13 @@ impl PlacedSite {
         self.model.rotors.iter().any(|r| r.race.is_some())
     }
 
+    /// A water drive needs moving water at its paddles, not just a
+    /// nearby river. Use the same immersion and current as the renderer.
+    fn stalled(&self, water: impl Fn(DVec2) -> Option<terrain::Water>) -> bool {
+        let mut wheels = self.model.rotors.iter().filter(|r| r.race.is_some());
+        wheels.clone().next().is_some() && wheels.all(|r| r.rate(&water) == 0.)
+    }
+
     /// Stand each rotor that runs on a race on the `water` under it, or
     /// at its built height where there is none.
     fn seat(&mut self, water: impl Fn(DVec2) -> Option<terrain::Water>) {
@@ -730,6 +737,9 @@ pub struct World {
     /// not resident. Door approaches keep off the same ungraded ground.
     #[serde(skip)]
     graded: Option<(Relief, Option<terrain::Bench>)>,
+    /// Deck obstacles in a local edit without a resident field.
+    #[serde(skip)]
+    streamed_decks: Option<Arc<Vec<terrain::Deck>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1736,9 +1746,8 @@ impl Session {
                 // layout was built in.
                 let (beds, rest): (Vec<_>, Vec<_>) =
                     plan.roads.into_iter().partition(|(_, r)| r.shapes_ground());
-                let (decks, rest): (Vec<_>, Vec<_>) = rest
-                    .into_iter()
-                    .partition(|(_, r)| matches!(r, Road::Native { deck: Some(_), .. }));
+                let (decks, rest): (Vec<_>, Vec<_>) =
+                    rest.into_iter().partition(|(_, r)| r.decked());
                 for (id, road) in beds.into_iter().chain(decks).chain(rest) {
                     let (level, points, width, earthwork, deck) = match road {
                         Road::Plain(points) => (None, points, None, None, None),

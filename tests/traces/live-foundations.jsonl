@@ -14,12 +14,12 @@
 {"op":"world_pointer","at":[145,10],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click_map","at":[134,-32]}
+{"op":"click_map","at":[127,-30]}
 {"op":"settle"}
-{"op":"world_pointer","at":[127,-46],"action":"hover"}
+{"op":"world_pointer","at":[120,-44],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"world_pointer","at":[127,-46],"action":"click"}
+{"op":"world_pointer","at":[120,-44],"action":"click"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"House"}

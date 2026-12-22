@@ -80,6 +80,7 @@ pub struct Navigation {
     pub(crate) graph: Network<'static>,
     pub(crate) inputs: Inputs,
     road_ids: Vec<String>,
+    pub(super) bench: Option<crate::Bench>,
     pub(super) closed: Option<String>,
     pub(super) gates: BTreeMap<String, std::sync::Arc<Site>>,
     pub(super) paths: BTreeMap<String, Entrance>,
@@ -236,6 +237,7 @@ impl Navigation {
             graph,
             inputs,
             road_ids,
+            bench: self.bench,
             paths,
             closed,
             gates,
@@ -607,7 +609,12 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
     }
     // Every level was validated above; ground needs no borrowed registry.
     let graph = Network::build_bounded(&inputs, |_| GROUND, limit)?;
+    let bench = road_ids
+        .iter()
+        .position(|id| id == crate::generate::PASS)
+        .and_then(|i| baked.recipe.baked_bench(&inputs.roads[i], baked.relief()));
     Ok(Some(Navigation {
+        bench,
         inputs,
         road_ids,
         paths: entrances,

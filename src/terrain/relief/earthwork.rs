@@ -488,6 +488,16 @@ impl Field {
 }
 
 impl Field {
+    /// A cut bank is lined only where a dug channel displaced ground.
+    /// The streamed lattice includes a halo, so look up the world vertex.
+    pub(crate) fn race_cut(&self, p: glam::Vec3) -> bool {
+        let q = (DVec2::new(p.x.into(), p.z.into()) - self.grid.origin).as_usizevec2();
+        matches!(
+            self.moved.get(&(q.y * self.grid.stride + q.x)),
+            Some(Mover::Race(_))
+        )
+    }
+
     fn vertex(&self, i: usize) -> DVec2 {
         let stride = self.grid.stride;
         self.grid.origin + DVec2::new((i % stride) as f64, (i / stride) as f64)

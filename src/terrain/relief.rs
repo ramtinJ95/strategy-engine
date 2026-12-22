@@ -9,7 +9,7 @@ mod race;
 pub use deck::DeckPlan;
 #[cfg(feature = "viewer")]
 pub(crate) use deck::kit_names as crossing_kits;
-pub(crate) use deck::{BENT_CAP, BENT_FOOT, Deck};
+pub(crate) use deck::{BENT_CAP, BENT_FOOT, Deck, Decks, Ground};
 pub(crate) use earthwork::CART_GRADE;
 pub use earthwork::Earthwork;
 pub(crate) use earthwork::Mover;
@@ -69,6 +69,9 @@ pub struct Relief {
 pub struct Bench {
     pub min: [i32; 2],
     pub max: [i32; 2],
+    /// A second level parcel on the opposite bank, in world coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<[[i32; 2]; 2]>,
 }
 
 impl Bench {
@@ -79,7 +82,23 @@ impl Bench {
         }
     }
 
+    pub(crate) fn parcels(self) -> impl Iterator<Item = Self> {
+        std::iter::once(Self {
+            landing: None,
+            ..self
+        })
+        .chain(self.landing.map(|[min, max]| Self {
+            min,
+            max,
+            landing: None,
+        }))
+    }
+
     pub(crate) fn fits(self, plan: Relief) -> bool {
+        self.parcels().all(|b| b.fits_one(plan))
+    }
+
+    fn fits_one(self, plan: Relief) -> bool {
         let b = self.bounds();
         let edge = f64::from(plan.half()) - 4.;
         let pass = f64::from(plan.half_pass) + 4.;
@@ -793,31 +812,33 @@ impl Field {
                 "bench needs room for its shoulders inside one relief band without fills".into(),
             );
         }
-        let b = bench.bounds();
         let land = &self.grid;
         let mut heights = land.heights.clone();
-        // Blend the shoulders over four metres. Never move a vertex on a
-        // wet triangle, including the dry endpoints defining its shoreline.
-        for z in bench.min[1] - 3..=bench.max[1] + 3 {
-            for x in bench.min[0] - 3..=bench.max[0] + 3 {
-                let p = DVec2::new(x.into(), z.into());
-                let distance = p.distance(p.clamp(b.min, b.max));
-                if distance >= 4. {
-                    continue;
-                }
-                let q = (p - land.origin).as_usizevec2();
-                let i = q.y * land.stride + q.x;
-                if land.water.as_ref().is_some_and(|w| {
-                    [i - land.stride, i, i + land.stride]
-                        .into_iter()
-                        .any(|j| w[j - 1..=j + 1].iter().any(|s| s.depth > 0.))
-                }) {
-                    if distance == 0. {
-                        return Err("bench would disturb the river bank".into());
+        for bench in bench.parcels() {
+            let b = bench.bounds();
+            // Blend the shoulders over four metres. Never move a vertex on a
+            // wet triangle, including the dry endpoints defining its shoreline.
+            for z in bench.min[1] - 3..=bench.max[1] + 3 {
+                for x in bench.min[0] - 3..=bench.max[0] + 3 {
+                    let p = DVec2::new(x.into(), z.into());
+                    let distance = p.distance(p.clamp(b.min, b.max));
+                    if distance >= 4. {
+                        continue;
                     }
-                    continue;
+                    let q = (p - land.origin).as_usizevec2();
+                    let i = q.y * land.stride + q.x;
+                    if land.water.as_ref().is_some_and(|w| {
+                        [i - land.stride, i, i + land.stride]
+                            .into_iter()
+                            .any(|j| w[j - 1..=j + 1].iter().any(|s| s.depth > 0.))
+                    }) {
+                        if distance == 0. {
+                            return Err("bench would disturb the river bank".into());
+                        }
+                        continue;
+                    }
+                    heights[i] *= smooth(distance / 4.) as f32;
                 }
-                heights[i] *= smooth(distance / 4.) as f32;
             }
         }
         self.grid = Arc::new(Lattice::with_water(
@@ -943,37 +964,7 @@ impl Field {
         lift: f64,
         size: DVec2,
     ) -> Result<Vec<DVec3>, String> {
-        let half = self.plan.half();
-        if self.decks.is_empty() {
-            return Self::profile_with(points, lift, half, |p| Ok(self.height(p)));
-        }
-        let mut path = vec![points[0]];
-        let ground = |path: &mut Vec<DVec3>, to: DVec3| -> Result<(), String> {
-            let from = *path.last().unwrap();
-            if from.xz() != to.xz() {
-                let leg = Self::profile_with(vec![from, to], lift, half, |p| Ok(self.height(p)))?;
-                path.extend_from_slice(&leg[1..]);
-            }
-            Ok(())
-        };
-        for pair in points.windows(2) {
-            let (a, b) = (pair[0].xz(), pair[1].xz());
-            for (deck, ends) in self.rides(a, b, size) {
-                let on = deck.walk(a, b, ends, lift);
-                // A leg that starts on the deck starts at its top.
-                let last = path.last_mut().unwrap();
-                if last.xz() == on[0].xz() {
-                    *last = on[0];
-                }
-                ground(&mut path, on[0])?;
-                path.extend(on.into_iter().skip(1));
-            }
-            ground(&mut path, pair[1])?;
-            if path.len() > 4096 {
-                return Err("terrain profile exceeds 4096 points".into());
-            }
-        }
-        Ok(path)
+        (self.decks()).profile(&mut &*self, points, lift, size, self.plan.half())
     }
 
     // Along a straight segment the height is linear until we cross a cell
@@ -1115,11 +1106,19 @@ fn check_ribbon(points: &[DVec2], width: f64) -> Result<(), &'static str> {
 pub(crate) fn paint_ribbon(
     points: &[DVec2],
     width: f64,
+    ground: Option<&Field>,
     cell: impl FnMut(DVec2) -> Option<[DVec3; 4]>,
     emit: impl FnMut([DVec3; 3]),
 ) -> Result<(), &'static str> {
     check_ribbon(points, width)?;
-    let pieces: Vec<_> = points.array_windows().copied().collect();
+    let pieces: Vec<_> = if let Some(field) = ground {
+        points
+            .array_windows()
+            .flat_map(|&[a, b]| field.grounded(a, b, DVec2::splat(width)))
+            .collect()
+    } else {
+        points.array_windows().copied().collect()
+    };
     paint_pieces(&pieces, width, cell, emit)
 }
 

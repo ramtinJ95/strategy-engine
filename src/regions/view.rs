@@ -785,7 +785,7 @@ impl Live {
 }
 
 impl crate::motion::Footing for Cache {
-    fn seat(&self, trip: &crate::Motion, _: usize, p: &mut DVec3, inset: f64) {
+    fn seat(&self, trip: &crate::Motion, next: usize, p: &mut DVec3, inset: f64) {
         // A planted foot may be just across an unloaded seam. In that case
         // use the actor page's halo rather than a different support rule.
         let at = p.xz();
@@ -801,7 +801,18 @@ impl crate::motion::Footing for Cache {
                 })
             })
             .expect("actor page covers its feet");
-        p.y = grid.chunk.grid.height(at);
+        let chunk = &grid.chunk;
+        if next > 0 && !chunk.decks.is_empty() {
+            let [a, b] = [next - 1, next].map(|i| trip.points[i].xz());
+            if let Some(y) = crate::terrain::Decks(&chunk.decks)
+                .ride_height(&mut &chunk.grid, a, b, trip.size.xz(), at)
+                .expect("resident actor page")
+            {
+                p.y = y;
+                return;
+            }
+        }
+        p.y = chunk.grid.height(at);
         if let Some(ends) = &trip.between
             && let Ok(nav) = self.worker.navigation()
         {
@@ -900,6 +911,18 @@ impl Cache {
                 self.window.bounds[0],
             );
         }
+    }
+
+    pub(crate) fn on_deck(&self, p: DVec2) -> bool {
+        self.window
+            .residents
+            .get(&super::owner(self.side, p))
+            .is_some_and(|r| {
+                r.chunk.decks.iter().any(|d| {
+                    d.station(p)
+                        .is_some_and(|s| (0.4..=0.6).contains(&(s / d.len())))
+                })
+            })
     }
 
     pub(crate) fn side(&self) -> i32 {

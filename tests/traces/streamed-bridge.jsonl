@@ -1,0 +1,33 @@
+{"op":"settle"}
+{"op":"click_map","at":[128,-55.272728]}
+{"op":"settle"}
+{"op":"scroll","at":[700,370],"delta":205}
+{"op":"settle"}
+{"op":"wait_for","until":{"state":"on_deck","agent":2},"max_frames":1800}
+{"op":"capture"}
+{"op":"control","control":"select_road","id":"bridge"}
+{"op":"click","label":"Close road · carriers detour"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"wait_for","until":{"state":"on_deck","agent":4},"max_frames":1800}
+{"op":"capture"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Clear…"}
+{"op":"click","label":"End delivery"}
+{"op":"settle"}
+{"op":"click","label":"Deliver 2 grain"}
+{"op":"click","label":"Scenario"}
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"wait_for","until":{"state":"walking","agent":1},"max_frames":1800}
+{"op":"control","control":"select_road","id":"bridge"}
+{"op":"click","label":"Close road · carriers detour"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"select_road","id":"bridge"}
+{"op":"click","label":"Reopen road"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"wait_for","until":{"state":"complete"},"max_frames":3000}
+{"op":"settle"}
+{"op":"capture"}

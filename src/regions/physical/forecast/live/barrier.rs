@@ -74,11 +74,9 @@ impl Map<'_> {
     /// every loaded site that stands within reach of it.
     fn candidate(&mut self, header: &Header, lo: DVec2, hi: DVec2) -> Result<crate::World, String> {
         let relief = header.relief();
-        let mut world = crate::World {
-            roads: self.nav.layout(),
-            ..Default::default()
-        };
-        world.on_graded_plan(relief, self.nav.bench(header.recipe, relief));
+        // The same live roads, decks and graded bench a building is judged on.
+        let mut world = self.edit_world();
+        world.graded = Some((relief, self.nav.bench));
         let side = self.sim.side;
         let [x0, z0] = owner(side, lo - NEIGHBOURS);
         let [x1, z1] = owner(side, hi + NEIGHBOURS);
@@ -237,7 +235,7 @@ impl Map<'_> {
             check_point(self.sim.side, p)?;
         }
         let relief = header.relief();
-        if relief.conflicts(site, self.nav.bench(header.recipe, relief)) {
+        if relief.conflicts(site, self.nav.bench) {
             return Err(format!(
                 "{id} needs level ground: walls stand only on the graded bench"
             ));

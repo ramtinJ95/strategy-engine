@@ -150,6 +150,7 @@ impl Map<'_> {
         let result = crate::terrain::paint_ribbon(
             path,
             width,
+            None, // A door approach is routed around every deck.
             |nw| {
                 let mut points = [DVec3::ZERO; 4];
                 for (p, d) in points

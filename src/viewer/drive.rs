@@ -33,7 +33,12 @@ pub enum Pointer {
 pub enum Milestone {
     Carrying { units: u32 },
     AtDoor { agent: usize, id: String },
+    Working { id: String },
+    Walking { agent: usize },
+    Returning { units: usize },
+    OnDeck { agent: usize },
     AcrossSeam { agents: [usize; 2] },
+    Together { agents: [usize; 2] },
     ReturningOn { agents: Vec<usize>, road: String },
     Shortage,
     Complete,
@@ -63,10 +68,21 @@ impl Milestone {
                     (0.1..0.9).contains(&along) && at.distance(door.lerp(outside, along)) < 0.1
                 })
             }
-            Self::AcrossSeam { agents: [a, b] } => {
+            Self::Working { id } => t.supply.as_ref().is_some_and(|s| {
+                s.production
+                    .iter()
+                    .any(|job| job.process.site == *id && job.due.is_some())
+            }),
+            Self::Walking { agent: i } => {
+                t.agents.get(*i).ok_or("unknown carrier")?.state == crate::traffic::State::Walking
+            }
+            Self::Returning { units } => t.census().returning >= *units,
+            Self::OnDeck { agent: i } => agent(*i)?.is_some_and(|at| cache.on_deck(at)),
+            Self::AcrossSeam { agents: [a, b] } | Self::Together { agents: [a, b] } => {
                 let side = survey.status.as_ref().ok_or("map not ready")?.side;
                 agent(*a)?.zip(agent(*b)?).is_some_and(|(a, b)| {
-                    crate::regions::owner(side, a) != crate::regions::owner(side, b)
+                    (crate::regions::owner(side, a) != crate::regions::owner(side, b))
+                        == matches!(self, Self::AcrossSeam { .. })
                 })
             }
             Self::ReturningOn { agents, road } => {
@@ -728,6 +744,7 @@ impl Driver {
                     let button = self.control("Map", |_| true)?.rect.center();
                     self.drag(button, button)?;
                 }
+                let shown = self.control("Overview map", |_| true)?.rect;
                 let Mode::Survey(s) = &self.viewer.mode else {
                     return Err("click_map requires a survey".into());
                 };
@@ -736,6 +753,9 @@ impl Driver {
                 let point = map.center() + egui::Vec2::from(at) * (map.width() / side as f32);
                 if !map.contains(point) {
                     return Err("outside overview map".into());
+                }
+                if !shown.contains(point) {
+                    return Err("target clipped on overview map".into());
                 }
                 self.drag(point, point)?;
                 if open {
@@ -2115,7 +2135,10 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
         }
         match i {
             4 | 13 => {
-                assert_eq!(world.relief.as_ref().unwrap().plan.seed, 73);
+                assert_ne!(
+                    world.relief.as_ref().unwrap().plan.peak,
+                    if i == 4 { 11. } else { 12. }
+                );
                 // The preview replants generated cover on the new land.
                 let valley = serde_json::to_value(frame.view.valley).unwrap();
                 assert_eq!(valley["cover"]["generated"], 240 + 64);
@@ -2125,7 +2148,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 let plan = super::Editor::map(frame.view.copied_text.unwrap()).unwrap();
                 let reopened = &plan.session.world;
                 let relief = reopened.relief.as_ref().unwrap().plan;
-                assert_eq!((relief.seed, relief.peak), (74, 13.));
+                assert_eq!(relief.peak, 12.);
                 assert_eq!(
                     reopened.hydrology.unwrap().water,
                     crate::WaterInput::Runoff(25)

@@ -496,7 +496,7 @@ impl<'a> Mesh<'a> {
                 .map(|f| f.plan.side),
         );
         if let Some(field) = &world.relief {
-            mesh.add_terrain(&field.grid, &field.fills);
+            mesh.add_terrain(&field.grid, &field.fills, Some(field));
             for &fill in &field.fills {
                 let start = mesh.indices.len();
                 for (face, wall) in fill.faces(field) {
@@ -546,7 +546,12 @@ impl<'a> Mesh<'a> {
         mesh
     }
 
-    pub fn add_terrain(&mut self, field: &crate::terrain::Lattice, fills: &[crate::Fill]) {
+    pub fn add_terrain(
+        &mut self,
+        field: &crate::terrain::Lattice,
+        fills: &[crate::Fill],
+        ground: Option<&crate::terrain::Field>,
+    ) {
         let mut recent = [u32::MAX; 128];
         for tri in field.base_faces() {
             let face = tri.map(|p| self.corner(p, GRASS, &mut recent, false));
@@ -557,7 +562,18 @@ impl<'a> Mesh<'a> {
         for (bounds, triangles) in field.patches(fills) {
             let start = self.indices.len();
             for triangle in triangles {
+                // Face the cut in masonry, including its submerged portion.
+                // Keep the solved bank geometry and the natural bed beyond.
+                let lining = field
+                    .water
+                    .as_ref()
+                    .is_some_and(|w| triangle.iter().any(|&i| w[i].depth > 0.))
+                    && ground
+                        .is_some_and(|g| triangle.iter().any(|&i| g.race_cut(field.vertex(i))));
                 let face = triangle.map(|i| {
+                    if lining {
+                        return self.vertex(field.vertex(i), [109, 106, 91, finish::STONE]);
+                    }
                     *corners[i].get_or_insert_with(|| {
                         let w = field.water.as_ref().map_or(0., |s| s[i].wetness);
                         self.vertex(
@@ -751,11 +767,12 @@ impl<'a> Mesh<'a> {
     pub(crate) fn native_ribbons<'r>(
         mut self,
         roads: impl Iterator<Item = &'r crate::Road>,
+        ground: Option<&crate::terrain::Field>,
         mut cell: impl FnMut(DVec2) -> Option<[DVec3; 4]>,
     ) -> Result<Self, &'static str> {
         for road in roads {
             if let crate::Road::Native { native_width, .. } = road {
-                crate::terrain::paint_ribbon(road, *native_width, &mut cell, |face| {
+                crate::terrain::paint_ribbon(road, *native_width, ground, &mut cell, |face| {
                     let indices = face.map(|p| self.vertex(p.as_vec3() + Vec3::Y * 0.02, ROAD));
                     self.indices.extend(indices);
                 })?;
@@ -1418,7 +1435,7 @@ impl<'a> Mesh<'a> {
     // under each edge, a kerb rail on posts, bents standing on the bed
     // under a long span, and a seat across each end where it meets the
     // bank. Every dimension comes from the kit.
-    fn deck(
+    pub(crate) fn deck(
         &mut self,
         deck: &crate::terrain::Deck,
         field: &crate::terrain::Field,

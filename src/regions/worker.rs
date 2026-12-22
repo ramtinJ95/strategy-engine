@@ -56,10 +56,20 @@ pub(super) struct Worker {
 
 // Baked roads are immutable package data. Each region paints the cells it
 // owns from its own ground, so a ribbon survives eviction and reload.
-fn region_meshes(header: &Header, key: Key, chunk: &Chunk) -> Result<RegionMeshes, String> {
+fn region_meshes(
+    header: &Header,
+    sim: &Simulation,
+    key: Key,
+    chunk: &Chunk,
+) -> Result<RegionMeshes, String> {
     let side = i32::from(header.recipe.side);
-    RegionMeshes::prepare(&chunk.grid, &chunk.sites)
-        .with_roads(header.roads.iter(), region_cell(side, key, &chunk.grid))
+    RegionMeshes::prepare_with::<false>(&chunk.grid, &chunk.sites, sim.surface())
+        .with_roads(
+            header.roads.iter(),
+            sim.surface(),
+            &sim.deck_legs,
+            region_cell(side, key, &chunk.grid),
+        )
         .map_err(str::to_owned)
 }
 
@@ -88,8 +98,20 @@ impl Worker {
                 // Loads can be queued on either side of a live edit, at
                 // the same save revision. Tag the layout actually read.
                 let mut layout = 0;
-                let mut sim = Simulation::new(header.recipe.side.into(), header.revision);
-                let _ = start.send(store.navigation(&header).map_err(|e| e.to_string()));
+                let mut sim = match Simulation::new(&header) {
+                    Ok(sim) => sim,
+                    Err(e) => {
+                        let _ = start.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                let mut navigation = store.navigation(&header).map_err(|e| e.to_string());
+                // A pass alone cannot describe a second graded landing.
+                // Snapping and authoritative edits share the baker's bench.
+                if let (Ok(Some(nav)), Some(field)) = (&mut navigation, sim.surface()) {
+                    nav.bench = field.bench;
+                }
+                let _ = start.send(navigation);
                 loop {
                     // Between CPU pages service one pending load/save, then
                     // advance the cast even under sustained camera movement.
@@ -139,9 +161,10 @@ impl Worker {
                             let result = store
                                 .load(key)
                                 .map_err(|e| e.to_string())
-                                .and_then(|chunk| {
+                                .and_then(|mut chunk| {
+                                    chunk.decks = sim.decks.clone();
                                     let buffers = render
-                                        .then(|| region_meshes(&header, key, &chunk))
+                                        .then(|| region_meshes(&header, &sim, key, &chunk))
                                         .transpose()?;
                                     Ok((chunk, buffers))
                                 })

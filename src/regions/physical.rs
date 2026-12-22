@@ -2,17 +2,18 @@
 //! No window, renderer, or reference into an evictable presentation page.
 use super::{
     Key, SIDE, check_point, owner, start,
-    storage::{Result, Store},
+    storage::{Header, Result, Store},
 };
 use crate::{
     Hit, PlacedSite, Support, Water,
     geometry::{Cast, contact_order},
-    terrain::Lattice,
+    terrain::{Deck, Lattice},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 mod crossing;
 pub use crossing::{CrossingStream, import_crossing};
@@ -286,21 +287,47 @@ pub(super) struct Simulation {
     pages: VecDeque<Page>,
     active: Option<Query>,
     pub stats: Stats,
-    /// The package's ground after its road beds were dug, rebuilt once from
-    /// its header when a live edit first needs it (None: no beds).
-    ground: Option<Option<std::sync::Arc<crate::terrain::Field>>>,
+    /// The package's ground after its road beds were dug and its decks
+    /// laid, rebuilt once from its header when first needed (None: neither).
+    ground: Option<Option<Arc<crate::terrain::Field>>>,
+    /// The decks the package's roads carry, laid on the ground it was
+    /// baked on when it opens: every streamed walk rides them.
+    pub(super) decks: Arc<Vec<Deck>>,
+    pub(super) deck_legs: Vec<([DVec2; 2], f64)>,
 }
 
 impl Simulation {
-    pub fn new(side: i32, revision: i64) -> Self {
-        Self {
-            side,
-            revision,
+    pub fn new(header: &Header) -> Result<Self> {
+        let mut sim = Self {
+            side: header.recipe.side.into(),
+            revision: header.revision,
             pages: VecDeque::with_capacity(ENTRIES),
             active: None,
             stats: Stats::default(),
             ground: None,
+            decks: Arc::default(),
+            deck_legs: Vec::new(),
+        };
+        if header.roads.iter().any(crate::Road::decked) {
+            let world =
+                super::storage::scene_world(header.recipe, &header.scene, Some(&header.races))?;
+            sim.deck_legs = world
+                .snapshot()
+                .walked_legs()?
+                .into_iter()
+                .map(|(leg, ribbon)| (leg, crate::traffic::bodies(ribbon).fold(0., f64::max)))
+                .collect();
+            let ground = world.relief.ok_or("decked roads need relief")?;
+            sim.decks = ground.decks.clone();
+            sim.ground = Some(Some(Arc::new(ground)));
+        } else if !header.races.is_empty() {
+            sim.ground = Some(header.ground()?.map(Arc::new));
         }
+        Ok(sim)
+    }
+
+    pub(super) fn surface(&self) -> Option<&crate::terrain::Field> {
+        self.ground.as_ref()?.as_deref()
     }
 
     pub fn busy(&self) -> bool {
@@ -361,9 +388,7 @@ impl Simulation {
         let Some((_, site)) = page.sites.iter().find(|(name, _)| name == id) else {
             return Ok(false);
         };
-        let mut wheels = site.model.rotors.iter().filter(|r| r.race.is_some());
-        let water = |p| page.grid.water_within(p);
-        Ok(wheels.clone().next().is_some() && wheels.all(|r| r.rate(water) == 0.))
+        Ok(site.stalled(|p| page.grid.water_within(p)))
     }
 
     // One storage turn per page. A save can invalidate the next turn;

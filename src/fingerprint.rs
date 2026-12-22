@@ -90,6 +90,11 @@ impl Section {
             "bench.v1".feed(&mut section);
             bench.min.feed(&mut section);
             bench.max.feed(&mut section);
+            if let Some([min, max]) = bench.landing {
+                "landing.v1".feed(&mut section);
+                min.feed(&mut section);
+                max.feed(&mut section);
+            }
         }
         section
     }
@@ -295,7 +300,7 @@ impl Canonical for DVec3 {
 // relief and placed sites feed only their authored fields. Cover ownership
 // steers later editor rebuilds; the placed sites already hash every prop.
 record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip bench, cover);
-record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip cover, graded);
+record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip cover, graded, streamed_decks);
 impl Canonical for Relief {
     fn feed(&self, out: &mut Section) {
         let Relief {

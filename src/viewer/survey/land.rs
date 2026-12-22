@@ -119,6 +119,12 @@ impl Survey {
 
     /// Show another session: its doors, roads and regions replace these.
     fn take_live(&mut self, live: Live) -> Live {
+        let pass = crate::generate::PASS;
+        if live.roads.lines.get(pass) != self.live.roads.lines.get(pass) {
+            // A new seed can move the whole town to another bank or
+            // the dry pass. Show the player where it went.
+            self.navigation = super::Navigation::survey(&live, live.entrances().len() >= 2);
+        }
         let previous = std::mem::replace(&mut self.live, live);
         self.live.entrances_changed = true;
         self.scene_dirty = true;
@@ -166,8 +172,38 @@ impl Survey {
                     valley.draft = Inputs::of(self.live.cache.land.expect("river land"));
                 }
             }
-            Err(error) => self.valley.as_mut().unwrap().error = Some(error),
+            Err(error) => {
+                let draft = valley.draft.relief.seed;
+                valley.error = Some(
+                    if matches!(action, Solve::Preview) && draft != current.relief.seed {
+                        if error.starts_with("spillway cannot sustain") {
+                            format!(
+                                "The river cannot flow safely downhill on seed {draft}. Valley unchanged. Try Next or lower the peak."
+                            )
+                        } else if error.starts_with("session edit ")
+                            || error.starts_with("a saved change")
+                        {
+                            format!(
+                                "Your changes don’t fit seed {draft}. Valley unchanged. Try Next."
+                            )
+                        } else {
+                            format!(
+                                "Couldn’t fit the river and town on seed {draft}. Valley unchanged. Try Next or adjust the land."
+                            )
+                        }
+                    } else {
+                        error
+                    },
+                );
+            }
         }
+    }
+
+    fn siting_notice(&self) -> Option<&'static str> {
+        Some(match self.live.cache.crossing_fallback()? {
+            crate::Siting::Riverside => "No bridge fits here. The town shares one riverbank.",
+            crate::Siting::Pass => "No riverside site fits. The town stands on the dry pass.",
+        })
     }
 
     /// The panel's state for the offscreen driver, with the committed land.
@@ -183,6 +219,7 @@ impl Survey {
             "draft": valley.draft,
             "undo": valley.undo,
             "error": valley.error,
+            "notice": self.siting_notice(),
             "land": Inputs::of(self.committed().cache.land?),
             // The shown session's water: the preview's while one is held.
             "river_lps": self.live.cache.river_lps(),
@@ -207,6 +244,9 @@ impl Survey {
             locked: self.live.editing_site() || self.live.roads.draft.is_some(),
             centre: self.navigation.camera().target.map(f64::from),
         };
+        if let Some(notice) = self.siting_notice() {
+            ui.colored_label(super::GOLD, notice);
+        }
         let (staged, command, brush) = panel.show(ui);
         self.brush = brush;
         if let Some(error) = &valley.error {

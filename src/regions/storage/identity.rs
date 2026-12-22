@@ -24,6 +24,7 @@ impl Canonical for Recipe {
             rocks,
             hydrology,
             siting,
+            crossing,
             walls,
             wings,
         } = self;
@@ -37,6 +38,11 @@ impl Canonical for Recipe {
         rocks.feed(out);
         hydrology.feed(out);
         siting.feed(out);
+        if let Some(bridge) = crossing {
+            "crossing.v1".feed(out);
+            bridge.plot.feed(out);
+            bridge.kit.feed(out);
+        }
         // Keep the original identity for recipes without a curtain.
         if !walls.is_empty() {
             "walls.v1".feed(out);

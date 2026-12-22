@@ -10,7 +10,9 @@ pub use hydrology::{Hydrology, PAINTABLE, Paint, Spillway, Stroke, WaterInput};
 pub(crate) use hydrology::{River, Sample};
 #[cfg(feature = "viewer")]
 pub(crate) use relief::crossing_kits;
-pub(crate) use relief::{BENT_CAP, BENT_FOOT, Deck, Field, Lattice, Mover, paint_ribbon};
+pub(crate) use relief::{
+    BENT_CAP, BENT_FOOT, Deck, Decks, Field, Ground, Lattice, Mover, paint_ribbon,
+};
 pub use relief::{Bench, DeckPlan, Earthwork, Fill, Relief};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

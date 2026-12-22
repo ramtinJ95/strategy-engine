@@ -503,6 +503,8 @@ impl Survey {
         let side = if debug { 180. } else { 246. };
         let (map, response) =
             ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click_and_drag());
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Overview map"));
         let first = ui.ctx().current_pass_index() == 0;
         if first
             && (response.clicked() || response.dragged())

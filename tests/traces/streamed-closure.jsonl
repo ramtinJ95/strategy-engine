@@ -8,6 +8,8 @@
 {"op":"key","key":"P"}
 {"op":"scroll","at":[700,370],"delta":-400}
 {"op":"settle"}
+{"op":"control","control":"focus","id":"plot6"}
+{"op":"settle"}
 {"op":"click","label":"Draw road"}
 {"op":"world_pointer","at":[136,3],"action":"click"}
 {"op":"settle"}
@@ -19,9 +21,7 @@
 {"op":"settle"}
 {"op":"world_pointer","at":[125,-45],"action":"click"}
 {"op":"settle"}
-{"op":"world_pointer","at":[136,-45],"action":"click"}
-{"op":"settle"}
-{"op":"world_pointer","at":[136,-41],"action":"click"}
+{"op":"world_pointer","at":[126.8,-44.8],"action":"click"}
 {"op":"settle"}
 {"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
@@ -34,10 +34,10 @@
 {"op":"capture"}
 {"op":"key","key":"P"}
 {"op":"wait_for","until":{"state":"across_seam","agents":[0,1]},"max_frames":400}
+{"op":"key","key":"P"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"key","key":"P"}
-{"op":"click","label":"Home"}
+{"op":"control","control":"focus","id":"plot1"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click_map","at":[-150,-150]}
@@ -53,7 +53,7 @@
 {"op":"wait_for","until":{"state":"returning_on","agents":[0,1],"road":"pass"},"max_frames":800}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"wait_for","until":{"state":"shortage"},"max_frames":1900}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Scenario"}

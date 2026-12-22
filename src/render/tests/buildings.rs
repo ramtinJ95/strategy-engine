@@ -1035,7 +1035,7 @@ impl Scene for Stream {
 fn region(r: &Renderer, scenes: &mut [Stream; 2], origin: glam::DVec2, w: &World) {
     let grid = crate::terrain::Lattice::new(origin, 48, 0, vec![0.; 49 * 49]);
     let meshes = [
-        RegionMeshes::prepare_with::<true>(&grid, &w.sites),
+        RegionMeshes::prepare_with::<true>(&grid, &w.sites, None),
         RegionMeshes::prepare(&grid, &w.sites),
     ];
     for (scene, mesh) in scenes.iter_mut().zip(meshes) {

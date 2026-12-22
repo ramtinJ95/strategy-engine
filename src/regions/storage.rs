@@ -88,10 +88,12 @@ impl Header {
     /// The ground under the package now with its road beds and races dug,
     /// rebuilt the way the baker built it: the recipe's world with this
     /// scene laid on it. Its races are the ones the package baked, never
-    /// what today's kit would dig. `None` when nothing baked shapes ground.
+    /// what today's kit would dig, and its decks are laid on it. `None`
+    /// when nothing baked shapes ground or carries a deck.
     pub(super) fn ground(&self) -> Result<Option<crate::terrain::Field>> {
         let races = &self.races;
-        if races.is_empty() && !self.roads.iter().any(crate::Road::shapes_ground) {
+        let laid = |road: &crate::Road| road.shapes_ground() || road.decked();
+        if races.is_empty() && !self.roads.iter().any(laid) {
             return Ok(None);
         }
         if Recipe::bake_only(self.recipe.side) {
@@ -186,7 +188,8 @@ fn read_water(bytes: &[u8], stride: usize) -> Result<Vec<Sample>> {
 // the scene's lines, whose geometry must match exactly. Older packages
 // have no scene lines.
 fn source_roads(db: &Connection, recipe: Recipe, roads: &[crate::Road]) -> Result<Vec<String>> {
-    let mut ids: Vec<String> = recipe.road_ids().map(String::from).to_vec();
+    use crate::generate::{BRIDGE, PASS};
+    let mut ids = vec![PASS.to_owned()];
     let mut lines = Vec::new();
     if db.table_exists(None, "source_roads")? {
         let mut rows = db.prepare("SELECT id, command FROM source_roads")?;
@@ -196,12 +199,17 @@ fn source_roads(db: &Connection, recipe: Recipe, roads: &[crate::Road]) -> Resul
             let crate::Command::Road { id, points, .. } = serde_json::from_str(&text)? else {
                 return Err("a source road must be a road command".into());
             };
-            if id != key || ids.contains(&id) {
+            if id != key || ids.contains(&id) || (recipe.crossing.is_some() && id == BRIDGE) {
                 return Err("invalid source road id".into());
             }
             ids.push(id.clone());
             lines.push((id, points));
         }
+    }
+    // A crossing is a siting request, not a guarantee. Only the baked
+    // routes tell us whether this recipe found both banks.
+    if recipe.crossing.is_some() && roads.len() > ids.len() {
+        ids.push(BRIDGE.to_owned());
     }
     ids.sort_unstable();
     let bits = |p: &[f64; 2]| p.map(f64::to_bits);
@@ -282,17 +290,11 @@ pub(super) fn scene_world(
                     .execute(line.clone())
                     .map_err(|e| format!("terrain: {e}"))?;
             }
-            crate::Command::Road {
-                id, points, deck, ..
-            } => {
-                if deck.is_some() {
-                    return Err(format!(
-                        "road {id}: a baked road cannot carry a crossing deck yet; decks are resident"
-                    )
-                    .into());
-                }
+            crate::Command::Road { id, points, .. } => {
                 // The generated layout (and the bench fitted to it) stays as baked.
-                if session.world.roads.contains_key(id) {
+                if session.world.roads.contains_key(id)
+                    || (recipe.crossing.is_some() && id == crate::generate::BRIDGE)
+                {
                     return Err(
                         format!("road {id}: a bake scene cannot replace a generated road").into(),
                     );
@@ -321,6 +323,14 @@ pub(super) fn scene_world(
         .find(|id| !digs(&session.world, id))
     {
         return Err(format!("baked race of {id} is not in its recipe; bake again").into());
+    }
+    if let Some(field) = &session.world.relief
+        && field
+            .decks
+            .iter()
+            .any(|d| !super::contains_deck(recipe.side.into(), d))
+    {
+        return Err("keep the entire deck within one region".into());
     }
     Ok(session.world)
 }
@@ -848,7 +858,11 @@ impl Store {
             sites.insert(id, placed);
             Ok(())
         })?;
-        Ok(Chunk { grid, sites })
+        Ok(Chunk {
+            grid,
+            sites,
+            decks: Default::default(),
+        })
     }
 
     // Scenery, buildings and wall pieces share the region budget. Bound input

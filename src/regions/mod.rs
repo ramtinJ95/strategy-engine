@@ -109,6 +109,14 @@ pub(crate) fn owner(side: i32, at: DVec2) -> Key {
         .map(|n| ((n.floor() as i32 + side / 2) / SIDE).clamp(0, side / SIDE - 1))
 }
 
+/// One region owns a whole deck. Approach roads can cross seams, but a
+/// rail or seat must not depend on a neighbour keeping the owner loaded.
+pub(crate) fn contains_deck(side: i32, d: &crate::terrain::Deck) -> bool {
+    let dir = (d.b - d.a).normalize();
+    let rim = dir.abs() * (d.kit().seat * 0.5) + dir.perp().abs() * d.half;
+    owner(side, d.a.min(d.b) - rim) == owner(side, d.a.max(d.b) + rim)
+}
+
 fn check_point(side: i32, p: DVec2) -> Result<(), &'static str> {
     if !p.is_finite() || p.abs().max_element() > f64::from(side / 2) {
         return Err("point outside baked terrain");
@@ -617,6 +625,7 @@ impl<'a> Reply<'a> {
 
 struct Chunk {
     grid: Lattice,
+    decks: std::sync::Arc<Vec<crate::terrain::Deck>>,
     sites: BTreeMap<String, PlacedSite>,
 }
 struct Resident {
@@ -1273,6 +1282,22 @@ impl Cache {
         self.land.filter(|_| self.navigation_enabled)
     }
 
+    #[cfg(feature = "viewer")]
+    pub(crate) fn crossing_fallback(&self) -> Option<crate::Siting> {
+        self.source.0.crossing?;
+        let nav = self.worker.navigation().ok()?;
+        if nav
+            .roads()
+            .any(|(id, road)| id == crate::generate::BRIDGE && road.decked())
+        {
+            None
+        } else if nav.bench.is_some() {
+            Some(crate::Siting::Riverside)
+        } else {
+            Some(crate::Siting::Pass)
+        }
+    }
+
     /// The bake of new land under this package's source, for any thread.
     pub(crate) fn bake_land(
         &self,
@@ -1285,7 +1310,12 @@ impl Cache {
         if self.land.is_none() {
             return Err("terrain requires a river package with resident relief".into());
         }
-        let (recipe, mut scene) = self.source.clone();
+        let (mut recipe, mut scene) = self.source.clone();
+        // A new landscape needs its own banks, not a deck pinned to the
+        // old river. Other terrain edits still keep the built town.
+        if recipe.crossing.is_some() && self.land.is_some_and(|(r, _)| r.seed != relief.seed) {
+            recipe.seed = relief.seed;
+        }
         scene.retain(|layer| !matches!(layer, crate::Command::Terrain { .. }));
         scene.insert(0, crate::Command::Terrain { relief, hydrology });
         Ok(move || {

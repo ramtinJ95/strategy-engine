@@ -55,6 +55,10 @@ impl std::ops::Deref for Road {
 }
 
 impl Road {
+    pub(crate) fn decked(&self) -> bool {
+        matches!(self, Self::Native { deck: Some(_), .. })
+    }
+
     pub(crate) fn shapes_ground(&self) -> bool {
         matches!(
             self,
@@ -129,10 +133,6 @@ impl World {
             .as_ref()
             .map(|f| (f.plan, f.bench))
             .or(self.graded)
-    }
-
-    pub(crate) fn on_graded_plan(&mut self, plan: crate::Relief, bench: Option<crate::Bench>) {
-        self.graded = Some((plan, bench));
     }
 
     pub(super) fn polyline(&self, level: &str, points: Vec<DVec2>) -> Road {
@@ -530,21 +530,43 @@ impl crate::Relief {
 
     // Cut the level bench out of its otherwise ungraded band. Overlapping
     // strips leave no diagonal shortcut through a corner of the cutout.
-    fn ungraded(self, bench: Option<crate::Bench>, pad: f64) -> arrayvec::ArrayVec<Bounds, 5> {
+    // Each of two parcels can split each affected strip in four; the
+    // other band stays whole (or gets at most four strips of its own).
+    fn ungraded(self, bench: Option<crate::Bench>, pad: f64) -> arrayvec::ArrayVec<Bounds, 17> {
+        // Subtract each graded rectangle from the blocked bands. Trim the
+        // remaining strip on each axis before cutting on the next one.
         let mut blocked = arrayvec::ArrayVec::new();
         for band in self.bands(pad) {
-            if let Some(b) = bench.map(|b| b.bounds()).filter(|b| band.contains(b.min)) {
-                for axis in 0..2 {
-                    let mut before = band;
-                    before.max[axis] = b.min[axis] + pad;
-                    let mut after = band;
-                    after.min[axis] = b.max[axis] - pad;
-                    blocked.push(before);
-                    blocked.push(after);
+            blocked.push(band);
+        }
+        for bench in bench.into_iter().flat_map(crate::Bench::parcels) {
+            let b = bench.bounds();
+            let cut = Bounds {
+                min: b.min + pad,
+                max: b.max - pad,
+            };
+            let mut next = arrayvec::ArrayVec::new();
+            for mut band in blocked {
+                if !band.overlaps(cut) {
+                    next.push(band);
+                    continue;
                 }
-            } else {
-                blocked.push(band);
+                for axis in 0..2 {
+                    if band.min[axis] < cut.min[axis] {
+                        let mut before = band;
+                        before.max[axis] = cut.min[axis];
+                        next.push(before);
+                        band.min[axis] = cut.min[axis];
+                    }
+                    if band.max[axis] > cut.max[axis] {
+                        let mut after = band;
+                        after.min[axis] = cut.max[axis];
+                        next.push(after);
+                        band.max[axis] = cut.max[axis];
+                    }
+                }
             }
+            blocked = next;
         }
         blocked
     }
@@ -1276,7 +1298,13 @@ impl Visibility {
         }
         // A door approach keeps off decks: it meets a road where the road
         // is on the ground, never on a deck's side or under it.
-        let decks = world.relief.iter().flat_map(|f| f.decks.iter());
+        let decks = world
+            .relief
+            .as_ref()
+            .map(|f| &f.decks)
+            .or(world.streamed_decks.as_ref())
+            .into_iter()
+            .flat_map(|ds| ds.iter());
         let mut slabs = Vec::new();
         for deck in decks.filter(|_| level == GROUND) {
             slabs.push(Slab::new(deck, clearance));
