@@ -357,7 +357,7 @@ impl Survey {
             "Last change undone".into()
         } else if let Some(fit) = &roads.last_refit {
             format!(
-                "{} refitted · Door {}{}",
+                "{} changed · Door {}{}",
                 self.site_name(&fit.id),
                 crate::viewer::controls::bearing(fit.door, fit.turn),
                 still(&fit.dry)

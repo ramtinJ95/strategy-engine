@@ -40,8 +40,9 @@ pub(in crate::regions) enum SiteChange {
         /// The walls whose wings the refit took off.
         wings_removed: Vec<crate::Side>,
     },
-    Move([f64; 2]),
-    Place(crate::Archetype, [f64; 2]),
+    /// Where it stands now, and how far turned.
+    Move([f64; 2], f64),
+    Place(crate::Archetype, [f64; 2], f64),
     Vacate,
     Connect(bool),
 }
@@ -1337,9 +1338,10 @@ fn prepare_edit(
             let at = stage.fitted.as_ref().expect("fitted plot").paths[id]
                 .center
                 .to_array();
+            let turn = store.plots[id].site().expect("staged building").turn;
             Some(match &action {
-                Action::PlaceSite { role, .. } => SiteChange::Place(*role, at),
-                _ => SiteChange::Move(at),
+                Action::PlaceSite { role, .. } => SiteChange::Place(*role, at, turn),
+                _ => SiteChange::Move(at, turn),
             })
         }
         Action::VacateSite { .. } => Some(SiteChange::Vacate),
@@ -1430,7 +1432,7 @@ fn prepare_edit(
     if matches!(
         site_change,
         Some(
-            SiteChange::Move(_)
+            SiteChange::Move(..)
                 | SiteChange::Place(..)
                 | SiteChange::Refit { .. }
                 | SiteChange::Connect(true)

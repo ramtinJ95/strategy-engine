@@ -1111,7 +1111,9 @@ impl Live {
                 self.roads.last_link = Some(LinkChange::Pinned { id, pinned });
                 false
             }
-            Reply::SiteMoved { id, center, dry } => {
+            Reply::SiteMoved {
+                id, center, dry, ..
+            } => {
                 self.roads.last_move = Some(SiteLocation { id, center, dry });
                 self.roads.vacancy = None;
                 true
@@ -1129,6 +1131,7 @@ impl Live {
                 center,
                 role,
                 dry,
+                ..
             } => {
                 if self.roads.tool.is_some() {
                     self.roads.tool = Some(SiteTool::Place {

@@ -777,6 +777,8 @@ pub enum Reply<'a> {
         id: String,
         role: crate::Archetype,
         center: [f64; 2],
+        #[serde(skip_serializing_if = "crate::upright")]
+        turn: f64,
         #[serde(skip_serializing_if = "Option::is_none")]
         dry: Option<String>,
     },
@@ -789,6 +791,8 @@ pub enum Reply<'a> {
     SiteMoved {
         id: String,
         center: [f64; 2],
+        #[serde(skip_serializing_if = "crate::upright")]
+        turn: f64,
         #[serde(skip_serializing_if = "Option::is_none")]
         dry: Option<String>,
     },
@@ -1448,12 +1452,13 @@ impl Cache {
                             },
                         )
                     }
-                    SiteChange::Place(role, center) => (
+                    SiteChange::Place(role, center, turn) => (
                         navigation.paths[&id].owner,
                         Reply::SitePlaced {
                             id,
                             role,
                             center,
+                            turn,
                             dry,
                         },
                     ),
@@ -1465,9 +1470,14 @@ impl Cache {
                             connected,
                         },
                     ),
-                    SiteChange::Move(center) => (
+                    SiteChange::Move(center, turn) => (
                         navigation.paths[&id].owner,
-                        Reply::SiteMoved { id, center, dry },
+                        Reply::SiteMoved {
+                            id,
+                            center,
+                            turn,
+                            dry,
+                        },
                     ),
                     SiteChange::Refit {
                         door,

@@ -1739,16 +1739,17 @@ fn a_house_turned_to_a_slanted_lane_takes_a_delivery_and_turns_back_on_undo() {
     }
     let lane = json!({"op":"road","id":"lane","points":[[136,9],[122,0]]});
     run(&mut stream, lane).unwrap();
-    let house = |turn: serde_json::Value| json!({"op":"place_site","id":"site1","role":"house","center":[125.2,7.4],"turn":turn});
+    let house = |turn: serde_json::Value| json!({"op":"place_site","id":"site1","role":"house","center":[125.2,6.9],"turn":turn});
     let preview = |stream: &mut Stream, edit: serde_json::Value| {
         run(stream, json!({"op":"preview_site","edit":edit})).unwrap()
     };
-    // The same centre has room square to the lane. Corner on, the lane has
-    // to bend round it.
+    // The same centre has room square to the lane. Corner on, the house has
+    // to stand further off.
+    let at = json!([125.2, 6.9]);
     let cornered = preview(&mut stream, house(json!(-12.3)));
-    assert!(!cornered["bent"]["lane"].is_null());
+    assert_ne!(cornered["plan"]["center"], at);
     let square = preview(&mut stream, house(json!(null)));
-    assert!(square["refusal"].is_null() && square["bent"]["lane"].is_null());
+    assert!(square["refusal"].is_null() && square["plan"]["center"] == at);
     assert_eq!(square["plan"]["turn"], 32.7);
     run(&mut stream, house(json!(null))).unwrap();
     let path = |stream: &Stream| {
@@ -1770,8 +1771,14 @@ fn a_house_turned_to_a_slanted_lane_takes_a_delivery_and_turns_back_on_undo() {
         };
         impacts.iter().any(|i| i.hit.site == "site1")
     };
-    assert!(above(125.2 + 0.7, 7.4 + 3.2) && !above(125.2 + 2.4, 7.4 + 2.4));
+    assert!(above(125.2 + 0.7, 6.9 + 3.2) && !above(125.2 + 2.4, 6.9 + 2.4));
 
+    // This doorstep and the ground at its foot differ by one rounding only.
+    run(
+        &mut stream,
+        json!({"op":"refit_site","id":"plot12","turn":15}),
+    )
+    .unwrap();
     let askew = json!({"op":"refit_site","id":"site1","turn":25});
     run(&mut stream, askew).unwrap();
     assert_ne!(path(&stream), step);

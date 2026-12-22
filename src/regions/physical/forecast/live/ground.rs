@@ -149,7 +149,10 @@ impl Map<'_> {
             let toe = door + n * base.landing(steps);
             let ground = self.height(toe)?;
             let elevation = level.max(ground);
-            let drop = (elevation - ground) / f64::from(steps);
+            let fall = elevation - ground;
+            // Level ground read off two facets differs by a rounding: that
+            // is no riser for a carrier to climb.
+            let drop = if fall < 1e-9 { 0. } else { fall } / f64::from(steps);
             // Leave room under the loaded body for the last quarter
             // metre of rising path before the first riser.
             if drop <= 0.155 && elevation - low <= 1. {

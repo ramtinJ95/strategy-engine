@@ -458,7 +458,7 @@ pub(super) fn bearing(door: crate::Side, turn: f64) -> String {
     ];
     let angle = compass(door, turn);
     let wind = WINDS[(angle / 45.).round() as usize % 8];
-    format!("{wind} · {angle:.0}°")
+    format!("{wind} · {angle}°")
 }
 
 pub(super) fn kind(site: &Site) -> &'static str {
