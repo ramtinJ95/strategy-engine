@@ -198,3 +198,40 @@ fn neighbouring_water_faces_agree_along_their_shared_edge() {
         assert_ne!(level.normal, steep.normal);
     }
 }
+
+#[test]
+#[ignore = "offscreen water pass; requires a wgpu adapter"]
+fn the_water_pass_draws_each_water_face_once_and_keeps_span_cutaways() {
+    let world = load("readiness");
+    let mut renderer = Renderer::new().unwrap();
+    let mut geometry = renderer.upload(&world, None).unwrap();
+    geometry.disable_culling = true;
+    let camera = Camera {
+        size: [64, 64],
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    let target = renderer.target(camera.size);
+    let mut draw = |cutaway| {
+        let stats = renderer.draw(&geometry, camera, &target, cutaway, &Frame::default());
+        (stats.passes, stats.last_static)
+    };
+    // Sun, sky, solid surfaces, then water. The sun draws every face once
+    // at the same tree detail; the eye's two passes must draw the same.
+    let (passes, full) = draw(None);
+    assert_eq!(passes, 4);
+    assert_eq!(full.camera, full.shadow);
+    // The ground page that carries the water also carries the span's cap.
+    let cap = geometry
+        .pages()
+        .find_map(|p| match &p.kind {
+            buffers::Kind::Indexed { roofs, .. } if !p.water_run.is_empty() => roofs.get("ridge"),
+            _ => None,
+        })
+        .map(|r| r.len() as u32 / 3)
+        .unwrap();
+    let (_, cut) = draw(Some("ridge"));
+    assert!(cap > 0);
+    assert_eq!(full.camera - cut.camera, cap);
+}

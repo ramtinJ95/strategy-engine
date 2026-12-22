@@ -33,6 +33,9 @@ pub(crate) struct Page {
     pub(super) blocks: Option<Box<BlockBatch>>,
     pub(super) count: u32,
     pub(super) chunks: Vec<Chunk>,
+    /// The water surface's indices, which the camera draws in its own
+    /// pass after every solid surface. Empty without water.
+    pub(super) water_run: Range<u32>,
     pub(super) kind: Kind,
     #[cfg(any(test, feature = "viewer"))]
     water: Water,
@@ -1053,6 +1056,7 @@ impl Renderer {
                     usage: gpu::BufferUsages::VERTEX,
                 }),
             chunks: stand.chunks,
+            water_run: 0..0,
             kind: Kind::Trees {
                 fir,
                 max_radius: stand
@@ -1153,6 +1157,7 @@ impl Renderer {
             #[cfg(any(test, feature = "viewer"))]
             water,
             count: mesh.indices.len() as u32,
+            water_run: mesh.water,
             chunks: mesh.chunks,
             kind: Kind::Indexed {
                 buildings: mesh.buildings,

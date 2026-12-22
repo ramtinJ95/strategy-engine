@@ -148,8 +148,8 @@ impl Profiler {
         text(
             133.,
             format!(
-                "{} draws  ·  {} triangles  ·  sky {} / {}",
-                d.draw_calls, d.triangles, d.sky.draw_calls, d.sky.triangles
+                "{} draws  ·  {} passes  ·  {} triangles  ·  sky {} / {}",
+                d.draw_calls, d.passes, d.triangles, d.sky.draw_calls, d.sky.triangles
             ),
             Color32::WHITE,
         );
@@ -204,6 +204,7 @@ mod tests {
         assert_eq!(p.rates(), "96.2 fps   1% low 20.0");
         let cached = DrawStats {
             draw_calls: 4,
+            passes: 2,
             bind_group_sets: 2,
             triangles: 500,
             last_upload: Default::default(),
