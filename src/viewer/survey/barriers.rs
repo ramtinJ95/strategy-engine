@@ -501,8 +501,8 @@ pub(super) fn refusal(reason: &str, name: impl Fn(&str) -> String) -> Option<Str
     }
     let words = if has("wall crosses road") {
         "Crosses the road · Needs a gate"
-    } else if has(" needs a level road:") {
-        "Road too steep here · Gates need a level stretch"
+    } else if has("gate ") && has(" is on too steep a slope:") {
+        "Too steep for a gate · Find a level stretch"
     } else if has("tower ") && has(" is on too steep a slope:") {
         "Too steep for a tower · Set it on flatter ground"
     } else if has(" is on too steep a slope for a ") {

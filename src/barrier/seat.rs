@@ -112,7 +112,7 @@ impl Seat {
         let name = barrier.kit.name();
         match barrier.piece {
             Piece::Opening if over(self.high - self.low, kit.opening.rise) => Err(format!(
-                "gate {id} needs a level road: the ground changes {:.2} m within it, more than its kit's {} m",
+                "gate {id} is on too steep a slope: the ground changes {:.2} m within it, more than its kit's {} m",
                 self.high - self.low,
                 kit.opening.rise
             )),

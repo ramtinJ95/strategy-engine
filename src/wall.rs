@@ -264,6 +264,12 @@ pub(crate) fn lay(
         let mut start = half_tower;
         let mut panel = 0;
         gates.sort_by(f64::total_cmp);
+        // Ends are whole metres and gates need not be: an end less than a
+        // metre past the last gate meets it.
+        let length = match gates.last().map(|d| d + half) {
+            Some(edge) if length - edge < 1. => edge,
+            _ => length,
+        };
         for stop in gates.iter().map(|d| d - half).chain([length]) {
             if stop < start {
                 return Err(format!(
@@ -373,9 +379,9 @@ impl World {
             let end = ends.entry(axis.as_ivec2().to_array()).or_default();
             *end = end.max(reach);
         }
+        // A gate that ends an arm was drawn to the next whole metre.
         let point = |(axis, reach): (&[i32; 2], &f64)| {
-            (corner + glam::IVec2::from(*axis).as_dvec2() * *reach)
-                .round()
+            (corner + glam::IVec2::from(*axis).as_dvec2() * reach.ceil())
                 .as_ivec2()
                 .to_array()
         };
@@ -872,37 +878,45 @@ fn fit_opening_relays_a_laid_line_and_keeps_its_gates() {
     // Three fits on a cornered line, one of which leaves an arm all
     // openings, give the line that one wall command lays; its asked-for
     // crenellated top survives them and leaves no roof to lift.
-    let corner = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4]],"top":"crenellated"}"#;
-    let mut fitted = Session::default();
-    run(&mut fitted, serde_json::from_str(corner).unwrap()).unwrap();
-    for at in [[-4, 0], [0, 12], [0, 18]] {
-        run(&mut fitted, fit("w", at)).unwrap();
+    for kit in ["palisade", "stone"] {
+        let corner = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4]],"top":"crenellated"}"#;
+        let in_kit = |line: &str, kit: &str| {
+            let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+            line["kit"] = kit.into();
+            serde_json::from_value(line).unwrap()
+        };
+        // The narrower palisade gate stops short of the metre the line ends at.
+        let mut fitted = Session::default();
+        run(&mut fitted, in_kit(corner, kit)).unwrap();
+        for at in [[-4, 0], [0, 12], [0, 18]] {
+            run(&mut fitted, fit("w", at)).unwrap();
+        }
+        let mut laid = Session::default();
+        let all = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4],[-4,0],[0,12],[0,18]],"top":"crenellated"}"#;
+        run(&mut laid, in_kit(all, kit)).unwrap();
+        let pieces = |s: &Session| {
+            let mut pieces: Vec<_> = s
+                .world
+                .sites
+                .values()
+                .map(|p| (key(p.center), key(p.size * 10.), format!("{:?}", p.piece())))
+                .collect();
+            pieces.sort();
+            pieces
+        };
+        assert_eq!(pieces(&fitted), pieces(&laid));
+        let roofs = |site: &Site| {
+            let model = crate::geometry::Model::build("", site, 0., 0.);
+            let roof = model.parts().filter(|(part, _)| *part == crate::Part::Roof);
+            roof.count()
+        };
+        let tower = &fitted.world.sites["w"];
+        assert_eq!(tower.barrier.as_ref().unwrap().top, Some(Top::Crenellated));
+        assert_eq!(roofs(tower), 0);
+        assert!(roofs(&terrace.world.sites["watch"]) > 0);
+        assert!(crate::check_roof_lift("w", Some(tower)).is_err());
+        assert!(crate::check_roof_lift("watch", Some(&terrace.world.sites["watch"])).is_ok());
     }
-    let mut laid = Session::default();
-    let all = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4],[-4,0],[0,12],[0,18]],"top":"crenellated"}"#;
-    run(&mut laid, serde_json::from_str(all).unwrap()).unwrap();
-    let pieces = |s: &Session| {
-        let mut pieces: Vec<_> = s
-            .world
-            .sites
-            .values()
-            .map(|p| (key(p.center), key(p.size * 10.), format!("{:?}", p.piece())))
-            .collect();
-        pieces.sort();
-        pieces
-    };
-    assert_eq!(pieces(&fitted), pieces(&laid));
-    let roofs = |site: &Site| {
-        let model = crate::geometry::Model::build("", site, 0., 0.);
-        let roof = model.parts().filter(|(part, _)| *part == crate::Part::Roof);
-        roof.count()
-    };
-    let tower = &fitted.world.sites["w"];
-    assert_eq!(tower.barrier.as_ref().unwrap().top, Some(Top::Crenellated));
-    assert_eq!(roofs(tower), 0);
-    assert!(roofs(&terrace.world.sites["watch"]) > 0);
-    assert!(crate::check_roof_lift("w", Some(tower)).is_err());
-    assert!(crate::check_roof_lift("watch", Some(&terrace.world.sites["watch"])).is_ok());
 
     // A plan saved before kits were data opens as the same stone line.
     let mut old = serde_json::to_value(&terrace.world).unwrap();
