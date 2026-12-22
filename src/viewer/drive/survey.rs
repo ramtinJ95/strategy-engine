@@ -867,12 +867,23 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
                 assert!(clear && ghost.unwrap().bent.contains_key(crate::generate::PASS));
                 assert_eq!(Some(pass.to_vec()), street);
             }
-            11 => assert!(pass.len() > street.as_ref().unwrap().len()),
-            12 => assert!(Some(pass.to_vec()) == street && roads.undone.is_some()),
+            // Off centre, the way round doubles back on itself.
+            11 => assert!(!clear && ghost.unwrap().bent.is_empty()),
+            12 => assert!(pass.len() > street.as_ref().unwrap().len()),
+            13 => assert!(Some(pass.to_vec()) == street && roads.undone.is_some()),
+            // The bakery is a house now; the house made a bakery bakes.
+            14 => {
+                let board = f.traffic.unwrap().supply.as_ref().unwrap();
+                assert_eq!(board.production[1].process.site, "plot4");
+            }
+            15 => {
+                let reason = |(s, _): &(String, _)| s.starts_with("No bakery here");
+                assert!(f.view.labels.iter().any(reason) && f.traffic.is_none());
+            }
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 12);
+    assert_eq!(shot, 15);
 }
 
 #[test]

@@ -1042,6 +1042,8 @@ impl Live {
             }
             Reply::SiteRefitted(fit) => {
                 self.roads.last_refit = Some(fit);
+                // The role may have changed, and with it what the door is for.
+                self.entrances_changed = true;
                 true
             }
             Reply::SiteConnected {

@@ -62,9 +62,42 @@
 {"op":"world_pointer","at":[136,-1],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"world_pointer","at":[136,0.5],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
 {"op":"world_pointer","at":[136,-1],"action":"click"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"Ctrl+Z"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Clear…"}
+{"op":"click","label":"End delivery"}
+{"op":"click","label":"Scenario"}
+{"op":"settle"}
+{"op":"control","control":"select","id":"plot3"}
+{"op":"click","label":"Role"}
+{"op":"click","label":"Make it a house"}
+{"op":"settle"}
+{"op":"key","key":"Enter"}
+{"op":"settle"}
+{"op":"control","control":"select","id":null}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Make bread"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Clear…"}
+{"op":"click","label":"End delivery"}
+{"op":"click","label":"Scenario"}
+{"op":"settle"}
+{"op":"control","control":"select","id":"plot4"}
+{"op":"click","label":"Role"}
+{"op":"click","label":"Make it a house"}
+{"op":"settle"}
+{"op":"key","key":"Enter"}
+{"op":"settle"}
+{"op":"control","control":"select","id":null}
+{"op":"click","label":"Scenario"}
 {"op":"settle"}
 {"op":"capture"}
