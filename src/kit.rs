@@ -99,6 +99,56 @@ pub struct Construction {
     pub side_bay: Bay,
     pub plaster: Finish,
     pub tile: Finish,
+    /// A wing joined to the back of the body, on the parcel's back strip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wing: Option<Wing>,
+}
+
+/// A wing behind the body, opposite the door. The parcel keeps its size:
+/// the body gives up a strip at the back as deep as the wing. `offset`
+/// moves the wing along the back wall from the body's centre line, in
+/// metres, positive to the right when looking out through the door.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "plan", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Wing {
+    /// A lower gabled range at right angles to the body. Its ridge stays
+    /// under the body's eaves, so its walls follow from the body's pitch.
+    Joined { offset: f32, width: f32, depth: f32 },
+}
+
+impl Wing {
+    /// How far the wing reaches back from the body, in metres.
+    pub(crate) fn depth(self) -> f32 {
+        let Wing::Joined { depth, .. } = self;
+        depth
+    }
+
+    /// The wing's own roof form, whatever the body's roll.
+    pub(crate) fn roof(self) -> Roof {
+        match self {
+            Wing::Joined { .. } => Roof::Gable,
+        }
+    }
+
+    /// Wall height and roof rise for a wing behind `body`. A joined range
+    /// takes the body's pitch across its own width and sets its ridge
+    /// 0.3 m under the body's eaves. Validation measures the built roofs.
+    pub(crate) fn walls(self, body: &Site) -> (f32, f32) {
+        let Wing::Joined { width, .. } = self;
+        let wall = body.wall_height.unwrap_or(3.);
+        let depth = match body.door {
+            Some(Side::East | Side::West) => body.size.x,
+            _ => body.size.y,
+        } as f32;
+        let rise = body.rise() * width / depth;
+        (wall - rise - 0.3, rise)
+    }
+
+    /// Width along the back wall and offset from its centre line.
+    pub(crate) fn span(self) -> (f32, f32) {
+        let Wing::Joined { offset, width, .. } = self;
+        (width, offset)
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -143,6 +193,40 @@ pub(crate) struct Rotor {
     pub dip_cm: u16,
     /// Rim speed as a fraction of the current across the wheel.
     pub rim_ratio: f32,
+    /// From the wall face out to the hub, along the axle.
+    pub axle_cm: u16,
+    /// The channel cut to bring river water under the paddles, if any.
+    #[serde(default)]
+    pub race: Option<Race>,
+}
+
+impl Rotor {
+    /// How far the axle runs on beyond the hub.
+    pub(crate) const TIP: f64 = 0.3;
+
+    /// Reach out from the wall to the axle tip, rounded out.
+    pub(crate) fn reach(&self) -> f64 {
+        f64::from(self.axle_cm) / 100. + Self::TIP + 0.01
+    }
+}
+
+/// An open channel from an intake on the river, under a rotor, to an
+/// outfall downstream. The fall between its ends drives its current.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Race {
+    /// Width of the level bed.
+    pub width_cm: u16,
+    /// Water depth over the bed.
+    pub depth_cm: u16,
+    /// Cut banks as rise per run.
+    pub bank: f32,
+    /// Deepest cut below the natural ground.
+    pub max_cut_cm: u16,
+    /// Farthest the intake and the outfall may lie from the rotor.
+    pub reach_m: u8,
+    /// Manning roughness of the bed and banks, s/m^(1/3).
+    pub roughness: f32,
 }
 
 /// Where a rotor's axle leaves the building.
@@ -304,9 +388,22 @@ impl BuildingKit {
                 || !rotor.paddles.is_multiple_of(2)
                 || !(5..=60).contains(&rotor.dip_cm)
                 || !(0.1..=0.9).contains(&rotor.rim_ratio)
+                || !(44..=300).contains(&rotor.axle_cm)
             {
                 return Err(format!(
-                    "rotor {name} needs radius_cm 60..160, an even 8..40 paddles, dip_cm 5..60 and rim_ratio 0.1..0.9"
+                    "rotor {name} needs radius_cm 60..160, an even 8..40 paddles, dip_cm 5..60, rim_ratio 0.1..0.9 and axle_cm 44..300"
+                ));
+            }
+            if let Some(race) = &rotor.race
+                && (!(60..=300).contains(&race.width_cm)
+                    || !(rotor.dip_cm..=100).contains(&race.depth_cm)
+                    || !(0.5..=4.).contains(&race.bank)
+                    || !(50..=400).contains(&race.max_cut_cm)
+                    || !(4..=60).contains(&race.reach_m)
+                    || !(0.01..=0.1).contains(&race.roughness))
+            {
+                return Err(format!(
+                    "rotor {name} race needs width_cm 60..300, depth_cm from the dip to 100, bank 0.5..4, max_cut_cm 50..400, reach_m 4..60 and roughness 0.01..0.1"
                 ));
             }
         }
@@ -414,6 +511,7 @@ impl BuildingKit {
             side_bay: choose(&b.side_bays, roll),
             plaster: choose(&b.plaster, roll),
             tile: choose(&b.tiles, roll),
+            wing: site.construction.and_then(|c| c.wing),
         });
     }
 
@@ -426,6 +524,15 @@ impl BuildingKit {
     }
 
     pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
+        // The body's own rules apply to the parcel less a back wing.
+        let mut parcel = site.clone();
+        parcel.door = Some(door);
+        parcel.construction = Some(c);
+        let body = parcel.body();
+        let site = &*body;
+        if let Some(wing) = c.wing {
+            Self::validate_wing(site, door, c, wing)?;
+        }
         if site.size.min_element() < 4. {
             return Err("kit buildings need at least 4 m of width and depth".into());
         }
@@ -469,6 +576,32 @@ impl BuildingKit {
         }
         if !self.clears_door(self.eaves(c), span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
+        }
+        if c.wing.is_some() && !crate::geometry::wing_clears(&parcel, self) {
+            return Err("a wing's roof must stay under the body's eaves".into());
+        }
+        Ok(())
+    }
+
+    fn validate_wing(body: &Site, door: Side, c: Construction, wing: Wing) -> Result<(), String> {
+        if c.roof == Roof::Open {
+            return Err("a wing joins a roofed body".into());
+        }
+        let across = match door {
+            Side::North | Side::South => body.size.x,
+            Side::East | Side::West => body.size.y,
+        } as f32;
+        let (width, offset) = wing.span();
+        if offset.abs() + width * 0.5 > across * 0.5 {
+            return Err("a wing must stand within the back wall".into());
+        }
+        let (wall, _) = wing.walls(body);
+        let Wing::Joined { width, depth, .. } = wing;
+        if width < 2.5 || depth < 2. {
+            return Err("a joined wing needs 2.5 m of width and 2 m of depth".into());
+        }
+        if wall < 2.6 {
+            return Err("a joined wing under these eaves would be lower than 2.6 m".into());
         }
         Ok(())
     }

@@ -1,7 +1,7 @@
 //! Emit the same parts for drawing, picking, collision and rain cover.
 use super::{Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground, painted};
 use crate::{
-    Bay, Finish, Roof, Side,
+    Bay, Finish, Landmark, Roof, Side,
     kit::{BuildingKit, PLATE},
 };
 
@@ -13,6 +13,10 @@ const DOOR_FRAME: f32 = 0.25;
 const LAP: f32 = 0.02;
 
 const UP: Vec3 = Vec3::Y;
+
+mod wing;
+use wing::WingFrame;
+pub(crate) use wing::wing_clears;
 
 // Assemble the kit locally, then translate the whole model once. Share
 // the coarsest f32 spacing anywhere on the parcel, including its trim.
@@ -54,6 +58,40 @@ pub(super) struct RoofFrame {
     pub plaster: Paint,
     pub fitted: bool,
     pub lip: f32,
+    pub form: Roof,
+    /// How far the roof runs past its gable or hip ends at -axis and
+    /// +axis. An end that meets another range's wall stops there.
+    pub ends: [f32; 2],
+}
+
+/// A body's roof frame, as `house` builds it at `c` facing `front`.
+fn body_roof(site: &Site, kit: &BuildingKit, c: Vec3, front: Vec3, plaster: Paint) -> RoofFrame {
+    let fitted = site.construction.is_some();
+    let (w, d) = (site.size.x as f32, site.size.y as f32);
+    let (width, depth) = if front.x == 0. { (w, d) } else { (d, w) };
+    let form = site.construction.map_or(Roof::Gable, |c| c.roof);
+    // The positive ridge end carries the wheel. Put it at the
+    // back on deep hips; ties run across the entrance as on gables.
+    let (axis, width, depth) = if form == Roof::Hip && depth > width {
+        (-front, depth, width)
+    } else if fitted || site.landmark.is_some() {
+        (UP.cross(front), width, depth)
+    } else {
+        (Vec3::X, w, d)
+    };
+    let lip = site.construction.map_or(0., |c| kit.eaves(c));
+    RoofFrame {
+        eaves: c + UP * site.wall_height.unwrap_or(3.),
+        axis,
+        width,
+        depth,
+        rise: site.rise(),
+        plaster,
+        fitted,
+        lip,
+        form,
+        ends: [lip; 2],
+    }
 }
 
 pub(super) fn bays(length: f32) -> u32 {
@@ -98,6 +136,9 @@ impl Site {
 
 impl Model {
     pub(super) fn house(&mut self, site: &Site, plaster: Paint, tile: Paint, kit: &BuildingKit) {
+        // A back wing leaves the body the front of the parcel.
+        let body = site.body();
+        let site = &*body;
         let fitted = site.construction.is_some();
         let grid = Grid::for_site(site);
         let origin = ground(site.center, 0.);
@@ -120,6 +161,7 @@ impl Model {
         };
         let hearth = (w.min(d) >= 3.).then(|| c - front * (depth * 0.5 - 0.55));
         let wheel_end = site.wheel_end();
+        let wing = WingFrame::new(site, kit, front);
         self.section(Part::Floor, |m| {
             m.block(
                 c + UP * 0.07,
@@ -135,6 +177,9 @@ impl Model {
             );
             if let Some(end) = wheel_end {
                 m.mill_yard(end, width, depth);
+            }
+            if let Some(wing) = &wing {
+                m.wing_floor(wing, kit);
             }
         });
         self.section(Part::Wall, |m| {
@@ -185,6 +230,9 @@ impl Model {
             } else if site.loading_bay() {
                 m.loading_canopy(front, width, depth);
             }
+            if let Some(wing) = &wing {
+                m.wing_walls(wing, kit, plaster);
+            }
         });
         let t = UP.cross(front);
         if fitted {
@@ -219,28 +267,13 @@ impl Model {
         }
         // Gables and the upper chimney belong to the roof, not the room.
         let roof = |m: &mut Self| {
-            let eaves = c + UP * wall;
-            let rise = site.rise();
-            // The positive ridge end carries the wheel. Put it at the
-            // back on deep hips; ties run across the entrance as on gables.
-            let (axis, width, depth) = if form == Roof::Hip && depth > width {
-                (-front, depth, width)
-            } else if fitted || site.landmark.is_some() {
-                (UP.cross(front), width, depth)
-            } else {
-                (Vec3::X, w, d)
-            };
-            let frame = RoofFrame {
-                eaves,
-                axis,
-                width,
-                depth,
-                rise,
-                plaster,
-                fitted,
-                lip: site.construction.map_or(0., |c| kit.eaves(c)),
-            };
-            m.roof(&frame, kit, site, tile);
+            let frame = body_roof(site, kit, c, front, plaster);
+            let rise = frame.rise;
+            m.roof(&frame, kit, site.landmark, tile);
+            // The wing's roof lifts with the body's.
+            if let Some(wing) = &wing {
+                m.roof(&wing.roof(plaster), kit, None, tile);
+            }
             #[cfg(test)]
             {
                 m.shell_end = m.pieces.len();
@@ -277,7 +310,13 @@ impl Model {
     // four edges at the wall down into the beams. These sheets share actual
     // vertices: a lap between a solid and a zero-thickness roof alone would
     // require pushing that solid through the tiles.
-    fn roof(&mut self, frame: &RoofFrame, kit: &BuildingKit, site: &Site, tile: Paint) {
+    fn roof(
+        &mut self,
+        frame: &RoofFrame,
+        kit: &BuildingKit,
+        landmark: Option<Landmark>,
+        tile: Paint,
+    ) {
         let RoofFrame {
             axis,
             eaves,
@@ -286,6 +325,8 @@ impl Model {
             rise,
             plaster,
             lip,
+            form,
+            ends,
             ..
         } = *frame;
         let across = axis.cross(UP);
@@ -329,14 +370,14 @@ impl Model {
         let spring = eaves + UP * BED;
         let pitch = (rise - BED) / run;
         let rim = spring - UP * (pitch * lip);
-        let hip = site.construction.unwrap().roof == Roof::Hip;
+        let hip = form == Roof::Hip;
         let inner = axis * if hip { half } else { half - 0.04 };
         let peak = if hip {
-            axis * (half - run * (1. - kit.hip.ridge_fraction)).max(frame.seat(site.landmark))
+            axis * (half - run * (1. - kit.hip.ridge_fraction)).max(frame.seat(landmark))
         } else {
             inner
         };
-        let corner = axis * (half + lip);
+        let corner = |sign: f32| axis * sign * (half + ends[usize::from(sign > 0.)]);
         let reach = run + lip;
         let apron = |m: &mut Model, a: Vec3, b: Vec3| {
             let down = UP * (BED + 0.05);
@@ -359,12 +400,17 @@ impl Model {
             );
             skirt(
                 self,
-                [side - inner, side + inner, edge + corner, edge - corner],
+                [
+                    side - inner,
+                    side + inner,
+                    edge + corner(1.),
+                    edge + corner(-1.),
+                ],
             );
             apron(self, side - inner, side + inner);
 
             let base = spring + inner * sign;
-            let end = rim + corner * sign;
+            let end = rim + corner(sign);
             let tip = ridge + peak * sign;
             let a = base - across * run;
             let b = base + across * run;
@@ -394,7 +440,7 @@ impl Model {
                 self.triangle([heel, shoulder, tip], timber);
                 // Return the fascia up both rakes as bargeboards. The
                 // soffits share the long mitres with the eave strips.
-                skirt(self, [tip, heel, end + out * reach, ridge + corner * sign]);
+                skirt(self, [tip, heel, end + out * reach, ridge + corner(sign)]);
             }
         }
     }

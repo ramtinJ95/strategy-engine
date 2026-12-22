@@ -1566,15 +1566,16 @@ fn daylight_progression_redraws_only_the_changed_light_between_departures() {
 #[test]
 #[ignore = "release performance probe; requires a wgpu adapter"]
 fn benchmark_highroad() {
-    benchmark_walk("scenes/highroad.json", None, 1440, 1..=1);
-    benchmark_walk("scenes/highroad.json", Some("Send 50"), 1440, 50..=50);
+    benchmark_walk("scenes/highroad.json", None, 1440, 1..=1, 8);
+    benchmark_walk("scenes/highroad.json", Some("Send 50"), 1440, 50..=50, 8);
 }
 
 #[test]
 #[ignore = "release performance probe; requires a wgpu adapter"]
 fn benchmark_village() {
-    benchmark_walk("scenes/village.jsonl", Some("Send 50"), 800, 20..=50);
-    benchmark_walk("scenes/village.jsonl", Some("Haul 12"), 650, 12..=12);
+    // Two more for one shared kit part, instanced in the sun and main passes.
+    benchmark_walk("scenes/village.jsonl", Some("Send 50"), 800, 20..=50, 10);
+    benchmark_walk("scenes/village.jsonl", Some("Haul 12"), 650, 12..=12, 10);
 }
 
 #[cfg(test)]
@@ -1583,6 +1584,7 @@ fn benchmark_walk(
     dispatch: Option<&str>,
     warmup: u32,
     expected: std::ops::RangeInclusive<u64>,
+    draws: u32,
 ) {
     let mut driver = Driver::new(Some(Path::new(scene))).unwrap();
     driver
@@ -1603,7 +1605,7 @@ fn benchmark_walk(
         dispatch.unwrap_or("solo"),
         warmup,
         expected,
-        8,
+        draws,
     );
 }
 
