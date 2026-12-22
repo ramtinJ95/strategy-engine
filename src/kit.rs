@@ -583,7 +583,7 @@ impl BuildingKit {
     }
 
     pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
-        // The body's own rules apply to the parcel less a back wing.
+        // The body's own rules apply to the parcel less its wings.
         let mut parcel = site.clone();
         parcel.door = Some(door);
         parcel.construction = Some(c);
