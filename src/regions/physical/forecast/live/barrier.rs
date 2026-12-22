@@ -4,10 +4,10 @@
 //! one plot edit. The streamed ground adds what the candidate cannot see:
 //! water, the graded bench, dug beds and the fixed door paths.
 use super::{
-    Action, Arc, Footing, Header, Map, Plot, check_point, owner,
+    Action, Arc, DoorPath, Footing, Header, Map, Plot, check_point, owner,
     plots::{Planned, Plots},
 };
-use crate::motion::Reads;
+use crate::{motion::Reads, regions::WallEdit, wall::line_of};
 use glam::DVec2;
 use std::collections::BTreeMap;
 
@@ -17,30 +17,69 @@ const LINE_REACH: f64 = 82. + 8.;
 /// Neighbours the resident rules weigh against a piece.
 const NEIGHBOURS: f64 = 28.;
 
-/// A piece's suffix after its tower id, as `World::wall` names them:
-/// `a1`, `b2`, `gate1`. Ids may hold hyphens of their own.
-fn piece_suffix(suffix: &str) -> bool {
-    let digits = suffix
-        .strip_prefix("gate")
-        .or_else(|| suffix.strip_prefix(['a', 'b']))
-        .unwrap_or("");
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+/// One wall edit, whether it is being made or only looked at.
+#[derive(Clone, Copy)]
+pub(super) enum Edit<'a> {
+    Lay {
+        id: &'a str,
+        /// An end, the tower and, unless only looked at, the other end.
+        points: &'a [[i32; 2]],
+        openings: &'a [[i32; 2]],
+        kit: &'a str,
+        top: Option<crate::barrier::Top>,
+    },
+    Fit {
+        wall: &'a str,
+        at: [i32; 2],
+    },
+    Remove {
+        id: &'a str,
+        line: bool,
+    },
 }
 
-/// The line a piece belongs to: the id of its tower.
-fn root(id: &str) -> &str {
-    match id.rsplit_once('-') {
-        Some((root, suffix)) if piece_suffix(suffix) => root,
-        _ => id,
+impl<'a> Edit<'a> {
+    pub(super) fn of(action: &'a Action) -> Option<Self> {
+        Some(match action {
+            Action::Wall {
+                id,
+                points,
+                openings,
+                kit,
+                top,
+            } => Self::Lay {
+                id,
+                points,
+                openings,
+                kit,
+                top: *top,
+            },
+            Action::FitOpening { wall, at } => Self::Fit { wall, at: *at },
+            Action::RemoveBarrier { id, line } => Self::Remove { id, line: *line },
+            _ => return None,
+        })
     }
 }
 
-fn in_line(root: &str, id: &str) -> bool {
-    id == root
-        || id
-            .strip_prefix(root)
-            .and_then(|rest| rest.strip_prefix('-'))
-            .is_some_and(piece_suffix)
+impl<'a> From<&'a WallEdit> for Edit<'a> {
+    fn from(edit: &'a WallEdit) -> Self {
+        match edit {
+            WallEdit::Wall {
+                id,
+                points,
+                openings,
+                kit,
+                top,
+            } => Self::Lay {
+                id,
+                points,
+                openings,
+                kit,
+                top: *top,
+            },
+            WallEdit::FitOpening { wall, at } => Self::Fit { wall, at: *at },
+        }
+    }
 }
 
 fn same_piece(a: &crate::Site, b: &crate::Site) -> bool {
@@ -98,59 +137,63 @@ impl Map<'_> {
     pub(super) fn plan_barriers(
         &mut self,
         header: &Header,
-        action: &Action,
+        edit: Edit<'_>,
     ) -> Result<Planned, String> {
         let side = self.sim.side;
-        let (id, line, lo, hi) = match action {
-            Action::Wall { id, points, .. } => {
+        let (id, line, lo, hi) = match edit {
+            Edit::Lay { id, points, .. } => {
                 crate::validate_id(id)?;
-                let ps = points.map(|p| glam::IVec2::from(p).as_dvec2());
-                let lo = ps.into_iter().reduce(DVec2::min).expect("three points");
-                let hi = ps.into_iter().reduce(DVec2::max).expect("three points");
+                let ps = points.iter().map(|&p| glam::IVec2::from(p).as_dvec2());
+                let lo = ps.clone().reduce(DVec2::min).ok_or("a wall needs points")?;
+                let hi = ps.reduce(DVec2::max).expect("a point");
                 for p in [lo, hi] {
                     check_point(side, p)?;
                 }
-                (id.clone(), id.clone(), lo, hi)
+                (id, id, lo, hi)
             }
-            Action::FitOpening { wall: id, .. } | Action::RemoveBarrier { id, .. } => {
-                let line = root(id).to_owned();
-                let tower = self.standing(&line).or_else(|_| self.standing(id))?;
+            Edit::Fit { wall: id, .. } | Edit::Remove { id, .. } => {
+                let line = line_of(id).0;
+                let tower = self.standing(line).or_else(|_| self.standing(id))?;
                 let reach = DVec2::splat(LINE_REACH);
-                (id.clone(), line, tower.center - reach, tower.center + reach)
+                (id, line, tower.center - reach, tower.center + reach)
             }
-            _ => unreachable!("not a wall edit"),
         };
         let mut world = self.candidate(header, lo, hi)?;
         let before: BTreeMap<String, crate::Site> = world
             .sites
             .iter()
-            .filter(|(name, site)| site.defence() && in_line(&line, name))
+            .filter(|(name, site)| site.defence() && line_of(name).0 == line)
             .map(|(name, site)| (name.clone(), site.plan.clone()))
             .collect();
-        match action {
-            Action::Wall {
+        match edit {
+            Edit::Lay {
                 points,
                 openings,
                 kit,
                 top,
                 ..
             } => {
-                if !before.is_empty() || self.store.has_site(&id).map_err(|e| e.to_string())? {
+                if !before.is_empty() || self.store.has_site(id).map_err(|e| e.to_string())? {
                     return Err(format!("{id} is already in use"));
                 }
-                world.wall(kit, *top, id.clone(), *points, openings)?;
+                // One end alone is only looked at: the ground and the gap to
+                // its neighbours, as the end of a panel would need them.
+                if let &[at] = points {
+                    let post = crate::wall::post(kit, at)?;
+                    world.check_plot(id, &post)?;
+                    self.check_ground(header, id, &post)?;
+                    return Ok(Planned::nothing(id, &self.nav.gates));
+                }
+                world.wall(kit, top, id.into(), points, openings)?;
             }
-            Action::FitOpening { wall, at } => {
-                world.fit_opening(wall, *at)?;
+            Edit::Fit { wall, at } => {
+                world.fit_opening(wall, at)?;
             }
-            Action::RemoveBarrier { id, line: whole } => {
+            Edit::Remove { id, line: whole } => {
                 if !before.contains_key(id) {
                     return Err(format!("no wall piece {id}"));
                 }
-                let ids: Vec<&String> = before
-                    .keys()
-                    .filter(|name| if *whole { true } else { *name == id })
-                    .collect();
+                let ids: Vec<&String> = before.keys().filter(|name| whole || *name == id).collect();
                 if let Some(gate) = ids.iter().find(|name| before[**name].gate_closed()) {
                     return Err(format!("open {gate} before taking it down"));
                 }
@@ -158,12 +201,11 @@ impl Map<'_> {
                     world.sites.remove(name);
                 }
             }
-            _ => unreachable!("not a wall edit"),
         }
         let after: BTreeMap<&String, &crate::Site> = world
             .sites
             .iter()
-            .filter(|(name, site)| site.defence() && in_line(&line, name))
+            .filter(|(name, site)| site.defence() && line_of(name).0 == line)
             .map(|(name, site)| (name, &site.plan))
             .collect();
         let mut plots: Plots = Vec::new();
@@ -202,7 +244,7 @@ impl Map<'_> {
             return Err("the wall would not change".into());
         }
         Ok(Planned {
-            id,
+            id: id.into(),
             plots,
             gates,
             added,
@@ -252,5 +294,32 @@ impl Map<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The door paths these pieces would stand on, and the roads they
+    /// would cut without a gate.
+    pub(super) fn cut_off(&self, pieces: &[(String, crate::Site)]) -> (Vec<DoorPath>, Vec<String>) {
+        let doors = self
+            .nav
+            .paths()
+            .filter_map(|(id, _, _, path)| {
+                let path = path?;
+                pieces
+                    .iter()
+                    .any(|(_, site)| site.obstructs(path, crate::routes::PATH_RADIUS))
+                    .then(|| DoorPath {
+                        id: id.into(),
+                        path: path.to_vec(),
+                        blocked: true,
+                    })
+            })
+            .collect();
+        let roads = self
+            .nav
+            .roads()
+            .filter(|(_, road)| pieces.iter().any(|(_, site)| site.crosses(road)))
+            .map(|(id, _)| id.into())
+            .collect();
+        (doors, roads)
     }
 }

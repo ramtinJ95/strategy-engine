@@ -142,20 +142,75 @@ pub struct Line {
     pub ids: Vec<String>,
 }
 
+/// The part of a piece's id after its tower's: `a1`, `b2`, `gate1`. Ids
+/// may hold hyphens of their own.
+fn piece_suffix(suffix: &str) -> bool {
+    let digits = suffix
+        .strip_prefix("gate")
+        .or_else(|| suffix.strip_prefix(['a', 'b']))
+        .unwrap_or("");
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The line a piece belongs to, by the id of its tower, and which piece of
+/// it: None for the tower itself.
+pub(crate) fn line_of(id: &str) -> (&str, Option<&str>) {
+    match id.rsplit_once('-') {
+        Some((line, suffix)) if piece_suffix(suffix) => (line, Some(suffix)),
+        _ => (id, None),
+    }
+}
+
+fn plot(kit: KitName, piece: Piece, top: Option<Top>, center: DVec2, size: DVec2) -> Site {
+    let mut site = Site::new(center.to_array(), size.to_array(), None);
+    site.barrier = Some(Barrier {
+        kit,
+        piece,
+        top: top.filter(|_| piece == Piece::Tower),
+        closed: false,
+    });
+    site
+}
+
+/// The plot a line's end stands on: a panel as long as it is thick.
+pub(crate) fn post(kit_name: &str, at: [i32; 2]) -> Result<Site, String> {
+    let kit = KitName::named(kit_name)?;
+    let size = DVec2::splat(kit.kit().panel.thickness);
+    let at = glam::IVec2::from(at).as_dvec2();
+    Ok(plot(kit, Piece::Panel, None, at, size))
+}
+
+/// An opening of the kit at a whole metre of a line along `axis`.
+#[cfg(feature = "viewer")]
+pub(crate) fn opening(kit: KitName, at: [i32; 2], axis: usize) -> Site {
+    let opening = &kit.kit().opening;
+    let mut size = DVec2::splat(opening.depth);
+    size[axis] = opening.width;
+    let at = glam::IVec2::from(at).as_dvec2();
+    plot(kit, Piece::Opening, None, at, size)
+}
+
 /// The pieces of one line in placement order: tower, then each arm's
-/// panels and openings outward from the tower.
+/// panels and openings outward from the tower. The points are an end, the
+/// tower and, once the line is whole, the other end.
 pub(crate) fn lay(
     kit_name: &str,
     top: Option<Top>,
     id: &str,
-    points: [[i32; 2]; 3],
+    points: &[[i32; 2]],
     openings: &[[i32; 2]],
 ) -> Result<Vec<(String, Site)>, String> {
     let name = KitName::named(kit_name)?;
     let kit: &Kit = name.kit();
-    let [start, tower, end] = points;
+    let &[start, tower, ref rest @ ..] = points else {
+        return Err("a wall needs an end and a tower".into());
+    };
     let corner = glam::IVec2::from(tower).as_dvec2();
-    let arms = [('a', arm(start, tower)?), ('b', arm(end, tower)?)];
+    let arms = ['a', 'b']
+        .into_iter()
+        .zip(std::iter::once(&start).chain(rest))
+        .map(|(name, &end)| Ok((name, arm(end, tower)?)))
+        .collect::<Result<Vec<_>, String>>()?;
     let half_tower = kit.tower.size * 0.5;
     let half = kit.opening.width * 0.5;
     // Each opening is a distance along exactly one arm.
@@ -175,16 +230,7 @@ pub(crate) fn lay(
         };
         stops[arm].push(offset.length());
     }
-    let piece = |center: DVec2, size: DVec2, piece| {
-        let mut site = Site::new(center.to_array(), size.to_array(), None);
-        site.barrier = Some(Barrier {
-            kit: name,
-            piece,
-            top: top.filter(|_| piece == Piece::Tower),
-            closed: false,
-        });
-        site
-    };
+    let piece = |center, size, piece| plot(name, piece, top, center, size);
     let [shortest, longest] = kit.panel.length.map(f64::from);
     let mut pieces = vec![(
         id.to_owned(),
@@ -261,11 +307,11 @@ impl World {
         kit: &str,
         top: Option<Top>,
         id: String,
-        points: [[i32; 2]; 3],
+        points: impl AsRef<[[i32; 2]]>,
         openings: &[[i32; 2]],
     ) -> Result<(), String> {
         crate::validate_id(&id)?;
-        let pieces = lay(kit, top, &id, points, openings)?;
+        let pieces = lay(kit, top, &id, points.as_ref(), openings)?;
         self.relay(&[], pieces)
     }
 
@@ -296,18 +342,11 @@ impl World {
             _ => return Err(not_a_line()),
         };
         let prefix = format!("{wall}-");
-        let piece_name = |suffix: &str| {
-            let digits = suffix
-                .strip_prefix("gate")
-                .or_else(|| suffix.strip_prefix(['a', 'b']))
-                .unwrap_or("");
-            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-        };
         let mut ids: Vec<String> = self
             .sites
             .range(prefix.clone()..)
             .take_while(|(id, _)| id.starts_with(&prefix))
-            .filter(|(id, site)| site.defence() && piece_name(&id[prefix.len()..]))
+            .filter(|(id, site)| site.defence() && piece_suffix(&id[prefix.len()..]))
             .map(|(id, _)| id.clone())
             .collect();
         // Each arm runs from the tower to the far edge of its last piece.
@@ -340,7 +379,7 @@ impl World {
         let points = [[a, tower_at, b], [b, tower_at, a]]
             .into_iter()
             .find(|&points| {
-                lay(&kit, top, wall, points, &openings).is_ok_and(|laid| {
+                lay(&kit, top, wall, &points, &openings).is_ok_and(|laid| {
                     laid.len() == ids.len() + 1
                         && laid.iter().all(|(name, site)| {
                             let id = if site.gate() {
@@ -393,7 +432,7 @@ impl World {
         openings.push(at);
         let mut free = (1..).map(|n| format!("{wall}-gate{n}"));
         let mut fitted = None;
-        let mut pieces = lay(&kit, top, wall, points, &openings)?;
+        let mut pieces = lay(&kit, top, wall, &points, &openings)?;
         for (name, site) in &mut pieces {
             if !site.gate() {
                 continue;

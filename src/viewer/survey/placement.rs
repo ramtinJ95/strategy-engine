@@ -98,6 +98,10 @@ impl Survey {
     }
 
     fn tool_actions(&mut self, ui: &mut Ui) {
+        self.wall_choices(ui);
+        if matches!(self.live.roads.tool, Some(SiteTool::Gate { .. })) {
+            ui.label("Click a wall · Rings mark where a road points at it");
+        }
         ui.horizontal(|ui| {
             if let Some(points) = &self.live.roads.draft {
                 let n = points.len();
@@ -113,7 +117,16 @@ impl Survey {
                     .on_hover_text(BACK.label("Remove last point"))
                     .clicked()
                 {
-                    self.undo_action();
+                    self.point_back();
+                }
+            } else if self.barrier_tool() {
+                if let Some(SiteTool::Wall { points, .. }) = &self.live.roads.tool
+                    && ui
+                        .add_enabled(!points.is_empty(), egui::Button::new(BACK.label("Back")))
+                        .on_hover_text(BACK.label("Remove last point"))
+                        .clicked()
+                {
+                    self.point_back();
                 }
             } else {
                 let center = self.live.roads.preview.as_ref().and_then(|p| match p.edit {
@@ -208,6 +221,9 @@ impl Survey {
     }
 
     fn building_controls(&mut self, ui: &mut Ui, id: &str) {
+        if self.is_barrier(id) {
+            return self.barrier_controls(ui, id);
+        }
         self.card_title(ui, self.site_name(id));
         let Some(site) = self.live.cache.loaded_site(id) else {
             ui.label("Outside the loaded area");
@@ -382,8 +398,13 @@ impl Survey {
         {
             return;
         }
-        if undo || (back && self.live.roads.draft.is_some()) {
-            self.undo_action();
+        let drawing = self.live.roads.draft.is_some() || self.barrier_tool();
+        if undo || (back && drawing) {
+            if undo {
+                self.undo_action();
+            } else {
+                self.point_back();
+            }
             response.ctx.request_repaint();
             return;
         }
@@ -422,6 +443,18 @@ impl Survey {
             }
             return;
         }
+        if self.barrier_tool() {
+            let keep = response.ctx.input(|i| i.modifiers.contains(hud::REPEAT.1));
+            let pos = response
+                .hover_pos()
+                .or_else(|| response.interact_pointer_pos())
+                .filter(|&p| response.rect.contains(p));
+            self.barrier_input(camera, pos.map(pixel), clicked.then_some(keep));
+            if clicked {
+                response.ctx.request_repaint();
+            }
+            return;
+        }
         if self.live.roads.confirming {
             return;
         }
@@ -439,6 +472,16 @@ impl Survey {
                 return;
             }
             if self.refitting {
+                return;
+            }
+            if vacate
+                && let Some(id) = self.selected.clone()
+                && self.is_barrier(&id)
+            {
+                if !self.live.roads.gates.get(&id).is_some_and(|closed| *closed) {
+                    self.control(Control::RemoveWall { id, line: false });
+                    response.ctx.request_repaint();
+                }
                 return;
             }
             if vacate
@@ -468,7 +511,8 @@ impl Survey {
             let id = self
                 .live
                 .cache
-                .pick_site(camera, at.as_dvec2(), self.cutaway.as_deref());
+                .pick_site(camera, at.as_dvec2(), self.cutaway.as_deref())
+                .or_else(|| self.gate_at(camera, at.as_dvec2()));
             if id.is_none()
                 && !dragging
                 && let Some(road) = self.pick_road(camera, at.as_dvec2())
@@ -482,8 +526,10 @@ impl Survey {
                 return;
             }
             if !clicked && !dragging {
-                self.hovered = id.filter(|id| self.entrances.contains(id));
-                if self.hovered.as_ref().is_some_and(|id| self.can_move(id)) {
+                self.hovered = id.filter(|id| self.entrances.contains(id) || self.is_barrier(id));
+                if self.hovered.as_ref().is_some_and(|id| self.is_barrier(id)) {
+                    response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                } else if self.hovered.as_ref().is_some_and(|id| self.can_move(id)) {
                     response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
                 }
                 return;
@@ -557,6 +603,7 @@ impl Survey {
                 center,
                 door,
             },
+            SiteTool::Wall { .. } | SiteTool::Gate { .. } => unreachable!("not a building"),
         };
         self.live
             .execute(Action::PreviewSite { edit: edit.clone() })?;

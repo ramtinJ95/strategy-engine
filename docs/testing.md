@@ -790,9 +790,31 @@ jq -se 'all(.[]; .error == null and .editor_error == null) and
    any(.[-1].traffic.supply.stock[]; .site == "plot2" and .good == "grain" and .units == 2))' target/bridge.jsonl
 ```
 
+### Draw a wall and fit a gate in the streamed valley
+
+Open **Live valley** without a file. The street's houses leave no room for a
+wall, so vacate one facing pair first. Choose **Wall** and click an end, the
+tower and the other end. The points keep to whole metres and right angles. The
+ghost turns red and hatched where a click would be refused, with the reason
+at the cursor. With **Gates at roads** on, a road that crosses squarely gets
+a gate. **Backspace** takes back a point, **Esc** or a right-click gives up
+the line, and **Ctrl+Z** undoes a finished one. **Gate** fits a gate into a
+standing wall; rings mark where a road that stops short points at it. Click a
+piece for **Remove piece**, **Remove wall** and, on a gate, **Close gate**.
+
+The drive controls `lay_wall`, `fit_gate`, `remove_wall` and `gate` make the
+same edits. In `--regions --navigation`, `preview_wall` takes an `edit`: a
+`wall` with one to three points, or a `fit_opening`. It replies with the
+refusal, the nearby door paths and the roads the line would cut, and never
+changes the map.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-wall-tools.jsonl > target/wall-tools.jsonl
+```
+
 ### Close the gate during a streamed delivery
 
-Open **Live valley** without a file. **View → Close gate 1**
+Open **Live valley** without a file. Click the gate and choose **Close gate**: it
 refuses while the gate is the only way through. Pause with **P**, zoom out
 and choose **Draw road**. Click graded, dry
 ground to lay out a new centreline. Click anywhere on the pavement to snap
