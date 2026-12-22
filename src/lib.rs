@@ -553,6 +553,11 @@ impl Site {
                 .is_some_and(|b| b.piece == Piece::Tower && b.top() == Top::Crenellated)
     }
 
+    /// What the building is used as; a plain shell is a house.
+    pub(crate) fn role(&self) -> Archetype {
+        self.construction.map_or(Archetype::House, |c| c.archetype)
+    }
+
     /// The main body of a building with wings: the parcel less the strip
     /// each wing stands on, without the wings. The front stays on the
     /// parcel's front; a side wing moves the door along it. Everything

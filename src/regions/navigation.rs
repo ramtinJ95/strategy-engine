@@ -63,9 +63,7 @@ impl Entrance {
     pub(super) fn fitted(site: &Site, road: Option<Road>, owner: super::Key) -> Self {
         Self {
             #[cfg(feature = "viewer")]
-            role: site
-                .construction
-                .map_or(crate::Archetype::House, |kit| kit.archetype),
+            role: site.role(),
             side: site.door.expect("building"),
             disconnected: site.disconnected,
             road,
@@ -585,9 +583,7 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
                 id.into(),
                 Entrance {
                     #[cfg(feature = "viewer")]
-                    role: site
-                        .construction
-                        .map_or(crate::Archetype::House, |kit| kit.archetype),
+                    role: site.role(),
                     side: door,
                     disconnected: out,
                     road: (n != 0).then_some(Road::Plain(line)),

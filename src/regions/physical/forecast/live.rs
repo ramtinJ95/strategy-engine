@@ -715,14 +715,9 @@ fn prepare_layout(
                 Action::ConnectSite { connected, .. } => !connected,
                 Action::RefitSite(edit) => edit.role.is_some(),
                 _ => false,
-            } && let Some(Trial::Traffic(t)) = trial
+            } && let Some(trial) = trial
             {
-                if t.site_in_use(id) {
-                    return Err(format!("{id} is occupied by a delivery or production job"));
-                }
-                if t.references_site(id) {
-                    return Err(format!("{id} is still part of the current trial"));
-                }
+                keeps_use(trial, id)?;
             }
             let plot = if matches!(action, Action::VacateSite { .. }) {
                 if nav.paths.len() <= 1 {
@@ -992,6 +987,20 @@ impl Navigation {
     }
 }
 
+/// The delivery was planned for what each of its buildings does now.
+fn keeps_use(trial: &Trial, id: &str) -> Result<(), String> {
+    let Trial::Traffic(t) = trial else {
+        return Ok(());
+    };
+    if t.site_in_use(id) {
+        return Err(format!("{id} is occupied by a delivery or production job"));
+    }
+    if t.references_site(id) {
+        return Err(format!("{id} is still part of the current trial"));
+    }
+    Ok(())
+}
+
 /// The width asked for, or the common 2 m, as the paving rules allow it.
 fn check_width(width: Option<f64>) -> Result<f64, String> {
     let width = width.unwrap_or(2. * routes::ROAD_RADIUS);
@@ -1070,9 +1079,7 @@ fn prepare_edit(
                 door: site.door.expect("building"),
                 // The body's size, as the refit sets it.
                 size: site.body().size.to_array(),
-                shell: site
-                    .construction
-                    .map_or(crate::Archetype::House, |c| c.archetype),
+                shell: site.role(),
                 wings_removed: Vec::new(),
             })
         }

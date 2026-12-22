@@ -225,7 +225,7 @@ pub(crate) fn yard(
     let Some(door) = site.door else {
         return;
     };
-    let archetype = site.construction.map_or(Archetype::House, |c| c.archetype);
+    let archetype = site.role();
     let Some(groups) = DRESSING.yards.get(&archetype) else {
         return;
     };
@@ -436,7 +436,7 @@ pub(crate) type YardKey = (Archetype, u32, Vec<(Bounds, f64)>);
 pub(crate) fn yard_key(world: &crate::World, id: &str, site: &PlacedSite) -> Option<YardKey> {
     site.door?;
     let floor = floor(world, site)?;
-    let archetype = site.construction.map_or(Archetype::House, |c| c.archetype);
+    let archetype = site.role();
     Some((archetype, seed(id, site), low_parts(site, floor)))
 }
 

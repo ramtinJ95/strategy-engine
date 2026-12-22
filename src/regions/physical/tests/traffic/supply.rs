@@ -158,6 +158,8 @@ fn live_pass_edits_match_resident_admission_and_custody() {
 fn a_busy_door_keeps_its_inverse_until_the_load_is_safe() {
     let pkg = Package::new(RIVER);
     let mut s = pkg.stream();
+    let role = |role| json!({"op":"refit_site","id":"plot3","role":role});
+    s.execute(action(role("store"))).unwrap();
     let old = s.navigation().unwrap().paths["plot3"].line;
     s.execute(action(
         json!({"op":"refit_site","id":"plot3","door":"south"}),
@@ -175,6 +177,12 @@ fn a_busy_door_keeps_its_inverse_until_the_load_is_safe() {
     assert_eq!(s.navigation().unwrap().paths["plot3"].line, old);
     let t = s.cache.traffic().unwrap();
     assert!(t.status == TrafficStatus::Complete && t.census().supply.unwrap().delivered == 2);
+
+    // The plan still counts on the store, so its role stays, by either way.
+    let direct = s.execute(action(role("house"))).unwrap_err();
+    assert_eq!(s.execute(Action::UndoLayout {}).unwrap_err(), direct);
+    s.execute(action(json!({"op":"clear_motion"}))).unwrap();
+    s.execute(Action::UndoLayout {}).unwrap();
 }
 
 #[test]

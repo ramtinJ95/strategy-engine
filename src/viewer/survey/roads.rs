@@ -817,7 +817,7 @@ impl Survey {
                 self.blocker(reason)
             } else {
                 let site = preview.plan.as_ref().expect("fitted preview");
-                let role = site.construction.map_or(Archetype::House, |c| c.archetype);
+                let role = site.role();
                 let projection = if site.loading_bay() {
                     "  ·  Canopy reserved"
                 } else if site.watermill() {

@@ -2,7 +2,7 @@
 //! immutable, not the clock, stock, custody ledger or the routes in flight.
 use super::{
     Action, Cost, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure,
-    Simulation, Store, Trial, Update, migrate, owner,
+    Simulation, Store, Trial, Update, keeps_use, migrate, owner,
 };
 use crate::regions::Key;
 use std::sync::Arc;
@@ -96,6 +96,17 @@ impl Undo {
                 return Err("Cannot remove a building assigned to this delivery".into());
             }
         }
+        let role = |sim: &mut Simulation, store: &Store, nav: &Navigation| {
+            let Some(path) = nav.paths.get(&id) else {
+                return Ok(None);
+            };
+            let page = sim
+                .page(store, path.owner, revision)
+                .map_err(|e| e.to_string())?;
+            let site = page.sites.iter().find(|(name, _)| name == &id);
+            Ok::<_, String>(site.map(|(_, site)| site.plan.role()))
+        };
+        let now = role(sim, store, current)?;
         let mut dirty: Vec<Key> = [current, &target]
             .into_iter()
             .filter_map(|nav| nav.paths.get(&id).map(|p| p.owner))
@@ -114,6 +125,13 @@ impl Undo {
         let previous = store.swap_plots(&restored);
         sim.pages.retain(|p| !dirty.contains(&p.key));
         let result = (|| {
+            // A direct change of role answers to the same rule.
+            if let Some(p) = &prepared
+                && now.is_some()
+                && now != role(sim, store, &target)?
+            {
+                keeps_use(&p.trial, &id)?;
+            }
             let closed = target.gates.get(&id).map_or_else(
                 || target.closed.as_ref() == Some(&id),
                 |gate| gate.gate_closed(),
