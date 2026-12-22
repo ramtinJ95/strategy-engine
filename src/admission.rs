@@ -67,6 +67,24 @@ impl<'a> Footing<'a> {
     }
 }
 
+impl crate::Snapshot<'_> {
+    /// Every leg routing will hand to motion, with the ribbon it runs on:
+    /// road legs split at their junctions, then every door approach, which
+    /// is never a ribbon leg.
+    pub(crate) fn walked_legs(&self) -> Result<Vec<([DVec2; 2], crate::routes::Ribbon)>, String> {
+        use crate::network::Routing;
+        let roads = (self.graph()?.legs()).map(|[a, b]| {
+            let (a, b) = (a.at, b.at);
+            ([a, b], self.ribbon(a, b))
+        });
+        let paths = (self.paths.values().flatten()).flat_map(|path| {
+            path.windows(2)
+                .map(|w| ([w[0], w[1]], crate::routes::Ribbon::Graded))
+        });
+        Ok(roads.chain(paths).filter(|([a, b], _)| a != b).collect())
+    }
+}
+
 impl World {
     pub(crate) fn defended(&self) -> bool {
         self.sites.values().any(|site| site.defence())
@@ -101,22 +119,11 @@ impl World {
     /// junction or approach one of them could not take is refused here, by
     /// whichever command made it.
     fn check_decks(&self) -> Result<(), String> {
-        use crate::{network::Routing, routes::Ribbon, traffic::bodies};
         let Some(field) = self.relief.as_ref() else {
             return Ok(());
         };
-        let snapshot = self.snapshot();
-        let roads = (snapshot.graph()?.legs()).map(|[a, b]| {
-            let (a, b) = (a.at, b.at);
-            [a, b].map(|p| (p, snapshot.ribbon(a, b)))
-        });
-        // A door approach is never a ribbon leg.
-        let paths = (snapshot.paths.values().flatten()).flat_map(|path| {
-            path.windows(2)
-                .map(|w| [w[0], w[1]].map(|p| (p, Ribbon::Graded)))
-        });
-        for [(a, ribbon), (b, _)] in roads.chain(paths).filter(|[a, b]| a.0 != b.0) {
-            for width in bodies(ribbon) {
+        for ([a, b], ribbon) in self.snapshot().walked_legs()? {
+            for width in crate::traffic::bodies(ribbon) {
                 let near = format!(
                     "the leg [{:.1},{:.1}]-[{:.1},{:.1}] for a {width:.2} m body",
                     a.x, a.y, b.x, b.y

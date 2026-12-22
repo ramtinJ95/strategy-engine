@@ -4,6 +4,7 @@
 //! its shader branch read the row's flag (`effect(flag)` in settlement.wgsl).
 //! Effects never touch the simulation, saves or picking.
 
+use super::ScenePass;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -22,11 +23,11 @@ pub enum Effect {
 /// The work an effect saves when it is off.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Skips {
-    /// A whole render pass is not encoded.
-    Pass(&'static str),
-    /// The pass that draws it skips a shader branch. Its cost shows only as a
-    /// change in that pass's time, not as a pass of its own.
-    Branch,
+    /// These whole render passes are not encoded.
+    Passes(&'static [ScenePass]),
+    /// These passes skip a shader branch. Its cost shows only as a change
+    /// in their time, not as a pass of its own.
+    Branch(&'static [ScenePass]),
 }
 
 pub struct Row {
@@ -42,44 +43,44 @@ pub const EFFECTS: [Row; 7] = [
         effect: Effect::Shadows,
         label: "Sun shadows",
         flag: 1,
-        skips: Skips::Pass("shadow"),
+        skips: Skips::Passes(&[ScenePass::Shadow]),
     },
     Row {
         effect: Effect::Materials,
         label: "Painted materials",
         flag: 2,
-        skips: Skips::Branch,
+        skips: Skips::Branch(&[ScenePass::Camera]),
     },
     Row {
         effect: Effect::Water,
         label: "Water surface",
         flag: 4,
-        skips: Skips::Branch,
+        skips: Skips::Branch(&[ScenePass::Water]),
     },
     Row {
         effect: Effect::Bounce,
         label: "Bounce light",
         flag: 8,
-        skips: Skips::Branch,
+        skips: Skips::Branch(&[ScenePass::Camera, ScenePass::Water]),
     },
     Row {
         effect: Effect::Atmosphere,
         label: "Atmosphere",
         flag: 16,
-        skips: Skips::Branch,
+        skips: Skips::Branch(&[ScenePass::Camera, ScenePass::Water]),
     },
     Row {
         effect: Effect::Sky,
         label: "Sky visibility",
         flag: 32,
-        skips: Skips::Pass("sky"),
+        skips: Skips::Passes(&[ScenePass::SkyStill, ScenePass::SkyMovers]),
     },
     // Off, water hides its bed at any depth, as before the water pass.
     Row {
         effect: Effect::WaterDepth,
         label: "Water depth",
         flag: 64,
-        skips: Skips::Branch,
+        skips: Skips::Branch(&[ScenePass::Water]),
     },
 ];
 

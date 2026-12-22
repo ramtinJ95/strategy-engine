@@ -130,8 +130,20 @@ fn run_native(source: Source, screenshot: Option<&Path>) -> Result<(), String> {
     if let Source::Regions(path) = &source {
         viewport = viewport.with_title(format!("Strategy Engine - {}", survey::package_name(path)));
     }
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        // Time each scene pass for F4 where the adapter can; nothing else
+        // depends on it.
+        let base = setup.device_descriptor.clone();
+        setup.device_descriptor = Arc::new(move |adapter| {
+            let mut desc = base(adapter);
+            desc.required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+            desc
+        });
+    }
     let options = eframe::NativeOptions {
         viewport,
+        wgpu_options,
         ..Default::default()
     };
     eframe::run_native(
@@ -1142,6 +1154,10 @@ impl Viewer {
         // the minute, so its label and the light describe the same frame.
         // A sizing pass must not reset the frame's accumulated step time.
         if ui.ctx().current_pass_index() == 0 {
+            // Pass timings are taken only while F4 shows them, and read on
+            // every frame, drawn or reused.
+            self.renderer.show_passes(self.profiler.enabled());
+            self.renderer.settle_passes();
             if std::mem::take(&mut self.rebase) {
                 match &mut self.mode {
                     Mode::Survey(s) => {
@@ -1313,6 +1329,7 @@ impl Viewer {
             sample.update = start.elapsed() - render;
             sample.render = render;
             sample.draws = self.stats;
+            sample.gpu = Some(self.renderer.gpu_passes());
             self.profiler.paint(ui, rect, sample);
         }
         Ok(rect)
@@ -1365,8 +1382,8 @@ impl Workbench {
                 .session
                 .prepare_frame(&mut self.frame, camera, geometry.height_bounds()[0]);
         }
-        self.frame.set_clock(geometry, camera, seconds);
         self.frame.effects = self.editor.effects;
+        self.frame.set_clock(geometry, camera, seconds);
         // A saved minute can change under a steady moon without changing
         // the light in Frame. Key the picture on it, not the geometry.
         let minute = self.editor.session.world.environment.minute();

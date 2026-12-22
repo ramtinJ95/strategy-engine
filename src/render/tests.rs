@@ -865,8 +865,8 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
     };
     // The town view stops about a metre and a half short of the river by
     // the bridge; the reach upstream is in plain sight.
-    assert!(!water.moves_in(view([214.34, 39.43])));
-    assert!(water.moves_in(view([140., 35.])));
+    assert!(!water.moves_in(view([214.34, 39.43]), true));
+    assert!(water.moves_in(view([140., 35.]), true));
 
     // A close view onto slow water near the edge of its cell's faces.
     let world = Recipe {
@@ -898,7 +898,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
         tilt: Some(33.68),
         ..Camera::default()
     };
-    assert!(water.moves_in(close.view(world.height_bounds())));
+    assert!(water.moves_in(close.view(world.height_bounds()), true));
 }
 
 #[test]

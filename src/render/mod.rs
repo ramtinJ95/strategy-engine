@@ -9,7 +9,8 @@ mod emission;
 mod mesh;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "viewer")]
+// The renderer times its passes in every build; only the viewer reads them.
+#[cfg_attr(not(feature = "viewer"), allow(dead_code))]
 pub(crate) mod timestamps;
 mod trees;
 mod visibility;
@@ -36,6 +37,7 @@ use mesh::{BodyVertex, Mesh, Vertex};
 pub(crate) use mesh::{Load, Rigid, Walker, measure_vehicle};
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
+pub use timestamps::ScenePass;
 use wgpu::{self as gpu, util::DeviceExt};
 
 const COLOR: gpu::TextureFormat = gpu::TextureFormat::Rgba8UnormSrgb;
@@ -274,11 +276,13 @@ impl Frame {
     }
 
     #[cfg(feature = "viewer")]
-    /// Run the surface clock only while water that carries a current can be
-    /// in the camera's view, so every other view keeps comparing equal and
-    /// reusing its last image.
+    /// Run the surface clock only while something it animates can be in the
+    /// camera's view (a turning rotor, or a current whose surface is drawn),
+    /// so every other view keeps comparing equal and reusing its last
+    /// image. Set effects first.
     pub(crate) fn set_clock(&mut self, scene: &impl Scene, camera: Camera, seconds: f64) {
-        self.surface_moves = scene.moving_water_in(camera.view(scene.height_bounds()));
+        let surface = self.effects.on(effects::Effect::Water);
+        self.surface_moves = scene.animated_in(camera.view(scene.height_bounds()), surface);
         self.seconds = if self.surface_moves {
             (seconds % MOTION_PERIOD) as f32
         } else {
@@ -368,36 +372,13 @@ enum Input {
     Water,
 }
 
-/// Every scene pass one image can encode, in encoding order, each at most
-/// once per frame and named only here. A frame that redraws the still sky
-/// map encodes both sky passes.
-#[derive(Clone, Copy)]
-enum Role {
-    Shadow,
-    /// The sky map's still geometry, kept while its `SkyKey` holds.
-    SkyStill,
-    /// A copy of the still map with this frame's movers over it.
-    SkyMovers,
-    Camera,
-    Water,
-}
-
-impl Role {
-    fn label(self) -> &'static str {
-        match self {
-            Role::Shadow => "shadow",
-            Role::SkyStill => "sky still",
-            Role::SkyMovers => "sky movers",
-            Role::Camera => "camera",
-            Role::Water => "water",
-        }
-    }
-
+/// What each scene pass draws. The passes themselves are `ScenePass`.
+impl ScenePass {
     fn content(self) -> Content {
         match self {
-            Role::SkyStill => Content::Still,
-            Role::SkyMovers => Content::Moving,
-            Role::Shadow | Role::Camera | Role::Water => Content::All,
+            ScenePass::SkyStill => Content::Still,
+            ScenePass::SkyMovers => Content::Moving,
+            ScenePass::Shadow | ScenePass::Camera | ScenePass::Water => Content::All,
         }
     }
 }
@@ -491,6 +472,8 @@ pub(crate) struct Renderer {
     cart_poses: gpu::Buffer,
     wear_bytes: u64,
     wear_upload: u64,
+    /// GPU time of each scene pass, where the device offers timestamps.
+    passes: timestamps::Passes,
 }
 
 /// Every kit part's mesh, uploaded once and drawn by each placement.
@@ -1067,6 +1050,7 @@ impl Renderer {
             return Err(err.to_string());
         }
         Ok(Self {
+            passes: timestamps::Passes::new(&device, &queue),
             device,
             queue,
             backend,
@@ -1098,6 +1082,37 @@ impl Renderer {
             uniform,
             sky_frame,
         })
+    }
+
+    /// GPU time of each scene pass over the last frames drawn.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn gpu_passes(&self) -> timestamps::GpuPasses {
+        self.passes.report()
+    }
+
+    /// Time scene passes while F4 shows them.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn show_passes(&mut self, shown: bool) {
+        self.passes.show(shown);
+    }
+
+    /// Drop pass figures from a scene no longer shown.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn restart_passes(&mut self) {
+        self.passes.restart();
+    }
+
+    /// Read finished pass timings even when no scene is drawn, so a
+    /// reused picture never leaves F4 on stale figures.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn settle_passes(&mut self) {
+        if !self.passes.pending() {
+            return;
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if self.passes.collect(&self.device, &mut encoder) {
+            self.queue.submit([encoder.finish()]);
+        }
     }
 
     pub fn target(&self, size: [u32; 2]) -> Target {
@@ -1251,6 +1266,8 @@ impl Renderer {
             submitted_bytes(bytemuck::bytes_of(data).len());
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.passes.collect(&self.device, &mut encoder);
+        self.passes.arm(&self.device, &mut encoder);
         // Water is drawn in its own pass after every solid surface, so the
         // solid pass keeps its samples for it and the water pass resolves.
         // Only when some water can be in view; otherwise it is culled anyway.
@@ -1320,7 +1337,7 @@ impl Renderer {
         let mut totals = stats;
         for (role, batches, depth_view, colors, matrix, sight, skip, total) in [
             (
-                Role::Shadow,
+                ScenePass::Shadow,
                 &self.sun,
                 &self.shadow,
                 &[][..],
@@ -1335,7 +1352,7 @@ impl Renderer {
                 &mut submitted.shadow,
             ),
             (
-                Role::SkyStill,
+                ScenePass::SkyStill,
                 &self.sky,
                 &self.sky_still,
                 &[][..],
@@ -1348,7 +1365,7 @@ impl Renderer {
                 &mut still_triangles,
             ),
             (
-                Role::SkyMovers,
+                ScenePass::SkyMovers,
                 &self.sky,
                 &self.sky_map,
                 &[][..],
@@ -1358,7 +1375,7 @@ impl Renderer {
                 &mut moving_triangles,
             ),
             (
-                Role::Camera,
+                ScenePass::Camera,
                 &self.color,
                 &target.depth,
                 &attachments[..],
@@ -1372,7 +1389,7 @@ impl Renderer {
             let mut scratch = Vec::new();
             #[cfg(test)]
             let draws = match role {
-                Role::SkyStill | Role::SkyMovers => &mut scratch,
+                ScenePass::SkyStill | ScenePass::SkyMovers => &mut scratch,
                 _ => &mut self.tree_draws[usize::from(colors.is_empty())],
             };
             #[cfg(test)]
@@ -1383,7 +1400,7 @@ impl Renderer {
             };
             let content = role.content();
             // Movers go over a copy of the still map, so it stays reusable.
-            let load = if let Role::SkyMovers = role {
+            let load = if let ScenePass::SkyMovers = role {
                 let size = self.sky_map.texture().size();
                 encoder.copy_texture_to_texture(
                     self.sky_still.texture().as_image_copy(),
@@ -1396,7 +1413,7 @@ impl Renderer {
             };
             let mut stats = DrawStats::default();
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                label: Some(role.label()),
+                label: Some(role.name()),
                 color_attachments: colors,
                 depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: depth_view,
@@ -1406,6 +1423,7 @@ impl Renderer {
                         store: gpu::StoreOp::Store,
                     }),
                 }),
+                timestamp_writes: self.passes.writes(role),
                 ..Default::default()
             });
             stats.passes += 1;
@@ -1585,12 +1603,15 @@ impl Renderer {
                 );
             }
             drop(pass);
-            totals.add(stats, matches!(role, Role::SkyStill | Role::SkyMovers));
+            totals.add(
+                stats,
+                matches!(role, ScenePass::SkyStill | ScenePass::SkyMovers),
+            );
         }
         let mut stats = totals;
         if wet {
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                label: Some(Role::Water.label()),
+                label: Some(ScenePass::Water.name()),
                 color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &target.color,
                     depth_slice: None,
@@ -1606,6 +1627,7 @@ impl Renderer {
                     stencil_ops: None,
                     depth_ops: None,
                 }),
+                timestamp_writes: self.passes.writes(ScenePass::Water),
                 ..Default::default()
             });
             stats.passes += 1;

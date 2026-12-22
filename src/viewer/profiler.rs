@@ -1,4 +1,5 @@
-//! Frame intervals are between focused UI updates, not GPU timings.
+//! Frame intervals are between focused UI updates; GPU times are per
+//! scene pass, from timestamps where the adapter offers them.
 use super::{GOLD, INK, MUTED, pressed_once};
 use crate::DrawStats;
 use eframe::egui::{self, Color32, Key, Rect, Stroke, Ui};
@@ -22,6 +23,7 @@ pub(super) struct Sample {
     pub draws: DrawStats,
     pub rebuilt: bool,
     pub streaming: Option<(usize, usize)>,
+    pub gpu: Option<crate::render::timestamps::GpuPasses>,
 }
 
 impl Profiler {
@@ -83,8 +85,17 @@ impl Profiler {
 
     pub fn paint(&self, ui: &Ui, rect: Rect, sample: Sample) {
         let p = ui.painter_at(rect);
-        let origin = rect.right_bottom() - egui::vec2(286., 241.);
-        let panel = Rect::from_min_size(origin, egui::vec2(274., 229.));
+        let d = sample.draws;
+        let mut header = gpu_lines(sample.gpu.as_ref());
+        header.push(format!(
+            "Sky map {} draws · {} tri",
+            d.sky.draw_calls, d.sky.triangles
+        ));
+        // GPU and sky lines sit under the title. The panel grows upward to
+        // fit them, so everything below keeps its place.
+        let extra = 17. * header.len() as f32;
+        let origin = rect.right_bottom() - egui::vec2(286., 241. + extra);
+        let panel = Rect::from_min_size(origin, egui::vec2(274., 229. + extra));
         p.rect_filled(panel, 6., INK);
         let text = |y, label: String, color| {
             p.text(
@@ -96,7 +107,10 @@ impl Profiler {
             );
         };
         text(10., format!("F4   {}", self.rates()), GOLD);
-        let baseline = origin + egui::vec2(252., 72.);
+        for (i, line) in header.into_iter().enumerate() {
+            text(27. + 17. * i as f32, line, Color32::WHITE);
+        }
+        let baseline = origin + egui::vec2(252., 72. + extra);
         let scale = 40. / 0.050;
         let line = baseline - egui::vec2(0., scale / 60.);
         p.line_segment(
@@ -116,7 +130,6 @@ impl Profiler {
                 Stroke::new(1., color),
             );
         }
-        let d = sample.draws;
         let state = if sample.rebuilt {
             "rebuild"
         } else if d.draw_calls == 0 {
@@ -127,12 +140,12 @@ impl Profiler {
         let ms = |d: Duration| d.as_secs_f64() * 1000.;
         let mib = |n: u64| n as f64 / 1048576.;
         text(
-            80.,
+            80. + extra,
             format!("{} frames  ·  line 16.7 ms", self.intervals.len()),
             MUTED,
         );
         text(
-            99.,
+            99. + extra,
             format!(
                 "CPU update {:.2} incl step {:.2} ms",
                 ms(sample.update),
@@ -141,20 +154,20 @@ impl Profiler {
             Color32::WHITE,
         );
         text(
-            116.,
+            116. + extra,
             format!("CPU render {:.2} ms  ·  {state}", ms(sample.render)),
             Color32::WHITE,
         );
         text(
-            133.,
+            133. + extra,
             format!(
-                "{} draws  ·  {} passes  ·  {} triangles  ·  sky {} / {}",
-                d.draw_calls, d.passes, d.triangles, d.sky.draw_calls, d.sky.triangles
+                "{} draws · {} passes · {} tri",
+                d.draw_calls, d.passes, d.triangles
             ),
             Color32::WHITE,
         );
         text(
-            150.,
+            150. + extra,
             format!(
                 "Dynamic {} B  ·  mesh {:.2} MiB",
                 d.dynamic_upload_bytes,
@@ -163,7 +176,7 @@ impl Profiler {
             Color32::WHITE,
         );
         text(
-            167.,
+            167. + extra,
             format!(
                 "Est. {:.2} MiB · atlas {:.2} MiB",
                 mib(d.estimated_renderer_bytes),
@@ -174,7 +187,7 @@ impl Profiler {
         let last = d.last_static;
         let pct = |n: u32| 100. * f64::from(n) / f64::from(last.uploaded.max(1));
         text(
-            184.,
+            184. + extra,
             format!(
                 "Last mesh: view {:.0}%  shadow {:.0}%",
                 pct(last.camera),
@@ -183,10 +196,38 @@ impl Profiler {
             GOLD,
         );
         let line = match sample.streaming {
-            Some((count, missing)) => format!("GPU n/a · {count} loaded · {missing} needed"),
-            None => "GPU time / streaming: unavailable".into(),
+            Some((count, missing)) => format!("Streaming {count} loaded · {missing} needed"),
+            None => "Streaming: n/a".into(),
         };
-        text(201., line, MUTED);
+        text(201. + extra, line, MUTED);
+    }
+}
+
+/// Mean GPU time of each scene pass drawn, in milliseconds, two a line.
+fn gpu_lines(gpu: Option<&crate::render::timestamps::GpuPasses>) -> Vec<String> {
+    use crate::render::timestamps::GpuPasses;
+    use crate::render::timestamps::PassRun;
+    match gpu {
+        None | Some(GpuPasses::NotMeasured) => vec!["GPU passes: not measured".into()],
+        Some(GpuPasses::Off) => vec!["GPU passes: off".into()],
+        Some(GpuPasses::Measured { passes }) => passes
+            .chunks(2)
+            .enumerate()
+            .map(|(i, two)| {
+                let times: Vec<_> = two
+                    .iter()
+                    .map(|p| match p.run {
+                        PassRun::Ran { mean_ms, .. } => format!("{} {mean_ms:.2}", p.pass),
+                        PassRun::NotRun => format!("{} -", p.pass),
+                    })
+                    .collect();
+                format!(
+                    "{} {} ms",
+                    if i == 0 { "GPU" } else { "   " },
+                    times.join(" · ")
+                )
+            })
+            .collect(),
     }
 }
 
