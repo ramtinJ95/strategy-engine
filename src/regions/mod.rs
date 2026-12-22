@@ -1296,6 +1296,17 @@ impl Cache {
             .fold(0., f64::max)
     }
 
+    /// The seat a barrier piece would take on the loaded land. None where
+    /// some of the ground under it is not loaded.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn seat(&self, site: &crate::Site) -> Option<crate::barrier::seat::Seat> {
+        let height = |p| {
+            let (_, grid) = self.grid(p)?;
+            Ok(grid.height(p))
+        };
+        crate::barrier::seat::Seat::on(site, height).ok()?
+    }
+
     /// A line `lift` metres above the resident ground, split at every grid
     /// line and diagonal like a native ribbon's paint. A point over a page
     /// that is not resident has no height: callers draw only the runs that

@@ -129,9 +129,19 @@ impl World {
     /// whichever command made it.
     fn check_decks(&self) -> Result<(), String> {
         match self.relief.as_ref() {
-            Some(field) => field.check_walks(self.snapshot().walked_legs()?),
+            Some(field) => {
+                self.check_carried(&field.decks)?;
+                field.check_walks(self.snapshot().walked_legs()?)
+            }
             None => Ok(()),
         }
+    }
+
+    /// No wall or gate may stand where one of these decks lies, whichever
+    /// was built first.
+    pub(crate) fn check_carried(&self, decks: &[crate::terrain::Deck]) -> Result<(), String> {
+        (self.sites.iter().filter(|(_, site)| site.defence()))
+            .try_for_each(|(id, site)| crate::terrain::stands_clear(id, site, &[], decks))
     }
 
     /// Everything the ground layer paints or builds on this land, read from
@@ -230,13 +240,6 @@ impl World {
             (false, _) => "keep decks clear of its door",
             (true, true) => "leave an opening, fit a road gate or keep decks clear of its door",
         };
-        for (id, site) in &self.sites {
-            if site.gate() && self.roads.values().filter(|r| site.admits(r)).count() > 1 {
-                return Err(format!(
-                    "gate {id} spans more than one straight ground road"
-                ));
-            }
-        }
         let mut open = self.clone();
         let mut bare = self.clone();
         if let Some(field) = bare.relief.as_mut() {

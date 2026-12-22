@@ -65,6 +65,20 @@ impl std::ops::Deref for Road {
 }
 
 impl Road {
+    /// The same kind of road along part of its line.
+    pub(crate) fn stretch(&self, part: Vec<DVec2>) -> Self {
+        let mut road = self.clone();
+        match &mut road {
+            Self::Plain(points)
+            | Self::On { points, .. }
+            | Self::Sized { points, .. }
+            | Self::Native { points, .. } => {
+                *points = part;
+            }
+        }
+        road
+    }
+
     /// Paved widths a level road can have: as narrow as a cart still rides.
     pub(crate) const WIDTHS: std::ops::RangeInclusive<f64> = CART_WIDTH..=4.;
 
@@ -632,6 +646,7 @@ impl crate::Relief {
 
     pub(crate) fn conflicts(self, site: &Site, bench: Option<crate::Bench>) -> bool {
         site.prop.is_none()
+            && !site.takes_slopes()
             && self
                 .ungraded(bench, 0.)
                 .iter()

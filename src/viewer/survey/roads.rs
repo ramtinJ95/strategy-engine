@@ -548,7 +548,6 @@ impl Survey {
             }
             _ if reason.contains("to clear the crossing") => "Carrier in the way · Try again soon",
             _ if reason.contains("cart road exceeds 10% grade") => "Too steep for carts",
-            "keep native roads clear of walls and gates" => "A bridge road cannot pass a wall",
             "door steps overlap the road" => "Steps on the road · Move back",
             _ if reason.contains("the race of site") => "Too close to the millrace",
             "site too steep for a level foundation" => "Too steep · Find gentler ground",

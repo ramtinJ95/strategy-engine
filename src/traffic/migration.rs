@@ -1,7 +1,7 @@
 //! Migrate a private traffic clone, then publish it with the admission policy.
 //! Never splice the roster: lane priority, work, tickets and release clocks
 //! belong to the same residents before and after the fork.
-use super::{Agent, Lane, Leg, MotionStatus, State, Traffic, TrafficStatus, priority};
+use super::{Agent, Lane, Leg, MotionStatus, State, Traffic, TrafficStatus, Trail, priority};
 use crate::{
     RoadClosure, Snapshot,
     closure::{Carriers, Stranded},
@@ -62,6 +62,36 @@ impl Lane {
 
     pub(super) fn leg_for(&self, a: &Agent) -> &Leg {
         a.path(&self.leg, &self.tails)
+    }
+
+    /// Where the `member`th of a crew is seen: how far along its leg, the
+    /// point there and the trail of the vehicle road it is on. None while
+    /// it is still behind the door it walks out of. The road kind is all the
+    /// simulation knows of a vehicle: a crew with cargo tows the one its
+    /// road kind names, on that road's trail, and stands where its member's
+    /// own travel puts it.
+    pub(super) fn stands(
+        &self,
+        a: &Agent,
+        member: usize,
+        sim: DVec3,
+    ) -> Option<(f64, DVec3, Option<&Trail>)> {
+        let leg = self.leg_for(a);
+        let trip = &leg.forecast;
+        let travelled = trip.goal(a.elapsed).min(trip.distance);
+        if self.flow.cargo.is_none() {
+            return Some((travelled, sim, None));
+        }
+        let at = leg.drawn(member, travelled);
+        if at < 0. {
+            return None;
+        }
+        let p = if at == travelled {
+            sim
+        } else {
+            leg.point(at).0
+        };
+        Some((at, p, leg.trails.iter().find(|t| t.covers(at))))
     }
 
     pub(super) fn prefix_um(&self, a: &Agent) -> u64 {
@@ -229,16 +259,27 @@ impl Lane {
 
 impl Traffic {
     // Migration recompiles the current routes, but a carrier past the fork
-    // can still be walking a door approach no longer in the road graph.
+    // can still be walking a door approach no longer in the road graph. It
+    // takes up its way from where it is seen, and all it tows behind it.
     fn retained_carrier(&self, meets: impl Fn(glam::DVec2, glam::DVec2) -> bool) -> Option<usize> {
         use glam::Vec3Swizzles;
-        for (i, a) in self.agents.iter().enumerate() {
-            let (Some(_), Some(at)) = (a.tail, a.position) else {
+        for (i, member, a) in self.members() {
+            let (Some(_), Some(sim)) = (a.tail, a.position) else {
                 continue;
             };
-            let leg = self.lanes[a.lane].leg_for(a);
-            let mut start = at.xz();
-            for end in &leg.forecast.points[a.next..] {
+            let lane = &self.lanes[a.lane];
+            let leg = lane.leg_for(a);
+            // Behind its door it has all of the way before it.
+            let (at, p, trail) =
+                (lane.stands(a, member, sim)).unwrap_or_else(|| (0., leg.forecast.points[0], None));
+            if let Some(rear) = trail.and_then(|t| t.rear(member, at, p))
+                && meets(rear.xz(), p.xz())
+            {
+                return Some(i);
+            }
+            let next = if p == sim { a.next } else { leg.point(at).1 };
+            let mut start = p.xz();
+            for end in &leg.forecast.points[next..] {
                 if meets(start, end.xz()) {
                     return Some(i);
                 }

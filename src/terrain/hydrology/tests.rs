@@ -1264,6 +1264,7 @@ fn reject_a_spring_that_would_have_to_run_uphill() {
     recipe.rocks = 0;
     recipe.seed = 0;
     recipe.hydrology.as_mut().unwrap().spillway.at = [28, 0];
+    recipe.walls = Default::default();
     assert!(recipe.build().unwrap_err().contains("descending channel"));
 }
 

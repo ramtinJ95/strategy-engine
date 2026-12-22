@@ -939,6 +939,55 @@ fn live_wall_gate_closes_mid_delivery_and_the_line_comes_down_and_back() {
 }
 
 #[test]
+#[ignore = "walls on slopes and gates on fitted roads; requires a wgpu adapter"]
+fn live_walls_step_down_a_slope_and_gate_the_ramp_during_a_delivery() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-slope-walls.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let roads = f.view.roads.unwrap();
+        let (ramp, bridge) = (
+            roads.gates.get("wall2-gate1"),
+            roads.gates.get("wall3-gate1"),
+        );
+        let edit = roads.last_edit.as_ref();
+        match shot {
+            1 => {}
+            2 => assert!(roads.last_wall.as_ref().unwrap().added.len() >= 5),
+            // Said at the cursor, before the click.
+            3 => {
+                let aim = roads.wall_preview.as_ref().unwrap();
+                assert!(aim.preview.refusal.as_ref().unwrap().contains("too steep"));
+            }
+            // The bridge is the only way over: its gate stays open.
+            4 => assert!(ramp == Some(&false) && bridge == Some(&false)),
+            5 | 6 => {
+                let edit = edit.unwrap();
+                assert!(ramp == Some(&true) && edit.closed && edit.stranded.is_empty());
+                assert_eq!(edit.rerouted[0].ids, [0, 1]);
+                if shot == 6 {
+                    let at = f.traffic.unwrap().agents[0].position.unwrap();
+                    let at = glam::DVec2::new(at.x, at.z);
+                    let stairs = crate::routes::closest(at, &roads.lines["stairs"]);
+                    assert!(stairs.distance(at) < 0.25);
+                }
+            }
+            7 => {
+                let supply = f.traffic.unwrap().census().supply.unwrap();
+                assert!(ramp == Some(&false) && supply.delivered >= 2);
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 7);
+}
+
+#[test]
 #[ignore = "wall and gate tools by their dock labels; requires a wgpu adapter"]
 fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
