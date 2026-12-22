@@ -1,0 +1,19 @@
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"scroll","at":[700,370],"delta":-500}
+{"op":"settle"}
+{"op":"click","label":"Watermill"}
+{"op":"world_pointer","at":[130,-47],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"Escape"}
+{"op":"click","label":"Draw road"}
+{"op":"world_pointer","at":[136,3],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[136,7],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[125,7],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[125,-31],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
