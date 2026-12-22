@@ -217,7 +217,7 @@ impl Map<'_> {
         }
         // Include projecting attachments across the seam. Site::blocks
         // checks the exact reservation on the fitted side.
-        let pad = MAX_PARCEL * 0.5
+        let pad = crate::MAX_BAKED_PARCEL * 0.5
             + crate::Site::LOADING_REACH.max(crate::Site::WHEEL_REACH)
             + routes::ROAD_RADIUS;
         let [x0, z0] = owner(side, lo - pad);

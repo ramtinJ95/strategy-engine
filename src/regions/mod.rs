@@ -60,15 +60,16 @@ impl Area {
         }
     }
 
-    fn view(camera: Camera, bounds: [f32; 2], sun: glam::Vec3) -> Result<Self, String> {
+    fn view(camera: Camera, window: &Window, sun: glam::Vec3) -> Result<Self, String> {
+        let (bounds, plot) = (window.bounds, window.plot);
         let limit = DVec2::splat(f64::from(PREFETCH_LIMIT));
         // What the eye sees must fit; a long low-sun shadow is cut at the limit.
-        let [lo, hi] = camera.region_reach(bounds, glam::Vec3::Y);
+        let [lo, hi] = camera.region_reach(bounds, plot, glam::Vec3::Y);
         if lo.max(hi).as_dvec2().cmpgt(limit).any() {
             return Err("view exceeds the region prefetch margin".into());
         }
         let at = DVec2::from(camera.target.map(f64::from));
-        let reach = camera.region_reach(bounds, sun);
+        let reach = camera.region_reach(bounds, plot, sun);
         Ok(Self::around(at, reach.map(|r| r.as_dvec2().min(limit))))
     }
 
@@ -590,6 +591,8 @@ struct Window {
     residents: BTreeMap<Key, Resident>,
     fixed: Vec<Page>,
     bounds: [f32; 2],
+    /// The package's longest plot, which can straddle a region edge.
+    plot: f32,
     upload: StaticUpload,
     /// Draw only regions the current view needs, so a retained region
     /// beyond a clipped shadow reach never makes the picture depend on
@@ -758,6 +761,7 @@ impl Cache {
                 residents: BTreeMap::new(),
                 fixed,
                 bounds: header.bounds,
+                plot: header.plot,
                 upload,
                 shown: None,
             },
@@ -1408,7 +1412,7 @@ impl Cache {
                 frame.prepare(self.environment.sample(false));
                 // A low sun can reach past the focus ring: load what can
                 // shadow this lens before drawing exactly that.
-                let area = Area::view(camera, self.window.bounds, frame.light.direction)?;
+                let area = Area::view(camera, &self.window, frame.light.direction)?;
                 let pins = self.pins.iter().copied().collect();
                 self.focus(at, pins, area)?;
                 while !self.settled() {

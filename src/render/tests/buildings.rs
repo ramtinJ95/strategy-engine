@@ -46,8 +46,20 @@ fn compare_at<S: Scene>(
         light,
         ..Default::default()
     };
+    compare_frame(r, pages, target, camera, cut, &input)
+}
+
+fn compare_frame<S: Scene>(
+    r: &mut Renderer,
+    pages: &[S; 2],
+    target: &Target,
+    camera: Camera,
+    cut: Option<&str>,
+    input: &Frame,
+) -> [DrawStats; 2] {
+    let light = input.light;
     let mut frame = |g: &S| {
-        let stats = r.draw(g, camera, target, cut, &input);
+        let stats = r.draw(g, camera, target, cut, input);
         let color = r.readback(&target.output).unwrap();
         let depth = r.readback(r.shadow.texture()).unwrap();
         (stats, color, depth)
@@ -441,8 +453,10 @@ fn roof_loss_keeps_the_exposed_room_and_releases_the_shadow() {
     .resolve()
     .unwrap();
     let target = r.target(cam.size);
+    // The sky row off: the room's shading is the sun's alone.
+    let sun = Frame::default().open_sky();
     let pages = pair(&r, &s.world);
-    let [full, intact] = compare(&mut r, &pages, &target, cam, None);
+    let [full, intact] = compare_frame(&mut r, &pages, &target, cam, None, &sun);
     let roof = r.readback(&target.output).unwrap();
     let depth = r.readback(r.shadow.texture()).unwrap();
     // Sealed: 8 hearth boxes + 10 furniture boxes hidden from the eye;
@@ -450,7 +464,7 @@ fn roof_loss_keeps_the_exposed_room_and_releases_the_shadow() {
     assert_eq!(full.last_static.camera - intact.last_static.camera, 18 * 12);
     assert_eq!(full.last_static.shadow - intact.last_static.shadow, 10 * 12);
 
-    let [_, cut] = compare(&mut r, &pages, &target, cam, Some("rig"));
+    let [_, cut] = compare_frame(&mut r, &pages, &target, cam, Some("rig"), &sun);
     let lifted = r.readback(&target.output).unwrap();
     assert!(
         depth == r.readback(r.shadow.texture()).unwrap(),
@@ -464,7 +478,7 @@ fn roof_loss_keeps_the_exposed_room_and_releases_the_shadow() {
 
     s.remove_support("rig", "roof").unwrap();
     let pages = pair(&r, &s.world);
-    let [_, gone] = compare(&mut r, &pages, &target, cam, None);
+    let [_, gone] = compare_frame(&mut r, &pages, &target, cam, None, &sun);
     let exposed = r.readback(&target.output).unwrap();
     let t = gone.last_static;
     assert_eq!([t.uploaded, t.camera, t.shadow], [open; 3]);

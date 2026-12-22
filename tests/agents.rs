@@ -437,7 +437,7 @@ fn captures_show_replayable_daylight_without_advancing_a_trial() {
         ] {
             assert_eq!(r[1]["stats"][key], r[i]["stats"][key]);
         }
-        assert_eq!(r[i]["stats"]["dynamic_upload_bytes"], 192 + 32);
+        assert_eq!(r[i]["stats"]["dynamic_upload_bytes"], 2 * 192 + 32);
     }
 }
 
@@ -1760,7 +1760,7 @@ mod drive {
         assert_eq!(agents.len(), 50);
         assert!(agents.iter().all(|a| a["position"].is_array()));
         assert_eq!(mid["stats"]["draw_calls"], 14);
-        assert_eq!(mid["stats"]["dynamic_upload_bytes"], 192 + 50 * 32);
+        assert_eq!(mid["stats"]["dynamic_upload_bytes"], 2 * 192 + 50 * 32);
         let end = f.last().unwrap();
         assert_eq!(end["traffic"]["arrived"], 50);
         assert_eq!(end["traffic"]["status"], "complete");
@@ -2058,7 +2058,7 @@ mod drive {
             &json!({"at_source":11,"carried":1,"delivered":0})
         );
         assert_eq!(f[4]["stats"]["draw_calls"], 16);
-        assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 192 + 12 * 32);
+        assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 2 * 192 + 12 * 32);
         let crossing = decode_png(&f[4], [1160, 740]);
         let red = (321..431)
             .flat_map(|y| (630..704).map(move |x| (y * 1160 + x) * 4))
@@ -2424,9 +2424,10 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     let atlas = json!({"width":64,"height":64,"layers":26,"mip_count":7,"format":"Rgba8Unorm","estimated_resident_bytes":atlas_bytes});
     let bytes = 320 * 224 * 36
         + 2048 * 2048 * 4
+        + 1024 * 1024 * 4 // top-down sky depth
         + 4 * 16
         + 6 * 4
-        + 192
+        + 2 * 192 // camera and sky frames
         + 36 * 4 // shared building cube indices
         + (5 * (132 + 36) + 4 * 12 + 30 + 2 * 52 + 94 + 48 + 132 + 12 + 252) * 6 * 32 // bodies, harnesses, grips, cargo, the hauler at the shafts and the weapons bundle (quads)
         + 21_384 * 32 // one kit cart per load, its bed packed with that load
@@ -2440,20 +2441,22 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[0]["stats"],
         json!({
             "draw_calls":2,"triangles":4,"scene_vertex_bytes":64,"scene_index_bytes":24,
-            "bind_group_sets":2,"passes":2,"atlas":atlas,
+            "bind_group_sets":2,"passes":3,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
-            "dynamic_upload_bytes":192,"estimated_renderer_bytes":bytes
+            "dynamic_upload_bytes":2*192,"estimated_renderer_bytes":bytes,
+            "sky":{"draw_calls":1,"bind_group_sets":1,"triangles":2}
         })
     );
     assert_eq!(
         replies[2]["stats"],
         json!({
             "draw_calls":4,"triangles":532,"scene_vertex_bytes":64,"scene_index_bytes":24,
-            "bind_group_sets":4,"passes":2,"atlas":atlas,
+            "bind_group_sets":4,"passes":3,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
-            "dynamic_upload_bytes":192+32,"estimated_renderer_bytes":bytes
+            "dynamic_upload_bytes":2*192+32,"estimated_renderer_bytes":bytes,
+            "sky":{"draw_calls":2,"bind_group_sets":2,"triangles":266}
         })
     );
     assert_eq!(replies[2]["stats"], replies[4]["stats"]);
