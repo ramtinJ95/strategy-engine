@@ -98,6 +98,9 @@ pub struct Barrier {
     #[schemars(with = "String")]
     pub kit: KitName,
     pub piece: Piece,
+    /// A tower that asks for this top instead of its kit's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<Top>,
     /// Closed leaves cut only the crossing through this opening.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
@@ -137,6 +140,24 @@ pub(crate) struct Panel {
 pub(crate) struct Tower {
     pub size: f64,
     pub form: TowerForm,
+    /// The top a tower of this kit gets unless its line asks for another.
+    pub top: Top,
+}
+
+/// How a tower ends above its walls.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Top {
+    /// A roof on posts that the viewer lifts away.
+    Roofed,
+    /// An open fighting top behind merlons.
+    Crenellated,
+}
+
+impl Barrier {
+    pub(crate) fn top(&self) -> Top {
+        self.top.unwrap_or(self.kit.kit().tower.top)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -385,7 +406,8 @@ impl Kit {
         }
         if let Some(part) = crate::geometry::blocked_passage(self) {
             return Err(format!(
-                "the open opening's {part:?} stands in the {} m wide, {:.2} m high passage a road needs",
+                "the open opening's {part:?} stands within {} m of the {} m wide, {:.2} m high passage a road needs",
+                crate::geometry::PASSAGE_MARGIN,
                 2. * crate::routes::ROAD_RADIUS,
                 crate::geometry::BODY_CLEARANCE + crate::traffic::BODY.y
             ));

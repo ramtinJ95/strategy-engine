@@ -143,8 +143,19 @@ impl Parts {
                     "{name}: anchors must be within ±1 and offsets within ±1 m"
                 ));
             }
+            // Rotors and blocks instance this part as the unit cube.
+            let unit = [-1., 1.].map(|a| Corner {
+                anchor: Vec3::splat(a),
+                offset: Vec3::ZERO,
+            });
+            if name == "block" && prims != [Prim::Box(unit, Surface::Slot(Slot::Placed))] {
+                return Err("block must be the unit box painted by its placement".into());
+            }
             parts.names.push(name);
             parts.prims.push(prims);
+        }
+        if parts.find("block").is_none() {
+            return Err("block, the unit box rotors and blocks instance, is missing".into());
         }
         Ok(parts)
     }
@@ -167,15 +178,26 @@ impl Parts {
         self.prims.len()
     }
 
-    /// Whether every box keeps a positive extent in a frame of these
-    /// half-extents, so the part fits the opening it is placed in.
+    /// Whether the part fits an opening of these half-extents: every box
+    /// keeps a positive extent, and no corner tied to one edge of the frame
+    /// crosses the opposite edge. So an arch springs above the sill and a
+    /// crossbar under it stays inside the opening.
     pub(crate) fn fits(&self, id: PartId, half: Vec3) -> bool {
-        self.prims(id).iter().all(|p| match p {
+        let boxes = self.prims(id).iter().all(|p| match p {
             Prim::Box([lo, hi], _) => (hi.anchor * half + hi.offset)
                 .cmpgt(lo.anchor * half + lo.offset)
                 .all(),
             Prim::Triangle(..) => true,
-        })
+        });
+        let tied = self.prims(id).iter().flat_map(Prim::corners).all(|c| {
+            let at = c.anchor * half + c.offset;
+            (0..3).all(|i| match c.anchor[i] {
+                1. => at[i] >= -half[i],
+                -1. => at[i] <= half[i],
+                _ => true,
+            })
+        });
+        boxes && tied
     }
 
     /// The largest offset in metres along each axis, over every corner.
@@ -307,8 +329,15 @@ mod tests {
             r#"{"p": [{"box": [[[0,0],[0,0],[0,0]],[[0,0],[1,0],[1,0]]], "finish": "frame"}]}"#,
             r#"{"p": [{"box": [[[-2,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "frame"}]}"#,
             r#"{"p": [{"arch": {"rise": 0.3, "segments": 4, "inner": 0.1, "outer": 0.05, "depth": 0.1}, "finish": "frame"}]}"#,
+            r#"{"block": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0.1]]], "finish": "placed"}]}"#,
+            r#"{"p": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "placed"}]}"#,
         ] {
             assert!(Parts::load(bad).is_err(), "{bad}");
         }
+        // The arch springs 0.34 m and its crossbar hangs 0.375 m below the
+        // head: a 0.25 m opening would put both under the sill.
+        let arched = parts.id("arched");
+        assert!(!parts.fits(arched, Vec3::new(0.34, 0.125, 1.)));
+        assert!(parts.fits(arched, Vec3::new(0.34, 0.54, 1.)));
     }
 }

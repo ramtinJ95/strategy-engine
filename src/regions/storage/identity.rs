@@ -48,6 +48,7 @@ impl Canonical for crate::generate::RecipeWall {
     fn feed(&self, out: &mut Section) {
         let Self {
             kit,
+            top,
             points,
             openings,
         } = self;
@@ -57,6 +58,10 @@ impl Canonical for crate::generate::RecipeWall {
         if !kit.is_default() {
             "kit".feed(out);
             kit.name().feed(out);
+        }
+        if let Some(top) = top {
+            "top".feed(out);
+            (*top as u8).feed(out);
         }
     }
 }

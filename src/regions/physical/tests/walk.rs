@@ -103,7 +103,8 @@ fn exact_seams_and_fractional_positions_survive_churn() {
         // Rotors add 24 bytes per model; 63445 + 24 × 12 = 63733.
         // Part placements add 24 bytes per model and 88 per placement;
         // 63733 + 24 × 12 + 88 × 8 = 64725.
-        (6, 2, 64_725, 55)
+        // A tower top adds 8 bytes per site; 64725 + 8 × 12 = 64821.
+        (6, 2, 64_821, 55)
     );
     assert_eq!(
         send(&mut s, &mut r, json!({"op":"step","ticks":48}))
@@ -230,7 +231,8 @@ fn view_traces_do_not_notice_a_walk_or_change_its_ticks() {
                         // #88: level and support add 32 bytes per site; 64808 + 32 × 15 = 65288.
                         // Rotors add 24 bytes per model; 65288 + 24 × 15 = 65648.
                         // Part placements: + 24 × 15 + 88 × 8 = 66712.
-                        (2, 32, 66_712, 619)
+                        // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
+                        (2, 32, 66_832, 619)
                     );
                 }
             }

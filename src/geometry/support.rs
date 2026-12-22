@@ -104,11 +104,24 @@ impl Model {
             slots,
             ..Self::default()
         };
-        for s in &self.sections[..self.sections.len() - 1] {
+        let (roof, body) = self.sections.split_last().unwrap();
+        for s in body {
             model.section(s.part, |m| {
                 m.pieces.extend_from_slice(&self.pieces[s.range.clone()])
             });
         }
+        // The body keeps its pieces in place, so its part placements and
+        // rotors keep their ranges and stay instanced.
+        debug_assert_eq!(model.pieces.len(), roof.range.start);
+        let cut = roof.range.start;
+        model.placements = (self.placements.iter())
+            .filter(|p| p.pieces.end <= cut)
+            .cloned()
+            .collect();
+        model.rotors = (self.rotors.iter())
+            .filter(|r| r.pieces.end <= cut)
+            .cloned()
+            .collect();
         model.bounds = Self::extent(model.pieces.iter().map(|p| p.0));
         model
     }
@@ -471,6 +484,11 @@ fn roof_loss_keeps_only_the_body_ranges_and_bounds() {
     assert_eq!(roof.part, Part::Roof);
     assert_eq!(body.sections, kept);
     assert_eq!(body.pieces, whole.pieces[..roof.range.start]);
+    // The windows and entrance stay part placements; the chimney goes.
+    let (kept, lost): (Vec<_>, Vec<_>) =
+        (whole.placements.iter().cloned()).partition(|p| p.pieces.end <= roof.range.start);
+    assert!(kept.len() > 1 && !lost.is_empty());
+    assert_eq!(body.placements, kept);
     // Chimney cap: 3 m wall + 2.5 m rise + 85 cm + 8 cm half-height.
     assert!((whole.bounds[1].y - 6.43).abs() < 1e-6);
     assert!((body.bounds[1].y - 3.).abs() < 1e-6);
