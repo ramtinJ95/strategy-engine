@@ -105,8 +105,9 @@ fn exact_seams_and_fractional_positions_survive_churn() {
         // 63733 + 24 × 12 + 88 × 8 = 64725.
         // A tower top adds 8 bytes per site; 64725 + 8 × 12 = 64821.
         // A wing slot adds 16 bytes per model; 64821 + 16 × 12 = 65013.
-        // Each lattice keeps an 8-byte stamp; 65013 + 8 × 2 = 65029.
-        (6, 2, 65_029, 55)
+        // Room for three wings adds 32 more; 65013 + 32 × 12 = 65397.
+        // Each lattice keeps an 8-byte stamp; 65397 + 8 × 2 = 65413.
+        (6, 2, 65_413, 55)
     );
     assert_eq!(
         send(&mut s, &mut r, json!({"op":"step","ticks":48}))
@@ -235,8 +236,9 @@ fn view_traces_do_not_notice_a_walk_or_change_its_ticks() {
                         // Part placements: + 24 × 15 + 88 × 8 = 66712.
                         // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
                         // A wing slot adds 16 bytes per model; 66832 + 16 × 15 = 67072.
-                        // Each lattice keeps an 8-byte stamp; 67072 + 8 × 2 = 67088.
-                        (2, 32, 67_088, 619)
+                        // Room for three wings: + 32 × 15 = 67552.
+                        // Each lattice keeps an 8-byte stamp; 67552 + 8 × 2 = 67568.
+                        (2, 32, 67_568, 619)
                     );
                 }
             }
