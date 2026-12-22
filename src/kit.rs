@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+pub(crate) mod parts;
 pub(crate) mod vehicles;
 pub(crate) mod villagers;
 
@@ -103,6 +104,8 @@ pub(crate) struct Window {
     pub width: f32,
     pub sill: f32,
     pub head: f32,
+    /// Shared part in assets/parts.json fitted to the opening.
+    pub part: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -241,6 +244,19 @@ impl BuildingKit {
                 return Err(format!(
                     "{name} needs width 0.25..0.95 m, sill 0.4..1.8 m and head at least 0.25 m above sill, up to 2.28 m"
                 ));
+            }
+            let half = glam::Vec3::new(bay.width * 0.5, (bay.head - bay.sill) * 0.5, 1.);
+            match parts::parts().find(&bay.part) {
+                None => {
+                    return Err(format!(
+                        "{name} part {} is not in assets/parts.json",
+                        bay.part
+                    ));
+                }
+                Some(part) if !parts::parts().fits(part, half) => {
+                    return Err(format!("{name} opening is too small for part {}", bay.part));
+                }
+                Some(_) => {}
             }
         }
         for (name, overhang) in [("gable", kit.gable.overhang), ("hip", kit.hip.overhang)] {

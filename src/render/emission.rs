@@ -72,17 +72,20 @@ impl Session {
     }
 }
 
+// High bit is outside the 128 atlas codes. Kind 3 is unused by the wear
+// fixture.
+pub(super) const EMISSIVE_PLAIN: u8 = 131;
+
 impl Lamps {
-    pub(super) fn flag(
+    pub(super) fn selects(
         self,
         site: &PlacedSite,
         part: Part,
         center: Vec3,
         axes: [Vec3; 3],
         paint: Paint,
-        vertices: &mut [Vertex],
-    ) {
-        let selected = match part {
+    ) -> bool {
+        match part {
             Part::Roof => {
                 self.lantern_caps
                     && site.landmark == Some(Landmark::Lantern)
@@ -99,11 +102,21 @@ impl Lamps {
                         .any(|a| a.dot(front).abs() == geometry::PANE_DEPTH * 0.5)
             }
             _ => false,
-        };
+        }
+    }
+
+    pub(super) fn flag(
+        self,
+        site: &PlacedSite,
+        part: Part,
+        center: Vec3,
+        axes: [Vec3; 3],
+        paint: Paint,
+        vertices: &mut [Vertex],
+    ) {
+        let selected = self.selects(site, part, center, axes, paint);
         if selected {
-            // High bit is outside the 128 atlas codes. Kind 3 is unused
-            // by the wear fixture. Blocks never share vertices with neighbours.
-            const EMISSIVE_PLAIN: u8 = 131;
+            // Blocks never share vertices with neighbours.
             for vertex in vertices {
                 vertex.paint[3] = EMISSIVE_PLAIN;
             }

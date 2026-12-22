@@ -253,6 +253,7 @@ impl Survey {
 
     pub(super) fn scene_click(&mut self, response: &egui::Response) {
         if self.live.preparing()
+            || self.valley.as_ref().is_some_and(super::land::Valley::busy)
             || !response.clicked()
             || !self.status.as_ref().is_some_and(|s| s.covered)
         {

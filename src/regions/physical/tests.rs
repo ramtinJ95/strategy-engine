@@ -152,8 +152,10 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
         // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
         // #88: level and support add 32 bytes per site; 64808 + 32 × 15 = 65288.
         // Rotors add 24 bytes per model; 65288 + 24 × 15 = 65648.
-        // A tower top adds 8 bytes per site; 65648 + 8 × 15 = 65768.
-        (2, 32, 65_768)
+        // Part placements add 24 bytes per model and 88 per placement;
+        // 65648 + 24 × 15 + 88 × 8 = 66712.
+        // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
+        (2, 32, 66_832)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -819,8 +821,10 @@ fn revisits_pin_cache_and_work() {
         // #86: 4 + 6 cached models at peak; 63414 + 16 × 10 = 63574 bytes.
         // #88: level and support add 32 bytes per site; 63574 + 32 × 10 = 63894.
         // Rotors add 24 bytes per model; 63894 + 24 × 10 = 64134.
-        // A tower top adds 8 bytes per site; 64134 + 8 × 10 = 64214.
-        (12, 64_214, 527_216)
+        // Part placements add 24 bytes per model and 88 per placement;
+        // 64134 + 24 × 10 + 88 × 8 = 65078.
+        // A tower top adds 8 bytes per site; 65078 + 8 × 10 = 65158.
+        (12, 65_158, 527_216)
     );
 }
 
@@ -1049,4 +1053,125 @@ fn streamed_sweep_accepts_4096_contacts_but_not_4097() {
         pkg.stream().execute(sweep()).unwrap_err(),
         "physical sweep exceeds contact budget"
     );
+}
+
+#[test]
+fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() {
+    let pkg = Package::new(RIVER);
+    // A door angle an earlier session saved in the package.
+    let door = vec![Change::Door {
+        id: "plot1".into(),
+        angle: 25.,
+    }];
+    pkg.stream()
+        .execute(Action::Save {
+            changes: door.clone(),
+        })
+        .unwrap();
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: serde_json::Value| {
+        let reply = s.execute(serde_json::from_value(line).unwrap())?;
+        Ok::<_, String>(serde_json::to_string(&reply).unwrap())
+    };
+    let hydrology = pkg.resident().world.hydrology.unwrap();
+    let terrain = |seed: u32, half_pass: u8, peak: f32| {
+        let relief = crate::Relief {
+            seed,
+            side: 384,
+            peak,
+            half_pass,
+            age: 0.,
+        };
+        Action::Terrain { relief, hydrology }
+    };
+    // A session road, closed, and a grain carrier under way.
+    for line in [
+        json!({"op":"focus","at":[0,0]}),
+        json!({"op":"settle"}),
+        json!({"op":"road","id":"lane","points":[[-9,20],[-9,40]]}),
+        json!({"op":"road_closure","id":"lane","action":"close"}),
+        json!({"op":"supply","plan":{"crews":[{"home":"plot3","count":1}],
+            "stock":[{"site":"plot3","good":"grain","units":1}],
+            "requests":[{"from":"plot3","to":"plot2","good":"grain","units":1}]}}),
+        json!({"op":"step","ticks":30}),
+    ] {
+        run(&mut s, line).unwrap();
+    }
+    // A pass too narrow for the plots is refused; the delivery carries on.
+    let census = run(&mut s, json!({"op":"census"})).unwrap();
+    assert!(s.execute(terrain(73, 9, 14.)).is_err());
+    assert_eq!(run(&mut s, json!({"op":"census"})).unwrap(), census);
+    run(&mut s, json!({"op":"step","ticks":1})).unwrap();
+    // New land is the resident terrain edit; the session's road and its
+    // closure are taken again, and the trial ends as it does resident.
+    s.execute(terrain(74, 10, 14.)).unwrap();
+    assert!(s.execute(Action::Census {}).is_err());
+    let mut resident = pkg.resident();
+    let Action::Terrain { relief, hydrology } = terrain(74, 10, 14.) else {
+        unreachable!()
+    };
+    resident
+        .execute(Command::Terrain { relief, hydrology })
+        .unwrap();
+    run(&mut s, json!({"op":"settle"})).unwrap();
+    let grid = &resident.world.relief.as_ref().unwrap().grid;
+    for at in [[30., 74.], [-20., 10.], [9., -30.]] {
+        let Reply::Surface { elevation, .. } = s.execute(Action::Surface { at }).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(elevation, grid.height(at.into()), "{at:?}");
+    }
+    let reopen = json!({"op":"road_closure","id":"lane","action":"open"});
+    assert!(run(&mut s, reopen).unwrap().contains(r#""closed":false"#));
+    // The saved door survives new land; a save would miss the file, so it
+    // is refused.
+    let Reply::Regions {
+        sites: Some(sites), ..
+    } = s.execute(Action::Inspect {}).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(sites["plot1"].door_angle, Some(25.));
+    assert!(s.execute(Action::Save { changes: door }).is_err());
+    // The highest editable peak is land a package reads, far regions too.
+    s.execute(terrain(74, 10, *crate::Relief::PEAK.end()))
+        .unwrap();
+    for line in [
+        json!({"op":"focus","at":[-170,170]}),
+        json!({"op":"settle"}),
+    ] {
+        run(&mut s, line).unwrap();
+    }
+    // Admission judges the land the package has now: a wider pass grades
+    // ground for a new lane, and narrowing the pass under it is refused.
+    s.execute(terrain(74, 12, 14.)).unwrap();
+    let edge = json!({"op":"road","id":"edge","points":[[-11,20],[-11,40]]});
+    run(&mut s, edge).unwrap();
+    let narrowed = s.execute(terrain(74, 10, 14.)).unwrap_err();
+    assert!(narrowed.contains("ungraded"), "{narrowed}");
+    // The viewer takes the edits again through its own finish: the closed
+    // lane stays closed, so the Roads menu offers to reopen it.
+    #[cfg(feature = "viewer")]
+    {
+        let mut live = crate::regions::view::Live::new(s.cache);
+        let close = json!({"op":"road_closure","id":"lane","action":"close"});
+        live.execute(serde_json::from_value(close).unwrap())
+            .unwrap();
+        live.stage(std::time::Instant::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        let Action::Terrain { relief, hydrology } = terrain(74, 12, 13.) else {
+            unreachable!()
+        };
+        let land = live.cache.bake_land(relief, hydrology).unwrap()().unwrap();
+        let mut live = live.on_land(land, None).unwrap();
+        assert_eq!(live.roads.closed_road.as_deref(), Some("lane"));
+        assert!(live.roads.lines.contains_key("edge"));
+        let reopen = json!({"op":"road_closure","id":"lane","action":"open"});
+        live.execute(serde_json::from_value(reopen).unwrap())
+            .unwrap();
+        live.stage(std::time::Instant::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(live.error, None);
+        assert_eq!(live.roads.closed_road, None);
+    }
 }

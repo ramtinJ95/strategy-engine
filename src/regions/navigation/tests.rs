@@ -125,6 +125,8 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
         paths: map.paths.values().flatten().map(|r| r.to_vec()).collect(),
         bounds: [0., 0.],
         revision: 0,
+        scene: Vec::new(),
+        land: None,
     };
     let nav = read(&db, &header).unwrap().unwrap();
     assert_eq!(nav.paths().next().unwrap().0, "farm");

@@ -26,6 +26,10 @@ impl Chunk {
         }
     }
 
+    pub(super) fn range(&self) -> Range<u32> {
+        self.range.clone()
+    }
+
     #[cfg(test)]
     pub(super) fn contains(&self, point: Vec3) -> bool {
         (point - self.center).abs().cmple(self.half).all()
@@ -71,8 +75,20 @@ pub(super) fn ranges(
     indices_per_unit: u32,
     mut emit: impl FnMut(Range<u32>),
 ) {
-    let mut draw = |range| without_roof(range, hidden, &mut emit);
-    let mut first = 0;
+    runs(chunks, 0..count, matrix, indices_per_unit, |range| {
+        without_roof(range, hidden, &mut emit);
+    });
+}
+
+/// Visible runs of `span`, whose chunks tile it in order.
+pub(super) fn runs(
+    chunks: &[Chunk],
+    span: Range<u32>,
+    matrix: Mat4,
+    indices_per_unit: u32,
+    mut draw: impl FnMut(Range<u32>),
+) {
+    let mut first = span.start;
     let mut chunks = chunks.iter().peekable();
     while let Some(chunk) = chunks.next() {
         if !chunk.outside(matrix) {
@@ -92,14 +108,18 @@ pub(super) fn ranges(
         // don't bind a small page just to draw an entirely hidden group.
         if split
             || chunk.range.start == first
-            || end == count
+            || end == span.end
             || (end - chunk.range.start).saturating_mul(indices_per_unit) >= 3 * MIN_GAP_TRIANGLES
         {
-            draw(first..chunk.range.start);
+            if first < chunk.range.start {
+                draw(first..chunk.range.start);
+            }
             first = end;
         }
     }
-    draw(first..count);
+    if first < span.end {
+        draw(first..span.end);
+    }
 }
 
 // Shells stay in spatial order. Two tails hold the hearths, then the

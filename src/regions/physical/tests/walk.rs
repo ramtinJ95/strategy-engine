@@ -101,8 +101,10 @@ fn exact_seams_and_fractional_positions_survive_churn() {
         // #86: 3 + 9 cached models at peak; 62869 + 16 × 12 = 63061 bytes.
         // #88: level and support add 32 bytes per site; 63061 + 32 × 12 = 63445.
         // Rotors add 24 bytes per model; 63445 + 24 × 12 = 63733.
-        // A tower top adds 8 bytes per site; 63733 + 8 × 12 = 63829.
-        (6, 2, 63_829, 55)
+        // Part placements add 24 bytes per model and 88 per placement;
+        // 63733 + 24 × 12 + 88 × 8 = 64725.
+        // A tower top adds 8 bytes per site; 64725 + 8 × 12 = 64821.
+        (6, 2, 64_821, 55)
     );
     assert_eq!(
         send(&mut s, &mut r, json!({"op":"step","ticks":48}))
@@ -228,8 +230,9 @@ fn view_traces_do_not_notice_a_walk_or_change_its_ticks() {
                         // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
                         // #88: level and support add 32 bytes per site; 64808 + 32 × 15 = 65288.
                         // Rotors add 24 bytes per model; 65288 + 24 × 15 = 65648.
-                        // A tower top adds 8 bytes per site; 65648 + 8 × 15 = 65768.
-                        (2, 32, 65_768, 619)
+                        // Part placements: + 24 × 15 + 88 × 8 = 66712.
+                        // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
+                        (2, 32, 66_832, 619)
                     );
                 }
             }

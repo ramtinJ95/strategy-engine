@@ -541,7 +541,7 @@ impl Recipe {
         [PASS]
     }
 
-    pub(crate) fn baked_bench(self, pass: &[DVec2]) -> Option<crate::Bench> {
+    pub(crate) fn baked_bench(self, pass: &[DVec2], relief: crate::Relief) -> Option<crate::Bench> {
         // A river without a suitable bench has the original through road.
         let [a, b] = pass else { return None };
         let extent = (*a - *b).abs();
@@ -554,7 +554,7 @@ impl Recipe {
             return None;
         }
         let bench = crate::Bench::along([a.as_ivec2(), b.as_ivec2()]);
-        bench.fits(self.highland_relief()).then_some(bench)
+        bench.fits(relief).then_some(bench)
     }
 
     pub(crate) fn pass(self, session: &mut Session) -> Result<(), String> {
