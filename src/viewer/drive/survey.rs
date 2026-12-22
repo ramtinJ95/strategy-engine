@@ -211,6 +211,9 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
     }
 
     // A zoom keeps the ground under the pointer, on a slope too.
+    let home = Action::Control(crate::viewer::Control::Home {});
+    driver.execute(home).unwrap();
+    driver.execute(Action::Settle {}).unwrap();
     let at = [300., 160.];
     let before = ground(&driver, at).unwrap();
     driver.execute(Action::Scroll { at, delta: 300. }).unwrap();
