@@ -51,7 +51,8 @@ fn submitted_bytes(n: usize) {
 
 // Mirrored by Projection, clip() and lighting() in settlement.wgsl.
 // Orthographic W is always one. Its redundant row carries RGB and one
-// direction component; the 160-byte frame upload adds only the clock.
+// direction component; the 160-byte frame upload adds only the clock,
+// the exposure and the effects that are off.
 // Revisit before using perspective or cascades. CPU culling stays unpacked.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -79,8 +80,9 @@ struct SceneUniform {
     sun_y: f32,
     origin: [f32; 2],
     seconds: f32,
+    exposure: f32,
     effects_off: u32,
-    padding: [f32; 2],
+    padding: f32,
 }
 
 impl SceneUniform {
@@ -92,8 +94,9 @@ impl SceneUniform {
             sun_y: sun.direction.y,
             origin,
             seconds: 0.,
+            exposure: sun.exposure(),
             effects_off: 0,
-            padding: [0.; 2],
+            padding: 0.,
         }
     }
 }

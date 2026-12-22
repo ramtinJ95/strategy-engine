@@ -11,6 +11,8 @@ struct Scene {
     origin: vec2f,
     // Presentation seconds, wrapped at render::MOTION_PERIOD. Never sim time.
     seconds: f32,
+    // Linear scale before the tone map (environment::Light::exposure).
+    exposure: f32,
     // A set bit turns off one row of render::effects::EFFECTS.
     effects_off: u32,
 }
@@ -639,6 +641,17 @@ fn shadow_visibility(uv: vec2f, depth: f32, n: vec3f, sun_dir: vec3f) -> f32 {
     return sum * 0.1;
 }
 
+// Light reflected up from the ground, for every surface the engine draws.
+// The open ground under the sky is a warm earth that takes the sun by its
+// elevation and the sky in full; a face receives the share of it that lies
+// below its horizon. Sky occlusion and shaded ground are not modelled yet.
+fn ground_bounce(key: Light, normal: vec3f, sun_dir: vec3f) -> vec3f {
+    // Linear albedo of sunlit earth, dirt and dry grass.
+    const GROUND = vec3f(0.21, 0.17, 0.11);
+    let ground = GROUND * (key.ambient + key.direct * max(0., sun_dir.y));
+    return ground * (0.5 - 0.5 * normal.y);
+}
+
 // Leave the painted palette alone until the brightest channel approaches
 // clipping. Scale all three together so highlights keep their hue.
 fn tone_map(rgb: vec3f) -> vec3f {
@@ -745,8 +758,11 @@ fn tone_map(rgb: vec3f) -> vec3f {
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
     let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
-    let sky = key.ambient * (0.84 + 0.16 * normal.y);
-    var lit = color * cavity * (sky + direct * key.direct);
+    var indirect = key.ambient * (0.84 + 0.16 * normal.y);
+    if effect(8u) {
+        indirect += ground_bounce(key, normal, sun_dir);
+    }
+    var lit = color * cavity * (indirect + direct * key.direct);
     // Night floor red is .085; the first lit minute is above .086.
     const NIGHT_FLOOR_LIMIT = 0.086;
     // Night lamps.
@@ -756,5 +772,6 @@ fn tone_map(rgb: vec3f) -> vec3f {
         const LAMP_STRENGTH = 0.50;
         lit += LAMP_COLOR * LAMP_STRENGTH;
     }
+    lit *= scene.exposure;
     return vec4f(tone_map(lit), 1.);
 }

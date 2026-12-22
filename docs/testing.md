@@ -64,7 +64,7 @@ Each scene keeps its own clock and lifted roof while the other is shown; the
 reply's `minute` is the shown scene's.
 
 **F8** opens the graphics panel: one switch per effect (sun shadows, painted
-materials, water surface), listed from one table in
+materials, water surface, bounce light), listed from one table in
 `src/render/effects.rs`. An effect that is off skips its work; sun shadows
 skip the shadow pass. `{"op":"control","control":"effect","effect":"shadows","on":false}`
 does the same from `--drive`, and the reply's `effects_off` lists what is off.
@@ -380,14 +380,19 @@ refused for the rest of that session, Undo and Reset included. Preview shows the
 land while the committed session and its delivery wait, and refuses other
 edits until Commit or Cancel; Cancel resumes the delivery as it was; commit ends the
 delivery, as a resident terrain edit ends its trial. `valley.land` is the
-committed land. In `--regions --navigation`, `{"op":"terrain","relief":{...},"hydrology":{...}}`
+committed land and `valley.river_lps` the shown session's peak resident discharge. The
+water row chooses **Runoff** (the same mm/day off every square metre) or
+**Rainfall** (soil from slope and landscape age soaks part of it);
+`stage_valley` takes `runoff_mm_day` or `rainfall_mm_day`. In
+`--regions --navigation`, `{"op":"terrain","relief":{...},"hydrology":{...}}`
 is the same edit as one command.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-valley.jsonl > target/streamed-valley.jsonl
-jq -se '[.[] | select(.png_base64)] | length == 4 and
-  [.[].valley.land.relief.seed] == [73,73,74,73] and
-  .[1].valley.phase == "preview" and .[2].traffic == null' target/streamed-valley.jsonl
+jq -se '[.[] | select(.png_base64)] | length == 6 and
+  [.[].valley.land.relief.seed] == [73,73,74,73,73,73] and
+  .[1].valley.phase == "preview" and .[2].traffic == null and
+  .[5].valley.river_lps > .[4].valley.river_lps' target/streamed-valley.jsonl
 ```
 
 #### Where the river goes
