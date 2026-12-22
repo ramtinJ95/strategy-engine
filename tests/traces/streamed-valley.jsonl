@@ -32,7 +32,7 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"control","control":"heatmap","field":"soak"}
-{"op":"drag","from":[143,233],"to":[143,233]}
+{"op":"click_map","at":[48,-40]}
 {"op":"control","control":"heatmap","field":"slope"}
 {"op":"settle"}
 {"op":"capture"}
