@@ -205,6 +205,10 @@ struct View<'a> {
     /// GPU time per scene pass, on `gpu_status` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     passes: Option<crate::render::timestamps::GpuPasses>,
+    /// The scene's samples per pixel and why it runs fewer than 8, on
+    /// `gpu_status` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    msaa: Option<crate::render::Multisample>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replay_state: Option<ReplayState<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -698,6 +702,7 @@ impl Driver {
                 surface_current_mps: v.surface_current(),
                 turning_pieces: v.turning_pieces(),
                 passes: gpu.is_some().then(|| v.renderer.gpu_passes()),
+                msaa: gpu.is_some().then_some(v.renderer.msaa),
                 gpu,
                 replay_state,
                 png_base64,
@@ -1087,6 +1092,7 @@ fn view_without_a_slot_omits_saved() {
         turning_pieces: 0,
         gpu: None,
         passes: None,
+        msaa: None,
         replay_state: None,
         png_base64: None,
     };

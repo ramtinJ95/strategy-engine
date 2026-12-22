@@ -935,11 +935,11 @@ fn revisits_pin_cache_and_work() {
 fn replacing_an_evicted_page_charges_the_whole_payload_again() {
     use crate::{
         regions::Cache,
-        render::{Renderer, SUBMITTED_BYTES, Scene},
+        render::{Multisample, Renderer, SUBMITTED_BYTES, Scene},
     };
     let pkg = Package::new(RANGE);
     let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-    let renderer = Renderer::with_device(device, queue, "noop".into()).unwrap();
+    let renderer = Renderer::with_device(device, queue, "noop".into(), Multisample::NOOP).unwrap();
     let mut cache = Cache::open(&pkg.0, Some(&renderer)).unwrap();
     // Request just one cell so each pump consumes one known result.
     cache.wanted.push([6, 1]);
@@ -968,7 +968,10 @@ fn replacing_an_evicted_page_charges_the_whole_payload_again() {
 
 #[test]
 fn streamed_yards_match_the_resident_valley_and_survive_a_reload() {
-    use crate::{regions::Cache, render::Renderer};
+    use crate::{
+        regions::Cache,
+        render::{Multisample, Renderer},
+    };
     // The valley, and a riverside valley whose spur road meets its loop
     // at a junction that holds a well.
     let spur = concat!(
@@ -980,7 +983,8 @@ fn streamed_yards_match_the_resident_valley_and_survive_a_reload() {
         let world = pkg.resident().world;
         let mut expected = crate::dressing::resident(&world.snapshot());
         let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let renderer = Renderer::with_device(device, queue, "noop".into()).unwrap();
+        let renderer =
+            Renderer::with_device(device, queue, "noop".into(), Multisample::NOOP).unwrap();
         let mut cache = Cache::open(&pkg.0, Some(&renderer)).unwrap();
         let side = i32::from(pkg.1.side);
         let well = crate::kit::dressing::DRESSING.props["well"].part;

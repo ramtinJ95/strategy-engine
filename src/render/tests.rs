@@ -501,6 +501,7 @@ fn partial_door_pixels_never_use_world_mapping() {
         renderer.device.clone(),
         renderer.queue.clone(),
         renderer.backend.clone(),
+        renderer.msaa,
         gpu::ShaderModuleDescriptor {
             label: Some("world mapping marker"),
             source: gpu::ShaderSource::Wgsl(source.into()),

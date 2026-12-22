@@ -123,7 +123,7 @@ impl Effects {
 
 #[test]
 fn every_row_has_a_distinct_flag_and_a_shader_switch() {
-    let shader = super::water::shader();
+    let shader = super::water::shader(super::multisample::PREFERRED);
     let mut seen = 0;
     for row in &EFFECTS {
         assert_eq!(row.flag.count_ones(), 1, "{}", row.label);

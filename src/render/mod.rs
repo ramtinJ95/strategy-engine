@@ -7,6 +7,7 @@ mod camera;
 mod effects;
 mod emission;
 mod mesh;
+mod multisample;
 #[cfg(test)]
 mod tests;
 // The renderer times its passes in every build; only the viewer reads them.
@@ -35,6 +36,7 @@ pub use effects::{EFFECTS, Effect, Skips};
 pub(crate) use emission::Emission;
 use mesh::{BodyVertex, Mesh, Vertex};
 pub(crate) use mesh::{Load, Rigid, Walker, measure_vehicle};
+pub use multisample::Multisample;
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 pub use timestamps::ScenePass;
@@ -42,7 +44,10 @@ use wgpu::{self as gpu, util::DeviceExt};
 
 const COLOR: gpu::TextureFormat = gpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
-const SAMPLES: u32 = 4;
+/// Device features a renderer asks for where the adapter has them: the
+/// adapter's own sample counts beyond WebGPU's guaranteed 4.
+pub const MULTISAMPLE_FEATURES: gpu::Features =
+    gpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
 const SHADOW_SIDE: u32 = 2048;
 /// Texels on a side of the sky pass's top-down map.
 const SKY_SIDE: u32 = 1024;
@@ -474,6 +479,8 @@ pub(crate) struct Renderer {
     wear_upload: u64,
     /// GPU time of each scene pass, where the device offers timestamps.
     passes: timestamps::Passes,
+    /// Samples per pixel of every camera and water target and pipeline.
+    pub(crate) msaa: Multisample,
 }
 
 /// Every kit part's mesh, uploaded once and drawn by each placement.
@@ -662,6 +669,7 @@ fn pipeline(
     shader: &gpu::ShaderModule,
     shadow: bool,
     input: Input,
+    samples: u32,
 ) -> gpu::RenderPipeline {
     let entry = match (shadow, input) {
         (true, Input::Static) => "shadow",
@@ -771,7 +779,7 @@ fn pipeline(
             },
         }),
         multisample: gpu::MultisampleState {
-            count: if shadow { 1 } else { SAMPLES },
+            count: if shadow { 1 } else { samples },
             ..Default::default()
         },
         fragment: (!shadow).then_some(gpu::FragmentState {
@@ -824,19 +832,21 @@ impl Renderer {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .map_err(|e| format!("no offscreen adapter: {e}"))?;
         let desc = gpu::DeviceDescriptor {
-            required_features: adapter.features() & optional,
+            required_features: adapter.features() & (optional | MULTISAMPLE_FEATURES),
             ..Default::default()
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&desc))
             .map_err(|e| format!("cannot open GPU device: {e}"))?;
         let backend = format!("{:?}", adapter.get_info().backend);
+        let msaa = Multisample::choose(&adapter, &device);
         if wear.is_none() {
-            return Self::with_device(device, queue, backend);
+            return Self::with_device(device, queue, backend, msaa);
         }
         Self::build(
             device,
             queue,
             backend,
+            msaa,
             gpu::include_wgsl!("settlement.wgsl"),
             SHADOW_SIDE,
             wear,
@@ -847,11 +857,13 @@ impl Renderer {
         device: gpu::Device,
         queue: gpu::Queue,
         backend: String,
+        msaa: Multisample,
     ) -> Result<Self, String> {
         Self::with_shader(
             device,
             queue,
             backend,
+            msaa,
             gpu::include_wgsl!("settlement.wgsl"),
             SHADOW_SIDE,
         )
@@ -861,16 +873,18 @@ impl Renderer {
         device: gpu::Device,
         queue: gpu::Queue,
         backend: String,
+        msaa: Multisample,
         source: gpu::ShaderModuleDescriptor<'_>,
         shadow_side: u32,
     ) -> Result<Self, String> {
-        Self::build(device, queue, backend, source, shadow_side, None)
+        Self::build(device, queue, backend, msaa, source, shadow_side, None)
     }
 
     fn build(
         device: gpu::Device,
         queue: gpu::Queue,
         backend: String,
+        msaa: Multisample,
         source: gpu::ShaderModuleDescriptor<'_>,
         shadow_side: u32,
         wear: Option<&[u8]>,
@@ -988,7 +1002,7 @@ impl Renderer {
                     .filter(|_| !light && matches!(input, Input::Static));
                 let module = worn.map_or(&shader, |(_, module)| module);
                 let pipeline = shared.map_or_else(
-                    || pipeline(&device, module, light, input),
+                    || pipeline(&device, module, light, input, msaa.samples),
                     |b| b.pipeline.clone(),
                 );
                 let mut bindings = vec![gpu::BindGroupEntry {
@@ -1029,7 +1043,7 @@ impl Renderer {
         let sun = make_pass(true, &uniform, None);
         let sky = make_pass(true, &sky_frame, Some(&sun));
         let color = make_pass(false, &uniform, None);
-        let water = water::batch(&device, &uniform, &entries);
+        let water = water::batch(&device, &uniform, &entries, msaa.samples);
         let cube = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("shared building cube"),
             contents: bytemuck::cast_slice(&*mesh::CUBE),
@@ -1051,6 +1065,7 @@ impl Renderer {
         }
         Ok(Self {
             passes: timestamps::Passes::new(&device, &queue),
+            msaa,
             device,
             queue,
             backend,
@@ -1117,8 +1132,15 @@ impl Renderer {
 
     pub fn target(&self, size: [u32; 2]) -> Target {
         let msaa = |format, extra| {
-            texture(&self.device, "multisample", size, format, SAMPLES, extra)
-                .create_view(&Default::default())
+            texture(
+                &self.device,
+                "multisample",
+                size,
+                format,
+                self.msaa.samples,
+                extra,
+            )
+            .create_view(&Default::default())
         };
         // The water pass reads the solid depth under each water fragment.
         let depth = msaa(DEPTH, gpu::TextureUsages::TEXTURE_BINDING);
@@ -1165,7 +1187,7 @@ impl Renderer {
             u64::from(t.output.width()) * u64::from(t.output.height())
         });
         let attachments = 4
-            * (pixels * u64::from(2 * SAMPLES + 1)
+            * (pixels * u64::from(2 * self.msaa.samples + 1)
                 + u64::from(self.shadow.texture().width()).pow(2)
                 + u64::from(self.sky_map.texture().width()).pow(2)
                 + u64::from(self.sky_still.texture().width()).pow(2));
@@ -1778,7 +1800,8 @@ fn validate_shader_without_an_adapter() {
     for source in [
         include_str!("settlement.wgsl"),
         &wear::shader(),
-        &water::shader(),
+        &water::shader(4),
+        &water::shader(multisample::PREFERRED),
     ] {
         let module =
             wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
