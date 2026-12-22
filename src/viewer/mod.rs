@@ -1157,10 +1157,14 @@ impl Viewer {
     fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
         // Measure the native window in points, not already-scaled egui
         // points. Keep the two strips usable even in a tall, narrow window.
+        // The resident viewer's fixed sidebar keeps its size.
         let window = ui.ctx().content_rect().size() * ui.ctx().zoom_factor();
-        let zoom = (window.y / 820.)
-            .min(window.x / MIN_WINDOW_SIZE[0] as f32)
-            .max(1.);
+        let zoom = match self.mode {
+            Mode::Survey(_) => (window.y / 820.)
+                .min(window.x / MIN_WINDOW_SIZE[0] as f32)
+                .max(1.),
+            Mode::Edit(_) => 1.,
+        };
         if (ui.ctx().zoom_factor() - zoom).abs() > 0.001 {
             ui.ctx().set_zoom_factor(zoom);
         }
