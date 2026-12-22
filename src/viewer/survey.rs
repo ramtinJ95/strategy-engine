@@ -401,9 +401,9 @@ impl Survey {
         // Off-camera jobs keep ticking without forcing an unchanged scene
         // to redraw. Compare poses too: the camera may be stationary.
         self.live.cache.prepare_frame(&mut self.frame, camera);
+        self.frame.effects = self.effects;
         self.frame
             .set_clock(self.live.cache.scene(), camera, seconds);
-        self.frame.effects = self.effects;
         if !self.scene_dirty && self.displayed == Some(camera) && self.frame == self.last_frame {
             return self.held(renderer, Some(target), previous);
         }

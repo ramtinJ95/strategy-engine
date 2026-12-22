@@ -35,7 +35,8 @@ pub enum Action {
     Observe {},
     /// Full inspection, even under --compact. Never repaints or advances.
     Inspect {},
-    /// Read GPU probe support, pressure and errors without painting or waiting.
+    /// Read GPU probe support, pressure and errors, and the GPU time of each
+    /// scene pass, without painting or waiting.
     GpuStatus {},
     /// Compare resident work and the walkers in the displayed scene without repainting.
     ReplayState {},
@@ -201,6 +202,9 @@ struct View<'a> {
     turning_pieces: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu: Option<&'a Probes>,
+    /// GPU time per scene pass, on `gpu_status` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    passes: Option<crate::render::timestamps::GpuPasses>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replay_state: Option<ReplayState<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -693,6 +697,7 @@ impl Driver {
                 stats: v.stats,
                 surface_current_mps: v.surface_current(),
                 turning_pieces: v.turning_pieces(),
+                passes: gpu.is_some().then(|| v.renderer.gpu_passes()),
                 gpu,
                 replay_state,
                 png_base64,
@@ -1081,6 +1086,7 @@ fn view_without_a_slot_omits_saved() {
         surface_current_mps: 0.,
         turning_pieces: 0,
         gpu: None,
+        passes: None,
         replay_state: None,
         png_base64: None,
     };

@@ -1,5 +1,6 @@
-//! Sparse offscreen UI pass probes. Neither scene passes nor presentation.
-//! No callbacks capture the renderer or reach back into simulation state.
+//! GPU timestamps: sparse offscreen UI pass probes, and the scene pass
+//! clock in `passes`. Neither covers presentation. No callbacks capture the
+//! renderer or reach back into simulation state.
 use super::Renderer;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -48,46 +49,95 @@ pub struct Sampler {
 }
 
 struct Buffers {
+    /// Shared by every slot of a ring; this slot's stamps start at `first`.
     queries: wgpu::QuerySet,
+    first: u32,
     resolve: wgpu::Buffer,
     read: wgpu::Buffer,
 }
 
 impl Buffers {
-    fn new(device: &wgpu::Device) -> Self {
+    /// Every slot of a ring, each with room for `pairs` start and end
+    /// stamps. They share one query set: Metal backs each with a counter
+    /// sample buffer, and a process may hold only a few at once.
+    fn ring(device: &wgpu::Device, pairs: u32) -> [Self; SLOTS] {
+        let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("GPU probe"),
+            ty: wgpu::QueryType::Timestamp,
+            count: 2 * pairs * SLOTS as u32,
+        });
         let buffer = |usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("GPU probe"),
-                size: BYTES,
+                size: BYTES * u64::from(pairs),
                 usage,
                 mapped_at_creation: false,
             })
         };
-        Self {
-            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("UI probe"),
-                ty: wgpu::QueryType::Timestamp,
-                count: 2,
-            }),
+        std::array::from_fn(|i| Self {
+            queries: queries.clone(),
+            first: 2 * pairs * i as u32,
             resolve: buffer(Usage::QUERY_RESOLVE | Usage::COPY_SRC),
             read: buffer(Usage::MAP_READ | Usage::COPY_DST),
+        })
+    }
+
+    /// Stamps around one pass, as the `pair`th of this slot.
+    fn writes(&self, pair: u32) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.queries,
+            beginning_of_pass_write_index: Some(self.first + 2 * pair),
+            end_of_pass_write_index: Some(self.first + 2 * pair + 1),
         }
     }
 
     fn resolve(&self, encoder: &mut wgpu::CommandEncoder, signal: Signal) {
-        encoder.resolve_query_set(&self.queries, 0..2, &self.resolve, 0);
-        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, BYTES);
+        self.resolve_pairs(encoder, signal, 1);
+    }
+
+    /// Resolve only the pairs written, then map them for reading.
+    fn resolve_pairs(&self, encoder: &mut wgpu::CommandEncoder, signal: Signal, pairs: u32) {
+        if pairs != 0 {
+            encoder.resolve_query_set(
+                &self.queries,
+                self.first..self.first + 2 * pairs,
+                &self.resolve,
+                0,
+            );
+            let bytes = BYTES * u64::from(pairs);
+            encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, bytes);
+        }
         encoder.map_buffer_on_submit(&self.read, wgpu::MapMode::Read, .., move |result| {
             signal.mapped(result.is_ok());
         });
     }
 
     fn read_ns(&self, period: f64) -> Result<Option<f64>, ()> {
+        let mut first = None;
+        self.read_pairs(period, 1, |_, ns| first = ns)?;
+        Ok(first)
+    }
+
+    /// Each written pair's duration in order; None where it is invalid.
+    fn read_pairs(
+        &self,
+        period: f64,
+        pairs: usize,
+        mut each: impl FnMut(usize, Option<f64>),
+    ) -> Result<(), ()> {
         let bytes = self.read.slice(..).get_mapped_range().map_err(|_| ())?;
-        let duration = ui_ns(&bytes, period);
+        for (i, pair) in bytes
+            .as_chunks::<{ BYTES as usize }>()
+            .0
+            .iter()
+            .take(pairs)
+            .enumerate()
+        {
+            each(i, ui_ns(pair, period));
+        }
         drop(bytes);
         self.read.unmap();
-        Ok(duration)
+        Ok(())
     }
 }
 
@@ -114,12 +164,15 @@ impl Probes {
     }
 
     pub(crate) fn open(enabled: bool) -> Result<(Renderer, Self), String> {
-        let features = if enabled { FEATURE } else { Features::empty() };
-        let renderer = Renderer::offscreen(features)?;
+        // The opt-in also times every scene pass, without F4 open.
+        let mut renderer = Renderer::offscreen(FEATURE)?;
+        if enabled {
+            renderer.passes.always();
+        }
         let probes = Self::inactive(enabled, renderer.device.features()).unwrap_or_else(|| {
             Self::Enabled(Box::new(Sampler {
                 period: f64::from(renderer.queue.get_timestamp_period()),
-                buffers: std::array::from_fn(|_| Buffers::new(&renderer.device)),
+                buffers: Buffers::ring(&renderer.device, 1),
                 ring: Ring::default(),
             }))
         });
@@ -160,11 +213,7 @@ impl Probes {
         );
         let writes = slot.map(|(i, signal)| {
             encoder.on_submitted_work_done(move || signal.written());
-            wgpu::RenderPassTimestampWrites {
-                query_set: &s.buffers[i].queries,
-                beginning_of_pass_write_index: Some(0),
-                end_of_pass_write_index: Some(1),
-            }
+            s.buffers[i].writes(0)
         });
         (writes, Some(status))
     }
@@ -212,56 +261,74 @@ impl Ring {
     fn paint(
         &mut self,
         serial: Option<u64>,
+        join: impl FnMut(u64, GpuSample) -> bool,
+        poll: impl FnOnce(wgpu::PollType) -> bool,
+        resolve: impl FnMut(usize, Signal),
+        read: impl FnMut(usize) -> Result<Option<f64>, ()>,
+    ) -> (GpuSample, Option<(usize, Signal)>) {
+        self.paints += 1;
+        self.collect(join, poll, resolve, read);
+        if !self.paints.is_multiple_of(EVERY) {
+            return (GpuSample::NotSampled, None);
+        }
+        self.arm(serial)
+    }
+
+    /// Resolve written slots into `resolve`'s encoder and read mapped ones.
+    /// Ready slots are read in index order, not submission order.
+    fn collect(
+        &mut self,
         mut join: impl FnMut(u64, GpuSample) -> bool,
         poll: impl FnOnce(wgpu::PollType) -> bool,
         mut resolve: impl FnMut(usize, Signal),
         mut read: impl FnMut(usize) -> Result<Option<f64>, ()>,
-    ) -> (GpuSample, Option<(usize, Signal)>) {
-        self.paints += 1;
-        if self.pending != 0 {
-            if !poll(wgpu::PollType::Poll) {
-                self.poll_errors += 1;
-            }
-            for (i, slot) in self.slots.iter().enumerate() {
-                let state = slot.0.load(Acquire);
-                match state {
-                    // Metal can return stale end stamps if resolved in the writing submission.
-                    WRITTEN => {
-                        slot.0.store(PENDING, Release);
-                        resolve(i, slot.clone());
-                    }
-                    MAPPED | FAILED => {
-                        self.pending -= 1;
-                        let result = if state == MAPPED
-                            && let Ok(ns) = read(i)
-                        {
-                            slot.0.store(FREE, Release);
-                            if let Some(ui_ns) = ns {
-                                self.completed += 1;
-                                GpuSample::Ready { ui_ns }
-                            } else {
-                                self.invalid += 1;
-                                GpuSample::Invalid
-                            }
-                        } else {
-                            // A failed map is not safe to read, unmap or re-arm.
-                            self.map_errors += 1;
-                            slot.0.store(RETIRED, Release);
-                            GpuSample::MapError
-                        };
-                        if let Some(id) = self.serials[i].take()
-                            && !join(id, result)
-                        {
-                            self.late_dropped += 1;
-                        }
-                    }
-                    _ => {}
+    ) {
+        if self.pending == 0 {
+            return;
+        }
+        if !poll(wgpu::PollType::Poll) {
+            self.poll_errors += 1;
+        }
+        for (i, slot) in self.slots.iter().enumerate() {
+            let state = slot.0.load(Acquire);
+            match state {
+                // Metal can return stale end stamps if resolved in the writing submission.
+                WRITTEN => {
+                    slot.0.store(PENDING, Release);
+                    resolve(i, slot.clone());
                 }
+                MAPPED | FAILED => {
+                    self.pending -= 1;
+                    let result = if state == MAPPED
+                        && let Ok(ns) = read(i)
+                    {
+                        slot.0.store(FREE, Release);
+                        if let Some(ui_ns) = ns {
+                            self.completed += 1;
+                            GpuSample::Ready { ui_ns }
+                        } else {
+                            self.invalid += 1;
+                            GpuSample::Invalid
+                        }
+                    } else {
+                        // A failed map is not safe to read, unmap or re-arm.
+                        self.map_errors += 1;
+                        slot.0.store(RETIRED, Release);
+                        GpuSample::MapError
+                    };
+                    if let Some(id) = self.serials[i].take()
+                        && !join(id, result)
+                    {
+                        self.late_dropped += 1;
+                    }
+                }
+                _ => {}
             }
         }
-        if !self.paints.is_multiple_of(EVERY) {
-            return (GpuSample::NotSampled, None);
-        }
+    }
+
+    /// A free slot for the next submission, if any.
+    fn arm(&mut self, serial: Option<u64>) -> (GpuSample, Option<(usize, Signal)>) {
         let Some(i) = self.slots.iter().position(|s| s.0.load(Acquire) == FREE) else {
             self.dropped += 1;
             return (GpuSample::Dropped, None);
@@ -274,5 +341,11 @@ impl Ring {
     }
 }
 
+mod passes;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use passes::Passes;
+pub use passes::ScenePass;
+#[cfg(feature = "viewer")]
+pub use passes::{GpuPasses, PassRun};

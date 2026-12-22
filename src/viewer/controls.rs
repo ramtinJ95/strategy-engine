@@ -304,10 +304,16 @@ pub(super) fn graphics(ui: &mut Ui, stage: &mut dyn Stage) {
     let effects = *stage.effects();
     for row in &EFFECTS {
         let mut on = effects.on(row.effect);
-        let saves = match row.skips {
-            Skips::Pass(pass) => format!("Off skips the {pass} pass"),
-            Skips::Branch => "Off skips its shader work in the pass that draws it".into(),
+        let (skips, passes) = match row.skips {
+            Skips::Passes(passes) => ("Off skips the", passes),
+            Skips::Branch(passes) => ("Off skips its shader work in the", passes),
         };
+        let names: Vec<_> = passes.iter().map(|p| p.name()).collect();
+        let saves = format!(
+            "{skips} {} pass{}",
+            names.join(" and "),
+            if names.len() > 1 { "es" } else { "" }
+        );
         if ui
             .checkbox(&mut on, row.label)
             .on_hover_text(saves)

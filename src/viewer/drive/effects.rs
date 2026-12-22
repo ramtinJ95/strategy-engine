@@ -1,6 +1,9 @@
 use super::{Action, Driver, Source};
 use crate::{
-    render::{EFFECTS, Effect},
+    render::{
+        EFFECTS, Effect, ScenePass,
+        timestamps::{GpuPasses, PassRun},
+    },
     viewer::{Control, Editor},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -17,6 +20,30 @@ fn save(d: &Driver, name: &str) -> String {
     let path = std::path::Path::new(DIR).join(format!("{name}.png"));
     std::fs::write(path, STANDARD.decode(&png).unwrap()).unwrap();
     png
+}
+
+// The scene passes the newest timed frame ran, in encoding order, or None
+// where the adapter has no timestamp queries. F4 must be open. The sky
+// pass is skipped at wide zooms, so checks name only the passes they test.
+fn timed(d: &mut Driver) -> Option<Vec<ScenePass>> {
+    match d.frame(Action::GpuStatus {}).unwrap().view.passes.unwrap() {
+        GpuPasses::NotMeasured => None,
+        GpuPasses::Off => panic!("passes are not timed with F4 open"),
+        GpuPasses::Measured { passes } => Some(
+            passes
+                .iter()
+                .filter(|p| matches!(p.run, PassRun::Ran { .. }))
+                .map(|p| p.pass)
+                .collect(),
+        ),
+    }
+}
+
+fn key(key: &str) -> Action {
+    Action::Key {
+        key: key.into(),
+        hold: 0,
+    }
 }
 
 fn effect(effect: Effect, on: bool) -> Action {
@@ -41,13 +68,18 @@ fn effects_change_the_picture_but_not_the_street() {
         let editor = Editor::load(&street).unwrap();
         let mut d =
             Driver::from_source(Source::Editor(Box::new(editor)), crate::TICK_HZ, false).unwrap();
-        d.execute(Action::Key {
-            key: "P".into(),
-            hold: 0,
-        })
-        .unwrap();
+        d.execute(key("P")).unwrap();
+        if toggle {
+            d.execute(key("F4")).unwrap();
+        }
         d.execute(advance()).unwrap();
         if toggle {
+            let passes = timed(&mut d);
+            eprintln!("timed passes: {passes:?}");
+            if let Some(passes) = passes {
+                assert_eq!(passes.first(), Some(&ScenePass::Shadow));
+                assert_eq!(passes.last(), Some(&ScenePass::Camera));
+            }
             let on = save(&d, "all-on");
             for row in &EFFECTS {
                 d.execute(effect(row.effect, false)).unwrap();
@@ -62,9 +94,25 @@ fn effects_change_the_picture_but_not_the_street() {
             assert!(save(&d, "all-off") != on, "no effect changed the street");
         }
         d.execute(advance()).unwrap();
+        // With sun shadows off the shadow pass is neither drawn nor timed.
+        if toggle && let Some(passes) = timed(&mut d) {
+            assert!(!passes.contains(&ScenePass::Shadow), "{passes:?}");
+            assert!(passes.contains(&ScenePass::Camera), "{passes:?}");
+        }
         let f = d.frame(Action::Observe {}).unwrap();
         let t = f.traffic.unwrap();
-        (t.tick, t.fingerprint(f.world.unwrap()))
+        let street = (t.tick, t.fingerprint(f.world.unwrap()));
+        if toggle {
+            // Paused, the street reuses its picture after the one frame
+            // drawn with shadows back on; F4 still reads that frame.
+            d.execute(key("P")).unwrap();
+            d.execute(effect(Effect::Shadows, true)).unwrap();
+            d.execute(Action::Advance { frames: 20 }).unwrap();
+            if let Some(passes) = timed(&mut d) {
+                assert_eq!(passes.first(), Some(&ScenePass::Shadow));
+            }
+        }
+        street
     };
     let plain = run(false);
     assert!(plain.0 > 60);
@@ -74,11 +122,7 @@ fn effects_change_the_picture_but_not_the_street() {
     let mut d = Driver::new(Some(std::path::Path::new("scenes/river.jsonl"))).unwrap();
     d.execute(Action::Settle {}).unwrap();
     let on = save(&d, "river-on");
-    d.execute(Action::Key {
-        key: "F8".into(),
-        hold: 0,
-    })
-    .unwrap();
+    d.execute(key("F8")).unwrap();
     let f = d
         .frame(Action::Click {
             label: "Water surface".into(),
@@ -89,4 +133,22 @@ fn effects_change_the_picture_but_not_the_street() {
         save(&d, "river-water-off") != on,
         "water switch changed nothing"
     );
+
+    // The surface clock also turns the mill wheel, so it keeps turning
+    // with the water surface off.
+    let mut d = Driver::new(Some(std::path::Path::new(
+        "scenes/riverside-cart-road.jsonl",
+    )))
+    .unwrap();
+    d.execute(Action::Control(Control::Focus { id: "plot2".into() }))
+        .unwrap();
+    // Let the camera finish its glide, so only the wheel can move.
+    d.execute(Action::Advance { frames: 120 }).unwrap();
+    let f = d.frame(effect(Effect::Water, false)).unwrap();
+    assert!(f.view.turning_pieces > 0);
+    let camera = f.view.camera;
+    let before = save(&d, "wheel-water-off");
+    let f = d.frame(Action::Advance { frames: 18 }).unwrap();
+    assert!(f.view.camera == camera, "the camera still moves");
+    assert!(save(&d, "wheel-later") != before, "the wheel stopped");
 }

@@ -23,7 +23,7 @@ fn profile_read_omits_gpu_only_when_disabled() {
     });
     let enabled = Probes::Enabled(Box::new(Sampler {
         period: 1.,
-        buffers: std::array::from_fn(|_| Buffers::new(&device)),
+        buffers: Buffers::ring(&device, 1),
         ring: Ring::default(),
     }));
     let page = read(&enabled);
@@ -67,7 +67,7 @@ fn failed_range_retires_without_unmapping() {
         eprintln!("no timestamp queries on this adapter");
         return;
     }
-    let buffers = Buffers::new(&renderer.device);
+    let buffers = Buffers::ring(&renderer.device, 1);
     // Model a successful callback followed by an unreadable range. Calling
     // unmap on an idle buffer would trigger wgpu's uncaptured error handler.
     let mut ring = Ring::default();
@@ -78,7 +78,7 @@ fn failed_range_retires_without_unmapping() {
         |_, _| unreachable!(),
         nonblocking,
         |_, _| unreachable!(),
-        |_| buffers.read_ns(1.),
+        |_| buffers[0].read_ns(1.),
     );
     assert_eq!((ring.pending, ring.map_errors), (0, 1));
     assert_eq!(ring.slots[0].0.load(Acquire), RETIRED);
