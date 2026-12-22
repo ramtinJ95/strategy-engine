@@ -66,6 +66,13 @@ impl WingFrame {
             .collect()
     }
 
+    /// The span the wing covers along the body wall facing `n`, from
+    /// that wall's centre, if it joins that wall.
+    pub(super) fn join(&self, n: Vec3) -> Option<[f32; 2]> {
+        let offset = self.center.dot(self.along);
+        (self.out == n).then_some([offset - self.width * 0.5, offset + self.width * 0.5])
+    }
+
     /// The ground the wing stands on, in plan, for a body centred at
     /// `at`.
     fn plan(&self, at: glam::DVec2) -> Bounds {
@@ -135,6 +142,7 @@ impl Model {
                     plaster,
                     center: Panel::Bay(f.bay),
                     flanks: f.bay,
+                    joins: &[],
                 },
             );
         }

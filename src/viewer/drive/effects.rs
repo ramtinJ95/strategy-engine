@@ -19,8 +19,9 @@ fn save(d: &Driver, name: &str) -> String {
     png
 }
 
-// The scene passes timed on the last frames, or None where the adapter
-// has no timestamp queries. F4 must be open.
+// The scene passes timed on the last frames, in encoding order, or None
+// where the adapter has no timestamp queries. F4 must be open. The sky
+// pass is skipped at wide zooms, so checks name only the passes they test.
 fn timed(d: &mut Driver) -> Option<Vec<ScenePass>> {
     match d.frame(Action::GpuStatus {}).unwrap().view.passes.unwrap() {
         GpuPasses::NotMeasured => None,
@@ -67,7 +68,8 @@ fn effects_change_the_picture_but_not_the_street() {
             let passes = timed(&mut d);
             eprintln!("timed passes: {passes:?}");
             if let Some(passes) = passes {
-                assert_eq!(passes, [ScenePass::Shadow, ScenePass::Camera]);
+                assert_eq!(passes.first(), Some(&ScenePass::Shadow));
+                assert_eq!(passes.last(), Some(&ScenePass::Camera));
             }
             let on = save(&d, "all-on");
             for row in &EFFECTS {
@@ -85,7 +87,8 @@ fn effects_change_the_picture_but_not_the_street() {
         d.execute(advance()).unwrap();
         // With sun shadows off the shadow pass is neither drawn nor timed.
         if toggle && let Some(passes) = timed(&mut d) {
-            assert_eq!(passes, [ScenePass::Camera]);
+            assert!(!passes.contains(&ScenePass::Shadow), "{passes:?}");
+            assert!(passes.contains(&ScenePass::Camera), "{passes:?}");
         }
         let f = d.frame(Action::Observe {}).unwrap();
         let t = f.traffic.unwrap();
@@ -97,7 +100,7 @@ fn effects_change_the_picture_but_not_the_street() {
             d.execute(effect(Effect::Shadows, true)).unwrap();
             d.execute(Action::Advance { frames: 20 }).unwrap();
             if let Some(passes) = timed(&mut d) {
-                assert_eq!(passes, [ScenePass::Shadow, ScenePass::Camera]);
+                assert_eq!(passes.first(), Some(&ScenePass::Shadow));
             }
         }
         street

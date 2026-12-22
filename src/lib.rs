@@ -44,7 +44,8 @@ pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
 pub use network::RoutePoint;
 pub use render::{
-    AtlasStats, Camera, Capture, DrawStats, PickCamera, StaticTriangles, StaticUpload, finish_code,
+    AtlasStats, Camera, Capture, DrawStats, PickCamera, SkyDraws, StaticTriangles, StaticUpload,
+    finish_code,
 };
 pub use routes::Road;
 use schemars::JsonSchema;
@@ -387,8 +388,9 @@ pub enum Prop {
 /// No site is narrower than this on either side.
 pub(crate) const MIN_SITE: f64 = 1.0;
 /// No baked site is longer than this on either side: a streamed region
-/// reads back only plots this small.
-pub(crate) const MAX_BAKED_PARCEL: f64 = 5.;
+/// reads back only plots this small. A 5 m plot with a 2 m wing fits;
+/// half of it more and the view's reach would leave its two prefetch rings.
+pub(crate) const MAX_BAKED_PARCEL: f64 = 7.;
 
 #[derive(Clone, Debug, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -630,15 +632,15 @@ impl PlacedSite {
         self.model.rotors.iter().any(|r| r.race.is_some())
     }
 
-    /// Stand each rotor that runs on a race on the water under it in
-    /// `grid`, or at its built height where there is none.
-    fn seat(&mut self, grid: &terrain::Lattice) {
+    /// Stand each rotor that runs on a race on the `water` under it, or
+    /// at its built height where there is none.
+    fn seat(&mut self, water: impl Fn(DVec2) -> Option<terrain::Water>) {
         let hubs: Vec<_> = self
             .model
             .rotors
             .iter()
             .map(|r| {
-                let surface = grid.water_within(r.bottom())?.surface_elevation?;
+                let surface = water(r.bottom())?.surface_elevation?;
                 r.race.map(|_| surface as f32 - r.dip + r.radius)
             })
             .collect();
@@ -666,7 +668,7 @@ impl PlacedSite {
             support: None,
         };
         if let Some(grid) = grid {
-            site.seat(grid);
+            site.seat(|p| grid.water_within(p));
         }
         site
     }

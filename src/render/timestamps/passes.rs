@@ -13,18 +13,21 @@ use std::collections::VecDeque;
 #[serde(rename_all = "snake_case")]
 pub enum ScenePass {
     Shadow,
+    Sky,
     Camera,
     Water,
 }
 
 impl ScenePass {
-    pub const ALL: [Self; 3] = [Self::Shadow, Self::Camera, Self::Water];
+    /// In encoding order.
+    pub const ALL: [Self; 4] = [Self::Shadow, Self::Sky, Self::Camera, Self::Water];
 }
 
 impl std::fmt::Display for ScenePass {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Shadow => "shadow",
+            Self::Sky => "sky",
             Self::Camera => "camera",
             Self::Water => "water",
         })

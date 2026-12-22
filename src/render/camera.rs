@@ -321,20 +321,24 @@ impl Camera {
 
     /// How far west and north (first) and east and south (second) of the
     /// target the ground can appear in this view or cast a shadow into it
-    /// under `sun` (horizontal metres per metre of rise). Casters stand
-    /// sunward of their receivers, so only the sunward sides grow.
-    pub(crate) fn region_reach(self, [floor, top]: [f32; 2], sun: Vec3) -> [Vec2; 2] {
+    /// under `sun` (horizontal metres per metre of rise), where no plot is
+    /// longer than `plot`. Casters stand sunward of their receivers, so
+    /// only the sunward sides grow.
+    pub(crate) fn region_reach(self, [floor, top]: [f32; 2], plot: f32, sun: Vec3) -> [Vec2; 2] {
         // The target follows the terrain, between floor and 14 m. Bound each
         // horizontal axis at the receiver, then at its highest possible
         // caster. The displacement is linear in receiver height, so check
-        // the extremes. Add 3 m for a plot straddling a region boundary.
+        // the extremes. Add half the longest plot and its eaves for a plot
+        // straddling a region boundary.
         debug_assert!(sun.y > 0. && sun.is_finite());
         let tilt = self.tilt.unwrap().to_radians();
         let footprint = (self.span * 0.5).hypot(self.half_height() / tilt.sin());
         let view = tilt.tan().recip();
         let cast = Vec2::new(sun.x, sun.z) * ((top - floor) / sun.y);
-        let side =
-            |c: f32| footprint + ((top - floor) * view).max((14. - floor) * view + c.max(0.)) + 3.;
+        let straddle = plot * 0.5 + 0.5;
+        let side = |c: f32| {
+            footprint + ((top - floor) * view).max((14. - floor) * view + c.max(0.)) + straddle
+        };
         [
             Vec2::new(side(-cast.x), side(-cast.y)),
             Vec2::new(side(cast.x), side(cast.y)),
@@ -369,6 +373,28 @@ impl Camera {
             self.span * 0.5,
             self.half_height(),
             bounds,
+        )
+    }
+
+    /// The sky pass's level square, looking straight down, in coordinates
+    /// local to `origin`. It reaches past all the ground this view can
+    /// show, its side steps in quarter octaves, and its centre snaps to
+    /// whole texels of a `side`-texel map, so the grid stays put on the
+    /// ground while the camera pans and only a zoom across a step moves it.
+    /// Depth runs down from 20 m above the highest ground.
+    pub(super) fn sky(self, [floor, top]: [f32; 2], origin: [f32; 2], side: u32) -> Mat4 {
+        let half = 2_f32.powf(((self.extent() * 1.2).log2() * 4.).ceil() / 4.);
+        let texel = f64::from(2. * half / side as f32);
+        let [x, z] = [0, 1].map(|i| {
+            let snapped = (f64::from(self.target[i]) / texel).round() * texel;
+            (snapped - f64::from(origin[i])) as f32
+        });
+        let (high, range) = (top + 20., top + 21. - floor);
+        Mat4::from_cols(
+            glam::Vec4::new(1. / half, 0., 0., 0.),
+            glam::Vec4::new(0., 0., -1. / range, 0.),
+            glam::Vec4::new(0., 1. / half, 0., 0.),
+            glam::Vec4::new(-x / half, -z / half, high / range, 1.),
         )
     }
 
@@ -856,6 +882,8 @@ mod tests {
     #[cfg(feature = "viewer")]
     #[test]
     fn survey_prefetch_covers_receivers_and_casters_in_two_rings() {
+        // Any package: its longest plot is at most the baked limit.
+        let plot = crate::MAX_BAKED_PARCEL as f32;
         for (span, size) in [(72., [1024, 1024]), (72., [2048, 64]), (4., [64, 1152])] {
             for yaw in (0..360).step_by(10) {
                 for (floor, target_y) in [(0., 0.), (0., 14.), (-4., -4.), (-4., 14.)] {
@@ -869,7 +897,7 @@ mod tests {
                     }
                     .resolve()
                     .unwrap();
-                    let [lo, hi] = camera.region_reach([floor, 32.], SUN);
+                    let [lo, hi] = camera.region_reach([floor, 32.], plot, SUN);
                     assert!(lo.max(hi).max_element() <= 95.);
                     if floor == 0. {
                         assert!(lo.max(hi).max_element() + 8. < 96.);
@@ -877,15 +905,18 @@ mod tests {
                     // A low evening sun grows only the sunward (west, south) sides.
                     let dusk = Vec3::new(-3.693186, 1., 0.537191);
                     for sun in [SUN, dusk] {
-                        let [lo, hi] = camera.region_reach([floor, 32.], sun);
+                        let [lo, hi] = camera.region_reach([floor, 32.], plot, sun);
                         for x in [0., size[0] as f32] {
                             for y in [0., size[1] as f32] {
                                 for h in [floor, 14., 32.] {
                                     let p = camera.plane(Vec2::new(x, y), h);
                                     let caster = p + Vec2::new(sun.x, sun.z) * ((32. - h) / sun.y);
+                                    // Half a plot straddling the region edge.
+                                    let half = plot * 0.5;
                                     for q in [p, caster] {
                                         assert!(
-                                            (-q + 2.5).cmplt(lo).all() && (q + 2.5).cmplt(hi).all()
+                                            (-q + half).cmplt(lo).all()
+                                                && (q + half).cmplt(hi).all()
                                         );
                                     }
                                 }
