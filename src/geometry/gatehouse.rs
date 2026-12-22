@@ -1,7 +1,8 @@
 //! An opening bay. The long axis follows the line; the short axis is the
 //! road. Both leaf poses stay inside the reserved bay.
 use super::{Cast, Model, Part, Site, TIMBER, Vec3, painted};
-use crate::barrier::{Kit, Layer, OpeningForm, OpeningFrame, Role};
+use super::curtain::Lie;
+use crate::barrier::{Kit, Layer, OpeningForm, OpeningFrame, Role, seat::Seat};
 use glam::DVec3;
 use std::f32::consts::PI;
 
@@ -12,7 +13,7 @@ const SPRING: f32 = 3.08;
 // A kit's opening, open, on a plot whose line runs along x.
 fn open(kit: &Kit) -> Model {
     let size = [kit.opening.width, kit.opening.depth];
-    Model::gatehouse(&Site::new([0., 0.], size, None), kit, false, 0.)
+    Model::gatehouse(&Site::new([0., 0.], size, None), kit, false, &Seat::level(0.))
 }
 
 /// How far the open leaves of a kit's opening reach along the road from
@@ -50,28 +51,29 @@ pub(crate) fn blocked_passage(kit: &Kit) -> Option<Part> {
 }
 
 impl Model {
-    pub(super) fn gatehouse(site: &Site, kit: &Kit, closed: bool, elevation: f32) -> Self {
+    pub(super) fn gatehouse(site: &Site, kit: &Kit, closed: bool, seat: &Seat) -> Self {
         let t = [Vec3::X, Vec3::Z][site.line_axis()];
         let n = t.cross(UP);
         let mut model = Self::default();
+        let lie = Lie::level(seat);
         let leaves = match &kit.opening.form {
             OpeningForm::Arch => {
-                model.section(Part::Wall, |m| m.arch(kit, t, n));
+                model.section(Part::Wall, |m| m.arch(kit, t, n, lie));
                 Leaves::ARCH
             }
             OpeningForm::Frame(frame) => {
                 let width = kit.opening.width as f32;
-                model.section(Part::Wall, |m| m.gate_frame(kit, t, frame, width));
+                model.section(Part::Wall, |m| m.gate_frame(kit, t, frame, width, lie));
                 Leaves::flat(width * 0.5 - frame.post, frame.walk - 0.2)
             }
         };
         model.section(Part::Door, |m| m.gate_leaves(kit, t, n, closed, &leaves));
-        model.translate(super::ground(site.center, elevation));
+        model.translate(super::ground(site.center, seat.level));
         model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
         model
     }
 
-    fn arch(&mut self, kit: &Kit, t: Vec3, n: Vec3) {
+    fn arch(&mut self, kit: &Kit, t: Vec3, n: Vec3, lie: Lie) {
         let [rubble, field, dress, cap] =
             [Role::Footing, Role::Body, Role::Trim, Role::Cap].map(|r| kit.paint(r));
         let size = |w, h, d| t * w + UP * h + n.abs() * d;
@@ -92,7 +94,7 @@ impl Model {
         for side in [-1., 1.] {
             let at = t * (side * 1.66);
             let start = self.pieces.len();
-            self.run(t, 0.68, &jamb, kit);
+            self.run(t, 0.68, &jamb, kit, lie);
             self.shift(start, at);
             for j in 0..5 {
                 self.block(
@@ -148,15 +150,22 @@ impl Model {
         }
     }
 
-    fn gate_frame(&mut self, kit: &Kit, t: Vec3, frame: &OpeningFrame, width: f32) {
+    fn gate_frame(
+        &mut self,
+        kit: &Kit,
+        t: Vec3,
+        frame: &OpeningFrame,
+        width: f32,
+        lie: Lie,
+    ) {
         let timber = kit.paint(Role::Timber);
         let post = frame.post;
         let size = |w, h| t.abs() * w + UP * h + t.cross(UP).abs() * w;
         for side in [-1., 1.] {
             let at = t * side * (width * 0.5 - post * 0.5);
             self.block(
-                at + UP * (frame.height * 0.5),
-                size(post, frame.height),
+                at + UP * ((frame.height - lie.dig) * 0.5),
+                size(post, frame.height + lie.dig),
                 timber,
             );
             self.block(
@@ -166,7 +175,7 @@ impl Model {
             );
         }
         let start = self.pieces.len();
-        self.run(t, width - post * 2., &frame.top, kit);
+        self.run(t, width - post * 2., &frame.top, kit, Lie::default());
         self.shift(start, UP * frame.walk);
     }
 

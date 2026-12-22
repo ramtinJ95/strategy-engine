@@ -12,6 +12,7 @@ pub(crate) use hydrology::{River, Sample};
 pub(crate) use relief::crossing_kits;
 pub(crate) use relief::{
     BENT_CAP, BENT_FOOT, Deck, Decks, Field, Form, Ground, Lattice, Mover, Steps, paint_ribbon,
+    stands_clear,
 };
 pub use relief::{Bench, DeckPlan, Earthwork, Fill, Incline, Masonry, Relief, Step};
 use schemars::JsonSchema;

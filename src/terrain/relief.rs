@@ -22,6 +22,8 @@ use super::{
     hydrology::{Drainage, MARGIN, Sample},
 };
 use crate::{
+    PlacedSite,
+    barrier::seat::Seat,
     generate::Stream,
     geometry::{Cast, Shape},
 };
@@ -567,6 +569,21 @@ impl Lattice {
         (self.heights[i], self.water.as_ref().map(|w| w[i]))
     }
 
+    /// Whether this window has the ground under all of `area`.
+    pub(crate) fn holds(&self, area: crate::spatial::Bounds) -> bool {
+        let edge = DVec2::splat((self.stride - 1) as f64);
+        area.min.cmpge(self.origin).all() && area.max.cmple(self.origin + edge).all()
+    }
+
+    /// The seat of a barrier piece that stands on this land at `elevation`.
+    /// None for another site, or where the window ends under it.
+    pub(crate) fn seat(&self, site: &crate::Site, elevation: f32) -> Option<Seat> {
+        let on_land = site.barrier.is_some()
+            && self.holds(site.parcel(0.))
+            && (self.height(site.center) as f32 - elevation).abs() < 1e-3;
+        on_land.then(|| Seat::on(site, |p| Ok(self.height(p))).ok().flatten())?
+    }
+
     /// The first lattice point and the points per row, halo included.
     pub(crate) fn extent(&self) -> (DVec2, usize) {
         (self.origin, self.stride)
@@ -997,6 +1014,18 @@ impl Field {
         }
     }
 
+    /// Whether a barrier piece may stand on this land: within its kit's
+    /// limits for a slope, off the retaining walls and off every crossing.
+    pub(crate) fn check_barrier(&self, id: &str, site: &crate::Site) -> Result<(), String> {
+        let Some(seat) = Seat::on(site, |p| Ok(self.height(p)))? else {
+            return Ok(());
+        };
+        seat.check(id, site)?;
+        let near = self.bench.is_some_and(|b| b.step_within(12., site.center));
+        let walls = if near { self.retained() } else { Vec::new() };
+        stands_clear(id, site, &walls, &self.decks)
+    }
+
     pub(crate) fn check_native(
         &self,
         points: &[DVec2],
@@ -1140,6 +1169,24 @@ impl Field {
         }
         Ok(path)
     }
+}
+
+/// Whether a barrier piece keeps off masonry that holds up ground and off
+/// the decks and stairs roads ride on.
+pub(crate) fn stands_clear(
+    id: &str,
+    site: &crate::Site,
+    walls: &[retain::Retained],
+    decks: &[Deck],
+) -> Result<(), String> {
+    let plot = site.parcel(0.);
+    if Bench::walls_off(walls, plot, &[]) {
+        return Err(format!("{id} would stand on a retaining wall"));
+    }
+    if decks.iter().any(|deck| deck.meets(plot)) {
+        return Err(format!("{id} would stand on a bridge or stairs"));
+    }
+    Ok(())
 }
 
 // If a pixel aims at a rim, the contact pad alone must not put
@@ -1421,6 +1468,9 @@ impl World {
         if let Some((id, _)) = self.sites.iter().find(|(_, s)| terrain.conflicts(s)) {
             return Err(format!("relief would intersect site {id}"));
         }
+        for (id, site) in &self.sites {
+            terrain.check_barrier(id, site)?;
+        }
 
         if let Some((id, _)) = self
             .sites
@@ -1447,10 +1497,12 @@ impl World {
                 // even if the height at its trunk is unchanged.
                 if self.relief.as_ref().is_some_and(|old| {
                     old.height(site.center) as f32 == y && old.grid.crown_rise(site, y) == rise
-                }) {
+                }) && site.barrier.is_none()
+                {
                     continue;
                 }
-                site.model = Arc::new(crate::geometry::Model::build(id, site, y, rise));
+                let grid = Some(terrain.grid.as_ref());
+                site.model = PlacedSite::assemble(id, site.plan.clone(), y, grid).model;
             }
         }
         for site in self.sites.values_mut() {

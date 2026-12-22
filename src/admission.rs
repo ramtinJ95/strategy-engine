@@ -235,13 +235,6 @@ impl World {
             (false, _) => "keep decks clear of its door",
             (true, true) => "leave an opening, fit a road gate or keep decks clear of its door",
         };
-        for (id, site) in &self.sites {
-            if site.gate() && self.roads.values().filter(|r| site.admits(r)).count() > 1 {
-                return Err(format!(
-                    "gate {id} spans more than one straight ground road"
-                ));
-            }
-        }
         let mut open = self.clone();
         let mut bare = self.clone();
         if let Some(field) = bare.relief.as_mut() {

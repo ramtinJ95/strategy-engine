@@ -378,7 +378,7 @@ impl Inputs {
                         piece.push(p[0].lerp(p[1], t0));
                     }
                     if piece.len() > 1 {
-                        self.roads.push(Road::Plain(std::mem::take(&mut piece)));
+                        self.roads.push(road.stretch(std::mem::take(&mut piece)));
                     }
                     piece.clear();
                     open = t1 < 1.;
@@ -391,7 +391,7 @@ impl Inputs {
                 }
             }
             if piece.len() > 1 {
-                self.roads.push(Road::Plain(piece));
+                self.roads.push(road.stretch(piece));
             }
         }
     }

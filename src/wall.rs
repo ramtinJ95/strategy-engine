@@ -4,6 +4,7 @@
 use crate::{
     Site, World,
     barrier::{Barrier, Kit, KitName, Piece, Top},
+    terrain::GROUND,
 };
 use glam::DVec2;
 use std::collections::BTreeMap;
@@ -23,12 +24,6 @@ pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
     Ok(delta)
 }
 
-impl crate::Road {
-    pub(crate) fn supports_gate(&self) -> bool {
-        self.level() == crate::terrain::GROUND && !matches!(self, Self::Native { .. })
-    }
-}
-
 impl Site {
     pub(crate) fn defence(&self) -> bool {
         self.barrier.is_some()
@@ -44,6 +39,12 @@ impl Site {
     /// longer than the short side.
     pub(crate) fn line_axis(&self) -> usize {
         usize::from(self.size.x < self.size.y)
+    }
+
+    /// A piece of a kit that can stand on ground nobody levelled, within
+    /// the limits its seat is checked against.
+    pub(crate) fn takes_slopes(&self) -> bool {
+        (self.barrier.as_ref()).is_some_and(|b| b.kit.kit().seating.is_some())
     }
 
     pub(crate) fn gate(&self) -> bool {
@@ -75,10 +76,12 @@ impl Site {
         Some(crate::routes::projection(leaves))
     }
 
-    // Exactly one straight segment must cross the whole reservation.
-    // No bend, junction or second road can enter the swing of the leaves.
+    // Exactly one straight segment must cross the whole reservation, so no
+    // bend can enter the swing of the leaves. Roads that share a street
+    // here share that line. What carries the road and how level it is are
+    // the seat's rules.
     pub(crate) fn admits(&self, road: &crate::Road) -> bool {
-        if !self.gate() || !road.supports_gate() {
+        if !self.gate() || road.level() != GROUND {
             return false;
         }
         let axis = self.line_axis();
@@ -484,7 +487,7 @@ impl World {
         for delta in [start, end].into_iter().filter_map(|p| arm(p, tower).ok()) {
             let length = delta.abs().max_element();
             let axis = delta / length;
-            for road in self.roads.values().filter(|r| r.supports_gate()) {
+            for road in self.roads.values().filter(|r| r.level() == GROUND) {
                 for p in road.windows(2) {
                     let d = (p[0] - corner).dot(axis);
                     let mid = corner + axis * d;
@@ -498,6 +501,9 @@ impl World {
                 }
             }
         }
+        // Roads that share a street cross the line at one place.
+        found.sort_unstable();
+        found.dedup();
         Ok(found)
     }
 }

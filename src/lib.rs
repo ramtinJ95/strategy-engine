@@ -681,7 +681,11 @@ impl PlacedSite {
     /// every consumer that loads a site sees the same seat.
     fn assemble(id: &str, plan: Site, elevation: f32, grid: Option<&terrain::Lattice>) -> Self {
         let rise = grid.map_or(0., |g| g.crown_rise(&plan, elevation));
-        let model = Arc::new(geometry::Model::build(id, &plan, elevation, rise));
+        let seat = grid.and_then(|g| g.seat(&plan, elevation));
+        let model = Arc::new(match (&plan.barrier, seat) {
+            (Some(barrier), Some(seat)) => geometry::Model::barrier(&plan, barrier, &seat),
+            _ => geometry::Model::build(id, &plan, elevation, rise),
+        });
         let mut site = Self {
             plan,
             model,
@@ -1148,9 +1152,6 @@ impl World {
         // graph, never the pavement.
         if let Some(site) = self.sites.values().find(|s| s.bars(&road)) {
             if site.defence() {
-                if native.is_some() {
-                    return Err("keep native roads clear of walls and gates".into());
-                }
                 return Err("a road can cross a wall only straight through a gate".into());
             }
             return Err("road would intersect a site or its setback".into());
@@ -1399,17 +1400,12 @@ impl World {
         if let Some(key) = crowded {
             return Err(format!("sites require 1.5 m of clearance from {key}"));
         }
-        if let Some((name, road)) = self
+        if let Some((name, _)) = self
             .roads
             .iter()
             .find(|(_, road)| placed.map_or(site.crosses(road), |s| s.bars(road)))
         {
             if site.defence() {
-                if !road.supports_gate() {
-                    return Err(format!(
-                        "keep the wall clear of {name}: this road cannot take a gate"
-                    ));
-                }
                 return Err(format!(
                     "wall crosses road {name}: fit a gate at a perpendicular crossing"
                 ));
@@ -1422,8 +1418,11 @@ impl World {
         if self.spans.values().any(|r| r.conflicts(site)) {
             return Err("site too close to a span edge, crossing or stairs".into());
         }
-        if self.relief.as_ref().is_some_and(|f| f.conflicts(site)) {
-            return Err("rigid plots require level ground outside the relief bands".into());
+        if let Some(field) = &self.relief {
+            if field.conflicts(site) {
+                return Err("rigid plots require level ground outside the relief bands".into());
+            }
+            field.check_barrier(id, site)?;
         }
         // A site that cuts a race stands beside water it let in itself;
         // its replacement reshapes, and the reshape judges the footprint

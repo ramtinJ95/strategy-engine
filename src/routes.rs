@@ -55,6 +55,17 @@ impl std::ops::Deref for Road {
 }
 
 impl Road {
+    /// The same kind of road along part of its line.
+    pub(crate) fn stretch(&self, part: Vec<DVec2>) -> Self {
+        let mut road = self.clone();
+        match &mut road {
+            Self::Plain(points) | Self::On { points, .. } | Self::Native { points, .. } => {
+                *points = part;
+            }
+        }
+        road
+    }
+
     pub(crate) fn decked(&self) -> bool {
         matches!(self, Self::Native { deck: Some(_), .. })
     }
@@ -584,6 +595,7 @@ impl crate::Relief {
 
     pub(crate) fn conflicts(self, site: &Site, bench: Option<crate::Bench>) -> bool {
         site.prop.is_none()
+            && !site.takes_slopes()
             && self
                 .ungraded(bench, 0.)
                 .iter()

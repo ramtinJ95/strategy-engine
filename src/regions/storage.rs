@@ -6,6 +6,7 @@ pub(crate) mod identity;
 use super::{Change, Chunk, Key, SIDE, owner, start};
 use crate::{
     Landscape, PlacedSite, Recipe, Relief, Site,
+    barrier::seat::Seat,
     terrain::{Lattice, Sample},
 };
 use glam::{DVec2, Vec2};
@@ -909,6 +910,25 @@ impl Store {
                 elevation: base.elevation,
                 cap: None,
             }));
+        }
+        if let Some(barrier) = &site.plan.barrier
+            && !grid.holds(site.parcel(0.))
+        {
+            let mut windows: Vec<(Key, Lattice)> = Vec::new();
+            let seat = Seat::on(&site.plan, |p| {
+                if super::check_point(self.side, p).is_err() {
+                    return Ok(0.); // The land ends level.
+                }
+                let key = owner(self.side, p);
+                if !windows.iter().any(|(k, _)| *k == key) {
+                    windows.push((key, self.grid(key).map_err(|e| e.to_string())?));
+                }
+                let (_, land) = windows.iter().find(|(k, _)| *k == key).expect("loaded");
+                Ok(land.map_height(self.side, p))
+            })?
+            .expect("a barrier piece");
+            site.model =
+                std::sync::Arc::new(crate::geometry::Model::barrier(&site.plan, barrier, &seat));
         }
         let mut beyond = Vec::new();
         for p in site.model.rotors.iter().map(|r| r.bottom()) {

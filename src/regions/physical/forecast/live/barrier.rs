@@ -2,12 +2,14 @@
 //! taken down by the resident wall rules on a candidate world holding the
 //! live roads and every site near the line; the pieces that changed become
 //! one plot edit. The streamed ground adds what the candidate cannot see:
-//! water, the graded bench, dug beds and the fixed door paths.
+//! water, slopes, retaining walls, dug beds and the fixed door paths.
 use super::{
     Action, Arc, DoorPath, Footing, Header, Map, Plot, check_point, owner,
     plots::{Planned, Plots},
 };
-use crate::{motion::Reads, regions::WallEdit, wall::line_of};
+use crate::{
+    barrier::seat::Seat, motion::Reads, regions::WallEdit, terrain::stands_clear, wall::line_of,
+};
 use glam::DVec2;
 use std::collections::BTreeMap;
 
@@ -278,10 +280,16 @@ impl Map<'_> {
         }
         let relief = header.relief();
         if relief.conflicts(site, self.nav.bench) {
-            return Err(format!(
-                "{id} needs level ground: walls stand only on the graded bench"
-            ));
+            return Err(format!("{id} needs level ground: its kit takes no slope"));
         }
+        if let Some(seat) = Seat::on(site, |p| self.height(p))? {
+            seat.check(id, site)?;
+        }
+        let walls = match self.nav.bench {
+            Some(b) if b.step_within(12., site.center) => b.retained(|p| self.height(p))?,
+            _ => Vec::new(),
+        };
+        stands_clear(id, site, &walls, &self.decks())?;
         if (&mut *self).wet(site.center, site.center, site.size)? {
             return Err(format!("{id} would enter the river"));
         }

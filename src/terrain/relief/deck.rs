@@ -547,6 +547,18 @@ impl Deck {
         along.perp().abs().dot(size) * 0.5
     }
 
+    /// Whether anything on `area` would stand over this deck's footprint.
+    pub(crate) fn meets(&self, area: crate::spatial::Bounds) -> bool {
+        let along = (self.b - self.a) / self.len();
+        let off = area.min.midpoint(area.max) - self.a;
+        let half = (area.max - area.min) * 0.5;
+        let span = |axis: DVec2, lo: f64, hi: f64| {
+            let (mid, reach) = (off.dot(axis), axis.abs().dot(half));
+            mid - reach < hi && mid + reach > lo
+        };
+        span(along, 0., self.len()) && span(along.perp(), -self.half, self.half)
+    }
+
     /// The part of a leg from `a` to `b`, as leg parameters, where a body
     /// reaching `reach` to each side of it overlaps the deck's footprint.
     fn overlap(&self, a: DVec2, b: DVec2, reach: f64) -> Option<[f64; 2]> {

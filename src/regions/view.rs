@@ -543,7 +543,7 @@ impl Live {
     pub fn road_gates(&self) -> Vec<[i32; 2]> {
         let mut world = World::default();
         for (id, road) in &self.roads.lines {
-            if !road.supports_gate() {
+            if road.level() != crate::terrain::GROUND {
                 continue;
             }
             let mut line = road.to_vec();
