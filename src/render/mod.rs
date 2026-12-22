@@ -145,6 +145,8 @@ pub struct StaticTriangles {
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct DrawStats {
     pub draw_calls: u32,
+    /// Render passes this draw encoded, whichever they are.
+    pub passes: u32,
     pub bind_group_sets: u32,
     pub triangles: u64,
     pub last_static: StaticTriangles,
@@ -1035,13 +1037,27 @@ impl Renderer {
         submitted_bytes(bytemuck::bytes_of(&data).len());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.passes.begin(&self.device, &mut encoder);
+        // Water is drawn in its own pass after every solid surface, so the
+        // solid pass keeps its samples for it and the water pass resolves.
+        // Only when some water can be in view; otherwise it is culled anyway.
+        let wet = geometry.pages().any(|p| {
+            #[cfg(test)]
+            if geometry.disable_culling() {
+                return !p.water_run.is_empty();
+            }
+            visibility::any_in_view(&p.chunks, &p.water_run, view)
+        });
         let attachments = [Some(gpu::RenderPassColorAttachment {
             view: &target.color,
             depth_slice: None,
-            resolve_target: Some(&target.resolved),
+            resolve_target: (!wet).then_some(&target.resolved),
             ops: gpu::Operations {
                 load: gpu::LoadOp::Clear(gpu::Color::BLACK),
-                store: gpu::StoreOp::Discard,
+                store: if wet {
+                    gpu::StoreOp::Store
+                } else {
+                    gpu::StoreOp::Discard
+                },
             },
         })];
         // Off-camera objects can still cast shadows. Clip against the
@@ -1118,6 +1134,7 @@ impl Renderer {
                 timestamp_writes: self.passes.writes(name),
                 ..Default::default()
             });
+            stats.passes += 1;
             batches.scene.bind(&mut pass, &mut stats);
             for page in geometry.pages() {
                 let buffers::Kind::Indexed {
@@ -1138,7 +1155,7 @@ impl Renderer {
                     (chunks, buildings)
                 };
                 let mut bound = false;
-                buildings.ranges(chunks, page.count, matrix, hidden, &sight, |range| {
+                let mut draw = |range: std::ops::Range<u32>| {
                     if !bound {
                         pass.set_vertex_buffer(0, page.vertices.slice(..));
                         pass.set_index_buffer(indices.slice(..), gpu::IndexFormat::Uint32);
@@ -1150,7 +1167,17 @@ impl Renderer {
                     // vertex shader where locally mapped quad corners begin.
                     let first = *first_moving;
                     pass.draw_indexed(range, 0, first..first + 1);
-                });
+                };
+                let water = &page.water_run;
+                if colors.is_empty() || !wet || water.is_empty() {
+                    buildings.ranges(chunks, page.count, matrix, hidden, &sight, &mut draw);
+                } else {
+                    // Water lies on ground pages, which may carry span caps
+                    // as roofs but never building shells.
+                    debug_assert!(buildings.shells.is_empty());
+                    let count = page.count;
+                    visibility::ranges_without(chunks, count, water, matrix, hidden, &mut draw);
+                }
             }
             let mut cube_bound = false;
             for blocks in geometry.pages().filter_map(|p| p.blocks.as_deref()) {
@@ -1275,6 +1302,64 @@ impl Renderer {
                     runs,
                     &frame.cart_counts,
                 );
+            }
+        }
+        if wet {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("water"),
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                    view: &target.color,
+                    depth_slice: None,
+                    resolve_target: Some(&target.resolved),
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    stencil_ops: None,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Discard,
+                    }),
+                }),
+                timestamp_writes: self.passes.writes("water"),
+                ..Default::default()
+            });
+            stats.passes += 1;
+            // The same pipeline and fragment as every solid surface: water
+            // takes the same light, shadows, haze and exposure.
+            self.color.scene.bind(&mut pass, &mut stats);
+            for page in geometry.pages() {
+                let buffers::Kind::Indexed {
+                    first_moving,
+                    indices,
+                    ..
+                } = &page.kind
+                else {
+                    continue;
+                };
+                let water = page.water_run.clone();
+                let [_, chunks, _] = visibility::around(&page.chunks, &water);
+                #[cfg(test)]
+                let chunks = if geometry.disable_culling() {
+                    &[][..]
+                } else {
+                    chunks
+                };
+                let mut bound = false;
+                visibility::runs(chunks, water, view, 1, |range| {
+                    if !bound {
+                        pass.set_vertex_buffer(0, page.vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), gpu::IndexFormat::Uint32);
+                        bound = true;
+                    }
+                    submitted.camera += range.len() as u32 / 3;
+                    stats.record(range.len(), 1);
+                    let first = *first_moving;
+                    pass.draw_indexed(range, 0, first..first + 1);
+                });
             }
         }
         stats.last_static = submitted;

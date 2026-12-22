@@ -85,8 +85,11 @@ impl Profiler {
 
     pub fn paint(&self, ui: &Ui, rect: Rect, sample: Sample) {
         let p = ui.painter_at(rect);
-        let origin = rect.right_bottom() - egui::vec2(286., 258.);
-        let panel = Rect::from_min_size(origin, egui::vec2(274., 246.));
+        let gpu = gpu_lines(sample.gpu.as_ref());
+        // One line per two timed passes; the panel grows to fit them.
+        let extra = 17. * gpu.len() as f32;
+        let origin = rect.right_bottom() - egui::vec2(286., 241. + extra);
+        let panel = Rect::from_min_size(origin, egui::vec2(274., 229. + extra));
         p.rect_filled(panel, 6., INK);
         let text = |y, label: String, color| {
             p.text(
@@ -149,7 +152,10 @@ impl Profiler {
         );
         text(
             133.,
-            format!("{} draws  ·  {} triangles", d.draw_calls, d.triangles),
+            format!(
+                "{} draws  ·  {} passes  ·  {} triangles",
+                d.draw_calls, d.passes, d.triangles
+            ),
             Color32::WHITE,
         );
         text(
@@ -181,28 +187,42 @@ impl Profiler {
             ),
             GOLD,
         );
-        text(201., gpu_line(sample.gpu.as_ref()), Color32::WHITE);
+        let mut y = 201.;
+        for line in gpu {
+            text(y, line, Color32::WHITE);
+            y += 17.;
+        }
         let line = match sample.streaming {
             Some((count, missing)) => format!("Streaming {count} loaded · {missing} needed"),
             None => "Streaming: n/a".into(),
         };
-        text(218., line, MUTED);
+        text(y, line, MUTED);
     }
 }
 
-/// Mean GPU time of each scene pass drawn, in milliseconds.
-fn gpu_line(gpu: Option<&crate::render::timestamps::GpuPasses>) -> String {
+/// Mean GPU time of each scene pass drawn, in milliseconds, two a line.
+fn gpu_lines(gpu: Option<&crate::render::timestamps::GpuPasses>) -> Vec<String> {
     use crate::render::timestamps::GpuPasses;
     match gpu {
-        None | Some(GpuPasses::NotMeasured) => "GPU passes: not measured".into(),
-        Some(GpuPasses::Measured { passes }) if passes.is_empty() => "GPU passes: waiting".into(),
-        Some(GpuPasses::Measured { passes }) => {
-            let mut line = String::from("GPU");
-            for p in passes {
-                line += &format!(" {} {:.2}", p.pass, p.mean_ms);
-            }
-            line + " ms"
+        None | Some(GpuPasses::NotMeasured) => vec!["GPU passes: not measured".into()],
+        Some(GpuPasses::Measured { passes }) if passes.is_empty() => {
+            vec!["GPU passes: waiting".into()]
         }
+        Some(GpuPasses::Measured { passes }) => passes
+            .chunks(2)
+            .enumerate()
+            .map(|(i, two)| {
+                let times: Vec<_> = two
+                    .iter()
+                    .map(|p| format!("{} {:.2}", p.pass, p.mean_ms))
+                    .collect();
+                format!(
+                    "{} {} ms",
+                    if i == 0 { "GPU" } else { "   " },
+                    times.join(" · ")
+                )
+            })
+            .collect(),
     }
 }
 
@@ -220,6 +240,7 @@ mod tests {
         assert_eq!(p.rates(), "96.2 fps   1% low 20.0");
         let cached = DrawStats {
             draw_calls: 4,
+            passes: 2,
             bind_group_sets: 2,
             triangles: 500,
             last_upload: Default::default(),
