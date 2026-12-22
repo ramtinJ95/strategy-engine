@@ -8,7 +8,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 | Milestone | Status | Goal |
 | --- | --- | --- |
 | **A1. Visual quality & asset pipeline** | **2 of 7 done** | Painted 3D architecture, market yards, seasonal foliage and moving water, readable from the whole gorge to one doorstep |
-| **A2. Streamed river valley, bridge & placement controls** | **2 of 8 done** | Play and edit a terraced river town with walkable crossings, generated lanes, field overlays and vegetation tools |
+| **A2. Streamed river valley, bridge & placement controls** | **3 of 8 done** | Play and edit a terraced river town with walkable crossings, generated lanes, field overlays and vegetation tools |
 | **A3. Integrated day/night, weather & audio** | **0 of 4 done** | Tune the clock, light, atmosphere and ambient life live; follow a lamplit route through rain by sight and sound |
 | **A4. Living settlement, breaches & reassignment** | **0 of 3 done** | Reassign working carriers (precursor to mustering the levy) and support breachable/collapsible structures |
 | **A5. Live valley save/reload & Luau scripting** | **0 of 4 done** | Save/reload a live valley session and run hot-reloaded delivery dispatch in strict Luau |
