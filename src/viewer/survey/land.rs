@@ -71,7 +71,7 @@ impl Survey {
 
     pub fn stage_valley(&mut self, draft: Draft) -> Result<(), String> {
         let valley = self.valley.as_ref().ok_or("Open a river valley")?;
-        self.edit_valley(Edit::Stage(draft.apply(valley.draft)))
+        self.edit_valley(Edit::Stage(draft.apply(valley.draft)?))
     }
 
     fn edit_valley(&mut self, edit: Edit) -> Result<(), String> {
@@ -204,6 +204,7 @@ impl Survey {
             },
             trial: committed.cache.delivery().is_some(),
             locked: self.live.roads.preview.is_some(),
+            centre: self.navigation.camera().target.map(f64::from),
         };
         let (staged, command) = panel.show(ui);
         if let Some(error) = &valley.error {

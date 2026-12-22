@@ -52,7 +52,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
     Bank, Bench, CalmReach, Crossing, DeckPlan, Earthwork, Fill, GradeContact, Hydrology,
-    NorthSouthBank, Relief, Span, SpanOrientation, Spillway, Support, Terrace, Water, WaterInput,
+    NorthSouthBank, PAINTABLE, Paint, Relief, Span, SpanOrientation, Spillway, Stroke, Support,
+    Terrace, Water, WaterInput,
 };
 use traffic::{Flow, Traffic};
 
@@ -90,6 +91,12 @@ pub enum Command {
     /// Replace the authored spillway and runoff on an existing relief.
     Hydrology {
         plan: Hydrology,
+    },
+    /// Paint a local multiplier on one land input of the current water plan,
+    /// then rebuild the river as a hydrology edit does.
+    Paint {
+        #[serde(flatten)]
+        stroke: terrain::Stroke,
     },
     /// Validate new relief and drainage together, without fitting either intermediate river.
     Terrain {
@@ -1569,6 +1576,21 @@ impl Session {
     /// what it invalidates (closure, wear, the running trial), so a refused
     /// command leaves the whole session exactly as it was.
     pub(crate) fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        // A stroke is the hydrology edit it makes.
+        let command = match command {
+            Command::Paint { stroke } => {
+                let relief = self
+                    .world
+                    .relief
+                    .as_ref()
+                    .ok_or("paint requires relief")?
+                    .plan;
+                let mut plan = self.world.hydrology.ok_or("paint requires hydrology")?;
+                stroke.apply(&mut plan, relief.side)?;
+                Command::Hydrology { plan }
+            }
+            command => command,
+        };
         let Some(settle) = Settle::of(&command, &self.world) else {
             return self.apply_edit(command);
         };
@@ -1747,6 +1769,8 @@ impl Session {
             Command::Terrain { relief, hydrology } => {
                 world.stage(false, |next| next.set_terrain(relief, Some(hydrology)))?;
             }
+            // `apply` turns a stroke into the hydrology edit it makes.
+            Command::Paint { .. } => return Err("paint is applied as a hydrology edit".into()),
             Command::Hydrology { plan } => {
                 let relief = world
                     .relief

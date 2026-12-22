@@ -1,7 +1,7 @@
 //! Resident river plans. A seed edits the land under the current layout:
 //! authored sites and roads stay and must fit, generated cover follows.
 use super::{Editor, GOLD, MUTED, Ui, Workbench, egui};
-use crate::{Command, Hydrology, Relief, Session, WaterInput, World};
+use crate::{Command, Hydrology, PAINTABLE, Relief, Session, Stroke, WaterInput, World};
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 
@@ -45,7 +45,7 @@ fn water_name(water: WaterInput) -> &'static str {
 }
 
 /// Valley controls set by value; omitted values keep the draft.
-#[derive(Clone, Copy)]
+#[derive(Clone, Default)]
 pub(super) struct Draft {
     pub seed: Option<u32>,
     pub peak: Option<f32>,
@@ -55,10 +55,12 @@ pub(super) struct Draft {
     pub runoff_mm_day: Option<u16>,
     pub rainfall_mm_day: Option<u16>,
     pub release_lps: Option<u32>,
+    /// A brush stroke painted on the draft's water plan.
+    pub paint: Option<Stroke>,
 }
 
 impl Draft {
-    pub(super) fn apply(self, mut inputs: Inputs) -> Inputs {
+    pub(super) fn apply(self, mut inputs: Inputs) -> Result<Inputs, String> {
         let r = &mut inputs.relief;
         let h = &mut inputs.hydrology;
         r.seed = self.seed.unwrap_or(r.seed);
@@ -72,7 +74,10 @@ impl Draft {
             h.water = WaterInput::Rainfall(mm);
         }
         h.spillway.release_lps = self.release_lps.unwrap_or(h.spillway.release_lps);
-        inputs
+        if let Some(stroke) = self.paint {
+            stroke.apply(h, inputs.relief.side)?;
+        }
+        Ok(inputs)
     }
 }
 
@@ -152,6 +157,60 @@ impl Valley {
     }
 }
 
+/// The brush row: an input, radius, strength or erase, painted at the
+/// view's centre into the draft. A stroke that changes nothing is disabled.
+fn brush(ui: &mut Ui, inputs: &mut Inputs, centre: [f64; 2]) {
+    let id = ui.make_persistent_id("valley brush");
+    let mut stroke = ui.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(id, || Stroke {
+            input: PAINTABLE[0].id.into(),
+            at: centre,
+            radius: 40.,
+            strength: 60,
+            erase: false,
+        })
+        .clone()
+    });
+    stroke.at = centre;
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("paint")
+            .selected_text(
+                PAINTABLE
+                    .iter()
+                    .find(|i| i.id == stroke.input)
+                    .map_or("", |i| i.label),
+            )
+            .show_ui(ui, |ui| {
+                for input in &PAINTABLE {
+                    ui.selectable_value(&mut stroke.input, input.id.into(), input.label);
+                }
+            });
+        ui.add(
+            egui::DragValue::new(&mut stroke.radius)
+                .range(1.0..=192.)
+                .suffix(" m"),
+        );
+        ui.add(
+            egui::DragValue::new(&mut stroke.strength)
+                .range(-250..=250)
+                .suffix(" %"),
+        );
+        ui.checkbox(&mut stroke.erase, "Erase");
+    });
+    let ok = stroke.check(&inputs.hydrology, inputs.relief.side).is_ok();
+    if ui
+        .add_enabled(ok, egui::Button::new("Paint at view centre"))
+        .clicked()
+    {
+        let draft = Draft {
+            paint: Some(stroke.clone()),
+            ..Draft::default()
+        };
+        *inputs = draft.apply(*inputs).expect("checked stroke");
+    }
+    ui.data_mut(|d| d.insert_temp(id, stroke));
+}
+
 /// Where a valley edit stands, as the shared panel shows it.
 #[derive(Clone, Copy)]
 pub(super) enum Phase {
@@ -170,6 +229,8 @@ pub(super) struct Panel {
     pub phase: Phase,
     pub trial: bool,
     pub locked: bool,
+    /// Where the brush paints: the view's centre on the ground.
+    pub centre: [f64; 2],
 }
 
 impl Panel {
@@ -249,6 +310,9 @@ impl Panel {
                     ui.end_row();
                 });
             });
+        }
+        if matches!(self.phase, Phase::Idle) {
+            ui.add_enabled_ui(!self.locked, |ui| brush(ui, &mut inputs, self.centre));
         }
         let current = self.current;
         match self.phase {
@@ -351,7 +415,7 @@ impl Workbench {
             .as_ref()
             .ok_or("Open a resident river plan")?
             .draft;
-        let inputs = draft.apply(inputs);
+        let inputs = draft.apply(inputs)?;
         self.edit_plan(Edit::Stage(inputs))?;
         self.editor.error = None;
         Ok(())
@@ -510,6 +574,7 @@ impl Workbench {
             },
             trial: self.editor.session.trial.is_some(),
             locked: self.editor.dragging(),
+            centre: self.navigation.camera().target.map(f64::from),
         };
         let side = valley.draft.relief.side;
         let (staged, command) = panel.show(ui);
