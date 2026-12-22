@@ -30,11 +30,15 @@ pub(crate) struct Prop {
 #[serde(deny_unknown_fields)]
 struct Source {
     props: BTreeMap<String, Item>,
+    commons: Vec<String>,
     yards: BTreeMap<Archetype, Vec<Vec<String>>>,
 }
 
 pub(crate) struct DressingKit {
     pub props: BTreeMap<String, Prop>,
+    /// Props set out on open ground at road junctions, one per junction,
+    /// picked by its seed.
+    pub commons: Vec<String>,
     /// Each group stands side by side along one wall; groups take
     /// different walls, in order, while there is room.
     pub yards: BTreeMap<Archetype, Vec<Vec<String>>>,
@@ -65,8 +69,12 @@ impl DressingKit {
                 }
             }
         }
+        if let Some(name) = source.commons.iter().find(|n| !props.contains_key(*n)) {
+            return Err(format!("the commons list an unknown prop {name}"));
+        }
         Ok(Self {
             props,
+            commons: source.commons,
             yards: source.yards,
         })
     }

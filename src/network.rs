@@ -419,6 +419,30 @@ pub(crate) struct Network<'a> {
 }
 
 impl<'a> Network<'a> {
+    /// Ground points where streets leave in three or more directions, in
+    /// position order. Coincident nodes (a polyline's own vertices, a
+    /// crossing's two cuts) count as one point.
+    pub(crate) fn junctions(&self) -> Vec<DVec2> {
+        let key = |p: DVec2| (p * 1e3).round().as_i64vec2().to_array();
+        let mut arms = std::collections::BTreeMap::<_, (DVec2, Vec<DVec2>)>::new();
+        for (node, edges) in self.nodes.iter().zip(&self.edges) {
+            if node.level != crate::terrain::GROUND {
+                continue;
+            }
+            let (_, out) = arms.entry(key(node.at)).or_insert((node.at, Vec::new()));
+            for &j in edges {
+                let dir = (self.nodes[j].at - node.at).normalize_or_zero();
+                if dir != DVec2::ZERO && out.iter().all(|d| d.dot(dir) < 0.999) {
+                    out.push(dir);
+                }
+            }
+        }
+        arms.into_values()
+            .filter(|(_, out)| out.len() >= 3)
+            .map(|(at, _)| at)
+            .collect()
+    }
+
     // A package can borrow the owned IDs directly (|id| id). Resident
     // replies outlive their temporary snapshot, so use its plan's IDs.
     pub(crate) fn build<'s>(
