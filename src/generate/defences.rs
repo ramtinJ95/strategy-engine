@@ -24,9 +24,13 @@ impl Line {
 
     // Pull one arm's end a metre towards the tower.
     fn shorter(&self, end: usize) -> Self {
+        self.shorter_by(1, end)
+    }
+
+    fn shorter_by(&self, metres: i32, end: usize) -> Self {
         let mut points = self.points;
         let arm = points[end] - points[1];
-        points[end] -= arm.signum();
+        points[end] -= arm.signum() * metres;
         Self {
             id: self.id.clone(),
             points,
@@ -105,16 +109,12 @@ fn lay(world: &mut World, wall: &RecipeWall, line: &Line, street: Street) -> boo
 
 // Shorten the given arms in turn, a metre at a time, down to the shortest
 // arm that still lays a whole panel past the tower.
-fn fit(
-    world: &mut World,
-    wall: &RecipeWall,
-    mut line: Line,
-    street: Street,
-    ends: &[usize],
-) -> bool {
+fn fit(world: &mut World, wall: &RecipeWall, given: Line, street: Street, ends: &[usize]) -> bool {
     let kit = wall.kit.kit();
     let shortest = (kit.tower.size * 0.5 + f64::from(kit.panel.length[0])).ceil() as i32;
+    // Each end gives way from the line as given, as the frontage survey did.
     for &end in ends {
+        let mut line = given.shorter_by(0, end);
         loop {
             if lay(world, wall, &line, street) {
                 return true;
