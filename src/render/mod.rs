@@ -181,15 +181,13 @@ impl DrawStats {
         self.triangles += (elements / 3) as u64 * u64::from(count);
     }
 
-    /// Add one pass's draws, the sky pass's to its own counts.
+    /// Add one pass's draws, the sky passes' to their own counts.
     fn add(&mut self, pass: Self, sky: bool) {
         self.passes += pass.passes;
         if sky {
-            self.sky = SkyDraws {
-                draw_calls: pass.draw_calls,
-                bind_group_sets: pass.bind_group_sets,
-                triangles: pass.triangles,
-            };
+            self.sky.draw_calls += pass.draw_calls;
+            self.sky.bind_group_sets += pass.bind_group_sets;
+            self.sky.triangles += pass.triangles;
         } else {
             self.draw_calls += pass.draw_calls;
             self.bind_group_sets += pass.bind_group_sets;
@@ -366,6 +364,63 @@ enum Input {
     Rigid,
 }
 
+/// What each scene pass draws. The passes themselves are `ScenePass`.
+impl ScenePass {
+    fn content(self) -> Content {
+        match self {
+            ScenePass::SkyStill => Content::Still,
+            ScenePass::SkyMovers => Content::Moving,
+            ScenePass::Shadow | ScenePass::Camera | ScenePass::Water => Content::All,
+        }
+    }
+}
+
+/// Which geometry a pass draws: whatever its pose at this frame's clock
+/// changes (walkers, carts, turning rotors) or everything else.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Content {
+    All,
+    Still,
+    Moving,
+}
+
+impl Content {
+    fn still(self) -> bool {
+        self != Content::Moving
+    }
+
+    fn moving(self) -> bool {
+        self != Content::Still
+    }
+}
+
+/// Everything the still part of the sky map depends on; it is redrawn
+/// exactly when one of these changes. The depth pass reads only positions:
+/// the square (its matrix, which also follows the height bounds), the
+/// origin positions are relative to, the tree detail, and the resident
+/// pages, which never change after upload, so streaming, building edits,
+/// physical roof loss, walls and gates, valley previews and scene switches
+/// all arrive as different pages. Cutaways never reach the sky map, and
+/// light, effects and the clock move only shading and movers.
+#[derive(PartialEq)]
+struct SkyKey {
+    square: [u32; 16],
+    origin: [u32; 2],
+    limb_scale: u32,
+    pages: Vec<u64>,
+}
+
+impl SkyKey {
+    fn new(square: glam::Mat4, origin: [f32; 2], limb_scale: f32, scene: &impl Scene) -> Self {
+        Self {
+            square: square.to_cols_array().map(f32::to_bits),
+            origin: origin.map(f32::to_bits),
+            limb_scale: limb_scale.to_bits(),
+            pages: scene.pages().map(|p| p.serial).collect(),
+        }
+    }
+}
+
 struct Pass {
     scene: Batch,
     blocks: Batch,
@@ -387,6 +442,13 @@ pub(crate) struct Renderer {
     color: Pass,
     shadow: gpu::TextureView,
     sky_map: gpu::TextureView,
+    sky_still: gpu::TextureView,
+    /// What `sky_still` holds; None until drawn.
+    sky_key: Option<SkyKey>,
+    /// Redraw the still sky map every frame, the reference the cache must
+    /// match byte for byte.
+    #[cfg(test)]
+    pub(crate) uncached_sky: bool,
     uniform: gpu::Buffer,
     sky_frame: gpu::Buffer,
     template: gpu::Buffer,
@@ -461,13 +523,31 @@ impl SharedParts {
         parts: &buffers::PartBatch,
         cull: Option<glam::Mat4>,
         hidden: &[u32],
+        content: Content,
         mut emit: impl FnMut(std::ops::Range<u32>, std::ops::Range<u32>, u32),
     ) {
+        // Only the sky passes split still from moving, and they hide no roof.
+        debug_assert!(content == Content::All || hidden.is_empty());
+        let hidden = match content {
+            Content::Still => parts.moving.as_slice(),
+            Content::All | Content::Moving => hidden,
+        };
         for (part, run) in &parts.parts {
             let chunks = &parts.chunks[run.clone()];
             let span = chunks[0].range().start..chunks[chunks.len() - 1].range().end;
             let mesh = self.ranges[usize::from(part.0)].clone();
             let triangles = self.triangles(*part);
+            if content == Content::Moving {
+                // Few and swept by their rotors: drawn whole, never culled.
+                for instances in runs_within(&parts.moving, span) {
+                    emit(
+                        mesh.clone(),
+                        instances.clone(),
+                        triangles * instances.len() as u32,
+                    );
+                }
+                continue;
+            }
             let mut draw = |range| {
                 for instances in shown(range, hidden) {
                     emit(
@@ -483,6 +563,18 @@ impl SharedParts {
             }
         }
     }
+}
+
+/// The contiguous runs of sorted instance indices inside a range.
+fn runs_within(
+    indices: &[u32],
+    range: std::ops::Range<u32>,
+) -> impl Iterator<Item = std::ops::Range<u32>> {
+    let start = indices.partition_point(|&i| i < range.start);
+    let end = indices.partition_point(|&i| i < range.end);
+    indices[start..end]
+        .chunk_by(|a, b| *b == a + 1)
+        .map(|run| run[0]..run[run.len() - 1] + 1)
 }
 
 /// Split an instance range around sorted hidden instances.
@@ -817,7 +909,16 @@ impl Renderer {
             [SKY_SIDE; 2],
             DEPTH,
             1,
-            gpu::TextureUsages::TEXTURE_BINDING,
+            gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+        )
+        .create_view(&Default::default());
+        let sky_still = texture(
+            &device,
+            "still sky depth",
+            [SKY_SIDE; 2],
+            DEPTH,
+            1,
+            gpu::TextureUsages::COPY_SRC,
         )
         .create_view(&Default::default());
         // The camera pass's bindings after its frame at binding 0.
@@ -959,6 +1060,10 @@ impl Renderer {
             color,
             shadow,
             sky_map,
+            sky_still,
+            sky_key: None,
+            #[cfg(test)]
+            uncached_sky: false,
             uniform,
             sky_frame,
         })
@@ -1043,15 +1148,16 @@ impl Renderer {
         target: Option<&Target>,
     ) -> DrawStats {
         // RGBA8 and Depth32 each cost four logical bytes per sample.
-        // Count MSAA colour + depth, resolved colour, and the sun and sky
-        // maps once.
+        // Count MSAA colour + depth, resolved colour, the sun map and the
+        // sky map with its still copy once.
         let pixels = target.map_or(0, |t| {
             u64::from(t.output.width()) * u64::from(t.output.height())
         });
         let attachments = 4
             * (pixels * u64::from(2 * SAMPLES + 1)
                 + u64::from(self.shadow.texture().width()).pow(2)
-                + u64::from(self.sky_map.texture().width()).pow(2));
+                + u64::from(self.sky_map.texture().width()).pow(2)
+                + u64::from(self.sky_still.texture().width()).pow(2));
         let (scene_vertex_bytes, scene_index_bytes) = geometry.sizes();
         DrawStats {
             last_upload: geometry.last_upload(),
@@ -1201,9 +1307,20 @@ impl Renderer {
         } else {
             room_sun
         };
-        let mut sky_triangles = 0;
+        // Unlike shadows the sky runs at night, when it is the only light.
+        let sky_on = drawn.on(effects::Effect::Sky);
+        let key = sky_on.then(|| SkyKey::new(sky, origin, data.limb_scale, geometry));
+        #[cfg(test)]
+        if self.uncached_sky {
+            self.sky_key = None;
+        }
+        let still = key.is_some() && key != self.sky_key;
+        if still {
+            self.sky_key = key;
+        }
+        let [mut still_triangles, mut moving_triangles] = [0; 2];
         let mut totals = stats;
-        for (name, batches, depth_view, colors, matrix, sight, skip, total) in [
+        for (role, batches, depth_view, colors, matrix, sight, skip, total) in [
             (
                 ScenePass::Shadow,
                 &self.sun,
@@ -1220,18 +1337,27 @@ impl Renderer {
                 &mut submitted.shadow,
             ),
             (
-                ScenePass::Sky,
+                ScenePass::SkyStill,
                 &self.sky,
-                &self.sky_map,
+                &self.sky_still,
                 &[][..],
-                // Unlike shadows it runs at night, when the sky is the only light.
-                drawn.on(effects::Effect::Sky).then_some(sky * shift),
+                still.then_some(sky * shift),
                 // Rooms open to the zenith. As for the sun, a cutaway is a
                 // view of the room under its roof: it never changes the
                 // light, inside or next door.
                 visibility::View::Sun(glam::Vec3::Y),
                 None,
-                &mut sky_triangles,
+                &mut still_triangles,
+            ),
+            (
+                ScenePass::SkyMovers,
+                &self.sky,
+                &self.sky_map,
+                &[][..],
+                sky_on.then_some(sky * shift),
+                visibility::View::Sun(glam::Vec3::Y),
+                None,
+                &mut moving_triangles,
             ),
             (
                 ScenePass::Camera,
@@ -1247,8 +1373,8 @@ impl Renderer {
             #[cfg(test)]
             let mut scratch = Vec::new();
             #[cfg(test)]
-            let draws = match name {
-                ScenePass::Sky => &mut scratch,
+            let draws = match role {
+                ScenePass::SkyStill | ScenePass::SkyMovers => &mut scratch,
                 _ => &mut self.tree_draws[usize::from(colors.is_empty())],
             };
             #[cfg(test)]
@@ -1257,23 +1383,39 @@ impl Renderer {
             let Some(matrix) = matrix else {
                 continue;
             };
+            let content = role.content();
+            // Movers go over a copy of the still map, so it stays reusable.
+            let load = if let ScenePass::SkyMovers = role {
+                let size = self.sky_map.texture().size();
+                encoder.copy_texture_to_texture(
+                    self.sky_still.texture().as_image_copy(),
+                    self.sky_map.texture().as_image_copy(),
+                    size,
+                );
+                gpu::LoadOp::Load
+            } else {
+                gpu::LoadOp::Clear(1.)
+            };
             let mut stats = DrawStats::default();
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some(role.name()),
                 color_attachments: colors,
                 depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: depth_view,
                     stencil_ops: None,
                     depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Clear(1.),
+                        load,
                         store: gpu::StoreOp::Store,
                     }),
                 }),
-                timestamp_writes: self.passes.writes(name),
+                timestamp_writes: self.passes.writes(role),
                 ..Default::default()
             });
             stats.passes += 1;
-            batches.scene.bind(&mut pass, &mut stats);
-            for page in geometry.pages() {
+            if content.still() {
+                batches.scene.bind(&mut pass, &mut stats);
+            }
+            for page in geometry.pages().filter(|_| content.still()) {
                 let buffers::Kind::Indexed {
                     buildings,
                     first_moving,
@@ -1317,7 +1459,8 @@ impl Renderer {
                 }
             }
             let mut cube_bound = false;
-            for blocks in geometry.pages().filter_map(|p| p.blocks.as_deref()) {
+            let still_pages = geometry.pages().filter(|_| content.still());
+            for blocks in still_pages.filter_map(|p| p.blocks.as_deref()) {
                 let hidden = skip.and_then(|id| blocks.roofs.get(id));
                 let chunks = blocks.chunks.as_slice();
                 #[cfg(test)]
@@ -1343,6 +1486,9 @@ impl Renderer {
                 let Some(parts) = &blocks.parts else {
                     continue;
                 };
+                if content == Content::Moving && parts.moving.is_empty() {
+                    continue;
+                }
                 if !parts_bound {
                     batches.parts.bind(&mut pass, &mut stats);
                     pass.set_vertex_buffer(1, self.parts.vertices.slice(..));
@@ -1357,15 +1503,20 @@ impl Renderer {
                 let cull = (!geometry.disable_culling()).then_some(matrix);
                 #[cfg(not(test))]
                 let cull = Some(matrix);
-                self.parts
-                    .draws(parts, cull, hidden, |mesh, instances, triangles| {
+                self.parts.draws(
+                    parts,
+                    cull,
+                    hidden,
+                    content,
+                    |mesh, instances, triangles| {
                         *total += triangles;
                         stats.record(mesh.len(), instances.len() as u32);
                         pass.draw_indexed(mesh, 0, instances);
-                    });
+                    },
+                );
             }
             let mut active = None;
-            for page in geometry.pages() {
+            for page in geometry.pages().filter(|_| content.still()) {
                 let buffers::Kind::Trees { fir, max_radius } = page.kind else {
                     continue;
                 };
@@ -1412,7 +1563,7 @@ impl Renderer {
                     },
                 );
             }
-            if !frame.walkers.is_empty() {
+            if content.moving() && !frame.walkers.is_empty() {
                 batches.walkers.bind(&mut pass, &mut stats);
                 pass.set_vertex_buffer(0, self.template.slice(..));
                 let (stride, runs) = (size_of::<Walker>(), &self.bodies);
@@ -1426,7 +1577,7 @@ impl Renderer {
                 );
                 debug_assert_eq!(drawn, frame.len());
             }
-            if !frame.carts.is_empty() {
+            if content.moving() && !frame.carts.is_empty() {
                 batches.rigid.bind(&mut pass, &mut stats);
                 pass.set_vertex_buffer(0, self.template.slice(..));
                 let (stride, runs) = (size_of::<Rigid>(), &self.carts);
@@ -1441,12 +1592,15 @@ impl Renderer {
                 );
             }
             drop(pass);
-            totals.add(stats, name == ScenePass::Sky);
+            totals.add(
+                stats,
+                matches!(role, ScenePass::SkyStill | ScenePass::SkyMovers),
+            );
         }
         let mut stats = totals;
         if wet {
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                label: Some("water"),
+                label: Some(ScenePass::Water.name()),
                 color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view: &target.color,
                     depth_slice: None,

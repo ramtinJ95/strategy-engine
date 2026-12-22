@@ -167,6 +167,8 @@ pub(super) struct Survey {
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
     panel: Option<(egui::Painter, Rect)>,
+    /// The valley brush while its Paint section is open.
+    pub(super) brush: Option<crate::Stroke>,
     relief: Option<egui::TextureHandle>,
     moving: bool,
 }
@@ -235,6 +237,7 @@ impl Survey {
             status: None,
             displayed: None,
             panel: None,
+            brush: None,
             relief: None,
             moving: false,
         }
@@ -320,6 +323,7 @@ impl Survey {
                 self.moving = true;
                 response.ctx.request_repaint();
             }
+            self.withhold_brush(self.displayed);
             return Ok(None);
         }
         self.poll_valley(renderer, std::time::Duration::ZERO);
@@ -332,6 +336,7 @@ impl Survey {
         self.moving = self
             .navigation
             .survey_input(response, self.live.cache.side());
+        super::valley::aim(&mut self.brush, self.navigation.camera());
         self.scene_dirty |= self
             .live
             .upload_road(renderer, region_bytes.as_deref_mut())?;
@@ -343,10 +348,22 @@ impl Survey {
         )?;
         status.ready &= !self.live.preparing();
         self.status = Some(status);
+        // A held image keeps the view it already shows.
+        self.withhold_brush(camera.or(self.displayed));
         if self.autoplay || !self.ready() {
             response.ctx.request_repaint();
         }
         Ok(camera)
+    }
+
+    /// The brush is drawn on the picture and paints at the requested view's
+    /// centre, so it waits while the picture still shows another view, as
+    /// after an overview jump to terrain that is not loaded yet.
+    fn withhold_brush(&mut self, shown: Option<Camera>) {
+        let requested = self.navigation.camera().target;
+        if shown.is_none_or(|c| c.target != requested) {
+            self.brush = None;
+        }
     }
 
     pub fn held(
@@ -749,6 +766,9 @@ impl Survey {
         let p = ui.painter_at(rect);
         if let (Some(id), Some(camera)) = (&self.heatmap, self.displayed) {
             self.land().paint(&p, rect, camera, id);
+        }
+        if let (Some(brush), Some(camera)) = (&self.brush, self.displayed) {
+            self.land().footprint(&p, rect, camera, brush);
         }
         let label = p.layout_no_wrap(
             text,

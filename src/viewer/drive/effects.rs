@@ -1,6 +1,9 @@
 use super::{Action, Driver, Source};
 use crate::{
-    render::{EFFECTS, Effect, ScenePass, timestamps::GpuPasses},
+    render::{
+        EFFECTS, Effect, ScenePass,
+        timestamps::{GpuPasses, PassRun},
+    },
     viewer::{Control, Editor},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -19,14 +22,20 @@ fn save(d: &Driver, name: &str) -> String {
     png
 }
 
-// The scene passes timed on the last frames, in encoding order, or None
+// The scene passes the newest timed frame ran, in encoding order, or None
 // where the adapter has no timestamp queries. F4 must be open. The sky
 // pass is skipped at wide zooms, so checks name only the passes they test.
 fn timed(d: &mut Driver) -> Option<Vec<ScenePass>> {
     match d.frame(Action::GpuStatus {}).unwrap().view.passes.unwrap() {
         GpuPasses::NotMeasured => None,
         GpuPasses::Off => panic!("passes are not timed with F4 open"),
-        GpuPasses::Measured { passes } => Some(passes.iter().map(|p| p.pass).collect()),
+        GpuPasses::Measured { passes } => Some(
+            passes
+                .iter()
+                .filter(|p| matches!(p.run, PassRun::Ran { .. }))
+                .map(|p| p.pass)
+                .collect(),
+        ),
     }
 }
 

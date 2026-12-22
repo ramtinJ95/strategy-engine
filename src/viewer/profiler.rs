@@ -202,6 +202,7 @@ impl Profiler {
 /// Mean GPU time of each scene pass drawn, in milliseconds, two a line.
 fn gpu_lines(gpu: Option<&crate::render::timestamps::GpuPasses>) -> Vec<String> {
     use crate::render::timestamps::GpuPasses;
+    use crate::render::timestamps::PassRun;
     match gpu {
         None | Some(GpuPasses::NotMeasured) => vec!["GPU passes: not measured".into()],
         Some(GpuPasses::Off) => vec!["GPU passes: off".into()],
@@ -214,7 +215,10 @@ fn gpu_lines(gpu: Option<&crate::render::timestamps::GpuPasses>) -> Vec<String> 
             .map(|(i, two)| {
                 let times: Vec<_> = two
                     .iter()
-                    .map(|p| format!("{} {:.2}", p.pass, p.mean_ms))
+                    .map(|p| match p.run {
+                        PassRun::Ran { mean_ms, .. } => format!("{} {mean_ms:.2}", p.pass),
+                        PassRun::NotRun => format!("{} -", p.pass),
+                    })
                     .collect();
                 format!(
                     "{} {} ms",

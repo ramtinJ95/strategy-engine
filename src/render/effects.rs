@@ -22,8 +22,8 @@ pub enum Effect {
 /// The work an effect saves when it is off.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Skips {
-    /// A whole render pass is not encoded.
-    Pass(ScenePass),
+    /// These whole render passes are not encoded.
+    Passes(&'static [ScenePass]),
     /// These passes skip a shader branch. Its cost shows only as a change
     /// in their time, not as a pass of its own.
     Branch(&'static [ScenePass]),
@@ -42,7 +42,7 @@ pub const EFFECTS: [Row; 6] = [
         effect: Effect::Shadows,
         label: "Sun shadows",
         flag: 1,
-        skips: Skips::Pass(ScenePass::Shadow),
+        skips: Skips::Passes(&[ScenePass::Shadow]),
     },
     Row {
         effect: Effect::Materials,
@@ -72,7 +72,7 @@ pub const EFFECTS: [Row; 6] = [
         effect: Effect::Sky,
         label: "Sky visibility",
         flag: 32,
-        skips: Skips::Pass(ScenePass::Sky),
+        skips: Skips::Passes(&[ScenePass::SkyStill, ScenePass::SkyMovers]),
     },
 ];
 

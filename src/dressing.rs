@@ -158,9 +158,10 @@ fn swing((door, start): (DVec2, DVec2)) -> Bounds {
 }
 
 /// The parts a building raises outside its own walls, up to the height of
-/// the tallest prop: a landing, canopy posts, a wheel. Door leaves are
-/// left to [`swing`].
-fn low_parts(site: &PlacedSite, floor: f32) -> Vec<Bounds> {
+/// the tallest prop: a landing, canopy posts, a wheel, low eaves. Each
+/// keeps its height above the floor, so that only taller props avoid it.
+/// Door leaves are left to [`swing`].
+fn low_parts(site: &PlacedSite, floor: f32) -> Vec<(Bounds, f64)> {
     let floor = f64::from(floor);
     let top = floor
         + DRESSING
@@ -171,9 +172,12 @@ fn low_parts(site: &PlacedSite, floor: f32) -> Vec<Bounds> {
     (site.model)
         .outside(site.parcel(GAP), &[crate::Part::Door])
         .filter(|[lo, hi]| lo.y < top && hi.y > floor + LIFT)
-        .map(|[lo, hi]| Bounds {
-            min: lo.xz(),
-            max: hi.xz(),
+        .map(|[lo, hi]| {
+            let plan = Bounds {
+                min: lo.xz(),
+                max: hi.xz(),
+            };
+            (plan, lo.y - floor)
         })
         .collect()
 }
@@ -232,7 +236,7 @@ pub(crate) fn yard(
                 };
                 let mut rects = Vec::with_capacity(items.len());
                 for item in &items {
-                    let [w, _, d] = item.size.map(f64::from);
+                    let [w, h, d] = item.size.map(f64::from);
                     let centre = wall + along * (s + w * 0.5) + normal * (GAP + d * 0.5);
                     let half = (along * w * 0.5 + normal * d * 0.5).abs();
                     let rect = Bounds {
@@ -242,7 +246,7 @@ pub(crate) fn yard(
                     let inside = rect.min.cmpge(band.min).all() && rect.max.cmple(band.max).all();
                     if !inside
                         || rect.overlaps(own)
-                        || parts.iter().any(|p| p.overlaps(rect))
+                        || parts.iter().any(|(p, low)| *low < h && p.overlaps(rect))
                         || taken.iter().any(|t| t.overlaps(rect))
                         || !clear.clears(id, rect)
                     {
@@ -316,11 +320,9 @@ fn floor(world: &crate::World, site: &PlacedSite) -> Option<f32> {
 /// it: its archetype, its seed and the low parts it builds outside its
 /// walls. A cache keyed on this and the plots re-dresses exactly when
 /// the yard could move, and not on a tree edit or a repaint.
-pub(crate) fn yard_key(
-    world: &crate::World,
-    id: &str,
-    site: &PlacedSite,
-) -> Option<(Archetype, u32, Vec<Bounds>)> {
+pub(crate) type YardKey = (Archetype, u32, Vec<(Bounds, f64)>);
+
+pub(crate) fn yard_key(world: &crate::World, id: &str, site: &PlacedSite) -> Option<YardKey> {
     site.door?;
     let floor = floor(world, site)?;
     let archetype = site.construction.map_or(Archetype::House, |c| c.archetype);
@@ -477,5 +479,31 @@ mod tests {
         });
         assert!(keys[0].is_some());
         assert_eq!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn short_props_stand_under_eaves_they_clear() {
+        // A tall house's joined side wing hangs its eaves 2.2 m up, over
+        // the strip a barrel would stand on: the barrel stays, and no prop
+        // reaches up into anything it stands under.
+        let house = r#"{"center":[0,0],"size":[10,4],"door":"north","wall_height":5.16,"roof_rise":3,"construction":{"archetype":"house","roof":"gable","front_bay":"window","side_bay":"window","plaster":"lime","tile":"clay","wings":[{"plan":"joined","side":"left","offset":0.5,"width":3,"depth":3}]}}"#;
+        let map = format!(r#"{{"op":"map","plan":{{"sites":{{"supply":{house}}}}}}}"#);
+        let session = run(&map);
+        let world = &session.world;
+        let site = &world.sites["supply"];
+        let floor = floor(world, site).unwrap();
+        let parts = low_parts(site, floor);
+        let props = resident(&world.snapshot());
+        let mut sheltered = 0;
+        for p in &props {
+            let top = f64::from(p.center.y + p.half.y - floor);
+            for (part, low) in &parts {
+                if part.overlaps(footprint(p)) {
+                    assert!(*low >= top, "{:?} reaches into a part {low} m up", p.part);
+                    sheltered += 1;
+                }
+            }
+        }
+        assert!(sheltered > 0, "no prop stands under the wing's eaves");
     }
 }

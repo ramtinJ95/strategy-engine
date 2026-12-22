@@ -8,29 +8,45 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::VecDeque;
 
-/// A scene pass the renderer encodes, named as F4 and `gpu_status` show it.
+/// A scene pass the renderer encodes, each at most once a frame, named as
+/// F4 and `gpu_status` show it. A frame that redraws the still sky map
+/// encodes both sky passes.
 #[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScenePass {
     Shadow,
-    Sky,
+    /// The sky map's still geometry, kept between redraws while it holds.
+    SkyStill,
+    /// A copy of the still map with this frame's movers over it.
+    SkyMovers,
     Camera,
     Water,
 }
 
 impl ScenePass {
     /// In encoding order.
-    pub const ALL: [Self; 4] = [Self::Shadow, Self::Sky, Self::Camera, Self::Water];
+    pub const ALL: [Self; 5] = [
+        Self::Shadow,
+        Self::SkyStill,
+        Self::SkyMovers,
+        Self::Camera,
+        Self::Water,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Shadow => "shadow",
+            Self::SkyStill => "sky_still",
+            Self::SkyMovers => "sky_movers",
+            Self::Camera => "camera",
+            Self::Water => "water",
+        }
+    }
 }
 
 impl std::fmt::Display for ScenePass {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Shadow => "shadow",
-            Self::Sky => "sky",
-            Self::Camera => "camera",
-            Self::Water => "water",
-        })
+        f.write_str(self.name())
     }
 }
 
@@ -63,7 +79,10 @@ pub(crate) struct Clock {
     always: bool,
     /// F4 is open.
     shown: bool,
+    /// Each pass's last runs since the restart.
     recent: Vec<(ScenePass, VecDeque<f64>)>,
+    /// The passes the newest applied frame encoded.
+    newest: Vec<ScenePass>,
 }
 
 /// GPU time per scene pass over the last frames drawn.
@@ -74,17 +93,30 @@ pub enum GpuPasses {
     NotMeasured,
     /// Passes are timed only while F4 is open or `STRATEGY_GPU_PROBES=1`.
     Off,
-    /// Only passes the last measured frame encoded; a skipped pass is absent.
+    /// Every pass timed since the scene or F4 last changed, in encoding order.
     Measured { passes: Vec<PassTime> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct PassTime {
     pub pass: ScenePass,
-    pub mean_ms: f64,
-    /// Standard deviation over the same frames.
-    pub spread_ms: f64,
-    pub frames: u32,
+    #[serde(flatten)]
+    pub run: PassRun,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PassRun {
+    /// The newest frame timed encoded it. Mean and spread cover its last
+    /// `frames` runs.
+    Ran {
+        mean_ms: f64,
+        spread_ms: f64,
+        frames: u32,
+    },
+    /// The newest frame timed skipped it: its effect is off, or (the still
+    /// sky map) its last image still holds.
+    NotRun,
 }
 
 impl Passes {
@@ -104,6 +136,7 @@ impl Passes {
             always: false,
             shown: false,
             recent: Vec::new(),
+            newest: Vec::new(),
         }))
     }
 
@@ -240,12 +273,16 @@ impl Passes {
                 let n = times.len() as f64;
                 let mean = times.iter().sum::<f64>() / n;
                 let variance = times.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / n;
-                PassTime {
-                    pass: *pass,
-                    mean_ms: mean / 1e6,
-                    spread_ms: variance.sqrt() / 1e6,
-                    frames: times.len() as u32,
-                }
+                let run = if clock.newest.contains(pass) {
+                    PassRun::Ran {
+                        mean_ms: mean / 1e6,
+                        spread_ms: variance.sqrt() / 1e6,
+                        frames: times.len() as u32,
+                    }
+                } else {
+                    PassRun::NotRun
+                };
+                PassTime { pass: *pass, run }
             })
             .collect();
         GpuPasses::Measured { passes }
@@ -256,6 +293,7 @@ impl Clock {
     fn restart(&mut self) {
         self.since = self.armed + 1;
         self.recent.clear();
+        self.newest.clear();
     }
 
     /// One finished frame's pass times, in the order it wrote them.
@@ -264,8 +302,8 @@ impl Clock {
             return;
         }
         self.applied = number;
-        // Drop passes this frame skipped, so F4 never shows a stale one.
-        self.recent.retain(|(pass, _)| passes.contains(pass));
+        // A pass this frame skipped reports as not run, never stale time.
+        self.newest = passes.to_vec();
         for (&pass, ns) in passes.iter().zip(times) {
             let Some(ns) = *ns else { continue };
             let at = match self.recent.iter().position(|(p, _)| *p == pass) {

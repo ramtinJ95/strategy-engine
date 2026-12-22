@@ -40,12 +40,13 @@ pub enum Action {
     GpuStatus {},
     /// Compare resident work and the walkers in the displayed scene without repainting.
     ReplayState {},
-    /// Primary click on the one control (button, toggle, selectable row or
-    /// clickable heading) named exactly this, scrolled into view if its panel
-    /// has clipped it. Read-only text never matches.
+    /// Primary click on the one control (button, toggle, dropdown,
+    /// selectable row or clickable heading) named exactly this, scrolled into
+    /// view if its panel has clipped it. A control is named by its own text,
+    /// else by the label beside it. Read-only text never matches.
     Click { label: String },
-    /// Set the one slider named exactly this, as a player typing the value
-    /// would. The slider clamps it to its current range and step.
+    /// Set the one slider or number field named exactly this, as a player
+    /// typing the value would. It clamps the value to its range and step.
     Set { label: String, value: f64 },
     /// Set the valley controls of a resident river plan or the streamed
     /// valley by value. Omitted values keep their draft; use Preview valley
@@ -175,6 +176,10 @@ struct View<'a> {
     effects_off: Vec<crate::render::Effect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     heatmap: Option<super::heatmap::Summary>,
+    /// The valley brush while its Paint section is open: where a stroke
+    /// would land, drawn on the ground as its footprint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brush: Option<&'a crate::Stroke>,
     /// The shown scene's civil minute.
     minute: u16,
     playing: bool,
@@ -570,17 +575,14 @@ impl Driver {
                 self.paint(vec![])?;
             }
             Action::Click { label } => {
-                let point = self
-                    .control(&label, |w| w.role != egui::Role::Slider)?
-                    .rect
-                    .center();
+                let point = self.control(&label, |w| !w.numeric())?.rect.center();
                 self.drag(point, point)?;
             }
             Action::Set { label, value } => {
                 if !value.is_finite() {
                     return Err("set requires a finite value".into());
                 }
-                let node = self.control(&label, |w| w.role == egui::Role::Slider)?.node;
+                let node = self.control(&label, |w| w.numeric())?.node;
                 self.input(vec![Event::AccessKitActionRequest(
                     egui::accesskit::ActionRequest {
                         action: egui::accesskit::Action::SetValue,
@@ -674,6 +676,10 @@ impl Driver {
                     .shown()
                     .heatmap()
                     .and_then(|id| v.mode.shown().land().summary(id, camera?.target)),
+                brush: match &v.mode {
+                    Mode::Edit(w) => w.brush.as_ref(),
+                    Mode::Survey(s) => s.brush.as_ref(),
+                },
                 minute: v.mode.shown().environment().minute(),
                 playing,
                 profiler: v.profiler.enabled(),
@@ -906,17 +912,22 @@ fn pixel(p: [f32; 2], size: [u32; 2]) -> Result<Pos2, String> {
 }
 
 /// The one control of this kind named `label`, shown or clipped. A disabled
-/// control is found but refused, as a player could not use it either.
+/// control is found but refused, as a player could not use it either. While
+/// a popup is open, its options answer first: a name there outranks the same
+/// name anywhere else, such as another dropdown's current choice.
 fn resolve(
     controls: &[Widget],
     labels: &[(String, [f32; 2])],
     label: &str,
     kind: impl Fn(&Widget) -> bool,
 ) -> Result<Widget, String> {
-    let matches: Vec<&Widget> = controls
+    let mut matches: Vec<&Widget> = controls
         .iter()
-        .filter(|w| w.label == label && kind(w))
+        .filter(|w| w.names.iter().any(|n| n == label) && kind(w))
         .collect();
+    if matches.iter().any(|w| w.popup) {
+        matches.retain(|w| w.popup);
+    }
     let shown: Vec<&Widget> = matches.iter().copied().filter(|w| w.shown()).collect();
     match (shown.as_slice(), matches.as_slice()) {
         ([one], _) | ([], [one]) if !one.enabled => Err(format!("label is disabled: {label}")),
@@ -933,17 +944,25 @@ fn resolve(
 /// of view.
 #[derive(Clone)]
 struct Widget {
-    label: String,
+    /// Its own text, else the row that labels it and the value it shows.
+    names: Vec<String>,
     role: egui::Role,
     node: egui::accesskit::NodeId,
     /// Interaction area clipped to its scroll area and panel.
     rect: Rect,
     enabled: bool,
+    /// In an open popup or menu.
+    popup: bool,
 }
 
 impl Widget {
     fn shown(&self) -> bool {
         self.rect.is_positive()
+    }
+
+    /// A slider or number field, which `set` types a value into.
+    fn numeric(&self) -> bool {
+        matches!(self.role, egui::Role::Slider | egui::Role::SpinButton)
     }
 }
 
@@ -955,13 +974,17 @@ fn controls(ctx: &egui::Context, update: Option<egui::accesskit::TreeUpdate>) ->
         return Vec::new();
     };
     // The pass that just ended; egui swapped it out of `this_pass`.
-    let laid_out: std::collections::HashMap<u64, (Rect, bool)> = ctx.viewport(|v| {
+    // Popups and menus are the only foreground layers.
+    let laid_out: std::collections::HashMap<u64, (Rect, bool, bool)> = ctx.viewport(|v| {
         v.prev_pass
             .widgets
             .layers()
             .flat_map(|(_, widgets)| widgets)
             .filter(|w| w.sense.is_focusable() && w.sense.interactive())
-            .map(|w| (w.id.value(), (w.interact_rect, w.enabled)))
+            .map(|w| {
+                let popup = w.layer_id.order == egui::Order::Foreground;
+                (w.id.value(), (w.interact_rect, w.enabled, popup))
+            })
             .collect()
     });
     let text = |node: &egui::accesskit::Node| node.label().or(node.value()).map(str::to_owned);
@@ -970,26 +993,49 @@ fn controls(ctx: &egui::Context, update: Option<egui::accesskit::TreeUpdate>) ->
         .iter()
         .filter_map(|(id, node)| Some((*id, text(node)?)))
         .collect();
+    // A slider's row also labels the slider's own number field; that row
+    // names only the slider.
+    let slider_rows: std::collections::HashSet<_> = update
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::Role::Slider)
+        .flat_map(|(_, node)| node.labelled_by().iter().copied())
+        .collect();
     update
         .nodes
         .iter()
         .filter_map(|(id, node)| {
-            // A slider is named by the text beside it.
-            let label = text(node).or_else(|| {
-                let name: Vec<&str> = node
-                    .labelled_by()
-                    .iter()
-                    .filter_map(|by| names.get(by).map(String::as_str))
-                    .collect();
-                (!name.is_empty()).then(|| name.join(" "))
-            })?;
-            let (rect, enabled) = *laid_out.get(&id.0)?;
+            // A control is named by its own label. Without one it is named
+            // by the text that labels it (a slider's text, a dropdown's or
+            // number field's row) and by the value it shows (a dropdown's
+            // current choice, a number field's number).
+            let names = match node.label() {
+                Some(label) => vec![label.to_owned()],
+                None => {
+                    let own_field = node.role() == egui::Role::SpinButton
+                        && node.labelled_by().iter().any(|by| slider_rows.contains(by));
+                    let by: Vec<&str> = node
+                        .labelled_by()
+                        .iter()
+                        .filter_map(|by| names.get(by).map(String::as_str))
+                        .collect();
+                    let row = (!own_field && !by.is_empty()).then(|| by.join(" "));
+                    row.into_iter()
+                        .chain(node.value().map(str::to_owned))
+                        .collect()
+                }
+            };
+            if names.is_empty() {
+                return None;
+            }
+            let (rect, enabled, popup) = *laid_out.get(&id.0)?;
             Some(Widget {
-                label,
+                names,
                 role: node.role(),
                 node: *id,
                 rect,
                 enabled,
+                popup,
             })
         })
         .collect()
@@ -1026,6 +1072,7 @@ fn view_without_a_slot_omits_saved() {
         cutaway: None,
         effects_off: Vec::new(),
         heatmap: None,
+        brush: None,
         minute: crate::Environment::NOON,
         playing: false,
         profiler: false,
@@ -1617,16 +1664,16 @@ fn daylight_progression_redraws_only_the_changed_light_between_departures() {
 #[test]
 #[ignore = "release performance probe; requires a wgpu adapter"]
 fn benchmark_highroad() {
-    benchmark_walk("scenes/highroad.json", None, 1440, 1..=1, 12);
-    benchmark_walk("scenes/highroad.json", Some("Send 50"), 1440, 50..=50, 12);
+    benchmark_walk("scenes/highroad.json", None, 1440, 1..=1, 14);
+    benchmark_walk("scenes/highroad.json", Some("Send 50"), 1440, 50..=50, 14);
 }
 
 #[test]
 #[ignore = "release performance probe; requires a wgpu adapter"]
 fn benchmark_village() {
     // Each shared kit or yard prop part draws in the sun and main passes.
-    benchmark_walk("scenes/village.jsonl", Some("Send 50"), 800, 20..=50, 14);
-    benchmark_walk("scenes/village.jsonl", Some("Haul 12"), 650, 12..=12, 14);
+    benchmark_walk("scenes/village.jsonl", Some("Send 50"), 800, 20..=50, 16);
+    benchmark_walk("scenes/village.jsonl", Some("Haul 12"), 650, 12..=12, 16);
 }
 
 #[cfg(test)]
@@ -1708,8 +1755,8 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
-    // Includes 45_952 triangles of yard prop instances on the ribbon page.
-    assert_eq!(wide.uploaded, 361_656);
+    // Includes 61_760 triangles of yard prop instances on the ribbon page.
+    assert_eq!(wide.uploaded, 377_464);
     // At 916 px, both fir pages (81 trees) use short lists.
     let coarse = wide.uploaded - 81 * 14;
     assert_eq!(wide.camera, coarse - 22_752);
@@ -1825,7 +1872,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     }
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
     let (mut scenes, mut shown, mut current) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut sites, mut soak) = (Vec::new(), Vec::new());
+    let (mut sites, mut soak, mut aimed) = (Vec::new(), Vec::new(), Vec::new());
     for (i, line) in include_str!("../../tests/traces/valley-preview.jsonl")
         .lines()
         .enumerate()
@@ -1872,7 +1919,30 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
             33 => assert_eq!(world.relief.as_ref().unwrap().plan.age, 0.),
             // The soak heatmap follows the held preview of older land.
             35 | 39 => soak.push(serde_json::to_value(&frame.view.heatmap).unwrap()),
+            // Panel rows by their labels: the heatmap dropdown, a number
+            // field, and the opened brush, armed at the view centre.
+            48 => {
+                let heatmap = serde_json::to_value(&frame.view.heatmap).unwrap();
+                assert_eq!(heatmap["field"], "slope");
+                let brush = frame.view.brush.unwrap();
+                assert_eq!((brush.input.as_str(), brush.radius), ("soak", 30.));
+                let valley = serde_json::to_value(frame.view.valley).unwrap();
+                assert_eq!(valley["draft"]["relief"]["peak"], 12.);
+            }
+            // The open Heatmap popup's Soil soak outranks the brush
+            // dropdown, whose current choice is also Soil soak.
+            53 => {
+                let heatmap = serde_json::to_value(&frame.view.heatmap).unwrap();
+                assert_eq!(heatmap["field"], "soak");
+            }
             _ => {}
+        }
+        // The brush is drawn and reported where the view is centred this
+        // frame, also one frame into a camera glide.
+        if matches!(i, 48 | 51) {
+            let target = frame.view.camera.unwrap().target.map(f64::from);
+            assert_eq!(frame.view.brush.unwrap().at, target, "step {i}");
+            aimed.push(target);
         }
         if frame.view.png_base64.is_some() {
             let viewer = &driver.viewer;
@@ -1885,6 +1955,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
             scenes.push(still(&mut driver));
         }
     }
+    assert_ne!(aimed[0], aimed[1]);
     // Compare the scene, not the sidebar or the preview badge.
     assert!(scenes[0] != scenes[1] && scenes[0] == scenes[2]);
     assert!(scenes[0] != scenes[3] && scenes[0] == scenes[4] && scenes[4] != scenes[6]);
@@ -2022,7 +2093,7 @@ fn replace_and_restore_a_town_shift() {
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
                 assert!(f.view.camera.unwrap().span > 175.);
-                assert_eq!(f.view.stats.draw_calls, 54);
+                assert_eq!(f.view.stats.draw_calls, 60);
             }
             _ => {}
         }
@@ -2129,21 +2200,31 @@ fn measure(
 fn only_focusable_widgets_are_controls() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    let mut hinge = 1.0f64;
+    let (mut hinge, mut site) = (1.0f64, 2);
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         let _ = ui.button("To mill");
         ui.add_enabled(false, egui::Button::new("Rotate"));
         ui.label("mill");
         ui.add(egui::Slider::new(&mut hinge, 0.0..=90.0).text("Hinge"));
+        egui::ComboBox::from_label("Site")
+            .selected_text(format!("plot{site}"))
+            .show_ui(ui, |ui| ui.selectable_value(&mut site, 1, "plot1"));
     });
     out.textures_delta.clear();
     let found = controls(&ctx, out.platform_output.accesskit_update.take());
-    let named = |label: &str| found.iter().find(|w| w.label == label).map(|w| w.role);
+    let named = |label: &str| {
+        let mut roles = found.iter().filter(|w| w.names.iter().any(|n| n == label));
+        roles.next().map(|w| w.role)
+    };
     assert_eq!(named("To mill"), Some(egui::Role::Button));
-    assert_eq!(named("Hinge"), Some(egui::Role::Slider));
     assert_eq!(named("mill"), None);
     let labels = [("mill".to_owned(), [0., 0.])];
-    let click = |label| resolve(&found, &labels, label, |w| w.role != egui::Role::Slider);
+    let click = |label| resolve(&found, &labels, label, |w| !w.numeric());
+    // The slider's row names the slider alone, not its number field too;
+    // a dropdown answers to its row and to its current choice.
+    let set = resolve(&found, &labels, "Hinge", Widget::numeric).unwrap();
+    assert_eq!(set.role, egui::Role::Slider);
+    assert_eq!(click("Site").unwrap().node, click("plot2").unwrap().node);
     assert!(click("To mill").is_ok());
     // Found as a button, but a player cannot press it.
     assert_eq!(named("Rotate"), Some(egui::Role::Button));
