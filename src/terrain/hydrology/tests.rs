@@ -442,6 +442,8 @@ fn rain_soaks_into_old_soil_and_legacy_runoff_is_unchanged() {
     assert_eq!(serde_json::to_string(&plan).unwrap(), legacy);
     let both = r#"{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":40,"rainfall_mm_day":40}"#;
     assert!(serde_json::from_str::<Hydrology>(both).is_err());
+    let flood = legacy.replace("\"runoff_mm_day\":40", "\"rainfall_mm_day\":101");
+    assert!(serde_json::from_str::<Hydrology>(&flood).is_err());
     // The most water the course carries, on land of this age.
     let peak_flow = |age: f32, water| {
         let relief = crate::Relief {

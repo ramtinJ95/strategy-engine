@@ -64,6 +64,10 @@ impl TryFrom<Wire> for Hydrology {
             (None, Some(mm)) => WaterInput::Rainfall(mm),
             _ => return Err("hydrology needs one of runoff_mm_day or rainfall_mm_day"),
         };
+        // Refused on every load path, before anything is baked or hashed.
+        if water.mm_day() > 100 {
+            return Err("hydrology water must be 0..100 mm/day");
+        }
         Ok(Self {
             spillway: wire.spillway,
             water,
