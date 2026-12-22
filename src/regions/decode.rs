@@ -178,6 +178,24 @@ enum Operation {
         id: String,
         action: crate::ClosureAction,
     },
+    Wall {
+        id: String,
+        points: [[i32; 2]; 3],
+        #[serde(default)]
+        openings: Vec<[i32; 2]>,
+        #[serde(default = "crate::barrier::default_kit")]
+        kit: String,
+        top: Option<crate::barrier::Top>,
+    },
+    FitOpening {
+        wall: String,
+        at: [i32; 2],
+    },
+    RemoveBarrier {
+        id: String,
+        #[serde(default)]
+        line: bool,
+    },
     Traffic {
         flows: Vec<traffic::Flow>,
     },
@@ -287,6 +305,21 @@ impl<'de> Deserialize<'de> for Action {
             Operation::Road { id, level, points } => Self::Road { id, level, points },
             Operation::RoadClosure { id, action } => Self::RoadClosure { id, action },
             Operation::GateClosure { id, action } => Self::GateClosure { id, action },
+            Operation::Wall {
+                id,
+                points,
+                openings,
+                kit,
+                top,
+            } => Self::Wall {
+                id,
+                points,
+                openings,
+                kit,
+                top,
+            },
+            Operation::FitOpening { wall, at } => Self::FitOpening { wall, at },
+            Operation::RemoveBarrier { id, line } => Self::RemoveBarrier { id, line },
             Operation::Traffic { flows } => Self::Traffic { flows },
             Operation::Convoy { lane, action } => Self::Convoy { lane, action },
             Operation::Census {} => Self::Census {},

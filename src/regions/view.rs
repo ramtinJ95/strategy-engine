@@ -49,6 +49,12 @@ pub(crate) struct RoadAim {
     pub refusal: Option<String>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct WallChange {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
 #[derive(Default, Serialize)]
 pub(crate) struct Roads {
     pub preview: Option<Box<super::SitePreview>>,
@@ -69,6 +75,8 @@ pub(crate) struct Roads {
     pub last_edit: Option<RoadClosure>,
     pub added: bool,
     pub road_preview: Option<RoadAim>,
+    /// The latest wall edit: pieces laid or re-laid, and pieces taken down.
+    pub last_wall: Option<WallChange>,
     pub undo_depth: usize,
     pub undone: Option<String>,
     #[serde(skip)]
@@ -238,6 +246,7 @@ impl Live {
         self.roads.last_place = None;
         self.roads.last_refit = None;
         self.roads.road_preview = None;
+        self.roads.last_wall = None;
         self.roads.undone = None;
         self.roads.toast_start = None;
         self.last_vacated = false;
@@ -339,6 +348,34 @@ impl Live {
         self.pending = Some(self.cache.request_live(action)?);
         self.roads.checking = true;
         Ok(())
+    }
+
+    /// The first wall id no site, road or package id uses.
+    pub fn new_wall_id(&self) -> String {
+        (1..)
+            .map(|i| format!("wall{i}"))
+            .find(|id| {
+                self.cache.loaded_site(id).is_none()
+                    && !self.roads.lines.contains_key(id)
+                    && !self.cache.reserved_ids.contains(id)
+                    && !self
+                        .roads
+                        .gates
+                        .keys()
+                        .any(|gate| gate.starts_with(&format!("{id}-")))
+            })
+            .expect("free wall name")
+    }
+
+    /// Gate poses as the published layout holds them.
+    fn refresh_gates(&mut self) {
+        if let Ok(nav) = self.cache.worker.navigation() {
+            self.roads.gates = nav
+                .gates
+                .iter()
+                .map(|(id, gate)| (id.clone(), gate.gate_closed()))
+                .collect();
+        }
     }
 
     fn new_road_id(&self) -> String {
@@ -495,7 +532,10 @@ impl Live {
             | Action::UndoLayout {}
             | Action::Road { .. }
             | Action::RoadClosure { .. }
-            | Action::GateClosure { .. } => {
+            | Action::GateClosure { .. }
+            | Action::Wall { .. }
+            | Action::FitOpening { .. }
+            | Action::RemoveBarrier { .. } => {
                 self.pending = Some(self.cache.request_live(action)?);
                 self.clear_feedback();
             }
@@ -646,9 +686,7 @@ impl Live {
                 let nav = self.cache.worker.navigation().expect("live layout");
                 self.roads.lines = nav.layout();
                 self.roads.closed_road.clone_from(&nav.closed);
-                if let Some(gate) = nav.gates.get(&id) {
-                    self.roads.gates.insert(id.clone(), gate.gate_closed());
-                }
+                self.refresh_gates();
                 if self
                     .roads
                     .selected
@@ -706,6 +744,11 @@ impl Live {
             Reply::GateClosure(report) => {
                 self.roads.gates.insert(report.id.clone(), report.closed);
                 self.roads.last_edit = Some(report);
+                false
+            }
+            Reply::Plots { added, removed } => {
+                self.refresh_gates();
+                self.roads.last_wall = Some(WallChange { added, removed });
                 false
             }
             Reply::Road(report) | Reply::RoadClosure(report) => {

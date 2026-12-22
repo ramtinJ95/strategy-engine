@@ -125,6 +125,7 @@ impl Worker {
                                 update,
                                 Ok(super::physical::Update::Site { .. }
                                     | super::physical::Update::Undone { .. }
+                                    | super::physical::Update::Plots { .. }
                                     | super::physical::Update::Edit {
                                         gate_owner: Some(_),
                                         ..
