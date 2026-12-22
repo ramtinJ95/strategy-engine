@@ -84,9 +84,10 @@ fn halfway(line: &[DVec2]) -> Option<DVec2> {
 }
 
 impl Place {
-    /// One of several of its kind, as House 3.
-    pub fn numbered(&self) -> bool {
-        self.name.ends_with(|c: char| c.is_ascii_digit())
+    /// One of several buildings of its kind, as House 3. These give way
+    /// where there is no room for all. A crossing never does.
+    pub fn minor(&self) -> bool {
+        matches!(self.thing, Thing::Site(_)) && self.name.ends_with(|c: char| c.is_ascii_digit())
     }
 
     /// The name and what is wrong there.
@@ -101,7 +102,7 @@ impl Place {
 }
 
 impl Survey {
-    /// Every named building, gate, bridge and stair, one-of-a-kind places first.
+    /// Every named building, gate, bridge and stair, minor buildings last.
     pub(super) fn places(&self) -> Vec<Place> {
         let buildings = self.live.buildings().map(|(id, at)| (id, at, 32.));
         let gates = self.live.gates().map(|(id, at)| (id, at, 40.));
@@ -115,7 +116,7 @@ impl Survey {
             })
             .collect();
         places.extend(self.crossings());
-        places.sort_by_key(Place::numbered);
+        places.sort_by_key(Place::minor);
         places
     }
 
@@ -374,7 +375,7 @@ impl Survey {
             })
             .collect();
         let mut taken = Vec::new();
-        let named = places.iter().zip(&dots).filter(|(p, _)| !p.numbered());
+        let named = places.iter().zip(&dots).filter(|(p, _)| !p.minor());
         for (place, dot) in named.filter(|(_, dot)| map.contains(dot.center())) {
             let font = egui::FontId::proportional(SMALL);
             let text = p.layout_no_wrap(place.name.clone(), font, Color32::WHITE);

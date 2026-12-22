@@ -100,7 +100,8 @@ impl Survey {
         self.hud.pins.clear();
         let Some(camera) = self.displayed else { return };
         let roads = &self.live.roads;
-        if roads.tool.is_some() || roads.draft.is_some() || roads.preview.is_some() {
+        let trying = roads.preview.is_some() || roads.width_preview.is_some();
+        if roads.tool.is_some() || roads.draft.is_some() || trying {
             return;
         }
         let scale = rect.size() / Vec2::from(camera.size.map(|n| n as f32));
@@ -147,9 +148,7 @@ impl Survey {
             })
             .collect();
         // Who keeps a name where there is no room for all.
-        spots.sort_by_key(|(_, selected, place)| {
-            (!selected, place.sign.is_none(), place.numbered())
-        });
+        spots.sort_by_key(|(_, selected, place)| (!selected, place.sign.is_none(), place.minor()));
         let p = ui.painter_at(rect);
         let safe = rect.shrink(MARGIN);
         let hover = ui.input(|i| i.pointer.hover_pos());
@@ -195,7 +194,7 @@ impl Survey {
         let plates: Vec<_> = (spots.iter().zip(&names))
             .map(|((at, selected, place), name)| {
                 // A long stem crosses its neighbours, so only few take one.
-                let few = *selected || place.sign.is_some() || !place.numbered();
+                let few = *selected || place.sign.is_some() || !place.minor();
                 let lengths = &STEMS[..if few { STEMS.len() } else { 1 }];
                 let above = lengths
                     .iter()
