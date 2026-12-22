@@ -946,9 +946,10 @@ fn custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads() {
         r.execute(Command::Step { ticks: 181 }).unwrap();
         let edit = action(edit);
 
-        // A single lane advances on the calling thread, where ALLOCATIONS counts.
-        ALLOCATIONS.set(0);
+        // The session keeps the order for a save; the tick that takes it up
+        // needs nothing. A single lane advances on this counted thread.
         s.execute(edit).unwrap();
+        ALLOCATIONS.set(0);
         s.execute(Action::Step { ticks: 1 }).unwrap();
         assert_eq!(ALLOCATIONS.get(), 0);
 
@@ -1393,7 +1394,20 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
         assert!(s.execute(load).is_err(), "{slot}");
         assert_eq!(told(&mut s), before, "{slot}");
     }
-    s.execute(action(json!({"op":"load_slot","slot":"ford"})))
-        .unwrap();
+    // Other land under the same package, and then its own land again.
+    let load = || action(json!({"op":"load_slot","slot":"ford"}));
+    let (relief, hydrology) = s.cache.land.unwrap();
+    let lower = crate::Relief {
+        peak: relief.peak - 1.,
+        ..relief
+    };
+    s.execute(Action::Terrain {
+        relief: lower,
+        hydrology,
+    })
+    .unwrap();
+    assert!(s.execute(load()).is_err());
+    s.execute(Action::Terrain { relief, hydrology }).unwrap();
+    s.execute(load()).unwrap();
     assert_eq!(s.cache.traffic().unwrap().tick, 120);
 }
