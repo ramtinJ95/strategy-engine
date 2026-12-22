@@ -125,6 +125,50 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
     };
     assert!(stream.execute(refit(6.)).is_err());
     stream.execute(refit(4.)).unwrap();
+    // The streamed ground stays as baked: a wheel given no race says so.
+    let wheel = Action::RefitSite(crate::regions::RefitSite {
+        id: "new_bakery".into(),
+        size: None,
+        door: None,
+        role: Some(crate::Archetype::Watermill),
+    });
+    let Ok(Reply::SiteRefitted(fit)) = stream.execute(wheel) else {
+        panic!("refit refused")
+    };
+    assert!(fit.dry.is_some_and(|why| why.contains("no race is dug")));
+    // A baked mill keeps its race in place, as the resident world keeps it:
+    // the race beside its walls is not water under its footprint.
+    let mill = &resident.world.sites["plot2"].plan;
+    let stay = Action::MoveSite {
+        id: "plot2".into(),
+        center: mill.center.to_array(),
+    };
+    let Ok(Reply::SiteMoved { dry: None, .. }) = stream.execute(stay) else {
+        panic!("the baked mill was refused or lost its race in place")
+    };
+    let door = Action::RefitSite(crate::regions::RefitSite {
+        id: "plot2".into(),
+        size: None,
+        door: mill.door,
+        role: None,
+    });
+    let Ok(Reply::SiteRefitted(fit)) = stream.execute(door) else {
+        panic!("the baked mill was refused a refit in place")
+    };
+    assert_eq!(fit.dry, None);
+    // Where the wheel stands decides, not the building's centre: along
+    // the race it still turns; off it, the reply says the wheel stands still.
+    for (shift, still) in [([-0.5, 0.], false), ([0., 1.], true), ([0., 0.], false)] {
+        let center = (mill.center + DVec2::from(shift)).to_array();
+        let edit = Action::MoveSite {
+            id: "plot2".into(),
+            center,
+        };
+        let Ok(Reply::SiteMoved { dry, .. }) = stream.execute(edit) else {
+            panic!("move by {shift:?} refused")
+        };
+        assert_eq!(dry.is_some(), still, "{shift:?}");
+    }
     for (length, accepted) in [(12., false), (6., true)] {
         let road = json!({"op":"road","id":"spur","points":[center, center + across * length]});
         assert_eq!(
@@ -185,8 +229,9 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
         // 65648 + 24 × 15 + 88 × 8 = 66712.
         // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
         // A wing slot adds 16 bytes per model; 66832 + 16 × 15 = 67072.
-        // Each lattice keeps an 8-byte stamp; 67072 + 8 × 2 = 67088.
-        (2, 32, 67_088)
+        // Room for three wings adds 32 more; 67072 + 32 × 15 = 67552.
+        // Each lattice keeps an 8-byte stamp; 67552 + 8 × 2 = 67568.
+        (2, 32, 67_568)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -880,8 +925,9 @@ fn revisits_pin_cache_and_work() {
         // 64134 + 24 × 10 + 88 × 8 = 65078.
         // A tower top adds 8 bytes per site; 65078 + 8 × 10 = 65158.
         // A wing slot adds 16 bytes per model; 65158 + 16 × 10 = 65318.
-        // Each lattice keeps an 8-byte stamp; 65318 + 8 × 2 = 65334.
-        (12, 65_334, 527_216)
+        // Room for three wings adds 32 more; 65318 + 32 × 10 = 65638.
+        // Each lattice keeps an 8-byte stamp; 65638 + 8 × 2 = 65654.
+        (12, 65_654, 527_216)
     );
 }
 

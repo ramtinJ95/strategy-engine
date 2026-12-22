@@ -36,6 +36,8 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         id: String,
         change: SiteChange,
+        /// Why the site's wheel runs without the race its kit cuts, if so.
+        dry: Option<String>,
     },
     Edit {
         navigation: Arc<Navigation>,
@@ -116,10 +118,11 @@ impl Map<'_> {
         if relief.conflicts(site, self.bench(header)) {
             return Err("building requires graded ground".into());
         }
-        let plot = site.setback();
-        let mid = (plot.min + plot.max) * 0.5;
-        if (&mut *self).wet(mid, mid, plot.max - plot.min)? {
-            return Err("building would overlap water".into());
+        // The resident rule: water may not enter the walls' footprint; the
+        // site footings below judge its own race running beside them.
+        let (center, size) = (site.plan.center, site.plan.size);
+        if (&mut *self).wet(center, center, size)? {
+            return Err("site footprint would enter the river".into());
         }
         world.replacement(id, site.plan.clone())?;
         for (other, _, _, path) in self.nav.paths() {
@@ -427,6 +430,24 @@ fn prepare_layout(
     let old = store.plots.insert(id.clone(), plot);
     sim.pages.retain(|p| p.key != key);
     let mut result = prepare_edit(stage, action, prepared, sim, store);
+    // The streamed ground stays as baked: say so when the edit leaves a
+    // wheel that runs on a race with no water to turn it, as built.
+    if matches!(result, Ok(Update::Site { .. })) {
+        match sim.stands_still(store, key, revision, &id) {
+            Err(e) => result = Err(e.to_string()),
+            Ok(still) => {
+                if let Ok(Update::Site { dry, .. }) = &mut result {
+                    *dry = still.then(|| {
+                        format!(
+                            "the wheel of {id} stands still: streamed ground stays as \
+                             baked, so no race is dug where it now stands; bake the \
+                             recipe with it to dig one"
+                        )
+                    });
+                }
+            }
+        }
+    }
     if let Ok(Update::Edit {
         report, gate_owner, ..
     }) = &mut result
@@ -665,6 +686,7 @@ fn prepare_edit(
             prepared,
             id: report.id,
             change,
+            dry: None,
         });
     }
     if added && report.stranded.is_empty() {

@@ -15,8 +15,8 @@ mod support;
 mod watermill;
 use crate::{Finish, Landmark, Part, Site, kit::parts::PartId};
 pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
-use glam::{DVec2, DVec3, Vec3};
-pub(crate) use house::{FLOOR, wing_clears};
+use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
+pub(crate) use house::{FLOOR, wing_clears, wing_room};
 pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};
 use std::ops::Range;
@@ -405,6 +405,25 @@ impl Model {
 
     pub(crate) fn footprint(pieces: impl Iterator<Item = Shape>) -> [DVec3; 2] {
         Self::extent(pieces)
+    }
+
+    /// The extent of every piece that reaches out of the plan `skin`,
+    /// leaving out the sections in `skip`.
+    pub(crate) fn outside(
+        &self,
+        skin: crate::spatial::Bounds,
+        skip: &[Part],
+    ) -> impl Iterator<Item = [DVec3; 2]> {
+        let skipped: Vec<_> = (self.sections.iter())
+            .filter(|s| skip.contains(&s.part))
+            .map(|s| s.range.clone())
+            .collect();
+        (self.pieces.iter().enumerate())
+            .filter(move |(i, _)| !skipped.iter().any(|r| r.contains(i)))
+            .map(|(_, &(shape, _))| Self::footprint(std::iter::once(shape)))
+            .filter(move |[lo, hi]| {
+                !(lo.xz().cmpge(skin.min).all() && hi.xz().cmple(skin.max).all())
+            })
     }
 
     // Include roof overhangs, open leaves and attachments outside

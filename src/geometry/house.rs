@@ -16,7 +16,7 @@ const UP: Vec3 = Vec3::Y;
 
 mod wing;
 use wing::WingFrame;
-pub(crate) use wing::wing_clears;
+pub(crate) use wing::{wing_clears, wing_room};
 
 // Assemble the kit locally, then translate the whole model once. Share
 // the coarsest f32 spacing anywhere on the parcel, including its trim.
@@ -118,25 +118,30 @@ impl Site {
             .is_some_and(|c| c.archetype == crate::Archetype::Watermill)
     }
 
-    // Outward normal and local jamb centre of the paired opening. Shared
-    // by assembly and the renderer; the leaves do not move this plane.
+    // Outward normal and jamb centre of the paired opening, relative to
+    // the parcel's centre. It stands in the body's front wall. Shared by
+    // assembly and the renderer; the leaves do not move this plane.
     pub(crate) fn jamb(&self) -> (Vec3, Vec3) {
+        let body = self.body();
         let (front, depth) = match self.door.unwrap() {
-            Side::North => (-Vec3::Z, self.size.y),
-            Side::South => (Vec3::Z, self.size.y),
-            Side::East => (Vec3::X, self.size.x),
-            Side::West => (-Vec3::X, self.size.x),
+            Side::North => (-Vec3::Z, body.size.y),
+            Side::South => (Vec3::Z, body.size.y),
+            Side::East => (Vec3::X, body.size.x),
+            Side::West => (-Vec3::X, body.size.x),
         };
+        let shift = body.center - self.center;
         (
             front,
-            Grid::for_site(self).snap(front * (depth as f32 * 0.5 - THICKNESS * 0.5)),
+            ground(shift, 0.)
+                + Grid::for_site(&body).snap(front * (depth as f32 * 0.5 - THICKNESS * 0.5)),
         )
     }
 }
 
 impl Model {
     pub(super) fn house(&mut self, site: &Site, plaster: Paint, tile: Paint, kit: &BuildingKit) {
-        // A back wing leaves the body the front of the parcel.
+        // The body stands on the parcel less its wings' strips.
+        let joined = site.construction.map(|c| c.wings).unwrap_or_default();
         let body = site.body();
         let site = &*body;
         let fitted = site.construction.is_some();
@@ -161,7 +166,7 @@ impl Model {
         };
         let hearth = (w.min(d) >= 3.).then(|| c - front * (depth * 0.5 - 0.55));
         let wheel_end = site.wheel_end();
-        let wing = WingFrame::new(site, kit, front);
+        let wings = WingFrame::all(site, &joined, kit);
         self.section(Part::Floor, |m| {
             m.block(
                 c + UP * 0.07,
@@ -178,7 +183,7 @@ impl Model {
             if let Some(end) = wheel_end {
                 m.mill_yard(end, width, depth);
             }
-            if let Some(wing) = &wing {
+            for wing in &wings {
                 m.wing_floor(wing, kit);
             }
         });
@@ -230,7 +235,7 @@ impl Model {
             } else if site.loading_bay() {
                 m.loading_canopy(front, width, depth);
             }
-            if let Some(wing) = &wing {
+            for wing in &wings {
                 m.wing_walls(wing, kit, plaster);
             }
         });
@@ -270,8 +275,8 @@ impl Model {
             let frame = body_roof(site, kit, c, front, plaster);
             let rise = frame.rise;
             m.roof(&frame, kit, site.landmark, tile);
-            // The wing's roof lifts with the body's.
-            if let Some(wing) = &wing {
+            // The wings' roofs lift with the body's.
+            for wing in &wings {
                 m.roof(&wing.roof(plaster), kit, None, tile);
             }
             #[cfg(test)]

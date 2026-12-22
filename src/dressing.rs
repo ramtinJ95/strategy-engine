@@ -11,7 +11,6 @@
 //! landing) and every other site. Props are dressing, not sites: nothing
 //! here is saved, picked or routed around, and the same inputs always give
 //! the same yard, however far its doors stand open.
-use crate::geometry::Model;
 use crate::kit::dressing::{DRESSING, Prim};
 use crate::kit::vehicles::VEHICLES;
 use crate::routes::Ribbon;
@@ -165,7 +164,6 @@ fn swing((door, start): (DVec2, DVec2)) -> Bounds {
 /// the tallest prop: a landing, canopy posts, a wheel. Door leaves are
 /// left to [`swing`].
 fn low_parts(site: &PlacedSite, floor: f32) -> Vec<Bounds> {
-    let skin = site.parcel(GAP);
     let floor = f64::from(floor);
     let top = floor
         + DRESSING
@@ -173,23 +171,12 @@ fn low_parts(site: &PlacedSite, floor: f32) -> Vec<Bounds> {
             .values()
             .map(|i| f64::from(i.size[1]))
             .fold(0., f64::max);
-    let leaves: Vec<_> = (site.model.sections.iter())
-        .filter(|s| s.part == crate::Part::Door)
-        .map(|s| s.range.clone())
-        .collect();
-    site.model
-        .pieces
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !leaves.iter().any(|r| r.contains(i)))
-        .filter_map(|(_, &(shape, _))| {
-            let [lo, hi] = Model::footprint(std::iter::once(shape));
-            let rect = Bounds {
-                min: lo.xz(),
-                max: hi.xz(),
-            };
-            let walled = rect.min.cmpge(skin.min).all() && rect.max.cmple(skin.max).all();
-            (!walled && lo.y < top && hi.y > floor + LIFT).then_some(rect)
+    (site.model)
+        .outside(site.parcel(GAP), &[crate::Part::Door])
+        .filter(|[lo, hi]| lo.y < top && hi.y > floor + LIFT)
+        .map(|[lo, hi]| Bounds {
+            min: lo.xz(),
+            max: hi.xz(),
         })
         .collect()
 }
