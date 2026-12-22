@@ -616,18 +616,21 @@ fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Wate
 
 // A small contact-hardening filter in light space. Work in metres: the fitted
 // orthographic map changes scale and aspect with the clock and camera.
-fn shadow_visibility(uv: vec2f, depth: f32, n: vec3f, sun_dir: vec3f) -> f32 {
+fn shadow_visibility(uv: vec2f, z: f32, n: vec3f, sun_dir: vec3f) -> f32 {
+    let rows = transpose(scene.light.columns);
+    let scale = vec2f(length(rows[0].xyz), length(rows[1].xyz));
+    let uv_per_m = 0.5 * scale;
+    let depth_per_m = length(rows[2].xyz);
+    let size = vec2f(textureDimensions(shadow_map));
+    // A shadow texel at a crease can belong to the neighbouring slope,
+    // where the rasterizer's slope bias no longer covers this receiver.
+    let depth = z - min(1. / (uv_per_m.x * size.x), 0.015) * depth_per_m;
     let centre = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, depth);
     let facing = dot(n, sun_dir);
     if facing < 0.1 {
         return centre;
     }
 
-    let rows = transpose(scene.light.columns);
-    let scale = vec2f(length(rows[0].xyz), length(rows[1].xyz));
-    let uv_per_m = 0.5 * scale;
-    let depth_per_m = length(rows[2].xyz);
-    let size = vec2f(textureDimensions(shadow_map));
     // Follow the receiver plane through each tap rather than widening the
     // caster bias (which would separate feet and eaves from their shadows).
     let slope = vec2f(dot(n, rows[0].xyz), -dot(n, rows[1].xyz)) / (scale * facing);
@@ -756,12 +759,7 @@ fn tone_map(rgb: vec3f) -> vec3f {
     let qx = dpdx(s.quad);
     let qy = dpdy(s.quad);
     let p = s.relative;
-    var light = clip(scene.light, p);
-    // A shadow texel at a crease can belong to the neighbouring slope,
-    // where the rasterizer's slope bias no longer covers this receiver.
-    let rows = transpose(scene.light.columns);
-    let texel = 2. / (length(rows[0].xyz) * f32(textureDimensions(shadow_map).x));
-    light.z -= min(texel, 0.015) * length(rows[2].xyz);
+    let light = clip(scene.light, p);
     let uv = light.xy * vec2f(0.5, -0.5) + 0.5;
     let inside = all(uv >= vec2f(0.)) && all(uv <= vec2f(1.)) && light.z >= 0. && light.z <= 1.;
     let key = lighting();
