@@ -5,6 +5,8 @@ mod large;
 mod navigation;
 mod physical;
 mod storage;
+#[cfg(feature = "viewer")]
+pub(crate) use storage::Overview;
 pub(crate) use storage::identity;
 #[cfg(feature = "viewer")]
 pub(crate) mod view;
@@ -37,7 +39,9 @@ use worker::Worker;
 pub(crate) const SIDE: i32 = 48;
 const PREFETCH_LIMIT: f32 = (2 * SIDE - 1) as f32;
 pub(crate) const SURVEY_TILT: f32 = 60.;
-pub(crate) const SURVEY_MAX_SPAN: f32 = 72.;
+/// Views up to this span keep their tilt and fit the two retained rings.
+/// A wider one retains the ground it shows as well.
+pub(crate) const SURVEY_NEAR_SPAN: f32 = 72.;
 type Key = [i32; 2];
 
 fn start(side: i32, [x, z]: Key) -> DVec2 {
@@ -45,7 +49,8 @@ fn start(side: i32, [x, z]: Key) -> DVec2 {
 }
 
 /// The ground a view needs: what it shows and what can shadow it under the
-/// current light, within the two retained rings around the target.
+/// current light, within the two retained rings around the target or, for
+/// a view wider than those, within the ground it shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Area {
     min: DVec2,
@@ -60,17 +65,18 @@ impl Area {
         }
     }
 
-    fn view(camera: Camera, window: &Window, sun: glam::Vec3) -> Result<Self, String> {
-        let (bounds, plot) = (window.bounds, window.plot);
-        let limit = DVec2::splat(f64::from(PREFETCH_LIMIT));
-        // What the eye sees must fit; a long low-sun shadow is cut at the limit.
-        let [lo, hi] = camera.region_reach(bounds, plot, glam::Vec3::Y);
-        if lo.max(hi).as_dvec2().cmpgt(limit).any() {
-            return Err("view exceeds the region prefetch margin".into());
-        }
+    fn view(camera: Camera, window: &Window, sun: glam::Vec3) -> Self {
+        let limit = DVec2::splat(Self::limit(camera, window));
         let at = DVec2::from(camera.target.map(f64::from));
-        let reach = camera.region_reach(bounds, plot, sun);
-        Ok(Self::around(at, reach.map(|r| r.as_dvec2().min(limit))))
+        let reach = camera.region_reach(window.bounds, window.plot, sun);
+        Self::around(at, reach.map(|r| r.as_dvec2().min(limit)))
+    }
+
+    /// How far a view may ask for ground. What the eye sees always fits; a
+    /// long low-sun shadow is cut here.
+    fn limit(camera: Camera, window: &Window) -> f64 {
+        let [lo, hi] = camera.region_reach(window.bounds, window.plot, glam::Vec3::Y);
+        lo.max(hi).max_element().max(PREFETCH_LIMIT).into()
     }
 
     #[cfg(feature = "viewer")]
@@ -873,7 +879,7 @@ pub(crate) struct Cache {
     /// Session lighting. The package stays read only; reopening starts at noon.
     pub(crate) environment: crate::Environment,
     #[cfg(feature = "viewer")]
-    overview: Option<Vec<u8>>,
+    overview: storage::Overview,
     #[cfg(feature = "viewer")]
     reserved_ids: BTreeSet<String>,
     #[cfg(feature = "viewer")]
@@ -964,7 +970,10 @@ impl Cache {
         };
         Ok(Self {
             #[cfg(feature = "viewer")]
-            overview: store.overview().map_err(|e| e.to_string())?,
+            overview: renderer
+                .map(|_| store.overview().map_err(|e| e.to_string()))
+                .transpose()?
+                .unwrap_or_default(),
             #[cfg(feature = "viewer")]
             reserved_ids: store.viewer_ids().map_err(|e| e.to_string())?,
             #[cfg(feature = "viewer")]
@@ -1022,7 +1031,15 @@ impl Cache {
         pins.into_iter().map(|p| self.key(p.into())).collect()
     }
 
-    fn focus(&mut self, at: DVec2, pins: BTreeSet<Key>, area: Area) -> Result<(), String> {
+    /// `ahead` is where a moving view is going: loaded after what it shows
+    /// now, so that a pull back or a glide arrives on loaded ground.
+    fn focus(
+        &mut self,
+        at: DVec2,
+        pins: BTreeSet<Key>,
+        area: Area,
+        ahead: Option<Area>,
+    ) -> Result<(), String> {
         let center = self.key(at)?;
         // Rank actor chunks ahead of the visible centre and its neighbours.
         // A wider lens can also request part of the second ring.
@@ -1031,17 +1048,33 @@ impl Cache {
         wanted.extend(pins.iter().copied());
         let [x, z] = center;
         let edge = 0..self.side / SIDE;
-        let [[left, north], [right, south]] = area.keys(self.side);
+        let ring = |key: &Key| (key[0] - x).abs().max((key[1] - z).abs());
+        // Nearest first, so a view that pulls back widens over loaded ground.
+        let outward = |area: Area| {
+            let [[left, north], [right, south]] = area.keys(self.side);
+            let mut keys: Vec<Key> = (north..=south)
+                .flat_map(|j| (left..=right).map(move |i| [i, j]))
+                .collect();
+            keys.sort_by_key(ring);
+            keys
+        };
         for key in std::iter::once(center)
             .chain((z - 1..=z + 1).flat_map(|j| (x - 1..=x + 1).map(move |i| [i, j])))
-            .chain((north..=south).flat_map(|j| (left..=right).map(move |i| [i, j])))
+            .chain(outward(area))
+            .chain(ahead.map(outward).into_iter().flatten())
         {
             if edge.contains(&key[0]) && edge.contains(&key[1]) && !wanted.contains(&key) {
                 wanted.push(key);
             }
         }
         // Retain the full second ring even when not requested.
-        self.retain(|key| pins.contains(key) || (key[0] - x).abs().max((key[1] - z).abs()) <= 2);
+        let side = self.side;
+        self.retain(|key| {
+            pins.contains(key)
+                || ring(key) <= 2
+                || area.holds(side, *key)
+                || ahead.is_some_and(|a| a.holds(side, *key))
+        });
         self.pins = pins.into_iter().collect();
         self.focus = Some(at);
         self.schedule()
@@ -1441,7 +1474,7 @@ impl Cache {
         next.navigation_enabled = true;
         if let Some(at) = self.focus {
             let pins = self.pins.iter().copied().collect();
-            next.focus(at, pins, Area::around(at, [DVec2::ZERO; 2]))?;
+            next.focus(at, pins, Area::around(at, [DVec2::ZERO; 2]), None)?;
         }
         next.environment = self.environment;
         // What the package file saved, then what this session did.
@@ -1511,7 +1544,12 @@ impl Cache {
                     return Err("at most four actor pins".into());
                 }
                 let at = at.into();
-                self.focus(at, self.pin_keys(pins)?, Area::around(at, [DVec2::ZERO; 2]))?;
+                self.focus(
+                    at,
+                    self.pin_keys(pins)?,
+                    Area::around(at, [DVec2::ZERO; 2]),
+                    None,
+                )?;
             }
             Action::Pump {} => self.pump(renderer.as_deref(), None)?,
             Action::Settle {} => {
@@ -1736,9 +1774,9 @@ impl Cache {
                 frame.prepare(self.environment.sample(false));
                 // A low sun can reach past the focus ring: load what can
                 // shadow this lens before drawing exactly that.
-                let area = Area::view(camera, &self.window, frame.light.direction)?;
+                let area = Area::view(camera, &self.window, frame.light.direction);
                 let pins = self.pins.iter().copied().collect();
-                self.focus(at, pins, area)?;
+                self.focus(at, pins, area, None)?;
                 while !self.settled() {
                     self.worker.stage(None)?;
                     self.pump(Some(&*renderer), None)?;

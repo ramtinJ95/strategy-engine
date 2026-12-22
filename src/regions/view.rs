@@ -158,6 +158,11 @@ pub(crate) struct Live {
     pub error: Option<String>,
 }
 
+fn numbered(id: &str) -> (&str, usize) {
+    let prefix = id.trim_end_matches(|c: char| c.is_ascii_digit());
+    (prefix, id[prefix.len()..].len())
+}
+
 impl AsMut<Cache> for Live {
     fn as_mut(&mut self) -> &mut Cache {
         &mut self.cache
@@ -244,11 +249,29 @@ impl Live {
             .collect();
         // Generated ids are numbered: plot10 must not displace plot2
         // as the second endpoint in the delivery controls.
-        ids.sort_by_key(|id| {
-            let prefix = id.trim_end_matches(|c: char| c.is_ascii_digit());
-            (prefix, id[prefix.len()..].len())
-        });
+        ids.sort_by_key(|id| numbered(id));
         ids.into_iter().map(str::to_owned).collect()
+    }
+
+    /// Every building with a door and where it stands, loaded or not, in
+    /// the order of its numbered names.
+    pub fn buildings(&self) -> impl Iterator<Item = (&str, DVec2)> {
+        let nav = self.cache.worker.navigation.as_deref();
+        let mut all: Vec<_> = (nav.into_iter().flat_map(|nav| &nav.paths))
+            .map(|(id, entry)| (id.as_str(), entry.center))
+            .collect();
+        all.sort_by_key(|(id, _)| numbered(id));
+        all.into_iter()
+    }
+
+    /// Every gate and where it stands, loaded or not.
+    pub fn gates(&self) -> impl Iterator<Item = (&str, DVec2)> {
+        let nav = self.cache.worker.navigation.as_deref();
+        nav.into_iter().flat_map(|nav| {
+            nav.gates
+                .iter()
+                .map(|(id, gate)| (id.as_str(), gate.center))
+        })
     }
 
     pub fn snap(&self, at: DVec2) -> DVec2 {
@@ -1179,10 +1202,28 @@ impl Cache {
         self.side
     }
 
-    pub(crate) fn take_overview(&mut self) -> Option<(usize, Vec<u8>)> {
-        self.overview
-            .take()
-            .map(|pixels| (self.side as usize / super::large::STEP, pixels))
+    /// The whole package's land for the map panel.
+    pub(crate) fn overview(&self) -> &super::Overview {
+        &self.overview
+    }
+
+    /// Whether a view can centre here.
+    pub(crate) fn holds(&self, at: [f32; 2]) -> bool {
+        super::check_point(self.side, glam::Vec2::from(at).as_dvec2()).is_ok()
+    }
+
+    /// Ground height where its region is loaded.
+    pub(crate) fn rest(&self, at: DVec2) -> Option<f32> {
+        Some(self.grid(at).ok()?.1.height(at) as f32)
+    }
+
+    /// Every deck the package's roads carry, once any region is loaded.
+    pub(crate) fn decks(&self) -> &[crate::terrain::Deck] {
+        self.window
+            .residents
+            .values()
+            .next()
+            .map_or(&[], |r| &r.chunk.decks)
     }
 
     pub(crate) fn scene(&self) -> &impl Scene {
@@ -1200,6 +1241,7 @@ impl Cache {
         &mut self,
         renderer: &Renderer,
         mut camera: Camera,
+        ahead: Camera,
         previous: Option<&Status>,
         region_bytes: Option<&mut u64>,
     ) -> Result<(Status, Option<Camera>), String> {
@@ -1208,8 +1250,9 @@ impl Cache {
         // receiver or a low sun can extend the shadow footprint. Trim
         // speculative prefetch, never coverage or the two-ring limit.
         let sun = self.environment.sample(false).light.direction;
-        let area = super::Area::view(camera, &self.window, sun)?;
-        let limit = super::Area::around(at, [DVec2::splat(f64::from(super::PREFETCH_LIMIT)); 2]);
+        let area = super::Area::view(camera, &self.window, sun);
+        let reach = DVec2::splat(super::Area::limit(camera, &self.window));
+        let limit = super::Area::around(at, [reach; 2]);
         let prefetch = area.grow(8.).within(limit);
         let mut pins = self.pin_keys(self.delivery().map_or_else(Vec::new, Traffic::actor_pins))?;
         if let Some(board) = self.delivery().and_then(|t| t.supply.as_ref()) {
@@ -1220,7 +1263,8 @@ impl Cache {
                 pins.insert(nav.paths[&job.process.site].owner);
             }
         }
-        self.focus(at, pins, prefetch)?;
+        let ahead = (ahead != camera).then(|| super::Area::view(ahead, &self.window, sun));
+        self.focus(at, pins, prefetch, ahead)?;
         self.pump(Some(renderer), region_bytes)?;
         let missing: Vec<_> = self.missing().collect();
         let covered = missing.iter().all(|&key| !area.holds(self.side, key));

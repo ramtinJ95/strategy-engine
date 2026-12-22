@@ -178,7 +178,7 @@ impl Survey {
                     .corner_radius(8)
                     .inner_margin(12)
                     .show(ui, |ui| {
-                        ui.set_width(328.);
+                        ui.set_width(super::hud::CARD_WIDTH - 24.);
                         ui.spacing_mut().interact_size.y = 32.;
                         if tool {
                             ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
