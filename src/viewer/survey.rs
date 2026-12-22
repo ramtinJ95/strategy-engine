@@ -485,6 +485,12 @@ impl Survey {
             heading(ui, "VALLEY");
             self.valley_controls(ui);
         }
+        // Last, so it never pushes the overview map out of view while the
+        // supply and valley controls above are in use.
+        if let Some(control) = controls::heatmap_row(ui, self) {
+            self.control(control);
+            ui.ctx().request_repaint();
+        }
         if !active {
             if let Some(error) = &self.live.error {
                 ui.colored_label(GOLD, error);
@@ -502,7 +508,6 @@ impl Survey {
             control = controls::inspector(ui, self, &id);
         }
         control = controls::lower_other_roof(ui, self).or(control);
-        control = controls::heatmap_row(ui, self).or(control);
         if let Some(control) = control {
             self.control(control);
             ui.ctx().request_repaint();
