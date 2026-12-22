@@ -810,6 +810,8 @@ impl Chunk {
 struct Window {
     residents: BTreeMap<Key, Resident>,
     fixed: Vec<Page>,
+    /// Metres along one side of the package's land.
+    side: i32,
     bounds: [f32; 2],
     /// The package's longest plot, which can straddle a region edge.
     plot: f32,
@@ -847,6 +849,9 @@ impl Scene for Window {
     }
     fn height_bounds(&self) -> [f32; 2] {
         self.bounds
+    }
+    fn land(&self) -> f32 {
+        0.5 * self.side as f32
     }
     fn last_upload(&self) -> StaticUpload {
         self.upload
@@ -990,6 +995,7 @@ impl Cache {
                 residents: BTreeMap::new(),
                 fixed,
                 bounds: header.bounds,
+                side: header.recipe.side.into(),
                 plot: header.plot,
                 upload,
                 shown: None,

@@ -94,8 +94,7 @@ impl Survey {
         }
     }
 
-    /// Paint the pins. `subject` is what the
-    /// scene outlines as selected.
+    /// Paint the pins. `subject` is what the scene outlines as selected.
     pub(super) fn pins(&mut self, ui: &Ui, rect: Rect, subject: Rect) {
         let mut pins: Vec<Pin> = Vec::new();
         self.hud.pins.clear();
@@ -156,6 +155,9 @@ impl Survey {
         let hover = ui.input(|i| i.pointer.hover_pos());
         let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
+        // Stems go under every name, so their place is kept from here.
+        let under = p.add(egui::Shape::Noop);
+        let mut stems = Vec::new();
 
         if let Some((at, _, place)) = spots
             .first()
@@ -197,8 +199,8 @@ impl Survey {
             let free = |r: &Rect| !taken.iter().any(|t| t.intersects(r.expand(1.)));
             // A long stem crosses its neighbours, so only few take one.
             let few = selected || place.sign.is_some() || !place.numbered();
-            let stems = &STEMS[..if few { STEMS.len() } else { 1 }];
-            let mut spot = stems.iter().map(|&stem| plate(stem)).find(free);
+            let lengths = &STEMS[..if few { STEMS.len() } else { 1 }];
+            let mut spot = lengths.iter().map(|&stem| plate(stem)).find(free);
             // Without room for its name a place is a dot that gives it up
             // under the pointer.
             if spot.is_none() && over(dot) {
@@ -212,10 +214,10 @@ impl Survey {
             };
             if let Some(plate) = spot {
                 let foot = plate.clamp(at);
-                p.line_segment([at, foot], Stroke::new(1.5, INK));
-                p.circle_filled(at, 2., INK);
-                let under = over(plate);
-                p.rect_filled(plate, 4., if under { super::map::UNDER } else { INK });
+                stems.push(egui::Shape::line_segment([at, foot], Stroke::new(1.5, INK)));
+                stems.push(egui::Shape::circle_filled(at, 2., INK));
+                let fill = if over(plate) { super::map::UNDER } else { INK };
+                p.rect_filled(plate, 4., fill);
                 if selected {
                     p.rect_stroke(
                         plate,
@@ -239,6 +241,7 @@ impl Survey {
             }
             pins.push((hit, format!("{} pin", place.name), self.pick(&place)));
         }
+        p.set(under, egui::Shape::Vec(stems));
         self.hud.pins = pins;
     }
 }

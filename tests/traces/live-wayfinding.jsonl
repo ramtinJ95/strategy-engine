@@ -39,3 +39,17 @@
 {"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click","label":"Store pin"}
+{"op":"click","label":"Map"}
+{"op":"scroll","at":[1040,350],"delta":-300}
+{"op":"click","label":"Go to Bridge"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Store arrow"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"H"}
+{"op":"pointer","at":[580,370],"action":"click"}
+{"op":"capture"}
+{"op":"key","key":"Escape"}
+{"op":"capture"}
