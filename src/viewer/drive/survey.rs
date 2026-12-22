@@ -724,14 +724,19 @@ fn live_bakery_turns_to_a_slanted_lane_and_still_bakes_and_sends_bread() {
         shot += 1;
         let roads = f.view.roads.unwrap();
         let turned = roads.last_refit.as_ref().map(|fit| fit.turn);
+        let ghost = roads.preview.as_ref().and_then(|p| p.plan.as_ref());
         match shot {
-            1 => {
-                let plan = roads.preview.as_ref().unwrap().plan.as_ref();
-                assert_eq!(plan.unwrap().turn, 15.);
-            }
+            1 => assert_eq!(ghost.unwrap().turn, 15.),
             // The west door looks across the lane, 28.6 degrees off the grid.
             2 => assert_eq!(turned, Some(28.6 - 90.)),
+            // Over the lane the door turns round to face it again, and
+            // the player can turn the building back to the grid.
             3 => {
+                assert_eq!(ghost.unwrap().turn, 28.6 + 90.);
+                assert!(roads.preview.as_ref().unwrap().refusal.is_none());
+            }
+            4 => assert_eq!(ghost.unwrap().turn, 0.),
+            5 => {
                 let board = f.traffic.unwrap().supply.as_ref().unwrap();
                 for good in ["flour", "bread"] {
                     let order = board.requests.iter().find(|r| r.demand.good == good);
@@ -741,7 +746,7 @@ fn live_bakery_turns_to_a_slanted_lane_and_still_bakes_and_sends_bread() {
             _ => assert_eq!(roads.undone.as_deref(), Some("plot3")),
         }
     }
-    assert_eq!(shot, 4);
+    assert_eq!(shot, 6);
 }
 
 #[test]

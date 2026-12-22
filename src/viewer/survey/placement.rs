@@ -158,10 +158,11 @@ impl Survey {
     fn begin_move(&mut self, id: String, offset: glam::DVec2) {
         if self.can_move(&id) {
             self.live.clear_feedback();
-            let square = self.live.cache.loaded_site(&id).is_some_and(|site| {
-                self.live.cache.squared(site.center, site.turn) == Some(site.turn)
+            self.live.roads.tool = Some(SiteTool::Move {
+                id,
+                offset,
+                square: true,
             });
-            self.live.roads.tool = Some(SiteTool::Move { id, offset, square });
         }
     }
 
@@ -792,17 +793,15 @@ impl Survey {
                 _ => None,
             })
             .unwrap_or_default();
-        // A new building with no door named faces its street by itself.
-        let street = match roads.tool.as_ref() {
-            Some(SiteTool::Place { square: true, .. }) => door.map(|_| 0.),
+        match roads.tool.as_ref() {
+            // A new building with no door named faces its street by itself.
+            Some(SiteTool::Place { square: true, .. }) if door.is_some() => {
+                turn = self.live.cache.squared(center.into());
+            }
             Some(SiteTool::Move {
                 square: true, id, ..
-            }) => self.live.cache.loaded_site(id).map(|site| site.turn),
-            _ => None,
-        };
-        if let Some(stands) = street {
-            let squared = self.live.cache.squared(center.into(), stands);
-            turn = squared.filter(|&turn| turn != stands);
+            }) => turn = self.live.cache.restood(id, center.into()),
+            _ => {}
         }
         let mut edit = match roads.tool.as_ref().expect("active placement") {
             SiteTool::Place { id, role, .. } => SiteEdit::PlaceSite {
@@ -838,9 +837,7 @@ impl Survey {
                 SiteEdit::PlaceSite { door, turn, .. } | SiteEdit::MoveSite { door, turn, .. } => {
                     let (to, angle) = rotate.from(side, stands);
                     *door = Some(to);
-                    if turn.is_some() || angle != 0. {
-                        *turn = Some(angle);
-                    }
+                    *turn = Some(angle);
                 }
                 _ => unreachable!(),
             }

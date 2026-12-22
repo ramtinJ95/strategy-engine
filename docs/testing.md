@@ -758,7 +758,8 @@ without one to face the road:
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-turned.jsonl > target/live-turned.jsonl
 jq -se '[.[] | select(.png_base64)] | .[1].roads.last_refit.turn == -61.4 and
-  ([.[2].traffic.supply.requests[] | select(.to == "plot3").delivered] == [2])' target/live-turned.jsonl
+  .[2].roads.preview.plan.turn == 118.6 and .[3].roads.preview.edit.turn == 0 and
+  ([.[4].traffic.supply.requests[] | select(.to == "plot3").delivered] == [2])' target/live-turned.jsonl
 ```
 
 The centre and site ID stay fixed. Width and depth are X and Z in metres

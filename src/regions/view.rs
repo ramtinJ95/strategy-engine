@@ -45,7 +45,7 @@ pub(crate) enum SiteTool {
     Move {
         id: String,
         offset: DVec2,
-        /// It stood square to its street, so it will to the next one.
+        /// Stand to the next street as to its own, until the player turns it.
         square: bool,
     },
     /// The placed points of a wall line: an end, then its tower.
@@ -1244,9 +1244,16 @@ impl Cache {
             .map(|s| s.model.as_ref())
     }
 
-    /// The turn nearest to `turn` that lines up with the street by `at`.
-    pub(crate) fn squared(&self, at: DVec2, turn: f64) -> Option<f64> {
-        self.worker.navigation().ok()?.squared(at, turn)
+    /// The turn that lines a new building up with the street by `at`.
+    pub(crate) fn squared(&self, at: DVec2) -> Option<f64> {
+        self.worker.navigation().ok()?.squared(at)
+    }
+
+    /// The turn that keeps a loaded building to the street by `at` as it
+    /// stands to its own.
+    pub(crate) fn restood(&self, id: &str, at: DVec2) -> Option<f64> {
+        let nav = self.worker.navigation().ok()?;
+        nav.restood(self.loaded_site(id)?, at)
     }
 
     /// The turn that faces a loaded building's door to its nearest road.

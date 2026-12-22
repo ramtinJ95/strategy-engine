@@ -1175,12 +1175,26 @@ impl Navigation {
             .map(|(along, to)| (within(along.to_angle().to_degrees(), 90.), to))
     }
 
-    /// The turn nearest to `turn` that stands square to the street a door
-    /// at `at` can reach, if there is one.
-    pub(in crate::regions) fn squared(&self, at: DVec2, turn: f64) -> Option<f64> {
+    /// The street a door at `at` can reach, if there is one.
+    fn within_reach(&self, at: DVec2) -> Option<(f64, DVec2)> {
         const REACH: f64 = 16.;
-        let (street, _) = self.street(at).filter(|(_, to)| to.length() <= REACH)?;
-        Some(within(turn + within(street - turn, 90.), 360.))
+        self.street(at).filter(|(_, to)| to.length() <= REACH)
+    }
+
+    /// The least turn from the grid that stands square to the street by
+    /// `at`, if there is one.
+    pub(in crate::regions) fn squared(&self, at: DVec2) -> Option<f64> {
+        Some(self.within_reach(at)?.0)
+    }
+
+    /// The turn at which a building moved to `at` stands to the street
+    /// there as it stands to its own: a door that faces the road still
+    /// does. None if it stands askew, or either place has no street by it.
+    pub(in crate::regions) fn restood(&self, site: &crate::Site, at: DVec2) -> Option<f64> {
+        self.within_reach(site.center).and(self.within_reach(at))?;
+        let door = site.door?;
+        let off = within(site.turn - self.facing(site.center, door)?, 360.);
+        (off % 90. == 0.).then_some(within(self.facing(at, door)? + off, 360.))
     }
 
     /// The turn that brings a building's door round to the road nearest
