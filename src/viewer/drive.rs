@@ -1780,7 +1780,10 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 let reopened = &plan.session.world;
                 let relief = reopened.relief.as_ref().unwrap().plan;
                 assert_eq!((relief.seed, relief.peak), (111, 13.));
-                assert_eq!(reopened.hydrology.unwrap().runoff_mm_day, 25);
+                assert_eq!(
+                    reopened.hydrology.unwrap().water,
+                    crate::WaterInput::Runoff(25)
+                );
                 assert_eq!(reopened.hydrology, world.hydrology);
                 assert_eq!(reopened.cover_ids().count(), 240 + 64);
                 assert_eq!(release, 1600);

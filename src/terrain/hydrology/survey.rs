@@ -10,7 +10,7 @@ fn plan(at: [i32; 2], release_lps: u32, runoff_mm_day: u16) -> Hydrology {
             at,
             release_lps,
         },
-        runoff_mm_day,
+        water: super::WaterInput::Runoff(runoff_mm_day),
     }
 }
 
@@ -1033,6 +1033,7 @@ fn benchmark_spills() {
             seed,
             half_pass: 10,
             peak: 14.,
+            age: 0.,
         };
         let land = relief.bake().unwrap();
         let height = lattice_height(&land);
