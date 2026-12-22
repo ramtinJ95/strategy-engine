@@ -1,5 +1,5 @@
 use super::*;
-use egui::{Context, Event, Modifiers, RawInput};
+use egui::{Context, Event, Modifiers, Pos2, RawInput};
 
 // Simulate a 2x display with an inspector to the left of the scene.
 // Exercise egui's response + coordinate mapping, not just Editor methods.

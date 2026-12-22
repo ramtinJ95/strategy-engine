@@ -8,8 +8,9 @@ use super::{
     egui,
 };
 use crate::viewer::{
-    hud::{self, ACCENT, CANCEL, CLOCK, HOME, INTERFACE, MARGIN, VIEW},
+    hud::{self, ACCENT, CANCEL, CLOCK, HOME, INTERFACE, MARGIN, SCENES, VIEW},
     recording::Recorder,
+    scenes::{BuiltinScene, Scenes},
 };
 
 use controls::{Control, Drawer};
@@ -314,8 +315,8 @@ impl Survey {
         ui: &mut Ui,
         recording: &mut Recorder,
         profiler: &mut crate::viewer::Profiler,
-        terrace: bool,
-    ) -> bool {
+        scenes: Option<&Scenes>,
+    ) -> Option<BuiltinScene> {
         let debug = profiler.enabled();
         hud::style(ui);
         self.navigation.wheel.begin(ui.ctx());
@@ -337,7 +338,7 @@ impl Survey {
             if keys && !self.busy() && !self.live.committing() {
                 self.playback.clock_keys(ui, &mut self.live, recording);
             }
-            return false;
+            return None;
         }
         if first {
             crate::viewer::controls::keys(ui, self);
@@ -375,7 +376,7 @@ impl Survey {
             });
         });
         strip(egui::Panel::bottom("build dock"), ui, 72., |ui| {
-            if !self.live.roads.lines.is_empty() {
+            if !self.live.roads.lines.is_empty() || self.live.locked.is_some() {
                 ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
                     self.build_bar(ui)
                 });
@@ -387,7 +388,11 @@ impl Survey {
                 for (drawer, name) in [
                     (Drawer::Overlays, "Overlays".to_owned()),
                     (Drawer::View, VIEW.label("View")),
-                    (Drawer::Scenario, "Scenario".to_owned()),
+                    // Nothing is delivered between kits.
+                    match self.kits.is_empty() {
+                        true => (Drawer::Scenario, "Scenario".to_owned()),
+                        false => (Drawer::Scenes, SCENES.label("Scenes")),
+                    },
                 ] {
                     if ui
                         .add_enabled(
@@ -442,7 +447,7 @@ impl Survey {
             );
             self.hud.panels.push(panel);
         }
-        let mut switch = false;
+        let mut switch = None;
         if let Some(drawer) = self.hud.drawer {
             let (at, pivot) = match drawer {
                 Drawer::Clock => (rect.center_top(), egui::Align2::CENTER_TOP),
@@ -471,13 +476,15 @@ impl Survey {
                         }
                     }
                     Drawer::View => {
-                        if terrace
+                        if scenes.is_some()
                             && ui
-                                .add_enabled(self.ready(), egui::Button::new("Terrace"))
+                                .button(SCENES.label("Scenes"))
+                                .on_hover_text("The Terrace and every kit side by side")
                                 .clicked()
                         {
-                            switch = true;
-                            self.hud.drawer = None;
+                            self.toggle(Drawer::Scenes);
+                            // This drawer is drawn already; show the next.
+                            ui.ctx().request_discard("scenes replace the view drawer");
                         }
                         if ui
                             .add(egui::Button::new(hud::STATS.label("Developer")).selected(debug))
@@ -514,6 +521,13 @@ impl Survey {
                         }
                         Self::camera_help(ui);
                     }
+                    Drawer::Scenes => {
+                        ui.heading("Scenes");
+                        switch = scenes.and_then(|s| s.menu(ui, self.ready()));
+                        if let Some(error) = &self.live.error {
+                            ui.colored_label(GOLD, error);
+                        }
+                    }
                     Drawer::Overlays => {
                         ui.heading("Overlays");
                         for (id, name) in std::iter::once((None, "None")).chain(
@@ -547,6 +561,29 @@ impl Survey {
         }
         switch
     }
+}
+
+/// The live view's frame with only a menu in it, while the scene that owns
+/// the controls is parked.
+pub(in crate::viewer) fn waiting<T>(ui: &mut Ui, menu: impl FnOnce(&mut Ui) -> T) -> Option<T> {
+    hud::style(ui);
+    strip(egui::Panel::top("status"), ui, 66., |_| {});
+    strip(egui::Panel::bottom("build dock"), ui, 72., |_| {});
+    let rect = ui.available_rect_before_wrap().shrink(MARGIN);
+    let mut out = None;
+    popup(
+        ui,
+        Drawer::Scenes,
+        rect.right_bottom(),
+        egui::Align2::RIGHT_BOTTOM,
+        288.,
+        rect.height(),
+        |ui| {
+            ui.heading("Scenes");
+            out = Some(menu(ui));
+        },
+    );
+    out
 }
 
 fn popup(

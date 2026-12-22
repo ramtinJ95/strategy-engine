@@ -199,6 +199,9 @@ pub(crate) struct Live {
     /// What just happened to the whole session, until the next edit.
     pub note: Option<String>,
     pub error: Option<String>,
+    /// Why nothing here may be edited, in a player's words. Only the light
+    /// changes then.
+    pub locked: Option<&'static str>,
 }
 
 fn numbered(id: &str) -> (&str, usize) {
@@ -241,6 +244,7 @@ impl Live {
             after_check: None,
             publish_road: false,
             displayed_layout: 0,
+            locked: None,
             entrances_changed: false,
             removed: Vec::new(),
             last_vacated: false,
@@ -877,6 +881,9 @@ impl Live {
         // Light never waits for a route check: it changes no page or trial.
         if let Action::SetTime { .. } = action {
             return self.cache.execute(action, None).map(|_| ());
+        }
+        if let Some(why) = self.locked {
+            return Err(why.into());
         }
         if self.preparing()
             && !(self.roads.checking

@@ -68,6 +68,16 @@ fn drag_point(world: &World, site: &Site, camera: Camera, pixel: Vec2) -> Option
 }
 
 impl super::controls::Stage for Editor {
+    fn drawer(&self) -> Option<super::Drawer> {
+        self.drawer
+    }
+    fn set_drawer(&mut self, panel: Option<super::Drawer>) -> Result<(), String> {
+        if !matches!(panel, None | Some(super::Drawer::Scenes)) {
+            return Err("this drawer requires the live valley".into());
+        }
+        self.drawer = panel;
+        Ok(())
+    }
     fn environment(&self) -> crate::Environment {
         self.session.world.environment
     }
@@ -150,6 +160,8 @@ pub(super) struct Editor {
     pub wall_kit: crate::barrier::KitName,
     /// The laid line the next click fits an opening into.
     pub opening: Option<String>,
+    /// The drawer open in the sidebar: the Scenes menu or none.
+    pub drawer: Option<super::Drawer>,
     pub valley: Option<super::valley::Valley>,
     pub road_draft: Option<Vec<[f64; 2]>>,
     /// The crossing kit that carries the drafted road over water, if any.
@@ -282,6 +294,7 @@ impl Editor {
             wall_gates: true,
             wall_kit: Default::default(),
             opening: None,
+            drawer: None,
             valley: super::valley::Valley::new(&session.world),
             session,
             selected: None,
