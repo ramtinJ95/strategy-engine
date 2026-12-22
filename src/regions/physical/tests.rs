@@ -169,17 +169,17 @@ fn canopy_feet_on_a_slope_reach_the_ground_beside_the_stairs() {
         .execute(Action::PlaceSite {
             id: "site1".into(),
             role: crate::Archetype::Store,
-            center: [137., 13.],
-            door: Some(crate::Side::North),
+            center: [112., -48.],
+            door: Some(crate::Side::East),
         })
         .unwrap();
     // Above the grass but below the shoes: until the foundation followed
     // the assembled kit, a probe could pass under both posts here.
-    for x in [135.1, 138.9] {
+    for z in [-49.9, -46.1] {
         let Reading::Sweep { impacts } = probe(
             &mut stream,
             json!({
-                "kind":"sweep", "from":[x,0.44,9.42], "to":[x,0.55,9.42], "size":[0.1,0.1,0.1]
+                "kind":"sweep", "from":[115.58,0.44,z], "to":[115.58,0.55,z], "size":[0.1,0.1,0.1]
             }),
         ) else {
             unreachable!()
