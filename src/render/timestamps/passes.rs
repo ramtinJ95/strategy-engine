@@ -46,7 +46,8 @@ pub(crate) enum Passes {
 pub(crate) struct Clock {
     period: f64,
     /// Room for one pair per pass, so every pass a frame encodes is timed.
-    buffers: [Buffers; SLOTS],
+    /// Made when timing first starts, so an untimed renderer holds none.
+    buffers: Option<[Buffers; SLOTS]>,
     /// Each slot's frame: its number, and the passes it wrote in query order.
     frames: [(u64, Vec<ScenePass>); SLOTS],
     /// The slot this frame writes, if timing is on and the ring had one free.
@@ -91,10 +92,9 @@ impl Passes {
         if !device.features().contains(FEATURE) {
             return Self::Unsupported;
         }
-        let pairs = ScenePass::ALL.len() as u32;
         Self::Measured(Box::new(Clock {
             period: f64::from(queue.get_timestamp_period()),
-            buffers: std::array::from_fn(|_| Buffers::with_pairs(device, pairs)),
+            buffers: None,
             frames: Default::default(),
             current: None,
             ring: Ring::default(),
@@ -148,11 +148,14 @@ impl Passes {
         };
         let Clock {
             period,
-            buffers,
+            buffers: Some(buffers),
             frames,
             ring,
             ..
-        } = &mut **clock;
+        } = &mut **clock
+        else {
+            return false;
+        };
         let mut resolved = false;
         let mut ready = Vec::new();
         ring.collect(
@@ -183,7 +186,7 @@ impl Passes {
     }
 
     /// Arm a slot for the frame `encoder` records, if timing is on.
-    pub(crate) fn arm(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    pub(crate) fn arm(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
         let Self::Measured(clock) = self else {
             return;
         };
@@ -191,6 +194,9 @@ impl Passes {
         if !(clock.always || clock.shown) {
             return;
         }
+        clock
+            .buffers
+            .get_or_insert_with(|| Buffers::ring(device, ScenePass::ALL.len() as u32));
         if let (_, Some((i, signal))) = clock.ring.arm(None) {
             encoder.on_submitted_work_done(move || signal.written());
             clock.armed += 1;
@@ -214,13 +220,9 @@ impl Passes {
             !written.contains(&pass),
             "{pass:?} encoded twice in a frame"
         );
-        let index = written.len() as u32;
+        let pair = written.len() as u32;
         written.push(pass);
-        Some(wgpu::RenderPassTimestampWrites {
-            query_set: &clock.buffers[i].queries,
-            beginning_of_pass_write_index: Some(2 * index),
-            end_of_pass_write_index: Some(2 * index + 1),
-        })
+        Some(clock.buffers.as_ref()?[i].writes(pair))
     }
 
     pub(crate) fn report(&self) -> GpuPasses {

@@ -49,18 +49,23 @@ pub struct Sampler {
 }
 
 struct Buffers {
+    /// Shared by every slot of a ring; this slot's stamps start at `first`.
     queries: wgpu::QuerySet,
+    first: u32,
     resolve: wgpu::Buffer,
     read: wgpu::Buffer,
 }
 
 impl Buffers {
-    fn new(device: &wgpu::Device) -> Self {
-        Self::with_pairs(device, 1)
-    }
-
-    /// Room for `pairs` start and end stamps.
-    fn with_pairs(device: &wgpu::Device, pairs: u32) -> Self {
+    /// Every slot of a ring, each with room for `pairs` start and end
+    /// stamps. They share one query set: Metal backs each with a counter
+    /// sample buffer, and a process may hold only a few at once.
+    fn ring(device: &wgpu::Device, pairs: u32) -> [Self; SLOTS] {
+        let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("GPU probe"),
+            ty: wgpu::QueryType::Timestamp,
+            count: 2 * pairs * SLOTS as u32,
+        });
         let buffer = |usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("GPU probe"),
@@ -69,14 +74,20 @@ impl Buffers {
                 mapped_at_creation: false,
             })
         };
-        Self {
-            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("GPU probe"),
-                ty: wgpu::QueryType::Timestamp,
-                count: 2 * pairs,
-            }),
+        std::array::from_fn(|i| Self {
+            queries: queries.clone(),
+            first: 2 * pairs * i as u32,
             resolve: buffer(Usage::QUERY_RESOLVE | Usage::COPY_SRC),
             read: buffer(Usage::MAP_READ | Usage::COPY_DST),
+        })
+    }
+
+    /// Stamps around one pass, as the `pair`th of this slot.
+    fn writes(&self, pair: u32) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.queries,
+            beginning_of_pass_write_index: Some(self.first + 2 * pair),
+            end_of_pass_write_index: Some(self.first + 2 * pair + 1),
         }
     }
 
@@ -87,7 +98,12 @@ impl Buffers {
     /// Resolve only the pairs written, then map them for reading.
     fn resolve_pairs(&self, encoder: &mut wgpu::CommandEncoder, signal: Signal, pairs: u32) {
         if pairs != 0 {
-            encoder.resolve_query_set(&self.queries, 0..2 * pairs, &self.resolve, 0);
+            encoder.resolve_query_set(
+                &self.queries,
+                self.first..self.first + 2 * pairs,
+                &self.resolve,
+                0,
+            );
             let bytes = BYTES * u64::from(pairs);
             encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, bytes);
         }
@@ -156,7 +172,7 @@ impl Probes {
         let probes = Self::inactive(enabled, renderer.device.features()).unwrap_or_else(|| {
             Self::Enabled(Box::new(Sampler {
                 period: f64::from(renderer.queue.get_timestamp_period()),
-                buffers: std::array::from_fn(|_| Buffers::new(&renderer.device)),
+                buffers: Buffers::ring(&renderer.device, 1),
                 ring: Ring::default(),
             }))
         });
@@ -197,11 +213,7 @@ impl Probes {
         );
         let writes = slot.map(|(i, signal)| {
             encoder.on_submitted_work_done(move || signal.written());
-            wgpu::RenderPassTimestampWrites {
-                query_set: &s.buffers[i].queries,
-                beginning_of_pass_write_index: Some(0),
-                end_of_pass_write_index: Some(1),
-            }
+            s.buffers[i].writes(0)
         });
         (writes, Some(status))
     }

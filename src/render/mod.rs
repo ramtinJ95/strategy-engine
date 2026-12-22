@@ -1150,7 +1150,7 @@ impl Renderer {
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.passes.collect(&self.device, &mut encoder);
-        self.passes.arm(&mut encoder);
+        self.passes.arm(&self.device, &mut encoder);
         // Water is drawn in its own pass after every solid surface, so the
         // solid pass keeps its samples for it and the water pass resolves.
         // Only when some water can be in view; otherwise it is culled anyway.
