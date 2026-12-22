@@ -67,7 +67,7 @@ fn profile_uploads_separate_initial_geometry_and_cached_ui() {
     // layout changes and egui upgrades.
     for (scene, initial, ui) in [
         // Fitted openings, chimneys and yard props upload one part instance each.
-        ("town", 3_982_160, 93_608), // 88+233976+3748096; 3066 vertices, 9093 indices
+        ("town", 3_982_512, 93_608), // 88+234328+3748096; 3066 vertices, 9093 indices
         ("supply", 188_088, 77_564), // 7032+17000+164056; 2512 vertices, 6780 indices
     ] {
         let mut d = driver(Path::new(&format!("scenes/{scene}.jsonl")));
