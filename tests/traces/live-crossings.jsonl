@@ -1,0 +1,51 @@
+{"op":"settle"}
+{"op":"click_map","at":[131,-60]}
+{"op":"settle"}
+{"op":"key","key":"Q","hold":140}
+{"op":"settle"}
+{"op":"wait_for","until":{"state":"hauling_on","agent":2,"road":"bridge"},"max_frames":3600}
+{"op":"wait_for","until":{"state":"on_deck","agent":2},"max_frames":900}
+{"op":"capture"}
+{"op":"key","key":"P"}
+{"op":"click","label":"Draw road"}
+{"op":"click","label":"Stone arch"}
+{"op":"world_pointer","at":[136,-45],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[127,-45],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[127,-72],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"Escape"}
+{"op":"settle"}
+{"op":"click","label":"Draw road"}
+{"op":"click","label":"Timber bridge"}
+{"op":"world_pointer","at":[136,-45],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[136,-55],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"world_pointer","at":[136,-66],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"world_pointer","at":[136,-66],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[127,-72],"action":"click"}
+{"op":"settle"}
+{"op":"key","key":"Enter"}
+{"op":"settle"}
+{"op":"click_map","at":[131,-60]}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"P"}
+{"op":"wait_for","until":{"state":"hauling_on","agent":4,"road":"road1"},"max_frames":3600}
+{"op":"wait_for","until":{"state":"on_deck","agent":4},"max_frames":900}
+{"op":"key","key":"P"}
+{"op":"key","key":"Ctrl+Z"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"P"}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
+{"op":"key","key":"Ctrl+Z"}
+{"op":"settle"}
+{"op":"capture"}

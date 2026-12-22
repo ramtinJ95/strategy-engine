@@ -42,7 +42,8 @@ impl Canonical for Recipe {
         if let Some(bridge) = crossing {
             "crossing.v1".feed(out);
             bridge.plot.feed(out);
-            bridge.kit.feed(out);
+            // No kit is named so: the settlement chose.
+            bridge.kit.unwrap_or("").feed(out);
         }
         // Keep the original identity for recipes without a curtain.
         if !walls.is_empty() {

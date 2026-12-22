@@ -507,6 +507,26 @@ jq -se '[.[] | select(.png_base64)] | length == 3 and
   .[1].world.roads.cart1.deck.kit == "timber"' target/crossing-deck.jsonl
 ```
 
+On **Live valley**, choose **Draw road** and what carries it **Over
+water**: **Best fit**, **Stone arch** or **Timber bridge**. The pointer
+shows the deck and its length, or why the banks refuse it. In JSONL the
+same choice is `"deck":{}` or `"deck":{"kit":"timber"}` on `road` and
+`preview_road`. A bridge cannot stand in another one: join the standing
+bridge's road past either end instead. In the trace flour crosses the
+default stone arch, a road traced over that arch is refused, a timber
+bridge is drawn beside it over the seam at z = -48, bread comes back over
+the timber, and undo waits for its carrier to step off:
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-crossings.jsonl > target/live-crossings.jsonl
+jq -se '[.[] | select(.png_base64)] | length == 7 and
+  (.[1].roads.road_preview.refusal | contains("in the deck of road bridge")) and
+  .[3].roads.road_preview.crossing.kit == "timber" and
+  .[4].roads.lines.road1.deck.kit == "timber" and
+  (.[5].editor_error | contains("to clear the crossing")) and
+  .[6].roads.undone == "road1"' target/live-crossings.jsonl
+```
+
 #### Carry a footway down a bank
 
 The `steps` kit in the same file lays a flight wherever the road's ground is
@@ -779,11 +799,13 @@ echo '{"op":"forecast","route":{"between":{"from":"plot1","to":"plot2"}},"speed"
 ```
 
 The default [recipe](../scenes/river.jsonl) sends plot 3 to the far bank
-with `"crossing":{"plot":3,"kit":"timber"}`. This requires a riverside
-street, a dry landing and a calm crossing within the kit's span, seat
-and grade limits. The approach may cross a region seam; the entire deck
-must fit in one region. If no crossing fits, the town stays on one
-bank, or on the dry pass if no bank fits. On Live valley a new land
+with `"crossing":{"plot":3}`. This requires a riverside street, a dry
+landing and a calm crossing within the kit's span, seat and grade
+limits. It takes the highest ranked kit in `assets/crossings.json` that
+fits the river and its banks: a stone arch, else a timber deck.
+`"kit":"timber"` asks for one by name.
+Road and deck may both cross region seams. If no crossing fits, the town
+stays on one bank, or on the dry pass if no bank fits. On Live valley a new land
 seed refits the town and the panel reports a missing bridge. Other
 terrain edits keep the town in place and cannot drain a built bridge.
 

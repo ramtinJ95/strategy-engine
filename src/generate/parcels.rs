@@ -261,8 +261,6 @@ impl Layout {
         let relief = trial.world.relief.as_mut().unwrap();
         relief.grade(self.bench).is_ok()
             && (self.approach(recipe).into_iter()).all(|road| trial.execute(road).is_ok())
-            && (trial.world.relief.iter().flat_map(|f| f.decks.iter()))
-                .all(|d| crate::regions::contains_deck(recipe.side.into(), d))
     }
 }
 

@@ -149,7 +149,8 @@ fn a_baked_deck_carries_streamed_walkers_like_the_resident_deck() {
     let mid = (a + b) * 0.5;
     let water = r.world.water(mid).surface_elevation.unwrap();
     let side = i32::from(field.plan.side);
-    assert_eq!(owner(side, a), owner(side, b), "{a}..{b}");
+    // One deck, two regions: each draws and answers for its own part.
+    assert_ne!(owner(side, a), owner(side, b), "{a}..{b}");
     // Split a leg above water: even there both walks must keep their feet
     // on the boards, not return to the bed between segments.
     let walk = json!({"points":[a,mid,b]});
