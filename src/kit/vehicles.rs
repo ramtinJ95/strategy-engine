@@ -25,6 +25,9 @@ pub(crate) struct Vehicle {
     /// the same way.
     #[serde(skip)]
     pub radius: f64,
+    /// Farthest any vertex reaches across the axle, measured the same way.
+    #[serde(skip)]
+    pub half_width: f64,
 }
 
 /// Loads are packed in rows and layers on the bed, never past its edges.
@@ -66,7 +69,7 @@ impl Vehicles {
                     return Err(format!("{name} shares its road kind with another vehicle"));
                 }
                 roads.push(v.road);
-                (v.reach, v.radius) = crate::render::measure_vehicle(&name, &v)?;
+                (v.reach, v.radius, v.half_width) = crate::render::measure_vehicle(&name, &v)?;
                 Ok((name, v))
             })
             .collect::<Result<_, String>>()?;
