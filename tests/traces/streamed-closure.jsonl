@@ -1,8 +1,7 @@
 {"op":"settle"}
 {"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":80}
-{"op":"click","label":"View  F8"}
-{"op":"click","label":"Close gate 1"}
-{"op":"click","label":"View  F8"}
+{"op":"control","control":"select","id":"watch-gate1"}
+{"op":"click","label":"Close gate · carriers detour"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
@@ -26,9 +25,7 @@
 {"op":"settle"}
 {"op":"key","key":"Enter"}
 {"op":"settle"}
-{"op":"click","label":"View  F8"}
-{"op":"click","label":"Close gate 1"}
-{"op":"click","label":"View  F8"}
+{"op":"control","control":"gate","id":"watch-gate1","action":"close"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
@@ -41,9 +38,7 @@
 {"op":"capture"}
 {"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
-{"op":"click","label":"View  F8"}
-{"op":"click","label":"Open gate 1"}
-{"op":"click","label":"View  F8"}
+{"op":"control","control":"gate","id":"watch-gate1","action":"open"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}

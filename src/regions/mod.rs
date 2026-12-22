@@ -270,6 +270,88 @@ pub struct SitePreview {
     pub wings_removed: Vec<crate::Side>,
 }
 
+/// A wall or gate a tool is aiming, judged as the finished edit would be.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WallEdit {
+    /// A line as far as it is drawn: an end, then its tower, then the
+    /// other end.
+    Wall {
+        id: String,
+        #[schemars(length(min = 1, max = 3))]
+        points: Vec<[i32; 2]>,
+        #[serde(default)]
+        openings: Vec<[i32; 2]>,
+        /// A kit from assets/barriers.json; defaults to stone.
+        #[serde(default = "crate::barrier::default_kit")]
+        kit: String,
+        top: Option<crate::barrier::Top>,
+    },
+    FitOpening {
+        wall: String,
+        at: [i32; 2],
+    },
+}
+
+impl WallEdit {
+    /// The edit to submit, or None while the line lacks a point.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn commit(&self) -> Option<Action> {
+        Some(match self {
+            Self::Wall {
+                id,
+                points,
+                openings,
+                kit,
+                top,
+            } => Action::Wall {
+                id: id.clone(),
+                points: points.as_slice().try_into().ok()?,
+                openings: openings.clone(),
+                kit: kit.clone(),
+                top: *top,
+            },
+            Self::FitOpening { wall, at } => Action::FitOpening {
+                wall: wall.clone(),
+                at: *at,
+            },
+        })
+    }
+
+    /// The pieces the drawn part of a line lays. A gate's line is known
+    /// only where it stands.
+    pub(crate) fn pieces(&self) -> Result<Vec<(String, Site)>, String> {
+        match self {
+            Self::Wall {
+                id,
+                points,
+                openings,
+                kit,
+                top,
+            } if points.len() > 1 => crate::wall::lay(kit, *top, id, points, openings),
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
+/// What a wall edit would do. Nothing of it is published.
+#[derive(Debug, Serialize)]
+pub struct WallPreview {
+    pub edit: WallEdit,
+    pub refusal: Option<String>,
+    /// The door paths near the line, and whether a loaded cart still gets in.
+    pub doors: Vec<DoorPath>,
+    /// Roads the line would cut without a gate.
+    pub roads: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DoorPath {
+    pub id: String,
+    pub path: Vec<DVec2>,
+    pub blocked: bool,
+}
+
 #[derive(Debug, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -363,6 +445,10 @@ pub enum Action {
     FitOpening {
         wall: String,
         at: [i32; 2],
+    },
+    /// Check a wall as far as it is drawn, or a gate, without publishing it.
+    PreviewWall {
+        edit: WallEdit,
     },
     /// Take down one wall piece or opening, or with line every piece of the
     /// line it belongs to.
@@ -599,13 +685,15 @@ pub enum Reply<'a> {
     },
     LayoutUndone {
         id: String,
-        removed_site: bool,
+        /// Sites that the undone edit had put there.
+        removed: Vec<String>,
         remaining: usize,
     },
     RoadPreview {
         points: Vec<[f64; 2]>,
         refusal: Option<String>,
     },
+    WallPreview(Box<WallPreview>),
     Road(crate::RoadClosure),
     RoadClosure(crate::RoadClosure),
     GateClosure(crate::RoadClosure),
@@ -1151,16 +1239,15 @@ impl Cache {
             physical::Update::RoadPreview { points, refusal } => {
                 Reply::RoadPreview { points, refusal }
             }
+            physical::Update::WallPreview(p) => Reply::WallPreview(p),
             physical::Update::Undone {
                 id,
                 navigation,
                 prepared,
                 dirty,
+                removed,
                 remaining,
             } => {
-                let current = self.worker.navigation.as_ref().expect("live layout");
-                let removed_site =
-                    current.paths.contains_key(&id) && !navigation.paths.contains_key(&id);
                 self.worker.navigation = Some(navigation);
                 self.prepared = prepared;
                 self.retain(|key| !dirty.contains(key));
@@ -1168,7 +1255,7 @@ impl Cache {
                 self.edits.pop().expect("undo of a published layout");
                 Reply::LayoutUndone {
                     id,
-                    removed_site,
+                    removed,
                     remaining,
                 }
             }
@@ -1496,6 +1583,7 @@ impl Cache {
             Action::PlaceSite { .. }
             | Action::PreviewSite { .. }
             | Action::PreviewRoad { .. }
+            | Action::PreviewWall { .. }
             | Action::UndoLayout {}
             | Action::RefitSite(_)
             | Action::VacateSite { .. }

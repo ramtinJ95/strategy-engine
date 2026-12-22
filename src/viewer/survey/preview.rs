@@ -11,7 +11,13 @@ pub(super) const BLOCKED: Color32 = Color32::from_rgb(255, 102, 79);
 // joined wings and expanded kit parts. A single overlay mesh keeps the
 // ghost visible through the building being moved, without publishing any
 // geometry to the streamed world.
-fn shell(p: &Painter, rect: Rect, camera: Camera, model: &crate::geometry::Model, tint: Color32) {
+pub(super) fn shell(
+    p: &Painter,
+    rect: Rect,
+    camera: Camera,
+    model: &crate::geometry::Model,
+    tint: Color32,
+) {
     use crate::geometry::Shape;
     use glam::Vec3;
     let view = camera.view(model.bounds.map(|b| b.y as f32));
@@ -139,7 +145,7 @@ pub(super) fn outline(
     bounds
 }
 
-fn corners(lo: DVec2, hi: DVec2) -> [DVec2; 4] {
+pub(super) fn corners(lo: DVec2, hi: DVec2) -> [DVec2; 4] {
     [lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)]
 }
 
@@ -176,6 +182,17 @@ pub(super) fn caption(
         .unwrap_or(bounds.min);
     p.rect_filled(Rect::from_min_size(at, size).expand2(padding), 5., INK);
     p.galley(at, label, color);
+}
+
+/// Diagonals clipped to a projected plot, not to its box on screen.
+pub(super) fn hatch(p: &Painter, [a, b, c, d]: [Pos2; 4], color: Color32) {
+    let count = ((a.distance(b) + b.distance(c)) / 14.).ceil() as usize;
+    for i in 1..count {
+        let t = i as f32 / count as f32;
+        for ends in [[a.lerp(b, t), a.lerp(d, t)], [c.lerp(d, t), c.lerp(b, t)]] {
+            p.line_segment(ends, Stroke::new(2., color));
+        }
+    }
 }
 
 pub(super) fn cross(p: &Painter, center: Pos2) {
@@ -252,15 +269,7 @@ pub(super) fn ghost(
     }
     shell(p, rect, camera, &model, tint);
     if preview.refusal.is_some() {
-        // Diagonals clipped to the projected reservation, not the screen box.
-        let [a, b, c, d] = base;
-        let count = ((a.distance(b) + b.distance(c)) / 14.).ceil() as usize;
-        for i in 1..count {
-            let t = i as f32 / count as f32;
-            for ends in [[a.lerp(b, t), a.lerp(d, t)], [c.lerp(d, t), c.lerp(b, t)]] {
-                p.line_segment(ends, Stroke::new(2., INK.gamma_multiply(0.6)));
-            }
-        }
+        hatch(p, base, INK.gamma_multiply(0.6));
         cross(p, bounds.center());
     }
     let Some((door, outside)) = site.entrance() else {

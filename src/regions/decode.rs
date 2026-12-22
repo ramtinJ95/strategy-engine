@@ -191,6 +191,9 @@ enum Operation {
         wall: String,
         at: [i32; 2],
     },
+    PreviewWall {
+        edit: super::WallEdit,
+    },
     RemoveBarrier {
         id: String,
         #[serde(default)]
@@ -319,6 +322,7 @@ impl<'de> Deserialize<'de> for Action {
                 top,
             },
             Operation::FitOpening { wall, at } => Self::FitOpening { wall, at },
+            Operation::PreviewWall { edit } => Self::PreviewWall { edit },
             Operation::RemoveBarrier { id, line } => Self::RemoveBarrier { id, line },
             Operation::Traffic { flows } => Self::Traffic { flows },
             Operation::Convoy { lane, action } => Self::Convoy { lane, action },

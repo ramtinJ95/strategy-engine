@@ -1,8 +1,11 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
 use super::{
-    Action, Cache, Key, Renderer, Reply, SIDE, Scene, SiteEdit, SitePreview, worker::LiveResult,
+    Action, Cache, Key, Renderer, Reply, SIDE, Scene, SiteEdit, SitePreview, WallEdit, WallPreview,
+    worker::LiveResult,
 };
-use crate::{Camera, Road, RoadClosure, Trial, render::Frame, traffic::Traffic};
+use crate::{
+    Camera, Road, RoadClosure, Site, Trial, World, render::Frame, traffic::Traffic, wall::line_of,
+};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use serde::Serialize;
 use std::{
@@ -41,6 +44,28 @@ pub(crate) enum SiteTool {
         id: String,
         offset: DVec2,
     },
+    /// The placed points of a wall line: an end, then its tower.
+    Wall {
+        points: Vec<[i32; 2]>,
+        kit: String,
+        /// Fit a gate wherever a road crosses the line squarely.
+        gates: bool,
+        repeat: bool,
+    },
+    /// Fit a gate into a standing wall.
+    Gate {
+        repeat: bool,
+    },
+}
+
+/// The wall or gate under the cursor. The pieces are laid here at once by
+/// the same rule as the worker's; only the worker says whether they fit.
+#[derive(Serialize)]
+pub(crate) struct WallAim {
+    #[serde(flatten)]
+    pub preview: WallPreview,
+    #[serde(skip)]
+    pub pieces: Vec<(String, Site)>,
 }
 
 #[derive(Serialize)]
@@ -77,6 +102,7 @@ pub(crate) struct Roads {
     pub road_preview: Option<RoadAim>,
     /// The latest wall edit: pieces laid or re-laid, and pieces taken down.
     pub last_wall: Option<WallChange>,
+    pub wall_preview: Option<WallAim>,
     pub undo_depth: usize,
     pub undone: Option<String>,
     #[serde(skip)]
@@ -108,6 +134,11 @@ pub(crate) struct Status {
     pub ready: bool,
 }
 
+/// How far short of a wall a road may stop and still be offered a gate.
+const ROAD_REACH: f64 = 12.;
+/// How far before and behind a gate a road point keeps to its middle.
+const GATE_APPROACH: f64 = 6.;
+
 // The viewer never writes the package. Its save revision stays fixed while
 // the storage owner compiles the loaded and empty legs alongside camera jobs.
 pub(crate) struct Live {
@@ -121,7 +152,8 @@ pub(crate) struct Live {
     displayed_layout: u64,
     pub roads: Roads,
     pub entrances_changed: bool,
-    pub removed_by_undo: bool,
+    /// Sites the last edit or undo took away.
+    pub removed: Vec<String>,
     pub last_vacated: bool,
     pub error: Option<String>,
 }
@@ -163,7 +195,7 @@ impl Live {
             publish_road: false,
             displayed_layout: 0,
             entrances_changed: false,
-            removed_by_undo: false,
+            removed: Vec::new(),
             last_vacated: false,
             roads: Roads {
                 lines,
@@ -249,9 +281,19 @@ impl Live {
         if let Some(p) = landing.filter(|p| at.distance(*p) < 0.25) {
             return p;
         }
-        let rounded = (at * 10.).round() / 10.;
+        let mut rounded = (at * 10.).round() / 10.;
+        // A road passes a gate only dead square: near one, keep to its middle.
+        for gate in nav.gates.values() {
+            let axis = gate.line_axis();
+            let off = (at - gate.center).abs();
+            if off[axis] <= crate::routes::ROAD_RADIUS && off[1 - axis] <= GATE_APPROACH {
+                rounded[axis] = gate.center[axis];
+            }
+        }
+        // Join a road at a tenth of a metre too, so a lane can leave it
+        // squarely on the whole metre a gate stands on.
         nav.roads()
-            .map(|(_, road)| crate::routes::closest(at, road))
+            .map(|(_, road)| crate::routes::closest(rounded, road))
             .min_by(|a, b| at.distance(*a).total_cmp(&at.distance(*b)))
             .filter(|p| at.distance(*p) <= crate::routes::ROAD_RADIUS)
             .unwrap_or(rounded)
@@ -267,6 +309,7 @@ impl Live {
         self.roads.last_refit = None;
         self.roads.road_preview = None;
         self.roads.last_wall = None;
+        self.roads.wall_preview = None;
         self.roads.undone = None;
         self.roads.toast_start = None;
         self.last_vacated = false;
@@ -347,7 +390,188 @@ impl Live {
         self.check_aim()
     }
 
-    /// One worker slot for both kinds of previews. On a stale reply schedule
+    /// Aim the next point of the wall line, on whole metres and straight
+    /// along the larger offset from the last point.
+    pub fn aim_wall(&mut self, at: DVec2, click: Option<bool>) -> Result<(), String> {
+        let Some(SiteTool::Wall {
+            points, kit, gates, ..
+        }) = &self.roads.tool
+        else {
+            unreachable!("drawing a wall")
+        };
+        // A click made while the last one is checked waits its turn. The
+        // second half of a double click is the same point, not the next.
+        if self.roads.confirming {
+            let last = self.queued_points.back().copied().or_else(|| {
+                let WallEdit::Wall { points, .. } = &self.roads.wall_preview.as_ref()?.preview.edit
+                else {
+                    return None;
+                };
+                points.last().map(|p| p.map(f64::from))
+            });
+            let at = at.round().to_array();
+            if click.is_some() && last != Some(at) && points.len() + self.queued_points.len() < 2 {
+                self.queued_points.push_back(at);
+            }
+            return Ok(());
+        }
+        let mut at = at.round().as_ivec2().to_array();
+        if let Some(&[x, z]) = points.last() {
+            let along = usize::from((at[0] - x).abs() <= (at[1] - z).abs());
+            at[1 - along] = [x, z][1 - along];
+        }
+        let mut points = points.clone();
+        points.push(at);
+        let openings = if *gates && points.len() > 1 {
+            let world = World {
+                roads: self.roads.lines.clone(),
+                ..Default::default()
+            };
+            let end = *points.get(2).unwrap_or(&points[1]);
+            world.wall_crossings(kit, [points[0], points[1], end])?
+        } else {
+            Vec::new()
+        };
+        let edit = |openings| WallEdit::Wall {
+            id: self.new_wall_id(),
+            points: points.clone(),
+            openings,
+            kit: kit.clone(),
+            top: None,
+        };
+        // A gate that has no room here still shows the wall it is refused in.
+        let bare = edit(Vec::new());
+        let edit = edit(openings);
+        let pieces = edit.pieces().or_else(|_| bare.pieces()).unwrap_or_default();
+        self.aim_barrier(edit, pieces, click)
+    }
+
+    /// Aim a wall or gate edit; a click pins it, true to keep the tool.
+    pub fn aim_barrier(
+        &mut self,
+        edit: WallEdit,
+        pieces: Vec<(String, Site)>,
+        click: Option<bool>,
+    ) -> Result<(), String> {
+        let aimed = self.roads.wall_preview.as_ref();
+        if aimed.is_none_or(|p| p.preview.edit != edit) {
+            self.error = None;
+            self.roads.wall_preview = Some(WallAim {
+                preview: WallPreview {
+                    edit,
+                    refusal: None,
+                    doors: Vec::new(),
+                    roads: Vec::new(),
+                },
+                pieces,
+            });
+            self.check_aim()?;
+        }
+        if let Some(keep) = click {
+            if let Some(SiteTool::Wall { repeat, .. } | SiteTool::Gate { repeat }) =
+                &mut self.roads.tool
+            {
+                *repeat = keep;
+            }
+            self.accept_barrier()?;
+        }
+        Ok(())
+    }
+
+    /// Take the aimed point, or build what is aimed once it is whole.
+    fn accept_barrier(&mut self) -> Result<(), String> {
+        let Some(aim) = &self.roads.wall_preview else {
+            return Ok(());
+        };
+        if self.roads.checking {
+            self.roads.confirming = true;
+            return Ok(());
+        }
+        if aim.preview.refusal.is_some() {
+            if !self.queued_points.is_empty() {
+                self.queued_points.clear();
+                self.roads.toast_start = None;
+                return Err("Wall point blocked · Later points not added".into());
+            }
+            return Ok(());
+        }
+        let Some(action) = aim.preview.edit.commit() else {
+            if let (Some(SiteTool::Wall { points, .. }), WallEdit::Wall { points: next, .. }) =
+                (&mut self.roads.tool, &aim.preview.edit)
+            {
+                points.clone_from(next);
+            }
+            self.roads.wall_preview = None;
+            return match self.queued_points.pop_front() {
+                Some(at) => self.aim_wall(at.into(), Some(false)),
+                None => Ok(()),
+            };
+        };
+        self.execute(action)?;
+        match &mut self.roads.tool {
+            Some(SiteTool::Wall { points, repeat, .. }) if *repeat => points.clear(),
+            Some(SiteTool::Gate { repeat: true }) => {}
+            _ => self.roads.tool = None,
+        }
+        Ok(())
+    }
+
+    /// Where a gate can go: every whole metre of the drawn walls, by the
+    /// line it is in and the plot it would take there.
+    pub fn gate_spots(&self) -> impl Iterator<Item = (&str, [i32; 2], &Site)> {
+        self.cache
+            .barriers()
+            .filter(|(_, site)| site.piece() == Some(crate::Piece::Panel))
+            .flat_map(|(id, site)| {
+                let site: &Site = site;
+                let axis = site.line_axis();
+                let (at, half) = (site.center, site.size[axis] * 0.5);
+                let [lo, hi] = [(at[axis] - half).ceil(), (at[axis] + half).floor()];
+                (lo as i32..=hi as i32).map(move |v| {
+                    let mut spot = at.as_ivec2().to_array();
+                    spot[axis] = v;
+                    (line_of(id).0, spot, site)
+                })
+            })
+    }
+
+    /// Where a road that stops short of a drawn wall would cross it
+    /// squarely if it went on: the places to offer a gate.
+    pub fn road_gates(&self) -> Vec<[i32; 2]> {
+        let mut world = World::default();
+        for (id, road) in &self.roads.lines {
+            if !road.supports_gate() {
+                continue;
+            }
+            let mut line = road.to_vec();
+            let n = line.len();
+            for (end, from) in [(0, 1), (n - 1, n - 2)] {
+                line[end] += (road[end] - road[from]).normalize_or_zero() * ROAD_REACH;
+            }
+            world.roads.insert(id.clone(), Road::Plain(line));
+        }
+        for (id, site) in self.cache.barriers() {
+            world.sites.insert(id.clone(), site.clone());
+        }
+        let towers = world
+            .sites
+            .iter()
+            .filter(|(_, s)| s.piece() == Some(crate::Piece::Tower));
+        let mut found: Vec<_> = towers
+            .filter_map(|(id, _)| world.wall_line(id).ok())
+            .filter_map(|line| world.wall_crossings(&line.kit, line.points).ok())
+            .flatten()
+            .filter(|&at| {
+                let at = glam::IVec2::from(at).as_dvec2();
+                !world.sites.values().any(|s| s.gate() && s.center == at)
+            })
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// One worker slot for every kind of preview. On a stale reply schedule
     /// only the latest aim, even if the player changed tools in the meantime.
     fn check_aim(&mut self) -> Result<(), String> {
         if self.roads.checking {
@@ -361,6 +585,10 @@ impl Live {
             Action::PreviewRoad {
                 id: self.new_road_id(),
                 points: p.points.clone(),
+            }
+        } else if let Some(p) = &self.roads.wall_preview {
+            Action::PreviewWall {
+                edit: p.preview.edit.clone(),
             }
         } else {
             return Ok(());
@@ -701,9 +929,21 @@ impl Live {
                 }
                 return;
             }
+            Reply::WallPreview(preview) => {
+                let aim = self.roads.wall_preview.as_mut();
+                let Some(aim) = aim.filter(|p| p.preview.edit == preview.edit) else {
+                    self.error = self.check_aim().err();
+                    return;
+                };
+                aim.preview = *preview;
+                if std::mem::take(&mut self.roads.confirming) {
+                    self.error = self.accept_barrier().err();
+                }
+                return;
+            }
             Reply::LayoutUndone {
                 id,
-                removed_site,
+                removed,
                 remaining,
             } => {
                 let nav = self.cache.worker.navigation().expect("live layout");
@@ -722,7 +962,7 @@ impl Live {
                 self.roads.undone = Some(id);
                 self.roads.vacancy = None;
                 self.entrances_changed = true;
-                self.removed_by_undo = removed_site;
+                self.removed = removed;
                 true
             }
             Reply::SiteRefitted(fit) => {
@@ -736,6 +976,7 @@ impl Live {
             }
             Reply::SiteVacated { id, center } => {
                 self.last_vacated = true;
+                self.removed = vec![id.clone()];
                 let dry = None;
                 self.roads.vacancy = Some(SiteLocation { id, center, dry });
                 self.entrances_changed = true;
@@ -771,6 +1012,7 @@ impl Live {
             }
             Reply::Plots { added, removed } => {
                 self.refresh_gates();
+                self.removed.clone_from(&removed);
                 self.roads.last_wall = Some(WallChange { added, removed });
                 false
             }
@@ -848,11 +1090,20 @@ impl crate::motion::Footing for Cache {
 }
 
 impl Cache {
-    pub(crate) fn visible_building(&self, id: &str) -> Option<&crate::geometry::Model> {
+    /// Every drawn wall piece, tower and gate.
+    pub(crate) fn barriers(&self) -> impl Iterator<Item = (&String, &crate::PlacedSite)> {
+        self.window
+            .drawn()
+            .flat_map(|r| &r.chunk.sites)
+            .filter(|(_, site)| site.defence())
+    }
+
+    /// The model of a drawn building or wall piece: what a click selects.
+    pub(crate) fn visible_model(&self, id: &str) -> Option<&crate::geometry::Model> {
         self.window
             .drawn()
             .find_map(|r| r.chunk.sites.get(id))
-            .filter(|s| s.door.is_some())
+            .filter(|s| s.door.is_some() || s.defence())
             .map(|s| s.model.as_ref())
     }
 
