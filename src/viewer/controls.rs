@@ -24,6 +24,9 @@ pub enum Control {
     Drawer { panel: Option<Drawer> },
     /// Reset the streamed camera to the settlement.
     Home {},
+    /// Move the streamed camera to a place by the name the Map panel lists:
+    /// "Whole valley", "Settlement", or a building, gate, bridge or stair.
+    GoTo { place: String },
     /// Set the shown scene's civil minute. Each scene keeps its own clock.
     SetTime {
         #[schemars(range(min = 0, max = 1439))]
@@ -120,6 +123,9 @@ pub(super) trait Stage {
     fn home(&mut self) -> Result<(), String> {
         Err("settlement view requires the live valley".into())
     }
+    fn go_to(&mut self, _place: &str) -> Result<(), String> {
+        Err("places require the live valley".into())
+    }
     fn select_road(&mut self, _id: String) -> Result<(), String> {
         Err("road selection requires the live valley".into())
     }
@@ -152,6 +158,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
                 | Control::Heatmap { .. }
                 | Control::Drawer { .. }
                 | Control::Home {}
+                | Control::GoTo { .. }
         )
     {
         return Err("finish the current edit first".into());
@@ -159,6 +166,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
     match control {
         Control::Drawer { panel } => stage.set_drawer(panel)?,
         Control::Home {} => stage.home()?,
+        Control::GoTo { place } => stage.go_to(&place)?,
         Control::SetTime { minute } => stage.set_time(minute)?,
         Control::SelectRoad { id } => stage.select_road(id)?,
         Control::Select { id } => {

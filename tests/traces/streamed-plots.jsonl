@@ -1,5 +1,4 @@
 {"op":"settle"}
-{"op":"scroll","at":[700,370],"delta":-400}
 {"op":"settle"}
 {"op":"control","control":"focus","id":"plot1"}
 {"op":"settle"}

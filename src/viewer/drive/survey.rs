@@ -108,6 +108,107 @@ fn live_hud_keeps_the_view_and_delivery_while_choosing_an_action() {
 }
 
 #[test]
+#[ignore = "whole-valley camera and places in the live valley; requires a wgpu adapter"]
+fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
+    let mut driver = Driver::at_rate(None, 60).unwrap();
+    let ground = |d: &Driver, at: [f32; 2]| {
+        let super::Mode::Survey(s) = &d.viewer.mode else {
+            unreachable!()
+        };
+        let pixel = glam::dvec2(at[0].into(), f64::from(at[1] - d.viewport.min.y));
+        s.live.cache.ground_pick(s.displayed.unwrap(), pixel)
+    };
+    let mut views = Vec::new();
+    let mut sent = [0.; 2];
+    for line in include_str!("../../../tests/traces/live-wayfinding.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        let refused = line.contains("Lighthouse") || views.len() == 8;
+        assert_eq!(f.view.editor_error.is_some(), refused, "{line}");
+        let s = f.view.regions.unwrap();
+        if line.contains("[-168,-184]") {
+            sent = s.requested;
+        }
+        if f.view.png_base64.is_some() {
+            assert!(s.covered && s.gpu_bytes < 32 << 20);
+            views.push((f.view.camera.unwrap(), f.view.drawer));
+        }
+    }
+    let [
+        start,
+        map,
+        whole,
+        bridge,
+        gate,
+        far,
+        inland,
+        edge,
+        out,
+        home,
+    ] = views[..]
+    else {
+        panic!("{} captures", views.len())
+    };
+    assert_eq!(map.1, Some(crate::viewer::Drawer::Map));
+    assert_eq!((home, whole.1, bridge.1), (start, None, None));
+    assert!(out.0.span > whole.0.span && whole.0.span > 72. && whole.0.tilt > start.0.tilt);
+    let super::Mode::Survey(s) = &driver.viewer.mode else {
+        unreachable!()
+    };
+    // The whole valley shows every building; the bridge fills its own view.
+    for (id, at) in s.live.buildings() {
+        let at = at.as_vec2();
+        let p = whole.0.project(glam::vec3(at.x, 0., at.y));
+        let size = whole.0.size.map(|n| n as f32);
+        assert!(
+            p.cmpgt(glam::Vec2::ZERO).all() && p.cmplt(size.into()).all(),
+            "{id}"
+        );
+    }
+    let mut decks = s.live.cache.decks().iter();
+    let deck = decks.find(|d| !d.is_steps()).unwrap();
+    let middle = deck.a.midpoint(deck.b).as_vec2();
+    assert!(middle.distance(bridge.0.target.into()) < 1. && bridge.0.span < 72.);
+
+    // A name on the map goes to its place, and a click beside the valley
+    // goes straight to where the wide view rests.
+    let (_, at) = s.live.gates().next().unwrap();
+    assert!(at.as_vec2().distance(gate.0.target.into()) < 1. && gate.1.is_none());
+    assert_eq!(far.0.target, sent);
+    // At the land's edge a zoom gives up the pointer, not the land.
+    assert!(inland.0.span < whole.0.span * 0.5 && edge.0.span > start.0.span);
+    for x in [inland, edge].iter().flat_map(|v| v.0.target) {
+        assert!(x.abs() <= 192.);
+    }
+
+    // A zoom keeps the ground under the pointer, on a slope too.
+    let at = [300., 160.];
+    let before = ground(&driver, at).unwrap();
+    driver.execute(Action::Scroll { at, delta: 300. }).unwrap();
+    driver.execute(Action::Settle {}).unwrap();
+    assert!(ground(&driver, at).unwrap().distance(before) < 0.5);
+
+    // Pulling back widens step by step over loaded ground.
+    let place = "Whole valley".into();
+    driver
+        .execute(Action::Control(crate::viewer::Control::GoTo { place }))
+        .unwrap();
+    let mut spans = vec![start.0.span * 0.5];
+    for _ in 0..1200 {
+        let f = driver.frame(Action::Advance { frames: 1 }).unwrap();
+        let span = f.view.camera.unwrap().span;
+        assert!(span >= *spans.last().unwrap() * 0.99);
+        spans.push(span);
+        if f.view.regions.unwrap().ready && span == whole.0.span {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(*spans.last().unwrap(), whole.0.span);
+    spans.dedup();
+    assert!(spans.len() > 6, "{spans:?}");
+}
+
+#[test]
 #[ignore = "live preview worker; requires a wgpu adapter"]
 fn live_road_keeps_clicks_that_arrive_before_the_first_reply() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
@@ -1325,17 +1426,13 @@ fn dusk_shadows_do_not_depend_on_where_the_camera_has_been() {
                 .unwrap()
                 .span
         };
-        let mut at = span(&mut driver);
-        while zoom_out && at < crate::regions::SURVEY_MAX_SPAN {
-            driver
-                .execute(Action::Scroll {
-                    at: [600., 400.],
-                    delta: -2000.,
-                })
-                .unwrap();
-            let next = span(&mut driver);
-            assert!(next > at, "zoom out stalled at {at} m");
-            at = next;
+        if zoom_out {
+            // The widest view that still fits the two retained rings.
+            let near = crate::regions::SURVEY_NEAR_SPAN;
+            let delta = -(near / span(&mut driver)).ln() / 0.003;
+            let at = [600., 400.];
+            driver.execute(Action::Scroll { at, delta }).unwrap();
+            assert!((span(&mut driver) - near).abs() < 0.01);
         }
         let mut views = Vec::new();
         for at in clicks {

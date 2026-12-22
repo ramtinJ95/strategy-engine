@@ -641,6 +641,12 @@ impl Deck {
         })
     }
 
+    /// A flight of steps, not a span over water.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn is_steps(&self) -> bool {
+        matches!(self.kit().form, Form::Steps(_))
+    }
+
     pub(crate) fn kit(&self) -> &'static Kit {
         &kits()[self.kit].1
     }

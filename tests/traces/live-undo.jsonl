@@ -1,5 +1,4 @@
 {"op":"settle"}
-{"op":"scroll","at":[700,370],"delta":-500}
 {"op":"settle"}
 {"op":"click_map","at":[138,-8]}
 {"op":"settle"}
