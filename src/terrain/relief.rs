@@ -1311,18 +1311,6 @@ impl World {
         }
         terrain.dig(&self.roads, &self.sites)?;
         terrain.lay_decks(&self.roads)?;
-        for (id, road) in &self.roads {
-            if let crate::Road::Native {
-                native_width, cart, ..
-            } = road
-            {
-                terrain
-                    .check_native(road, *native_width, *cart)
-                    .map_err(|e| format!("road {id}: {e}"))?;
-            } else if terrain.blocks_road(road) {
-                return Err("relief would intersect a road".into());
-            }
-        }
         if let Some((id, _)) = self.sites.iter().find(|(_, s)| terrain.conflicts(s)) {
             return Err(format!("relief would intersect site {id}"));
         }

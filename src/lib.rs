@@ -962,6 +962,16 @@ fn in_bounds(point: DVec2) -> bool {
     point.is_finite() && point.abs().max_element() <= 10_000.0
 }
 
+// Name the road a refusal is about, once: judging every road on the
+// finished ground already names the one it refuses.
+fn about_road(id: &str, e: String) -> String {
+    if e.starts_with(&format!("road {id}: ")) {
+        e
+    } else {
+        format!("road {id}: {e}")
+    }
+}
+
 fn validate_site(site: &Site) -> Result<(), String> {
     if site.defence() {
         site.validate_defence()?;
@@ -1723,7 +1733,7 @@ impl Session {
                     };
                     next.world
                         .place_bed(id.clone(), level, points, width, earthwork, deck)
-                        .map_err(|e| format!("road {id}: {e}"))?;
+                        .map_err(|e| about_road(&id, e))?;
                 }
                 let mut sites = plan.sites;
                 let cover = plan.cover.map(|mut cover| {
@@ -1829,7 +1839,7 @@ impl Session {
                         points.map(DVec2::from).to_vec(),
                         Some((native_width, false)),
                     )
-                    .map_err(|e| format!("road {id}: {e}"))?;
+                    .map_err(|e| about_road(&id, e))?;
             }
             Command::RoadClosure { id, action } => {
                 return self.road_closure(id, action).map(Reply::RoadClosure);

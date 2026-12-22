@@ -316,9 +316,22 @@ impl Deck {
 }
 
 impl Field {
-    /// Lay the deck of every crossing road over this field's water.
+    /// Lay the deck of every crossing road over this field's water, then
+    /// judge every road on the finished ground and decks. A deck is in
+    /// addition to a native road's own rules, never instead of them.
     pub(crate) fn lay_decks(&mut self, roads: &BTreeMap<String, Road>) -> Result<(), String> {
         self.decks = lay(self, roads)?;
+        for (id, road) in roads {
+            if let Road::Native {
+                native_width, cart, ..
+            } = road
+            {
+                self.check_native(road, *native_width, *cart)
+                    .map_err(|e| format!("road {id}: {e}"))?;
+            } else if self.blocks_road(road) {
+                return Err("relief would intersect a road".into());
+            }
+        }
         Ok(())
     }
 

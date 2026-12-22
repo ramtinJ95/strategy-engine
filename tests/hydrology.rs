@@ -710,7 +710,7 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
     send(&mut s, rider);
     let error = reject(&mut s, json!({"op":"remove","id":"crossing"}));
     assert!(
-        error.contains("[135.0,-43.0]") && error.contains("crosses water"),
+        error.starts_with("road approach:") && error.contains("crosses water"),
         "{error}"
     );
     let plan = serde_json::to_value(&s.world).unwrap();
@@ -787,7 +787,26 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
     );
     let before = send(&mut s, forecast.clone());
     send(&mut s, decked("bridge", json!([[134, -34], [134, -66]])));
+    assert_eq!(send(&mut s, forecast.clone())["tick"], before["tick"]);
+    // A diagonal deck blocks only the ground it covers: a's approach keeps
+    // its road. Every native road keeps its own rules beside a deck.
+    send(
+        &mut s,
+        decked("bridge", json!([[134, -34], [135, -42], [130, -66]])),
+    );
     assert_eq!(send(&mut s, forecast)["tick"], before["tick"]);
+    for (points, error) in [
+        (json!([[40, 10], [60, 10]]), "too steep"),
+        (json!([[120, 15], [160, 15]]), "10% grade"),
+    ] {
+        let road = json!({"op":"road","id":"ramp","level":"native","points":points});
+        assert!(reject(&mut s, road).contains(error));
+    }
+    // A foot road's deck carries the bodies a foot road admits.
+    let mut plan = map(json!({}));
+    plan["plan"]["roads"]["foot"] = json!({"native_width":0.6,
+        "points":[[128,-42],[132,-66]],"deck":{"kit":"timber"}});
+    send(&mut Session::default(), plan);
 }
 
 #[test]
