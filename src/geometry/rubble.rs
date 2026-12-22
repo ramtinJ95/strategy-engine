@@ -438,11 +438,25 @@ impl Site {
         whole
     }
 
+    /// Every part this site has when whole, and whether it still stands.
+    fn parts(&self) -> Vec<(Part, &'static str, bool)> {
+        let Some(barrier) = &self.barrier else {
+            return Vec::new();
+        };
+        let kit = barrier.kit.kit().parts(barrier.piece);
+        let sections = self.mended().model().map(|m| m.sections);
+        (sections.into_iter().flatten())
+            .filter(|s| !s.name.is_empty())
+            .map(|s| (s.part, s.name, kit.stands(s.name, &self.broken)))
+            .collect()
+    }
+
     /// The parts of this site that stand, by the names its kit gives them.
     pub(crate) fn standing_parts(&self) -> Vec<&'static str> {
-        let sections = self.model().map(|m| m.sections).unwrap_or_default();
-        let names = sections.iter().map(|s| s.name);
-        names.filter(|name| !name.is_empty()).collect()
+        let parts = self.parts().into_iter();
+        parts
+            .filter_map(|(_, name, up)| up.then_some(name))
+            .collect()
     }
 
     /// Break one standing part. Returns what comes down with it. Leaves
@@ -497,19 +511,8 @@ impl Site {
 
     /// Whether every leaf of a gate still hangs.
     pub(crate) fn can_close(&self) -> bool {
-        if self.broken.is_empty() {
-            return self.gate();
-        }
-        let leaves = |site: &Site| {
-            Some(
-                site.model()?
-                    .sections
-                    .iter()
-                    .filter(|s| s.part == Part::Door)
-                    .count(),
-            )
-        };
-        self.gate() && leaves(self) == leaves(&self.mended())
+        let mut parts = self.parts().into_iter();
+        self.gate() && parts.all(|(part, _, up)| up || part != Part::Door)
     }
 
     /// Where a damaged piece still stops a body on the ground: what stands

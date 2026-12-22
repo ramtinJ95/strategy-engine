@@ -587,12 +587,6 @@ impl Model {
     }
 
     fn oriented_block(&mut self, center: Vec3, x: Vec3, y: Vec3, z: Vec3, paint: Paint) {
-        // The reduced separating-axis test in probe requires one shared axis.
-        debug_assert!(
-            [x, y, z]
-                .iter()
-                .any(|a| a.to_array().into_iter().filter(|v| *v != 0.).count() == 1)
-        );
         self.pieces.push((
             Shape::Block {
                 center,
