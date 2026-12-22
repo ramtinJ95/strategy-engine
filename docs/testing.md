@@ -171,7 +171,7 @@ the control, then `profile_stop` and `profile_read` to inspect per-paint CPU
 work and uploads. `gpu_status` reports GPU probe availability and, in
 `passes`, the mean GPU time of each scene pass over its last 60 runs (the
 **GPU** line in F4). Passes are timed only while F4 is open or
-`STRATEGY_GPU_PROBES=1` is set; otherwise `passes` is `off`. A pass the newest
+`STRATEGY_GPU_PROBES=1` is set; otherwise `passes` is `off`. Every pass is listed; one the newest
 frame skipped (its effect is off, or the still sky map was reused) is
 `not_run`, `-` in F4; without timestamp queries the adapter reports
 `not_measured`. CPU submission time isn't GPU

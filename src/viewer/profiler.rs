@@ -206,9 +206,6 @@ fn gpu_lines(gpu: Option<&crate::render::timestamps::GpuPasses>) -> Vec<String> 
     match gpu {
         None | Some(GpuPasses::NotMeasured) => vec!["GPU passes: not measured".into()],
         Some(GpuPasses::Off) => vec!["GPU passes: off".into()],
-        Some(GpuPasses::Measured { passes }) if passes.is_empty() => {
-            vec!["GPU passes: waiting".into()]
-        }
         Some(GpuPasses::Measured { passes }) => passes
             .chunks(2)
             .enumerate()

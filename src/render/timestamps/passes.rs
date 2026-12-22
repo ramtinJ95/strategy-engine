@@ -93,7 +93,7 @@ pub enum GpuPasses {
     NotMeasured,
     /// Passes are timed only while F4 is open or `STRATEGY_GPU_PROBES=1`.
     Off,
-    /// Every pass timed since the scene or F4 last changed, in encoding order.
+    /// Every scene pass, in encoding order.
     Measured { passes: Vec<PassTime> },
 }
 
@@ -265,27 +265,31 @@ impl Passes {
         if !(clock.always || clock.shown) {
             return GpuPasses::Off;
         }
-        // In encoding order, so a pass that returns keeps its place.
+        // Every pass in encoding order, so the rows never move.
         let passes = ScenePass::ALL
             .iter()
-            .filter_map(|pass| clock.recent.iter().find(|(p, _)| p == pass))
-            .map(|(pass, times)| {
-                let n = times.len() as f64;
-                let mean = times.iter().sum::<f64>() / n;
-                let variance = times.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / n;
-                let run = if clock.newest.contains(pass) {
-                    PassRun::Ran {
-                        mean_ms: mean / 1e6,
-                        spread_ms: variance.sqrt() / 1e6,
-                        frames: times.len() as u32,
-                    }
-                } else {
-                    PassRun::NotRun
+            .map(|pass| {
+                let times = clock.recent.iter().find(|(p, _)| p == pass);
+                let run = match times {
+                    Some((_, times)) if clock.newest.contains(pass) => ran(times),
+                    _ => PassRun::NotRun,
                 };
                 PassTime { pass: *pass, run }
             })
             .collect();
         GpuPasses::Measured { passes }
+    }
+}
+
+/// Mean and spread of a pass's last runs.
+fn ran(times: &VecDeque<f64>) -> PassRun {
+    let n = times.len() as f64;
+    let mean = times.iter().sum::<f64>() / n;
+    let variance = times.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / n;
+    PassRun::Ran {
+        mean_ms: mean / 1e6,
+        spread_ms: variance.sqrt() / 1e6,
+        frames: times.len() as u32,
     }
 }
 
