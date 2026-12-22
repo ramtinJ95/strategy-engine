@@ -156,7 +156,10 @@ impl<T: Serialize, const N: usize> Serialize for Few<T, N> {
 
 impl<T: Copy + Default, const N: usize> Few<T, N> {
     // Stop at the first entry past N and say what the list holds.
-    fn read<'de, D: serde::Deserializer<'de>>(d: D, limit: &'static str) -> Result<Self, D::Error>
+    pub(crate) fn read<'de, D: serde::Deserializer<'de>>(
+        d: D,
+        limit: &'static str,
+    ) -> Result<Self, D::Error>
     where
         T: Deserialize<'de>,
     {
