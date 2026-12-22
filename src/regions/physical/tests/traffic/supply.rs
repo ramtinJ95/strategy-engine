@@ -1055,6 +1055,27 @@ fn a_package_whose_road_ids_differ_from_its_source_is_refused() {
 }
 
 #[test]
+fn the_streamed_grain_route_descends_the_cart_approach() {
+    use glam::Vec3Swizzles;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut stream = pkg.stream();
+    let mut resident = pkg.resident();
+    let trip = json!({"op":"forecast","route":{"between":{"from":"plot1","to":"plot2"}},
+        "speed":2.,"width":0.8,"height":1.8});
+    same(&mut stream, &mut resident, trip.clone()).unwrap();
+    let Reply::Forecast(walk) = stream.execute(action(trip)).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(walk.status, crate::MotionStatus::Arrived);
+    let path = &walk.points;
+    assert!(path[0].y - path.last().unwrap().y > 0.5);
+    for pair in path.windows(2) {
+        let d = pair[1] - pair[0];
+        assert!(d.y.abs() <= 0.1 * d.xz().length());
+    }
+}
+
+#[test]
 fn a_baked_cart_road_streams_like_the_resident_road() {
     let pkg = Package::new(include_str!(
         "../../../../../scenes/riverside-cart-road.jsonl"

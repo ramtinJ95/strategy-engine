@@ -411,7 +411,7 @@ impl Live {
             .paths()
             .filter_map(|(.., r)| r.map(|p| p.to_vec()))
             .collect();
-        let mut pages = renderer.region_base(&roads, &paths, None)?;
+        let mut pages = renderer.region_base(&roads, &paths, None, nav.bench)?;
         let mut uploaded = pages.iter().map(super::Page::bytes).sum::<u64>();
         let ribbon = pages.pop().expect("base includes ribbons");
         self.cache.window.upload = crate::render::StaticUpload {

@@ -221,6 +221,12 @@ impl Navigation {
             && let Some(road) = live.roads.lines.get(crate::generate::PASS)
             && let [a, b] = &road[..]
         {
+            let b = live
+                .roads
+                .lines
+                .get(crate::generate::RAMP)
+                .and_then(|r| r.first())
+                .unwrap_or(b);
             let along = (*b - *a).as_vec2().normalize();
             camera.span = (a.distance(*b) as f32 + 12.).clamp(30., 56.);
             // A deck continues the street out onto the water. Frame

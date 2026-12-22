@@ -785,7 +785,7 @@ impl Cache {
         let mut upload = StaticUpload::default();
         let fixed = if let Some(r) = renderer {
             let wet_side = header.recipe.hydrology.map(|_| header.recipe.side);
-            let pages = r.region_base(&header.roads, &header.paths, wet_side)?;
+            let pages = r.region_base(&header.roads, &header.paths, wet_side, header.bench)?;
             upload.terrain_bytes = pages[0].bytes();
             upload.ribbon_bytes = pages[1].bytes();
             pages

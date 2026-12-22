@@ -1,6 +1,8 @@
 {"op":"settle"}
 {"op":"scroll","at":[700,370],"delta":-400}
 {"op":"settle"}
+{"op":"control","control":"focus","id":"plot1"}
+{"op":"settle"}
 {"op":"world_pointer","id":"plot1","action":"click"}
 {"op":"click","label":"Refit"}
 {"op":"click","label":"Size"}
@@ -9,6 +11,8 @@
 {"op":"capture"}
 {"op":"click","label":"Cancel"}
 {"op":"click","label":"Dismiss"}
+{"op":"click","label":"Return to pass"}
+{"op":"settle"}
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"settle"}
 {"op":"key","key":"P"}

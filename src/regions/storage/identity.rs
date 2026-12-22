@@ -233,6 +233,9 @@ impl Bake {
             Ok([r.get(0)?, r.get(1)?])
         })?;
         bounds.feed(&mut routes);
+        if let Some(bench) = header.bench {
+            bench.feed(&mut routes);
+        }
         // Plain roads keep their original identity; native ribbons add their kind.
         header.roads.len().feed(&mut routes);
         for road in &header.roads {
