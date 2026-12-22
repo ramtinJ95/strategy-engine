@@ -55,7 +55,11 @@ pub enum Action {
         half_pass: Option<u8>,
         /// Landscape age as hillslope creep in m², 0..16.
         age: Option<f32>,
+        /// Direct runoff in mm/day, the same on every square metre.
         runoff_mm_day: Option<u16>,
+        /// Rain in mm/day instead: soil from slope and landscape age soaks
+        /// part of it. Stage at most one of the two.
+        rainfall_mm_day: Option<u16>,
         release_lps: Option<u32>,
     },
     /// A key press and release (e.g. P, N, L, F4 or Home).
@@ -530,14 +534,19 @@ impl Driver {
                 half_pass,
                 age,
                 runoff_mm_day,
+                rainfall_mm_day,
                 release_lps,
             } => {
+                if runoff_mm_day.is_some() && rainfall_mm_day.is_some() {
+                    return Err("stage runoff_mm_day or rainfall_mm_day, not both".into());
+                }
                 let draft = super::valley::Draft {
                     seed,
                     peak,
                     half_pass,
                     age,
                     runoff_mm_day,
+                    rainfall_mm_day,
                     release_lps,
                 };
                 match &mut self.viewer.mode {
@@ -1638,7 +1647,8 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
-    assert_eq!(wide.uploaded, 315_704);
+    // Includes 45_952 of yard props on the town's ribbon page.
+    assert_eq!(wide.uploaded, 361_656);
     // At 916 px, both fir pages (81 trees) use short lists.
     let coarse = wide.uploaded - 81 * 14;
     assert_eq!(wide.camera, coarse - 22_752);
