@@ -410,7 +410,7 @@ impl Deck {
             }
             let size = DVec2::splat(width);
             if self
-                .carries(&mut &*field, a, b, half_body(a, b, size))
+                .carries(&mut &*field, a, b, self.half_body(a, b, size))
                 .expect("resident ground")
                 .is_some()
             {
@@ -530,6 +530,15 @@ impl Deck {
     /// The station of `p` along the deck, held to its ends.
     pub(crate) fn station_along(&self, p: DVec2) -> f64 {
         ((p - self.a).dot(self.b - self.a) / self.len()).clamp(0., self.len())
+    }
+
+    /// How far a body of footprint `size` on the leg from `a` to `b` reaches
+    /// to each side of it. A standing body has no heading of its own: it
+    /// reaches across this deck.
+    fn half_body(&self, a: DVec2, b: DVec2, size: DVec2) -> f64 {
+        let heading = (b - a).try_normalize();
+        let along = heading.unwrap_or((self.b - self.a) / self.len());
+        along.perp().abs().dot(size) * 0.5
     }
 
     /// The part of a leg from `a` to `b`, as leg parameters, where a body
@@ -731,10 +740,9 @@ impl<'d> Decks<'d> {
         if a == b {
             return Ok(Vec::new());
         }
-        let half_body = half_body(a, b, size);
         let mut rides = Vec::new();
         for deck in self.0 {
-            if let Some(ends) = deck.carries(ground, a, b, half_body)? {
+            if let Some(ends) = deck.carries(ground, a, b, deck.half_body(a, b, size))? {
                 rides.push((deck, ends));
             }
         }
@@ -802,10 +810,9 @@ impl<'d> Decks<'d> {
                 return Ok(true);
             }
         }
-        let reach = half_body(a, b, size);
         for &[p, q] in &parts {
             for deck in self.0 {
-                let Some([t0, t1]) = deck.overlap(p, q, reach) else {
+                let Some([t0, t1]) = deck.overlap(p, q, deck.half_body(a, b, size)) else {
                     continue;
                 };
                 let [s0, s1] = [t0, t1].map(|t| deck.station_along(p.lerp(q, t)));
@@ -893,11 +900,6 @@ impl<'d> Decks<'d> {
         }
         Ok(false)
     }
-}
-
-/// How far a body of footprint `size` reaches to each side of its leg.
-fn half_body(a: DVec2, b: DVec2, size: DVec2) -> f64 {
-    (b - a).normalize().perp().abs().dot(size) * 0.5
 }
 
 // Lay the deck of every crossing road over the field's current water.
