@@ -30,8 +30,15 @@ const FIELDS: [Row; 4] = [
     Row("soak", "Soil soak", "mm/day", false, |g| {
         g.soak_mm.map(f64::from)
     }),
+    // Section discharge counts only on wet ground, as the water query has it.
     Row("discharge", "Discharge", "L/s", true, |g| {
-        g.water.map(|w| w.discharge_lps.into())
+        g.water.map(|w| {
+            if w.depth > 0. {
+                w.discharge_lps.into()
+            } else {
+                0.
+            }
+        })
     }),
     Row("depth", "Water depth", "m", false, |g| {
         g.water.map(|w| w.depth.max(0.).into())
@@ -53,7 +60,7 @@ pub(super) struct Summary {
     unit: &'static str,
     min: f64,
     max: f64,
-    /// The camera target, and the field at its nearest drawn point.
+    /// The lattice point nearest the camera target, and the field there.
     at: [f64; 2],
     value: Option<f64>,
 }
@@ -79,16 +86,29 @@ impl Land<'_> {
         })
     }
 
-    /// The field over the points each grid owns.
+    /// The grid that owns lattice point `p`. A point on the far edge of the
+    /// shown land belongs to the grid inside it.
+    fn owner(&self, p: DVec2) -> Option<&Lattice> {
+        let within = |&&(min, side, _): &&(DVec2, usize, &Lattice), far: f64| {
+            let q = p - min;
+            q.min_element() >= 0. && q.max_element() < side as f64 + far
+        };
+        let grids = || self.grids.iter();
+        let found = grids()
+            .find(|g| within(g, 0.))
+            .or_else(|| grids().find(|g| within(g, 1.)));
+        found.map(|g| g.2)
+    }
+
+    /// The field over every lattice point the shown land owns, outer edges
+    /// included; drawing samples more sparsely, but the range is exact.
     fn range(&self, row: &Row) -> Option<[f64; 2]> {
+        // Each grid's closed square, keeping the points it owns.
         let owned = self.grids.iter().flat_map(|&(min, side, grid)| {
-            (0..side * side / STEP / STEP).map(move |i| {
-                let n = side / STEP;
-                (
-                    grid,
-                    min + DVec2::new((i % n * STEP) as f64, (i / n * STEP) as f64),
-                )
-            })
+            let n = side + 1;
+            (0..n * n)
+                .map(move |i| (grid, min + DVec2::new((i % n) as f64, (i / n) as f64)))
+                .filter(|&(grid, p)| self.owner(p).is_some_and(|o| std::ptr::eq(o, grid)))
         });
         owned
             .filter_map(|(grid, p)| self.value(row, grid, p))
@@ -107,12 +127,8 @@ impl Land<'_> {
     pub(super) fn summary(&self, id: &str, at: [f32; 2]) -> Option<Summary> {
         let row = row(id).ok()?;
         let [min, max] = self.range(row)?;
-        let at = DVec2::new(at[0].into(), at[1].into());
-        let value = self.grids.iter().find_map(|&(min, side, grid)| {
-            let q = ((at - min) / STEP as f64).round() * STEP as f64;
-            (q.min_element() >= 0. && q.max_element() < side as f64)
-                .then(|| self.value(row, grid, min + q))?
-        });
+        let at = DVec2::new(at[0].into(), at[1].into()).round();
+        let value = self.owner(at).and_then(|grid| self.value(row, grid, at));
         let (field, unit, at) = (row.0, row.2, at.to_array());
         Some(Summary {
             field,
@@ -199,6 +215,50 @@ fn every_field_reads_the_solved_land_and_changes_nothing() {
     assert!(summary(&editor, "discharge").max >= 1450.);
     assert!(summary(&editor, "depth").max > 0.);
     assert!(summary(&editor, "slope").max > 0.);
+    // The range and point query cover every lattice point, not the drawn
+    // ones: the steepest point reads the reported maximum.
+    let land = editor.land();
+    let (origin, stride) = land.grids[0].2.extent();
+    let grid = land.grids[0].2;
+    let points =
+        (0..stride * stride).map(|i| origin + DVec2::new((i % stride) as f64, (i / stride) as f64));
+    let steep = points
+        .clone()
+        .max_by(|&a, &b| grid.slope(a).total_cmp(&grid.slope(b)))
+        .unwrap();
+    let at = |land: &Land, p: DVec2, id| land.summary(id, p.as_vec2().to_array()).unwrap();
+    let slope = at(&land, steep, "slope");
+    assert_eq!((slope.value, slope.at), (Some(slope.max), steep.to_array()));
+    // Section discharge on a dry bank is not water.
+    let dry = points.clone().find(|&p| {
+        grid.sample(p)
+            .1
+            .is_some_and(|w| w.depth <= 0. && w.discharge_lps > 0.)
+    });
+    assert_eq!(at(&land, dry.unwrap(), "discharge").value, Some(0.));
+    // Split the same land between two owners: points on either side of
+    // the seam and on the outer edge resolve to an owner.
+    let half = (stride - 1) / 2;
+    let split = Land {
+        grids: vec![
+            (origin, half, grid),
+            (origin + DVec2::new(half as f64, 0.), half, grid),
+        ],
+        relief: None,
+    };
+    for dx in [
+        half as f64 - 1.,
+        half as f64 - 0.4,
+        half as f64,
+        2. * half as f64,
+    ] {
+        let p = origin + DVec2::new(dx, 7.);
+        assert_eq!(
+            at(&split, p, "slope").value,
+            Some(grid.slope(p.round())),
+            "{p}"
+        );
+    }
     // The control refuses an unknown field and leaves the shown one.
     for field in ["soak", "rain"] {
         let field = Some(field.into());

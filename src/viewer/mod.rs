@@ -474,6 +474,10 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
             workbench.valley_controls(ui);
         });
     }
+    // Presentation only, so it stays while a valley preview holds the rest.
+    if let Some(control) = controls::heatmap_row(ui, &workbench.editor) {
+        controls::run(&mut workbench.editor, control);
+    }
     if workbench.editor.valley_busy() {
         return;
     }
@@ -732,7 +736,6 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         ui.colored_label(MUTED, "Select a site to inspect it.");
     }
     control = controls::lower_other_roof(ui, editor).or(control);
-    control = controls::heatmap_row(ui, editor).or(control);
     if let Some(control) = control
         && let Some(look) = controls::run(editor, control)
     {
