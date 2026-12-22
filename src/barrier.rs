@@ -235,8 +235,15 @@ pub(crate) fn variants() -> Vec<(KitName, Top, crate::showcase::Variant)> {
                 format!("up to {:.0}% · {fall} m under a tower", slope * 100.)
             }
         };
-        let facts = vec![
-            ("Slopes", slopes),
+        let mut facts = vec![("Slopes", slopes)];
+        if let Some(Seating::Follows { bow, .. }) = kit.seating {
+            facts.push(("Bumps", format!("{bow} m off an even slope")));
+        }
+        let gate = match kit.seating {
+            None => String::new(),
+            Some(_) => format!(" · {} m of fall", kit.opening.rise),
+        };
+        facts.extend([
             (
                 "Panels",
                 format!(
@@ -251,11 +258,11 @@ pub(crate) fn variants() -> Vec<(KitName, Top, crate::showcase::Variant)> {
             (
                 "Gate",
                 format!(
-                    "{:.1} m wide · {:.1} m deep",
+                    "{:.1} m wide · {:.1} m deep{gate}",
                     kit.opening.width, kit.opening.depth
                 ),
             ),
-        ];
+        ]);
         let mut label = name.name().to_owned();
         label[..1].make_ascii_uppercase();
         let variant = crate::showcase::Variant {

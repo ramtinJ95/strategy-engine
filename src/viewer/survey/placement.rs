@@ -624,7 +624,7 @@ impl Survey {
             return;
         }
         if let Some(why) = self.live.locked
-            && (rotate || moving || vacate || undo)
+            && (rotate.is_some() || moving || vacate || undo)
         {
             self.live.error = Some(why.into());
             response.ctx.request_repaint();

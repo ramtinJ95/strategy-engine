@@ -341,21 +341,24 @@ fn kit_comparisons_name_every_kit_take_no_edit_and_return_to_the_same_tick() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let mut shots = Vec::new();
     let mut refused = 0;
+    let mut last = None;
     for line in include_str!("../../../tests/traces/live-scenes.jsonl").lines() {
         let edit = ["Draw road", "lay_wall"].iter().any(|t| line.contains(t));
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(f.view.editor_error.is_some(), edit, "{line}");
         refused += usize::from(edit);
+        last = f.view.scene;
         if f.view.png_base64.is_none() {
             continue;
         }
         let scene = f.view.scene.unwrap();
         let tick = f.traffic.map(|t| t.tick);
+        let target = f.view.camera.unwrap().target;
         let crate::viewer::Mode::Survey(s) = &driver.viewer.mode else {
             panic!("a comparison is a live view")
         };
         let pins = s.pinned().count();
-        shots.push((scene, tick, pins, still(&mut driver)));
+        shots.push((scene, tick, pins, still(&mut driver), target));
     }
     assert_eq!(refused, 2);
     let [left, noon, dusk, walls, crossings, back, later] = &shots[..] else {
@@ -372,6 +375,11 @@ fn kit_comparisons_name_every_kit_take_no_edit_and_return_to_the_same_tick() {
     }
     assert!(noon.3 != dusk.3, "dusk changed nothing");
     assert_eq!((left.0, back.0), (Valley, Valley));
+    assert_eq!(
+        left.4, back.4,
+        "the valley's camera moved while it was parked"
+    );
+    assert_eq!(last, Some(Valley), "the Terrace's typed menu leads back");
     assert!(back.1.is_some() && back.1 >= left.1 && back.1 <= left.1.map(|t| t + 60));
     assert!(later.1 > back.1, "the delivery did not carry on");
 }

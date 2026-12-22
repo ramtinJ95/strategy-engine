@@ -2,6 +2,7 @@
 //! existing device and texture; the grid shows residency, not a second map.
 mod barriers;
 mod hud;
+pub(super) use hud::waiting;
 mod land;
 mod map;
 mod pins;
@@ -143,6 +144,9 @@ impl Stage for Survey {
         self.hud.hidden = !shown;
         self.hud.hint_start = None;
         Ok(())
+    }
+    fn drawer(&self) -> Option<controls::Drawer> {
+        self.hud.drawer
     }
     fn set_drawer(&mut self, panel: Option<controls::Drawer>) -> Result<(), String> {
         // Asking for a panel asks to see it.
@@ -308,6 +312,9 @@ pub(super) struct Survey {
     pub(super) brush: Option<crate::Stroke>,
     /// What a kit comparison shows. Such a scene is only looked at.
     kits: Vec<crate::showcase::Exhibit>,
+    /// Whether the first frame, which knows the view's size, still has to
+    /// go Home.
+    unframed: bool,
     /// The map image and the cache it shows.
     relief: Option<(u64, egui::TextureHandle)>,
     moving: bool,
@@ -350,7 +357,6 @@ impl Survey {
         land: crate::regions::Land,
         kits: Vec<crate::showcase::Exhibit>,
         title: &str,
-        view: [u32; 2],
         renderer: &Renderer,
     ) -> Result<Self, String> {
         let mut survey = Self::from_cache(land.open(Some(renderer))?, title.into());
@@ -358,8 +364,7 @@ impl Survey {
         survey.valley = None;
         survey.entrances.clear();
         survey.kits = kits;
-        survey.navigation.resize(view);
-        survey.home()?;
+        survey.unframed = true;
         Ok(survey)
     }
 
@@ -406,6 +411,7 @@ impl Survey {
             panel: None,
             brush: None,
             kits: Vec::new(),
+            unframed: false,
             relief: None,
             moving: false,
         };
@@ -447,10 +453,6 @@ impl Survey {
         }
         let [store, mill, bakery] = stops.map(|i| self.entrances[i].as_str());
         bread_delivery(store, mill, bakery)
-    }
-
-    pub fn drawer(&self) -> Option<controls::Drawer> {
-        self.hud.drawer
     }
 
     pub fn interface_hidden(&self) -> bool {
@@ -555,6 +557,9 @@ impl Survey {
         self.poll_valley(renderer, std::time::Duration::ZERO);
         self.site_input(response);
         self.navigation.resize(size);
+        if std::mem::take(&mut self.unframed) {
+            self.home()?;
+        }
         let covered = self.status.as_ref().is_none_or(|s| s.covered);
         let [min, max] = self.extent();
         let middle = (min + max) * 0.5;

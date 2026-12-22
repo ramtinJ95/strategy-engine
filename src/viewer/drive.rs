@@ -290,6 +290,9 @@ struct View<'a> {
     result: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     scene: Option<BuiltinScene>,
+    /// The scene being built; `scene` waits parked meanwhile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opening: Option<BuiltinScene>,
     #[serde(skip_serializing_if = "Option::is_none")]
     drawer: Option<super::Drawer>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -576,6 +579,15 @@ impl Driver {
         Ok(driver)
     }
 
+    /// Wait for a comparison being built, if there is one.
+    fn finish_opening(&mut self) -> Result<(), String> {
+        self.viewer.poll_scene(std::time::Duration::from_secs(60))?;
+        if self.viewer.opening_scene() {
+            return Err("the scene was not built within 60 seconds".into());
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     fn frame(&mut self, action: Action) -> Result<Frame<'_>, String> {
         let Reply::Frame(frame) = self.execute(action)? else {
@@ -630,14 +642,11 @@ impl Driver {
             }
             Action::Scene { scene } => {
                 self.viewer.select_scene(scene)?;
-                self.viewer.poll_scene(std::time::Duration::from_secs(60))?;
-                if self.viewer.opening_scene() {
-                    return Err("the scene was not built within 60 seconds".into());
-                }
+                self.finish_opening()?;
                 self.paint(vec![])?;
             }
             Action::Control(control) => {
-                self.viewer.mode.control(control);
+                self.viewer.control(control)?;
                 // Like any input, reply with the pass that shows its effect.
                 self.input(vec![])?;
             }
@@ -663,6 +672,7 @@ impl Driver {
                 });
             }
             Action::Settle {} => {
+                self.finish_opening()?;
                 // New streamed land bakes off the frame thread; take it first.
                 if let Mode::Survey(s) = &mut self.viewer.mode {
                     s.poll_valley(&self.viewer.renderer, std::time::Duration::from_secs(120));
@@ -726,6 +736,9 @@ impl Driver {
                     release_lps,
                     paint,
                 };
+                if self.viewer.opening_scene() {
+                    return Err("wait for the scene to open, or cancel it".into());
+                }
                 match &mut self.viewer.mode {
                     Mode::Edit(w) => w.stage_valley(draft)?,
                     Mode::Survey(s) => s.stage_valley(draft)?,
@@ -912,10 +925,8 @@ impl Driver {
             view: View {
                 result: "frame",
                 scene: v.scene(),
-                drawer: match &v.mode {
-                    Mode::Survey(s) => s.drawer(),
-                    _ => None,
-                },
+                opening: v.opening(),
+                drawer: v.mode.shown().drawer(),
                 interface_hidden: matches!(&v.mode, Mode::Survey(s) if s.interface_hidden()),
                 backend: &v.renderer.backend,
                 size,
@@ -1363,6 +1374,7 @@ fn view_without_a_slot_omits_saved() {
     let view = View {
         result: "frame",
         scene: None,
+        opening: None,
         drawer: None,
         interface_hidden: false,
         backend: "test",

@@ -316,9 +316,6 @@ impl Survey {
             if ui.input(|i| VIEW.hit(i)) {
                 self.toggle(Drawer::View);
             }
-            if scenes.is_some() && ui.input(|i| SCENES.hit(i)) {
-                self.toggle(Drawer::Scenes);
-            }
         }
         strip(egui::Panel::top("status"), ui, 66., |ui| {
             let r = ui.max_rect();
@@ -529,12 +526,31 @@ impl Survey {
             );
             self.hud.panels.push(panel);
         }
-        // A comparison takes a moment to build; the menu says so till then.
-        if switch.is_some_and(|scene| scenes.is_some_and(|s| s.at_hand(scene))) {
-            self.hud.drawer = None;
-        }
         switch
     }
+}
+
+/// The live view's frame with only a menu in it, while the scene that owns
+/// the controls is parked.
+pub(in crate::viewer) fn waiting<T>(ui: &mut Ui, menu: impl FnOnce(&mut Ui) -> T) -> Option<T> {
+    hud::style(ui);
+    strip(egui::Panel::top("status"), ui, 66., |_| {});
+    strip(egui::Panel::bottom("build dock"), ui, 72., |_| {});
+    let rect = ui.available_rect_before_wrap().shrink(MARGIN);
+    let mut out = None;
+    popup(
+        ui,
+        Drawer::Scenes,
+        rect.right_bottom(),
+        egui::Align2::RIGHT_BOTTOM,
+        288.,
+        rect.height(),
+        |ui| {
+            ui.heading("Scenes");
+            out = Some(menu(ui));
+        },
+    );
+    out
 }
 
 fn popup(

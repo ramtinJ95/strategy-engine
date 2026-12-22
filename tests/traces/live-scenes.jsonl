@@ -1,7 +1,10 @@
 {"op":"settle"}
+{"op":"control","control":"go_to","place":"Watermill"}
+{"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"F9"}
 {"op":"click","label":"Building kits"}
+{"op":"key","key":"Home"}
 {"op":"scene","scene":"buildings"}
 {"op":"settle"}
 {"op":"capture"}
@@ -23,3 +26,6 @@
 {"op":"capture"}
 {"op":"advance","frames":10}
 {"op":"capture"}
+{"op":"scene","scene":"terrace"}
+{"op":"control","control":"drawer","panel":"scenes"}
+{"op":"click","label":"Live valley"}

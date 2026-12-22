@@ -167,9 +167,9 @@ pub(super) trait Stage {
         false
     }
     fn selected(&self) -> Option<&str>;
-    fn set_drawer(&mut self, _panel: Option<Drawer>) -> Result<(), String> {
-        Err("drawers require the live valley".into())
-    }
+    /// The open drawer.
+    fn drawer(&self) -> Option<Drawer>;
+    fn set_drawer(&mut self, panel: Option<Drawer>) -> Result<(), String>;
     fn set_interface(&mut self, _shown: bool) -> Result<(), String> {
         Err("hiding the interface requires the live valley".into())
     }

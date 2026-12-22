@@ -78,6 +78,12 @@ entry of `assets/buildings.json`, `assets/barriers.json` and
 entry stands there without a code change. The op replies once the comparison
 is built. Edits there are refused, and the valley keeps its tick meanwhile.
 
+Picked from the menu, a comparison takes a moment to build. Until it shows, the
+reply names it in `opening`, the scene being left is already parked, and only
+the Scenes menu and Cancel (Esc) answer; `control` is an error. `settle` waits
+for it. `{"op":"control","control":"drawer","panel":"scenes"}` opens the menu in
+every built-in scene, the Terrace included.
+
 ### Change the light and lift a roof in either scene
 
 ```sh
