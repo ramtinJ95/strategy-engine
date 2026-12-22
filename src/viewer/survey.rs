@@ -2,6 +2,7 @@
 //! existing device and texture; the grid shows residency, not a second map.
 mod barriers;
 mod hud;
+pub(super) use hud::waiting;
 mod land;
 mod map;
 mod pins;
@@ -26,6 +27,11 @@ use crate::{
 };
 use egui::Color32;
 use std::path::Path;
+
+/// Why a kit comparison takes no edit.
+const LOOK: &str = "Kits are only for looking at · Build in the Live valley";
+/// Comparisons open from the east, turned to show each kit's front and side.
+const KITS_YAW: f32 = 74.;
 
 const LOADED: Color32 = Color32::from_rgb(79, 159, 144);
 
@@ -102,6 +108,12 @@ impl Stage for Survey {
         self.live.cache.trial()
     }
     fn site_name(&self, id: &str) -> String {
+        if let Some(kit) = self.exhibit(id) {
+            return match self.site(id).filter(|s| s.defence()) {
+                Some(part) => format!("{} · {}", kit.name, controls::kind(part)),
+                None => kit.name.clone(),
+            };
+        }
         if let Some(role) = self.live.role(id) {
             let peers = self
                 .entrances
@@ -133,6 +145,9 @@ impl Stage for Survey {
         self.hud.hint_start = None;
         Ok(())
     }
+    fn drawer(&self) -> Option<controls::Drawer> {
+        self.hud.drawer
+    }
     fn set_drawer(&mut self, panel: Option<controls::Drawer>) -> Result<(), String> {
         // Asking for a panel asks to see it.
         self.hud.hidden &= panel.is_none();
@@ -144,6 +159,11 @@ impl Stage for Survey {
         Ok(())
     }
     fn home(&mut self) -> Result<(), String> {
+        if !self.kits.is_empty() {
+            let extent = self.extent();
+            self.navigation.frame_from(extent, KITS_YAW);
+            return self.set_drawer(None);
+        }
         let settlement = Navigation::survey(&self.live, self.entrances.len() >= 2);
         self.navigation.travel(settlement.goal());
         self.set_drawer(None)
@@ -287,12 +307,17 @@ pub(super) struct Survey {
     pub(super) effects: crate::render::Effects,
     heatmap: Option<String>,
     scene_dirty: bool,
-    navigation: Navigation,
+    pub navigation: Navigation,
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
     pub(super) panel: Option<(egui::Painter, Rect)>,
     /// The valley brush while its Paint section is open.
     pub(super) brush: Option<crate::Stroke>,
+    /// What a kit comparison shows. Such a scene is only looked at.
+    kits: Vec<crate::showcase::Exhibit>,
+    /// Whether the first frame, which knows the view's size, still has to
+    /// go Home.
+    unframed: bool,
     /// The map image and the cache it shows.
     relief: Option<(u64, egui::TextureHandle)>,
     moving: bool,
@@ -327,6 +352,29 @@ impl Survey {
             Cache::open(path, Some(renderer))?,
             package_name(path),
         ))
+    }
+
+    /// A kit comparison: the valley's own view of what stands on `land`,
+    /// with nothing to edit, deliver or solve.
+    pub fn kits(
+        land: crate::regions::Land,
+        kits: Vec<crate::showcase::Exhibit>,
+        title: &str,
+        renderer: &Renderer,
+    ) -> Result<Self, String> {
+        let mut survey = Self::from_cache(land.open(Some(renderer))?, title.into());
+        survey.live.locked = Some(LOOK);
+        survey.valley = None;
+        survey.entrances.clear();
+        survey.kits = kits;
+        survey.unframed = true;
+        Ok(survey)
+    }
+
+    /// The kit a site, a piece of its line or a road belongs to.
+    fn exhibit(&self, id: &str) -> Option<&crate::showcase::Exhibit> {
+        let line = crate::wall::line_of(id).0;
+        self.kits.iter().find(|kit| kit.id == line)
     }
 
     fn from_cache(cache: Cache, title: String) -> Self {
@@ -366,6 +414,8 @@ impl Survey {
             displayed: None,
             panel: None,
             brush: None,
+            kits: Vec::new(),
+            unframed: false,
             relief: None,
             moving: false,
         };
@@ -407,10 +457,6 @@ impl Survey {
         }
         let [store, mill, bakery] = stops.map(|i| self.entrances[i].as_str());
         bread_delivery(store, mill, bakery)
-    }
-
-    pub fn drawer(&self) -> Option<controls::Drawer> {
-        self.hud.drawer
     }
 
     pub fn interface_hidden(&self) -> bool {
@@ -515,6 +561,9 @@ impl Survey {
         self.poll_valley(renderer, std::time::Duration::ZERO);
         self.site_input(response);
         self.navigation.resize(size);
+        if std::mem::take(&mut self.unframed) {
+            self.home()?;
+        }
         let covered = self.status.as_ref().is_none_or(|s| s.covered);
         let [min, max] = self.extent();
         let middle = (min + max) * 0.5;

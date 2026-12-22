@@ -431,9 +431,19 @@ impl Navigation {
     }
 
     /// Travel out until this rectangle of ground is in view.
-    pub fn frame(&mut self, [min, max]: [Vec2; 2]) {
-        let span = fit_span(max - min, self.goal.yaw, self.current.size) * 1.12;
-        self.visit(((min + max) * 0.5).into(), span.clamp(30., MAX_SPAN));
+    pub fn frame(&mut self, ground: [Vec2; 2]) {
+        self.frame_from(ground, self.goal.yaw);
+    }
+
+    /// The same from another heading.
+    pub fn frame_from(&mut self, [min, max]: [Vec2; 2], yaw: f32) {
+        let span = fit_span(max - min, yaw, self.current.size) * 1.12;
+        self.travel(Camera {
+            target: ((min + max) * 0.5).into(),
+            span: span.clamp(30., MAX_SPAN),
+            yaw,
+            ..self.goal
+        });
     }
 
     /// Cut to a point, or as near it as a view this wide may centre.

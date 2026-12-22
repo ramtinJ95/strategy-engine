@@ -97,8 +97,12 @@ impl Header {
     /// The relief under the package now. Every streamed admission judges
     /// grading against it, never the recipe's opening land.
     pub(super) fn relief(&self) -> Relief {
-        self.land
-            .map_or_else(|| self.recipe.highland_relief(), |(relief, _)| relief)
+        match self.scene.first() {
+            Some(
+                &(crate::Command::Relief { plan: relief } | crate::Command::Terrain { relief, .. }),
+            ) => relief,
+            _ => self.recipe.highland_relief(),
+        }
     }
 
     /// The ground under the package now with its road beds and races dug,
@@ -211,6 +215,9 @@ fn source_roads(
 ) -> Result<Vec<String>> {
     use crate::generate::{BRIDGE, PASS};
     let mut ids = vec![PASS.to_owned()];
+    // A riverside street lays its own roads on its bench. One cut by a land
+    // line comes without any.
+    let bench = bench.filter(|_| recipe.siting == crate::Siting::Riverside);
     if bench.is_some_and(|b| b.incline.is_some()) {
         ids.push(crate::generate::RAMP.to_owned());
     }
@@ -265,7 +272,7 @@ pub(super) fn bake(
 }
 
 // The generated world with the scene's layers laid on it, exactly as a
-// resident would: new land first, then the road lines. The baker and its
+// resident would: new land first, then sites, walls and road lines. The baker and its
 // verifier both start here.
 /// The world a package is baked on: the recipe's world with `scene` laid
 /// on it. Given the races a package baked, only those are dug, from the
@@ -303,19 +310,34 @@ pub(super) fn scene_world(
     };
     for (i, line) in scene.iter().enumerate() {
         match line {
-            crate::Command::Terrain { relief, .. } => {
+            crate::Command::Terrain { relief, .. } | crate::Command::Relief { plan: relief } => {
                 // A package keeps its recipe's side, halo and wet layout.
                 if i != 0 {
+                    return Err("a bake scene has at most one land line, before the rest".into());
+                }
+                let wet = matches!(line, crate::Command::Terrain { .. });
+                if recipe.hydrology.is_some() != wet || relief.side != recipe.side {
                     return Err(
-                        "a bake scene has at most one terrain line, before its roads".into(),
+                        "a bake scene keeps its recipe's side: terrain for a river, relief for dry land"
+                            .into(),
                     );
                 }
-                if recipe.hydrology.is_none() || relief.side != recipe.side {
-                    return Err("baked terrain keeps the river recipe's side".into());
+                if recipe.siting == crate::Siting::Riverside
+                    && matches!(line, crate::Command::Terrain { bench: Some(_), .. })
+                {
+                    return Err("a riverside recipe grades its own bench".into());
                 }
                 session
                     .execute(line.clone())
-                    .map_err(|e| format!("terrain: {e}"))?;
+                    .map_err(|e| format!("land: {e}"))?;
+            }
+            crate::Command::Site { id, .. } | crate::Command::Wall { id, .. } => {
+                if session.world.sites.contains_key(id) {
+                    return Err(format!("{id}: a bake scene cannot replace a site").into());
+                }
+                session
+                    .execute(line.clone())
+                    .map_err(|e| format!("{id}: {e}"))?;
             }
             crate::Command::Road { id, points, .. } => {
                 // The generated layout (and the bench fitted to it) stays as baked.
@@ -341,7 +363,7 @@ pub(super) fn scene_world(
                     .execute(line.clone())
                     .map_err(|e| format!("road {id}: {e}"))?;
             }
-            _ => return Err("a bake scene adds only terrain and road lines after generate".into()),
+            _ => return Err(super::LAYERS.into()),
         }
     }
     if let Some(id) = races
@@ -354,8 +376,8 @@ pub(super) fn scene_world(
     Ok(session.world)
 }
 
-/// The layers a package was baked with, in their original order: its
-/// terrain line, if any, then its road lines.
+/// The layers a package was baked with: its land line, if any, its sites
+/// and walls in order, then its road lines.
 pub(super) fn source_scene(db: &Connection) -> Result<Vec<crate::Command>> {
     let mut scene = Vec::new();
     for (table, query) in [
@@ -716,7 +738,9 @@ impl Store {
         let road_ids = source_roads(&db, recipe, bench, &roads)?;
         let scene = source_scene(&db)?;
         let land = match scene.first() {
-            Some(&crate::Command::Terrain { relief, hydrology }) => Some((relief, hydrology)),
+            Some(&crate::Command::Terrain {
+                relief, hydrology, ..
+            }) => Some((relief, hydrology)),
             _ if Recipe::bake_only(recipe.side) => None,
             _ => recipe.hydrology.map(|h| (recipe.highland_relief(), h)),
         };

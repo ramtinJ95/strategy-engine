@@ -52,6 +52,9 @@ impl Survey {
     }
 
     pub(super) fn road_name(&self, id: &str) -> String {
+        if let Some(kit) = self.exhibit(id) {
+            return kit.name.clone();
+        }
         if self.live.roads.gates.contains_key(id) {
             return self.barrier_name(id);
         }
@@ -270,6 +273,10 @@ impl Survey {
             self.cancel_site();
             self.live.roads.draft = None;
             if active {
+                return;
+            }
+            if let Some(why) = self.live.locked {
+                self.live.error = Some(why.into());
                 return;
             }
             self.live.roads.tool = Some(match tool {
@@ -662,7 +669,9 @@ impl Survey {
                     }
                     let name = self.site_name(id);
                     let state = (self.live.cache.loaded_site(id)).and_then(super::barriers::state);
-                    let status = if let Some(state) = state {
+                    let status = if self.live.locked.is_some() {
+                        "Click for details"
+                    } else if let Some(state) = state {
                         &format!("{state} · Click for options")
                     } else if self.is_barrier(id) {
                         "Click for options"

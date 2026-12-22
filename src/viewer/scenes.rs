@@ -1,6 +1,11 @@
-//! Built-in play scenes. Switching parks a whole session, not a save/load.
-use super::{Mode, Viewer, egui};
-use std::path::PathBuf;
+//! Built-in scenes. Switching parks a whole session, not a save/load.
+use super::{Control, Drawer, Mode, Survey, Viewer, egui, hud};
+use crate::{
+    regions::Land,
+    showcase::{Exhibit, Registry},
+};
+use egui::Rect;
+use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 #[derive(
     Clone,
@@ -17,6 +22,85 @@ use std::path::PathBuf;
 pub enum BuiltinScene {
     Valley,
     Terrace,
+    /// Every building kit side by side.
+    Buildings,
+    /// Every wall, tower and gate kit side by side.
+    Barriers,
+    /// Every bridge and stair kit across one river's land.
+    Crossings,
+}
+
+impl BuiltinScene {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Valley,
+        Self::Terrace,
+        Self::Buildings,
+        Self::Barriers,
+        Self::Crossings,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Valley => "Live valley",
+            Self::Terrace => "Terrace",
+            Self::Buildings => "Building kits",
+            Self::Barriers => "Wall kits",
+            Self::Crossings => "Crossing kits",
+        }
+    }
+
+    /// The kit registry a comparison shows.
+    fn registry(self) -> Option<Registry> {
+        match self {
+            Self::Valley | Self::Terrace => None,
+            Self::Buildings => Some(Registry::Buildings),
+            Self::Barriers => Some(Registry::Barriers),
+            Self::Crossings => Some(Registry::Crossings),
+        }
+    }
+}
+
+type Kits = Result<(Land, Vec<Exhibit>), String>;
+
+/// The built-in scenes besides the shown one. Each keeps its session, camera
+/// and clock while it is away. A comparison is built when first asked for.
+pub(super) struct Scenes {
+    shown: BuiltinScene,
+    parked: Vec<(BuiltinScene, Mode)>,
+    /// The comparison asked for, shown once it is built.
+    opening: Option<(BuiltinScene, mpsc::Receiver<Kits>)>,
+}
+
+impl Scenes {
+    /// The valley is shown and the Terrace waits.
+    pub fn new(terrace: Mode) -> Self {
+        Self {
+            shown: BuiltinScene::Valley,
+            parked: vec![(BuiltinScene::Terrace, terrace)],
+            opening: None,
+        }
+    }
+
+    /// The choice of scenes. Returns the one picked.
+    pub fn menu(&self, ui: &mut egui::Ui, enabled: bool) -> Option<BuiltinScene> {
+        let opening = self.opening.as_ref().map(|o| o.0);
+        let mut picked = None;
+        for scene in BuiltinScene::ALL {
+            if scene == BuiltinScene::Buildings {
+                ui.separator();
+            }
+            let text = match opening {
+                Some(o) if o == scene => format!("{} · opening…", scene.label()),
+                _ => scene.label().to_owned(),
+            };
+            let button = egui::Button::selectable(self.shown == scene, text);
+            let size = egui::vec2(ui.available_width(), 32.);
+            if ui.add_enabled(enabled, button.min_size(size)).clicked() {
+                picked = Some(scene);
+            }
+        }
+        picked
+    }
 }
 
 pub(super) enum Host {
@@ -60,11 +144,36 @@ impl Host {
 
 impl Viewer {
     pub(super) fn scene(&self) -> Option<BuiltinScene> {
-        self.parked.as_ref()?;
-        Some(match self.mode {
-            Mode::Survey(_) => BuiltinScene::Valley,
-            Mode::Edit(_) => BuiltinScene::Terrace,
-        })
+        self.scenes.as_ref().map(|s| s.shown)
+    }
+
+    /// The comparison being built.
+    pub(super) fn opening(&self) -> Option<BuiltinScene> {
+        self.scenes.as_ref()?.opening.as_ref().map(|o| o.0)
+    }
+
+    pub(super) fn opening_scene(&self) -> bool {
+        self.opening().is_some()
+    }
+
+    /// Run a control from outside the scene's own interface.
+    pub(super) fn control(&mut self, control: Control) -> Result<(), String> {
+        if self.opening_scene() {
+            return Err("wait for the scene to open, or cancel it".into());
+        }
+        let menu = Some(Drawer::Scenes);
+        if self.scenes.is_none() && matches!(&control, Control::Drawer { panel } if *panel == menu)
+        {
+            return Err("scenes require the built-in valley".into());
+        }
+        self.mode.control(control);
+        Ok(())
+    }
+
+    pub(super) fn toggle_scenes(&mut self) -> Result<(), String> {
+        let menu = Some(Drawer::Scenes);
+        let panel = menu.filter(|_| self.mode.shown().drawer() != menu);
+        self.control(Control::Drawer { panel })
     }
 
     fn can_switch(&self) -> bool {
@@ -74,21 +183,87 @@ impl Viewer {
         }
     }
 
+    /// Show another scene; the menu, its key and `--drive` all come here.
+    /// A comparison not built yet follows from [`Self::poll_scene`].
     pub(super) fn select_scene(&mut self, scene: BuiltinScene) -> Result<(), String> {
-        if self.scene() == Some(scene) {
-            return Ok(());
-        }
-        if !self.can_switch() {
-            return Err("finish the current edit or wait for the valley to settle".into());
-        }
-        let other = self
-            .parked
+        let ready = self.can_switch();
+        let scenes = self
+            .scenes
             .as_mut()
             .ok_or("scene switch requires the built-in valley")?;
-        std::mem::swap(&mut self.mode, other);
+        if scenes.shown == scene {
+            if scenes.opening.take().is_some() {
+                self.resume();
+            }
+            return Ok(());
+        }
+        if !ready {
+            return Err("finish the current edit or wait for the valley to settle".into());
+        }
+        if scenes.opening.as_ref().is_some_and(|o| o.0 == scene) {
+            return Ok(());
+        }
+        scenes.opening = None;
+        if let Some(i) = scenes.parked.iter().position(|p| p.0 == scene) {
+            let (_, mode) = scenes.parked.swap_remove(i);
+            self.show_scene(scene, mode);
+            return Ok(());
+        }
+        let registry = scene.registry().expect("play scenes are always parked");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let built = registry
+                .build()
+                .and_then(|show| Ok((show.bake()?, show.exhibits)));
+            // Nobody listens once the player picked something else.
+            let _ = tx.send(built);
+        });
+        scenes.opening = Some((scene, rx));
+        self.mode.stage().set_drawer(None)
+    }
+
+    /// Show the comparison being built when it is ready, waiting for it up
+    /// to `wait`.
+    pub(super) fn poll_scene(&mut self, wait: Duration) -> Result<(), String> {
+        let Some((scene, rx)) = self.scenes.as_ref().and_then(|s| s.opening.as_ref()) else {
+            return Ok(());
+        };
+        let scene = *scene;
+        let built = match rx.recv_timeout(wait) {
+            Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("building it stopped".into()),
+            Ok(built) => built,
+        };
+        self.scenes.as_mut().expect("an opening scene").opening = None;
+        let opened =
+            built.and_then(|(land, kits)| Survey::kits(land, kits, scene.label(), &self.renderer));
+        let survey = match opened {
+            Ok(survey) => survey,
+            Err(e) => {
+                self.resume();
+                return Err(format!("{} cannot open: {e}", scene.label()));
+            }
+        };
+        self.show_scene(scene, Mode::Survey(Box::new(survey)));
+        Ok(())
+    }
+
+    fn show_scene(&mut self, scene: BuiltinScene, mode: Mode) {
+        // A scene is left with its menu closed.
+        let closed = self.mode.stage().set_drawer(None);
+        debug_assert!(closed.is_ok());
+        let scenes = self.scenes.as_mut().expect("built-in scenes");
+        let left = std::mem::replace(&mut self.mode, mode);
+        let from = std::mem::replace(&mut scenes.shown, scene);
+        scenes.parked.push((from, left));
+        self.resume();
+    }
+
+    /// Take up a parked scene where it was left.
+    fn resume(&mut self) {
         self.renderer.restart_passes();
-        // Both views draw into the same target. Invalidate the picture, not
-        // either scene's geometry, camera or already resident region pages.
+        // Every scene draws into the same target. Invalidate the picture,
+        // not the scene's geometry, camera or already resident region pages.
         match &mut self.mode {
             Mode::Edit(w) => {
                 w.rendered = None;
@@ -100,33 +275,99 @@ impl Viewer {
             }
         }
         self.rebase = true;
-        Ok(())
     }
 
     pub(super) fn scene_controls(&mut self, ui: &mut egui::Ui) {
-        let Some(active) = self.scene() else { return };
+        let enabled = self.can_switch();
+        if self.scenes.is_none() {
+            return;
+        }
         // The sidebar precedes this frame's camera and streaming update.
         // Paint once more when it enables the switch, even if play is paused.
-        if !self.can_switch() {
+        if !enabled {
             ui.ctx().request_repaint();
         }
-        ui.horizontal(|ui| {
-            for (scene, label) in [
-                (BuiltinScene::Valley, "Live valley"),
-                (BuiltinScene::Terrace, "Terrace"),
-            ] {
-                if ui
-                    .add_enabled(
-                        self.can_switch(),
-                        egui::Button::selectable(active == scene, label),
-                    )
-                    .clicked()
-                {
-                    self.select_scene(scene).expect("enabled scene switch");
-                    ui.ctx().request_repaint();
-                }
+        let open = self.mode.shown().drawer() == Some(Drawer::Scenes);
+        let button = egui::Button::selectable(open, hud::SCENES.label("Scenes"));
+        if ui.add(button).clicked() {
+            self.toggle_scenes().expect("the menu of built-in scenes");
+        }
+        let scenes = self.scenes.as_ref().expect("built-in scenes");
+        if let Some(scene) = open.then(|| scenes.menu(ui, enabled)).flatten() {
+            self.select_scene(scene).expect("enabled scene switch");
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// While a scene opens: the last picture, the Scenes menu and Cancel.
+    /// Nothing else reads input. `None` once a scene is shown.
+    pub(super) fn show_opening(&mut self, ui: &mut egui::Ui) -> Result<Option<Rect>, String> {
+        if !self.opening_scene() {
+            return Ok(None);
+        }
+        if ui.ctx().current_pass_index() == 0 {
+            // Cancel and a press on the menu win over a scene that is ready
+            // in the same frame, and the key ends here.
+            let pressed = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+            if ui.input(|i| hud::CANCEL.hit(i)) {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                self.select_scene(self.scene().expect("built-in scenes"))?;
+            } else if !pressed && let Err(error) = self.poll_scene(Duration::ZERO) {
+                self.mode.stage().report(Some(error));
             }
-        });
+        }
+        let Some(scenes) = self.scenes.as_ref().filter(|s| s.opening.is_some()) else {
+            return Ok(None);
+        };
+        let menu = |ui: &mut egui::Ui| {
+            let picked = scenes.menu(ui, true);
+            ui.separator();
+            let cancel = ui.button(hud::CANCEL.label("Cancel")).clicked();
+            picked.or(cancel.then_some(scenes.shown))
+        };
+        let picked = match &self.mode {
+            Mode::Survey(_) => super::survey::waiting(ui, menu).flatten(),
+            Mode::Edit(_) => {
+                super::sidebar_panel()
+                    .show(ui, |ui| {
+                        let _ = ui.selectable_label(true, hud::SCENES.label("Scenes"));
+                        menu(ui)
+                    })
+                    .inner
+            }
+        };
+        let rect = ui.available_rect_before_wrap();
+        let opening = scenes.opening.as_ref().map(|o| o.0);
+        self.paint_picture(ui, rect, Some(opening));
+        if let Some(scene) = picked {
+            self.select_scene(scene)?;
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(50));
+        Ok(Some(rect))
+    }
+
+    /// The last picture drawn, and over it the scene it still waits for.
+    pub(super) fn paint_picture(
+        &self,
+        ui: &egui::Ui,
+        rect: Rect,
+        waiting: Option<Option<BuiltinScene>>,
+    ) {
+        if let Some((_, id)) = &self.surface {
+            let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
+            ui.painter().image(*id, rect, whole, egui::Color32::WHITE);
+        }
+        let Some(scene) = waiting else { return };
+        let text = match scene {
+            Some(scene) => format!("Opening {}…", scene.label()),
+            None => "Opening…".into(),
+        };
+        let font = egui::FontId::proportional(hud::BODY);
+        let text = ui.painter().layout_no_wrap(text, font, super::GOLD);
+        let plate = Rect::from_center_size(rect.center(), text.size() + egui::vec2(24., 16.));
+        ui.painter().rect_filled(plate, 6., super::INK);
+        let at = plate.min + egui::vec2(12., 8.);
+        ui.painter().galley(at, text, super::GOLD);
     }
 }
 

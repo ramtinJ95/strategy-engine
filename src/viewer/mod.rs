@@ -28,7 +28,7 @@ use crate::{
     render::{Frame, Geometry, Renderer, Scene, Target},
 };
 use editor::Editor;
-use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, RichText, Stroke, Ui};
+use eframe::egui::{self, Color32, Key, PointerButton, Rect, RichText, Stroke, Ui};
 use glam::{Vec2, Vec3};
 use navigation::Navigation;
 use playback::Playback;
@@ -223,7 +223,7 @@ struct Viewer {
     viewport_limit: u32,
     registry: Registry,
     mode: Mode,
-    parked: Option<Mode>,
+    scenes: Option<scenes::Scenes>,
     rebase: bool,
     daylight_panel: bool,
     graphics_panel: bool,
@@ -288,6 +288,14 @@ struct Workbench {
     last_frame: Frame,
     /// The valley brush while its Paint section is open.
     brush: Option<crate::Stroke>,
+}
+
+/// The resident viewer's tools.
+fn sidebar_panel() -> egui::Panel {
+    egui::Panel::left("tools")
+        .exact_size(244.)
+        .resizable(false)
+        .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
 }
 
 fn heading_text(title: &str) -> RichText {
@@ -1082,8 +1090,8 @@ impl Viewer {
         viewport_limit: u32,
         host: scenes::Host,
     ) -> Result<Self, String> {
-        let parked = matches!(source, Source::Valley)
-            .then(|| Mode::Edit(Box::new(Workbench::new(Editor::terrace()))));
+        let scenes = matches!(source, Source::Valley)
+            .then(|| scenes::Scenes::new(Mode::Edit(Box::new(Workbench::new(Editor::terrace())))));
         let mode = match source {
             Source::Valley => Mode::Survey(Box::new(Survey::valley(&renderer, host)?)),
             Source::Editor(editor) => Mode::Edit(Box::new(Workbench::new(*editor))),
@@ -1094,7 +1102,7 @@ impl Viewer {
             viewport_limit,
             registry,
             mode,
-            parked,
+            scenes,
             rebase: false,
             daylight_panel: false,
             graphics_panel: false,
@@ -1169,6 +1177,11 @@ impl Viewer {
             ui.ctx().set_zoom_factor(zoom);
         }
         self.recording.lap(|p| &mut p.ui_ns);
+        // The scene being left is parked already: it gets no frame, no input
+        // and no control until the switch succeeds or is cancelled.
+        if let Some(rect) = self.show_opening(ui)? {
+            return Ok(rect);
+        }
         let shown = !matches!(&self.mode, Mode::Survey(s) if s.interface_hidden());
         let start = self.profiler.begin(ui, shown).then(Instant::now);
         // Consume due simulation ticks on pass 0 before the time panel reads
@@ -1207,48 +1220,46 @@ impl Viewer {
             if matches!(self.mode, Mode::Edit(_)) && ui.input(|i| hud::VIEW.hit(i)) {
                 self.graphics_panel = !self.graphics_panel;
             }
+            if self.scenes.is_some() && shown && ui.input(|i| hud::SCENES.hit(i)) {
+                self.toggle_scenes()?;
+            }
             // The live valley reads its own, as it can hide its controls.
             if matches!(self.mode, Mode::Edit(_)) {
                 controls::keys(ui, self.mode.stage());
             }
         }
         if let Mode::Survey(s) = &mut self.mode {
-            if s.strips(
+            if let Some(scene) = s.strips(
                 ui,
                 &mut self.recording,
                 &mut self.profiler,
-                self.parked.is_some(),
+                self.scenes.as_ref(),
             ) {
-                self.select_scene(BuiltinScene::Terrace)?;
+                self.select_scene(scene)?;
                 ui.ctx().request_repaint();
             }
         } else {
-            egui::Panel::left("tools")
-                .exact_size(244.)
-                .resizable(false)
-                .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
-                .show(ui, |ui| {
-                    self.scene_controls(ui);
-                    let mut clock = None;
-                    if self.daylight_panel {
-                        clock = Some(controls::daylight(ui, self.mode.stage()));
-                        ui.separator();
-                    }
-                    if self.graphics_panel {
-                        controls::graphics(ui, self.mode.stage());
-                        ui.separator();
-                    }
-                    egui::ScrollArea::vertical().id_salt(self.scene()).show(
-                        ui,
-                        |ui| match &mut self.mode {
-                            Mode::Survey(_) => ui.ctx().request_repaint(),
-                            Mode::Edit(w) => sidebar(ui, w, &mut self.recording),
-                        },
-                    );
-                    if let Some(refresh) = clock {
-                        refresh(ui, self.mode.stage().environment().minute());
-                    }
-                });
+            sidebar_panel().show(ui, |ui| {
+                self.scene_controls(ui);
+                let mut clock = None;
+                if self.daylight_panel {
+                    clock = Some(controls::daylight(ui, self.mode.stage()));
+                    ui.separator();
+                }
+                if self.graphics_panel {
+                    controls::graphics(ui, self.mode.stage());
+                    ui.separator();
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(self.scene())
+                    .show(ui, |ui| match &mut self.mode {
+                        Mode::Survey(_) => ui.ctx().request_repaint(),
+                        Mode::Edit(w) => sidebar(ui, w, &mut self.recording),
+                    });
+                if let Some(refresh) = clock {
+                    refresh(ui, self.mode.stage().environment().minute());
+                }
+            });
         }
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
@@ -1325,22 +1336,9 @@ impl Viewer {
         if self.surface_moves() && ui.input(|i| i.focused) {
             ui.ctx().request_repaint();
         }
-        if matches!(&self.mode, Mode::Survey(s) if s.displayed.is_none()) {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Loading nearby regions…",
-                egui::FontId::proportional(hud::BODY),
-                GOLD,
-            );
-        } else if let Some((_, id)) = &self.surface {
-            ui.painter().image(
-                *id,
-                rect,
-                Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
-                Color32::WHITE,
-            );
-        }
+        // Until a scene has drawn, the picture of the one just left stays up.
+        let blank = matches!(&self.mode, Mode::Survey(s) if s.displayed.is_none());
+        self.paint_picture(ui, rect, blank.then(|| self.scene()));
         self.recording.lap(|p| &mut p.prepare_ns);
         let render = render_start.map(|t| t.elapsed());
         match &mut self.mode {

@@ -244,6 +244,93 @@ pub enum Top {
     Crenellated,
 }
 
+#[cfg(feature = "viewer")]
+impl Top {
+    const ALL: [Self; 2] = [Self::Roofed, Self::Crenellated];
+}
+
+/// The shortest line that shows every piece of a kit: a longest panel, the
+/// tower, then a gate between two shortest panels. Whole metres.
+#[cfg(feature = "viewer")]
+#[derive(Clone, Copy)]
+pub(crate) struct Sample {
+    pub arms: [i32; 2],
+    /// The gate's centre from the tower's, on the second arm.
+    pub gate: i32,
+    /// The widest piece across the line.
+    pub across: f64,
+}
+
+#[cfg(feature = "viewer")]
+impl KitName {
+    pub(crate) fn sample(self) -> Sample {
+        let kit = self.kit();
+        let [shortest, longest] = kit.panel.length.map(f64::from);
+        let [tower, half] = [kit.tower.size * 0.5, kit.opening.width * 0.5];
+        let gate = (tower + shortest + half).ceil();
+        Sample {
+            arms: [tower + longest, gate + half + shortest].map(|v| v.ceil() as i32),
+            gate: gate as i32,
+            across: kit.tower.size.max(kit.opening.depth),
+        }
+    }
+}
+
+/// Every kit under every top its tower takes, and what the kit states.
+#[cfg(feature = "viewer")]
+pub(crate) fn variants() -> Vec<(KitName, Top, crate::showcase::Variant)> {
+    let named = kit_names().map(|name| KitName::named(name).expect("a listed kit"));
+    let each = named.flat_map(|kit| Top::ALL.map(|top| (kit, top)));
+    each.map(|(name, top)| {
+        let kit = name.kit();
+        let word = format!("{top:?}").to_lowercase();
+        let [shortest, longest] = kit.panel.length;
+        let slopes = match kit.seating {
+            None => "level ground only".to_owned(),
+            Some(Seating::Steps { fall }) => format!("in steps · {fall} m under a piece"),
+            Some(Seating::Follows { slope, fall, .. }) => {
+                format!("up to {:.0}% · {fall} m under a tower", slope * 100.)
+            }
+        };
+        let mut facts = vec![("Slopes", slopes)];
+        if let Some(Seating::Follows { bow, .. }) = kit.seating {
+            facts.push(("Bumps", format!("{bow} m off an even slope")));
+        }
+        let gate = match kit.seating {
+            None => String::new(),
+            Some(_) => format!(" · {} m of fall", kit.opening.rise),
+        };
+        facts.extend([
+            (
+                "Panels",
+                format!(
+                    "{shortest}–{longest} m long · {:.1} m thick",
+                    kit.panel.thickness
+                ),
+            ),
+            (
+                "Tower",
+                format!("{0:.1} × {0:.1} m · {word}", kit.tower.size),
+            ),
+            (
+                "Gate",
+                format!(
+                    "{:.1} m wide · {:.1} m deep{gate}",
+                    kit.opening.width, kit.opening.depth
+                ),
+            ),
+        ]);
+        let mut label = name.name().to_owned();
+        label[..1].make_ascii_uppercase();
+        let variant = crate::showcase::Variant {
+            name: format!("{label}, {word} tower"),
+            facts,
+        };
+        (name, top, variant)
+    })
+    .collect()
+}
+
 impl Barrier {
     pub(crate) fn top(&self) -> Top {
         self.top.unwrap_or(self.kit.kit().tower.top)

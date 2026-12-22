@@ -1399,7 +1399,11 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
         unreachable!()
     };
     resident
-        .execute(Command::Terrain { relief, hydrology })
+        .execute(Command::Terrain {
+            relief,
+            hydrology,
+            bench: None,
+        })
         .unwrap();
     run(&mut s, json!({"op":"settle"})).unwrap();
     let grid = &resident.world.relief.as_ref().unwrap().grid;

@@ -505,6 +505,7 @@ impl Workbench {
                 let command = Command::Terrain {
                     relief: inputs.relief,
                     hydrology: inputs.hydrology,
+                    bench: None,
                 };
                 // Fork resident state only. The viewer owns rendering; neither
                 // its dispatch VM nor a save recorder belongs on the worker.

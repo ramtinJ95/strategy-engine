@@ -62,8 +62,27 @@ jq -se '[.[] | select(.png_base64)] |
 The trace switches by button, then by `{"op":"scene","scene":"terrace"}`
 and `{"op":"scene","scene":"valley"}`. The reply’s `scene` names the active
 view. Wait for **settle** before switching away from a pending valley edit.
-Only the built-in pair has this switch; explicit maps, packages and slots
+Only the built-in scenes have this switch; explicit maps, packages and slots
 still open on their own.
+
+### Compare kits side by side
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-scenes.jsonl > target/live-scenes.jsonl
+jq -c 'select(.png_base64) | [.scene, .minute, .traffic.tick]' target/live-scenes.jsonl
+```
+
+F9 opens the Scenes menu. `buildings`, `barriers` and `crossings` show every
+entry of `assets/buildings.json`, `assets/barriers.json` and
+`assets/crossings.json` on plain ground, named and in the same light; a new
+entry stands there without a code change. The op replies once the comparison
+is built. Edits there are refused, and the valley keeps its tick meanwhile.
+
+Picked from the menu, a comparison takes a moment to build. Until it shows, the
+reply names it in `opening`, the scene being left is already parked, and only
+the Scenes menu and Cancel (Esc) answer; `control` is an error. `settle` waits
+for it. `{"op":"control","control":"drawer","panel":"scenes"}` opens the menu in
+every built-in scene, the Terrace included.
 
 ### Change the light and lift a roof in either scene
 
@@ -371,6 +390,8 @@ without requiring an intermediate river to fit:
 ```json
 {"op":"terrain","relief":{"seed":73,"side":384,"peak":12,"half_pass":10},"hydrology":{"runoff_mm_day":25,"spillway":{"id":1,"at":[48,-40],"release_lps":1600}}}
 ```
+
+An optional `"bench"`, as in a `map` plan, cuts level parcels into that land.
 
 In `--drive`, `{"op":"stage_valley","seed":73,"peak":12,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
 sets the same draft as the sidebar. Omit a field to keep its draft value.
