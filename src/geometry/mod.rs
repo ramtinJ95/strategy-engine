@@ -537,25 +537,34 @@ impl Model {
         let c = ground(site.center, 0.);
         let w = site.size.x as f32;
         let d = site.size.y as f32;
-        self.block(c + Vec3::Y * 0.35, Vec3::new(w, 0.7, d), STONE);
+        // A stone floor, rim walls to the coping, and the water filling the
+        // bowl between them: its bottom sinks just into the floor and its
+        // sides stand a centimetre off the walls, so only its surface shows.
+        const FLOOR: f32 = 0.3;
+        const SURFACE: f32 = 0.73;
+        const TOP: f32 = 0.82;
+        self.block(c + Vec3::Y * FLOOR * 0.5, Vec3::new(w, FLOOR, d), STONE);
         self.block(
-            c + Vec3::Y * 0.71,
-            Vec3::new(w - 0.36, 0.04, d - 0.36),
+            c + Vec3::Y * (FLOOR - 0.01 + SURFACE) * 0.5,
+            Vec3::new(w - 0.38, SURFACE - FLOOR + 0.01, d - 0.38),
             finish::water(glam::Vec2::ZERO, 0.),
         );
+        let wall = c + Vec3::Y * (FLOOR + TOP) * 0.5;
         for sign in [-1., 1.] {
             self.block(
-                c + Vec3::Y * 0.76 + Vec3::X * sign * (w - 0.18) * 0.5,
-                Vec3::new(0.18, 0.12, d),
+                wall + Vec3::X * sign * (w - 0.18) * 0.5,
+                Vec3::new(0.18, TOP - FLOOR, d),
                 STONE,
             );
             self.block(
-                c + Vec3::Y * 0.76 + Vec3::Z * sign * (d - 0.18) * 0.5,
-                Vec3::new(w - 0.36, 0.12, 0.18),
+                wall + Vec3::Z * sign * (d - 0.18) * 0.5,
+                Vec3::new(w - 0.36, TOP - FLOOR, 0.18),
                 STONE,
             );
         }
-        self.block(c + Vec3::Y, Vec3::new(0.48, 1., 0.48), STONE);
+        // The column stands on the floor, through the water.
+        let column = Vec3::new(0.48, 1.5 - FLOOR, 0.48);
+        self.block(c + Vec3::Y * (FLOOR + 1.5) * 0.5, column, STONE);
         self.block(c + Vec3::Y * 1.5, Vec3::new(0.82, 0.18, 0.82), STONE);
     }
 }
