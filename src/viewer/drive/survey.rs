@@ -391,6 +391,7 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let mut shots = Vec::new();
     let mut focused = std::collections::HashMap::new();
+    let mut environment = None;
     for line in include_str!("../../../tests/traces/live-controls.jsonl").lines() {
         let action = serde_json::from_str(line).unwrap();
         let focus = match &action {
@@ -406,6 +407,7 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
             continue;
         }
         let tick = f.traffic.map(|t| t.tick);
+        environment = Some(serde_json::to_value(&f.view.environment).unwrap());
         let view = (
             f.view.scene,
             f.view.minute,
@@ -429,6 +431,12 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
         let pixels = still(&mut driver);
         shots.push((view, tick, pixels));
     }
+    // The clock ran on with the delivery and took all but the mist along.
+    let (view, tick, _) = shots.pop().unwrap();
+    assert!(view.1 > 1000 && tick > shots.last().unwrap().1, "{view:?}");
+    let now = &environment.unwrap()["quantities"];
+    assert_eq!(now["mist"], serde_json::json!({"value":150,"held":true}));
+    assert!(now["sun"]["value"].as_u64().unwrap() < 40 && now["sun"]["held"] == false);
     let lifted = Some("plot3".to_owned());
     let views: Vec<_> = shots.iter().map(|(view, ..)| view.clone()).collect();
     assert_eq!(

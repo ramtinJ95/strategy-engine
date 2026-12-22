@@ -25,3 +25,9 @@
 {"op":"capture"}
 {"op":"control","control":"set_time","minute":720}
 {"op":"capture"}
+{"op":"control","control":"set_day_length","minutes":4}
+{"op":"set","label":"Mist","value":150}
+{"op":"control","control":"set_time","minute":1000}
+{"op":"advance","frames":40}
+{"op":"settle"}
+{"op":"capture"}
