@@ -660,6 +660,21 @@ fn daylight_low_sun_contacts() {
             .sweep_cast(Cast::segment(a.as_dvec3(), b.as_dvec3(), DVec3::ZERO))
             .map(|(_, hit)| hit)
     };
+    // Yard props cast shadows but are not picked. Expand each into the
+    // pieces the renderer draws: a foot sample they shade is blocked, and
+    // must read dark like any other.
+    let mut props = crate::geometry::Model::default();
+    let kit = crate::kit::kit().unwrap();
+    for p in crate::dressing::resident(&world.snapshot()) {
+        props.place(kit, p.part, (p.center, p.units, p.half), [[0; 4]; 2]);
+    }
+    let shaded = |p: Vec3, sun: Vec3| {
+        let ray = Cast::segment(p.as_dvec3(), (p + sun * 300.).as_dvec3(), DVec3::ZERO);
+        props
+            .pieces
+            .iter()
+            .any(|(shape, _)| ray.contact(*shape).is_some())
+    };
     // Both ends of the clamped hour have the same direction. Sample
     // at maximum key on each plateau; azimuth labels rounded to degrees.
     let clamped = [(420, -30), (1020, -82)]
@@ -681,8 +696,9 @@ fn daylight_low_sun_contacts() {
                     .into_iter()
                     .enumerate()
                 {
-                    if let Some(hit) = cast(p + sun * 0.0002, p + sun * 300.)
-                        && (k != 0 || hit.part == Part::Roof)
+                    let hit = cast(p + sun * 0.0002, p + sun * 300.);
+                    if hit.is_some_and(|hit| k != 0 || hit.part == Part::Roof)
+                        || (k == 1 && shaded(p, sun))
                     {
                         blocked[k].push(p);
                     } else if k == 1 {
@@ -696,13 +712,15 @@ fn daylight_low_sun_contacts() {
         // sub-texel raster rounding at the 0.5 comparison boundary.
         let limits = |measured: [usize; 3]| measured.map(|n| n + 2);
         let (roof_count, roof_limit, foot_count, foot, dark) = match (el, az) {
-            (30, -57) => (1158, limits([15, 27, 45]), 2551, [2, 0, 17], [0, 2, 0]),
-            (15, -57) => (436, limits([0, 0, 7]), 2551, [2, 0, 17], [0, 2, 0]),
-            (8, -57) => (214, [10, 10, 20], 2551, [2, 0, 17], [0, 2, 0]),
+            (30, -57) => (1158, limits([15, 27, 45]), 2560, [2, 0, 17], [0, 2, 0]),
+            (15, -57) => (436, limits([0, 0, 7]), 2560, [2, 0, 17], [0, 2, 0]),
+            (8, -57) => (214, [10, 10, 20], 2560, [2, 0, 17], [0, 2, 0]),
             (30, 0) => (624, limits([0, 0, 68]), 403, [15, 27, 42], [22, 104, 223]),
             (15, 0) => (232, limits([0, 0, 0]), 57, [19, 19, 0], [0, 122, 263]),
             (8, 0) => (72, limits([0, 0, 0]), 0, [0, 0, 0], [0, 160, 320]),
-            (15, -30) => (304, limits([20, 28, 34]), 2486, [6, 0, 27], [0, 11, 0]),
+            // At 204 m the six lit samples lie within 5 cm of the yard
+            // barrel's shadow edge, inside one shadow texel.
+            (15, -30) => (304, limits([20, 28, 34]), 2554, [6, 0, 27], [0, 11, 6]),
             (15, -82) => (1196, limits([3, 6, 12]), 2560, [0, 0, 0], [0, 0, 0]),
             _ => unreachable!(),
         };

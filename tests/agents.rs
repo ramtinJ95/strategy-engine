@@ -1527,7 +1527,7 @@ mod drive {
         assert_eq!(mid["profiler"], true);
         assert_eq!(mid["cutaway"], "mill");
         assert_eq!(mid["motion"]["tick"], 324);
-        assert_eq!(mid["stats"]["draw_calls"], 16);
+        assert_eq!(mid["stats"]["draw_calls"], 18);
         assert_eq!(mid["motion"], frames[11]["motion"], "capture advanced time");
         let end = frames.last().unwrap();
         assert_eq!(end["motion"]["status"], "arrived");
@@ -1759,7 +1759,7 @@ mod drive {
         let agents = mid["traffic"]["agents"].as_array().unwrap();
         assert_eq!(agents.len(), 50);
         assert!(agents.iter().all(|a| a["position"].is_array()));
-        assert_eq!(mid["stats"]["draw_calls"], 12);
+        assert_eq!(mid["stats"]["draw_calls"], 14);
         assert_eq!(mid["stats"]["dynamic_upload_bytes"], 2 * 192 + 50 * 32);
         let end = f.last().unwrap();
         assert_eq!(end["traffic"]["arrived"], 50);
@@ -2057,7 +2057,7 @@ mod drive {
             manifest(1),
             &json!({"at_source":11,"carried":1,"delivered":0})
         );
-        assert_eq!(f[4]["stats"]["draw_calls"], 14);
+        assert_eq!(f[4]["stats"]["draw_calls"], 16);
         assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 2 * 192 + 12 * 32);
         let crossing = decode_png(&f[4], [1160, 740]);
         let red = (321..431)
@@ -2261,7 +2261,7 @@ mod drive {
         assert_ne!(f[10]["world"]["sites"]["mill"], initial["sites"]["mill"]);
         assert_eq!(f[11]["world"], *initial);
         assert_eq!(f[11]["recipe"], f[0]["recipe"]);
-        assert_eq!(f[18]["stats"]["draw_calls"], 14);
+        assert_eq!(f[18]["stats"]["draw_calls"], 16);
         assert_eq!(f[18]["traffic"]["tick"], 865);
         assert_eq!(f[20]["traffic"]["arrived"], 50);
         assert_eq!(f[20]["traffic"]["tick"], 3057);
@@ -2424,7 +2424,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     let atlas = json!({"width":64,"height":64,"layers":26,"mip_count":7,"format":"Rgba8Unorm","estimated_resident_bytes":atlas_bytes});
     let bytes = 320 * 224 * 36
         + 2048 * 2048 * 4
-        + 1024 * 1024 * 4 // top-down sky depth
+        + 2 * 1024 * 1024 * 4 // top-down sky depth and its still copy
         + 4 * 16
         + 6 * 4
         + 2 * 192 // camera and sky frames
@@ -2441,7 +2441,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[0]["stats"],
         json!({
             "draw_calls":2,"triangles":4,"scene_vertex_bytes":64,"scene_index_bytes":24,
-            "bind_group_sets":2,"passes":3,"atlas":atlas,
+            "bind_group_sets":2,"passes":4,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":2*192,"estimated_renderer_bytes":bytes,
@@ -2452,7 +2452,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[2]["stats"],
         json!({
             "draw_calls":4,"triangles":532,"scene_vertex_bytes":64,"scene_index_bytes":24,
-            "bind_group_sets":4,"passes":3,"atlas":atlas,
+            "bind_group_sets":4,"passes":4,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":2*192+32,"estimated_renderer_bytes":bytes,
