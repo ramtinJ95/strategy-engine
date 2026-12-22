@@ -1281,10 +1281,8 @@ fn the_cached_sky_map_matches_a_redrawn_one_capture_for_capture() {
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Terrace"}
-{"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Close gate: watch-gate1"}
-{"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Live valley"}
 {"op":"settle"}

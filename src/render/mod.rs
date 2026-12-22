@@ -360,25 +360,27 @@ enum Input {
     Rigid,
 }
 
-/// The passes of one image, in encoding order. Each is named only here.
+/// Every scene pass one image can encode, in encoding order, each at most
+/// once per frame and named only here. A frame that redraws the still sky
+/// map encodes both sky passes.
 #[derive(Clone, Copy)]
 enum Role {
-    Sun,
+    Shadow,
     /// The sky map's still geometry, kept while its `SkyKey` holds.
     SkyStill,
     /// A copy of the still map with this frame's movers over it.
     SkyMovers,
-    Eye,
+    Camera,
     Water,
 }
 
 impl Role {
     fn label(self) -> &'static str {
         match self {
-            Role::Sun => "sun depth",
-            Role::SkyStill => "sky depth, still",
-            Role::SkyMovers => "sky depth, movers",
-            Role::Eye => "camera",
+            Role::Shadow => "shadow",
+            Role::SkyStill => "sky still",
+            Role::SkyMovers => "sky movers",
+            Role::Camera => "camera",
             Role::Water => "water",
         }
     }
@@ -387,7 +389,7 @@ impl Role {
         match self {
             Role::SkyStill => Content::Still,
             Role::SkyMovers => Content::Moving,
-            Role::Sun | Role::Eye | Role::Water => Content::All,
+            Role::Shadow | Role::Camera | Role::Water => Content::All,
         }
     }
 }
@@ -1303,7 +1305,7 @@ impl Renderer {
         let mut totals = stats;
         for (role, batches, depth_view, colors, matrix, sight, skip, total) in [
             (
-                Role::Sun,
+                Role::Shadow,
                 &self.sun,
                 &self.shadow,
                 &[][..],
@@ -1341,7 +1343,7 @@ impl Renderer {
                 &mut moving_triangles,
             ),
             (
-                Role::Eye,
+                Role::Camera,
                 &self.color,
                 &target.depth,
                 &attachments[..],
