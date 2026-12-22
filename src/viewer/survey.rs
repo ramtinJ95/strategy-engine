@@ -132,6 +132,21 @@ impl Stage for Survey {
         self.live.roads.selected = Some(id);
         Ok(())
     }
+    fn wall(&mut self, edit: controls::WallEdit) -> Result<(), String> {
+        use controls::WallEdit;
+        self.live.execute(match edit {
+            WallEdit::Lay { points, openings } => Action::Wall {
+                id: self.live.new_wall_id(),
+                points,
+                openings,
+                kit: crate::barrier::default_kit(),
+                top: None,
+            },
+            WallEdit::Fit { wall, at } => Action::FitOpening { wall, at },
+            WallEdit::Remove { id, line } => Action::RemoveBarrier { id, line },
+            WallEdit::Closure { id, action } => Action::GateClosure { id, action },
+        })
+    }
     fn set_selected(&mut self, id: Option<String>) {
         self.live.roads.selected = None;
         self.refitting = false;
