@@ -74,6 +74,13 @@ impl Section {
                 id.feed(&mut section);
                 "gate.closed".feed(&mut section);
             }
+            // The kit resolves each wheel and its race; a kit change must
+            // move the plan even though the authored plan is the same.
+            if let Some(rotor) = site.rotor() {
+                id.feed(&mut section);
+                "rotor.v1".feed(&mut section);
+                rotor.feed(&mut section);
+            }
         }
         if let Some(weather) = weather {
             "weather.v1".feed(&mut section);
@@ -85,6 +92,14 @@ impl Section {
             bench.max.feed(&mut section);
         }
         section
+    }
+
+    /// The resolved wheel and race of one site, for identities that must
+    /// change with the kit.
+    pub(crate) fn rotor(site: &Site) -> Option<String> {
+        let mut section = Self::new("rotor");
+        site.rotor()?.feed(&mut section);
+        Some(section.finish())
     }
 
     pub fn build() -> std::io::Result<String> {
@@ -475,9 +490,18 @@ impl Canonical for crate::kit::Wing {
         [offset, width, depth].feed(out);
     }
 }
+record!(crate::kit::Rotor: mount, radius_cm, paddles, dip_cm, rim_ratio, axle_cm, race);
+record!(crate::kit::Race: width_cm, depth_cm, bank, max_cut_cm, reach_m, roughness);
+impl Canonical for (&'static crate::kit::Rotor, glam::Vec3) {
+    fn feed(&self, out: &mut Section) {
+        self.0.feed(out);
+        self.1.as_dvec3().feed(out);
+    }
+}
 record!(Bounds: min, max);
 record!(Hit: site, part, level, position, distance);
 
+tags!(crate::kit::Mount { End = 0 });
 tags!(SpanOrientation { EastWest = 0, NorthSouth = 1 });
 tags!(Side { North = 0, East = 1, South = 2, West = 3 });
 tags!(Landmark { Sails = 0, TwinStacks = 1, Lantern = 2 });
