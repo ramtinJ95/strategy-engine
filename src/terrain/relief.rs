@@ -2,8 +2,13 @@
 //! continuous collision. Fixed diagonal (NW to SE), one metre per cell.
 //! Save only the generating parameters, bench and retained fill rectangles.
 mod crest;
+mod deck;
 mod earthwork;
 mod fill;
+pub(crate) use deck::Deck;
+pub use deck::DeckPlan;
+#[cfg(feature = "viewer")]
+pub(crate) use deck::kit_names as crossing_kits;
 pub(crate) use earthwork::CART_GRADE;
 pub use earthwork::Earthwork;
 pub use fill::Fill;
@@ -97,10 +102,14 @@ pub(crate) struct Field {
     /// Each vertex a road bed moved, and that bed's road. Empty on base land.
     #[serde(skip)]
     pub(crate) moved: Arc<BTreeMap<usize, String>>,
+    /// Decks of the crossing roads, laid over this grid's water.
+    #[serde(skip)]
+    pub(crate) decks: Arc<Vec<Deck>>,
 }
 
-// Relief rebuilds the dry base and drainage; the saved hydrology recuts the grid.
-crate::fingerprint::record!(Field: plan, fills; skip grid, base, bench, moved);
+// Relief rebuilds the dry base and drainage; the saved hydrology recuts the
+// grid. Beds and decks follow from the roads, which the world records.
+crate::fingerprint::record!(Field: plan, fills; skip grid, base, bench, moved, decks);
 
 #[derive(Debug)]
 struct Base {
@@ -251,6 +260,7 @@ impl Relief {
             )),
             base: None,
             moved: Arc::default(),
+            decks: Arc::default(),
         }
     }
 
@@ -837,7 +847,7 @@ impl Field {
                 .iter()
                 .map(|&p| DVec3::new(p.x, self.height(p), p.y))
                 .collect();
-            let profile = self.profile(knots, 0.)?;
+            let profile = self.profile(knots, 0., DVec2::splat(width))?;
             for leg in profile.windows(2) {
                 let d = leg[1] - leg[0];
                 if d.y.abs() > CART_GRADE * d.xz().length() + 1e-10 {
@@ -860,26 +870,72 @@ impl Field {
         emit: impl FnMut([DVec3; 3]),
     ) -> Result<(), &'static str> {
         check_ribbon(points, width)?;
+        let size = DVec2::splat(width);
         for &[a, b] in points.array_windows() {
-            if self.grid.wet_footprint(a, b, DVec2::splat(width)) {
+            if self.wet_uncarried(a, b, size) {
                 return Err("walking footprint crosses water; no bridge or ford");
             }
             if self.fills.iter().any(|f| f.crosses(a, b, width * 0.5)) {
                 return Err("native road crosses a retained side");
             }
         }
-        // The same edge has two heights. Pick the cell before
+        // A deck carries its stretch of the ribbon; only the rest lies on
+        // the ground. The same edge has two heights. Pick the cell before
         // sampling its corners, so a wall never turns into a ramp.
-        paint_ribbon(
-            points,
+        let mut emit = emit;
+        let pieces: Vec<_> = points
+            .array_windows()
+            .flat_map(|&[a, b]| self.grounded(a, b, size))
+            .collect();
+        paint_pieces(
+            &pieces,
             width,
             |p| Some(self.cell(p, Fill::at_cell(&self.fills, p))),
-            emit,
-        )
+            &mut emit,
+        )?;
+        for &[a, b] in points.array_windows() {
+            for (deck, ends) in self.rides(a, b, size) {
+                deck.paint_top(a, b, ends, width, &mut emit);
+            }
+        }
+        Ok(())
     }
 
-    pub(crate) fn profile(&self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String> {
-        Self::profile_with(points, lift, self.plan.half(), |p| Ok(self.height(p)))
+    /// The height profile of a walk over relief by a body of footprint
+    /// `size`: ground where the legs rest on it, the deck's top where a
+    /// deck carries them.
+    pub(crate) fn profile(
+        &self,
+        points: Vec<DVec3>,
+        lift: f64,
+        size: DVec2,
+    ) -> Result<Vec<DVec3>, String> {
+        let half = self.plan.half();
+        if self.decks.is_empty() {
+            return Self::profile_with(points, lift, half, |p| Ok(self.height(p)));
+        }
+        let mut path = vec![points[0]];
+        let ground = |path: &mut Vec<DVec3>, to: DVec3| -> Result<(), String> {
+            let from = *path.last().unwrap();
+            if from.xz() != to.xz() {
+                let leg = Self::profile_with(vec![from, to], lift, half, |p| Ok(self.height(p)))?;
+                path.extend_from_slice(&leg[1..]);
+            }
+            Ok(())
+        };
+        for pair in points.windows(2) {
+            let (a, b) = (pair[0].xz(), pair[1].xz());
+            for (deck, ends) in self.rides(a, b, size) {
+                let on = deck.walk(a, b, ends, lift);
+                ground(&mut path, on[0])?;
+                path.extend(on.into_iter().skip(1));
+            }
+            ground(&mut path, pair[1])?;
+            if path.len() > 4096 {
+                return Err("terrain profile exceeds 4096 points".into());
+            }
+        }
+        Ok(path)
     }
 
     // Along a straight segment the height is linear until we cross a cell
@@ -1021,15 +1077,26 @@ fn check_ribbon(points: &[DVec2], width: f64) -> Result<(), &'static str> {
 pub(crate) fn paint_ribbon(
     points: &[DVec2],
     width: f64,
+    cell: impl FnMut(DVec2) -> Option<[DVec3; 4]>,
+    emit: impl FnMut([DVec3; 3]),
+) -> Result<(), &'static str> {
+    check_ribbon(points, width)?;
+    let pieces: Vec<_> = points.array_windows().copied().collect();
+    paint_pieces(&pieces, width, cell, emit)
+}
+
+// Paint the straight pieces of one ribbon, each with rounded caps.
+fn paint_pieces(
+    pieces: &[[DVec2; 2]],
+    width: f64,
     mut cell: impl FnMut(DVec2) -> Option<[DVec3; 4]>,
     mut emit: impl FnMut([DVec3; 3]),
 ) -> Result<(), &'static str> {
-    check_ribbon(points, width)?;
     // Charge every rounded cap and overlap to one budget for the road.
     let mut cells = 0;
     let mut count = 0;
     let r = width * 0.5;
-    for &[a, b] in points.array_windows() {
+    for &[a, b] in pieces {
         let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
         let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
         // Budget both facets of every candidate cell before emitting paint.
@@ -1201,6 +1268,7 @@ impl World {
             terrain.grade(bench)?;
         }
         terrain.dig(&self.roads)?;
+        terrain.lay_decks(&self.roads)?;
         for (id, road) in &self.roads {
             if let crate::Road::Native {
                 native_width, cart, ..

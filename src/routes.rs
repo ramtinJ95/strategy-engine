@@ -38,6 +38,9 @@ pub enum Road {
         /// Cut-and-fill bed limits. Without them the ribbon follows the ground.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         earthwork: Option<crate::Earthwork>,
+        /// Carry the road over water on a deck from a crossing kit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deck: Option<crate::DeckPlan>,
     },
 }
 

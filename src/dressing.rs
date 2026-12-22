@@ -72,10 +72,14 @@ impl<'a> Clearance<'a> {
                 native_width,
                 cart,
                 earthwork,
+                ref deck,
                 ..
             } => (
-                // A bed's whole level formation is kept clear, not just its paint.
-                earthwork.map_or(native_width * 0.5, |bed| bed.level(native_width)),
+                // A bed's whole level formation and a deck's kerbs are kept
+                // clear, not just the paint.
+                earthwork
+                    .map_or(native_width * 0.5, |bed| bed.level(native_width))
+                    .max(deck.as_ref().map_or(0., |d| d.half(native_width))),
                 if cart { Ribbon::Cart } else { Ribbon::Native },
             ),
             _ => (ROAD_RADIUS, Ribbon::Graded),
@@ -469,6 +473,7 @@ mod tests {
             cart: true,
             points: vec![DVec2::new(0., -8.), DVec2::ZERO, DVec2::new(8., 0.)],
             earthwork: None,
+            deck: None,
         };
         let mut clear = Clearance::default();
         clear.road(&road);

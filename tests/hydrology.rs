@@ -621,3 +621,99 @@ fn dry_plans_bytes_and_captures_match_baseline() {
         );
     }
 }
+
+// The riverside valley's generated layer: the mill street on a graded bank
+// above calm water that runs east just south of it.
+fn riverside() -> Session {
+    let mut s = Session::default();
+    let generate = include_str!("../scenes/riverside-cart-road.jsonl")
+        .lines()
+        .next();
+    s.execute(serde_json::from_str(generate.unwrap()).unwrap())
+        .unwrap();
+    s
+}
+
+fn decked(id: &str, points: Value) -> Value {
+    json!({"op":"road","id":id,"level":"native","points":points,"deck":{"kit":"timber"}})
+}
+
+fn walk(points: Value) -> Value {
+    json!({"op":"travel","route":{"points":points},"speed":2,"width":0.6,"height":1.8})
+}
+
+#[test]
+fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() {
+    let mut s = riverside();
+    let line = json!([[135, -42], [135, -64]]);
+    let mut bare = decked("crossing", line.clone());
+    bare.as_object_mut().unwrap().remove("deck");
+    assert!(reject(&mut s, bare).contains("crosses water"));
+    send(&mut s, decked("crossing", line.clone()));
+
+    // A walker on the road rides the deck: over the channel it stays at
+    // least the kit's freeboard and deck thickness (0.6 + 0.35 m) above
+    // the water, which still flows beneath.
+    let trip = send(&mut s, walk(line.clone()));
+    let start = send(&mut s, json!({"op":"water","at":[135,-42]}));
+    let water = send(&mut s, json!({"op":"water","at":[135,-54]}));
+    assert!(water["discharge_lps"].as_f64().unwrap() > 1000.);
+    let surface = water["surface_elevation"].as_f64().unwrap();
+    let points = trip["points"].as_array().unwrap();
+    let lift = points[0][1].as_f64().unwrap() - start["bed_elevation"].as_f64().unwrap();
+    let over: Vec<f64> = points
+        .iter()
+        .filter(|p| (p[2].as_f64().unwrap() + 54.).abs() < 0.5)
+        .map(|p| p[1].as_f64().unwrap() - lift)
+        .collect();
+    assert!(
+        !over.is_empty() && over.iter().all(|y| *y >= surface + 0.95 - 1e-9),
+        "{over:?}"
+    );
+    let done = send(&mut s, json!({"op":"step","ticks":900}));
+    assert_eq!(done["status"], "arrived", "{done}");
+
+    // The same water refuses a walker under the deck or beside it, and a
+    // building at its abutment or over the channel.
+    for path in [
+        json!([[128, -53], [142, -53]]),
+        json!([[136.5, -42], [136.5, -64]]),
+    ] {
+        assert!(reject(&mut s, walk(path)).contains("crosses water"));
+    }
+    for center in [[135., -47.5], [135., -53.]] {
+        let store = json!({"op":"site","id":"store","center":center,"size":[2,2],"door":"south"});
+        assert!(reject(&mut s, store).contains("road"));
+    }
+
+    // Geometry, not the road's ID or kit, decides what a deck carries: a
+    // second road on the same line rides it without a deck of its own,
+    // so removing the decked road would strand it in the water. The plan
+    // reopens with both, whatever order the IDs sort in.
+    let rider =
+        json!({"op":"road","id":"approach","level":"native","points":[[135,-43],[135,-63]]});
+    send(&mut s, rider);
+    let error = reject(&mut s, json!({"op":"remove","id":"crossing"}));
+    assert!(
+        error.starts_with("road approach:") && error.contains("crosses water"),
+        "{error}"
+    );
+    let plan = serde_json::to_value(&s.world).unwrap();
+    send(&mut Session::default(), json!({"op":"map","plan":plan}));
+}
+
+#[test]
+fn a_crossing_kit_refuses_what_it_cannot_carry() {
+    let mut s = riverside();
+    for (points, refusal) in [
+        // From assets/crossings.json: max_span 24 m, bank_grade 0.5.
+        (json!([[109, -67], [147, -45]]), "longer than its kit's"),
+        (json!([[168, -42], [168, -60]]), "steeper than its kit's"),
+        // A deck must land on the bank within the road's straight run.
+        (json!([[135, -50], [135, -64]]), "meet the bank"),
+        (json!([[120, -20], [120, -30]]), "no water to cross"),
+    ] {
+        let error = reject(&mut s, decked("crossing", points));
+        assert!(error.contains(refusal), "{error}");
+    }
+}

@@ -127,6 +127,8 @@ pub(super) struct Editor {
     pub opening: Option<String>,
     pub valley: Option<super::valley::Valley>,
     pub road_draft: Option<Vec<[f64; 2]>>,
+    /// The crossing kit that carries the drafted road over water, if any.
+    pub road_deck: Option<&'static str>,
     initial_recipe: Option<Recipe>,
     drag: Option<Drag>,
     initial: World,
@@ -260,6 +262,7 @@ impl Editor {
             selected: None,
             cutaway: None,
             road_draft: None,
+            road_deck: None,
             error: None,
             dirty: true,
             drag: None,

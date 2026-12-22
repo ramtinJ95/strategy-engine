@@ -243,7 +243,15 @@ pub(super) fn scene_world(recipe: Recipe, scene: &[crate::Command]) -> Result<cr
                     .execute(line.clone())
                     .map_err(|e| format!("terrain: {e}"))?;
             }
-            crate::Command::Road { id, points, .. } => {
+            crate::Command::Road {
+                id, points, deck, ..
+            } => {
+                if deck.is_some() {
+                    return Err(format!(
+                        "road {id}: a baked road cannot carry a crossing deck yet; decks are resident"
+                    )
+                    .into());
+                }
                 // The generated layout (and the bench fitted to it) stays as baked.
                 if session.world.roads.contains_key(id) {
                     return Err(

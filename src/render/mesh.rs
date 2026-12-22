@@ -652,6 +652,15 @@ impl<'a> Mesh<'a> {
                     .push(([a, b], radius, y, paint));
             }
         }
+        // Decks belong to the ground level and wear with it.
+        if let Some(field) = &scene.world.relief {
+            self.wear = self
+                .wear
+                .map(|_| super::wear::level(scene.world, crate::terrain::GROUND).unwrap());
+            for deck in field.decks.iter() {
+                self.deck(deck);
+            }
+        }
         for (id, lines) in lifted {
             self.wear = self
                 .wear
@@ -1371,6 +1380,52 @@ impl<'a> Mesh<'a> {
         self.block_faces(center, x, y, z, paint);
     }
 
+    // A deck from its kit: planking at the deck's own top, a stringer
+    // under each edge and a seat across each end where it meets the bank.
+    fn deck(&mut self, deck: &crate::terrain::Deck) {
+        let kit = deck.kit();
+        let thick = kit.deck_thickness as f32;
+        let half = deck.half as f32;
+        let tops: Vec<Vec3> = deck.samples().map(|p| p.as_vec3()).collect();
+        let along = (tops[tops.len() - 1] - tops[0]).with_y(0.).normalize();
+        let across = Vec3::new(-along.z, 0., along.x);
+        // Planks and stringers share the kit's deck thickness, the depth
+        // the design keeps clear of the water.
+        let [plank, stringer] = [thick * 0.3, thick * 0.7];
+        let [plank_mid, stringer_mid] = [plank * 0.5, plank + stringer * 0.5].map(|d| Vec3::Y * d);
+        for pair in tops.windows(2) {
+            let [p, q] = [pair[0], pair[1]];
+            self.beam(
+                Vec3::ZERO,
+                p - plank_mid,
+                q - plank_mid,
+                [2. * half, plank],
+                kit.deck_paint(),
+            );
+            for side in [-1., 1.] {
+                let edge = across * (side * (half - 0.15));
+                self.beam(
+                    Vec3::ZERO,
+                    p + edge - stringer_mid,
+                    q + edge - stringer_mid,
+                    [0.2, stringer],
+                    kit.beam_paint(),
+                );
+            }
+        }
+        let seat = kit.seat as f32 * 0.5;
+        for end in [tops[0], tops[tops.len() - 1]] {
+            let center = end - Vec3::Y * (thick + 0.45);
+            self.oriented_block(
+                center,
+                along * seat,
+                Vec3::Y * 0.45,
+                across * (half + 0.1),
+                kit.seat_paint(),
+            );
+        }
+    }
+
     // A squared timber between two points, its width kept horizontal.
     fn beam(&mut self, origin: Vec3, from: Vec3, to: Vec3, [w, d]: [f32; 2], paint: Paint) {
         let half = (to - from) * 0.5;
@@ -1665,6 +1720,7 @@ mod tests {
                 level: Some("ridge".into()),
                 points: vec![[0., 9.25], [0., -9.25]],
                 earthwork: None,
+                deck: None,
             })
             .unwrap();
         check_lifted_paint(&session.world, |[x, y, z]| [z, y, x]);

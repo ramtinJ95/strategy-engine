@@ -79,7 +79,8 @@ pub(crate) trait Reads<'a> {
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String>;
     fn road_height(&mut self, p: RoutePoint<'a>) -> Result<f64, String>;
     fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String>;
-    fn profile(&mut self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String>;
+    fn profile(&mut self, points: Vec<DVec3>, lift: f64, size: DVec2)
+    -> Result<Vec<DVec3>, String>;
     fn sweep(&mut self, cast: geometry::Cast) -> Result<Option<(f64, Hit)>, String>;
 }
 
@@ -108,11 +109,16 @@ impl<'a> Reads<'a> for &'a World {
         Ok(self
             .relief
             .as_ref()
-            .is_some_and(|f| f.grid.wet_footprint(a, b, size)))
+            .is_some_and(|f| f.wet_uncarried(a, b, size)))
     }
-    fn profile(&mut self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String> {
+    fn profile(
+        &mut self,
+        points: Vec<DVec3>,
+        lift: f64,
+        size: DVec2,
+    ) -> Result<Vec<DVec3>, String> {
         match &self.relief {
-            Some(field) => field.profile(points, lift),
+            Some(field) => field.profile(points, lift, size),
             None => Ok(points),
         }
     }
@@ -378,7 +384,7 @@ impl Levels {
                 for leg in input.windows(2) {
                     let pair = [leg[0].pos, leg[1].pos];
                     if leg[1].ribbon.follows_relief() {
-                        let leg = read.profile(pair.to_vec(), lift)?;
+                        let leg = read.profile(pair.to_vec(), lift, size.xz())?;
                         path.extend_from_slice(&leg[1..leg.len() - 1]);
                     } else if pair[0].y != pair[1].y {
                         return Err(unsupported(GROUND));
@@ -392,7 +398,7 @@ impl Levels {
                 (path, ribbons)
             } else {
                 let path: Vec<_> = if follow {
-                    read.profile(input.into_iter().map(|p| p.pos).collect(), lift)?
+                    read.profile(input.into_iter().map(|p| p.pos).collect(), lift, size.xz())?
                 } else {
                     input.into_iter().map(|p| p.pos).collect()
                 };
@@ -445,7 +451,7 @@ impl Levels {
                 && world.bank_at(a).is_none()
                 && world.bank_at(b).is_none()
             {
-                let leg = field.profile(pair.to_vec(), lift)?;
+                let leg = field.profile(pair.to_vec(), lift, size.xz())?;
                 if path.len() + leg.len() - 1 > *Route::POINT_COUNTS.end() {
                     return Err("terrain profile exceeds 4096 points".into());
                 }

@@ -569,6 +569,7 @@ fn only_the_trunk_diverts_a_footpath() {
             level: None,
             points: vec![[-10., 12.], [10., 12.]],
             earthwork: None,
+            deck: None,
         })
         .unwrap();
     let original = session.world.clone();

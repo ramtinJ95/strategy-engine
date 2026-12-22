@@ -951,7 +951,8 @@ fn overlay(
             .iter()
             .map(|&[x, z]| glam::DVec3::new(x, field.height([x, z].into()), z))
             .collect();
-        if let Ok(profile) = field.profile(knots.clone(), 0.) {
+        let ribbon = glam::DVec2::splat(crate::routes::CART_WIDTH);
+        if let Ok(profile) = field.profile(knots.clone(), 0., ribbon) {
             for segment in profile.windows(2) {
                 let line = [project(segment[0].as_vec3()), project(segment[1].as_vec3())];
                 painter.line_segment(line, Stroke::new(4., INK));
