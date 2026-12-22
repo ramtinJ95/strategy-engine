@@ -120,9 +120,16 @@ impl Wing {
         depth
     }
 
+    /// The wing's own roof form, whatever the body's roll.
+    pub(crate) fn roof(self) -> Roof {
+        match self {
+            Wing::Joined { .. } => Roof::Gable,
+        }
+    }
+
     /// Wall height and roof rise for a wing behind `body`. A joined range
-    /// takes the body's pitch across its own width and drops its ridge
-    /// 0.3 m, more than an eave lip, under the body's eaves.
+    /// takes the body's pitch across its own width and sets its ridge
+    /// 0.3 m under the body's eaves. Validation measures the built roofs.
     pub(crate) fn walls(self, body: &Site) -> (f32, f32) {
         let Wing::Joined { width, .. } = self;
         let wall = body.wall_height.unwrap_or(3.);
@@ -468,7 +475,10 @@ impl BuildingKit {
 
     pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
         // The body's own rules apply to the parcel less a back wing.
-        let body = site.body();
+        let mut parcel = site.clone();
+        parcel.door = Some(door);
+        parcel.construction = Some(c);
+        let body = parcel.body();
         let site = &*body;
         if let Some(wing) = c.wing {
             Self::validate_wing(site, door, c, wing)?;
@@ -516,6 +526,9 @@ impl BuildingKit {
         }
         if !self.clears_door(self.eaves(c), span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
+        }
+        if c.wing.is_some() && !crate::geometry::wing_clears(&parcel, self) {
+            return Err("a wing's roof must stay under the body's eaves".into());
         }
         Ok(())
     }

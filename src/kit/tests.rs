@@ -986,36 +986,35 @@ fn joined_wing_stands_behind_the_body_under_its_eaves() {
     site.center = glam::DVec2::ZERO;
     let mut w = World::default();
     w.place("range".into(), site.clone()).unwrap();
-    let cover = |x, z| w.shelter([x, 2., z], [0.; 2]).unwrap().map(|h| h.part);
-    assert_eq!(cover(1.5, 2.5), Some(Part::Roof));
+    let cover = |x, z| w.shelter([x, 2., z], [0.; 2]).unwrap();
+    assert_eq!(cover(1.5, 2.5).map(|h| h.part), Some(Part::Roof));
     assert_eq!(cover(-3., 2.5), None);
-    // Everything wholly behind the body's eave stays under its eaves.
-    let wall = site.wall_height.unwrap();
-    let behind = 0.5 + kit().unwrap().lip(Roof::Gable) + 0.05;
-    let model = Model::build("range", &site, 0., 0.);
-    let mut seen = 0;
-    for &(shape, _) in &model.pieces {
-        let top = match shape {
+    // Just inside the body's back wall, above the wing, the rain meets the
+    // body's roof: nothing of the wing reaches through the wall.
+    let wall = site.wall_height.unwrap() as f64;
+    assert!(cover(1.5, 0.26).unwrap().position[1] > wall);
+    // The wing keeps its own gable whatever roof the body rolls: its ridge
+    // runs out to the far end.
+    let (eave, rise) = site.construction.unwrap().wing.unwrap().walls(&site.body());
+    for roof in [Roof::Gable, Roof::Hip] {
+        site.construction.as_mut().unwrap().roof = roof;
+        let model = Model::build("range", &site, 0., 0.);
+        let far = model.pieces.iter().filter_map(|&(shape, _)| match shape {
             Shape::Triangle(points) => points
                 .iter()
-                .filter(|p| p.z > behind)
+                .filter(|p| p.z > 4.4)
                 .map(|p| p.y)
                 .reduce(f32::max),
-            Shape::Block { .. } => {
-                let [lo, hi] = Model::footprint(std::iter::once(shape));
-                (lo.z > f64::from(behind)).then_some(hi.y as f32)
-            }
-        };
-        if let Some(top) = top {
-            assert!(top < wall, "{shape:?}");
-            seen += 1;
-        }
+            Shape::Block { .. } => None,
+        });
+        assert_eq!(far.reduce(f32::max), Some(eave + rise), "{roof:?}");
     }
-    assert!(seen > 0);
-    // The body's pitch over a wider wing would drop its walls too low,
-    // and a wing has to stand within the back wall.
+    // The body's pitch over a wider wing would drop its walls too low, a
+    // wing has to stand within the back wall, and a steep body's eave
+    // falls onto a wing ridge set by the default 0.3 m drop.
     let kit = kit().unwrap();
     let mut c = site.construction.unwrap();
+    c.roof = Roof::Gable;
     for (offset, width, fits) in [(0., 4., true), (0., 6., false), (2.5, 4., false)] {
         c.wing = Some(Wing::Joined {
             offset,
@@ -1028,4 +1027,15 @@ fn joined_wing_stands_behind_the_body_under_its_eaves() {
             "{offset} {width}"
         );
     }
+    let mut steep = site.clone();
+    steep.size = [8., 8.].into();
+    (steep.wall_height, steep.roof_rise) = (Some(6.), Some(4.));
+    c.eave_lip = Some(0.35);
+    c.wing = Some(Wing::Joined {
+        offset: 1.5,
+        width: 2.5,
+        depth: 4.,
+    });
+    steep.construction = Some(c);
+    assert!(kit.validate(&steep, Side::North, c).is_err());
 }
