@@ -37,7 +37,7 @@ impl Place {
 }
 
 impl Survey {
-    /// Every named building, gate and bridge, one-of-a-kind places first.
+    /// Every named building, gate, bridge and stair, one-of-a-kind places first.
     pub(super) fn places(&self) -> Vec<Place> {
         let cache = &self.live.cache;
         let buildings = self.live.buildings().map(|(id, at)| (id, at, 32.));
@@ -49,15 +49,18 @@ impl Survey {
                 span,
             })
             .collect();
-        let decks = cache.decks();
-        places.extend(decks.iter().enumerate().map(|(i, d)| Place {
-            name: match decks.len() {
-                1 => "Bridge".into(),
-                _ => format!("Bridge {}", i + 1),
-            },
-            at: d.a.midpoint(d.b).as_vec2(),
-            span: 24. + d.len() as f32,
-        }));
+        for (kind, steps) in [("Bridge", false), ("Stairs", true)] {
+            let decks = cache.decks().iter();
+            let decks: Vec<_> = decks.filter(|d| d.is_steps() == steps).collect();
+            places.extend(decks.iter().enumerate().map(|(i, d)| Place {
+                name: match decks.len() {
+                    1 => kind.into(),
+                    _ => format!("{kind} {}", i + 1),
+                },
+                at: d.a.midpoint(d.b).as_vec2(),
+                span: 24. + d.len() as f32,
+            }));
+        }
         places.sort_by_key(Place::numbered);
         places
     }

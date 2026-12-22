@@ -25,7 +25,7 @@ pub enum Control {
     /// Reset the streamed camera to the settlement.
     Home {},
     /// Move the streamed camera to a place by the name the Map panel lists:
-    /// "Whole valley", "Settlement", or a building, gate or bridge.
+    /// "Whole valley", "Settlement", or a building, gate, bridge or stair.
     GoTo { place: String },
     /// Set the shown scene's civil minute. Each scene keeps its own clock.
     SetTime {

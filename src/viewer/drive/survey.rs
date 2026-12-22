@@ -148,7 +148,8 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
             "{id}"
         );
     }
-    let deck = &s.live.cache.decks()[0];
+    let mut decks = s.live.cache.decks().iter();
+    let deck = decks.find(|d| !d.is_steps()).unwrap();
     let middle = deck.a.midpoint(deck.b).as_vec2();
     assert!(middle.distance(bridge.0.target.into()) < 1. && bridge.0.span < 72.);
 
