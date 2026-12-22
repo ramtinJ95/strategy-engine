@@ -1146,15 +1146,7 @@ impl World {
         // The resolved road, as placing a site judges it. An open or closed
         // gate frees a straight ground crossing; its leaves cut the routing
         // graph, never the pavement.
-        if let Some(site) = self.sites.values().find(|s| s.bars(&road)) {
-            if site.defence() {
-                if native.is_some() {
-                    return Err("keep native roads clear of walls and gates".into());
-                }
-                return Err("a road can cross a wall only straight through a gate".into());
-            }
-            return Err("road would intersect a site or its setback".into());
-        }
+        self.check_barred(&road)?;
         // A bed reshapes the ground from the base land, and a deck carries
         // whatever rides it, so their candidates are always staged: a
         // refusal leaves the current world untouched.
@@ -1167,6 +1159,20 @@ impl World {
             }
             Ok(())
         })
+    }
+
+    /// Refuse a road through a wall, a building, a tree or its setback.
+    pub(crate) fn check_barred(&self, road: &Road) -> Result<(), String> {
+        match self.sites.values().find(|s| s.bars(road)) {
+            None => Ok(()),
+            Some(site) if !site.defence() => {
+                Err("road would intersect a site or its setback".into())
+            }
+            Some(_) if matches!(road, Road::Native { .. }) => {
+                Err("keep native roads clear of walls and gates".into())
+            }
+            Some(_) => Err("a road can cross a wall only straight through a gate".into()),
+        }
     }
 
     pub(crate) fn decked(&self) -> bool {

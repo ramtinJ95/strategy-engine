@@ -115,14 +115,6 @@ pub(crate) fn owner(side: i32, at: DVec2) -> Key {
         .map(|n| ((n.floor() as i32 + side / 2) / SIDE).clamp(0, side / SIDE - 1))
 }
 
-/// One region owns a whole deck. Approach roads can cross seams, but a
-/// rail, seat or landing must not depend on a neighbour keeping the owner loaded.
-pub(crate) fn contains_deck(side: i32, d: &crate::terrain::Deck) -> bool {
-    let dir = (d.b - d.a).normalize();
-    let rim = dir.abs() * (d.kit().reach()) + dir.perp().abs() * d.half;
-    owner(side, d.a.min(d.b) - rim) == owner(side, d.a.max(d.b) + rim)
-}
-
 fn check_point(side: i32, p: DVec2) -> Result<(), &'static str> {
     if !p.is_finite() || p.abs().max_element() > f64::from(side / 2) {
         return Err("point outside baked terrain");
@@ -352,6 +344,23 @@ pub struct DoorPath {
     pub blocked: bool,
 }
 
+/// Carry a drawn road over any water it meets.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crossing {
+    /// A kit from assets/crossings.json. Without one the settlement builds
+    /// the best that it can and that fits the banks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kit: Option<String>,
+}
+
+/// The crossing of a previewed road: its kit and the top of each deck.
+#[derive(Debug, Serialize)]
+pub struct Carried {
+    pub kit: String,
+    pub decks: Vec<Vec<glam::DVec3>>,
+}
+
 #[derive(Debug, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -409,13 +418,16 @@ pub enum Action {
         id: String,
         #[schemars(length(min = 1, max = 32))]
         points: Vec<[f64; 2]>,
+        deck: Option<Crossing>,
     },
-    /// Add a session road to the graded ground. Requires --navigation.
+    /// Add a session road to the graded ground. With a deck, one that meets
+    /// water becomes a cart road carried over it. Requires --navigation.
     Road {
         id: String,
         level: Option<String>,
         #[schemars(length(min = 2, max = 32))]
         points: Vec<[f64; 2]>,
+        deck: Option<Crossing>,
     },
     /// Change admission without removing the pavement or moving the door paths.
     RoadClosure {
@@ -559,10 +571,16 @@ impl Action {
                 center: *center,
                 door: *door,
             },
-            Self::Road { id, level, points } => Self::Road {
+            Self::Road {
+                id,
+                level,
+                points,
+                deck,
+            } => Self::Road {
                 id: id.clone(),
                 level: level.clone(),
                 points: points.clone(),
+                deck: deck.clone(),
             },
             Self::RoadClosure { id, action } => Self::RoadClosure {
                 id: id.clone(),
@@ -691,6 +709,11 @@ pub enum Reply<'a> {
     },
     RoadPreview {
         points: Vec<[f64; 2]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        deck: Option<Crossing>,
+        /// What would carry it over water, and where.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        crossing: Option<Carried>,
         refusal: Option<String>,
     },
     WallPreview(Box<WallPreview>),
@@ -719,7 +742,6 @@ impl<'a> Reply<'a> {
 
 struct Chunk {
     grid: Lattice,
-    decks: std::sync::Arc<Vec<crate::terrain::Deck>>,
     sites: BTreeMap<String, PlacedSite>,
 }
 struct Resident {
@@ -1242,9 +1264,17 @@ impl Cache {
         match update {
             physical::Update::Delivery(p) => Reply::trial(&self.prepared.insert(p).trial),
             physical::Update::Preview(p) => Reply::SitePreview(p),
-            physical::Update::RoadPreview { points, refusal } => {
-                Reply::RoadPreview { points, refusal }
-            }
+            physical::Update::RoadPreview {
+                points,
+                deck,
+                crossing,
+                refusal,
+            } => Reply::RoadPreview {
+                points,
+                deck,
+                crossing,
+                refusal,
+            },
             physical::Update::WallPreview(p) => Reply::WallPreview(p),
             physical::Update::Undone {
                 id,
@@ -1348,15 +1378,15 @@ impl Cache {
                 prepared,
                 report,
                 added,
-                gate_owner,
+                dirty,
             } => {
                 let gate = navigation.gates.contains_key(&report.id);
                 if report.stranded.is_empty() {
                     self.edits.extend(edit);
                     self.worker.navigation = Some(navigation);
                     self.prepared = prepared;
-                    if let Some(key) = gate_owner {
-                        self.retain(|k| *k != key);
+                    if !dirty.is_empty() {
+                        self.retain(|k| !dirty.contains(k));
                         self.layout += 1;
                     }
                 }

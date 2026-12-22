@@ -554,21 +554,14 @@ impl RegionMeshes {
         roads: impl Iterator<Item = &'r crate::Road>,
         ground: Option<&crate::terrain::Field>,
         legs: &[([DVec2; 2], f64)],
-        cell: impl FnMut(DVec2) -> Option<[DVec3; 4]>,
+        cell: impl Fn(DVec2) -> Option<[DVec3; 4]>,
     ) -> Result<Self, &'static str> {
-        let mut cell = cell;
         if let Some(field) = ground {
+            let owned = |p: DVec2| cell(p.floor()).is_some();
             for deck in field.decks.iter() {
-                if cell(((deck.a + deck.b) * 0.5).floor()).is_some() {
-                    self.terrain.deck(deck, field, legs);
-                }
+                self.terrain.deck(deck, field, legs, owned);
             }
-            let owned: std::collections::HashSet<_> = (field.retained().iter())
-                .map(|c| c.nw)
-                .filter(|nw| cell(nw.as_dvec2()).is_some())
-                .collect();
-            self.terrain
-                .retaining(field, |nw| owned.contains(&nw.as_ivec2()));
+            self.terrain.retaining(field, owned);
         }
         self.terrain = std::mem::take(&mut self.terrain).native_ribbons(roads, ground, cell)?;
         Ok(self)
