@@ -21,9 +21,13 @@ struct Package(PathBuf, Recipe, Vec<Command>);
 impl Package {
     // A scene: one generate line, then any road lines to bake with it.
     fn new(source: &str) -> Self {
+        Self::with(source, |recipe| recipe.homes = 4)
+    }
+
+    fn with(source: &str, edit: impl FnOnce(&mut Recipe)) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let (mut recipe, roads) = crate::regions::scene_source(source).unwrap();
-        recipe.homes = 4;
+        edit(&mut recipe);
         let path = std::env::temp_dir().join(format!(
             "physical-{}-{}.sqlite",
             std::process::id(),
@@ -51,6 +55,31 @@ impl Drop for Package {
     fn drop(&mut self) {
         std::fs::remove_file(&self.0).unwrap();
     }
+}
+
+#[test]
+fn a_streamed_road_is_refused_on_ground_a_baked_bed_moved() {
+    // The lane clears the relief bands, but the bed beside it raises its
+    // ground. Streamed admission judges the package's dug ground.
+    let scene = [
+        json!({"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":1,"trees":0,"rocks":0}}),
+        json!({"op":"road","id":"deep","level":"native","points":[[11,8],[11,14]],"earthwork":{"cut_slope":2}}),
+    ]
+    .map(|line| line.to_string())
+    .join("\n");
+    let pkg = Package::with(&scene, |_| {});
+    let lane = || Action::Road {
+        id: "lane".into(),
+        level: None,
+        points: vec![[9., 8.], [9., 14.]],
+    };
+    let Err(error) = pkg.stream().execute(lane()) else {
+        panic!("lane accepted")
+    };
+    assert!(
+        error.contains("the bed of road deep would move the ground under road lane"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -155,7 +184,8 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
         // Part placements add 24 bytes per model and 88 per placement;
         // 65648 + 24 × 15 + 88 × 8 = 66712.
         // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
-        (2, 32, 66_832)
+        // A wing slot adds 16 bytes per model; 66832 + 16 × 15 = 67072.
+        (2, 32, 67_072)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -824,7 +854,8 @@ fn revisits_pin_cache_and_work() {
         // Part placements add 24 bytes per model and 88 per placement;
         // 64134 + 24 × 10 + 88 × 8 = 65078.
         // A tower top adds 8 bytes per site; 65078 + 8 × 10 = 65158.
-        (12, 65_158, 527_216)
+        // A wing slot adds 16 bytes per model; 65158 + 16 × 10 = 65318.
+        (12, 65_318, 527_216)
     );
 }
 

@@ -2,9 +2,13 @@
 //! Neither camera eviction nor a refused route can publish half a layout.
 use super::{Cost, Map, Navigation, Owners, Prepared, Profiles, Request, Simulation, Store};
 use crate::{
-    Command, Recipe, Relief, RoadClosure, Session, Trial,
+    Command, RoadClosure, Session, Trial,
+    admission::Footing,
     motion::Reads,
-    regions::{Action, RefitSite, SitePreview, check_point, owner, storage::Plot},
+    regions::{
+        Action, RefitSite, SitePreview, check_point, owner,
+        storage::{Header, Plot},
+    },
     routes,
     traffic::SupplyMap,
 };
@@ -43,29 +47,52 @@ pub(in crate::regions) enum Update {
 }
 
 impl Map<'_> {
-    fn bench(&self, recipe: Recipe, relief: Relief) -> Option<crate::Bench> {
+    /// The ground under the package now with its road beds dug: the same
+    /// final ground the resident world judges edits against.
+    fn dug(&mut self, header: &Header) -> Result<Option<Arc<crate::terrain::Field>>, String> {
+        if let Some(ground) = &self.sim.ground {
+            return Ok(ground.clone());
+        }
+        let ground = header.ground().map_err(|e| e.to_string())?.map(Arc::new);
+        self.sim.ground = Some(ground.clone());
+        Ok(ground)
+    }
+
+    // Refuse a streamed edit standing on ground a road bed moved, by the
+    // same footing the resident rule reads.
+    fn on_dug(&mut self, header: &Header, what: &str, footing: Footing) -> Result<(), String> {
+        match self
+            .dug(header)?
+            .and_then(|f| footing.moved(&f).map(str::to_owned))
+        {
+            Some(bed) => Err(crate::admission::moved_under(&bed, what)),
+            None => Ok(()),
+        }
+    }
+
+    fn bench(&self, header: &Header) -> Option<crate::Bench> {
         self.nav
             .roads()
             .find(|(name, _)| *name == "pass")
-            .and_then(|(_, pass)| recipe.baked_bench(pass, relief))
+            .and_then(|(_, pass)| header.recipe.baked_bench(pass, header.relief()))
     }
 
     fn refit_site(
         &mut self,
-        recipe: Recipe,
-        relief: Relief,
+        header: &Header,
         id: &str,
         center: DVec2,
         preview: Option<&mut SitePreview>,
     ) -> Result<Navigation, String> {
         use crate::network::Routing;
+        let relief = header.relief();
         let side = self.sim.side;
         let key = owner(side, center);
         let mut world = crate::World {
             roads: self.nav.layout(),
             ..Default::default()
         };
-        world.on_graded_plan(relief, self.bench(recipe, relief));
+        world.on_graded_plan(relief, self.bench(header));
         // Keep a full parcel of neighbours beyond the local approach search.
         // Include adjacent owners even though the move itself cannot change one.
         let [x0, z0] = owner(side, center - 24.);
@@ -89,7 +116,7 @@ impl Map<'_> {
                 return Err("keep the entire building within one region".into());
             }
         }
-        if relief.conflicts(site, self.bench(recipe, relief)) {
+        if relief.conflicts(site, self.bench(header)) {
             return Err("building requires graded ground".into());
         }
         let plot = site.setback();
@@ -113,6 +140,12 @@ impl Map<'_> {
         if path.iter().any(|p| p.distance(center) > 16.) {
             return Err("building needs a nearby road".into());
         }
+        self.on_dug(header, &format!("site {id}"), Footing::site(site))?;
+        self.on_dug(
+            header,
+            &format!("the road approach to {id}"),
+            Footing::path(&path),
+        )?;
         let mut paths = self.nav.paths.clone();
         paths.insert(
             id.into(),
@@ -134,12 +167,12 @@ impl Map<'_> {
 
     fn add_road(
         &mut self,
-        recipe: Recipe,
-        relief: Relief,
+        header: &Header,
         id: &str,
         level: Option<String>,
         points: Vec<[f64; 2]>,
     ) -> Result<Navigation, String> {
+        let relief = header.relief();
         crate::validate_id(id)?;
         if self.nav.roads().any(|(name, _)| name == id) {
             return Err(format!("road {id} already exists"));
@@ -157,13 +190,13 @@ impl Map<'_> {
         }
         // Plain roads, unlike native ribbons, need a graded strip. Check
         // the same relief plan as the resident editor without baking it.
-        if relief.blocks_road(&line, self.bench(recipe, relief)) {
+        if relief.blocks_road(&line, self.bench(header)) {
             return Err("road would enter an ungraded relief band".into());
         }
+        self.on_dug(header, &format!("road {id}"), Footing::road(&line))?;
         let mut edit = Session::default();
         edit.world.roads = self.nav.layout();
-        edit.world
-            .on_graded_plan(relief, self.bench(recipe, relief));
+        edit.world.on_graded_plan(relief, self.bench(header));
 
         // An added stroke can only shorten an approach. Bound every possible
         // improvement by the old length; keep more distant paths untouched.
@@ -204,6 +237,7 @@ impl Map<'_> {
             id: id.into(),
             level,
             points,
+            earthwork: None,
         })?;
         for pair in line.windows(2) {
             if (&mut *self).wet(pair[0], pair[1], DVec2::splat(2. * routes::ROAD_RADIUS))? {
@@ -215,6 +249,10 @@ impl Map<'_> {
             for (name, path) in
                 routes::connect_where(&edit.world, &[], |name| affected.contains_key(name))
             {
+                if let Some(path) = &path {
+                    let what = format!("the road approach to {name}");
+                    self.on_dug(header, &what, Footing::path(path))?;
+                }
                 paths.get_mut(name).expect("known entrance").road = path;
             }
         }
@@ -229,13 +267,12 @@ pub(in crate::regions) fn prepare(
     sim: &mut Simulation,
     store: &mut Store,
     nav: &Navigation,
-    header: &crate::regions::storage::Header,
+    header: &Header,
     revision: i64,
 ) -> Result<Update, String> {
     let mut stage = Stage {
         nav,
-        recipe: header.recipe,
-        relief: header.relief(),
+        header,
         revision,
         preview: None,
     };
@@ -263,9 +300,8 @@ pub(in crate::regions) fn prepare(
 
 struct Stage<'a> {
     nav: &'a Navigation,
-    recipe: Recipe,
-    /// The land under the package now.
-    relief: Relief,
+    /// The package's source and the land under it now.
+    header: &'a Header,
     revision: i64,
     preview: Option<Box<SitePreview>>,
 }
@@ -279,10 +315,11 @@ fn prepare_layout(
 ) -> Result<Update, String> {
     let Stage {
         nav,
-        recipe,
+        header,
         revision,
         ..
     } = *stage;
+    let recipe = header.recipe;
     if let Action::Supply { plan } = action {
         return Request::Supply(plan)
             .run(sim, store, nav, revision)
@@ -485,8 +522,7 @@ fn prepare_edit(
 ) -> Result<Update, String> {
     let Stage {
         nav,
-        recipe,
-        relief,
+        header,
         revision,
         ..
     } = *stage;
@@ -532,8 +568,7 @@ fn prepare_edit(
         }
         Action::RefitSite(RefitSite { id, .. }) => (
             map.refit_site(
-                recipe,
-                relief,
+                header,
                 &id,
                 nav.paths[&id].center,
                 stage.preview.as_deref_mut(),
@@ -542,18 +577,12 @@ fn prepare_edit(
             false,
         ),
         Action::MoveSite { id, center } | Action::PlaceSite { id, center, .. } => (
-            map.refit_site(
-                recipe,
-                relief,
-                &id,
-                center.into(),
-                stage.preview.as_deref_mut(),
-            )?,
+            map.refit_site(header, &id, center.into(), stage.preview.as_deref_mut())?,
             RoadClosure::new(id, false),
             false,
         ),
         Action::Road { id, level, points } => (
-            map.add_road(recipe, relief, &id, level, points)?,
+            map.add_road(header, &id, level, points)?,
             RoadClosure::new(id, false),
             true,
         ),

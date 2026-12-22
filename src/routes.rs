@@ -35,6 +35,9 @@ pub enum Road {
         cart: bool,
         #[schemars(with = "Vec<[f64; 2]>")]
         points: Vec<DVec2>,
+        /// Cut-and-fill bed limits. Without them the ribbon follows the ground.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        earthwork: Option<crate::Earthwork>,
     },
 }
 
@@ -49,6 +52,16 @@ impl std::ops::Deref for Road {
 }
 
 impl Road {
+    pub(crate) fn shapes_ground(&self) -> bool {
+        matches!(
+            self,
+            Self::Native {
+                earthwork: Some(_),
+                ..
+            }
+        )
+    }
+
     pub fn level(&self) -> &str {
         match self {
             Self::Plain(_) | Self::Native { .. } => GROUND,

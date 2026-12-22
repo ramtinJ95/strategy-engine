@@ -780,7 +780,8 @@ fn fit_opening_relays_a_laid_line_and_keeps_its_gates() {
     run(&mut terrace, fit("watch", [18, -3])).unwrap_err();
     // The same line laid in one command, with the first gate still shut.
     let mut fresh = Session::default();
-    for line in include_str!("../scenes/terrace.jsonl").lines().take(5) {
+    let scene = include_str!("../scenes/terrace.jsonl").lines();
+    for line in scene.take_while(|l| !l.contains(r#""op":"wall""#)) {
         run(&mut fresh, serde_json::from_str(line).unwrap()).unwrap();
     }
     let wall =
