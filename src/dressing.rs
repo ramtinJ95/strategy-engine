@@ -11,11 +11,15 @@
 //! landing) and every other site. Props are dressing, not sites: nothing
 //! here is saved, picked or routed around, and the same inputs always give
 //! the same yard, however far its doors stand open.
+//!
+//! Commons (a well) stand on open ground at street junctions, one per
+//! junction, by a second rule that reads only the streets, the sites
+//! and the water of the region holding the junction. See [`commons`].
 use crate::kit::dressing::DRESSING;
 use crate::kit::parts::PartId;
 use crate::kit::vehicles::VEHICLES;
 use crate::routes::Ribbon;
-use crate::routes::{PATH_RADIUS, ROAD_RADIUS};
+use crate::routes::{PATH_RADIUS, ROAD_RADIUS, SETBACK};
 use crate::spatial::Bounds;
 use crate::{Archetype, PlacedSite, Road, Side, Site, generate::Stream};
 use glam::{DVec2, Vec3, Vec3Swizzles};
@@ -37,6 +41,17 @@ const LIFT: f64 = 0.03;
 /// any angle it stays within this half-width of the doorway's centre line
 /// and twice this out from the wall. Fitted leaves swing inward.
 const SWING: f64 = 0.65;
+/// Junctions nearer than this to one already holding a common get none.
+const APART: f64 = 40.;
+/// How far out from its junction a common may stand, in [`STEP`]s.
+const REACH: f64 = 8.;
+const COMMON_SLOT: u32 = 0x434f_4d4d;
+/// A common keeps this far from any water.
+const SHORE: f64 = 1.;
+/// A common keeps this far inside its junction's region: no site owned
+/// by a neighbour region reaches further in with its setback, so the
+/// region holding the junction decides the common alone.
+const SEAM: f64 = crate::MAX_BAKED_PARCEL * 0.5 + SETBACK;
 
 /// One prop in the world: a kit part in a frame, as a shared-part
 /// placement. Units are along the wall, up, and out from the wall.
@@ -59,6 +74,8 @@ pub(crate) struct Clearance<'a> {
     pub reserved: Vec<Bounds>,
     /// Every site's reserved footprint, by ID.
     pub sites: Vec<(&'a str, Bounds)>,
+    /// Street junctions that may each hold a common, in position order.
+    pub junctions: Vec<DVec2>,
 }
 
 impl<'a> Clearance<'a> {
@@ -92,6 +109,17 @@ impl<'a> Clearance<'a> {
             let run = (pair[1] - pair[0]).normalize_or_zero() * vehicle.radius;
             let reach = vec![pair[0] - run, pair[1] + run];
             self.ribbons.push((Cow::Owned(reach), width));
+        }
+    }
+
+    /// Every junction of a street network, less any within [`APART`] of
+    /// one taken before it. This reads the streets alone, so every region
+    /// of a package takes the same junctions.
+    pub(crate) fn junctions(&mut self, network: &crate::network::Network) {
+        for at in network.junctions() {
+            if self.junctions.iter().all(|j| j.distance(at) >= APART) {
+                self.junctions.push(at);
+            }
         }
     }
 
@@ -275,6 +303,73 @@ pub(crate) fn yard(
     }
 }
 
+/// The square region of streamed terrain holding a point.
+pub(crate) fn region(at: DVec2) -> Bounds {
+    let side = f64::from(crate::regions::SIDE);
+    let min = (at / side).floor() * side;
+    Bounds {
+        min,
+        max: min + side,
+    }
+}
+
+/// Set out a common at each junction whose region `holds`, on open
+/// ground beside it: clear of every street, doorstep and site setback
+/// (trees and rocks included), [`SHORE`] from water and [`SEAM`] inside
+/// the junction's region. Its seed picks the prop and the first of eight
+/// directions to try; each steps out from the junction until it fits.
+pub(crate) fn commons(
+    clear: &Clearance,
+    grid: Option<&crate::terrain::Lattice>,
+    holds: impl Fn(DVec2) -> bool,
+    floor: impl Fn(DVec2) -> f32,
+    out: &mut Vec<Placed>,
+) {
+    let names = &DRESSING.commons;
+    for &at in clear.junctions.iter().filter(|at| holds(**at)) {
+        let [x, z] = (at * 1e3).round().as_i64vec2().to_array();
+        let mut roll = Stream::new(x as u32 ^ (z as u32).rotate_left(16), COMMON_SLOT);
+        let Some(name) = names.get(roll.pick(names.len() as u32) as usize) else {
+            return;
+        };
+        let item = &DRESSING.props[name];
+        let half = DVec2::new(f64::from(item.size[0]), f64::from(item.size[2])) * 0.5;
+        let room = region(at).expanded(-SEAM);
+        let first = roll.pick(8);
+        let fits = |c: DVec2| {
+            let rect = Bounds {
+                min: c - half,
+                max: c + half,
+            };
+            rect.min.cmpge(room.min).all()
+                && rect.max.cmple(room.max).all()
+                && clear.clears("", rect)
+                && clear
+                    .sites
+                    .iter()
+                    .all(|(_, b)| !b.expanded(SETBACK).overlaps(rect))
+                && !grid.is_some_and(|g| g.wet_footprint(c, c, (half + SHORE) * 2.))
+        };
+        let found = (0..8)
+            .flat_map(|k| {
+                let turn = f64::from((first + k) % 8) * std::f64::consts::FRAC_PI_4;
+                let dir = DVec2::from_angle(turn);
+                (1..=(REACH / STEP) as u32).map(move |s| at + dir * (f64::from(s) * STEP))
+            })
+            .find(|c| fits(*c));
+        if let Some(c) = found {
+            let half = Vec3::from(item.size) * 0.5;
+            out.push(Placed {
+                part: item.part,
+                center: Vec3::new(c.x as f32, floor(c) + half.y, c.y as f32),
+                units: [Vec3::X, Vec3::Y, Vec3::Z],
+                half,
+                placed: item.placed,
+            });
+        }
+    }
+}
+
 /// The resident world's yards, from the same snapshot that paints its
 /// ribbons. Buildings standing on a span deck carry no yard; one under a
 /// deck stands on the ground it is supported by.
@@ -296,12 +391,24 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
     for (id, site) in &world.sites {
         clear.site(id, site);
     }
+    let inputs = crate::network::Inputs::from(scene);
+    if let Ok(network) = crate::network::Network::build(&inputs, |id| id) {
+        clear.junctions(&network);
+    }
     let mut out = Vec::new();
     for (id, site) in &world.sites {
         if let Some(floor) = floor(world, site) {
             yard(id, site, floor, &clear, &mut out);
         }
     }
+    let grid = world.relief.as_ref().map(|f| &*f.grid);
+    commons(
+        &clear,
+        grid,
+        |_| true,
+        |c| world.surface(c).0 as f32,
+        &mut out,
+    );
     out
 }
 
@@ -505,5 +612,34 @@ mod tests {
             }
         }
         assert!(sheltered > 0, "no prop stands under the wing's eaves");
+    }
+
+    #[test]
+    fn street_junctions_hold_wells_on_dry_open_ground() {
+        let session = run(include_str!("../scenes/readiness.jsonl"));
+        let world = &session.world;
+        let props = clear_yards(world);
+        let well = DRESSING.props["well"].part;
+        let wells: Vec<_> = props.iter().filter(|p| p.part == well).collect();
+        let scene = world.snapshot();
+        let inputs = crate::network::Inputs::from(&scene);
+        let junctions = crate::network::Network::build(&inputs, |id| id)
+            .unwrap()
+            .junctions();
+        let grid = &world.relief.as_ref().unwrap().grid;
+        assert!(wells.len() >= 3, "{}", wells.len());
+        for p in wells {
+            let rect = footprint(p);
+            let mid = (rect.min + rect.max) * 0.5;
+            let at = junctions.iter().find(|j| j.distance(mid) <= REACH).unwrap();
+            // Inside its junction's region, clear of every tree, rock and
+            // building setback and of the water.
+            assert!(region(*at).expanded(-SEAM).contains(rect.min));
+            assert!(region(*at).expanded(-SEAM).contains(rect.max));
+            for site in world.sites.values() {
+                assert!(!site.setback().overlaps(rect));
+            }
+            assert!(!grid.wet_footprint(mid, mid, rect.max - rect.min));
+        }
     }
 }

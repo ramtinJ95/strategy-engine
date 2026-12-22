@@ -12,7 +12,7 @@ pub(crate) const CART_WIDTH: f64 = 1.2;
 pub(crate) const MAX_CART_POINTS: usize = 32;
 pub(crate) const PATH_RADIUS: f64 = 0.5;
 pub(crate) const DOOR_LANDING: f64 = 1.5;
-const SETBACK: f64 = PATH_RADIUS + 0.25;
+pub(crate) const SETBACK: f64 = PATH_RADIUS + 0.25;
 
 /// A single-surface road or doorway connection. Plain arrays are the
 /// original wire format. On layered maps they must avoid crossings and
