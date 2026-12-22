@@ -148,8 +148,8 @@ impl Profiler {
         text(
             133.,
             format!(
-                "{} draws  ·  {} passes  ·  {} triangles",
-                d.draw_calls, d.passes, d.triangles
+                "{} draws  ·  {} passes  ·  {} triangles  ·  sky {} / {}",
+                d.draw_calls, d.passes, d.triangles, d.sky.draw_calls, d.sky.triangles
             ),
             Color32::WHITE,
         );
@@ -221,6 +221,7 @@ mod tests {
                 ..Default::default()
             },
             estimated_renderer_bytes: 26000000,
+            sky: Default::default(),
         }
         .cached();
         assert_eq!(cached.last_static.shadow, 184);

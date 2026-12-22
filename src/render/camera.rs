@@ -376,6 +376,28 @@ impl Camera {
         )
     }
 
+    /// The sky pass's level square, looking straight down, in coordinates
+    /// local to `origin`. It reaches past all the ground this view can
+    /// show, its side steps in quarter octaves, and its centre snaps to
+    /// whole texels of a `side`-texel map, so the grid stays put on the
+    /// ground while the camera pans and only a zoom across a step moves it.
+    /// Depth runs down from 20 m above the highest ground.
+    pub(super) fn sky(self, [floor, top]: [f32; 2], origin: [f32; 2], side: u32) -> Mat4 {
+        let half = 2_f32.powf(((self.extent() * 1.2).log2() * 4.).ceil() / 4.);
+        let texel = f64::from(2. * half / side as f32);
+        let [x, z] = [0, 1].map(|i| {
+            let snapped = (f64::from(self.target[i]) / texel).round() * texel;
+            (snapped - f64::from(origin[i])) as f32
+        });
+        let (high, range) = (top + 20., top + 21. - floor);
+        Mat4::from_cols(
+            glam::Vec4::new(1. / half, 0., 0., 0.),
+            glam::Vec4::new(0., 0., -1. / range, 0.),
+            glam::Vec4::new(0., 1. / half, 0., 0.),
+            glam::Vec4::new(-x / half, -z / half, high / range, 1.),
+        )
+    }
+
     pub(super) fn matrices(self, heights: [f32; 2], sun: Vec3) -> [Mat4; 2] {
         [self.view(heights), self.shadow_projection(heights, sun).0]
     }

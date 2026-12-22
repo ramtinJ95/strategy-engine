@@ -183,7 +183,9 @@ fn brush_crosses_the_repeat_edge_continuously_at_every_scale() {
         }
         .resolve()
         .unwrap();
-        renderer.draw(&geometry, camera, &target, None, &Frame::default());
+        // Brush addressing only: the eave would dim the roof's lower edge.
+        let frame = Frame::default().open_sky();
+        renderer.draw(&geometry, camera, &target, None, &frame);
         let rgba = renderer.readback(&target.output).unwrap();
         let [r, g, b, _] = rgba.as_chunks::<4>().0[32 * 257 + 128];
         [r, g, b]
@@ -255,7 +257,9 @@ fn address(
     code: u8,
 ) -> [u8; 2] {
     use glam::Vec3;
-    renderer.draw(geometry, camera, target, None, &Frame::default());
+    // Read the paint under the open sky; the sky pass has its own test.
+    let frame = Frame::default().open_sky();
+    renderer.draw(geometry, camera, target, None, &frame);
     let rgba = renderer.readback(&target.output).unwrap();
     let i = pixel[1] * camera.size[0] as usize + pixel[0];
     let [r, g, b, _] = rgba.as_chunks::<4>().0[i];
