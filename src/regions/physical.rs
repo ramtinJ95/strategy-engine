@@ -388,9 +388,7 @@ impl Simulation {
         let Some((_, site)) = page.sites.iter().find(|(name, _)| name == id) else {
             return Ok(false);
         };
-        let mut wheels = site.model.rotors.iter().filter(|r| r.race.is_some());
-        let water = |p| page.grid.water_within(p);
-        Ok(wheels.clone().next().is_some() && wheels.all(|r| r.rate(water) == 0.))
+        Ok(site.stalled(|p| page.grid.water_within(p)))
     }
 
     // One storage turn per page. A save can invalidate the next turn;

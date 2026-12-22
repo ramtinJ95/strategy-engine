@@ -1156,12 +1156,19 @@ impl Cache {
     }
 
     #[cfg(feature = "viewer")]
-    pub(crate) fn missing_crossing(&self) -> bool {
-        self.source.0.crossing.is_some()
-            && self.worker.navigation().is_ok_and(|nav| {
-                !nav.roads()
-                    .any(|(id, road)| id == crate::generate::BRIDGE && road.decked())
-            })
+    pub(crate) fn crossing_fallback(&self) -> Option<crate::Siting> {
+        self.source.0.crossing?;
+        let nav = self.worker.navigation().ok()?;
+        if nav
+            .roads()
+            .any(|(id, road)| id == crate::generate::BRIDGE && road.decked())
+        {
+            None
+        } else if nav.bench.is_some() {
+            Some(crate::Siting::Riverside)
+        } else {
+            Some(crate::Siting::Pass)
+        }
     }
 
     /// The bake of new land under this package's source, for any thread.

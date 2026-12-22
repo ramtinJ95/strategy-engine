@@ -172,15 +172,38 @@ impl Survey {
                     valley.draft = Inputs::of(self.live.cache.land.expect("river land"));
                 }
             }
-            Err(error) => self.valley.as_mut().unwrap().error = Some(error),
+            Err(error) => {
+                let draft = valley.draft.relief.seed;
+                valley.error = Some(
+                    if matches!(action, Solve::Preview) && draft != current.relief.seed {
+                        if error.starts_with("spillway cannot sustain") {
+                            format!(
+                                "The river cannot flow safely downhill on seed {draft}. Valley unchanged. Try Next or lower the peak."
+                            )
+                        } else if error.starts_with("session edit ")
+                            || error.starts_with("a saved change")
+                        {
+                            format!(
+                                "Your changes don’t fit seed {draft}. Valley unchanged. Try Next."
+                            )
+                        } else {
+                            format!(
+                                "Couldn’t fit the river and town on seed {draft}. Valley unchanged. Try Next or adjust the land."
+                            )
+                        }
+                    } else {
+                        error
+                    },
+                );
+            }
         }
     }
 
     fn siting_notice(&self) -> Option<&'static str> {
-        self.live
-            .cache
-            .missing_crossing()
-            .then_some("No bridge fits this river. The town stays together on dry ground.")
+        Some(match self.live.cache.crossing_fallback()? {
+            crate::Siting::Riverside => "No bridge fits here. The town shares one riverbank.",
+            crate::Siting::Pass => "No riverside site fits. The town stands on the dry pass.",
+        })
     }
 
     /// The panel's state for the offscreen driver, with the committed land.

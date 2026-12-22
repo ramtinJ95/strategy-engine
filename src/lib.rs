@@ -642,6 +642,13 @@ impl PlacedSite {
         self.model.rotors.iter().any(|r| r.race.is_some())
     }
 
+    /// A water drive needs moving water at its paddles, not just a
+    /// nearby river. Use the same immersion and current as the renderer.
+    fn stalled(&self, water: impl Fn(DVec2) -> Option<terrain::Water>) -> bool {
+        let mut wheels = self.model.rotors.iter().filter(|r| r.race.is_some());
+        wheels.clone().next().is_some() && wheels.all(|r| r.rate(&water) == 0.)
+    }
+
     /// Stand each rotor that runs on a race on the `water` under it, or
     /// at its built height where there is none.
     fn seat(&mut self, water: impl Fn(DVec2) -> Option<terrain::Water>) {
