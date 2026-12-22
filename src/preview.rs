@@ -97,11 +97,7 @@ impl Snapshot<'_> {
                 (!self.world.spans.is_empty() && r.level() == crate::terrain::GROUND) == below
             };
             for road in self.roads().filter(lower) {
-                let radius = match road {
-                    crate::Road::Native { native_width, .. } => native_width * 0.5,
-                    _ => ROAD_RADIUS,
-                };
-                stroke(svg, road, radius, "#b08a5f");
+                stroke(svg, road, road.width() * 0.5, "#b08a5f");
             }
             for path in self.paths.values().flatten().filter(lower) {
                 stroke(svg, path, PATH_RADIUS, "#ffe1a3");

@@ -23,7 +23,7 @@ use crate::{
     kit::{vehicles::VEHICLES, villagers::VILLAGERS},
     render::{Frame, Load, Rigid, Walker},
 };
-use glam::{DVec3, Vec3Swizzles};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use space::Districts;
@@ -41,6 +41,9 @@ pub(crate) const BODY: DVec3 = DVec3::new(WIDTH, HEIGHT, WIDTH);
 // Keep one tick of travel per body in reserve, including at a corner.
 // Neither body can cross that margin between consecutive samples.
 const RESERVE: f64 = 2. * SPEED / TICK_HZ as f64;
+/// The road a walker covers in the next second. Whoever follows keeps out of
+/// it at a turn, so round one a crew is at least this far apart.
+const TURN_ROOM: f64 = SPEED;
 
 /// Every body width traffic sends along a leg of this ribbon: a carrier
 /// and a loaded carrier wherever carriers walk, and the vehicle the ribbon
@@ -54,6 +57,35 @@ pub(crate) fn bodies(ribbon: crate::routes::Ribbon) -> impl Iterator<Item = f64>
 
 fn gap(size: DVec3) -> DVec3 {
     size + RESERVE
+}
+
+/// How far back along a road the rest of a crew can matter to its front.
+const LOOK: f64 = 16.;
+
+/// Whether a crew can walk this ground line in file, as far as the part of
+/// it between two stations goes. Where a line turns back on itself the front
+/// comes up against those still on the way in, and none of them can move.
+pub(crate) fn passes_crew(line: &[DVec2], [from, to]: [f64; 2]) -> bool {
+    const STEP: f64 = 0.1;
+    let body = bodies(crate::routes::Ribbon::Graded).fold(0., f64::max);
+    let mut at = Vec::new();
+    let mut start = 0.;
+    for p in line.windows(2) {
+        let length = p[0].distance(p[1]);
+        while at.len() as f64 * STEP < start + length {
+            let along = at.len() as f64 * STEP - start;
+            at.push(p[0].lerp(p[1], along / length));
+        }
+        start += length;
+    }
+    let station = |s: f64| (s.max(0.) / STEP) as usize;
+    (station(from)..at.len().min(station(to + LOOK) + 1)).all(|front| {
+        let Some(nearest) = front.checked_sub(station(TURN_ROOM)) else {
+            return true;
+        };
+        (front.saturating_sub(station(LOOK))..=nearest.min(station(to)))
+            .all(|back| (at[front] - at[back]).abs().max_element() >= body)
+    })
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -582,7 +614,6 @@ impl Leg {
     // than on a straight; a road that folds back within `LOOK` of itself
     // spaces its crews that much farther apart.
     fn clearance(&self, span: (f64, f64), radius: f64) -> f64 {
-        const LOOK: f64 = 16.;
         let room = radius + BODY.x;
         let mut clear = room;
         let mut at = span.0;
@@ -696,7 +727,7 @@ impl Leg {
         let mut start = a.position?;
         let (mut lo, mut hi) = (start, start);
         let mut remaining =
-            (self.forecast.distance - self.forecast.goal(a.elapsed)).clamp(0., SPEED);
+            (self.forecast.distance - self.forecast.goal(a.elapsed)).clamp(0., TURN_ROOM);
         for &end in &self.forecast.points[a.next..] {
             if remaining <= 0. {
                 break;

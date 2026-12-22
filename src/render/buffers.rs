@@ -1032,8 +1032,7 @@ impl Renderer {
     ) -> Result<Vec<Page>, String> {
         let graded = roads
             .iter()
-            .filter(|r| !matches!(r, crate::Road::Native { .. }))
-            .map(|r| &r[..]);
+            .filter(|r| !matches!(r, crate::Road::Native { .. }));
         Ok(vec![
             self.page(Mesh::datum(wet_side))?,
             self.page(Mesh::default().ribbons_at(

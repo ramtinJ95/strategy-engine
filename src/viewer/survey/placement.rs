@@ -1,6 +1,6 @@
 //! Building selection, refitting and direct manipulation on the drawn terrain.
 use super::{
-    Action, GOLD, INK, Survey, Ui,
+    Action, GOLD, INK, MUTED, Survey, Ui,
     controls::{self, Control, Stage},
     egui,
 };
@@ -42,19 +42,51 @@ fn refit_controls(ui: &mut Ui, id: &str, staged: Option<&RefitSite>) -> Option<A
             });
         }
     });
-    ui.menu_button("Shell", |ui| {
-        ui.label("Production unchanged");
-        for role in Archetype::ALL {
-            if ui
-                .button(format!("Fit {}", format!("{role:?}").to_lowercase()))
-                .clicked()
-            {
-                action = Some(refit(id, staged, None, None, Some(role)));
-                ui.close();
+    action
+}
+
+/// What a building of each role is for, in the player's words.
+pub(super) fn purpose(role: Archetype) -> &'static str {
+    match role {
+        Archetype::House => "A home",
+        Archetype::Store => "Keeps goods under a loading canopy",
+        Archetype::Bakery => "Bakes flour into bread",
+        Archetype::Mill => "Grinds grain into flour",
+        Archetype::Watermill => "Grinds grain · Wheel needs running water",
+    }
+}
+
+/// Choose another use for the building. The choice is only previewed.
+fn role_menu(
+    ui: &mut Ui,
+    id: &str,
+    now: Option<Archetype>,
+    staged: Option<&RefitSite>,
+    block: Option<&str>,
+) -> Option<Action> {
+    let mut action = None;
+    ui.add_enabled_ui(block.is_none(), |ui| {
+        ui.menu_button("Role", |ui| {
+            for role in Archetype::ALL.into_iter().filter(|r| Some(*r) != now) {
+                if ui
+                    .button(format!("Make it a {}", format!("{role:?}").to_lowercase()))
+                    .on_hover_text(purpose(role))
+                    .clicked()
+                {
+                    action = Some(refit(id, staged, None, None, Some(role)));
+                    ui.close();
+                }
             }
-        }
+        })
+        .response
+        .on_hover_text("Fit the building for another use")
+        .on_disabled_hover_text(block.unwrap_or_default());
     });
     action
+}
+
+pub(super) fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 impl Survey {
@@ -80,7 +112,8 @@ impl Survey {
         }
     }
 
-    fn vacate_block(&self, id: &str) -> Option<&'static str> {
+    /// Why the building cannot leave the delivery it is planned into.
+    fn assigned(&self, id: &str) -> Option<&'static str> {
         if !self.can_move(id) {
             Some("Busy with a delivery or production")
         } else if self
@@ -90,6 +123,14 @@ impl Survey {
             .is_some_and(|t| t.references_site(id))
         {
             Some("Still assigned to a delivery")
+        } else {
+            None
+        }
+    }
+
+    fn vacate_block(&self, id: &str) -> Option<&'static str> {
+        if let Some(reason) = self.assigned(id) {
+            Some(reason)
         } else if self.entrances.len() <= 1 {
             Some("Keep one building")
         } else {
@@ -102,6 +143,9 @@ impl Survey {
         self.crossing_choices(ui);
         if matches!(self.live.roads.tool, Some(SiteTool::Gate { .. })) {
             ui.label("Click a wall · Rings mark where a road points at it");
+        }
+        if self.live.roads.draft.is_some() {
+            self.width_choices(ui, None);
         }
         ui.horizontal(|ui| {
             if let Some(points) = &self.live.roads.draft {
@@ -239,6 +283,11 @@ impl Survey {
                 SiteEdit::RefitSite(fit) => Some(fit),
                 _ => None,
             });
+        let linking = matches!(
+            self.live.roads.preview.as_ref().map(|p| &p.edit),
+            Some(SiteEdit::ConnectSite { .. })
+        );
+        let role = self.live.role(id);
         let mut action = None;
         let mut control = None;
         let mut moving = false;
@@ -247,9 +296,32 @@ impl Survey {
         let mut apply = false;
         if self.entrances.iter().any(|name| name == id) {
             let enabled = self.can_move(id);
-            if staged.is_none() && !self.refitting {
-                let reason = self.vacate_block(id);
+            let connected = !site.disconnected;
+            ui.colored_label(
+                if connected { MUTED } else { GOLD },
+                match self.live.roads.reaches.get(id) {
+                    _ if !connected => "No path to a road · Carriers cannot come".into(),
+                    Some(&n) if n > 0 => {
+                        format!("On the road · Reaches {n} building{}", plural(n))
+                    }
+                    _ => "On the road · Reaches no other building".into(),
+                },
+            );
+            if linking {
                 ui.horizontal(|ui| {
+                    apply = ui
+                        .button(APPLY.label("Apply"))
+                        .on_hover_text(APPLY.label("Apply changes or click in the scene"))
+                        .clicked();
+                    cancel = ui
+                        .button(CANCEL.label("Cancel"))
+                        .on_hover_text(CANCEL.label("Discard changes"))
+                        .clicked();
+                });
+            } else if staged.is_none() && !self.refitting {
+                let reason = self.vacate_block(id);
+                let assigned = self.assigned(id);
+                ui.horizontal_wrapped(|ui| {
                     moving = ui
                         .add_enabled(
                             enabled,
@@ -261,13 +333,14 @@ impl Survey {
                     if ui
                         .add_enabled(enabled, egui::Button::new("Refit"))
                         .on_hover_text(format!(
-                            "Door, size or shell · {} rotates the door",
+                            "Door side or size · {} rotates the door",
                             ROTATE.name()
                         ))
                         .clicked()
                     {
                         self.refitting = true;
                     }
+                    action = role_menu(ui, id, role, None, assigned);
                     if ui
                         .add_enabled(reason.is_none(), egui::Button::new(VACATE.label("Vacate")))
                         .on_hover_text(format!(
@@ -279,6 +352,25 @@ impl Survey {
                         .clicked()
                     {
                         action = Some(Action::VacateSite { id: id.into() });
+                    }
+                    let (label, help) = if connected {
+                        ("Disconnect", "Take up the path · Building stays")
+                    } else {
+                        ("Connect", "Lay a path from the door to the road")
+                    };
+                    let block = assigned.filter(|_| connected);
+                    if ui
+                        .add_enabled(enabled && block.is_none(), egui::Button::new(label))
+                        .on_hover_text(help)
+                        .on_disabled_hover_text(block.or(assigned).unwrap_or_default())
+                        .clicked()
+                    {
+                        action = Some(Action::PreviewSite {
+                            edit: SiteEdit::ConnectSite {
+                                id: id.into(),
+                                connected: !connected,
+                            },
+                        });
                     }
                 });
                 if let Some(reason) = reason {
@@ -318,6 +410,8 @@ impl Survey {
                 });
                 ui.horizontal(|ui| {
                     action = refit_controls(ui, id, staged).or(action.take());
+                    let block = self.assigned(id);
+                    action = role_menu(ui, id, role, staged, block).or(action.take());
                     cancel = ui
                         .button(CANCEL.label("Cancel"))
                         .on_hover_text(CANCEL.label("Discard changes"))
@@ -331,14 +425,16 @@ impl Survey {
                 }
             }
         }
-        if !self.refitting && staged.is_none() {
-            ui.horizontal(|ui| {
-                control = controls::roof_button(ui, self, id);
-                if ui.button("Focus").clicked() {
-                    control = Some(Control::Focus { id: id.into() });
-                }
+        if !self.refitting && staged.is_none() && !linking {
+            ui.collapsing("Details", |ui| {
+                controls::details(ui, self, id, site);
+                ui.horizontal(|ui| {
+                    control = controls::roof_button(ui, self, id);
+                    if ui.button("Focus").clicked() {
+                        control = Some(Control::Focus { id: id.into() });
+                    }
+                });
             });
-            ui.collapsing("Details", |ui| controls::details(ui, self, id, site));
         }
         if cancel {
             self.cancel_site();
@@ -474,7 +570,7 @@ impl Survey {
                 response.ctx.request_repaint();
                 return;
             }
-            if self.live.roads.preview.is_some() {
+            if self.live.roads.preview.is_some() || self.live.roads.width_preview.is_some() {
                 if clicked || enter {
                     self.live.error = self.live.confirm().err();
                     response.ctx.request_repaint();

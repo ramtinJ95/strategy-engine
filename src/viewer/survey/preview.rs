@@ -1,6 +1,6 @@
 //! Project the worker's fitted plot, not a second placement solver.
 use super::{Camera, GOLD, INK, Rect, egui};
-use crate::regions::{SiteEdit, SitePreview};
+use crate::regions::SitePreview;
 use egui::{Color32, Painter, Pos2, Shape, Stroke};
 use glam::{DVec2, Vec3Swizzles};
 
@@ -259,10 +259,7 @@ pub(super) fn ghost(
         }
         polygon(corners(a, b).map(ground).to_vec(), GOLD, 122);
     }
-    let id = match &preview.edit {
-        SiteEdit::PlaceSite { id, .. } | SiteEdit::MoveSite { id, .. } => id,
-        SiteEdit::RefitSite(fit) => &fit.id,
-    };
+    let id = preview.edit.id();
     let mut model = crate::geometry::Model::build(id, site, y, 0.);
     if let Some(base) = &preview.foundation {
         base.extend(&mut model, site);
@@ -302,9 +299,15 @@ pub(super) fn ghost(
     } else {
         preview.path.iter().copied().map(ground).collect()
     };
+    let path_ink = if site.disconnected { BLOCKED } else { GOLD };
     for &[a, b] in path.array_windows() {
         bounds.extend_with(b);
-        p.line_segment([a, b], Stroke::new(3., GOLD));
+        p.line_segment([a, b], Stroke::new(3., path_ink));
+    }
+    if site.disconnected && path.len() > 1 {
+        let mid = path[path.len() / 2 - 1].lerp(path[path.len() / 2], 0.5);
+        cross(p, mid);
+        return bounds;
     }
     if let Some(&landing) = path.last() {
         p.circle_filled(landing, 5., GOLD);

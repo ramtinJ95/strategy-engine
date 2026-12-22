@@ -260,12 +260,18 @@ fn live_road_keeps_clicks_that_arrive_before_the_first_reply() {
     let stroke = [[136., 15.], [136., 19.], [125., 19.]];
     for point in stroke {
         s.live.aim_road(point, true, false).unwrap();
+        // The clicked point is still being checked at the old width.
+        s.live.aim_width(None, 1.2).unwrap();
     }
     let f = driver.frame(Action::Settle {}).unwrap();
     assert_eq!(
         f.view.roads.unwrap().draft.as_deref(),
         Some(stroke.as_slice())
     );
+    let enter = r#"{"op":"key","key":"Enter"}"#;
+    driver.frame(serde_json::from_str(enter).unwrap()).unwrap();
+    let f = driver.frame(Action::Settle {}).unwrap();
+    assert_eq!(f.view.roads.unwrap().lines["road1"].width(), 1.2);
 }
 
 #[test]
@@ -991,6 +997,77 @@ fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {
 }
 
 #[test]
+#[ignore = "roles, links, widths and a bent street by label; requires a wgpu adapter"]
+fn live_layout_previews_and_applies_each_change_by_its_label() {
+    use crate::regions::view::LinkChange;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut street = None;
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-layout.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let s = f.view.regions.unwrap();
+        assert!(s.covered && s.ready);
+        let roads = f.view.roads.unwrap();
+        assert!(!roads.checking);
+        let ghost = roads.preview.as_ref();
+        let clear = ghost.is_some_and(|p| p.refusal.is_none());
+        let pass = &roads.lines[crate::generate::PASS];
+        let link = roads.last_link.as_ref();
+        match shot {
+            1 => assert!(clear && roads.last_refit.is_none()),
+            2 => {
+                let fit = roads.last_refit.as_ref().unwrap();
+                assert_eq!(fit.shell, crate::Archetype::Bakery);
+            }
+            3 => assert!(clear && roads.reaches["plot10"] > 0),
+            4 => assert!(roads.reaches["plot10"] == 0 && f.view.selected == Some("plot10")),
+            5 => assert!(matches!(
+                link,
+                Some(LinkChange::Connected { connected: true, reaches, .. }) if *reaches > 0
+            )),
+            6 => {
+                assert!(roads.width_preview.as_ref().unwrap().refusal.is_none());
+                assert_eq!(roads.lines["road1"].width(), 1.2);
+            }
+            7 => assert_eq!(roads.lines["road1"].width(), 3.),
+            // The street passes a gate, and it is pinned from the start.
+            8 => {
+                let refusal = roads.width_preview.as_ref().unwrap().refusal.as_ref();
+                assert!(refusal.unwrap().starts_with("gate "));
+            }
+            9 => {
+                assert!(!clear && ghost.unwrap().bent.is_empty());
+                street = Some(pass.to_vec());
+            }
+            10 => {
+                assert!(clear && ghost.unwrap().bent.contains_key(crate::generate::PASS));
+                assert_eq!(Some(pass.to_vec()), street);
+            }
+            // Off centre, the way round doubles back on itself.
+            11 => assert!(!clear && ghost.unwrap().bent.is_empty()),
+            12 => assert!(pass.len() > street.as_ref().unwrap().len()),
+            13 => assert!(Some(pass.to_vec()) == street && roads.undone.is_some()),
+            // The bakery is a house now; the house made a bakery bakes.
+            14 => {
+                let board = f.traffic.unwrap().supply.as_ref().unwrap();
+                assert_eq!(board.production[1].process.site, "plot4");
+            }
+            15 => {
+                let reason = |(s, _): &(String, _)| s.starts_with("No bakery here");
+                assert!(f.view.labels.iter().any(reason) && f.traffic.is_none());
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 15);
+}
+
+#[test]
 #[ignore = "new houses, streaming and loaded stair travel; requires a wgpu adapter"]
 fn live_houses_on_natural_ground_receive_grain_after_reload() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
@@ -1085,6 +1162,9 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                     assert_eq!(plan.size, glam::DVec2::splat(4.));
                 }
                 assert!(edits.last_refit.is_none());
+                // The order was planned for a bakery: it cannot become a store.
+                let role = |w: &&super::Widget| w.names.iter().any(|name| name == "Role");
+                assert!(driver.controls.iter().filter(role).all(|w| !w.enabled));
             }
             4 => {
                 let fit = edits.last_refit.as_ref().unwrap();
@@ -1092,7 +1172,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                 assert_eq!(fit.door, crate::Side::North);
                 assert_eq!(fit.size, [4., 4.]);
                 assert!(frame.view.playing && !fit.production_changed);
-                assert_eq!(fit.shell, crate::Archetype::Store);
+                assert_eq!(fit.shell, crate::Archetype::Bakery);
                 assert_eq!(t.census().supply.unwrap().carried, 2);
             }
             5 => {
@@ -1100,12 +1180,9 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                 let mut plan = world.sites["plot3"].plan.clone();
                 plan.door = fitted_door;
                 plan.size = glam::DVec2::splat(4.);
-                let seed = plan.asset_seed.unwrap();
-                plan.landmark = Some(crate::Landmark::Lantern);
-                crate::kit::kit().unwrap().loading_store(&mut plan, seed);
                 let at = t.agents[2].position.unwrap();
                 let (door, outside) = plan.entrance().unwrap();
-                // The load has turned onto the straight approach between the posts.
+                // The load has turned onto the straight approach.
                 assert_entry(at, door, outside);
                 world.place("plot3".into(), plan).unwrap();
                 let camera = frame.view.camera.unwrap();

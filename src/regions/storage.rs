@@ -1210,7 +1210,9 @@ impl Store {
             change.apply(&mut site)?;
             if matches!(change, Change::Prop { removed: false, .. })
                 && let Some(nav) = nav
-                && (nav.roads().any(|(_, road)| site.blocks(road))
+                && (nav
+                    .roads()
+                    .any(|(_, road)| site.obstructs(road, road.radius()))
                     || nav
                         .paths()
                         .filter_map(|(.., road)| road)
