@@ -4,6 +4,7 @@ use super::{
     Action, GOLD, INK, MUTED, Rect, Survey, Ui,
     controls::Stage,
     egui,
+    map::{Place, Thing},
     placement::{plural, purpose},
 };
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, ROTATE, UNDO};
@@ -50,13 +51,24 @@ impl Survey {
             .map(|(id, _)| id.clone())
     }
 
-    fn road_name(&self, id: &str) -> String {
+    pub(super) fn road_name(&self, id: &str) -> String {
         if self.live.roads.gates.contains_key(id) {
             return self.barrier_name(id);
         }
+        // A road with one crossing goes by its name, as on the map.
+        let crossings = self.crossings();
+        let crossing = |id: &str| {
+            let on = |p: &&Place| matches!(&p.thing, Thing::Road(road) if road == id);
+            let mut on = crossings.iter().filter(on);
+            on.next().filter(|_| on.next().is_none())
+        };
+        if let Some(place) = crossing(id) {
+            return place.name.clone();
+        }
         let roads = &self.live.roads.lines;
-        if roads.len() > 1
-            && let Some(n) = roads.keys().position(|key| key == id)
+        let plain: Vec<_> = roads.keys().filter(|id| crossing(id).is_none()).collect();
+        if plain.len() > 1
+            && let Some(n) = plain.iter().position(|key| *key == id)
         {
             format!("Road {}", n + 1)
         } else {
@@ -417,7 +429,8 @@ impl Survey {
         }
         let mut undo = false;
         let id = egui::Id::unique("layout outcome");
-        super::hud::notice(ui, id, rect, &self.hud.panels).show(ui.ctx(), |ui| {
+        let area = super::hud::notice(ui, id, rect, &self.hud.panels);
+        let shown = area.show(ui.ctx(), |ui| {
             hud::style(ui);
             ui.set_opacity((left * 3.).min(1.) as f32);
             egui::Frame::NONE
@@ -453,6 +466,7 @@ impl Survey {
                     });
                 });
         });
+        self.hud.panels.push(shown.response.rect);
         if undo {
             self.undo_action();
         }
@@ -586,7 +600,15 @@ impl Survey {
 
     /// Returns what the player is working on, on screen: the building being
     /// placed or moved, or the selected one.
-    pub(super) fn road_overlay(&self, p: &egui::Painter, rect: Rect, card: Rect) -> Rect {
+    /// Returns what the player is working on and the caption for what is
+    /// under the pointer, which goes over everything in the scene.
+    pub(super) fn road_overlay(
+        &self,
+        p: &egui::Painter,
+        rect: Rect,
+        card: Rect,
+    ) -> (Rect, Option<(Rect, String)>) {
+        let mut hint = None;
         let roads = &self.live.roads;
         let delivery = self.live.cache.delivery();
         let mut anchor = None;
@@ -603,7 +625,7 @@ impl Survey {
                     anchor = Some(bounds);
                 }
             } else if self.barrier_tool() {
-                return self.barrier_overlay(p, rect, card, camera);
+                return (self.barrier_overlay(p, rect, card, camera), None);
             } else if roads.draft.is_none() && roads.tool.is_none() {
                 if let Some(id) = self
                     .selected
@@ -664,14 +686,7 @@ impl Survey {
                         .filter(|bin| &bin.site == id)
                         .map(|bin| format!("  ·  {} {}", bin.units, bin.good))
                         .collect();
-                    super::preview::caption(
-                        p,
-                        rect,
-                        card,
-                        bounds,
-                        format!("{name}{stock}\n{shortage}{status}"),
-                        egui::Color32::WHITE,
-                    );
+                    hint = Some((bounds, format!("{name}{stock}\n{shortage}{status}")));
                 }
             }
             let pixel = |v: glam::DVec3| {
@@ -712,14 +727,8 @@ impl Survey {
                     } else {
                         "Open"
                     };
-                    super::preview::caption(
-                        p,
-                        rect,
-                        card,
-                        Rect::from_center_size(pos, egui::Vec2::ZERO),
-                        format!("{} · {state}", self.road_name(id)),
-                        egui::Color32::WHITE,
-                    );
+                    let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
+                    hint = Some((at, format!("{} · {state}", self.road_name(id))));
                 }
             }
             // A road as wide as it is paved, seen from this camera.
@@ -945,7 +954,7 @@ impl Survey {
         } else if let Some(error) = self.valley.as_ref().and_then(|v| v.error.as_ref()) {
             error.clone()
         } else {
-            return subject;
+            return (subject, hint);
         };
         if let Some(anchor) = anchor {
             let color = if roads.preview.as_ref().is_some_and(|p| p.refusal.is_some()) {
@@ -973,7 +982,7 @@ impl Survey {
             );
             super::preview::caption(p, rect, card, anchor, format!("{note}\n{keys}"), color);
         }
-        subject
+        (subject, hint)
     }
 }
 

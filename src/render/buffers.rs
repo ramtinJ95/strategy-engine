@@ -469,6 +469,11 @@ pub(crate) struct Geometry {
 pub(crate) trait Scene {
     fn pages(&self) -> impl Iterator<Item = &Page>;
     fn height_bounds(&self) -> [f32; 2];
+    /// Metres from the origin to the edge of the land, past which the
+    /// ground only fills the view, or zero where a scene has no such edge.
+    fn land(&self) -> f32 {
+        0.
+    }
     fn last_upload(&self) -> StaticUpload;
     #[cfg(test)]
     fn disable_culling(&self) -> bool {

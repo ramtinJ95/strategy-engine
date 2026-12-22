@@ -44,9 +44,10 @@ impl Profiler {
         self.enabled = !self.enabled;
     }
 
-    pub fn begin(&mut self, ui: &Ui) -> bool {
+    /// Statistics nobody can see (`shown` is false) keep their setting.
+    pub fn begin(&mut self, ui: &Ui, shown: bool) -> bool {
         let (toggle, focused, now) = ui.input(|i| (super::hud::STATS.hit(i), i.focused, i.time));
-        if toggle && ui.ctx().current_pass_index() == 0 {
+        if toggle && shown && ui.ctx().current_pass_index() == 0 {
             self.toggle();
         }
         if !self.enabled || !focused {
@@ -322,7 +323,7 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                if p.begin(ui) {
+                if p.begin(ui, true) {
                     p.paint(ui, ui.available_rect_before_wrap(), Sample::default());
                 }
             });

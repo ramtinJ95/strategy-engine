@@ -119,6 +119,7 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
         s.live.cache.ground_pick(s.displayed.unwrap(), pixel)
     };
     let mut views = Vec::new();
+    let mut hidden = Vec::new();
     let mut sent = [0.; 2];
     for line in include_str!("../../../tests/traces/live-wayfinding.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -131,7 +132,10 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
         if f.view.png_base64.is_some() {
             assert!(s.covered && s.gpu_bytes < 32 << 20);
             views.push((f.view.camera.unwrap(), f.view.drawer));
+            hidden.push((f.view.interface_hidden, f.view.selected == Some("plot1")));
         }
+        // L lifts no roof while nothing on screen would show it.
+        assert!(!f.view.interface_hidden || f.view.cutaway.is_none());
     }
     let [
         start,
@@ -144,16 +148,44 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
         edge,
         out,
         home,
+        away,
+        back,
+        bare,
+        again,
+        wide,
     ] = views[..]
     else {
         panic!("{} captures", views.len())
     };
     assert_eq!(map.1, Some(crate::viewer::Drawer::Map));
     assert_eq!((home, whole.1, bridge.1), (start, None, None));
+    // The wheel still turning over the list leaves the scene alone, and the
+    // edge arrow leads back to the selection.
+    assert_eq!(away.0.span, bridge.0.span);
+    assert!(back.0.span < start.0.span && back.0.target != away.0.target);
+    // A click with nothing on screen neither selects nor moves.
+    assert_eq!(
+        (back.0.target, bare.0.target),
+        (bare.0.target, again.0.target)
+    );
+    assert_eq!(
+        hidden[10..14],
+        [(false, true), (false, true), (true, true), (false, true)]
+    );
     assert!(out.0.span > whole.0.span && whole.0.span > 72. && whole.0.tilt > start.0.tilt);
     let super::Mode::Survey(s) = &driver.viewer.mode else {
         unreachable!()
     };
+    // From furthest out a pin still selects what it names and says what is
+    // closed, and no dot lies on a name.
+    assert!(wide.0.span > whole.0.span);
+    assert_eq!(s.live.roads.selected.as_deref(), Some("bridge"));
+    let closed = |(text, _): &(String, _)| text == "Watch gate · closed";
+    assert!(driver.labels.iter().any(closed));
+    for (i, pin) in s.pinned().enumerate() {
+        let dot = eframe::egui::Rect::from_center_size(pin.center(), eframe::egui::Vec2::splat(6.));
+        assert!(!s.pinned().skip(i + 1).any(|r| r.intersects(dot)));
+    }
     // The whole valley shows every building; the bridge fills its own view.
     for (id, at) in s.live.buildings() {
         let at = at.as_vec2();
@@ -181,6 +213,9 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
     }
 
     // A zoom keeps the ground under the pointer, on a slope too.
+    let home = Action::Control(crate::viewer::Control::Home {});
+    driver.execute(home).unwrap();
+    driver.execute(Action::Settle {}).unwrap();
     let at = [300., 160.];
     let before = ground(&driver, at).unwrap();
     driver.execute(Action::Scroll { at, delta: 300. }).unwrap();

@@ -22,10 +22,14 @@ pub enum Drawer {
 pub enum Control {
     /// Open a live drawer, or close the current drawer with null.
     Drawer { panel: Option<Drawer> },
+    /// Hide every strip, panel and marker over the live valley, or bring
+    /// them back. While hidden only the camera and the clock answer.
+    Interface { shown: bool },
     /// Reset the streamed camera to the settlement.
     Home {},
     /// Move the streamed camera to a place by the name the Map panel lists:
-    /// "Whole valley", "Settlement", or a building, gate, bridge or stair.
+    /// "Whole valley", "Settlement", or a building, gate, bridge or stair,
+    /// or by the name of a pin over the scene.
     GoTo { place: String },
     /// Set the shown scene's civil minute. Each scene keeps its own clock.
     SetTime {
@@ -157,6 +161,9 @@ pub(super) trait Stage {
     fn set_drawer(&mut self, _panel: Option<Drawer>) -> Result<(), String> {
         Err("drawers require the live valley".into())
     }
+    fn set_interface(&mut self, _shown: bool) -> Result<(), String> {
+        Err("hiding the interface requires the live valley".into())
+    }
     fn home(&mut self) -> Result<(), String> {
         Err("settlement view requires the live valley".into())
     }
@@ -197,6 +204,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             Control::Effect { .. }
                 | Control::Heatmap { .. }
                 | Control::Drawer { .. }
+                | Control::Interface { .. }
                 | Control::Home {}
                 | Control::GoTo { .. }
         )
@@ -205,6 +213,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
     }
     match control {
         Control::Drawer { panel } => stage.set_drawer(panel)?,
+        Control::Interface { shown } => stage.set_interface(shown)?,
         Control::Home {} => stage.home()?,
         Control::GoTo { place } => stage.go_to(&place)?,
         Control::SetTime { minute } => stage.set_time(minute)?,
