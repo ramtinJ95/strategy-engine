@@ -11,7 +11,8 @@
 //! landing) and every other site. Props are dressing, not sites: nothing
 //! here is saved, picked or routed around, and the same inputs always give
 //! the same yard, however far its doors stand open.
-use crate::kit::dressing::{DRESSING, Prim};
+use crate::kit::dressing::DRESSING;
+use crate::kit::parts::PartId;
 use crate::kit::vehicles::VEHICLES;
 use crate::routes::Ribbon;
 use crate::routes::{PATH_RADIUS, ROAD_RADIUS};
@@ -41,7 +42,7 @@ const SWING: f64 = 0.65;
 /// placement. Units are along the wall, up, and out from the wall.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Placed {
-    pub part: &'static [Prim],
+    pub part: PartId,
     pub center: Vec3,
     pub units: [Vec3; 3],
     pub half: Vec3,
@@ -257,7 +258,7 @@ pub(crate) fn yard(
             for (item, (centre, rect)) in items.iter().zip(rects) {
                 let half = Vec3::from(item.size) * 0.5;
                 out.push(Placed {
-                    part: &DRESSING.parts[&item.part],
+                    part: item.part,
                     center: Vec3::new(centre.x as f32, floor + half.y, centre.y as f32),
                     units: [units[0], Vec3::Y, units[1]],
                     half,

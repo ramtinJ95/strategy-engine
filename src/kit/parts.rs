@@ -10,7 +10,11 @@
 use super::Finish;
 use glam::Vec3;
 use serde::Deserialize;
-use std::{collections::BTreeMap, f32::consts::PI, sync::LazyLock};
+use std::{
+    collections::BTreeMap,
+    f32::consts::{PI, TAU},
+    sync::LazyLock,
+};
 
 /// Where a recipe face takes its paint from.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -75,12 +79,25 @@ struct Spandrel {
     depth: f32,
 }
 
+/// A body turned about the frame's vertical axis, such as staves or a
+/// hoop. Each ring is (height anchor, radius anchor, radius offset in
+/// metres).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Drum {
+    segments: u8,
+    rings: Vec<[f32; 3]>,
+    /// Close the bottom and top rings.
+    caps: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Shape {
     Box([[Coordinate; 3]; 2]),
     Arch(Arch),
     Spandrel(Spandrel),
+    Drum(Drum),
 }
 
 #[derive(Debug, Deserialize)]
@@ -261,6 +278,7 @@ impl Shape {
                     }
                 }
             }
+            Self::Drum(d) => d.emit(finish, out)?,
             Self::Spandrel(s) => {
                 if s.segments < 2 || s.rise <= 0. {
                     return Err("a spandrel needs at least two segments and a rise".into());
@@ -297,6 +315,44 @@ impl Shape {
     }
 }
 
+impl Drum {
+    fn emit(&self, finish: Surface, out: &mut Vec<Prim>) -> Result<(), String> {
+        let round = self.rings.iter().any(|&[_, r, o]| r != 0. || o != 0.);
+        if self.segments < 3 || self.rings.len() < 2 || !round {
+            return Err("a drum needs three segments, two rings and a radius".into());
+        }
+        let n = f32::from(self.segments);
+        let at = |[y, r, o]: [f32; 3], k: u8| {
+            let (sin, cos) = (TAU * f32::from(k) / n).sin_cos();
+            Corner {
+                anchor: Vec3::new(cos * r, y, sin * r),
+                offset: Vec3::new(cos * o, 0., sin * o),
+            }
+        };
+        let tri = |out: &mut Vec<Prim>, c| out.push(Prim::Triangle(c, finish));
+        for pair in self.rings.windows(2) {
+            for k in 0..self.segments {
+                let [a, b] = [at(pair[0], k), at(pair[0], k + 1)];
+                let [c, e] = [at(pair[1], k + 1), at(pair[1], k)];
+                tri(out, [a, b, c]);
+                tri(out, [a, c, e]);
+            }
+        }
+        if self.caps {
+            for ring in [self.rings[0], self.rings[self.rings.len() - 1]] {
+                let centre = Corner {
+                    anchor: Vec3::Y * ring[0],
+                    offset: Vec3::ZERO,
+                };
+                for k in 0..self.segments {
+                    tri(out, [centre, at(ring, k), at(ring, k + 1)]);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn centre(rise: f32, z: f32) -> Corner {
     Corner {
         anchor: Vec3::new(0., 1., 0.),
@@ -321,7 +377,9 @@ mod tests {
     #[test]
     fn every_kit_part_loads_and_bad_recipes_fail() {
         let parts = parts();
-        for name in ["block", "glazed", "arched", "entrance", "chimney"] {
+        for name in [
+            "block", "glazed", "arched", "entrance", "chimney", "barrel", "crate", "woodpile",
+        ] {
             assert!(!parts.prims(parts.id(name)).is_empty(), "{name}");
         }
         for bad in [
@@ -329,6 +387,8 @@ mod tests {
             r#"{"p": [{"box": [[[0,0],[0,0],[0,0]],[[0,0],[1,0],[1,0]]], "finish": "frame"}]}"#,
             r#"{"p": [{"box": [[[-2,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "frame"}]}"#,
             r#"{"p": [{"arch": {"rise": 0.3, "segments": 4, "inner": 0.1, "outer": 0.05, "depth": 0.1}, "finish": "frame"}]}"#,
+            r#"{"p": [{"drum": {"segments": 2, "rings": [[-1, 1, 0], [1, 1, 0]], "caps": false}, "finish": "oak"}]}"#,
+            r#"{"p": [{"drum": {"segments": 8, "rings": [[-1, 0, 0], [1, 0, 0]], "caps": true}, "finish": "oak"}]}"#,
             r#"{"block": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0.1]]], "finish": "placed"}]}"#,
             r#"{"p": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "placed"}]}"#,
         ] {
