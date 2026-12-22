@@ -1357,14 +1357,15 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     assert_eq!(shots.len(), 11);
     assert_eq!(phase(0), "idle");
     assert!(shots[0].1.is_some());
-    // Changing the peak keeps the existing crossings over water. A preview
-    // pauses the trial but leaves the committed plan untouched.
+    // A new seed fits a new town. Preview pauses the trial but leaves
+    // the committed land alone; undo recovers its bridge.
     assert_eq!(phase(1), "preview");
     assert_eq!(land(1), land(0));
     assert_ne!(
-        shots[1].0["draft"]["relief"]["peak"],
-        land(0)["relief"]["peak"]
+        shots[1].0["draft"]["relief"]["seed"],
+        land(0)["relief"]["seed"]
     );
+    assert!(shots[1].0["notice"].is_string());
     assert!(shots[1].1.is_none());
     assert_eq!(phase(2), "idle");
     assert_eq!(land(2), &shots[1].0["draft"]);
@@ -1372,6 +1373,7 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     assert!(shots[2].1.is_none());
     assert_eq!(phase(3), "idle");
     assert_eq!(land(3), land(0));
+    assert!(shots[3].0["notice"].is_null());
     assert!(shots[3].0["undo"].is_null());
     // Light rain committed, then heavier rain previewed: more of it runs
     // off the same land, so the river carries more.

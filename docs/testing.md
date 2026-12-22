@@ -450,7 +450,8 @@ reads 40–100 mm/day and the previewed river carries less.
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-valley.jsonl > target/streamed-valley.jsonl
 jq -se '[.[] | select(.png_base64)] | length == 11 and
   [.[].heatmap.field] == [null,null,null,null,null,null,"slope","discharge","depth","rain","rain"] and
-  .[2].valley.land.relief.peak == .[1].valley.draft.relief.peak and
+  .[2].valley.land.relief.seed == .[1].valley.draft.relief.seed and
+  .[1].valley.notice != null and .[3].valley.notice == null and
   .[3].valley.land == .[0].valley.land and
   .[1].valley.phase == "preview" and .[2].traffic == null and
   .[5].valley.river_lps > .[4].valley.river_lps and
@@ -682,9 +683,10 @@ The default [recipe](../scenes/river.jsonl) sends plot 3 to the far bank
 with `"crossing":{"plot":3,"kit":"timber"}`. This requires a riverside
 street, a dry landing and a calm crossing within the kit's span, seat
 and grade limits. The approach may cross a region seam; the entire deck
-must fit in one region. If those checks fail, generation refuses the
-crossing rather than substituting a dry street. A land edit that moves
-the water out from under the bridge is also refused.
+must fit in one region. If no crossing fits, the town stays on one
+bank, or on the dry pass if no bank fits. On Live valley a new land
+seed refits the town and the panel reports a missing bridge. Other
+terrain edits keep the town in place and cannot drain a built bridge.
 
 On **Live valley**, choose **Roads → Close bridge** while flour is on
 the deck. The closure would strand that load, so the route stays open

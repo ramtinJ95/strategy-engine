@@ -119,6 +119,12 @@ impl Survey {
 
     /// Show another session: its doors, roads and regions replace these.
     fn take_live(&mut self, live: Live) -> Live {
+        let pass = crate::generate::PASS;
+        if live.roads.lines.get(pass) != self.live.roads.lines.get(pass) {
+            // A new seed can move the whole town to another bank or
+            // the dry pass. Show the player where it went.
+            self.navigation = super::Navigation::survey(&live, live.entrances().len() >= 2);
+        }
         let previous = std::mem::replace(&mut self.live, live);
         self.live.entrances_changed = true;
         self.scene_dirty = true;
@@ -170,6 +176,13 @@ impl Survey {
         }
     }
 
+    fn siting_notice(&self) -> Option<&'static str> {
+        self.live
+            .cache
+            .missing_crossing()
+            .then_some("No bridge fits this river. The town stays together on dry ground.")
+    }
+
     /// The panel's state for the offscreen driver, with the committed land.
     pub fn valley_state(&self) -> Option<serde_json::Value> {
         let valley = self.valley.as_ref()?;
@@ -183,6 +196,7 @@ impl Survey {
             "draft": valley.draft,
             "undo": valley.undo,
             "error": valley.error,
+            "notice": self.siting_notice(),
             "land": Inputs::of(self.committed().cache.land?),
             // The shown session's water: the preview's while one is held.
             "river_lps": self.live.cache.river_lps(),
@@ -207,6 +221,9 @@ impl Survey {
             locked: self.live.roads.preview.is_some(),
             centre: self.navigation.camera().target.map(f64::from),
         };
+        if let Some(notice) = self.siting_notice() {
+            ui.colored_label(super::GOLD, notice);
+        }
         let (staged, command, brush) = panel.show(ui);
         self.brush = brush;
         if let Some(error) = &valley.error {
