@@ -670,6 +670,57 @@ fn live_undo_keeps_the_delivery_running_and_discards_blocked_points() {
 }
 
 #[test]
+#[ignore = "streamed wall edits during a delivery; requires a wgpu adapter"]
+fn live_wall_gate_closes_mid_delivery_and_the_line_comes_down_and_back() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-walls.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let s = f.view.regions.unwrap();
+        assert!(s.covered && s.ready);
+        // Only the wall laid across the street without a gate is refused.
+        assert_eq!(f.view.editor_error.is_some(), shot == 2, "shot {shot}");
+        let roads = f.view.roads.unwrap();
+        let gate = roads.gates.get("wall1-gate1").copied();
+        let edit = roads.last_edit.as_ref();
+        match shot {
+            1 | 2 => assert_eq!(gate, None),
+            3 => {
+                assert_eq!(gate, Some(false));
+                assert!(roads.last_wall.as_ref().unwrap().added.len() >= 4);
+            }
+            4 | 5 => {
+                let edit = edit.unwrap();
+                assert!(gate == Some(true) && edit.closed && edit.stranded.is_empty());
+                assert_eq!(edit.rerouted[0].ids, [0, 1]);
+                if shot == 5 {
+                    // Both carriers took the bypass rather than the street.
+                    let t = f.traffic.unwrap();
+                    let bypass = &roads.lines["road1"];
+                    for a in &t.agents[..2] {
+                        let p = a.position.unwrap();
+                        let at = glam::DVec2::new(p.x, p.z);
+                        assert!(crate::routes::closest(at, bypass).distance(at) < 0.5);
+                    }
+                }
+            }
+            6 => assert!(gate == Some(false) && !edit.unwrap().closed),
+            7 => {
+                assert_eq!(gate, None);
+                assert!(roads.last_wall.as_ref().unwrap().removed.len() >= 4);
+            }
+            8 => assert!(gate == Some(false) && roads.undone.as_deref() == Some("wall1")),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 8);
+}
+
+#[test]
 #[ignore = "new houses, streaming and loaded stair travel; requires a wgpu adapter"]
 fn live_houses_on_natural_ground_receive_grain_after_reload() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

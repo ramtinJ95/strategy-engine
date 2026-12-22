@@ -16,7 +16,10 @@ use crate::{
 use glam::DVec2;
 use std::{collections::BTreeMap, sync::Arc};
 
+mod barrier;
+mod plots;
 mod undo;
+use plots::Plots;
 pub(in crate::regions) use undo::Undo;
 
 const MAX_PARCEL: f64 = 6.;
@@ -66,6 +69,15 @@ pub(in crate::regions) enum Update {
         report: RoadClosure,
         added: bool,
         gate_owner: Option<crate::regions::Key>,
+    },
+    /// One edit over several plots, published together.
+    Plots {
+        navigation: Arc<Navigation>,
+        prepared: Option<Prepared>,
+        added: Vec<String>,
+        removed: Vec<String>,
+        dirty: Vec<crate::regions::Key>,
+        plot_reach: f32,
     },
 }
 
@@ -402,6 +414,29 @@ pub(in crate::regions) fn prepare(
             refusal: fit.err(),
         });
     }
+    if matches!(
+        action,
+        Action::Wall { .. } | Action::FitOpening { .. } | Action::RemoveBarrier { .. }
+    ) {
+        if sim.revision != revision {
+            return Err("stale layout edit".into());
+        }
+        if matches!(prepared.as_ref().map(|p| &p.trial), Some(Trial::Solo(_))) {
+            return Err("clear the solo walk before editing the layout".into());
+        }
+        let planned = Map {
+            sim: &mut *sim,
+            store,
+            nav,
+            revision,
+            cost: Cost::default(),
+            owners: Owners([0; 64]),
+        }
+        .plan_barriers(header, &action)?;
+        let (update, undo) = plots::publish(&stage, nav, planned, prepared, sim, store)?;
+        undo.record(store);
+        return Ok(update);
+    }
     let inverse = Undo::capture(&action, nav, store, revision);
     let action = if let Action::PreviewSite { edit } = action {
         let commit = edit.clone().into();
@@ -502,7 +537,9 @@ fn prepare_layout(
             let mut plan = (**nav.gates.get(id).ok_or("unknown gate")?).clone();
             let key = owner(sim.side, plan.center);
             plan.set_gate_closed(matches!(action, crate::ClosureAction::Close));
-            (id.clone(), key, Plot::Gate(Arc::new(plan)))
+            // A baked opening's pose is only an override; a laid one is its plot.
+            let baked = store.plots.get(id).map_or(Some(key), Plot::baked);
+            (id.clone(), key, Plot::barrier(id, plan, baked))
         }
         Action::PlaceSite {
             id,
@@ -641,7 +678,7 @@ fn prepare_layout(
         && report.stranded.is_empty()
     {
         *gate_owner = Some(key);
-        if !report.closed {
+        if !report.closed && store.plots[&id].baked().is_some() {
             store.plots.remove(&id);
         }
     } else if stage.preview.is_some() || !matches!(result, Ok(Update::Site { .. })) {
@@ -904,7 +941,7 @@ fn prepare_edit(
             true,
         ),
         Action::GateClosure { id, action } => {
-            let Plot::Gate(gate) = &store.plots[&id] else {
+            let Plot::Barrier { site: gate, .. } = &store.plots[&id] else {
                 unreachable!("staged gate")
             };
             let report = RoadClosure::gate(trial, id.clone(), action, &nav.gates[&id])?;

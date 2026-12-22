@@ -339,6 +339,32 @@ pub enum Action {
         id: String,
         action: crate::ClosureAction,
     },
+    /// Lay a wall line as the resident wall command does: end, tower centre,
+    /// end, cardinal arms of 4–82 m, openings on whole metres. Every piece
+    /// is published in one layout edit. Requires --navigation.
+    Wall {
+        id: String,
+        points: [[i32; 2]; 3],
+        #[serde(default)]
+        openings: Vec<[i32; 2]>,
+        /// A kit from assets/barriers.json; defaults to stone.
+        #[serde(default = "crate::barrier::default_kit")]
+        kit: String,
+        top: Option<crate::barrier::Top>,
+    },
+    /// Fit one more opening into the line under this tower at a whole metre
+    /// on an arm. Its panels are laid again; other openings keep their ids.
+    FitOpening {
+        wall: String,
+        at: [i32; 2],
+    },
+    /// Take down one wall piece or opening, or with line every piece of the
+    /// line it belongs to.
+    RemoveBarrier {
+        id: String,
+        #[serde(default)]
+        line: bool,
+    },
     /// Compile every lane before replacing the current trial. Requires --navigation.
     Traffic {
         #[schemars(length(min = 1, max = 256))]
@@ -454,6 +480,27 @@ impl Action {
                 id: id.clone(),
                 action: *action,
             },
+            Self::Wall {
+                id,
+                points,
+                openings,
+                kit,
+                top,
+            } => Self::Wall {
+                id: id.clone(),
+                points: *points,
+                openings: openings.clone(),
+                kit: kit.clone(),
+                top: *top,
+            },
+            Self::FitOpening { wall, at } => Self::FitOpening {
+                wall: wall.clone(),
+                at: *at,
+            },
+            Self::RemoveBarrier { id, line } => Self::RemoveBarrier {
+                id: id.clone(),
+                line: *line,
+            },
             Self::Save { changes } => Self::Save {
                 changes: changes.clone(),
             },
@@ -556,6 +603,12 @@ pub enum Reply<'a> {
     Road(crate::RoadClosure),
     RoadClosure(crate::RoadClosure),
     GateClosure(crate::RoadClosure),
+    /// One layout edit over several plots: the pieces it laid or re-laid,
+    /// and the pieces it took down.
+    Plots {
+        added: Vec<String>,
+        removed: Vec<String>,
+    },
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -1184,6 +1237,22 @@ impl Cache {
                     Reply::RoadClosure(report)
                 }
             }
+            physical::Update::Plots {
+                navigation,
+                prepared,
+                added,
+                removed,
+                dirty,
+                plot_reach,
+            } => {
+                self.worker.navigation = Some(navigation);
+                self.prepared = prepared;
+                self.retain(|key| !dirty.contains(key));
+                self.window.plot = self.window.plot.max(2. * plot_reach);
+                self.layout += 1;
+                self.edits.extend(edit);
+                Reply::Plots { added, removed }
+            }
         }
     }
 
@@ -1390,7 +1459,10 @@ impl Cache {
             | Action::MoveSite { .. }
             | Action::Road { .. }
             | Action::RoadClosure { .. }
-            | Action::GateClosure { .. } => {
+            | Action::GateClosure { .. }
+            | Action::Wall { .. }
+            | Action::FitOpening { .. }
+            | Action::RemoveBarrier { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()
