@@ -15,8 +15,10 @@ const LOW: f32 = BODY_CLEARANCE as f32 - 0.1;
 /// How far past the plot rubble may lie higher than that. A road beside the
 /// plot keeps its centre line farther off than this and half a cart.
 const VERGE: f32 = 0.4;
-/// The steepest a heap of loose pieces stands, as rise over run.
-const REPOSE: f32 = 0.95;
+/// The middle of a way through, where bodies and carts pass, stays bare.
+const TRACK: f32 = 1.3;
+/// The steepest a heap of broken stone stands, as rise over run.
+const REPOSE: f32 = 1.2;
 /// Heights of a heap are kept on a grid this fine, in metres.
 const CELL: f32 = 0.15;
 /// What a sheet of a piece, such as its tiles, counts as thick.
@@ -117,8 +119,9 @@ impl Heap {
 
     /// Pour `volume` on, as steep as it takes and no steeper than loose
     /// pieces lie. `room` is how far a place is from the edge of the ground
-    /// the heap may cover. Returns the ground it now covers.
-    fn pour(&mut self, volume: f32, most: f32, room: impl Fn(Vec2) -> f32) -> f32 {
+    /// the heap may cover. Returns the ground it now covers and how much of
+    /// the volume found no place on it.
+    fn pour(&mut self, volume: f32, most: f32, room: impl Fn(Vec2) -> f32) -> [f32; 2] {
         let rooms: Vec<f32> = self.cells().map(|(_, p)| room(p).max(0.)).collect();
         let raised = |slope: f32| {
             let tops = rooms.iter().map(move |r| (r * slope).min(most));
@@ -128,6 +131,7 @@ impl Heap {
             let more = raised(slope).zip(&self.top).map(|(new, old)| new - old);
             more.sum::<f32>() * CELL * CELL
         };
+        let left = (volume - added(REPOSE)).max(0.);
         let (mut low, mut high) = (0., REPOSE);
         if added(high) > volume {
             for _ in 0..12 {
@@ -140,7 +144,8 @@ impl Heap {
             }
         }
         self.top = raised(high).collect();
-        rooms.iter().filter(|r| **r > 0.).count() as f32 * CELL * CELL
+        let covered = rooms.iter().filter(|r| **r > 0.).count();
+        [covered as f32 * CELL * CELL, left]
     }
 }
 
@@ -196,6 +201,9 @@ impl Model {
                 fallen.push((section, pieces, &kit.rubble[parts.falls(section.name)]));
             }
         }
+        // Chunks lie clear of whatever still stands on the ground, and
+        // against the torn ends.
+        let still = self.ground_blocks(|p| seat.ground(site, p));
         for (section, pieces, rubble) in &fallen {
             if rubble.ragged > 0. && parts.founded(section.name) {
                 let mut dice = Dice::new(section.name, site.center);
@@ -204,13 +212,13 @@ impl Model {
                 });
             }
         }
-        // Chunks lie clear of whatever still stands on the ground.
-        let still = self.ground_blocks(|p| seat.ground(site, p));
         let mut heap = Heap::new(site.size.as_vec2() * 0.5);
         for (section, pieces, rubble) in fallen {
             let mut dice = Dice::new(section.name, site.center);
             self.named(Part::Rubble, "", |m| {
-                m.drop_part(site, seat, rubble, pieces, &still, &mut heap, &mut dice);
+                m.drop_part(
+                    site, piece, seat, rubble, pieces, &still, &mut heap, &mut dice,
+                );
             });
         }
     }
@@ -284,6 +292,7 @@ impl Model {
     fn drop_part(
         &mut self,
         site: &Site,
+        piece: Piece,
         seat: &Seat,
         rubble: &Rubble,
         pieces: &[(Shape, Paint)],
@@ -304,7 +313,7 @@ impl Model {
             way => p[axis].abs() - way * 0.5,
         };
         let volume = fallen.volume * rubble.bulk;
-        let covered = heap.pour(volume, rubble.height, |p| {
+        let [covered, left] = heap.pour(volume, rubble.height, |p| {
             if taken(p, 0.) {
                 return 0.;
             }
@@ -331,19 +340,24 @@ impl Model {
         }
         let [long, high, deep] = rubble.chunk;
         // Enough to hide the core, and a few that rolled off.
-        let layers = covered * 2.4 / (long * deep) + 12.;
-        let count = (volume / (long * high * deep)).min(layers).ceil();
-        for n in 0..(count as u16).clamp(1, rubble.most) {
+        let layers = covered * 2.2 / (long * deep);
+        let count = |volume: f32| volume / (long * high * deep);
+        let heaped = count(volume - left).min(layers).ceil() as u16;
+        let rolled = count(left).min(44.).max(f32::from(heaped) * 0.2).ceil() as u16;
+        for n in 0..(heaped + rolled).min(rubble.most) {
             let paint = fallen.paint(dice);
             let [long, high, deep] = [long, high, deep].map(|m| m * (1. + dice.within(0.35)));
-            // One in five rolls out past the heap.
-            let out = if n % 5 == 4 {
-                rubble.spread
-            } else {
-                VERGE * 0.7
-            };
-            for _ in 0..10 {
-                let at = Vec2::new(dice.within(half.x + out), dice.within(half.y + out));
+            // What found no place on the heap rolled out past it, away from
+            // the line, whose next pieces stand at the ends.
+            let mut out = Vec2::splat(VERGE * 0.7);
+            if n < rolled {
+                out[1 - axis] = rubble.spread;
+                if piece == Piece::Tower {
+                    out[axis] = rubble.spread;
+                }
+            }
+            for _ in 0..16 {
+                let at = Vec2::new(dice.within(half.x + out.x), dice.within(half.y + out.y));
                 let lies = heap.at(at);
                 let (s, c) = (dice.roll() * std::f32::consts::TAU).sin_cos();
                 // Loose pieces tip on a heap and lie flat on the ground.
@@ -360,14 +374,17 @@ impl Model {
                 if (still.iter()).any(|b| {
                     b.expanded(f64::from(plan.min_element()) * 0.6)
                         .contains(at.as_dvec2())
-                }) || (rubble.way > 0. && clear(at) < plan[axis])
-                {
+                }) {
+                    continue;
+                }
+                let past = at[axis].abs() - plan[axis];
+                if rubble.way > 0. && past < TRACK * 0.5 {
                     continue;
                 }
                 // Half sunk among the others, or most of it on the ground.
                 let mut top = (lies + reach.y * 0.7).max(reach.y * 1.7);
                 let beside = (at.abs() + plan).cmple(half + VERGE).all();
-                if !beside {
+                if !beside || past < rubble.way * 0.5 {
                     top = top.min(LOW);
                 }
                 self.oriented_block(

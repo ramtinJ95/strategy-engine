@@ -97,7 +97,7 @@
       "leaf_b": { "name": "leaf", "end": "last", "on": ["hinge_b"], "falls": "boards" }
     } },
     "rubble": {
-      "masonry": { "chunk": [0.58, 0.34, 0.44], "bulk": 0.5, "most": 110, "height": 1.6, "way": 2.1, "spread": 1.0, "ragged": 0.5 },
+      "masonry": { "chunk": [0.58, 0.34, 0.44], "bulk": 0.5, "most": 110, "height": 1.6, "way": 2.1, "spread": 1.2, "ragged": 0.4 },
       "blocks": { "chunk": [0.46, 0.28, 0.36], "bulk": 0.6, "most": 24, "height": 0.8, "way": 2.1, "spread": 1.0 },
       "boards": { "chunk": [1.2, 0.08, 0.22], "bulk": 0.8, "most": 9, "height": 0.2, "way": 2.1, "spread": 0.9 },
       "tiles": { "chunk": [0.55, 0.08, 0.38], "bulk": 1, "most": 70, "height": 2.6, "way": 0, "spread": 1.2 },

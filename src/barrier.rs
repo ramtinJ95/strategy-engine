@@ -153,8 +153,9 @@ pub(crate) struct Rubble {
     pub most: u16,
     /// How high they pile up on the plot itself.
     pub height: f32,
-    /// The width across the middle of the plot that stays clear to walk and
-    /// drive through. Zero leaves no way across.
+    /// The width across the middle of the plot that stays open to a road:
+    /// low scree at its edges and nothing on the track bodies take. Zero
+    /// leaves no way across.
     pub way: f32,
     pub spread: f32,
     /// How far in the torn ends of a founded part reach, where it was bonded
