@@ -389,10 +389,13 @@ impl Survey {
                 } else {
                     ""
                 };
+                let removed: String = (preview.wings_removed.iter())
+                    .map(|side| format!("  ·  {side:?} wing comes off"))
+                    .collect();
                 format!(
-                    "{role:?}  ·  {} × {} m  ·  Door {:?}{projection}  ·  Loaded path clear",
-                    site.size.x,
-                    site.size.y,
+                    "{role:?}  ·  {} × {} m  ·  Door {:?}{projection}{removed}  ·  Loaded path clear",
+                    site.body().size.x,
+                    site.body().size.y,
                     site.door.unwrap()
                 )
             }

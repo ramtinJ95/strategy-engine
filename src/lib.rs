@@ -342,6 +342,13 @@ pub enum Side {
 }
 
 impl Side {
+    /// The side whose outward normal is the axis vector `n`.
+    pub(crate) fn facing(n: DVec2) -> Self {
+        ([Side::North, Side::East, Side::South, Side::West].into_iter())
+            .find(|s| s.normal() == n)
+            .expect("an axis normal")
+    }
+
     /// Outward unit normal on the ground plane, as (x, z).
     pub(crate) fn normal(self) -> DVec2 {
         match self {

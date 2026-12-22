@@ -196,6 +196,9 @@ pub struct RefittedSite {
     pub production_changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dry: Option<String>,
+    /// The walls whose wings no longer fit and came off.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wings_removed: Vec<crate::Side>,
 }
 
 /// Only edits that fit a building can be staged. The embedded operation
@@ -233,6 +236,8 @@ pub struct SitePreview {
     pub path: Vec<DVec2>,
     pub loaded: Option<crate::Motion>,
     pub refusal: Option<String>,
+    /// The walls whose wings a refit would take off.
+    pub wings_removed: Vec<crate::Side>,
 }
 
 #[derive(Debug, JsonSchema)]
@@ -1016,7 +1021,12 @@ impl Cache {
                         navigation.paths[&id].owner,
                         Reply::SiteMoved { id, center, dry },
                     ),
-                    SiteChange::Refit { door, size, shell } => (
+                    SiteChange::Refit {
+                        door,
+                        size,
+                        shell,
+                        wings_removed,
+                    } => (
                         navigation.paths[&id].owner,
                         Reply::SiteRefitted(RefittedSite {
                             id,
@@ -1025,6 +1035,7 @@ impl Cache {
                             shell,
                             production_changed: false,
                             dry,
+                            wings_removed,
                         }),
                     ),
                 };

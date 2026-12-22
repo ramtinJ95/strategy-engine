@@ -479,6 +479,13 @@ fn noise(p: vec2f) -> f32 {
                mix(hash(a + vec2f(0,1)), hash(a + 1.), b.x), b.y);
 }
 
+// Noise at `cells` lattice cells per metre, faded to its mean before a
+// pixel spans a whole cell. Finer than that it can only flicker as the
+// view pans or zooms.
+fn grain(q: vec2f, cells: f32, footprint: f32) -> f32 {
+    return mix(noise(q), 0.5, smoothstep(0.5, 1., footprint * cells));
+}
+
 struct Mapping {
     texels: vec2f,
     u: vec3f,
@@ -773,20 +780,21 @@ fn tone_map(rgb: vec3f) -> vec3f {
     if (material == GRASS || material == SCREE) && painted {
         let p = s.relative + vec3f(scene.origin.x, 0., scene.origin.y);
         // At regional zoom the small grass patches read as a grid.
-        // Fade toward broader, rotated washes and suppress fine grain.
+        // Fade toward broader, rotated washes. Each grain fades on its own.
         let far = smoothstep(0.18, 0.5, footprint);
         let wash = noise(vec2f(p.x + 0.52*p.z, p.z - 0.52*p.x) * 0.044);
         let meadow = mix(noise(p.xz * 0.24), 0.1 + 0.72 * wash, far * 0.86);
         rgb += mix(vec3f(-0.15, -0.07, 0.02), vec3f(0.2, 0.09, -0.06), meadow);
-        rgb += ((noise(p.xz * 2.8) - 0.5) * 0.08 + (noise(p.xz * 8.) - 0.5) * 0.07) * (1. - far);
+        rgb += (grain(p.xz * 2.8, 2.8, footprint) - 0.5) * 0.08
+            + (grain(p.xz * 8., 8., footprint) - 0.5) * 0.07;
         if material == SCREE {
             rgb += vec3f(-0.11, -0.07, 0.02) * far * smoothstep(1., 9., p.y);
             // Grass thins on scree and steep exposed rock. Keep grain
             // world-anchored so it doesn't swim while orbiting.
-            let grain = noise(p.xz * 2.7 + p.y * vec2f(0.4,1.3));
-            let fleck = noise(floor(p.xz * 5. + p.y * vec2f(2.,-3.)) * 0.23);
+            let rough = grain(p.xz * 2.7 + p.y * vec2f(0.4,1.3), 2.7, footprint);
+            let fleck = grain(floor(p.xz * 5. + p.y * vec2f(2.,-3.)) * 0.23, 5., footprint);
             let stone = mix(vec3f(0.34,0.34,0.33),vec3f(0.81,0.75,0.62),
-                0.5*fleck + 0.25*grain + 0.25*meadow);
+                0.5*fleck + 0.25*rough + 0.25*meadow);
             let exposure = 1. - n.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
             rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
         }
