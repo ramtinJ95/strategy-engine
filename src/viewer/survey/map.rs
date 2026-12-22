@@ -103,7 +103,6 @@ impl Place {
 impl Survey {
     /// Every named building, gate, bridge and stair, one-of-a-kind places first.
     pub(super) fn places(&self) -> Vec<Place> {
-        let cache = &self.live.cache;
         let buildings = self.live.buildings().map(|(id, at)| (id, at, 32.));
         let gates = self.live.gates().map(|(id, at)| (id, at, 40.));
         let mut places: Vec<_> = (buildings.chain(gates))
@@ -115,22 +114,39 @@ impl Survey {
                 sign: self.sign(id),
             })
             .collect();
-        for (kind, steps) in [("Bridge", false), ("Stairs", true)] {
-            let decks = cache.decks().iter();
-            let decks: Vec<_> = decks.filter(|d| d.is_steps() == steps).collect();
-            places.extend(decks.iter().enumerate().map(|(i, d)| Place {
-                name: match decks.len() {
-                    1 => kind.into(),
-                    _ => format!("{kind} {}", i + 1),
-                },
-                at: d.a.midpoint(d.b).as_vec2(),
-                span: 24. + d.len() as f32,
-                thing: Thing::Ground,
-                sign: None,
-            }));
-        }
+        places.extend(self.crossings());
         places.sort_by_key(Place::numbered);
         places
+    }
+
+    /// Every bridge and stair. It stands for the road it carries.
+    pub(super) fn crossings(&self) -> Vec<Place> {
+        let roads = &self.live.roads;
+        let carried = |at: DVec2| {
+            let on = |line: &[DVec2]| crate::routes::closest(at, line).distance(at) < 0.5;
+            roads.lines.iter().find(|(_, line)| on(line)).map(|r| r.0)
+        };
+        let mut crossings = Vec::new();
+        for (kind, steps) in [("Bridge", false), ("Stairs", true)] {
+            let decks = self.live.cache.decks().iter();
+            let decks: Vec<_> = decks.filter(|d| d.is_steps() == steps).collect();
+            crossings.extend(decks.iter().enumerate().map(|(i, d)| {
+                Place {
+                    name: match decks.len() {
+                        1 => kind.into(),
+                        _ => format!("{kind} {}", i + 1),
+                    },
+                    at: d.a.midpoint(d.b).as_vec2(),
+                    span: 24. + d.len() as f32,
+                    thing: carried(d.a.midpoint(d.b))
+                        .map_or(Thing::Ground, |id| Thing::Road(id.clone())),
+                    sign: carried(d.a.midpoint(d.b))
+                        .filter(|id| roads.closed_road.as_ref() == Some(*id))
+                        .map(|_| Sign::Closed),
+                }
+            }));
+        }
+        crossings
     }
 
     /// What the engine reports stopped at a building or gate.
@@ -160,12 +176,18 @@ impl Survey {
                 sign,
             })
         };
-        // A closed gate says so itself.
-        let closed = (roads.closed_road.as_ref()).filter(|id| !roads.gates.contains_key(*id));
-        spots.extend(closed.and_then(|id| road(id, Some(Sign::Closed))));
-        let selected = roads.selected.as_ref().filter(|id| Some(*id) != closed);
-        spots.extend(selected.and_then(|id| road(id, None)));
+        // A closed gate says so itself, and a crossing speaks for its road.
         let places = self.places();
+        let told = |id: &String| {
+            let is = |p: &Place| matches!(&p.thing, Thing::Road(road) if road == id);
+            roads.gates.contains_key(id) || places.iter().any(is)
+        };
+        let closed = roads.closed_road.as_ref();
+        let selected = roads.selected.as_ref().filter(|id| Some(*id) != closed);
+        for (id, sign) in [(closed, Some(Sign::Closed)), (selected, None)] {
+            let id = id.filter(|id| !told(id));
+            spots.extend(id.and_then(|id| road(id, sign)));
+        }
         if let Some(id) = &self.selected
             && !(places.iter()).any(|p| matches!(&p.thing, Thing::Site(s) if s == id))
             && let Some(site) = self.live.cache.loaded_site(id)

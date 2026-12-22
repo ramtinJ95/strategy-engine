@@ -9,7 +9,7 @@ use super::{
     map::{Place, Sign, Thing, apart},
 };
 use crate::viewer::hud::{ACCENT, MARGIN, SMALL};
-use egui::{Align2, Color32, Pos2, Stroke, Vec2};
+use egui::{Color32, Pos2, Stroke, Vec2};
 
 /// Metres across the view beyond which names help.
 const NEAR: f32 = 40.;
@@ -155,9 +155,6 @@ impl Survey {
         let hover = ui.input(|i| i.pointer.hover_pos());
         let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
-        // Stems go under every name, so their place is kept from here.
-        let under = p.add(egui::Shape::Noop);
-        let mut stems = Vec::new();
 
         if let Some((at, _, place)) = spots
             .first()
@@ -178,70 +175,99 @@ impl Survey {
 
         spots.retain(|(at, ..)| camera.span > NEAR && rect.contains(*at));
         let room = apart(&spots.iter().map(|s| s.0).collect::<Vec<_>>(), 9.);
-        for ((at, selected, place), room) in spots.into_iter().zip(room) {
-            let dot = Rect::from_center_size(at, Vec2::splat(2. * room));
-            let font = egui::FontId::proportional(SMALL);
-            let text = p.layout_no_wrap(place.label(), font, Color32::WHITE);
-            let lead = if place.sign.is_some() { GLYPH } else { 0. };
-            let size = text.size() + 2. * PADDING + Vec2::new(lead, 0.);
-            let plate = |stem: f32| {
-                let r = Align2::CENTER_BOTTOM.anchor_size(at - Vec2::new(0., stem), size);
-                let in_x = r
-                    .center()
-                    .x
-                    .clamp(safe.left() + 0.5 * size.x, safe.right() - 0.5 * size.x);
-                let in_y = r
-                    .center()
-                    .y
-                    .clamp(safe.top() + 0.5 * size.y, safe.bottom() - 0.5 * size.y);
-                Rect::from_center_size(egui::pos2(in_x, in_y), size)
-            };
-            let free = |r: &Rect| !taken.iter().any(|t| t.intersects(r.expand(1.)));
-            // A long stem crosses its neighbours, so only few take one.
-            let few = selected || place.sign.is_some() || !place.numbered();
-            let lengths = &STEMS[..if few { STEMS.len() } else { 1 }];
-            let mut spot = lengths.iter().map(|&stem| plate(stem)).find(free);
-            // Without room for its name a place is a dot that gives it up
-            // under the pointer.
-            if spot.is_none() && over(dot) {
-                spot = Some(plate(STEMS[0]));
+        let names: Vec<_> = (spots.iter())
+            .map(|(at, _, place)| {
+                let font = egui::FontId::proportional(SMALL);
+                let text = p.layout_no_wrap(place.label(), font, Color32::WHITE);
+                let lead = if place.sign.is_some() { GLYPH } else { 0. };
+                let size = text.size() + 2. * PADDING + Vec2::new(lead, 0.);
+                (*at, text, lead, size)
+            })
+            .collect();
+        // A name's plate off its place, kept in the safe area.
+        let half = |size: Vec2| Rect::from_min_max(safe.min + 0.5 * size, safe.max - 0.5 * size);
+        let plate = |at: Pos2, way: Vec2, stem: f32, size: Vec2| {
+            let off = way * (Vec2::splat(stem) + 0.5 * size);
+            Rect::from_center_size(half(size).clamp(at + off), size)
+        };
+        let free = |taken: &[Rect], r: &Rect| !taken.iter().any(|t| t.intersects(r.expand(1.)));
+        // Names take their room first, in order of who needs one most.
+        let plates: Vec<_> = (spots.iter().zip(&names))
+            .map(|((at, selected, place), name)| {
+                // A long stem crosses its neighbours, so only few take one.
+                let few = *selected || place.sign.is_some() || !place.numbered();
+                let lengths = &STEMS[..if few { STEMS.len() } else { 1 }];
+                let above = lengths
+                    .iter()
+                    .map(|&stem| plate(*at, -Vec2::Y, stem, name.3));
+                let spot = above.into_iter().find(|r| free(&taken, r));
+                taken.extend(spot);
+                spot
+            })
+            .collect();
+        // Any other place is a dot, unless a name covers it. What is painted
+        // later lies on top and takes the click.
+        let named = plates.iter().flatten().any(|r| over(*r));
+        let mut asked = None;
+        for (at, plate) in names.iter().map(|n| n.0).zip(&plates) {
+            if let Some(plate) = plate {
+                p.line_segment([at, plate.clamp(at)], Stroke::new(1.5, INK));
+                p.circle_filled(at, 2., INK);
             }
-            // A name brought up by its dot still answers on the dot.
-            let hit = match spot {
-                Some(plate) if over(dot) => plate.union(dot),
-                Some(plate) => plate,
-                None => dot,
-            };
-            if let Some(plate) = spot {
-                let foot = plate.clamp(at);
-                stems.push(egui::Shape::line_segment([at, foot], Stroke::new(1.5, INK)));
-                stems.push(egui::Shape::circle_filled(at, 2., INK));
-                let fill = if over(plate) { super::map::UNDER } else { INK };
-                p.rect_filled(plate, 4., fill);
-                if selected {
-                    p.rect_stroke(
-                        plate,
-                        4.,
-                        Stroke::new(1.5, ACCENT),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                if let Some(sign) = &place.sign {
-                    let at = plate.left_center() + Vec2::new(PADDING.x + 5., 0.);
-                    glyph(&p, at, sign);
-                }
-                p.galley(
-                    plate.min + PADDING + Vec2::new(lead, 0.),
-                    text,
-                    Color32::WHITE,
-                );
-                taken.push(plate);
-            } else {
-                p.circle(at, DOT, super::map::ROAD, Stroke::new(1., INK));
-            }
-            pins.push((hit, format!("{} pin", place.name), self.pick(&place)));
         }
-        p.set(under, egui::Shape::Vec(stems));
+        for (i, (at, _, place)) in spots.iter().enumerate() {
+            let shown = Rect::from_center_size(*at, Vec2::splat(2. * DOT + 1.));
+            if plates[i].is_some() || !free(&taken, &shown) {
+                continue;
+            }
+            let dot = Rect::from_center_size(*at, Vec2::splat(2. * room[i]));
+            p.circle(*at, DOT, super::map::ROAD, Stroke::new(1., INK));
+            if over(dot) && !named {
+                asked = Some(i);
+            }
+            pins.push((dot, format!("{} pin", place.name), self.pick(place)));
+        }
+        let paint = |i: usize, plate: Rect, lit: bool| {
+            let (_, selected, place) = &spots[i];
+            let (_, text, lead, _) = &names[i];
+            let fill = if lit { super::map::UNDER } else { INK };
+            p.rect_filled(plate, 4., fill);
+            if *selected {
+                let line = Stroke::new(1.5, ACCENT);
+                p.rect_stroke(plate, 4., line, egui::StrokeKind::Inside);
+            }
+            if let Some(sign) = &place.sign {
+                glyph(
+                    &p,
+                    plate.left_center() + Vec2::new(PADDING.x + 5., 0.),
+                    sign,
+                );
+            }
+            let at = plate.min + PADDING + Vec2::new(*lead, 0.);
+            p.galley(at, text.clone(), Color32::WHITE);
+        };
+        for (i, plate) in plates.iter().enumerate() {
+            if let Some(plate) = plate {
+                paint(i, *plate, over(*plate));
+                let place = &spots[i].2;
+                pins.push((*plate, format!("{} pin", place.name), self.pick(place)));
+            }
+        }
+        // A dot gives up its name under the pointer, beside the names that
+        // stand already.
+        if let Some(i) = asked {
+            let (at, _, _, size) = names[i];
+            let ways = [-Vec2::Y, Vec2::Y, Vec2::X, -Vec2::X];
+            let mut around = STEMS.iter().flat_map(|&stem| ways.map(|way| (way, stem)));
+            let spot = around
+                .find_map(|(way, stem)| {
+                    let r = plate(at, way, stem, size);
+                    (free(&taken, &r) && !r.contains(at)).then_some(r)
+                })
+                .unwrap_or_else(|| plate(at, -Vec2::Y, STEMS[0], size));
+            p.line_segment([at, spot.clamp(at)], Stroke::new(1.5, INK));
+            paint(i, spot, true);
+        }
         self.hud.pins = pins;
     }
 }

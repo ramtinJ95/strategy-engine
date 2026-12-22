@@ -53,3 +53,18 @@
 {"op":"capture"}
 {"op":"key","key":"Escape"}
 {"op":"capture"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Clear…"}
+{"op":"click","label":"End delivery"}
+{"op":"click","label":"Home"}
+{"op":"settle"}
+{"op":"click","label":"Watch gate pin"}
+{"op":"click","label":"Close gate · carriers detour"}
+{"op":"settle"}
+{"op":"click","label":"Map"}
+{"op":"click","label":"Go to Whole valley"}
+{"op":"settle"}
+{"op":"click","label":"Bridge pin"}
+{"op":"scroll","at":[250,150],"delta":-2000}
+{"op":"settle"}
+{"op":"capture"}

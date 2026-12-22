@@ -339,6 +339,12 @@ impl Survey {
         self.hud.hidden
     }
 
+    /// What each pin over the scene covers, in paint order.
+    #[cfg(test)]
+    pub fn pinned(&self) -> impl Iterator<Item = Rect> + Clone {
+        self.hud.pins.iter().map(|pin| pin.0)
+    }
+
     /// Where a point of the land is on the open map, when it is in view.
     pub fn map_point(&self, at: [f32; 2]) -> Option<egui::Pos2> {
         let (_, map) = self.panel.as_ref()?;
@@ -829,7 +835,7 @@ impl Survey {
             self.land().footprint(&p, rect, camera, brush);
         }
         let card = self.selection(ui, rect);
-        let subject = self.road_overlay(&p, rect, card);
+        let (subject, hint) = self.road_overlay(&p, rect, card);
         if card.is_positive() {
             // Keep what the player is working on in sight. Redo this pass
             // rather than show the card over it for a frame.
@@ -850,6 +856,9 @@ impl Survey {
         }
         self.outcome_toast(ui, rect);
         self.pins(ui, rect, subject);
+        if let Some((at, text)) = hint {
+            preview::caption(&p, rect, card, at, text, Color32::WHITE);
+        }
     }
 }
 
