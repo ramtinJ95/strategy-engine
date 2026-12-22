@@ -8,7 +8,7 @@ use super::{
     egui,
 };
 use crate::viewer::{
-    hud::{self, ACCENT, CLOCK, HOME, MARGIN, VIEW},
+    hud::{self, ACCENT, CANCEL, CLOCK, HOME, INTERFACE, MARGIN, VIEW},
     recording::Recorder,
 };
 
@@ -25,6 +25,14 @@ pub(super) struct Hud {
     pub(super) card: usize,
     /// The names and dots on the map, as last painted.
     pub(super) marks: Vec<super::map::Mark>,
+    /// Middle and side of the land the map shows once the player moved it.
+    pub(super) map: Option<(glam::Vec2, f32)>,
+    /// The pins over the scene, as last painted.
+    pub(super) pins: Vec<super::pins::Pin>,
+    /// Only the scene is drawn, and only the camera answers.
+    pub(super) hidden: bool,
+    /// When the hint that says how to bring the interface back came up.
+    pub(super) hint_start: Option<f64>,
 }
 
 /// The selection card with its frame, in points.
@@ -125,13 +133,13 @@ impl Survey {
         } else {
             GOLD
         };
-        notice(
+        let area = notice(
             ui,
             egui::Id::unique("delivery status"),
             rect,
             &self.hud.panels,
-        )
-        .show(ui.ctx(), |ui| {
+        );
+        let shown = area.show(ui.ctx(), |ui| {
             hud::style(ui);
             egui::Frame::NONE
                 .fill(INK)
@@ -146,6 +154,35 @@ impl Survey {
                     });
                 });
         });
+        self.hud.panels.push(shown.response.rect);
+    }
+
+    /// With the interface hidden, say for a moment how to bring it back.
+    pub(super) fn way_back(&mut self, ui: &Ui, rect: Rect) {
+        let now = ui.input(|i| i.time);
+        let left = 4. - (now - *self.hud.hint_start.get_or_insert(now));
+        if left <= 0. {
+            return;
+        }
+        egui::Area::new(egui::Id::unique("way back"))
+            .fixed_pos(rect.shrink(2. * MARGIN).center_bottom())
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .interactable(false)
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                hud::style(ui);
+                ui.set_opacity((left * 3.).min(1.) as f32);
+                egui::Frame::NONE
+                    .fill(INK)
+                    .corner_radius(6)
+                    .inner_margin(10)
+                    .show(ui, |ui| {
+                        let keys = [INTERFACE, CANCEL].map(hud::Binding::name).join(" or ");
+                        ui.label(format!("{keys} brings the interface back"));
+                    });
+            });
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64((left - 0.35).max(0.)));
     }
 
     fn toggle(&mut self, drawer: Drawer) {
@@ -235,9 +272,6 @@ impl Survey {
             .add(egui::Button::new(HOME.name()).min_size(egui::vec2(60., 32.)))
             .on_hover_text(HOME.label("Return to settlement"))
             .clicked()
-            || ui.ctx().current_pass_index() == 0
-                && ui.memory(|m| m.focused().is_none())
-                && ui.input(|i| HOME.hit(i))
         {
             self.control(Control::Home {});
         }
@@ -252,10 +286,29 @@ impl Survey {
     ) -> bool {
         let debug = profiler.enabled();
         hud::style(ui);
+        self.navigation.wheel.begin(ui.ctx());
         self.panel = None;
         self.brush = None;
         self.hud.panels.clear();
-        if ui.ctx().current_pass_index() == 0 {
+        let first = ui.ctx().current_pass_index() == 0;
+        let keys = first && ui.memory(|m| m.focused().is_none());
+        if keys && ui.input(|i| INTERFACE.hit(i)) {
+            let shown = self.hud.hidden;
+            self.control(Control::Interface { shown });
+        }
+        if keys && ui.input(|i| HOME.hit(i)) {
+            self.control(Control::Home {});
+        }
+        // With nothing on screen only the camera and clock keys act. Every
+        // other key is read below here, or not at all.
+        if self.hud.hidden {
+            if keys && !self.busy() && !self.live.committing() {
+                self.playback.clock_keys(ui, &mut self.live, recording);
+            }
+            return false;
+        }
+        if first {
+            crate::viewer::controls::keys(ui, self);
             if ui.input(|i| CLOCK.hit(i)) {
                 self.toggle(Drawer::Clock);
             }
@@ -404,6 +457,14 @@ impl Survey {
                             profiler.toggle();
                             self.hud.drawer = None;
                             ui.ctx().request_repaint();
+                        }
+                        if ui
+                            .button(INTERFACE.label("Hide interface"))
+                            .on_hover_text(INTERFACE.label("Show only the valley"))
+                            .clicked()
+                        {
+                            self.control(Control::Drawer { panel: None });
+                            self.control(Control::Interface { shown: false });
                         }
                         controls::graphics(ui, self);
                         if self.live.roads.draft.is_none()

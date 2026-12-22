@@ -4,6 +4,7 @@ mod barriers;
 mod hud;
 mod land;
 mod map;
+mod pins;
 mod placement;
 mod preview;
 mod roads;
@@ -127,7 +128,17 @@ impl Stage for Survey {
     fn cutaway(&self) -> Option<&str> {
         self.cutaway.as_deref()
     }
+    fn set_interface(&mut self, shown: bool) -> Result<(), String> {
+        self.hud.hidden = !shown;
+        self.hud.hint_start = None;
+        Ok(())
+    }
     fn set_drawer(&mut self, panel: Option<controls::Drawer>) -> Result<(), String> {
+        // Asking for a panel asks to see it.
+        self.hud.hidden &= panel.is_none();
+        if self.hud.drawer != panel {
+            self.hud.map = None;
+        }
         self.hud.drawer = panel;
         self.hud.confirm_clear = false;
         Ok(())
@@ -398,6 +409,22 @@ impl Survey {
         self.hud.drawer
     }
 
+    pub fn interface_hidden(&self) -> bool {
+        self.hud.hidden
+    }
+
+    /// What each pin over the scene covers, in paint order.
+    #[cfg(test)]
+    pub fn pinned(&self) -> impl Iterator<Item = Rect> + Clone {
+        self.hud.pins.iter().map(|pin| pin.0)
+    }
+
+    /// Where a point of the land is on the open map, when it is in view.
+    pub fn map_point(&self, at: [f32; 2]) -> Option<egui::Pos2> {
+        let (_, map) = self.panel.as_ref()?;
+        Some(self.on_map(*map, at.into())).filter(|at| map.contains(*at))
+    }
+
     pub fn ready(&self) -> bool {
         !self.moving
             && self.status.as_ref().is_some_and(|s| s.ready)
@@ -586,27 +613,34 @@ impl Survey {
         })
     }
 
-    /// The map image, which moves the camera to a clicked point. Returns the
+    /// The map image. A click moves the camera there. Returns the
     /// place whose name or dot was clicked instead.
     fn overview(&mut self, ui: &mut Ui, side: f32) -> Option<String> {
-        let s = self.status.as_ref()?;
-        if self.relief.as_ref().is_none_or(|(id, _)| *id != s.cache) {
+        let cache = self.status.as_ref()?.cache;
+        if self.relief.as_ref().is_none_or(|(id, _)| *id != cache) {
             let image = relief_map(self.live.cache.overview());
             let options = egui::TextureOptions::LINEAR;
             let texture = ui.ctx().load_texture("baked overview", image, options);
-            self.relief = Some((s.cache, texture));
+            self.relief = Some((cache, texture));
         }
         let (map, response) =
             ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click_and_drag());
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Overview map"));
         let first = ui.ctx().current_pass_index() == 0;
+        if first {
+            self.move_map(&response);
+        }
         if first
-            && (response.clicked() || response.dragged())
+            && response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
         {
-            let target = (map.clamp(pos) - map.center()) / map.width() * s.side as f32;
-            self.navigation.jump(target.into());
+            let (middle, side) = self.window();
+            let off = (map.clamp(pos) - map.center()) / map.width() * side;
+            // To the centimetre, so the map's scale leaves no trace.
+            let target = (middle + glam::vec2(off.x, off.y)).to_array();
+            self.navigation
+                .jump(target.map(|v| (v * 100.).round() / 100.));
         }
         self.panel = Some((ui.painter().clone(), map));
         // The marks lie over the image where the last frame painted them.
@@ -749,6 +783,7 @@ impl Survey {
         };
         let p = p.with_clip_rect(p.clip_rect().intersect(map.expand(64.)));
 
+        let (middle, side) = self.window();
         let cell = map.width() / s.cells as f32;
         let patch = |[x, z]: [i32; 2]| {
             Rect::from_min_size(
@@ -762,7 +797,10 @@ impl Survey {
             p.image(
                 image.id(),
                 *map,
-                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                Rect::from_center_size(
+                    egui::pos2(0.5, 0.5) + egui::vec2(middle.x, middle.y) / s.side as f32,
+                    egui::Vec2::splat(side / s.side as f32),
+                ),
                 Color32::WHITE,
             );
             (0.25, 0.)
@@ -790,26 +828,33 @@ impl Survey {
                 p.rect_filled(patch(key).shrink(gap), round, GOLD);
             }
         }
-        let point =
-            |[x, z]: [f32; 2]| map.center() + egui::vec2(x, z) * (map.width() / s.side as f32);
+        let point = |at: [f32; 2]| self.on_map(*map, at.into());
+        let inside = p.with_clip_rect(p.clip_rect().intersect(*map));
         if !self.hud.debug_map {
-            marks = self.paint_places(&p, *map, point);
+            marks = self.paint_places(&inside, *map, point);
         }
         if let Some(shown) = self.displayed {
             let [w, h] = shown.size.map(|n| n as f32);
             let corners = [[0., 0.], [w, 0.], [w, h], [0., h]]
                 .map(|xy| point(shown.plane(xy.into(), shown.target_y).into()));
-            p.with_clip_rect(p.clip_rect().intersect(*map))
-                .add(egui::Shape::closed_line(
-                    corners.to_vec(),
-                    egui::Stroke::new(1.5, Color32::WHITE),
-                ));
+            inside.add(egui::Shape::closed_line(
+                corners.to_vec(),
+                egui::Stroke::new(1.5, Color32::WHITE),
+            ));
+            // The edge and the arrow at the centre show which way on the
+            // map is up on screen.
+            inside.line_segment(
+                [corners[0], corners[1]],
+                egui::Stroke::new(4., Color32::WHITE),
+            );
             let at = point(shown.target);
-            p.circle_filled(at, 5., INK);
-            p.circle_filled(at, 3.5, Color32::WHITE);
+            let up =
+                (corners[0].lerp(corners[1], 0.5) - corners[3].lerp(corners[2], 0.5)).normalized();
+            pins::arrowhead(&inside, at, up, 12., INK);
+            pins::arrowhead(&inside, at, up, 8.5, Color32::WHITE);
         }
         if !s.covered {
-            p.circle_stroke(point(s.requested), 6., egui::Stroke::new(2., GOLD));
+            inside.circle_stroke(point(s.requested), 6., egui::Stroke::new(2., GOLD));
         }
         if !self.hud.debug_map {
             return marks;
@@ -846,6 +891,12 @@ impl Survey {
     }
 
     pub fn overlay(&mut self, ui: &Ui, rect: Rect) {
+        if self.hud.hidden {
+            self.hud.pins.clear();
+            self.way_back(ui, rect);
+            return;
+        }
+        self.click_pins(ui);
         let Some(s) = &self.status else { return };
         self.hud.marks = self.paint_map(s);
         let p = ui.painter_at(rect);
@@ -856,7 +907,7 @@ impl Survey {
             self.land().footprint(&p, rect, camera, brush);
         }
         let card = self.selection(ui, rect);
-        let subject = self.road_overlay(&p, rect, card);
+        let (subject, hint) = self.road_overlay(&p, rect, card);
         if card.is_positive() {
             // Keep what the player is working on in sight. Redo this pass
             // rather than show the card over it for a frame.
@@ -876,6 +927,10 @@ impl Survey {
             self.hud.panels.push(card);
         }
         self.outcome_toast(ui, rect);
+        self.pins(ui, rect, subject);
+        if let Some((at, text)) = hint {
+            preview::caption(&p, rect, card, at, text, Color32::WHITE);
+        }
     }
 }
 
@@ -903,9 +958,31 @@ fn relief_map(land: &crate::regions::Overview) -> egui::ColorImage {
             continue;
         }
         let sun = ((2. * v - west - north) * 0.45 * steep).clamp(-46., 54.);
-        // Meadow on the low ground, bare rock on the heights.
-        let color = [92. + v * 0.32, 118. + v * 0.16, 76. + v * 0.24];
+        // Meadow on the low ground, washed yellow and green like the scene,
+        // so level ground reads as grass. Bare rock on the heights.
+        let at = [i % width, i / width].map(|n| (n * land.step) as f32);
+        let wash = (0.6 * wash(at, 26.) + 0.4 * wash(at, 9.) - 0.5) * (1. - v / 255.);
+        let color = [
+            92. + v * 0.32 + wash * 76.,
+            118. + v * 0.16 + wash * 34.,
+            76. + v * 0.24 - wash * 22.,
+        ];
         rgb.extend(color.map(|c| (c + sun) as u8));
     }
     egui::ColorImage::from_rgb([width, width], &rgb)
+}
+
+/// Smooth noise, 0..1, in patches this many metres wide.
+fn wash(at: [f32; 2], size: f32) -> f32 {
+    let [x, z] = at.map(|v| v / size);
+    let corner = |dx: u32, dz: u32| {
+        let n =
+            (x as u32 + dx).wrapping_mul(0x9e37_79b1) ^ (z as u32 + dz).wrapping_mul(0x85eb_ca77);
+        let n = (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d);
+        ((n ^ (n >> 13)) & 0xffff) as f32 / 65535.
+    };
+    let ease = |t: f32| t * t * (3. - 2. * t);
+    let (u, v) = (ease(x.fract()), ease(z.fract()));
+    let row = |dz| corner(0, dz) + (corner(1, dz) - corner(0, dz)) * u;
+    row(0) + (row(1) - row(0)) * v
 }

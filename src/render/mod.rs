@@ -101,7 +101,8 @@ struct SceneUniform {
     seconds: f32,
     exposure: f32,
     effects_off: u32,
-    padding: f32,
+    /// Metres from the world origin to the land's edge, or zero.
+    land: f32,
     /// Lowest ground, mist height, mist and haze extinction per metre.
     air: [f32; 4],
     /// Linear light the air scatters toward the eye, then the clip depth
@@ -130,7 +131,7 @@ impl SceneUniform {
             seconds: 0.,
             exposure: sun.exposure(),
             effects_off: 0,
-            padding: 0.,
+            land: 0.,
             air: [0.; 4],
             scatter: [0.; 4],
         }
@@ -1272,6 +1273,7 @@ impl Renderer {
         let mut data = SceneUniform {
             seconds: frame.seconds,
             effects_off: drawn.off_bits(),
+            land: geometry.land(),
             ..SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin)
         };
         let floor = geometry.height_bounds()[0];

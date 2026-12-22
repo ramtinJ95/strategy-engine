@@ -291,6 +291,8 @@ struct View<'a> {
     scene: Option<BuiltinScene>,
     #[serde(skip_serializing_if = "Option::is_none")]
     drawer: Option<super::Drawer>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    interface_hidden: bool,
     backend: &'a str,
     size: [u32; 2],
     frame: u64,
@@ -772,20 +774,32 @@ impl Driver {
                     self.drag(button, button)?;
                 }
                 let shown = self.control("Overview map", |_| true)?.rect;
-                let Mode::Survey(s) = &self.viewer.mode else {
-                    return Err("click_map requires a survey".into());
+                let find = |mode: &Mode| match mode {
+                    Mode::Survey(s) => s.map_point(at),
+                    Mode::Edit(_) => None,
                 };
-                let (_, map) = s.panel.as_ref().ok_or("overview not shown")?;
-                let side = s.status.as_ref().ok_or("map not ready")?.side;
-                let point = map.center() + egui::Vec2::from(at) * (map.width() / side as f32);
-                if !map.contains(point) {
-                    return Err("outside overview map".into());
+                let mut point = find(&self.viewer.mode);
+                if point.is_none() {
+                    // Zoom the map out over the rest of the land first. Many
+                    // small steps, which egui passes on without smoothing.
+                    let step = Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -7.),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: Modifiers::NONE,
+                    };
+                    let mut events = vec![Event::PointerMoved(shown.center())];
+                    events.resize(200, step);
+                    self.paint(events)?;
+                    point = find(&self.viewer.mode);
                 }
+                let point = point.ok_or("outside overview map")?;
                 if !shown.contains(point) {
                     return Err("target clipped on overview map".into());
                 }
                 self.drag(point, point)?;
-                if open {
+                if open && matches!(&self.viewer.mode, Mode::Survey(s) if s.panel.is_some()) {
                     let button = self.control("Map", |_| true)?.rect.center();
                     self.drag(button, button)?;
                 }
@@ -887,6 +901,7 @@ impl Driver {
                     Mode::Survey(s) => s.drawer(),
                     _ => None,
                 },
+                interface_hidden: matches!(&v.mode, Mode::Survey(s) if s.interface_hidden()),
                 backend: &v.renderer.backend,
                 size,
                 frame: self.clock.frame,
@@ -1334,6 +1349,7 @@ fn view_without_a_slot_omits_saved() {
         result: "frame",
         scene: None,
         drawer: None,
+        interface_hidden: false,
         backend: "test",
         size: WINDOW_SIZE,
         frame: 0,
