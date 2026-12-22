@@ -595,6 +595,7 @@ impl Recipe {
             id: PASS.into(),
             level: None,
             points,
+            earthwork: None,
         })?;
         for i in 0..self.homes {
             let east = i % 2 == 0;
@@ -649,6 +650,7 @@ impl Recipe {
                 id: format!("market-{}", row + 1),
                 level: None,
                 points: vec![[-79., z], [79., z]],
+                earthwork: None,
             })?;
         }
         // Keep cross streets in reserved gaps. Each intersects every
@@ -658,6 +660,7 @@ impl Recipe {
                 id: format!("link-{}", i + 1),
                 level: None,
                 points: streets.map(|z| [x + layout.offset(4), z]).to_vec(),
+                earthwork: None,
             })?;
         }
         for ward in 0..16_u32 {
@@ -793,6 +796,7 @@ impl Recipe {
                     id: name.into(),
                     level: None,
                     points: vec![[-radius, z], [radius, z]],
+                    earthwork: None,
                 })
                 .map(|_| ())
         };

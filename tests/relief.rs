@@ -32,6 +32,172 @@ const HILL: &str = include_str!("../scenes/hill-road.jsonl");
 
 const CART: &str = include_str!("../scenes/cart-road.jsonl");
 
+const RIVERSIDE: &str = include_str!("../scenes/riverside-cart-road.jsonl");
+
+#[test]
+fn a_road_bed_is_cut_from_the_base_land_whatever_the_build_order() {
+    let lines: Vec<Value> = RIVERSIDE
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let [generate, bank, bed] = &lines[..] else {
+        unreachable!("generate, the bank loop and the bed")
+    };
+    let build = |order: &[&Value]| {
+        let mut s = Session::default();
+        for &line in order {
+            send(&mut s, line.clone());
+        }
+        s
+    };
+    let ground = |s: &Session| -> Vec<f64> {
+        (5..=25)
+            .flat_map(|z| (110..=170).map(move |x| (x, z)))
+            .map(|(x, z)| height(s, x.into(), z.into()))
+            .collect()
+    };
+    let mut cut = build(&[generate, bank, bed]);
+    let bed_ground = ground(&cut);
+    assert_eq!(ground(&build(&[generate, bed, bank])), bed_ground);
+    let plan = serde_json::to_value(&cut.world).unwrap();
+    let mut reopened = Session::default();
+    send(&mut reopened, json!({"op":"map","plan":plan}));
+    assert_eq!(ground(&reopened), bed_ground);
+
+    // Natural ground is too steep for this cart road without its bed.
+    let mut natural = build(&[generate, bank]);
+    let base = ground(&natural);
+    let mut plain = bed.clone();
+    plain.as_object_mut().unwrap().remove("earthwork");
+    assert!(
+        natural
+            .execute(serde_json::from_value(plain).unwrap())
+            .is_err()
+    );
+    let deepest = base
+        .iter()
+        .zip(&bed_ground)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f64::max);
+    assert!(deepest > 0.5 && deepest <= 2. + 1e-6, "{deepest}");
+    // The limits bound what is really dug or filled, faces included: a bed
+    // limited to its own deepest cut and highest fill is the same bed.
+    let most = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a - b).fold(0., f64::max);
+    let mut exact = bed.clone();
+    exact["earthwork"] = json!({
+        "max_cut": most(&base, &bed_ground) + 1e-4,
+        "max_fill": most(&bed_ground, &base) + 1e-4,
+    });
+    send(&mut natural, exact);
+    assert_eq!(ground(&natural), bed_ground);
+
+    // A second bed on the same line would read and reshape the first one.
+    let mut twin = bed.clone();
+    twin["id"] = json!("twin_cut");
+    let error = cut
+        .execute(serde_json::from_value(twin).unwrap())
+        .unwrap_err();
+    assert!(error.contains("overlap"), "{error}");
+    // A shallower limit refuses the same line and leaves the ground as it was.
+    let mut shallow = bed.clone();
+    shallow["earthwork"] = json!({"max_cut": 0.2, "max_fill": 0.2});
+    assert!(
+        cut.execute(serde_json::from_value(shallow).unwrap())
+            .is_err()
+    );
+    assert_eq!(ground(&cut), bed_ground);
+    // Removing the bed restores the natural ground exactly.
+    send(&mut cut, json!({"op":"remove","id":bed["id"]}));
+    assert_eq!(ground(&cut), base);
+}
+
+#[test]
+fn a_bed_is_refused_under_what_needs_its_ground_whichever_came_first() {
+    let fresh = || {
+        let mut s = Session::default();
+        send(
+            &mut s,
+            json!({"op":"relief","plan":{"seed":73,"side":96,"peak":5,"half_pass":10}}),
+        );
+        s
+    };
+    let bed = |id: &str, x: i32, earthwork: Value| json!({"op":"road","id":id,"level":"native","points":[[x,0],[x,8]],"earthwork":earthwork});
+    let lane = json!({"op":"road","id":"lane","points":[[9,-34],[9,34]]});
+    let deep = bed("deep", 11, json!({}));
+    // A graded road needs its level ground, and one bed's face may not
+    // tilt another bed. The candidate is judged once, in either order.
+    for (first, second, refusal) in [
+        (
+            &lane,
+            &deep,
+            "the bed of road deep would move the ground under road lane",
+        ),
+        (
+            &bed("shallow", 9, json!({"max_fill":0})),
+            &deep,
+            "the bed of road shallow would tilt the bed of road deep",
+        ),
+    ] {
+        for order in [[first, second], [second, first]] {
+            let mut s = fresh();
+            send(&mut s, order[0].clone());
+            let error = s
+                .execute(serde_json::from_value(order[1].clone()).unwrap())
+                .unwrap_err();
+            assert!(error.contains(refusal), "{error}");
+        }
+    }
+    // A bed drawn far off the map is refused before its ground is walked.
+    let far: Vec<[i32; 2]> = (0..32).map(|k| [-512 + 33 * k; 2]).collect();
+    let error = fresh()
+        .execute(
+            serde_json::from_value(
+                json!({"op":"road","id":"far","level":"native","points":far,"earthwork":{}}),
+            )
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert!(error.contains("would reach the map edge"), "{error}");
+    // On a wider pass the same bed moves nothing. New land then digs it
+    // under the lane, so that edit is judged like any other.
+    let relief = |half_pass: u8| json!({"op":"relief","plan":{"seed":73,"side":96,"peak":5,"half_pass":half_pass}});
+    let mut s = Session::default();
+    for line in [relief(18), lane.clone(), deep.clone()] {
+        send(&mut s, line);
+    }
+    let error = s
+        .execute(serde_json::from_value(relief(10)).unwrap())
+        .unwrap_err();
+    assert!(
+        error.contains("the bed of road deep would move the ground under road lane"),
+        "{error}"
+    );
+    // A generated street and a span's ground landing are painted on the
+    // land like the lane, so a bed may not move theirs either.
+    let land = |peak: u8| json!({"seed":73,"side":96,"peak":peak,"half_pass":10});
+    let door = |z: f64| json!({"center":[4.75,z],"size":[4,4],"door":"east"});
+    let street = json!({"relief":land(10),"auto_roads":true,"roads":{"stub":[[9,-20],[9,-14]]},
+        "sites":{"south":door(-20.),"north":door(20.)}});
+    let span = json!({"relief":land(5),"sites":{},"spans":{"arch":{"center":[5,4],"size":[16,6],
+        "height":5,"clear_height":4.5,"opening_width":4,"orientation":"north_south"}}});
+    for (plan, earthwork, what) in [
+        (street, json!({"cut_slope":2}), "a generated street"),
+        (span, json!({}), "span arch"),
+    ] {
+        let mut s = Session::default();
+        send(&mut s, json!({"op":"map","plan":plan}));
+        let error = s
+            .execute(serde_json::from_value(bed("deep", 11, earthwork)).unwrap())
+            .unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "the bed of road deep would move the ground under {what}"
+            )),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn loaded_carrier_follows_cart_bends_to_the_forecast_arrival() {
     let mut s = Session::default();
@@ -795,5 +961,41 @@ fn dense_recipes_are_repeatable_and_keep_approaches_clear() {
             s.execute(Command::Generate { recipe }).unwrap();
             assert_eq!(plan, serde_json::to_value(&s.world).unwrap());
         }
+    }
+}
+
+#[test]
+fn a_bed_face_runs_at_its_slope_until_it_meets_the_ground() {
+    // East of this bed the hill rises faster than the 1:1 cut face for
+    // about eight metres. The face must follow it all the way: a 3 m cut
+    // limit refuses, and the unused fill limit never changes the answer.
+    let row = |s: &Session| -> Vec<f64> { (12..=26).map(|x| height(s, x.into(), 4.)).collect() };
+    let bed = |earthwork: Value| json!({"op":"road","id":"b","level":"native","points":[[10,4],[10,10]],"earthwork":earthwork});
+    let base = row(&field());
+    let refusals: Vec<String> = [1.5, 3.]
+        .map(|fill| {
+            let mut s = field();
+            let error = s
+                .execute(serde_json::from_value(bed(json!({"max_cut":3,"max_fill":fill}))).unwrap())
+                .unwrap_err();
+            assert_eq!(row(&s), base);
+            error
+        })
+        .into();
+    assert_eq!(refusals[0], refusals[1]);
+    assert!(
+        refusals[0].contains("cut face would not meet the ground"),
+        "{}",
+        refusals[0]
+    );
+    // A deep enough limit cuts the whole face, and it ends on the ground
+    // without a step steeper than its slope.
+    let mut s = field();
+    send(&mut s, bed(json!({"max_cut":4,"max_fill":4})));
+    let cut = row(&s);
+    let end = (0..cut.len()).find(|&i| cut[i] == base[i]).unwrap();
+    assert!(end > 8, "the face runs past the old scan window: {cut:?}");
+    for pair in cut[..=end].windows(2) {
+        assert!(pair[1] - pair[0] <= 1. + 1e-3, "{cut:?}");
     }
 }

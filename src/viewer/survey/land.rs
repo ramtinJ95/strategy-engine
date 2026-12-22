@@ -184,6 +184,8 @@ impl Survey {
             "undo": valley.undo,
             "error": valley.error,
             "land": Inputs::of(self.committed().cache.land?),
+            // The shown session's water: the preview's while one is held.
+            "river_lps": self.live.cache.river_lps(),
         }))
     }
 

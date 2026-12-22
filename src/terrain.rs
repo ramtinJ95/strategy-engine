@@ -8,7 +8,7 @@ pub use calm_reach::{CalmReach, GradeContact};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 pub use hydrology::{Hydrology, Spillway, WaterInput};
 pub(crate) use hydrology::{River, Sample};
-pub use relief::{Bench, Fill, Relief};
+pub use relief::{Bench, Earthwork, Fill, Relief};
 pub(crate) use relief::{Field, Lattice, paint_ribbon};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -21,3 +21,13 @@
 {"op":"click","label":"Undo valley"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"stage_valley","rainfall_mm_day":10,"release_lps":300}
+{"op":"click","label":"Preview valley"}
+{"op":"settle"}
+{"op":"click","label":"Commit valley"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"stage_valley","rainfall_mm_day":100}
+{"op":"click","label":"Preview valley"}
+{"op":"settle"}
+{"op":"capture"}

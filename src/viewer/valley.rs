@@ -51,7 +51,9 @@ pub(super) struct Draft {
     pub peak: Option<f32>,
     pub half_pass: Option<u8>,
     pub age: Option<f32>,
+    /// Direct runoff, or rain on soil; at most one.
     pub runoff_mm_day: Option<u16>,
+    pub rainfall_mm_day: Option<u16>,
     pub release_lps: Option<u32>,
 }
 
@@ -65,6 +67,9 @@ impl Draft {
         r.age = self.age.unwrap_or(r.age);
         if let Some(mm) = self.runoff_mm_day {
             h.water = WaterInput::Runoff(mm);
+        }
+        if let Some(mm) = self.rainfall_mm_day {
+            h.water = WaterInput::Rainfall(mm);
         }
         h.spillway.release_lps = self.release_lps.unwrap_or(h.spillway.release_lps);
         inputs
@@ -222,8 +227,15 @@ impl Panel {
                             .suffix(" m²"),
                     );
                     ui.end_row();
-                    // The recipe's own water input: direct runoff or rain.
-                    ui.label(water_name(h.water));
+                    // Direct runoff, or rain that the soil partly soaks up.
+                    let mm = h.water.mm_day();
+                    egui::ComboBox::from_id_salt("water")
+                        .selected_text(water_name(h.water))
+                        .show_ui(ui, |ui| {
+                            for choice in [WaterInput::Runoff(mm), WaterInput::Rainfall(mm)] {
+                                ui.selectable_value(&mut h.water, choice, water_name(choice));
+                            }
+                        });
                     let (WaterInput::Runoff(mm) | WaterInput::Rainfall(mm)) = &mut h.water;
                     ui.add(egui::DragValue::new(mm).range(0..=100).suffix(" mm/day"));
                     ui.end_row();

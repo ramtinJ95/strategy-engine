@@ -1210,7 +1210,7 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     assert_eq!(refused["land"]["relief"]["half_pass"], 10);
     let seed = |shot: usize| shots[shot].0["land"]["relief"]["seed"].as_u64().unwrap();
     let phase = |shot: usize| shots[shot].0["phase"].as_str().unwrap().to_owned();
-    assert_eq!(shots.len(), 4);
+    assert_eq!(shots.len(), 6);
     // Opening: the bread delivery on the recipe's land.
     assert_eq!((seed(0), phase(0)), (73, "idle".into()));
     assert!(shots[0].1.is_some());
@@ -1224,4 +1224,11 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     assert!(shots[2].1.is_none());
     assert_eq!((seed(3), phase(3)), (73, "idle".into()));
     assert!(shots[3].0["undo"].is_null());
+    // Light rain committed, then heavier rain previewed: more of it runs
+    // off the same land, so the river carries more.
+    assert_eq!(shots[4].0["land"]["hydrology"]["rainfall_mm_day"], 10);
+    assert_eq!(phase(5), "preview");
+    assert_eq!(shots[5].0["draft"]["hydrology"]["rainfall_mm_day"], 100);
+    let river = |shot: usize| shots[shot].0["river_lps"].as_f64().unwrap();
+    assert!(river(5) > river(4), "{} vs {}", river(5), river(4));
 }

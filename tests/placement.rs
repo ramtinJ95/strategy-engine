@@ -6,6 +6,7 @@ fn road() -> Command {
         id: "main".into(),
         level: None,
         points: vec![[-10.0, 10.0], [10.0, 10.0]],
+        earthwork: None,
     }
 }
 
