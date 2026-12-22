@@ -1,6 +1,7 @@
 //! A live moving lens over a baked map. The scene uses the viewer's
 //! existing device and texture; the grid shows residency, not a second map.
 mod land;
+mod placement;
 mod preview;
 mod roads;
 
@@ -88,13 +89,38 @@ impl Stage for Survey {
     fn trial(&self) -> Option<&Trial> {
         self.live.cache.trial()
     }
+    fn site_name(&self, id: &str) -> String {
+        match self.site(id) {
+            Some(site) if site.door.is_some() => format!(
+                "{:?}",
+                site.construction
+                    .map_or(crate::Archetype::House, |kit| kit.archetype)
+            ),
+            Some(site) if site.gate() => "Gate".into(),
+            Some(site) => controls::kind(site).into(),
+            None => "Building".into(),
+        }
+    }
     fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
     }
     fn cutaway(&self) -> Option<&str> {
         self.cutaway.as_deref()
     }
+    fn select_road(&mut self, id: String) -> Result<(), String> {
+        if !self.live.roads.lines.contains_key(&id) {
+            return Err("unknown road".into());
+        }
+        self.set_selected(None);
+        self.live.roads.selected = Some(id);
+        Ok(())
+    }
     fn set_selected(&mut self, id: Option<String>) {
+        self.live.roads.selected = None;
+        self.refitting = false;
+        if self.selected != id && self.live.roads.tool.is_none() && self.live.editing_site() {
+            self.live.clear_feedback();
+        }
         self.selected = id;
     }
     fn set_cutaway(&mut self, id: Option<String>) {
@@ -159,6 +185,8 @@ pub(super) struct Survey {
     frame: Frame,
     last_frame: Frame,
     selected: Option<String>,
+    refitting: bool,
+    pub(super) hovered: Option<String>,
     cutaway: Option<String>,
     pub(super) effects: crate::render::Effects,
     heatmap: Option<String>,
@@ -166,7 +194,7 @@ pub(super) struct Survey {
     navigation: Navigation,
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
-    panel: Option<(egui::Painter, Rect)>,
+    pub(super) panel: Option<(egui::Painter, Rect)>,
     /// The valley brush while its Paint section is open.
     pub(super) brush: Option<crate::Stroke>,
     relief: Option<egui::TextureHandle>,
@@ -229,6 +257,8 @@ impl Survey {
             frame: Frame::default(),
             last_frame: Frame::default(),
             selected: None,
+            refitting: false,
+            hovered: None,
             cutaway: None,
             effects: Default::default(),
             heatmap: None,
@@ -259,7 +289,7 @@ impl Survey {
         // A held preview keeps the committed delivery where it was, so
         // Cancel resumes it as it was running.
         let previewing = self.valley.as_ref().is_some_and(land::Valley::previewing);
-        if (self.live.preparing() || self.live.roads.preview.is_some() || previewing)
+        if (self.live.preparing() || self.live.editing_site() || previewing)
             && let Some(t) = self.committed().cache.delivery()
         {
             self.playback.hold(ui, t.tick);
@@ -331,7 +361,7 @@ impl Survey {
         if response.ctx.input(|i| i.key_pressed(egui::Key::Home)) {
             self.navigation = Navigation::survey(&self.live, self.entrances.len() >= 2);
         }
-        self.scene_click(response);
+        self.site_input(response);
         self.navigation.resize(size);
         self.moving = self
             .navigation
@@ -472,6 +502,8 @@ impl Survey {
         let side = if producing { 132. } else { OVERVIEW_WIDTH };
         let (map, response) =
             ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click_and_drag());
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Overview map"));
         let first = ui.ctx().current_pass_index() == 0;
         if first
             && (response.clicked() || response.dragged())
@@ -482,8 +514,6 @@ impl Survey {
         }
         ui.allocate_space(egui::vec2(OVERVIEW_WIDTH, 60.));
         self.panel = Some((ui.painter().clone(), map));
-        // Below the overview, so selecting never moves the map under the pointer.
-        self.selection(ui);
         let active = self.live.cache.delivery().is_some();
         ui.horizontal(|ui| {
             if ui.button("Return to pass").clicked() && first {
@@ -497,7 +527,7 @@ impl Survey {
         if !self.live.roads.lines.is_empty() && !busy {
             self.road_controls(ui);
         }
-        if playable && (active || self.live.roads.preview.is_none()) && !busy {
+        if playable && (active || !self.live.editing_site()) && !busy {
             if !active {
                 ui.add_space(10.);
                 heading(ui, "SUPPLY");
@@ -525,19 +555,6 @@ impl Survey {
         }
     }
 
-    // The selected site, inspected with the same panel as the terrace.
-    fn selection(&mut self, ui: &mut Ui) {
-        let mut control = None;
-        if let Some(id) = self.selected.clone() {
-            control = controls::inspector(ui, self, &id);
-        }
-        control = controls::lower_other_roof(ui, self).or(control);
-        if let Some(control) = control {
-            self.control(control);
-            ui.ctx().request_repaint();
-        }
-    }
-
     /// Run a shared control and move this scene's camera when it asks.
     pub(super) fn control(&mut self, control: controls::Control) {
         if let Some(look) = controls::run(self, control) {
@@ -547,7 +564,8 @@ impl Survey {
 
     fn camera_help(ui: &mut Ui) {
         for line in [
-            "Click building  ·  L lift roof",
+            "Click to inspect  ·  Drag to move",
+            "R rotate door  ·  L lift roof",
             "WASD or right drag  ·  Pan",
             "Q / E or middle drag  ·  Orbit",
             "Scroll  ·  Zoom",
@@ -575,14 +593,14 @@ impl Survey {
                 }
             }
             self.playback
-                .traffic_status(ui, t, self.live.roads.preview.is_some());
-            if self.live.preparing() || self.live.roads.preview.is_some() {
+                .traffic_status(ui, t, self.live.editing_site());
+            if self.live.preparing() || self.live.editing_site() {
                 return;
             }
             self.playback.transport(ui, &mut self.live, recording);
             self.playback
                 .supply_controls(ui, &mut self.live, ui.input(|i| i.focused));
-        } else if !self.live.preparing() && self.live.roads.preview.is_none() {
+        } else if !self.live.preparing() && !self.live.editing_site() {
             let chain = self.entrances.len() >= 3;
             let mut site = |name: &str, selected: &mut usize| {
                 egui::ComboBox::from_label(name)
@@ -750,7 +768,7 @@ impl Survey {
         }
     }
 
-    pub fn overlay(&self, ui: &Ui, rect: Rect) {
+    pub fn overlay(&mut self, ui: &Ui, rect: Rect) {
         let Some(s) = &self.status else { return };
         self.paint_map(s);
         let text = if !s.covered {
@@ -783,7 +801,8 @@ impl Survey {
         );
         p.galley(at, label, Color32::WHITE);
 
-        self.road_overlay(&p, rect);
+        let card = self.selection(ui, rect);
+        self.road_overlay(&p, rect, card);
     }
 }
 

@@ -184,7 +184,7 @@ impl Change {
 }
 
 /// Apply only the specified changes, as a single session edit.
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefitSite {
     pub id: String,
@@ -211,17 +211,19 @@ pub struct RefittedSite {
 
 /// Only edits that fit a building can be staged. The embedded operation
 /// is also the command to submit after inspection, not a cached approval.
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SiteEdit {
     PlaceSite {
         id: String,
         role: crate::Archetype,
         center: [f64; 2],
+        door: Option<crate::Side>,
     },
     MoveSite {
         id: String,
         center: [f64; 2],
+        door: Option<crate::Side>,
     },
     RefitSite(RefitSite),
 }
@@ -229,8 +231,18 @@ pub enum SiteEdit {
 impl From<SiteEdit> for Action {
     fn from(edit: SiteEdit) -> Self {
         match edit {
-            SiteEdit::PlaceSite { id, role, center } => Self::PlaceSite { id, role, center },
-            SiteEdit::MoveSite { id, center } => Self::MoveSite { id, center },
+            SiteEdit::PlaceSite {
+                id,
+                role,
+                center,
+                door,
+            } => Self::PlaceSite {
+                id,
+                role,
+                center,
+                door,
+            },
+            SiteEdit::MoveSite { id, center, door } => Self::MoveSite { id, center, door },
             SiteEdit::RefitSite(change) => Self::RefitSite(change),
         }
     }
@@ -281,20 +293,22 @@ pub enum Action {
     PreviewSite {
         edit: SiteEdit,
     },
-    /// Fit a new 5 m building facing the closest road for this session.
+    /// Fit a new 5 m building. Without a door override it faces the closest road.
     PlaceSite {
         id: String,
         role: crate::Archetype,
         center: [f64; 2],
+        door: Option<crate::Side>,
     },
     VacateSite {
         id: String,
     },
     RefitSite(RefitSite),
-    /// Move an idle building within its owner region for this session.
+    /// Move an idle building; the new centre owns its entire assembly.
     MoveSite {
         id: String,
         center: [f64; 2],
+        door: Option<crate::Side>,
     },
     /// Add a session road to the graded ground. Requires --navigation.
     Road {
@@ -397,16 +411,23 @@ impl Action {
     /// A copy of a session edit that new land must take again.
     fn replay(&self) -> Option<Self> {
         Some(match self {
-            Self::PlaceSite { id, role, center } => Self::PlaceSite {
+            Self::PlaceSite {
+                id,
+                role,
+                center,
+                door,
+            } => Self::PlaceSite {
                 id: id.clone(),
                 role: *role,
                 center: *center,
+                door: *door,
             },
             Self::VacateSite { id } => Self::VacateSite { id: id.clone() },
             Self::RefitSite(edit) => Self::RefitSite(edit.clone()),
-            Self::MoveSite { id, center } => Self::MoveSite {
+            Self::MoveSite { id, center, door } => Self::MoveSite {
                 id: id.clone(),
                 center: *center,
+                door: *door,
             },
             Self::Road { id, level, points } => Self::Road {
                 id: id.clone(),
@@ -1017,9 +1038,16 @@ impl Cache {
                 prepared,
                 id,
                 change,
+                plot_reach,
                 dry,
             } => {
                 use physical::SiteChange;
+                let previous = self
+                    .worker
+                    .navigation
+                    .as_ref()
+                    .and_then(|n| n.paths.get(&id))
+                    .map(|e| e.owner);
                 let (key, reply) = match change {
                     SiteChange::Vacate => {
                         let previous =
@@ -1065,7 +1093,10 @@ impl Cache {
                 };
                 self.worker.navigation = Some(navigation);
                 self.prepared = prepared;
-                self.retain(|k| *k != key);
+                self.retain(|k| *k != key && Some(*k) != previous);
+                // Region reach already pads for eaves; keep it conservative
+                // for attachments projecting beyond a session building.
+                self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
                 self.edits.extend(edit);
                 reply

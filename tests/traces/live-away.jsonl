@@ -1,27 +1,24 @@
 {"op":"settle"}
 {"op":"capture"}
-{"op":"drag","from":[30,185],"to":[30,185]}
+{"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"until","event":{"status":"shortage"}}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
 {"op":"capture"}
-{"op":"scroll","at":[150,600],"delta":-400}
-{"op":"advance","frames":10}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"until","event":{"working":"plot3"}}
+{"op":"wait_for","until":{"state":"working","id":"plot3"},"max_frames":1800}
+{"op":"settle"}
 {"op":"observe"}
-{"op":"advance","frames":25}
+{"op":"wait_for","until":{"state":"walking","agent":5},"max_frames":1800}
 {"op":"observe"}
-{"op":"until","event":{"split":[4,5]}}
+{"op":"wait_for","until":{"state":"across_seam","agents":[4,5]},"max_frames":1800}
 {"op":"observe"}
-{"op":"advance","frames":30}
+{"op":"wait_for","until":{"state":"together","agents":[4,5]},"max_frames":1800}
 {"op":"observe"}
-{"op":"until","event":{"status":"complete"}}
+{"op":"wait_for","until":{"state":"complete"},"max_frames":3000}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"scroll","at":[150,300],"delta":400}
-{"op":"advance","frames":10}
 {"op":"click","label":"Return to pass"}
 {"op":"settle"}
 {"op":"capture"}

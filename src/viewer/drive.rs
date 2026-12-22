@@ -14,6 +14,92 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Pointer {
+    Click,
+    Hover,
+    Press,
+    Release,
+    RightClick,
+    ShiftClick,
+}
+
+/// Delivery milestones, observed after ordinary display frames, never by
+/// seeking the clock or stepping the simulation outside the viewer.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Milestone {
+    Carrying { units: u32 },
+    AtDoor { agent: usize, id: String },
+    Working { id: String },
+    Walking { agent: usize },
+    Returning { units: usize },
+    OnDeck { agent: usize },
+    AcrossSeam { agents: [usize; 2] },
+    Together { agents: [usize; 2] },
+    ReturningOn { agents: Vec<usize>, road: String },
+    Shortage,
+    Complete,
+}
+
+impl Milestone {
+    fn reached(&self, survey: &super::survey::Survey) -> Result<bool, String> {
+        use crate::traffic::TrafficStatus;
+        use glam::Vec3Swizzles;
+        let cache = &survey.live.cache;
+        let t = cache.delivery().ok_or("wait_for requires a delivery")?;
+        let agent = |i: usize| {
+            t.agents
+                .get(i)
+                .ok_or("unknown carrier")
+                .map(|a| a.position.map(|p| p.xz()))
+        };
+        Ok(match self {
+            Self::Carrying { units } => t.census().supply.is_some_and(|s| s.carried >= *units),
+            Self::AtDoor { agent: i, id } => {
+                let (door, outside) = cache
+                    .loaded_site(id)
+                    .and_then(|s| s.entrance())
+                    .ok_or("door not loaded")?;
+                agent(*i)?.is_some_and(|at| {
+                    let along = (at - door).dot(outside - door) / door.distance_squared(outside);
+                    (0.1..0.9).contains(&along) && at.distance(door.lerp(outside, along)) < 0.1
+                })
+            }
+            Self::Working { id } => t.supply.as_ref().is_some_and(|s| {
+                s.production
+                    .iter()
+                    .any(|job| job.process.site == *id && job.due.is_some())
+            }),
+            Self::Walking { agent: i } => {
+                t.agents.get(*i).ok_or("unknown carrier")?.state == crate::traffic::State::Walking
+            }
+            Self::Returning { units } => t.census().returning >= *units,
+            Self::OnDeck { agent: i } => agent(*i)?.is_some_and(|at| cache.on_deck(at)),
+            Self::AcrossSeam { agents: [a, b] } | Self::Together { agents: [a, b] } => {
+                let side = survey.status.as_ref().ok_or("map not ready")?.side;
+                agent(*a)?.zip(agent(*b)?).is_some_and(|(a, b)| {
+                    (crate::regions::owner(side, a) != crate::regions::owner(side, b))
+                        == matches!(self, Self::AcrossSeam { .. })
+                })
+            }
+            Self::ReturningOn { agents, road } => {
+                let line = survey.live.roads.lines.get(road).ok_or("unknown road")?;
+                let mut together = !agents.is_empty();
+                for &i in agents {
+                    together &= t.resident(i)?.returning
+                        && agent(i)?
+                            .is_some_and(|p| crate::routes::closest(p, line).distance(p) < 0.25);
+                }
+                together
+            }
+            Self::Shortage => t.status == TrafficStatus::Shortage,
+            Self::Complete => t.status == TrafficStatus::Complete,
+        })
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -73,6 +159,21 @@ pub enum Action {
         #[serde(default)]
         hold: u32,
     },
+    /// One pointer step in full-window pixels. Press, hover, key and
+    /// release can exercise a gesture across multiple frames.
+    Pointer { at: [f32; 2], action: Pointer },
+    /// Project a ground point in metres or an offset from a named site
+    /// (including the latest vacancy), then send real pointer events.
+    WorldPointer {
+        id: Option<String>,
+        #[serde(default)]
+        at: [f64; 2],
+        action: Pointer,
+    },
+    /// Click the survey overview at world coordinates in metres.
+    ClickMap { at: [f32; 2] },
+    /// Play to a delivery milestone, failing on pause or a missed deadline.
+    WaitFor { until: Milestone, max_frames: u32 },
     /// Inject a primary-button drag in full-window pixel coordinates.
     /// Use identical endpoints for a click.
     Drag { from: [f32; 2], to: [f32; 2] },
@@ -80,77 +181,10 @@ pub enum Action {
     Scroll { at: [f32; 2], delta: f32 },
     /// Run 1..1200 frames at the configured virtual display rate.
     Advance { frames: u32 },
-    /// Play to an observable delivery event, without changing simulation speed.
-    Until { event: DeliveryEvent },
-    /// Click a position on graded ground relative to a site or road.
-    ClickGround { at: GroundTarget },
     /// Wait for a resident valley solve or the survey camera and region queue.
     Settle {},
     /// Read back the entire composited UI as a base64 PNG.
     Capture {},
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum GroundTarget {
-    /// Offset in metres along the door normal (negative is behind the house).
-    Site { id: String, outward: f64 },
-    /// Offset in metres from the start or end of the road, facing in
-    /// the road's direction. Positive across is right in map coordinates.
-    Road {
-        id: String,
-        end: bool,
-        along: f64,
-        across: f64,
-    },
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum DeliveryEvent {
-    Status(crate::traffic::TrafficStatus),
-    Working(String),
-    Walking(usize),
-    Returning(usize),
-    Split([usize; 2]),
-    Together([usize; 2]),
-    OnDeck(usize),
-    AtDoor { agent: usize, site: String },
-}
-
-impl DeliveryEvent {
-    fn reached(&self, cache: &crate::regions::Cache) -> Result<bool, String> {
-        use glam::Vec3Swizzles;
-        let t = cache.delivery().ok_or("no delivery")?;
-        let agent = |i: usize| t.agents.get(i).ok_or_else(|| format!("no carrier {i}"));
-        let at = |i| agent(i).map(|a| a.position.map(|p| p.xz()));
-        Ok(match self {
-            Self::Status(status) => t.status == *status,
-            Self::Working(site) => t.supply.as_ref().is_some_and(|s| {
-                s.production
-                    .iter()
-                    .any(|job| job.process.site == *site && job.due.is_some())
-            }),
-            Self::Walking(i) => agent(*i)?.state == crate::traffic::State::Walking,
-            Self::Returning(count) => t.census().returning >= *count,
-            Self::OnDeck(i) => at(*i)?.is_some_and(|p| cache.on_deck(p)),
-            Self::Split([a, b]) | Self::Together([a, b]) => {
-                let region = |p| crate::regions::owner(cache.side(), p);
-                at(*a)?.zip(at(*b)?).is_some_and(|(x, y)| {
-                    (region(x) != region(y)) == matches!(self, Self::Split(_))
-                })
-            }
-            Self::AtDoor { agent, site } => {
-                let (door, outside) = cache
-                    .loaded_site(site)
-                    .and_then(|s| s.entrance())
-                    .ok_or_else(|| format!("no loaded entrance at {site}"))?;
-                at(*agent)?.is_some_and(|p| {
-                    p.distance((door + outside) * 0.5) < door.distance(outside) * 0.45
-                })
-            }
-        })
-    }
 }
 
 impl Action {
@@ -237,6 +271,8 @@ struct View<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     roads: Option<&'a crate::regions::view::Roads>,
     selected: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hovered: Option<&'a str>,
     cutaway: Option<&'a str>,
     /// Presentation effects the shown scene has switched off.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -602,17 +638,19 @@ impl Driver {
                     // have zero delta until egui sees a positive timestep.
                     self.advance(1)?;
                     if matches!(&self.viewer.mode, Mode::Survey(s) if s.ready()) {
-                        break;
+                        // The sidebar and pointer see newly published pages
+                        // on the next paint. A held tool can start a fresh
+                        // preview there (e.g. after Shift-click).
+                        if self.viewer.scene() == Some(BuiltinScene::Valley) {
+                            self.paint(vec![])?;
+                        }
+                        if matches!(&self.viewer.mode, Mode::Survey(s) if s.ready()) {
+                            break;
+                        }
                     }
                     if std::time::Instant::now() >= deadline {
                         return Err("survey did not settle within 10 seconds".into());
                     }
-                }
-                // The sidebar is laid out before follow() publishes the last
-                // region. Refresh the scene switch hit targets at this same
-                // timestamp, so a click immediately after settle can land.
-                if self.viewer.scene() == Some(BuiltinScene::Valley) {
-                    self.paint(vec![])?;
                 }
             }
             Action::Capture {} => png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?),
@@ -663,6 +701,71 @@ impl Driver {
                     },
                 )])?;
             }
+            Action::WorldPointer { id, at, action } => {
+                let Mode::Survey(s) = &self.viewer.mode else {
+                    return Err("world_pointer requires a survey".into());
+                };
+                let camera = s.displayed.ok_or("no camera")?;
+                let mut world = glam::DVec2::from(at);
+                let mut lift = 0.;
+                if let Some(id) = id {
+                    if let Some(site) = s.live.cache.loaded_site(&id) {
+                        world += site.center;
+                        lift = 2.;
+                    } else if let Some(v) = s.live.roads.vacancy.as_ref().filter(|v| v.id == id) {
+                        world += glam::DVec2::from(v.center);
+                    } else {
+                        return Err(format!("site not loaded: {id}"));
+                    }
+                }
+                let Some((_, Some(y))) = s.live.cache.ground_line(&[world], lift).pop() else {
+                    return Err("target not loaded".into());
+                };
+                let p = camera.project(glam::dvec3(world.x, y, world.y).as_vec3());
+                let point = self.viewport.min
+                    + egui::vec2(
+                        p.x * self.viewport.width() / camera.size[0] as f32,
+                        p.y * self.viewport.height() / camera.size[1] as f32,
+                    );
+                if !self.viewport.contains(point) {
+                    return Err(format!("target outside view: {world}"));
+                }
+                self.pointer(point, action)?;
+            }
+            Action::ClickMap { at } => {
+                let shown = self.control("Overview map", |_| true)?.rect;
+                let Mode::Survey(s) = &self.viewer.mode else {
+                    return Err("click_map requires a survey".into());
+                };
+                let (_, map) = s.panel.as_ref().ok_or("overview not shown")?;
+                let side = s.status.as_ref().ok_or("map not ready")?.side;
+                let point = map.center() + egui::Vec2::from(at) * (map.width() / side as f32);
+                if !map.contains(point) {
+                    return Err("outside overview map".into());
+                }
+                if !shown.contains(point) {
+                    return Err("target clipped on overview map".into());
+                }
+                self.drag(point, point)?;
+            }
+            Action::WaitFor { until, max_frames } => {
+                if !(1..=3600).contains(&max_frames) {
+                    return Err("wait_for requires a limit of 1..3600 frames".into());
+                }
+                for n in 0..=max_frames {
+                    let Mode::Survey(s) = &self.viewer.mode else {
+                        return Err("wait_for requires a survey".into());
+                    };
+                    if until.reached(s)? {
+                        break;
+                    }
+                    if !s.playback.playing() || n == max_frames {
+                        return Err(format!("{until:?} not reached after {n} frames"));
+                    }
+                    self.advance(1)?;
+                }
+            }
+            Action::Pointer { at, action } => self.pointer(pixel(at, size)?, action)?,
             Action::Drag { from, to } => self.drag(pixel(from, size)?, pixel(to, size)?)?,
             Action::Scroll { at, delta } => {
                 if !(-2000.0..=2000.0).contains(&delta) {
@@ -694,52 +797,6 @@ impl Driver {
                 self.paint(vec![event(true)])?;
                 self.advance(hold)?;
                 self.input(vec![event(false)])?;
-            }
-            Action::ClickGround { at } => {
-                let Mode::Survey(s) = &self.viewer.mode else {
-                    return Err("click_ground needs a streamed scene".into());
-                };
-                let point = match at {
-                    GroundTarget::Site { id, outward } => {
-                        let site = s.live.cache.loaded_site(&id).ok_or("site not loaded")?;
-                        site.center + site.door.ok_or("site has no door")?.normal() * outward
-                    }
-                    GroundTarget::Road {
-                        id,
-                        end,
-                        along,
-                        across,
-                    } => {
-                        let road = s.live.roads.lines.get(&id).ok_or("unknown road")?;
-                        let i = if end { road.len() - 2 } else { 0 };
-                        let dir = (road[i + 1] - road[i]).normalize();
-                        road[i + usize::from(end)] + dir * along + dir.perp() * across
-                    }
-                };
-                let camera = s.displayed.ok_or("no displayed scene")?;
-                let p = camera.project(glam::vec3(point.x as f32, 0., point.y as f32));
-                let pos = self.viewport.min
-                    + self.viewport.size()
-                        * egui::vec2(p.x / camera.size[0] as f32, p.y / camera.size[1] as f32);
-                if !self.viewport.contains(pos) {
-                    return Err(format!("ground target {point} is outside the viewport"));
-                }
-                self.drag(pos, pos)?;
-            }
-            Action::Until { event } => {
-                let start = self.clock.frame;
-                loop {
-                    let Mode::Survey(s) = &self.viewer.mode else {
-                        return Err("until needs a streamed delivery".into());
-                    };
-                    if event.reached(&s.live.cache)? {
-                        break;
-                    }
-                    if !s.playback.playing() || self.clock.frame - start >= 3600 {
-                        return Err(format!("delivery did not reach {event:?}"));
-                    }
-                    self.advance(1)?;
-                }
             }
             Action::Advance { frames } => {
                 if !(1..=1200).contains(&frames) {
@@ -786,6 +843,10 @@ impl Driver {
                     Mode::Edit(_) => None,
                 },
                 selected: v.mode.shown().selected(),
+                hovered: match &v.mode {
+                    Mode::Survey(s) => s.hovered.as_deref(),
+                    _ => None,
+                },
                 cutaway: v.mode.shown().cutaway(),
                 effects_off: v.mode.effects().off().collect(),
                 heatmap: v
@@ -861,18 +922,47 @@ impl Driver {
         Err(format!("label not visible: {label}"))
     }
 
-    fn drag(&mut self, from: Pos2, to: Pos2) -> Result<(), String> {
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
+    fn pointer(&mut self, at: Pos2, action: Pointer) -> Result<(), String> {
+        let modifiers = if matches!(action, Pointer::ShiftClick) {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
         };
-        self.paint(vec![Event::PointerMoved(from), button(from, true)])?;
-        if from != to {
-            self.paint(vec![Event::PointerMoved(to)])?;
+        let button = |button, pressed| Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers,
+        };
+        let moved = Event::PointerMoved(at);
+        match action {
+            Pointer::Click => self.drag(at, at),
+            Pointer::Hover => self.paint(vec![moved]),
+            Pointer::Press => self.paint(vec![moved, button(PointerButton::Primary, true)]),
+            Pointer::Release => self.input(vec![moved, button(PointerButton::Primary, false)]),
+            Pointer::RightClick | Pointer::ShiftClick => {
+                let key = if matches!(action, Pointer::ShiftClick) {
+                    PointerButton::Primary
+                } else {
+                    PointerButton::Secondary
+                };
+                self.paint(vec![
+                    Event::ModifiersChanged(modifiers),
+                    moved,
+                    button(key, true),
+                ])?;
+                self.paint(vec![button(key, false)])?;
+                self.paint(vec![Event::ModifiersChanged(Modifiers::NONE)])
+            }
         }
-        self.input(vec![button(to, false)])
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) -> Result<(), String> {
+        self.pointer(from, Pointer::Press)?;
+        if from != to {
+            self.pointer(to, Pointer::Hover)?;
+        }
+        self.pointer(to, Pointer::Release)
     }
 
     /// Deliver the input that completes an action, then paint once more.
@@ -1187,6 +1277,7 @@ fn view_without_a_slot_omits_saved() {
         regions: None,
         roads: None,
         selected: None,
+        hovered: None,
         cutaway: None,
         effects_off: Vec::new(),
         heatmap: None,

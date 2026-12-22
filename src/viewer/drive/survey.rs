@@ -167,7 +167,7 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
         let rows: Vec<_> = f.view.labels.iter().map(|(text, _)| text.clone()).collect();
         let v = &driver.viewer;
         // Focus put each scene's own camera on its site. In the valley the
-        // shared inspector, below the overview, shows the site's kind and
+        // Details on the selection card shows the site's kind and
         // its bakery work.
         if let Some(id) = focus {
             let centre = v.mode.shown().site(&id).unwrap().center.as_vec2();
@@ -347,15 +347,10 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
     let mut home = None;
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let ticks_per_frame = u64::from(crate::TICK_HZ / 10);
-    let (mut shot, mut frames, mut last) = (0, 0, None);
+    let (mut shot, mut last) = (0, None);
     let (mut bakery_pinned, mut bread_crossed) = (false, false);
     for line in include_str!("../../../tests/traces/live-away.jsonl").lines() {
         let action = serde_json::from_str(line).unwrap();
-        if let Action::Advance { frames: n } = action {
-            frames = n;
-        } else if matches!(action, Action::Until { .. }) {
-            last = None;
-        }
         let f = driver.frame(action).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
         let (Some(t), Some(s)) = (f.traffic, f.view.regions) else {
@@ -380,10 +375,16 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
                 && board.production[1].due.is_some()
                 && s.pins.len() == 1
                 && s.resident.contains(&s.pins[0]);
-            if let Some((tick, status, before)) = last.replace((t.tick, t.status, bread.clone())) {
+            if let Some((frame, tick, status, before)) =
+                last.replace((f.view.frame, t.tick, t.status, bread.clone()))
+            {
                 // Streaming never pauses the clock: each running step is whole.
                 if status == Running && t.status == Running {
-                    assert_eq!(t.tick, tick + u64::from(frames) * ticks_per_frame, "{line}");
+                    assert_eq!(
+                        t.tick,
+                        tick + (f.view.frame - frame) * ticks_per_frame,
+                        "{line}"
+                    );
                 }
                 // A loaf carrier changes region between two off-camera steps.
                 bread_crossed |= before
@@ -509,6 +510,62 @@ fn check_scene(
 }
 
 #[test]
+#[ignore = "direct placement in the built-in valley; requires a wgpu adapter"]
+fn live_placement_tracks_the_pointer_and_commits_the_gesture() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut built = None;
+    let mut moved = None;
+    let mut doors = Vec::new();
+    let mut blocked = false;
+    let mut refitted = false;
+    for line in include_str!("../../../tests/traces/live-placement.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        let roads = f.view.roads.unwrap();
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        assert!(!roads.checking);
+        if let Some(p) = &roads.preview {
+            assert!(p.plan.is_some());
+            if p.refusal.is_some() {
+                blocked = true;
+                assert!(built.is_none() && p.loaded.is_none());
+            } else {
+                assert!(
+                    p.loaded
+                        .as_ref()
+                        .is_some_and(|m| m.status == crate::MotionStatus::Arrived)
+                );
+                assert!(!p.path.is_empty() && p.reserved.is_some());
+                if built.is_none() {
+                    doors.push(p.plan.as_ref().unwrap().door.unwrap());
+                }
+            }
+        }
+        if let Some(place) = &roads.last_place {
+            built = Some(place.center);
+        }
+        if let Some(site) = &roads.last_move {
+            assert_eq!(f.view.selected, Some(site.id.as_str()));
+            assert!(site.center[1] > built.unwrap()[1] + 1.);
+            moved = Some(site.center);
+        }
+        if let Some(fit) = &roads.last_refit {
+            refitted = true;
+            assert_eq!(fit.door, crate::Side::North);
+            assert!(fit.size.iter().all(|v| *v < 5.));
+        }
+    }
+    assert!(blocked && refitted);
+    assert!(doors.starts_with(&[crate::Side::West, crate::Side::North]));
+    let final_frame = driver.frame(Action::Observe {}).unwrap();
+    let roads = final_frame.view.roads.unwrap();
+    assert!(roads.preview.is_none() && roads.tool.is_none() && final_frame.view.selected.is_none());
+    assert_eq!(roads.vacancy.as_ref().unwrap().center, moved.unwrap());
+}
+
+#[test]
 #[ignore = "streamed refit and loaded arrival; requires a wgpu adapter"]
 fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
     let (mut driver, recipe, path) = live_river("refit", 10);
@@ -525,16 +582,15 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
         let edits = frame.view.roads.unwrap();
         assert!(s.covered && s.ready && frame.view.editor_error.is_none());
         match shot {
-            1 => assert!(
-                edits
-                    .preview
-                    .as_ref()
-                    .unwrap()
-                    .refusal
-                    .as_ref()
-                    .unwrap()
-                    .contains("occupied")
-            ),
+            1 => {
+                assert!(edits.preview.is_none() && t.site_in_use("plot2"));
+                assert!(
+                    driver
+                        .controls
+                        .iter()
+                        .any(|w| !w.enabled && w.names.iter().any(|name| name == "Refit"))
+                );
+            }
             2 | 3 => {
                 let plan = edits.preview.as_ref().unwrap().plan.as_ref().unwrap();
                 assert_eq!(plan.door, Some(crate::Side::North));
@@ -600,7 +656,7 @@ fn streamed_vacancy_becomes_a_working_store() {
         let s = frame.view.regions.unwrap();
         let edits = frame.view.roads.unwrap();
         assert!(s.covered && s.ready);
-        assert_eq!(frame.view.editor_error.is_some(), shot == 2);
+        assert!(frame.view.editor_error.is_none());
         if shot == 1 {
             let ghost = edits.preview.as_ref().unwrap();
             assert!(ghost.refusal.as_ref().unwrap().contains("pass"));
@@ -610,7 +666,12 @@ fn streamed_vacancy_becomes_a_working_store() {
         match shot {
             2 => {
                 assert!(edits.vacancy.is_none());
-                assert!(frame.view.editor_error.unwrap().contains("occupied"));
+                assert!(t.site_in_use("plot2"));
+                assert!(
+                    driver.controls.iter().any(
+                        |w| !w.enabled && w.names.iter().any(|name| name.starts_with("Vacate"))
+                    )
+                );
             }
             3 | 5 => {
                 let vacant = edits.vacancy.as_ref().unwrap();
@@ -678,16 +739,8 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
         let moved = edits.last_move.as_ref();
         assert!(s.covered && s.ready && frame.view.editor_error.is_none());
         if shot == 2 {
-            assert!(
-                edits
-                    .preview
-                    .as_ref()
-                    .unwrap()
-                    .refusal
-                    .as_ref()
-                    .unwrap()
-                    .contains("occupied")
-            );
+            assert_eq!(frame.view.selected, Some("plot2"));
+            assert!(t.site_in_use("plot2") && edits.tool.is_none() && edits.preview.is_none());
         }
         match shot {
             1 | 2 => {
@@ -763,7 +816,8 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
         ("watch-gate2", "Open", crate::ClosureAction::Open),
         ("watch-gate1", "Open", crate::ClosureAction::Open),
     ] {
-        for label in ["Roads", &format!("{verb} gate: {id}")] {
+        let number = id.strip_prefix("watch-gate").unwrap();
+        for label in ["Gates", &format!("{verb} gate {number}")] {
             driver
                 .frame(Action::Click {
                     label: label.into(),

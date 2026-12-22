@@ -135,10 +135,6 @@ impl World {
             .or(self.graded)
     }
 
-    pub(crate) fn on_graded_plan(&mut self, plan: crate::Relief, bench: Option<crate::Bench>) {
-        self.graded = Some((plan, bench));
-    }
-
     pub(super) fn polyline(&self, level: &str, points: Vec<DVec2>) -> Road {
         if self.spans.is_empty() {
             Road::Plain(points)

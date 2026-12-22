@@ -75,7 +75,7 @@ controls. Both scenes run them through the same handler, and
 `"cutaway"` (`"id"`, or null to clear) or `"focus"` (`"id"`) reaches it
 from `--drive`. Focus centres the shown scene's own camera on the site; the
 reply's `camera.target` shows where it went. In the valley, click any site
-to select it. Both scenes show the selection in the same inspector: kind,
+to select it. Open **Details** on its card for the same fields as the Terrace: kind,
 centre, size, door, the stock held there and what its station is making.
 Each scene keeps its own clock and lifted roof while the other is shown; the
 reply's `minute` is the shown scene's.
@@ -170,9 +170,10 @@ after its effect lands, so captions and controls match the world.
 | `{"op":"click","label":"To mill"}` | Click the one control with this exact name: a button, toggle, dropdown, row or clickable heading. A control is named by its own text; without one, by the label beside it (a dropdown's or number field's row) and also by the value it shows (a dropdown's current choice). A slider's label names the slider, not its number field. Read-only text never matches, and a disabled control fails. A control clipped by its panel is scrolled into view first; one in a nested scroll area that is itself off view can fail. |
 | `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider or number field with this name. It clamps to the control's current range, so `0` or `100` picks an end. |
 | `{"op":"key","key":"P"}` | Tap a key. Add e.g. `"hold":30` for a sustained pan or orbit. |
+| `{"op":"world_pointer","id":"plot3","action":"click"}` | On a survey, project a loaded site (or the latest vacancy) into the viewport. Optional `at` is an X,Z offset in metres, or an absolute ground point without `id`. Uses the same events as `pointer`, so a covered site can still be missed. |
+| `{"op":"click_map","at":[-150,-150]}` | Click the survey overview at a world location in metres. |
+| `{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}` | Run ordinary display frames until the carrier reaches a loaded door. Also accepts `carrying` or `returning` (units), `working` (site id), `walking` or `on_deck` (agent), `across_seam` or `together` (two agents), `returning_on` (agents and road), `shortage`, or `complete`. Fails if paused or the deadline (1–3,600 frames) expires. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels: the scene, or text that isn't a control. Equal endpoints click. |
-| `{"op":"click_ground","at":{"site":{"id":"plot3","outward":-2}}}` | Click relative to a loaded site along its door normal. For a road use `{"road":{"id":"pass","end":false,"along":4,"across":0}}`, in metres from the chosen end along the road direction and its perpendicular. |
-| `{"op":"until","event":{"on_deck":2}}` | Advance a streamed delivery to a state, here carrier 2 over the middle of a deck. Examples: `{"working":"plot3"}`, `{"split":[0,1]}`, `{"status":"complete"}`. Fails if paused before reaching it or after 3,600 frames. Use the trace’s display rate. |
 | `{"op":"scroll","at":[680,325],"delta":180}` | Zoom over the scene or scroll the inspector. |
 | `{"op":"advance","frames":60}` | Run 1–1,200 display frames. Read the trial tick rather than assuming it advanced. |
 | `{"op":"settle"}` | On a package, wait for camera motion, prefetch and delivery setup. Playback keeps ticking if playing. |
@@ -587,17 +588,34 @@ jq -se 'all(.[]; .editor_error == null) and
 
 ### Preview a building edit
 
-**Place**, **Move** and **Refit** stage a ghost and hold the delivery at its
-current tick. Mint means the edit fits. The outer line marks the setback;
-gold ground marks a canopy or wheel. Follow the arrow from the road dot to
-the door; the dark strip is the loaded approach. A red ghost explains the
-refusal below the scene. The checks stop at the first blocker, so a busy
-building or an overlapping plot may not yet have a path.
+The starting street is full. Select an idle house and **Vacate** it, then
+pick a building type or drag a neighbour into the gap. The fitted shell follows the
+pointer while a worker checks access. The delivery holds at its current tick.
+Mint means the edit fits. The outer line marks the setback; gold ground
+marks a canopy or wheel. The arrow shows the path to the door; the dark strip
+is the loaded approach. A red ghost explains the refusal beside the building.
+The checks stop at the first blocker, so a refusal may not include a path.
 
-Click another centre to reposition, or change more refit fields. **Cancel**
-discards the ghost without applying anything. **Commit** runs the checks
-again before changing the session. In a `--drive` trace, use `settle` after
-each edit, inspect `roads.preview`, then click **Commit** or **Cancel**.
+Click to build or release to move. A click during a check holds that exact
+position until the result arrives. A refusal leaves the map unchanged.
+**R** turns the door; Shift-click keeps the build tool. **Esc** or right-click
+cancels the tool, then clears the selection. **P** pauses play.
+
+The [default valley trace](../tests/traces/live-placement.jsonl) uses
+`world_pointer` for `click`, `hover`, `press`, `release` and `right_click`.
+`shift_click` keeps the tool. `pointer` takes the same actions with `at` in
+full-window pixels instead of metres. Use `settle` before inspecting
+`roads.preview`; `roads.checking` distinguishes a fitted ghost from a checked one.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-placement.jsonl > target/live-placement.jsonl
+jq -se '[.[] | select(.png_base64)] |
+  any(.[]; .roads.preview.refusal != null) and
+  any(.[]; .roads.last_place != null) and
+  any(.[]; .roads.last_move != null) and
+  any(.[]; .roads.last_refit != null) and
+  .[-1].roads.vacancy != null and .[-1].roads.tool == null' target/live-placement.jsonl
+```
 
 In `--regions --navigation`, wrap any `place_site`, `move_site` or
 `refit_site` command as the `edit`:
@@ -612,21 +630,22 @@ to commit, or discard the reply to cancel.
 
 ### Place or vacate during play
 
-On a navigation-baked settlement, choose **Place** and a house, store, mill,
+On a navigation-baked settlement, choose a house, store, mill,
 watermill or bakery. Click the centre of a free, dry, graded 5 m plot. The
-door faces the nearest road. The building and attachments must fit in one
-region, with room for a loaded approach and a route to another building.
+door faces the nearest road. The centre determines the owning region;
+the building may span a seam. Leave room for a loaded approach and a route
+to another building.
 The session supports up to 16 buildings.
 
-**Vacate** removes a building and its approach. The last building and sites
-still referenced by the trial (including stock and pending orders) cannot
-be vacated. Choose **Place** and **Use plot4** to reuse the last vacancy at
-its actual centre, then **Commit**. After clearing a finished delivery,
-select the new site in a destination dropdown.
+Select a building. **Vacate** (**Delete** or **Backspace**) removes it and its approach. The last
+building and sites still referenced by the trial (including stock and pending
+orders) cannot be vacated. Aim at the last vacancy to snap to its centre.
+After clearing a finished delivery, select the new site in a destination dropdown.
 
 The equivalent `--regions --navigation` operations are `vacate_site` with
-`id`, and `place_site` with a fresh `id`, `role` and `center`. The vacancy
-reply includes the centre. Neither command changes the source package.
+`id`, and `place_site` with a fresh `id`, `role` and `center`. Both `place_site`
+and `move_site` accept an optional `door` side. The vacancy reply includes
+the centre. Neither command changes the source package.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-plots.jsonl > target/plots.jsonl
@@ -634,10 +653,10 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-
 
 ### Refit a standing building
 
-Choose **Refit → Refit plot3**, then **Door**, **Size** or **Shell**. Stage
-one or more changes, even if an intermediate choice is blocked. **Commit**
-applies the combination if the building is idle and the new layout fits.
-**Done** closes the controls.
+Click a building, then **Refit** and a door side, **Size** or **Shell**. Stage
+one or more changes, even if an intermediate choice is blocked. Click on
+the map or press **Enter** to apply when the layout fits. **R** on a selected
+building previews the next door side directly.
 The centre and site ID stay fixed. Width and depth are world X and Z in
 metres (4–6 each); changing the door side does not swap them. Placing or
 refitting a store reserves the 1.5 m loading canopy on the door side.
@@ -660,9 +679,8 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-
 
 ### Move a building during a streamed delivery
 
-Choose **Move → Move plot3**, then click the new centre on dry, graded
-ground. Check the approach and **Commit**. Keep the whole building in its
-current region. A busy door, running
+Drag an idle building, or select it and choose **Move** (**M**), then click
+the new centre on dry, graded ground. A busy door, running
 batch, collision, blocked approach or broken route refuses the edit without
 ending the trial. Moves last for this session, including after camera eviction.
 
@@ -688,7 +706,7 @@ bank, or on the dry pass if no bank fits. On Live valley a new land
 seed refits the town and the panel reports a missing bridge. Other
 terrain edits keep the town in place and cannot drain a built bridge.
 
-On **Live valley**, choose **Roads → Close bridge** while flour is on
+On **Live valley**, click the bridge and choose **Close road · carriers detour** while flour is on
 the deck. The closure would strand that load, so the route stays open
 and the viewer names the missing connection. Watch the bread come back.
 Then **Clear**, **Deliver 2 grain** and **P**. This trip stays on the mill
@@ -708,7 +726,7 @@ jq -se 'all(.[]; .error == null and .editor_error == null) and
 
 ### Close the gate during a streamed delivery
 
-Open **Live valley** without a file. **Roads → Close gate: watch-gate1**
+Open **Live valley** without a file. **Gates → Close gate 1**
 refuses while the gate is the only way through. Pause with **P**, zoom out
 and choose **Draw road**. Click graded, dry
 ground to lay out a new centreline. Click anywhere on the pavement to snap
@@ -718,8 +736,9 @@ even before dispatch. **Undo** removes the last point; **Cancel** discards the d
 Click **Build road** to commit. The viewer names new roads `road1`, `road2`,
 and so on. Each can have 2–32 points, up to 16 roads including the bake.
 
-Use **Roads** to close or reopen any one road by name. While checking an
-edit the worker holds the delivery at its current tick; the camera stays
+Click the road for **Close road** or **Reopen road**. The drive control
+`{"op":"control","control":"select_road","id":"pass"}` selects the same road.
+While checking an edit the worker holds the delivery at its current tick; the camera stays
 interactive. Play resumes automatically if it was running. If an edit
 would strand a load, the old layout and routes stay in effect. **Clear**
 keeps road edits for the next delivery, not for the next session.

@@ -218,7 +218,7 @@ impl Survey {
                 State::Preview { .. } => Phase::Preview(None),
             },
             trial: committed.cache.delivery().is_some(),
-            locked: self.live.roads.preview.is_some(),
+            locked: self.live.editing_site(),
             centre: self.navigation.camera().target.map(f64::from),
         };
         if let Some(notice) = self.siting_notice() {

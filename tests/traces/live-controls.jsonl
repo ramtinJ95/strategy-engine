@@ -1,6 +1,7 @@
 {"op":"settle"}
 {"op":"control","control":"select","id":"plot3"}
 {"op":"control","control":"focus","id":"plot3"}
+{"op":"click","label":"Details"}
 {"op":"key","key":"L"}
 {"op":"key","key":"F6"}
 {"op":"click","label":"Dusk"}

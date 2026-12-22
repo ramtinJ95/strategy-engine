@@ -105,7 +105,13 @@ impl Worker {
                         return;
                     }
                 };
-                let _ = start.send(store.navigation(&header).map_err(|e| e.to_string()));
+                let mut navigation = store.navigation(&header).map_err(|e| e.to_string());
+                // A pass alone cannot describe a second graded landing.
+                // Snapping and authoritative edits share the baker's bench.
+                if let (Ok(Some(nav)), Some(field)) = (&mut navigation, sim.surface()) {
+                    nav.bench = field.bench;
+                }
+                let _ = start.send(navigation);
                 loop {
                     // Between CPU pages service one pending load/save, then
                     // advance the cast even under sustained camera movement.

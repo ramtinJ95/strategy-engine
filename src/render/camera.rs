@@ -345,7 +345,7 @@ impl Camera {
         ]
     }
 
-    pub(super) fn direction(self) -> Vec3 {
+    pub(crate) fn direction(self) -> Vec3 {
         let (sin, cos) = self.yaw.to_radians().sin_cos();
         let (up, horizontal) = self.tilt.unwrap().to_radians().sin_cos();
         Vec3::new(sin * horizontal, up, cos * horizontal)
@@ -367,7 +367,7 @@ impl Camera {
             * Mat4::from_translation(-self.center())
     }
 
-    pub(super) fn view(self, bounds: [f32; 2]) -> Mat4 {
+    pub(crate) fn view(self, bounds: [f32; 2]) -> Mat4 {
         self.projection(
             self.direction(),
             self.span * 0.5,

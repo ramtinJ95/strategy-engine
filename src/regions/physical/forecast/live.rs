@@ -38,6 +38,7 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         id: String,
         change: SiteChange,
+        plot_reach: f32,
         /// Why the site's wheel runs without the race its kit cuts, if so.
         dry: Option<String>,
     },
@@ -71,34 +72,33 @@ impl Map<'_> {
         }
     }
 
-    fn bench(&self, header: &Header) -> Option<crate::Bench> {
-        if let Some(Some(field)) = &self.sim.ground {
-            return field.bench;
+    // A decked package already holds its graded field. Share the baked
+    // grid and deck obstacles with the resident door-approach search.
+    fn edit_world(&self, relief: crate::Relief) -> crate::World {
+        crate::World {
+            roads: self.nav.layout(),
+            relief: self.sim.surface().cloned(),
+            graded: Some((relief, self.nav.bench)),
+            ..Default::default()
         }
-        self.nav
-            .roads()
-            .find(|(name, _)| *name == "pass")
-            .and_then(|(_, pass)| header.recipe.baked_bench(pass, header.relief()))
     }
 
     fn refit_site(
         &mut self,
         header: &Header,
         id: &str,
-        center: DVec2,
         preview: Option<&mut SitePreview>,
     ) -> Result<Navigation, String> {
         use crate::network::Routing;
         let relief = header.relief();
         let side = self.sim.side;
-        let key = owner(side, center);
-        let mut world = crate::World {
-            roads: self.nav.layout(),
-            ..Default::default()
+        let Plot::Building { site, .. } = &self.store.plots[id] else {
+            unreachable!("staged building")
         };
-        world.on_graded_plan(relief, self.bench(header));
+        let center = site.center;
+        let key = owner(side, center);
+        let mut world = self.edit_world(relief);
         // Keep a full parcel of neighbours beyond the local approach search.
-        // Include adjacent owners even though the move itself cannot change one.
         let [x0, z0] = owner(side, center - 24.);
         let [x1, z1] = owner(side, center + 24.);
         for x in x0..=x1 {
@@ -111,23 +111,14 @@ impl Map<'_> {
             }
         }
         let site = &world.sites[id];
-        // The baked side-owner index is immutable. No new roof or wheel
-        // overhang may need a neighbour to discover this building.
-        let bounds = routes::projection(site.model.bounds).expanded(crate::network::EPS);
-        for p in [bounds.min, bounds.max] {
-            check_point(side, p)?;
-            if owner(side, p) != key {
-                return Err("keep the entire building within one region".into());
-            }
-        }
-        if relief.conflicts(site, self.bench(header)) {
-            return Err("building requires graded ground".into());
-        }
         // The resident rule: water may not enter the walls' footprint; the
         // site footings below judge its own race running beside them.
         let (center, size) = (site.plan.center, site.plan.size);
         if (&mut *self).wet(center, center, size)? {
             return Err("site footprint would enter the river".into());
+        }
+        if relief.conflicts(site, self.nav.bench) {
+            return Err("building requires graded ground".into());
         }
         world.replacement(id, site.plan.clone())?;
         for (other, _, _, path) in self.nav.paths() {
@@ -197,13 +188,14 @@ impl Map<'_> {
         }
         // Plain roads, unlike native ribbons, need a graded strip. Check
         // the same relief plan as the resident editor without baking it.
-        if relief.blocks_road(&line, self.bench(header)) {
+        if relief.blocks_road(&line, self.nav.bench) {
             return Err("road would enter an ungraded relief band".into());
         }
         self.on_dug(header, &format!("road {id}"), Footing::road(&line))?;
-        let mut edit = Session::default();
-        edit.world.roads = self.nav.layout();
-        edit.world.on_graded_plan(relief, self.bench(header));
+        let mut edit = Session {
+            world: self.edit_world(relief),
+            ..Default::default()
+        };
 
         // An added stroke can only shorten an approach. Bound every possible
         // improvement by the old length; keep more distant paths untouched.
@@ -286,15 +278,7 @@ pub(in crate::regions) fn prepare(
     };
     let action = if let Action::PreviewSite { edit } = action {
         let commit = edit.clone().into();
-        stage.preview = Some(Box::new(SitePreview {
-            edit,
-            plan: None,
-            reserved: None,
-            path: Vec::new(),
-            loaded: None,
-            refusal: None,
-            wings_removed: Vec::new(),
-        }));
+        stage.preview = Some(Box::new(SitePreview::new(edit)));
         commit
     } else {
         action
@@ -345,14 +329,19 @@ fn prepare_layout(
         return Err("clear the solo walk before editing the layout".into());
     }
     let mut wings_removed = Vec::new();
-    let (id, key, plot) = match &action {
+    let (id, previous, plot) = match &action {
         Action::GateClosure { id, action } => {
             let mut plan = (**nav.gates.get(id).ok_or("unknown gate")?).clone();
             let key = owner(sim.side, plan.center);
             plan.set_gate_closed(matches!(action, crate::ClosureAction::Close));
             (id.clone(), key, Plot::Gate(Arc::new(plan)))
         }
-        Action::PlaceSite { id, role, center } => {
+        Action::PlaceSite {
+            id,
+            role,
+            center,
+            door,
+        } => {
             crate::validate_id(id)?;
             let at = DVec2::from(*center);
             check_point(sim.side, at)?;
@@ -364,14 +353,12 @@ fn prepare_layout(
             if nav.paths.len() >= 16 {
                 return Err("at most 16 streamed buildings".into());
             }
-            let seed = id
-                .bytes()
-                .chain(center.iter().flat_map(|x| x.to_le_bytes()))
-                .fold(recipe.seed, |seed, byte| {
-                    seed.wrapping_mul(16_777_619) ^ u32::from(byte)
-                });
-            let site = new_building(nav, seed, *role, at)?;
-            (id.clone(), owner(sim.side, at), Plot::Placed(site))
+            let site = nav.new_building(id, recipe.seed, *role, at, *door)?;
+            (
+                id.clone(),
+                owner(sim.side, at),
+                Plot::building(id, site, None),
+            )
         }
         Action::MoveSite { id, .. }
         | Action::VacateSite { id }
@@ -403,35 +390,35 @@ fn prepare_layout(
                     .1
                     .plan
                     .clone();
-                if let Action::MoveSite { center, .. } = &action {
-                    plan.center = DVec2::from(*center);
-                    check_point(sim.side, plan.center)?;
+                if let Action::MoveSite { center, door, .. } = &action {
+                    check_point(sim.side, (*center).into())?;
+                    wings_removed = plan.relocate(*center, *door, recipe.seed)?;
                 } else if let Action::RefitSite(edit) = &action {
                     wings_removed = edit.apply(&mut plan, recipe.seed)?;
                 }
-                if matches!(store.plots.get(id), Some(Plot::Placed(_))) {
-                    Plot::Placed(plan)
-                } else {
-                    Plot::Edited(plan)
-                }
+                let baked = match store.plots.get(id) {
+                    Some(Plot::Building { baked, .. }) => *baked,
+                    _ => Some(key),
+                };
+                Plot::building(id, plan, baked)
             };
             (id.clone(), key, plot)
         }
         _ => return prepare_edit(stage, action, prepared, sim, store),
     };
-    if let Plot::Edited(site) | Plot::Placed(site) = &plot {
+    let mut key = previous;
+    if let Plot::Building { site, cover, .. } = &plot {
         if let Some(p) = &mut stage.preview {
-            let b = site.setback();
-            p.reserved = Some([b.min, b.max]);
-            p.plan = Some(site.clone());
+            p.fit((**site).clone());
             p.wings_removed = wings_removed.clone();
         }
         if matches!(trial, Some(Trial::Traffic(t)) if t.site_in_use(&id)) {
             return Err(format!("{id} is occupied by a delivery or production job"));
         }
-        if owner(sim.side, site.center) != key {
-            return Err("keep the building in its original region".into());
+        for p in [cover.min, cover.max] {
+            check_point(sim.side, p)?;
         }
+        key = owner(sim.side, site.center);
         if let Some(Trial::Traffic(t)) = trial {
             t.check_retained_paths(site)?;
         }
@@ -439,7 +426,7 @@ fn prepare_layout(
     // Only the storage owner can observe this candidate. Compile every
     // profile against it, then publish once or restore the previous plot.
     let old = store.plots.insert(id.clone(), plot);
-    sim.pages.retain(|p| p.key != key);
+    sim.pages.retain(|p| p.key != key && p.key != previous);
     let mut result = prepare_edit(stage, action, prepared, sim, store);
     // The streamed ground stays as baked: say so when the edit leaves a
     // wheel that runs on a race with no water to turn it, as built.
@@ -480,12 +467,59 @@ fn prepare_layout(
         if let Some(old) = old {
             store.plots.insert(id, old);
         }
-        sim.pages.retain(|p| p.key != key);
-    } else if matches!(old, Some(Plot::Placed(_))) && matches!(store.plots[&id], Plot::Vacant) {
+        sim.pages.retain(|p| p.key != key && p.key != previous);
+    } else if matches!(old, Some(Plot::Building { baked: None, .. }))
+        && matches!(store.plots[&id], Plot::Vacant)
+    {
         // Only a baked building needs a tombstone.
         store.plots.remove(&id);
     }
     result
+}
+
+impl SitePreview {
+    pub(in crate::regions) fn new(edit: crate::regions::SiteEdit) -> Self {
+        Self {
+            edit,
+            plan: None,
+            reserved: None,
+            path: Vec::new(),
+            loaded: None,
+            refusal: None,
+            wings_removed: Vec::new(),
+        }
+    }
+
+    pub(in crate::regions) fn fit(&mut self, site: crate::Site) {
+        let b = site.setback();
+        self.reserved = Some([b.min, b.max]);
+        self.plan = Some(site);
+    }
+}
+
+impl crate::Site {
+    pub(in crate::regions) fn relocate(
+        &mut self,
+        center: [f64; 2],
+        door: Option<crate::Side>,
+        seed: u32,
+    ) -> Result<Vec<crate::Side>, String> {
+        let removed = if door.is_some() && self.door != door {
+            RefitSite {
+                id: String::new(),
+                door,
+                role: None,
+                size: None,
+            }
+            .apply(self, seed)?
+        } else {
+            Vec::new()
+        };
+        // Refitting may have changed the parcel. The requested centre
+        // belongs to the final footprint, including any remaining wings.
+        self.center = center.into();
+        Ok(removed)
+    }
 }
 
 impl RefitSite {
@@ -493,7 +527,11 @@ impl RefitSite {
     /// stays on the wall it stands on; a new size or shell fits it to that
     /// wall's bays again. Returns the walls whose wings no longer fit and
     /// came off.
-    fn apply(&self, site: &mut crate::Site, seed: u32) -> Result<Vec<crate::Side>, String> {
+    pub(in crate::regions) fn apply(
+        &self,
+        site: &mut crate::Site,
+        seed: u32,
+    ) -> Result<Vec<crate::Side>, String> {
         if self.door.is_none() && self.size.is_none() && self.role.is_none() {
             return Err("choose a door side, size or shell".into());
         }
@@ -539,31 +577,39 @@ fn fit_shell(site: &mut crate::Site, role: crate::Archetype, seed: u32) -> Resul
     Ok(())
 }
 
-fn new_building(
-    nav: &Navigation,
-    seed: u32,
-    role: crate::Archetype,
-    at: DVec2,
-) -> Result<crate::Site, String> {
-    use crate::Side;
-    let nearest = nav
-        .roads()
-        .map(|(_, road)| routes::closest(at, road))
-        .min_by(|a, b| at.distance(*a).total_cmp(&at.distance(*b)))
-        .ok_or("place a road first")?;
-    let d = nearest - at;
-    let door = if d.x.abs() >= d.y.abs() {
-        if d.x < 0. { Side::West } else { Side::East }
-    } else if d.y < 0. {
-        Side::North
-    } else {
-        Side::South
-    };
-    let mut site = crate::Site::new(at.to_array(), [5., 5.], Some(door));
-    site.door_angle = Some(90.);
-    fit_shell(&mut site, role, seed)?;
-    crate::validate_site(&site)?;
-    Ok(site)
+impl Navigation {
+    pub(in crate::regions) fn new_building(
+        &self,
+        id: &str,
+        seed: u32,
+        role: crate::Archetype,
+        at: DVec2,
+        facing: Option<crate::Side>,
+    ) -> Result<crate::Site, String> {
+        use crate::Side;
+        // Roll once per identity: a hovering shell must not change style each metre.
+        let seed = id.bytes().fold(seed, |seed, byte| {
+            seed.wrapping_mul(16_777_619) ^ u32::from(byte)
+        });
+        let nearest = self
+            .roads()
+            .map(|(_, road)| routes::closest(at, road))
+            .min_by(|a, b| at.distance(*a).total_cmp(&at.distance(*b)))
+            .ok_or("place a road first")?;
+        let d = nearest - at;
+        let door = if d.x.abs() >= d.y.abs() {
+            if d.x < 0. { Side::West } else { Side::East }
+        } else if d.y < 0. {
+            Side::North
+        } else {
+            Side::South
+        };
+        let mut site = crate::Site::new(at.to_array(), [5., 5.], Some(facing.unwrap_or(door)));
+        site.door_angle = Some(90.);
+        fit_shell(&mut site, role, seed)?;
+        crate::validate_site(&site)?;
+        Ok(site)
+    }
 }
 
 fn prepare_edit(
@@ -593,7 +639,7 @@ fn prepare_edit(
     };
     let site_change = match &action {
         Action::RefitSite(edit) => {
-            let (Plot::Edited(site) | Plot::Placed(site)) = &store.plots[&edit.id] else {
+            let Plot::Building { site, .. } = &store.plots[&edit.id] else {
                 unreachable!("staged building")
             };
             Some(SiteChange::Refit {
@@ -621,18 +667,10 @@ fn prepare_edit(
                 false,
             )
         }
-        Action::RefitSite(RefitSite { id, .. }) => (
-            map.refit_site(
-                header,
-                &id,
-                nav.paths[&id].center,
-                stage.preview.as_deref_mut(),
-            )?,
-            RoadClosure::new(id, false),
-            false,
-        ),
-        Action::MoveSite { id, center } | Action::PlaceSite { id, center, .. } => (
-            map.refit_site(header, &id, center.into(), stage.preview.as_deref_mut())?,
+        Action::RefitSite(RefitSite { id, .. })
+        | Action::MoveSite { id, .. }
+        | Action::PlaceSite { id, .. } => (
+            map.refit_site(header, &id, stage.preview.as_deref_mut())?,
             RoadClosure::new(id, false),
             false,
         ),
@@ -715,7 +753,14 @@ fn prepare_edit(
         if let Some(no) = report.stranded.first() {
             return Err(format!("cannot edit {}: {}", report.id, no.error));
         }
+        let plot_reach = match &store.plots[&report.id] {
+            Plot::Building { site, cover, .. } => (cover.max - site.center)
+                .max(site.center - cover.min)
+                .max_element() as f32,
+            _ => 0.,
+        };
         return Ok(Update::Site {
+            plot_reach,
             navigation: Arc::new(navigation),
             prepared,
             id: report.id,
