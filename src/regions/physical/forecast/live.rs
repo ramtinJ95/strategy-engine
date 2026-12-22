@@ -50,14 +50,28 @@ impl Map<'_> {
             return Ok(ground.clone());
         }
         let roads = self.nav.layout();
+        let races = self.store.baked_races();
         // Beds and races are derived again from the base land, which only
         // a resident-supported side can build.
-        let ground = if self.store.baked_races() || roads.values().any(crate::Road::shapes_ground) {
+        let ground = if !races.is_empty() || roads.values().any(crate::Road::shapes_ground) {
             if Recipe::bake_only(recipe.side) {
                 return Err("dug ground needs a resident-supported side".into());
             }
             let mut world = recipe.build()?;
             world.roads = roads;
+            // The package's races are the ones it baked, never what today's
+            // kit would dig; only a site's race shapes the ground.
+            world.sites.retain(|id, _| races.contains(id));
+            if let Some(id) = races.iter().find(|id| {
+                !world
+                    .sites
+                    .get(*id)
+                    .is_some_and(crate::PlacedSite::shapes_ground)
+            }) {
+                return Err(format!(
+                    "baked race of {id} is not in its recipe; bake again"
+                ));
+            }
             world.reshape()?;
             Some(Arc::new(world.relief.ok_or("road beds need relief")?))
         } else {

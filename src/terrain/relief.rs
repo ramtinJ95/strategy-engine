@@ -1225,11 +1225,12 @@ impl World {
         {
             return Err(format!("river would intersect site {id}"));
         }
-        // Only props can lie on slopes. Refitting preserves authored
+        // Every site on the ground stands on the final ground: a building
+        // assembled over a bed or race that this reshape filled is rebuilt,
+        // as a prop on a recut slope is. Refitting preserves authored
         // positions and every asset seed, including across undo/reset.
         for (id, site) in &mut self.sites {
-            if site.prop.is_some()
-                && site.owner() == super::GROUND
+            if site.owner() == super::GROUND
                 && !self
                     .spans
                     .banks()

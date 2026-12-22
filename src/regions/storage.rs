@@ -381,8 +381,8 @@ pub(super) struct Store {
     halo: i32,
     legacy: bool,
     openings: bool,
-    /// The bake dug at least one race; older packages dug none.
-    races: bool,
+    /// The sites whose race the bake dug; older packages dug none.
+    races: std::collections::BTreeSet<String>,
     pub(super) wet: bool,
     floor: f32,
 }
@@ -408,8 +408,13 @@ impl Store {
             [],
             |row| row.get::<_, i64>(0).map(|n| n == 1),
         )?;
-        let races =
-            db.table_exists(None, "races")? && db.prepare("SELECT 1 FROM races")?.exists([])?;
+        let races = if db.table_exists(None, "races")? {
+            db.prepare("SELECT id FROM races")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            Default::default()
+        };
         if !openings && !recipe.walls.is_empty() {
             return Err("this package predates baked openings; bake the recipe again".into());
         }
@@ -682,10 +687,10 @@ impl Store {
                 .exists([id])?)
     }
 
-    /// Whether the bake dug a race: a typed baked fact, never inferred
-    /// from plan text.
-    pub(crate) fn baked_races(&self) -> bool {
-        self.races
+    /// The sites whose race the bake dug: a typed baked fact, never
+    /// inferred from plan text or today's kit.
+    pub(crate) fn baked_races(&self) -> &std::collections::BTreeSet<String> {
+        &self.races
     }
 
     pub fn visit_sites(

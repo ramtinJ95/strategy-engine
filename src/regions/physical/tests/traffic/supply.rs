@@ -1085,7 +1085,7 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
     let (store, header) = crate::regions::storage::Store::open(&pkg.0).unwrap();
     // The bake keeps the race it dug as a fact, and a loaded region stands
     // the wheel on that race's water, as the resident world does.
-    assert!(store.baked_races());
+    assert!(store.baked_races().contains("plot2"));
     let mill = &r.world.sites["plot2"];
     let wheel = &mill.model.rotors[0];
     let side = i32::from(header.recipe.side);
@@ -1148,6 +1148,23 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
     }
     assert!(!dug.moved.is_empty() && dug.moved == resident.moved);
     drop(store);
+
+    // Without its baked race, a package is judged on its beds alone, never
+    // on the race today's kit would dig: here a road over the race's bed.
+    let vacate = json!({"op":"vacate_site","id":"plot2"});
+    let stub = json!({"op":"road","id":"stub","points":[[140, -43.4], [142, -43.4]]});
+    let mut s = pkg.stream();
+    s.execute(action(vacate.clone())).unwrap();
+    assert!(s.execute(action(stub.clone())).is_err());
+    drop(s);
+    rusqlite::Connection::open(&pkg.0)
+        .unwrap()
+        .execute("DROP TABLE races", [])
+        .unwrap();
+    let mut s = pkg.stream();
+    s.execute(action(vacate)).unwrap();
+    s.execute(action(stub)).unwrap();
+    drop(s);
 
     // A package baked before road kinds were kept must be baked again.
     rusqlite::Connection::open(&pkg.0)
