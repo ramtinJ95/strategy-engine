@@ -351,7 +351,7 @@ fn moving_an_idle_door_keeps_the_load_and_rolls_back_an_island() {
     step(&mut s, &mut r, 48);
     let move_to = |id, x, z| action(json!({"op":"move_site","id":id,"center":[x,z]}));
     assert!(s.execute(move_to("plot2", -5, 12)).is_err());
-    assert!(s.execute(move_to("plot3", -5, 12)).is_err());
+    assert!(s.execute(move_to("plot3", -5, 6)).is_err());
     // Queue the old owner for publication immediately before the move.
     s.execute(Action::Focus {
         at: [5., 6.],
