@@ -333,6 +333,10 @@ impl Survey {
             "at most 16 streamed roads" => "No more roads fit in the valley",
             "at most 16 streamed buildings" => "Town full · Vacate a building first",
             "site footprint would enter the river" => "In the water · Move inland",
+            "building would stand on a retaining wall" => "On the terrace wall · Move clear",
+            "the path to the road would cross a retaining wall" => {
+                return format!("Door path meets a wall · Try {}", ROTATE.name());
+            }
             "no road approach for this building" => {
                 return format!(
                     "No path to the road · Try {} to turn the door",
