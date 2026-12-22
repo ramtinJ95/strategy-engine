@@ -72,11 +72,12 @@ impl Map<'_> {
                 continue;
             }
             let radius = road.radius();
-            let plot = [plan.padded(radius)];
+            let plot = plan.padded(radius);
             let (mut length, mut from, mut to) = (0., f64::INFINITY, f64::NEG_INFINITY);
             for p in road.windows(2) {
                 let step = p[0].distance(p[1]);
-                for (a, b) in crate::network::inside(&plot, p) {
+                let leg = [p[0], p[1]].map(|v| plot.frame.local(v));
+                for (a, b) in crate::network::inside(&[plot.local], &leg) {
                     from = from.min(length + a * step);
                     to = to.max(length + b * step);
                 }

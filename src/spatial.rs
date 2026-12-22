@@ -1,5 +1,6 @@
-//! Immutable 2D broad phase. Leaves retain original IDs; callers own the
-//! exact geometric predicate and any ordering used for tie breaks.
+//! Plan geometry: upright boxes, the same boxes turned with a plot or a
+//! deck, and an immutable 2D broad phase. Leaves retain original IDs; callers
+//! own the exact geometric predicate and any ordering used for tie breaks.
 use glam::DVec2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +21,149 @@ impl Bounds {
     }
     pub fn overlaps(self, other: Self) -> bool {
         self.min.cmple(other.max).all() && self.max.cmpge(other.min).all()
+    }
+}
+
+/// A plan turned about a pivot. Local points keep world units and the
+/// pivot, so anything worked out for an upright plan holds in here as is,
+/// and an upright frame changes no bit of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Frame {
+    pivot: DVec2,
+    along: DVec2,
+}
+
+impl Frame {
+    pub const UPRIGHT: Self = Self {
+        pivot: DVec2::ZERO,
+        along: DVec2::X,
+    };
+
+    pub fn new(pivot: DVec2, along: DVec2) -> Self {
+        if along == DVec2::X {
+            return Self::UPRIGHT;
+        }
+        Self { pivot, along }
+    }
+
+    /// Turn a direction with the frame.
+    pub fn turn(self, v: DVec2) -> DVec2 {
+        self.along.rotate(v)
+    }
+
+    /// Read a direction in the frame.
+    pub fn unturn(self, v: DVec2) -> DVec2 {
+        DVec2::new(v.dot(self.along), self.along.perp_dot(v))
+    }
+
+    pub fn world(self, p: DVec2) -> DVec2 {
+        self.pivot + self.turn(p - self.pivot)
+    }
+
+    pub fn local(self, p: DVec2) -> DVec2 {
+        self.pivot + self.unturn(p - self.pivot)
+    }
+}
+
+/// The one oriented rectangle: what a plot at any angle, its setback, yard,
+/// steps and doorstep, or a deck covers on the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Rect {
+    pub frame: Frame,
+    pub local: Bounds,
+}
+
+impl From<Bounds> for Rect {
+    fn from(local: Bounds) -> Self {
+        Self {
+            frame: Frame::UPRIGHT,
+            local,
+        }
+    }
+}
+
+impl Rect {
+    /// Rounding between two frames may not turn a shared edge into a clash.
+    const TOUCH: f64 = 1e-9;
+
+    /// The ground within `half` to either side of a line.
+    pub fn strip(a: DVec2, b: DVec2, half: f64) -> Self {
+        if a.x == b.x || a.y == b.y {
+            let side = (b - a).normalize_or_zero().perp() * half;
+            let mut area = Bounds::segment(a - side, b - side);
+            let other = Bounds::segment(a + side, b + side);
+            area.min = area.min.min(other.min);
+            area.max = area.max.max(other.max);
+            return area.into();
+        }
+        Self {
+            frame: Frame::new(a, (b - a).normalize()),
+            local: Bounds {
+                min: a - DVec2::Y * half,
+                max: a + DVec2::new(a.distance(b), half),
+            },
+        }
+    }
+
+    pub fn expanded(self, margin: f64) -> Self {
+        Self {
+            local: self.local.expanded(margin),
+            ..self
+        }
+    }
+
+    pub fn corners(&self) -> [DVec2; 4] {
+        self.local.corners().map(|c| self.frame.world(c))
+    }
+
+    pub fn center(self) -> DVec2 {
+        self.frame.world(self.local.min.midpoint(self.local.max))
+    }
+
+    pub fn size(self) -> DVec2 {
+        self.local.max - self.local.min
+    }
+
+    /// The upright box around it.
+    pub fn bounds(self) -> Bounds {
+        self.seen_from(Frame::UPRIGHT)
+    }
+
+    fn seen_from(self, frame: Frame) -> Bounds {
+        if self.frame == frame {
+            return self.local;
+        }
+        let [a, b, c, d] = self.corners().map(|p| frame.local(p));
+        Bounds {
+            min: a.min(b).min(c).min(d),
+            max: a.max(b).max(c).max(d),
+        }
+    }
+
+    pub fn contains(self, p: DVec2) -> bool {
+        self.local.contains(self.frame.local(p))
+    }
+
+    pub fn cuts(&self, a: DVec2, b: DVec2) -> bool {
+        self.local.cuts(self.frame.local(a), self.frame.local(b))
+    }
+
+    /// Whether the two share any ground, an edge included.
+    pub fn overlaps(self, other: impl Into<Self>) -> bool {
+        let other = other.into();
+        self.local.overlaps(other.seen_from(self.frame))
+            && (self.frame == other.frame || other.local.overlaps(self.seen_from(other.frame)))
+    }
+
+    /// Whether they share more than an edge.
+    pub fn crowds(self, other: impl Into<Self>) -> bool {
+        let other = other.into();
+        if self.frame == other.frame {
+            return self.local.crowds(other.local);
+        }
+        let slim = self.expanded(-Self::TOUCH);
+        slim.local.crowds(other.seen_from(self.frame))
+            && other.local.crowds(slim.seen_from(other.frame))
     }
 }
 

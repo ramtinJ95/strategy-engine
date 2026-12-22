@@ -579,7 +579,7 @@ impl Lattice {
     /// None for another site, or where the window ends under it.
     pub(crate) fn seat(&self, site: &crate::Site, elevation: f32) -> Option<Seat> {
         let on_land = site.barrier.is_some()
-            && self.holds(site.parcel(0.))
+            && self.holds(site.parcel(0.).bounds())
             && (self.height(site.center) as f32 - elevation).abs() < 1e-3;
         on_land.then(|| Seat::on(site, |p| Ok(self.height(p))).ok().flatten())?
     }
@@ -728,12 +728,7 @@ impl Lattice {
             return false;
         }
         let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
-        let cast = Cast {
-            start: flat(a),
-            delta: flat(b - a),
-            half: flat(size * 0.5),
-            limit: 1.,
-        };
+        let cast = Cast::segment(flat(a), flat(b), flat(size));
         self.tiles
             .iter()
             .filter(|t| t.wet && cast.reaches(t.bounds.map(|p| p.with_y(0.))))
@@ -1183,7 +1178,7 @@ pub(crate) fn stands_clear(
     if Bench::walls_off(walls, plot, &[]) {
         return Err(format!("{id} would stand on a retaining wall"));
     }
-    if decks.iter().any(|deck| deck.covers(plot)) {
+    if decks.iter().any(|deck| deck.covers(plot.bounds())) {
         return Err(format!("{id} would stand on a bridge or stairs"));
     }
     Ok(())
@@ -1895,24 +1890,28 @@ mod tests {
                     delta: DVec3::new(-1024., -1024., 1024.),
                     half: DVec3::ZERO,
                     limit: 1.,
+                    along: glam::DVec2::X,
                 },
                 Cast {
                     start: DVec3::new(25., 0., z),
                     delta: DVec3::new(0.5, 1., 0.),
                     half: DVec3::ZERO,
                     limit: f64::INFINITY,
+                    along: glam::DVec2::X,
                 },
                 Cast {
                     start: DVec3::new(-66., 4., z),
                     delta: DVec3::X * 132.,
                     half: DVec3::new(0.5, 1., 0.5),
                     limit: 1.,
+                    along: glam::DVec2::X,
                 },
                 Cast {
                     start: DVec3::new(-60., 20., z),
                     delta: DVec3::new(60., -20., 0.),
                     half: DVec3::ZERO,
                     limit: 0.1,
+                    along: glam::DVec2::X,
                 },
             ] {
                 let expected = field

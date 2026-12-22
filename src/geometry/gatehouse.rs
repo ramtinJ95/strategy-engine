@@ -26,7 +26,7 @@ fn open(kit: &Kit) -> Model {
 pub(crate) fn leaf_sweep(kit: &Kit) -> f32 {
     let model = open(kit);
     let leaves = model.parts().find(|(part, _)| *part == Part::Door);
-    let [lo, hi] = Model::footprint(leaves.into_iter().flat_map(|(_, p)| p.map(|(s, _)| s)));
+    let [lo, hi] = Model::extent(leaves.into_iter().flat_map(|(_, p)| p.map(|(s, _)| s)));
     lo.z.abs().max(hi.z.abs()) as f32
 }
 

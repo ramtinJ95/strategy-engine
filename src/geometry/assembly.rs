@@ -249,6 +249,7 @@ fn covered(pieces: &[Piece], start: V, delta: V) -> bool {
         delta,
         half: V::ZERO,
         limit: 0.40,
+        along: glam::DVec2::X,
     };
     pieces.iter().any(|p| {
         matches!(p.part, Part::Wall | Part::Door)
@@ -426,6 +427,7 @@ fn unsupported_foot(site: &Site, pieces: &[Piece]) -> Option<String> {
                     delta: V::Y,
                     half: V::ZERO,
                     limit: p.hi.y - p.lo.y + 2. * EPS,
+                    along: glam::DVec2::X,
                 };
                 if !pieces.iter().any(|other| match other.shape {
                     Shape::Triangle(_) => {

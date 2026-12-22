@@ -273,7 +273,7 @@ impl<'a> Reads<'a> for &mut Map<'a> {
         // At most 64 owners. Test original 3D model bounds, not plot
         // centres, and preserve the resident terrain/ID tie order.
         for record in &self.index.pages {
-            if cast.reaches(record.bounds) {
+            if cast.any_way().reaches(record.bounds) {
                 let page = self.page(record)?;
                 cast.sweep_layered_sites(&page.sites, |t, hit| {
                     contacts += 1;

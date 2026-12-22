@@ -400,6 +400,10 @@ impl Frame<'_> {
 }
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// How long settling may take before what it waits for counts as lost. It
+/// returns as soon as all is ready; one unoptimised route check can take
+/// 8 seconds on a free machine, and more beside other work.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(60);
 const RATE_ERROR: &str = "STRATEGY_DRIVE_HZ must be an integer in 4..=1000";
 const SIZE_ERROR: &str =
     "STRATEGY_DRIVE_SIZE must be WxH with width 790..=2560 and height 590..=1440";
@@ -553,12 +557,15 @@ impl Driver {
         driver.paint(vec![])?;
         if driver.viewer.scene() == Some(BuiltinScene::Valley) {
             // Do not charge streaming time to the opening delivery.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let deadline = std::time::Instant::now() + SETTLE;
             while let Mode::Survey(s) = &mut driver.viewer.mode
                 && !s.ready()
             {
                 if std::time::Instant::now() >= deadline {
-                    return Err("valley did not settle within 10 seconds".into());
+                    return Err(format!(
+                        "valley did not settle within {} seconds",
+                        SETTLE.as_secs()
+                    ));
                 }
                 s.stage(deadline)?;
                 driver.paint(vec![])?;
@@ -655,12 +662,12 @@ impl Driver {
                 if let Mode::Survey(s) = &mut self.viewer.mode {
                     s.poll_valley(&self.viewer.renderer, std::time::Duration::from_secs(120));
                 }
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                let deadline = std::time::Instant::now() + SETTLE;
                 loop {
                     if let Mode::Edit(w) = &mut self.viewer.mode
                         && w.editor.valley.is_some()
                     {
-                        w.poll_valley(std::time::Duration::from_secs(10))?;
+                        w.poll_valley(SETTLE)?;
                         self.advance(1)?;
                         break;
                     }
@@ -683,7 +690,10 @@ impl Driver {
                         }
                     }
                     if std::time::Instant::now() >= deadline {
-                        return Err("survey did not settle within 10 seconds".into());
+                        return Err(format!(
+                            "survey did not settle within {} seconds",
+                            SETTLE.as_secs()
+                        ));
                     }
                 }
             }
@@ -843,6 +853,8 @@ impl Driver {
                     (name, Modifiers::CTRL)
                 } else if let Some(name) = key.strip_prefix("Cmd+") {
                     (name, Modifiers::MAC_CMD | Modifiers::COMMAND)
+                } else if let Some(name) = key.strip_prefix("Shift+") {
+                    (name, Modifiers::SHIFT)
                 } else {
                     (key.as_str(), Modifiers::NONE)
                 };
