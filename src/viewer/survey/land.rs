@@ -190,6 +190,7 @@ impl Survey {
     }
 
     pub(super) fn valley_controls(&mut self, ui: &mut Ui) {
+        self.brush = None;
         let Some(valley) = &self.valley else { return };
         let committed = self.committed();
         let panel = Panel {
@@ -206,7 +207,8 @@ impl Survey {
             locked: self.live.roads.preview.is_some(),
             centre: self.navigation.camera().target.map(f64::from),
         };
-        let (staged, command) = panel.show(ui);
+        let (staged, command, brush) = panel.show(ui);
+        self.brush = brush;
         if let Some(error) = &valley.error {
             ui.colored_label(super::GOLD, error);
         }
