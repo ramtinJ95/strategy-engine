@@ -347,11 +347,75 @@ impl Light {
         const ADAPTATION: f32 = 0.4;
         // Moonlight stays visibly night.
         const MAX_EXPOSURE: f32 = 1.35;
-        let luminance = |rgb: Vec3| rgb.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-        let elevation = self.direction.normalize_or_zero().y.max(0.);
-        let illuminance = luminance(self.ambient) + luminance(self.direct) * elevation;
+        let illuminance = luminance(self.ambient) + self.heating();
         (KEY / illuminance).powf(ADAPTATION).clamp(1., MAX_EXPOSURE)
     }
+
+    /// Luminance the direct key delivers to open level ground.
+    fn heating(self) -> f32 {
+        luminance(self.direct) * self.direction.normalize_or_zero().y.max(0.)
+    }
+
+    /// The share of the authored mist that stands in this light. Mist forms
+    /// as the direct light stops warming the ground and burns off as it
+    /// climbs: none from mid-morning to mid-afternoon, all of it at dusk.
+    pub(crate) fn mist(self) -> f32 {
+        // Full moonlight delivers about 0.15.
+        let t = ((self.heating() - 0.16) / (0.4 - 0.16)).clamp(0., 1.);
+        1. - t * t * (3. - 2. * t)
+    }
+
+    /// Linear radiance the air scatters toward a viewer looking along
+    /// `forward`: part of the sky and the direct key, and more of the key
+    /// when the view runs toward a low source. Fully hazed surfaces, land
+    /// and water alike, take this colour.
+    pub(crate) fn scatter(self, forward: Vec3) -> Vec3 {
+        // Fraction of the incoming light the air sends on.
+        const ALBEDO: f32 = 0.6;
+        // Extra share of the key toward a source on the horizon.
+        const FORWARD: f32 = 0.5;
+        let source = self.direction.normalize_or_zero();
+        let flat = |v: Vec3| Vec3::new(v.x, 0., v.z).normalize_or_zero();
+        let toward = flat(forward).dot(flat(source)).max(0.).powi(4);
+        let elevation = source.y.max(0.);
+        ALBEDO * (self.ambient + self.direct * (elevation + FORWARD * toward * (1. - elevation)))
+    }
+}
+
+fn luminance(rgb: Vec3) -> f32 {
+    rgb.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+}
+
+/// Authored air for every scene: haze over view depth and a mist layer
+/// pooled at the scene's lowest ground. Colours come from the light keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Air {
+    /// Extinction per metre of view depth behind the camera target.
+    pub haze: f32,
+    /// Extinction per metre at the lowest ground, with all the mist standing.
+    pub mist: f32,
+    /// Height in metres over which the mist thins by a factor of e.
+    pub mist_height: f32,
+}
+
+impl Air {
+    pub(crate) const VALLEY: Self = Self {
+        haze: 0.002,
+        // Keeps moonlit grass 25 luma levels above moon shadow.
+        mist: 0.025,
+        mist_height: 2.5,
+    };
+}
+
+#[test]
+fn daylight_mist_burns_off_by_mid_morning_and_returns_at_dusk() {
+    let mist = |minute| Environment::new(minute).unwrap().light().mist();
+    assert_eq!(mist(420), 1.);
+    for minute in 600..=840 {
+        assert_eq!(mist(minute), 0., "{minute}");
+    }
+    assert_eq!(mist(1080), 1.);
+    assert_eq!(mist(0), 1.);
 }
 
 #[test]

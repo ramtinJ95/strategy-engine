@@ -97,7 +97,7 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     let target = r.target(c.size);
     let mut draw = |frame: &Frame| {
         let stats = r.draw(&g, c, &target, None, frame);
-        assert_eq!(stats.dynamic_upload_bytes, 160 + 32 * frame.len() as u64);
+        assert_eq!(stats.dynamic_upload_bytes, 192 + 32 * frame.len() as u64);
         r.readback(&target.output).unwrap()
     };
     let a = draw(&empty);
