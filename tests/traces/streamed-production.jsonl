@@ -1,10 +1,12 @@
 {"op":"settle"}
+{"op":"click","label":"Scenario"}
 {"op":"click","label":"Make bread"}
+{"op":"click","label":"Scenario"}
 {"op":"settle"}
 {"op":"key","key":"P"}
 {"op":"advance","frames":48}
 {"op":"capture"}
-{"op":"drag","from":[30,108],"to":[30,108]}
+{"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
 {"op":"advance","frames":230}
 {"op":"settle"}
@@ -15,26 +17,29 @@
 {"op":"advance","frames":395}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Return to pass"}
+{"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"advance","frames":940}
 {"op":"capture"}
-{"op":"click","label":"Add 1 fuel at plot3"}
-{"op":"scroll","at":[150,300],"delta":400}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Add 1 fuel"}
+{"op":"click","label":"Scenario"}
 {"op":"advance","frames":10}
-{"op":"drag","from":[30,108],"to":[30,108]}
+{"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
 {"op":"key","key":"P"}
 {"op":"advance","frames":25}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"advance","frames":276}
+{"op":"key","key":"F4"}
 {"op":"key","key":"F7"}
 {"op":"advance","frames":2}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"F7"}
-{"op":"click","label":"Return to pass"}
+{"op":"key","key":"F4"}
+{"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"advance","frames":360}

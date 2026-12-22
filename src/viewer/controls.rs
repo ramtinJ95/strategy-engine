@@ -7,9 +7,23 @@ use crate::{Environment, Piece, Prop, Site, Trial};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Drawer {
+    Clock,
+    Map,
+    View,
+    Overlays,
+    Scenario,
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(tag = "control", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Control {
+    /// Open a live drawer, or close the current drawer with null.
+    Drawer { panel: Option<Drawer> },
+    /// Reset the streamed camera to the settlement.
+    Home {},
     /// Set the shown scene's civil minute. Each scene keeps its own clock.
     SetTime {
         #[schemars(range(min = 0, max = 1439))]
@@ -57,6 +71,12 @@ pub(super) trait Stage {
         false
     }
     fn selected(&self) -> Option<&str>;
+    fn set_drawer(&mut self, _panel: Option<Drawer>) -> Result<(), String> {
+        Err("drawers require the live valley".into())
+    }
+    fn home(&mut self) -> Result<(), String> {
+        Err("settlement view requires the live valley".into())
+    }
     fn select_road(&mut self, _id: String) -> Result<(), String> {
         Err("road selection requires the live valley".into())
     }
@@ -79,10 +99,20 @@ pub(super) trait Stage {
 pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Look>, String> {
     // Effects and the heatmap change only the picture, so an edit in
     // progress can't conflict.
-    if stage.busy() && !matches!(control, Control::Effect { .. } | Control::Heatmap { .. }) {
+    if stage.busy()
+        && !matches!(
+            control,
+            Control::Effect { .. }
+                | Control::Heatmap { .. }
+                | Control::Drawer { .. }
+                | Control::Home {}
+        )
+    {
         return Err("finish the current edit first".into());
     }
     match control {
+        Control::Drawer { panel } => stage.set_drawer(panel)?,
+        Control::Home {} => stage.home()?,
         Control::SetTime { minute } => stage.set_time(minute)?,
         Control::SelectRoad { id } => stage.select_road(id)?,
         Control::Select { id } => {
@@ -132,7 +162,7 @@ pub(super) fn run(stage: &mut dyn Stage, control: Control) -> Option<Look> {
 
 /// View-control keys, read once per frame for whichever stage is shown.
 pub(super) fn keys(ui: &Ui, stage: &mut dyn Stage) {
-    if ui.input(|i| super::pressed_once(i, egui::Key::L)) && !stage.busy() {
+    if ui.input(|i| super::hud::ROOF.hit(i)) && !stage.busy() {
         let toggle = toggle_roof(stage);
         run(stage, toggle);
         ui.ctx().request_repaint();
@@ -158,14 +188,13 @@ pub(super) fn roof_button(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Co
         return None;
     }
     let lifted = stage.cutaway() == Some(id);
-    let label = if lifted {
-        "Lower roof   L"
-    } else {
-        "Lift roof   L"
-    };
-    ui.button(label).clicked().then(|| Control::Cutaway {
-        id: (!lifted).then(|| id.to_owned()),
-    })
+    let label = super::hud::ROOF.label(if lifted { "Lower roof" } else { "Lift roof" });
+    ui.button(&label)
+        .on_hover_text(label)
+        .clicked()
+        .then(|| Control::Cutaway {
+            id: (!lifted).then(|| id.to_owned()),
+        })
 }
 
 /// Choose the land field laid on the ground, or none.
@@ -230,10 +259,6 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
     let mut rows = vec![
         ("Kind", kind(site).to_owned()),
         (
-            "Centre",
-            format!("{:.1}, {:.1} m", site.center.x, site.center.y),
-        ),
-        (
             "Size",
             format!("{:.1} × {:.1} m", site.body().size.x, site.body().size.y),
         ),
@@ -250,7 +275,7 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
             .map(|w| format!("{:?}", crate::Side::facing(w.side().normal(door))))
             .collect();
         let overall = format!("{:.1} × {:.1} m overall", site.size.x, site.size.y);
-        rows.insert(3, ("Wings", format!("{}  ·  {overall}", walls.join(", "))));
+        rows.insert(2, ("Wings", format!("{}  ·  {overall}", walls.join(", "))));
     }
     if let Some(Trial::Traffic(t)) = stage.trial()
         && let Some(board) = &t.supply
@@ -265,7 +290,7 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
             rows.push(("Stock", stock.join(" · ")));
         }
         for job in board.production.iter().filter(|j| j.process.site == id) {
-            rows.push(("Makes", super::playback::station_state(job, board, t.tick)));
+            rows.push(("Makes", super::playback::station_state(job, board)));
         }
     }
     egui::Grid::new("inspector")

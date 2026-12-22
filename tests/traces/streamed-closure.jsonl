@@ -1,7 +1,8 @@
 {"op":"settle"}
 {"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":80}
-{"op":"click","label":"Gates"}
+{"op":"click","label":"View  F8"}
 {"op":"click","label":"Close gate 1"}
+{"op":"click","label":"View  F8"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
@@ -14,6 +15,8 @@
 {"op":"settle"}
 {"op":"world_pointer","at":[125,7],"action":"click"}
 {"op":"settle"}
+{"op":"click_map","at":[135,-31]}
+{"op":"settle"}
 {"op":"world_pointer","at":[125,-45],"action":"click"}
 {"op":"settle"}
 {"op":"world_pointer","at":[136,-45],"action":"click"}
@@ -24,8 +27,9 @@
 {"op":"settle"}
 {"op":"key","key":"Enter"}
 {"op":"settle"}
-{"op":"click","label":"Gates"}
+{"op":"click","label":"View  F8"}
 {"op":"click","label":"Close gate 1"}
+{"op":"click","label":"View  F8"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
@@ -33,17 +37,18 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
-{"op":"click","label":"Return to pass"}
+{"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
-{"op":"click","label":"Gates"}
+{"op":"click","label":"View  F8"}
 {"op":"click","label":"Open gate 1"}
+{"op":"click","label":"View  F8"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
-{"op":"click","label":"Return to pass"}
+{"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"wait_for","until":{"state":"returning_on","agents":[0,1],"road":"pass"},"max_frames":800}
 {"op":"settle"}
@@ -51,7 +56,9 @@
 {"op":"wait_for","until":{"state":"shortage"},"max_frames":1900}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Add 1 fuel at plot3"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Add 1 fuel"}
+{"op":"click","label":"Scenario"}
 {"op":"key","key":"P"}
 {"op":"wait_for","until":{"state":"complete"},"max_frames":1300}
 {"op":"settle"}

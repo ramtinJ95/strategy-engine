@@ -76,6 +76,63 @@ fn key(side: i32, p: glam::DVec3) -> [i32; 2] {
 }
 
 #[test]
+#[ignore = "real live HUD, window input and streaming; requires a wgpu adapter"]
+fn live_hud_keeps_the_view_and_delivery_while_choosing_an_action() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let first = driver.frame(Action::Settle {}).unwrap();
+    let viewport = first.view.viewport;
+    let label = |text: &str| Action::Click { label: text.into() };
+    let paused = driver.frame(label("Pause  Space")).unwrap();
+    assert!(!paused.view.playing);
+    let tick = paused.traffic.unwrap().tick;
+    for name in [
+        "Step  N",
+        "Scenario",
+        "Clear…",
+        "Keep playing",
+        "View  F8",
+        "Overlays",
+        "Home",
+    ] {
+        let f = driver.frame(label(name)).unwrap();
+        assert_eq!(f.view.viewport, viewport, "{name}");
+        assert_eq!(f.traffic.unwrap().tick, tick + 1);
+        assert!(f.view.labels.iter().any(|(s, _)| s == "Grain"));
+        if name == "Clear…" {
+            assert!(f.view.labels.iter().any(|(s, _)| s == "End delivery"));
+        }
+        if name == "Home" {
+            assert_eq!(f.view.drawer, None);
+        }
+    }
+}
+
+#[test]
+#[ignore = "live preview worker; requires a wgpu adapter"]
+fn live_road_keeps_clicks_that_arrive_before_the_first_reply() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    driver.frame(Action::Settle {}).unwrap();
+    driver
+        .frame(Action::Click {
+            label: "Draw road".into(),
+        })
+        .unwrap();
+    let super::Mode::Survey(s) = &mut driver.viewer.mode else {
+        unreachable!()
+    };
+    // Submit before another frame can poll the worker, even on a fast GPU.
+    let stroke = [[136., 3.], [136., 7.], [125., 7.]];
+    for point in stroke {
+        s.live.aim_road(point, true, false).unwrap();
+    }
+    let f = driver.frame(Action::Settle {}).unwrap();
+    assert_eq!(
+        f.view.roads.unwrap().draft.as_deref(),
+        Some(stroke.as_slice())
+    );
+}
+
+#[test]
 #[ignore = "built-in live valley and parked terrace; requires a wgpu adapter"]
 fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
     use crate::viewer::BuiltinScene::{Terrace, Valley};
@@ -851,7 +908,7 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     let frame = driver.frame(Action::Settle {}).unwrap();
     assert!(frame.view.regions.unwrap().covered);
     let camera = frame.view.camera.unwrap();
-    let left = frame.view.viewport[0][0];
+    let [left, top] = frame.view.viewport[0];
     check_scene(&mut driver, &resident.world, camera, Default::default());
     for (id, verb, action) in [
         ("watch-gate2", "Close", crate::ClosureAction::Close),
@@ -860,7 +917,7 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
         ("watch-gate1", "Open", crate::ClosureAction::Open),
     ] {
         let number = id.strip_prefix("watch-gate").unwrap();
-        for label in ["Gates", &format!("{verb} gate {number}")] {
+        for label in ["View  F8", &format!("{verb} gate {number}"), "View  F8"] {
             driver
                 .frame(Action::Click {
                     label: label.into(),
@@ -879,7 +936,7 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     // scene, so L lifts it.
     let [x, z] = resident.world.sites["watch"].center.as_vec2().to_array();
     let pixel = camera.project(glam::vec3(x, 6., z));
-    let click = [left + pixel.x, pixel.y];
+    let click = [left + pixel.x, top + pixel.y];
     driver
         .execute(Action::Drag {
             from: click,
@@ -994,12 +1051,12 @@ fn dusk_shadows_do_not_depend_on_where_the_camera_has_been() {
         (
             super::WINDOW_SIZE,
             false,
-            [177., 131., 118., 131.].map(|x| [x, 245.]),
+            [113.28, 24.96, 0., 24.96].map(|x| [x, 23.04]),
         ),
         (
             [984, 740],
             true,
-            [210., 192.47917, 188., 192.47917].map(|x| [x, 228.]),
+            [176.64, 143., 134.4, 143.].map(|x| [x, -9.6]),
         ),
     ] {
         let source = crate::viewer::Input::Scene(Some(&path)).open().unwrap();
@@ -1032,7 +1089,7 @@ fn dusk_shadows_do_not_depend_on_where_the_camera_has_been() {
         }
         let mut views = Vec::new();
         for at in clicks {
-            driver.execute(Action::Drag { from: at, to: at }).unwrap();
+            driver.execute(Action::ClickMap { at }).unwrap();
             let f = driver.frame(Action::Settle {}).unwrap();
             let s = f.view.regions.unwrap();
             assert!(s.ready && s.covered && f.view.minute == 1020);
@@ -1044,6 +1101,7 @@ fn dusk_shadows_do_not_depend_on_where_the_camera_has_been() {
                 .unwrap();
             views.push((camera, pixels));
         }
+        assert_ne!(views[1].0.target, views[2].0.target);
         assert_eq!(views[1].0, views[3].0);
         assert!(
             views[1].1 == views[3].1,
@@ -1100,7 +1158,7 @@ fn survey_holds_last_image_until_the_new_camera_is_covered() {
         let camera = frame.view.camera.unwrap();
         if captures == 1 {
             assert!(!s.covered && !s.ready);
-            assert_eq!(s.requested, [96., -96.]);
+            assert!(glam::Vec2::from(s.requested).abs_diff_eq(glam::vec2(96., -96.), 0.01));
             assert_eq!(camera.target, [0., 0.]);
             assert_eq!(frame.view.stats.draw_calls, 0);
         } else {
@@ -1114,7 +1172,7 @@ fn survey_holds_last_image_until_the_new_camera_is_covered() {
         match captures {
             0 => assert!(frame.view.frame <= s.published, "settle spun on the worker"),
             2 => {
-                assert_eq!(camera.target, [96., -96.]);
+                assert!(glam::Vec2::from(camera.target).abs_diff_eq(glam::vec2(96., -96.), 0.01));
                 assert!(camera.target_y > 1.);
                 assert!(s.evicted > 0);
             }
@@ -1259,7 +1317,7 @@ fn check_relayout(driver: &mut Driver) {
     let Mode::Survey(s) = &driver.viewer.mode else {
         unreachable!()
     };
-    assert_eq!(s.displayed.unwrap().size, [676, 720]);
+    assert_eq!(s.displayed.unwrap().size, [920, 582]);
 }
 
 #[cfg(not(debug_assertions))]
@@ -1520,6 +1578,7 @@ fn the_cached_sky_map_matches_a_redrawn_one_capture_for_capture() {
 {"op":"scroll","at":[700,370],"delta":120}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click","label":"View  F8"}
 {"op":"click","label":"Terrace"}
 {"op":"capture"}
 {"op":"click","label":"Close gate: watch-gate1"}

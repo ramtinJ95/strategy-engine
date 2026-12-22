@@ -22,6 +22,10 @@ fn replay(path: &Path, capture: bool, record: bool) -> Vec<u8> {
         Driver::with_renderer(source, 60, renderer, Probes::Disabled, super::WINDOW_SIZE).unwrap()
     };
     d.execute(Action::Settle {}).unwrap();
+    d.execute(Action::Click {
+        label: "Map".into(),
+    })
+    .unwrap();
     if record {
         d.execute(Action::ProfileStart {}).unwrap();
     }
@@ -31,13 +35,13 @@ fn replay(path: &Path, capture: bool, record: bool) -> Vec<u8> {
         serde_json::to_writer(&mut bytes, &f).unwrap();
         serde_json::to_writer(&mut bytes, &f.compact()).unwrap();
     };
-    let jump = |p| Action::Drag { from: p, to: p };
+    let jump = |at| Action::ClickMap { at };
     // Warm seam at x = ±1.92 m, then opposite far corners. A click
     // paints press, release (request), and layout, with no display tick.
-    frame(&mut d, jump([117., 233.]));
-    frame(&mut d, jump([119., 233.]));
-    let right = [206., 145.];
-    let left = [30., 321.];
+    frame(&mut d, jump([-1.92, 0.]));
+    frame(&mut d, jump([1.92, 0.]));
+    let right = [168.96, -168.96];
+    let left = [-168.96, 168.96];
     frame(&mut d, jump(right));
     frame(&mut d, Action::Advance { frames: 1 });
     if capture {
@@ -62,9 +66,9 @@ fn replay(path: &Path, capture: bool, record: bool) -> Vec<u8> {
         publish(&mut d);
         frame(&mut d, Action::Advance { frames: 1 });
     }
-    // At x = 161.28, column 5 ends 65.28 m away: inside prefetch,
+    // At x = 157, column 5 ends 61 m away: inside prefetch,
     // outside coverage. Hold back both pages but not the image.
-    frame(&mut d, jump([202., 145.]));
+    frame(&mut d, jump([157., -168.96]));
     let report = json!(d.execute(Action::ProfileRead { after: 0 }).unwrap());
     let samples = report["samples"].as_array().unwrap();
     if record {

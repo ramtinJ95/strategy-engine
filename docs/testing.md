@@ -18,7 +18,12 @@ bin=target/debug/strategy-engine
 ```
 
 This launches **Live valley** with region streaming and the bread delivery
-already running. **Terrace** parks the valley and opens the market road.
+already running. The top strip shows storage, light presets, Pause (Space),
+Step (N), Map and Home. Choose a tool in the bottom dock, or open
+**Overlays**, **View** (F8) or **Scenario**. These panels leave the camera
+and scene viewport in place. **F4** reveals the region grid, timings,
+delivery ledger and valley inputs. **View → Terrace** parks the valley and
+opens the market road.
 Drag a building, rotate it with **R** or cancel a drag with **Esc**.
 Choose **Live valley** to resume at the same tick, not to catch up elapsed
 time. Pan with **WASD**, orbit with **Q/E**, scroll to zoom and press **Home**
@@ -76,7 +81,7 @@ controls. Both scenes run them through the same handler, and
 from `--drive`. Focus centres the shown scene's own camera on the site; the
 reply's `camera.target` shows where it went. In the valley, click any site
 to select it. Open **Details** on its card for the same fields as the Terrace: kind,
-centre, size, door, the stock held there and what its station is making.
+size, door, the stock held there and what its station is making.
 Each scene keeps its own clock and lifted roof while the other is shown; the
 reply's `minute` is the shown scene's.
 
@@ -102,8 +107,8 @@ The trace clicks the overview on the western ridge and never brings the
 camera back until the order is done. Regions around the pass are evicted;
 the carriers' and the working bakery's regions stay pinned, so grain, flour
 and bread keep moving across the seam and the clock never pauses for
-streaming. When the bakery runs out of fuel, **Add 1 fuel at plot3** and
-**P** resume it from the same distant view.
+streaming. When the bakery runs out of fuel, **Orders → Add 1 fuel** and
+**Space** resume it from the same distant view.
 
 The native viewer bakes the bundled `scenes/river.jsonl` with navigation.
 Only the immutable package is cached, never session edits. Its directory
@@ -133,7 +138,7 @@ Both `--viewer` and `--drive` take an optional startup file:
 ## Drive the viewer without a window
 
 Use `--drive` for **what a player does and sees**. It sends input through
-egui and renders the whole viewer, sidebar included, without taking desktop
+egui and renders the whole viewer, controls included, without taking desktop
 focus. It needs the default build and a wgpu adapter. For **world rules**
 use a [session](#run-a-session) instead. These are different input protocols.
 
@@ -171,7 +176,9 @@ after its effect lands, so captions and controls match the world.
 | `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider or number field with this name. It clamps to the control's current range, so `0` or `100` picks an end. |
 | `{"op":"key","key":"P"}` | Tap a key. Add e.g. `"hold":30` for a sustained pan or orbit. |
 | `{"op":"world_pointer","id":"plot3","action":"click"}` | On a survey, project a loaded site (or the latest vacancy) into the viewport. Optional `at` is an X,Z offset in metres, or an absolute ground point without `id`. Uses the same events as `pointer`, so a covered site can still be missed. |
-| `{"op":"click_map","at":[-150,-150]}` | Click the survey overview at a world location in metres. |
+| `{"op":"control","control":"drawer","panel":"scenario"}` | Open a streamed panel (`clock`, `map`, `scenario`, `overlays` or `view`). Pass null to close it. Check `drawer` in the reply. |
+| `{"op":"control","control":"home"}` | Return to the starting view and close the open drawer. |
+| `{"op":"click_map","at":[-150,-150]}` | Click the survey overview at a world location in metres. If hidden, the driver clicks **Map** before and after the jump. |
 | `{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}` | Run ordinary display frames until the carrier reaches a loaded door. Also accepts `carrying` (units), `across_seam` (two agents), `returning_on` (agents and road), `shortage`, or `complete`. Fails if paused or the deadline (1–3,600 frames) expires. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels: the scene, or text that isn't a control. Equal endpoints click. |
 | `{"op":"scroll","at":[680,325],"delta":180}` | Zoom over the scene or scroll the inspector. |
@@ -386,7 +393,7 @@ follows the held preview. `{"op":"control","control":"heatmap","field":…}`
 chooses `slope`, `rain` (the plan's mm/day as painted), `soak` (the
 drainage graph's per-cell mm/day as painted, resident only), `discharge` or
 `depth`, or null for none, in either scene and while an edit is held; the
-sidebar's **Heatmap** row is the same control.
+resident **Heatmap** row and the valley’s **Overlays** use the same control.
 
 The panel's **Paint** section paints a local multiplier on one land input, **Rain**
 (the plan's mm/day before soil soaks any) or **Soil soak** (what the soil
@@ -422,7 +429,7 @@ jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.js
 "$bin" --viewer target/plan.json  # seed 74, 13 m peak, 25 mm/day runoff, 1600 L/s
 ```
 
-The streamed **Live valley** has the same **VALLEY** panel. New land is
+In **Live valley**, open **F4** to find the valley inputs. New land is
 baked from the package source (the recipe, then a `terrain` line, then its
 road lines) off the frame thread, into a private temporary directory. The
 package's saved door angles and prop overrides, then each edit the session
@@ -505,7 +512,7 @@ dir=$(mktemp -d)
 jq -c 'select(.png_base64) | [.camera.target,.regions.requested,.regions.covered]' target/survey.jsonl
 ```
 
-Click the overview to jump, or replay the [survey](../tests/traces/survey.jsonl).
+Open **Map** and click to jump, or replay the [survey](../tests/traces/survey.jsonl).
 The old view can remain on screen while the requested regions load. Check
 the capture **after** `settle` as well as the transition.
 
@@ -535,13 +542,13 @@ head -3 tests/traces/regions.jsonl | "$bin" --regions "$dir/map.sqlite" |
 ### Play a streamed delivery
 
 Bake [river](../scenes/river.jsonl) with navigation. The viewer detects
-it automatically. Choose **Store** and **Mill** or leave `plot1` to `plot2`
-selected. **Deliver 2 grain** checks both routes against the package and
+it automatically. Open **Scenario**. Choose a source and first stop or keep
+the defaults (Store to Watermill). **Deliver 2 grain** checks both routes against the package and
 its saved edits, then opens paused. Press **P** to play or pause and **N**
-to step. Click the overview to leave the pass; gold outlines show the
-carriers' current and upcoming regions. **Return to pass** brings the
-camera back without restarting work. **Clear** discards the trial and
-its stock. The viewer doesn't write gameplay back to the package.
+to step. Click the overview to leave the pass; **F4** outlines the carriers'
+current and upcoming regions in gold. **Home** brings the camera back
+without restarting work. **Scenario → Clear… → End delivery** discards
+the trial and its stock. The viewer doesn't write gameplay back to the package.
 
 ```sh
 dir=$(mktemp -d)
@@ -561,11 +568,11 @@ the two carriers straddle the seam while the camera is on a ridge.
 Check `regions.pins` against `regions.resident`, then watch both carriers
 deliver and return empty. This is a dry road, not a river crossing.
 
-With three connected buildings, choose **Make bread** on the same package.
+With three connected buildings, choose **Scenario → Make bread**.
 The [production plan](../scenes/production.jsonl) now uses the selected
 store, mill and bakery (by default `plot1`, `plot2` and `plot3`). Press **P**.
-Six carriers move grain, flour and bread. Press **F7** to see who has each
-load. When the bakery runs out of fuel, click **Add 1 fuel at plot3** and
+Six carriers move grain, flour and bread. Open **F4** and press **F7** to see who
+has each load. At a shortage click **Orders → Add 1 fuel** and
 press **P** again.
 
 Run the [bread trace](../tests/traces/streamed-production.jsonl) at 10 display
@@ -588,7 +595,7 @@ jq -se 'all(.[]; .editor_error == null) and
 
 Pick **House** and try the grass beyond either end of the starting street.
 No vacancy is needed. The fitted shell follows the pointer while a worker
-checks access. The delivery holds at its current tick.
+checks access. Only applying the edit holds the delivery.
 Mint means the edit fits. The outer line marks the setback; gold ground
 marks a canopy or wheel. The arrow shows the path to the door; the dark strip
 is the loaded approach. A red ghost explains the refusal beside the building.
@@ -630,8 +637,8 @@ Send the inner command to commit, or discard the reply to cancel.
 
 ### Undo a layout change
 
-Use the toast's **Undo** for six seconds after an edit, or **Ctrl+Z** even
-after it fades. The last 16 accepted site, road and gate changes are
+Use the toast's **Undo** for six seconds after an edit, or **View → Undo layout**,
+**Cmd+Z** on macOS or **Ctrl+Z** even after it fades. The last 16 accepted site, road and gate changes are
 reversible in order. Undo restores the layout, not a save of the delivery:
 the clock, stock and loads stay current. If a door is busy or a carrier
 would be stranded, finish the delivery and retry. A building still assigned
@@ -737,14 +744,15 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-
 
 ### Close the gate during a streamed delivery
 
-Open **Live valley** without a file. **Gates → Close gate 1**
+Open **Live valley** without a file. **View → Close gate 1**
 refuses while the gate is the only way through. Pause with **P**, zoom out
 and choose **Draw road**. Click graded, dry
 ground to lay out a new centreline. Click anywhere on the pavement to snap
 to its centreline, or near a path junction to snap to it. An isolated road
 can be extended later, but it cannot take a door off its existing network,
 even before dispatch. The line follows the pointer. A blocked point shows a
-cross and a reason; clicking it adds nothing. **Backspace** or **Ctrl+Z**
+cross and a reason; clicking it adds nothing. Fast clicks are checked in order;
+a refusal stops the queued stroke with a notice. **Backspace** or **Ctrl+Z**
 removes the last point while drawing. **Esc** discards the draft. Double-click
 the last point or press **Enter** to build the confirmed points, excluding
 any unclicked hover. The viewer names new roads `road1`, `road2`,
@@ -756,7 +764,7 @@ In `--regions --navigation`, `preview_road` takes `id` and `points` like
 `road`, starting with one point. See `refusal` before extending it.
 The delivery runs while aiming. Only applying a change holds the tick; the
 camera stays interactive. If an edit
-would strand a load, the old layout and routes stay in effect. **Clear**
+would strand a load, the old layout and routes stay in effect. **End delivery**
 keeps road edits for the next delivery, not for the next session.
 
 The [closure trace](../tests/traces/streamed-closure.jsonl) draws a bypass

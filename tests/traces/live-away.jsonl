@@ -1,6 +1,6 @@
 {"op":"settle"}
 {"op":"capture"}
-{"op":"drag","from":[30,185],"to":[30,185]}
+{"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"advance","frames":100}
@@ -42,9 +42,10 @@
 {"op":"advance","frames":100}
 {"op":"observe"}
 {"op":"capture"}
-{"op":"scroll","at":[150,600],"delta":-400}
 {"op":"advance","frames":10}
-{"op":"click","label":"Add 1 fuel at plot3"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Add 1 fuel"}
+{"op":"click","label":"Scenario"}
 {"op":"key","key":"P"}
 {"op":"advance","frames":35}
 {"op":"observe"}
@@ -63,8 +64,7 @@
 {"op":"advance","frames":100}
 {"op":"observe"}
 {"op":"capture"}
-{"op":"scroll","at":[150,300],"delta":400}
 {"op":"advance","frames":10}
-{"op":"click","label":"Return to pass"}
+{"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"capture"}
