@@ -158,9 +158,10 @@ fn swing((door, start): (DVec2, DVec2)) -> Bounds {
 }
 
 /// The parts a building raises outside its own walls, up to the height of
-/// the tallest prop: a landing, canopy posts, a wheel. Door leaves are
-/// left to [`swing`].
-fn low_parts(site: &PlacedSite, floor: f32) -> Vec<Bounds> {
+/// the tallest prop: a landing, canopy posts, a wheel, low eaves. Each
+/// keeps its height above the floor, so that only taller props avoid it.
+/// Door leaves are left to [`swing`].
+fn low_parts(site: &PlacedSite, floor: f32) -> Vec<(Bounds, f64)> {
     let floor = f64::from(floor);
     let top = floor
         + DRESSING
@@ -171,9 +172,12 @@ fn low_parts(site: &PlacedSite, floor: f32) -> Vec<Bounds> {
     (site.model)
         .outside(site.parcel(GAP), &[crate::Part::Door])
         .filter(|[lo, hi]| lo.y < top && hi.y > floor + LIFT)
-        .map(|[lo, hi]| Bounds {
-            min: lo.xz(),
-            max: hi.xz(),
+        .map(|[lo, hi]| {
+            let plan = Bounds {
+                min: lo.xz(),
+                max: hi.xz(),
+            };
+            (plan, lo.y - floor)
         })
         .collect()
 }
@@ -232,7 +236,7 @@ pub(crate) fn yard(
                 };
                 let mut rects = Vec::with_capacity(items.len());
                 for item in &items {
-                    let [w, _, d] = item.size.map(f64::from);
+                    let [w, h, d] = item.size.map(f64::from);
                     let centre = wall + along * (s + w * 0.5) + normal * (GAP + d * 0.5);
                     let half = (along * w * 0.5 + normal * d * 0.5).abs();
                     let rect = Bounds {
@@ -242,7 +246,7 @@ pub(crate) fn yard(
                     let inside = rect.min.cmpge(band.min).all() && rect.max.cmple(band.max).all();
                     if !inside
                         || rect.overlaps(own)
-                        || parts.iter().any(|p| p.overlaps(rect))
+                        || parts.iter().any(|(p, low)| *low < h && p.overlaps(rect))
                         || taken.iter().any(|t| t.overlaps(rect))
                         || !clear.clears(id, rect)
                     {
@@ -320,7 +324,7 @@ pub(crate) fn yard_key(
     world: &crate::World,
     id: &str,
     site: &PlacedSite,
-) -> Option<(Archetype, u32, Vec<Bounds>)> {
+) -> Option<(Archetype, u32, Vec<(Bounds, f64)>)> {
     site.door?;
     let floor = floor(world, site)?;
     let archetype = site.construction.map_or(Archetype::House, |c| c.archetype);

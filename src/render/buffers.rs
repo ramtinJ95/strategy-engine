@@ -356,7 +356,7 @@ struct Plot {
     max: DVec2,
     door: Option<Side>,
     disconnected: bool,
-    yard: Option<(crate::Archetype, u32, Vec<crate::spatial::Bounds>)>,
+    yard: Option<(crate::Archetype, u32, Vec<(crate::spatial::Bounds, f64)>)>,
 }
 
 struct Ribbons {

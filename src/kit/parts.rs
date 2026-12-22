@@ -89,6 +89,10 @@ struct Drum {
     rings: Vec<[f32; 3]>,
     /// Close the bottom and top rings.
     caps: bool,
+    /// Turn every ring by this fraction of a segment: a half turn sets a
+    /// four-sided drum square to its frame, as a hipped roof.
+    #[serde(default)]
+    turn: f32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -323,7 +327,7 @@ impl Drum {
         }
         let n = f32::from(self.segments);
         let at = |[y, r, o]: [f32; 3], k: u8| {
-            let (sin, cos) = (TAU * f32::from(k) / n).sin_cos();
+            let (sin, cos) = (TAU * (f32::from(k) + self.turn) / n).sin_cos();
             Corner {
                 anchor: Vec3::new(cos * r, y, sin * r),
                 offset: Vec3::new(cos * o, 0., sin * o),
