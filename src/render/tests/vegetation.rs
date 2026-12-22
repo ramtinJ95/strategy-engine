@@ -18,9 +18,9 @@ fn tree_edits_leave_the_village_background_intact() {
         (s.draw_calls, r.readback(&target.output).unwrap())
     };
     let original = frame(&mut r, &g);
-    // One background, one extra slice at the hidden roof and two
-    // species. Nothing from the background belongs to a tree edit.
-    assert_eq!(original.0, 7);
+    // One background, one extra slice at the hidden roof, two species
+    // and the kit parts. Nothing from the background belongs to a tree edit.
+    assert_eq!(original.0, 9);
     for id in ["tree6", "mill", "outpost", "remove"] {
         match id {
             "remove" => {

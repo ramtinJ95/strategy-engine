@@ -33,12 +33,27 @@ fn emission_only_replaces_existing_finish_bytes() {
         let plain = Mesh::sites(&mut [(id, site)]);
         let lit = Mesh::default().with_sites::<false>(&mut [(id, site)], Some(lamps));
         assert_eq!(plain.indices, lit.indices);
-        let count = plain
-            .vertices
+        // A lit pane in a part placement lights its instance's glazing
+        // slot: the finish byte of the pose paint.
+        let placed = |m: &Mesh| -> Vec<u8> {
+            m.blocks
+                .placed
+                .iter()
+                .map(|(_, p)| bytemuck::bytes_of(p)[15])
+                .collect()
+        };
+        let lit_panes = placed(&plain)
             .iter()
-            .zip(lit.vertices)
-            .filter(|(a, b)| a.paint[3] != b.paint[3])
+            .zip(placed(&lit))
+            .filter(|(a, b)| **a != *b)
             .count();
+        let count = 8 * lit_panes
+            + plain
+                .vertices
+                .iter()
+                .zip(lit.vertices)
+                .filter(|(a, b)| a.paint[3] != b.paint[3])
+                .count();
         let panes = if site.door.is_some() { 2 } else { 0 };
         let cap = usize::from(site.landmark == Some(crate::Landmark::Lantern));
         assert_eq!(count, 8 * (panes + cap), "{id}");
