@@ -261,8 +261,9 @@ fn address(
     let [r, g, b, _] = rgba.as_chunks::<4>().0[i];
     // The test surfaces face the sky and have no shadow casters.
     let sun = normal.dot(camera::SUN.normalize()).max(0.);
-    let light =
-        Vec3::new(0.44, 0.49, 0.60) * (0.84 + 0.16 * normal.y) + Vec3::new(0.93, 0.79, 0.54) * sun;
+    let [sky, key] = [Vec3::new(0.44, 0.49, 0.60), Vec3::new(0.93, 0.79, 0.54)];
+    let ground = Vec3::new(0.21, 0.17, 0.11) * (sky + key * camera::SUN.normalize().y);
+    let light = sky * (0.84 + 0.16 * normal.y) + key * sun + ground * (0.5 - 0.5 * normal.y);
     let decode = |byte: u8, illumination: f32| {
         (f32::from(byte) + 14.025) / illumination.powf(1. / 2.4) - 14.025
     };
