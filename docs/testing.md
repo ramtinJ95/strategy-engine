@@ -385,6 +385,8 @@ without requiring an intermediate river to fit:
 {"op":"terrain","relief":{"seed":73,"side":384,"peak":12,"half_pass":10},"hydrology":{"runoff_mm_day":25,"spillway":{"id":1,"at":[48,-40],"release_lps":1600}}}
 ```
 
+An optional `"bench"`, as in a `map` plan, cuts level parcels into that land.
+
 In `--drive`, `{"op":"stage_valley","seed":73,"peak":12,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
 sets the same draft as the sidebar. Omit a field to keep its draft value.
 Click **Preview valley**, then `settle` and check `editor_error`, `valley.phase`

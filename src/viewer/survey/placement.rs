@@ -283,7 +283,6 @@ impl Survey {
 
     pub(super) fn card_title(&mut self, ui: &mut Ui, title: String) {
         ui.horizontal(|ui| {
-            ui.heading(egui::RichText::new(title).color(egui::Color32::WHITE));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button(CANCEL.label("Dismiss"))
@@ -292,6 +291,11 @@ impl Survey {
                 {
                     self.control(Control::Select { id: None });
                 }
+                // The title has the rest of the row, over two lines if long.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let title = egui::RichText::new(title).heading();
+                    ui.add(egui::Label::new(title.color(egui::Color32::WHITE)).wrap());
+                });
             });
         });
     }

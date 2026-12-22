@@ -1613,8 +1613,18 @@ impl Cache {
         if recipe.crossing.is_some() && self.land.is_some_and(|(r, _)| r.seed != relief.seed) {
             recipe.seed = relief.seed;
         }
+        // The level parcels cut into the old land are cut into the new.
+        let bench = match scene.first() {
+            Some(&crate::Command::Terrain { bench, .. }) => bench,
+            _ => None,
+        };
         scene.retain(|layer| !matches!(layer, crate::Command::Terrain { .. }));
-        scene.insert(0, crate::Command::Terrain { relief, hydrology });
+        let land = crate::Command::Terrain {
+            relief,
+            hydrology,
+            bench,
+        };
+        scene.insert(0, land);
         Ok(move || Land::bake(recipe, &scene, true))
     }
 

@@ -8,13 +8,13 @@ pub use calm_reach::{CalmReach, GradeContact};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 pub use hydrology::{Hydrology, PAINTABLE, Paint, Spillway, Stroke, WaterInput};
 pub(crate) use hydrology::{River, Sample};
-#[cfg(feature = "viewer")]
-pub(crate) use relief::crossing_kits;
 pub(crate) use relief::{
     Arch, BENT_CAP, BENT_FOOT, Deck, Decks, Field, Form, Ground, Lattice, Mover, Steps,
     paint_ribbon,
 };
 pub use relief::{Bench, DeckPlan, Earthwork, Fill, Incline, Masonry, Relief, Step};
+#[cfg(feature = "viewer")]
+pub(crate) use relief::{CART_GRADE, crossing_kits};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use span::{Bank, Crossing, GROUND, NorthSouthBank, Span, SpanOrientation};

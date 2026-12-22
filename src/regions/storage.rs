@@ -214,6 +214,9 @@ fn source_roads(
 ) -> Result<Vec<String>> {
     use crate::generate::{BRIDGE, PASS};
     let mut ids = vec![PASS.to_owned()];
+    // A riverside street lays its own roads on its bench. One cut by a land
+    // line comes without any.
+    let bench = bench.filter(|_| recipe.siting == crate::Siting::Riverside);
     if bench.is_some_and(|b| b.incline.is_some()) {
         ids.push(crate::generate::RAMP.to_owned());
     }
@@ -317,6 +320,11 @@ pub(super) fn scene_world(
                         "a bake scene keeps its recipe's side: terrain for a river, relief for dry land"
                             .into(),
                     );
+                }
+                if recipe.siting == crate::Siting::Riverside
+                    && matches!(line, crate::Command::Terrain { bench: Some(_), .. })
+                {
+                    return Err("a riverside recipe grades its own bench".into());
                 }
                 session
                     .execute(line.clone())
@@ -729,7 +737,9 @@ impl Store {
         let road_ids = source_roads(&db, recipe, bench, &roads)?;
         let scene = source_scene(&db)?;
         let land = match scene.first() {
-            Some(&crate::Command::Terrain { relief, hydrology }) => Some((relief, hydrology)),
+            Some(&crate::Command::Terrain {
+                relief, hydrology, ..
+            }) => Some((relief, hydrology)),
             _ if Recipe::bake_only(recipe.side) => None,
             _ => recipe.hydrology.map(|h| (recipe.highland_relief(), h)),
         };

@@ -1332,21 +1332,26 @@ impl Viewer {
         if self.surface_moves() && ui.input(|i| i.focused) {
             ui.ctx().request_repaint();
         }
-        if matches!(&self.mode, Mode::Survey(s) if s.displayed.is_none()) {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Loading nearby regions…",
-                egui::FontId::proportional(hud::BODY),
-                GOLD,
-            );
-        } else if let Some((_, id)) = &self.surface {
+        // Until a scene has drawn, the picture of the one just left stays up.
+        if let Some((_, id)) = &self.surface {
             ui.painter().image(
                 *id,
                 rect,
                 Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
                 Color32::WHITE,
             );
+        }
+        if matches!(&self.mode, Mode::Survey(s) if s.displayed.is_none()) {
+            let text = match self.scene() {
+                Some(scene) => format!("Opening {}…", scene.label()),
+                None => "Opening…".into(),
+            };
+            let font = egui::FontId::proportional(hud::BODY);
+            let text = ui.painter().layout_no_wrap(text, font, GOLD);
+            let plate = Rect::from_center_size(rect.center(), text.size() + egui::vec2(24., 16.));
+            ui.painter().rect_filled(plate, 6., INK);
+            ui.painter()
+                .galley(plate.min + egui::vec2(12., 8.), text, GOLD);
         }
         self.recording.lap(|p| &mut p.prepare_ns);
         let render = render_start.map(|t| t.elapsed());

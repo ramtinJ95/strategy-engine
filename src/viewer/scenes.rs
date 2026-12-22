@@ -218,11 +218,19 @@ impl Viewer {
             Ok(built) => built,
         };
         self.scenes.as_mut().expect("an opening scene").opening = None;
-        let survey = built
-            .and_then(|(land, kits)| Survey::kits(land, kits, scene.label(), &self.renderer))
+        let view = match &self.mode {
+            Mode::Edit(w) => w.navigation.camera().size,
+            Mode::Survey(s) => s.navigation.camera().size,
+        };
+        let mut survey = built
+            .and_then(|(land, kits)| Survey::kits(land, kits, scene.label(), view, &self.renderer))
             .map_err(|e| format!("{} cannot open: {e}", scene.label()))?;
         if let Mode::Survey(s) = &mut self.mode {
-            let _ = s.set_drawer(None);
+            // Hiding the interface while it opened was meant for the view
+            // the player gets, not the one they leave.
+            survey.set_interface(!s.interface_hidden())?;
+            s.set_interface(true)?;
+            s.set_drawer(None)?;
         }
         self.show_scene(scene, Mode::Survey(Box::new(survey)));
         Ok(())

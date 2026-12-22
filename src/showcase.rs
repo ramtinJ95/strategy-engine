@@ -1,10 +1,14 @@
 //! Kit comparisons: every entry of a kit registry built side by side on
 //! plain ground. A registry says what its entries are; nothing here knows
 //! one kit from another, so an entry added to its asset file stands here.
-use crate::{Command, DeckPlan, Hydrology, Recipe, Relief, Session, Side, Site, barrier, kit};
-use glam::DVec2;
+use crate::{
+    Bench, Command, DeckPlan, Hydrology, Incline, Masonry, Recipe, Relief, Session, Side, Site,
+    Step, barrier, kit, terrain::CART_GRADE,
+};
+use glam::{DVec2, IVec2};
 
 /// One entry as a registry offers it, before it has a place.
+#[derive(Clone)]
 pub(crate) struct Variant {
     /// What a player calls it.
     pub name: String,
@@ -13,7 +17,7 @@ pub(crate) struct Variant {
 }
 
 /// An entry built on the ground: a site or road of this id.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Exhibit {
     pub id: String,
     pub name: String,
@@ -228,8 +232,8 @@ fn barriers() -> Result<Vec<Standing>, String> {
 /// kit or too soft for another refuse it.
 const LANDS: [(f32, f32); 4] = [(5., 8.), (3., 0.), (4., 4.), (8., 8.)];
 
-/// Crossings need what they cross, so each is laid on the first line across
-/// this land that its kit accepts, close to the others but clear of them.
+/// Crossings need what they cross, so each is laid on a line across this land
+/// that its kit accepts, close to the others but clear of them.
 fn crossings() -> Result<Showcase, String> {
     let mut refused = String::new();
     for (peak, age) in LANDS {
@@ -252,38 +256,112 @@ fn crossings_on(peak: f32, age: f32) -> Result<Showcase, String> {
         seed: valley.seed,
         ..ground(valley.hydrology)
     };
-    let mut session = Session {
-        world: recipe.build()?,
-        ..Default::default()
-    };
-    let land = Command::Terrain {
+    let hydrology = recipe.hydrology.ok_or("crossings need a river")?;
+    let land = |bench| Command::Terrain {
         relief: Relief {
             peak,
             age,
             half_pass: LEVEL,
             ..recipe.highland_relief()
         },
-        hydrology: recipe.hydrology.ok_or("crossings need a river")?,
+        hydrology,
+        bench,
     };
-    session.execute(land.clone())?;
-    let mut layers = vec![land];
-    let mut exhibits: Vec<Exhibit> = Vec::new();
-    for (kit, variant) in DeckPlan::variants() {
-        let field = session.world.relief.as_ref().ok_or("river needs relief")?;
-        let near = exhibits.last().map_or(DVec2::ZERO, |e| e.at);
+    let mut river = Crossings::new(recipe, land(None))?;
+    let (climbs, spans): (Vec<_>, _) =
+        DeckPlan::variants().partition(|(kit, _)| DeckPlan::steps(kit).is_ok());
+    for (kit, variant) in spans {
+        river.lay(kit, variant)?;
+    }
+    if !climbs.is_empty() {
+        // Flights climb between level parcels, as in the valley. A natural
+        // bank keeps sloping under their landings.
+        let run = climbs
+            .iter()
+            .filter_map(|(kit, _)| DeckPlan::steps(kit).ok())
+            .map(|(_, steps)| steps.run(RISE))
+            .fold(0., f64::max);
+        let (spanned, layers) = (river.session.world, river.layers);
+        let mut refused = "no ground here takes a terrace".to_owned();
+        let wall = valley.terrace.ok_or("the valley has no terrace")?.wall;
+        river = terraces(&spanned, &river.exhibits, climbs.len() as i32, run, wall)?
+            .into_iter()
+            .take(12)
+            .find_map(|bench| {
+                let mut trial = Crossings {
+                    session: Session {
+                        world: spanned.clone(),
+                        ..Default::default()
+                    },
+                    layers: layers.clone(),
+                    exhibits: river.exhibits.clone(),
+                };
+                let ground = land(Some(bench));
+                trial.layers[0] = ground.clone();
+                let made = trial.session.execute(ground).map(|_| ());
+                made.and_then(|_| climbs.iter().try_for_each(|(k, v)| trial.lay(k, v.clone())))
+                    .map_err(|e| refused = e)
+                    .is_ok()
+                    .then_some(trial)
+            })
+            .ok_or(refused)?;
+    }
+    Ok(Showcase {
+        recipe,
+        layers: river.layers,
+        exhibits: river.exhibits,
+    })
+}
+
+/// Crossings laid one after another on one land.
+struct Crossings {
+    session: Session,
+    layers: Vec<Command>,
+    exhibits: Vec<Exhibit>,
+}
+
+impl Crossings {
+    fn new(recipe: Recipe, land: Command) -> Result<Self, String> {
+        let mut session = Session {
+            world: recipe.build()?,
+            ..Default::default()
+        };
+        session.execute(land.clone())?;
+        Ok(Self {
+            session,
+            layers: vec![land],
+            exhibits: Vec::new(),
+        })
+    }
+
+    /// Lay a kit on the line nearest the last that it accepts. A flight's
+    /// landings also need level ground; a bridge judges its own seats.
+    fn lay(&mut self, kit: &str, variant: Variant) -> Result<(), String> {
+        let field = (self.session.world.relief.as_ref()).ok_or("river needs relief")?;
+        let near = self.exhibits.last().map_or(DVec2::ZERO, |e| e.at);
         let clear = |[a, b]: &[DVec2; 2]| {
             let at = a.midpoint(*b);
-            exhibits.iter().all(|e| {
+            self.exhibits.iter().all(|e| {
                 (at - e.at).abs().max_element() > 0.5 * (a.distance(*b) + e.size.max_element())
             })
         };
+        // The ground under a flight and its landings, on metre vertices, is
+        // the level at its foot or the one at its brow.
+        let stepped = |[a, b]: &[DVec2; 2]| {
+            let (way, side) = ((b - a).normalize(), (b - a).normalize().perp() * 2.);
+            let ends = [a, b].map(|p| field.height(*p));
+            (0..=a.distance(*b) as i32)
+                .map(|s| a + way * f64::from(s))
+                .flat_map(|p| [p - side, p, p + side])
+                .all(|p| (ends.iter()).any(|y| (field.height(p) - y).abs() < 0.05))
+        };
+        let flight = DeckPlan::steps(kit).is_ok();
         let mut lines = field.crossing_lines(kit)?;
-        lines.retain(clear);
-        lines.sort_by(|a, b| {
-            let far = |l: &[DVec2; 2]| l[0].midpoint(l[1]).distance_squared(near);
-            far(a).total_cmp(&far(b))
-        });
-        let id = format!("kit{}", exhibits.len() + 1);
+        lines.retain(|line| clear(line) && (!flight || stepped(line)));
+        // Near the last, and no longer than it needs to be.
+        let cost = |[a, b]: &[DVec2; 2]| a.midpoint(*b).distance(near) + a.distance(*b);
+        lines.sort_by(|a, b| cost(a).total_cmp(&cost(b)));
+        let id = format!("kit{}", self.exhibits.len() + 1);
         let road = |line: &[DVec2; 2]| Command::Road {
             id: id.clone(),
             level: Some("native".into()),
@@ -291,26 +369,104 @@ fn crossings_on(peak: f32, age: f32) -> Result<Showcase, String> {
             earthwork: None,
             deck: Some(DeckPlan { kit: kit.into() }),
         };
-        let line = lines
-            .into_iter()
-            .take(1500)
-            .find(|line| session.execute(road(line)).is_ok())
+        let [a, b] = (lines.into_iter().take(1500))
+            .find(|line| self.session.execute(road(line)).is_ok())
             .ok_or_else(|| format!("no line here takes {}", variant.name))?;
-        layers.push(road(&line));
-        let [a, b] = line;
-        exhibits.push(Exhibit {
+        self.layers.push(road(&[a, b]));
+        self.exhibits.push(Exhibit {
             id,
             name: variant.name,
             facts: variant.facts,
             at: a.midpoint(b),
             size: (a - b).abs().max(DVec2::splat(4.)),
         });
+        Ok(())
     }
-    Ok(Showcase {
-        recipe,
-        layers,
-        exhibits,
-    })
+}
+
+/// How far a terrace's flights climb.
+const RISE: f64 = 1.36;
+/// Terrace wall along the brow for each flight.
+const FLIGHT: i32 = 10;
+
+/// Terraces this land could take beside the exhibits, best first: two level
+/// parcels parted by one walled step, and the ramp that joins them. The best
+/// moves little earth and stands near.
+fn terraces(
+    world: &crate::World,
+    exhibits: &[Exhibit],
+    flights: i32,
+    run: f64,
+    wall: Masonry,
+) -> Result<Vec<Bench>, String> {
+    let field = world.relief.as_ref().ok_or("a terrace needs relief")?;
+    let near = exhibits.last().map_or(DVec2::ZERO, |e| e.at);
+    let ramp = (RISE / (0.95 * CART_GRADE)).ceil() as i32;
+    let brow = (ramp + run.ceil() as i32) / 2;
+    let (left, aside) = (4 - FLIGHT * flights, 6);
+    let half = i32::from(SIDE) / 2;
+    let mut found = Vec::new();
+    for inland in [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y] {
+        for (x, z) in (-half..half)
+            .step_by(3)
+            .flat_map(|x| (-half..half).step_by(3).map(move |z| (x, z)))
+        {
+            let at = |u: i32, row: i32| IVec2::new(x, z) + inland * row + inland.perp() * u;
+            let rect = |us: [i32; 2], rows: [i32; 2]| {
+                let (a, b) = (at(us[0], rows[0]), at(us[1], rows[1]));
+                [a.min(b).to_array(), a.max(b).to_array()]
+            };
+            let [min, max] = rect([left, aside + 2], [-4, 0]);
+            let mut incline = Incline {
+                inland: rect([left, aside + 2], [ramp, ramp + 4]),
+                ends: [at(aside, 0).to_array(), at(aside, ramp).to_array()],
+                heights: [0., RISE as f32],
+                step: Some(Step {
+                    foot: rect([left, aside - 3], [-3, brow - 1]),
+                    brow: rect([left, aside - 3], [brow, ramp + 3]),
+                    wall,
+                }),
+            };
+            let bench = |incline| Bench {
+                min,
+                max,
+                landing: None,
+                incline: Some(incline),
+            };
+            let [a, b] = [at(left, -4), at(aside + 2, ramp + 4)].map(|p| p.as_dvec2());
+            let (centre, size) = (a.midpoint(b), (a - b).abs());
+            let free = exhibits
+                .iter()
+                .all(|e| ((centre - e.at).abs() - (size + e.size) * 0.5).max_element() > 4.);
+            if !free || !bench(incline).fits(field.plan) {
+                continue;
+            }
+            // What the ground stands above the plan's lower level.
+            let over: Option<Vec<f64>> = (-4..=ramp + 4)
+                .step_by(2)
+                .flat_map(|row| (left..=aside + 2).step_by(2).map(move |u| (u, row)))
+                .map(|(u, row)| {
+                    let raised = if u > aside - 3 {
+                        f64::from(row.clamp(0, ramp)) / f64::from(ramp)
+                    } else {
+                        f64::from(u8::from(row >= brow))
+                    };
+                    let p = at(u, row).as_dvec2();
+                    let (height, water) = field.grid.sample(p);
+                    let dry = water.is_none_or(|w| w.depth <= 0.);
+                    dry.then(|| f64::from(height) - raised * RISE)
+                })
+                .collect();
+            let Some(over) = over else { continue };
+            let mean = over.iter().sum::<f64>() / over.len() as f64;
+            let moved = over.iter().map(|h| (h - mean).powi(2)).sum::<f64>() / over.len() as f64;
+            incline.heights = [mean as f32, (mean + RISE) as f32];
+            // A metre of earth is worth fifty metres of walking.
+            found.push((moved.sqrt() + centre.distance(near) / 50., bench(incline)));
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(found.into_iter().map(|f| f.1).collect())
 }
 
 #[cfg(test)]
@@ -331,6 +487,28 @@ mod tests {
                 }
             }
             show.bake().unwrap();
+            // Flights stood on a slope with their landings half buried.
+            let mut session = Session {
+                world: show.recipe.build().unwrap(),
+                ..Default::default()
+            };
+            for layer in &show.layers {
+                session.execute(layer.clone()).unwrap();
+            }
+            let field = session.world.relief.as_ref().unwrap();
+            for deck in field.decks.iter().filter(|d| d.is_steps()) {
+                let way = (deck.b - deck.a).normalize();
+                let ends = [
+                    (deck.a, -way, deck.top(0.)),
+                    (deck.b, way, deck.top(deck.len())),
+                ];
+                for (end, out, y) in ends {
+                    for side in [-1.5, 0., 1.5] {
+                        let off = field.height(end + out * 1.4 + way.perp() * side) - y;
+                        assert!(off.abs() < 0.1, "a landing lies {off:.2} m off the ground");
+                    }
+                }
+            }
         };
         std::thread::scope(|s| {
             s.spawn(|| check(Registry::Buildings, crate::Archetype::ALL.len()));

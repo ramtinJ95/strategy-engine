@@ -292,7 +292,7 @@ pub(super) struct Survey {
     pub(super) effects: crate::render::Effects,
     heatmap: Option<String>,
     scene_dirty: bool,
-    navigation: Navigation,
+    pub navigation: Navigation,
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
     pub(super) panel: Option<(egui::Painter, Rect)>,
@@ -342,6 +342,7 @@ impl Survey {
         land: crate::regions::Land,
         kits: Vec<crate::showcase::Exhibit>,
         title: &str,
+        view: [u32; 2],
         renderer: &Renderer,
     ) -> Result<Self, String> {
         let mut survey = Self::from_cache(land.open(Some(renderer))?, title.into());
@@ -349,6 +350,7 @@ impl Survey {
         survey.valley = None;
         survey.entrances.clear();
         survey.kits = kits;
+        survey.navigation.resize(view);
         survey.home()?;
         Ok(survey)
     }
