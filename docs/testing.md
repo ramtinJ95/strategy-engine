@@ -403,8 +403,9 @@ is the same edit as one command. With the heavy-rain preview held, the
 trace clicks the spillway on the overview map, is refused the soak heatmap (streamed regions keep
 their solved water, not the drainage graph) and captures slope, discharge
 and depth on the previewed land. It then commits the heavy rain, lays the
-rain heatmap, zooms out, paints a dry patch round the spillway and previews
-it: the heatmap reads 40–100 mm/day and the previewed river carries less.
+rain heatmap, paints a 40 m dry patch round the spillway, small enough for
+its edge to fall inside the 72 m survey view, and previews it: the heatmap
+reads 40–100 mm/day and the previewed river carries less.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-valley.jsonl > target/streamed-valley.jsonl
