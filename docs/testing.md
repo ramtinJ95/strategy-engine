@@ -839,6 +839,14 @@ the line, and **Ctrl+Z** undoes a finished one. **Gate** fits a gate into a
 standing wall; rings mark where a road that stops short points at it. Click a
 piece for **Remove piece**, **Remove wall** and, on a gate, **Close gate**.
 
+Walls stand on slopes as far as their kit allows. `seating` in
+`assets/barriers.json` says how: `steps` keeps each piece level and carries
+its footing down to the ground, up to `fall` metres; `follows` rakes the
+panels up to `slope`, bending at the middle, and leaves the ground by at most
+`bow`. A gate takes `rise` metres of fall in its road. Any ground road that
+runs straight and square through the opening can pass it, fitted or drawn.
+Decks, stairs and retaining walls stay clear of every piece.
+
 The drive controls `lay_wall`, `fit_gate`, `remove_wall` and `gate` make the
 same edits. In `--regions --navigation`, `preview_wall` takes an `edit`: a
 `wall` with one to three points, or a `fit_opening`. It replies with the
@@ -847,6 +855,20 @@ changes the map.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-wall-tools.jsonl > target/wall-tools.jsonl
+```
+
+The slope trace lays a stone wall down a hillside, is refused on a steeper
+one, and gates the cart ramp and the bridge road. Closing the bridge gate is
+refused because nothing goes round it. The ramp gate closes on two carriers
+under way: they take the stairs, it reopens, and the grain arrives.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-slope-walls.jsonl > target/slope-walls.jsonl
+jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 7 and
+  (.[2].roads.wall_preview.refusal | contains("too steep")) and
+  .[4].roads.gates["wall2-gate1"] and .[4].roads.last_edit.rerouted[0].ids == [0,1] and
+  (.[6].roads.gates["wall2-gate1"] | not) and
+  .[6].traffic.supply.requests[0].delivered == 2)' target/slope-walls.jsonl
 ```
 
 ### Close the gate during a streamed delivery

@@ -52,14 +52,14 @@ None of this is started. The first feature is the Live valley's controls; the se
 
 **Feature 2: the valley's landform and street**
 
-4. **A palisade that steps with the ground and lines the approach**, and gates on native roads. Not needed for a tick (A1 "Working street and defences" is ticked with its coverage stated: 7 of 24 seeds get a palisade, 12 the second tower), but it is what would make the defences read on most seeds.
+4. **A palisade that lines the approach.** Barriers stand on slopes and gates fit native roads now (18 of 24 seeds get a palisade, all 24 the second tower), but the generated palisade still runs along the town's flank. Not needed for a tick.
 
 Roadmap items that the two picked features do not reach: Painted kit (painted atlases), Light and material depth (HDR target, warm glow, stable edges), Live graphics controls (cost per effect, VSync, 120 Hz), Inhabited ground, Water in motion, Watershed to gorge, the rest of Seeded world editing (vistas, old roads, former settlements), Seasonal planting, and all of A3, A4 and A5.
 
 ## Decisions waiting on the owner
 
 - **Cut or defer.** Milestone A lists 26 items and 3 are ticked. The owner was asked more than once which of the unreached items above to cut from Milestone A or defer; no answer yet. Recommendation given: keep A2's crossings, placement and layout items and A1's street item, and defer HDR, 120 Hz interpolation, former settlements and seasonal planting until a first playable pass exists.
-- **The defences tick.** A1 "Working street and defences" was ticked in #340 on a judgment call: every element in the item's wording stands in the default valley and the gate approach is framed by two towers, but the palisade runs along the town's flank with a gap to the stone curtain and does not line the approach road, and only 7 of 24 generated seeds get one. The owner was told and may ask for it to be unticked.
+- **The defences tick.** A1 "Working street and defences" was ticked in #340 on a judgment call: every element in the item's wording stands in the default valley and the gate approach is framed by two towers, but the palisade runs along the town's flank with a gap to the stone curtain and does not line the approach road. 18 of 24 generated seeds get one (7 when it was ticked). The owner was told and may ask for it to be unticked.
 - **World-editor mode and Scenes menu** ([interface specification](ui-spec.md), section 6): whether land and river editing leaves play for its own mode, and whether the Terrace moves into a Scenes menu.
 - **The resident viewer.** Several controls still exist only in the older resident viewer (map export, larger crews, the Luau draft session). Whether to port them to the Live valley or retire that viewer is undecided.
 - **How a published plan revision records its Luau script** (A5).
@@ -69,7 +69,7 @@ Roadmap items that the two picked features do not reach: Painted kit (painted at
 
 - **26 of 50 seeds (60–109) fail hydrology** before any siting runs, so they have no valley to judge. Count river errors separately from dry passes when sweeping seeds.
 - **A bank is not a guarantee of water.** The street generator checks whether the dug race turns the wheel and falls back to an ordinary mill where it does not.
-- **Native roads cannot pass a gate.** The cart ramp and the bridge road are native roads, so no wall can ring the mill parcel yet.
+- **A barrier's seat is derived, never saved.** `src/barrier/seat.rs` works out how a piece meets the ground from its plot, its kit's `seating` and the land. A tool that draws or checks a piece must ask for the seat instead of assuming level ground.
 - **Two GPU tests fail on `main` and have for a long time**; both are hydrology comparisons. Treat any other GPU failure as new.
 - **The bridge is just off-frame in the start view.** A player finds it by following the road past the watermill. Shifting the start camera broke other traces, so it was left; the whole-valley camera in "Next work" item 3 is the real fix.
 - **The Map panel is nearly empty**, and delivery ticket history is reachable only through F4 then F7.
