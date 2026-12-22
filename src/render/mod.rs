@@ -144,7 +144,7 @@ pub struct StaticTriangles {
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct DrawStats {
     pub draw_calls: u32,
-    /// Render passes encoded: sun shadow, solid surfaces and water.
+    /// Render passes this draw encoded, whichever they are.
     pub passes: u32,
     pub bind_group_sets: u32,
     pub triangles: u64,
