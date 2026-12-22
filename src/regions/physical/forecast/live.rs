@@ -169,6 +169,17 @@ impl Map<'_> {
         if !natural && (&mut *self).wet(center, center, plan.size)? {
             return Err("site footprint would enter the river".into());
         }
+        // Graded plots keep to one level of the plan by its own rule.
+        let parcel = plan.parcel(0.);
+        let walls = match bench {
+            // A door path reaches 16 m, and the wall 4 m past the step.
+            Some(b) if natural && b.step_within(28., center) => b.retained(|p| self.height(p))?,
+            _ => Vec::new(),
+        };
+        let walled = |path: &[DVec2]| crate::Bench::walls_off(&walls, parcel, path);
+        if walled(&[]) {
+            return Err("building would stand on a retaining wall".into());
+        }
         let bends = {
             let mut world = world.clone();
             world.graded = Some((relief, bench));
@@ -237,6 +248,9 @@ impl Map<'_> {
                 .or_else(|| self.nav.paths.get(id)?.road.as_ref())
                 .filter(|p| plan.entrance().is_some_and(|(door, _)| p[0] == door));
             p.path = shown.map(|p| p.to_vec()).unwrap_or_default();
+        }
+        if path.as_ref().is_some_and(|p| walled(p)) {
+            return Err("the path to the road would cross a retaining wall".into());
         }
         if (path.iter().flat_map(|p| p.iter())).any(|p| p.distance(center) > APPROACH) {
             return Err("building needs a nearby road".into());

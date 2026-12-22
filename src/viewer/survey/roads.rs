@@ -101,7 +101,9 @@ impl Survey {
         let Some(road) = self.live.roads.lines.get(id) else {
             return;
         };
-        if matches!(road, crate::Road::Native { .. }) {
+        if road.foot_only() {
+            ui.colored_label(MUTED, "Steps · On foot only, carts go round");
+        } else if matches!(road, crate::Road::Native { .. }) {
             ui.colored_label(MUTED, "Old road · Fitted to the land, keeps its line");
         } else {
             self.width_choices(ui, Some(id));
@@ -508,6 +510,10 @@ impl Survey {
             "at most 16 streamed roads" => "No more roads fit in the valley",
             "at most 16 streamed buildings" => "Town full · Vacate a building first",
             "site footprint would enter the river" => "In the water · Move inland",
+            "building would stand on a retaining wall" => "On the terrace wall · Move clear",
+            "the path to the road would cross a retaining wall" => {
+                return format!("Door path meets a wall · Try {}", ROTATE.name());
+            }
             "no road approach for this building" => {
                 return format!(
                     "No path to the road · Try {} to turn the door",

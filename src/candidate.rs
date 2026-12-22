@@ -123,7 +123,7 @@ impl Snapshot<'_> {
     ) -> Result<CandidateRoute, String> {
         // The wire itinerary omits the native-road flags needed to lift
         // the forecast onto relief. Keep both from the same solve.
-        let path = self.between_with(&from, &to, |p, native| (p, native))?;
+        let path = self.between_with(&from, &to, width, |p, native| (p, native))?;
         crate::network::check_route(path.iter().map(|(p, _)| p.at))?;
         let via = path
             .iter()

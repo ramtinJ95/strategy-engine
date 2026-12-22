@@ -45,7 +45,7 @@ pub enum Road {
         /// Cut-and-fill bed limits. Without them the ribbon follows the ground.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         earthwork: Option<crate::Earthwork>,
-        /// Carry the road over water on a deck from a crossing kit.
+        /// Carry the road on a crossing kit: a deck over water, or steps.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         deck: Option<crate::DeckPlan>,
     },
@@ -96,6 +96,12 @@ impl Road {
 
     pub(crate) fn decked(&self) -> bool {
         matches!(self, Self::Native { deck: Some(_), .. })
+    }
+
+    /// Carried somewhere on a kit that no cart may ride. A loaded crew
+    /// goes round it wherever another road does.
+    pub(crate) fn foot_only(&self) -> bool {
+        matches!(self, Self::Native { deck: Some(d), .. } if !d.takes_carts())
     }
 
     pub(crate) fn shapes_ground(&self) -> bool {

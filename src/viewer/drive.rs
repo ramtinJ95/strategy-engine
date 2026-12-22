@@ -31,15 +31,40 @@ pub enum Pointer {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Milestone {
-    Carrying { units: u32 },
-    AtDoor { agent: usize, id: String },
-    Working { id: String },
-    Walking { agent: usize },
-    Returning { units: usize },
-    OnDeck { agent: usize },
-    AcrossSeam { agents: [usize; 2] },
-    Together { agents: [usize; 2] },
-    ReturningOn { agents: Vec<usize>, road: String },
+    Carrying {
+        units: u32,
+    },
+    AtDoor {
+        agent: usize,
+        id: String,
+    },
+    Working {
+        id: String,
+    },
+    Walking {
+        agent: usize,
+    },
+    Returning {
+        units: usize,
+    },
+    OnDeck {
+        agent: usize,
+    },
+    /// The carrier is out with its load on this road.
+    HaulingOn {
+        agent: usize,
+        road: String,
+    },
+    AcrossSeam {
+        agents: [usize; 2],
+    },
+    Together {
+        agents: [usize; 2],
+    },
+    ReturningOn {
+        agents: Vec<usize>,
+        road: String,
+    },
     Shortage,
     Complete,
 }
@@ -55,6 +80,10 @@ impl Milestone {
                 .get(i)
                 .ok_or("unknown carrier")
                 .map(|a| a.position.map(|p| p.xz()))
+        };
+        let on = |i: usize, road: &String| -> Result<bool, String> {
+            let line = survey.live.roads.lines.get(road).ok_or("unknown road")?;
+            Ok(agent(i)?.is_some_and(|p| crate::routes::closest(p, line).distance(p) < 0.25))
         };
         Ok(match self {
             Self::Carrying { units } => t.census().supply.is_some_and(|s| s.carried >= *units),
@@ -85,13 +114,11 @@ impl Milestone {
                         == matches!(self, Self::AcrossSeam { .. })
                 })
             }
+            Self::HaulingOn { agent: i, road } => !t.resident(*i)?.returning && on(*i, road)?,
             Self::ReturningOn { agents, road } => {
-                let line = survey.live.roads.lines.get(road).ok_or("unknown road")?;
                 let mut together = !agents.is_empty();
                 for &i in agents {
-                    together &= t.resident(i)?.returning
-                        && agent(i)?
-                            .is_some_and(|p| crate::routes::closest(p, line).distance(p) < 0.25);
+                    together &= t.resident(i)?.returning && on(i, road)?;
                 }
                 together
             }

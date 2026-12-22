@@ -27,6 +27,7 @@ impl Canonical for Recipe {
             crossing,
             walls,
             wings,
+            terrace,
         } = self;
         seed.feed(out);
         landscape.feed(out);
@@ -52,6 +53,12 @@ impl Canonical for Recipe {
         if *wings > 0 {
             "wings.v1".feed(out);
             wings.feed(out);
+        }
+        // And for recipes that leave the step between parcels a slope.
+        if let Some(terrace) = terrace {
+            "terrace.v1".feed(out);
+            terrace.wall.name().feed(out);
+            terrace.stairs.feed(out);
         }
     }
 }

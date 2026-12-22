@@ -38,6 +38,6 @@
 {"op":"click","label":"Add 1 fuel"}
 {"op":"click","label":"Scenario"}
 {"op":"key","key":"P"}
-{"op":"wait_for","until":{"state":"complete"},"max_frames":1300}
+{"op":"wait_for","until":{"state":"complete"},"max_frames":1800}
 {"op":"settle"}
 {"op":"capture"}

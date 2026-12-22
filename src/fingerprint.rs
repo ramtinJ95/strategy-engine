@@ -36,6 +36,12 @@ impl Canonical for crate::Bench {
             r.inland.feed(out);
             r.ends.feed(out);
             r.heights.feed(out);
+            if let Some(s) = r.step {
+                "step.v1".feed(out);
+                s.foot.feed(out);
+                s.brow.feed(out);
+                s.wall.name().feed(out);
+            }
         }
         if let Some([min, max]) = self.landing {
             "landing.v1".feed(out);

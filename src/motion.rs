@@ -80,7 +80,12 @@ pub(crate) trait Reads<'a> {
     fn approach(&self, _id: &str, _door_only: bool) -> Option<&[DVec3]> {
         None
     }
-    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, Ribbon)>, String>;
+    fn between(
+        &self,
+        from: &str,
+        to: &str,
+        width: f64,
+    ) -> Result<Vec<(RoutePoint<'a>, Ribbon)>, String>;
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String>;
     fn road_height(&mut self, p: RoutePoint<'a>) -> Result<f64, String>;
     fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String>;
@@ -100,9 +105,14 @@ impl<'a> Reads<'a> for &'a World {
     fn path(&self, id: &str) -> Result<Vec<RoutePoint<'a>>, String> {
         Ok(self.snapshot().path(id)?.tagged(self).collect())
     }
-    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, Ribbon)>, String> {
+    fn between(
+        &self,
+        from: &str,
+        to: &str,
+        width: f64,
+    ) -> Result<Vec<(RoutePoint<'a>, Ribbon)>, String> {
         self.snapshot()
-            .between_with(from, to, |p, native| (p, native))
+            .between_with(from, to, width, |p, native| (p, native))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String> {
         self.surface_at(p, level)
@@ -582,14 +592,14 @@ impl Motion {
                 let (_, origin, _) = read.entry(from, y)?;
                 let (_, destination, _) = read.entry(to, y)?;
                 let route = match source {
-                    Between::Read => read.between(from, to)?,
+                    Between::Read => read.between(from, to, size.x)?,
                     Between::Session(session) => {
                         session
                             .snapshot()
-                            .between_with(from, to, |p, native| (p, native))?
+                            .between_with(from, to, size.x, |p, native| (p, native))?
                     }
                     Between::Map(snapshot) => {
-                        snapshot.between_with(from, to, |p, native| (p, native))?
+                        snapshot.between_with(from, to, size.x, |p, native| (p, native))?
                     }
                     Between::Solved(path) => path,
                 };
