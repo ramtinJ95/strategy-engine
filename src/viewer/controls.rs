@@ -43,6 +43,46 @@ pub enum Control {
     /// Lay one land field on the ground as a colour ramp, or none with
     /// null. Presentation only, so it is allowed while an edit is held.
     Heatmap { field: Option<String> },
+    /// Lay a wall line under the next free wall id: end, tower centre, end,
+    /// with cardinal arms of 4–82 m and gates at whole-metre openings.
+    LayWall {
+        points: [[i32; 2]; 3],
+        #[serde(default)]
+        openings: Vec<[i32; 2]>,
+    },
+    /// Fit one more gate into the line under this tower.
+    FitGate { wall: String, at: [i32; 2] },
+    /// Take down one wall piece or gate, or with line its whole line.
+    RemoveWall {
+        id: String,
+        #[serde(default)]
+        line: bool,
+    },
+    /// Open or close one gate.
+    Gate {
+        id: String,
+        action: crate::ClosureAction,
+    },
+}
+
+/// A wall edit as the scene's own typed command receives it.
+pub(super) enum WallEdit {
+    Lay {
+        points: [[i32; 2]; 3],
+        openings: Vec<[i32; 2]>,
+    },
+    Fit {
+        wall: String,
+        at: [i32; 2],
+    },
+    Remove {
+        id: String,
+        line: bool,
+    },
+    Closure {
+        id: String,
+        action: crate::ClosureAction,
+    },
 }
 
 /// A camera move a control asks of the scene that shows it. Each scene
@@ -79,6 +119,9 @@ pub(super) trait Stage {
     }
     fn select_road(&mut self, _id: String) -> Result<(), String> {
         Err("road selection requires the live valley".into())
+    }
+    fn wall(&mut self, _edit: WallEdit) -> Result<(), String> {
+        Err("wall edits require the live valley".into())
     }
     fn site_name(&self, id: &str) -> String {
         id.to_owned()
@@ -147,6 +190,10 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             }
             stage.set_heatmap(field);
         }
+        Control::LayWall { points, openings } => stage.wall(WallEdit::Lay { points, openings })?,
+        Control::FitGate { wall, at } => stage.wall(WallEdit::Fit { wall, at })?,
+        Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
+        Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,
     }
     Ok(None)
 }

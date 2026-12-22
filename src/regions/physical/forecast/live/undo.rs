@@ -1,8 +1,8 @@
 //! One inverse per accepted layout edit. The graph and the old plot are
 //! immutable, not the clock, stock, custody ledger or the routes in flight.
 use super::{
-    Action, Cost, Map, Navigation, Owners, Plot, Prepared, RefitSite, RoadClosure, Simulation,
-    Store, Trial, Update, migrate, owner,
+    Action, Cost, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure,
+    Simulation, Store, Trial, Update, migrate, owner,
 };
 use crate::regions::Key;
 use std::sync::Arc;
@@ -10,7 +10,10 @@ use std::sync::Arc;
 pub(in crate::regions) struct Undo {
     id: String,
     navigation: Arc<Navigation>,
-    plot: Option<Plot>,
+    /// Every plot the edit replaced, as it was.
+    plots: Plots,
+    /// Regions the edit changed beyond the id's own building or gate.
+    dirty: Vec<Key>,
     revision: i64,
 }
 
@@ -34,9 +37,27 @@ impl Undo {
         Some(Self {
             id: id.clone(),
             navigation: nav.clone(),
-            plot: store.plots.get(id).cloned(),
+            plots: vec![(id.clone(), store.plots.get(id).cloned())],
+            dirty: Vec::new(),
             revision,
         })
+    }
+
+    /// The inverse of an edit over several plots.
+    pub(super) fn plots(
+        id: String,
+        nav: &Arc<Navigation>,
+        plots: Plots,
+        dirty: Vec<Key>,
+        revision: i64,
+    ) -> Self {
+        Self {
+            id,
+            navigation: nav.clone(),
+            plots,
+            dirty,
+            revision,
+        }
     }
 
     pub(super) fn record(self, store: &mut Store) {
@@ -75,16 +96,19 @@ impl Undo {
         let mut dirty: Vec<Key> = [current, &target]
             .into_iter()
             .filter_map(|nav| nav.paths.get(&id).map(|p| p.owner))
+            .chain(edit.dirty.iter().copied())
             .collect();
-        if let Some(gate) = target.gates.get(&id) {
-            dirty.push(owner(sim.side, gate.center));
+        for (piece, _) in &edit.plots {
+            for nav in [current, &target] {
+                if let Some(gate) = nav.gates.get(piece) {
+                    dirty.push(owner(sim.side, gate.center));
+                }
+            }
         }
         // The worker alone sees this candidate. On refusal restore even the
         // overlay tombstone and keep the inverse available for another try.
-        let previous = match &edit.plot {
-            Some(plot) => store.plots.insert(id.clone(), plot.clone()),
-            None => store.plots.remove(&id),
-        };
+        let restored = edit.plots.clone();
+        let previous = store.swap_plots(&restored);
         sim.pages.retain(|p| !dirty.contains(&p.key));
         let result = (|| {
             let closed = target.gates.get(&id).map_or_else(
@@ -119,10 +143,13 @@ impl Undo {
                     .find(|(name, _)| name == &id)
                     .ok_or("Missing restored building")?;
                 t.check_retained_paths(building.padded(0.))?;
-                if let Some(Plot::Building {
-                    foundation: Some(base),
-                    ..
-                }) = &edit.plot
+                if let Some((
+                    _,
+                    Some(Plot::Building {
+                        foundation: Some(base),
+                        ..
+                    }),
+                )) = restored.iter().find(|(piece, _)| *piece == id)
                 {
                     for pad in base.footprints(building.entrance().expect("building")) {
                         t.check_retained_paths(pad)?;
@@ -133,14 +160,7 @@ impl Undo {
         })();
         if let Err(error) = result {
             sim.pages.retain(|p| !dirty.contains(&p.key));
-            match previous {
-                Some(plot) => {
-                    store.plots.insert(id, plot);
-                }
-                None => {
-                    store.plots.remove(&id);
-                }
-            }
+            store.swap_plots(&previous);
             return Err(error);
         }
         store.undo.pop_back();
