@@ -1899,7 +1899,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 let plan = super::Editor::map(frame.view.copied_text.unwrap()).unwrap();
                 let reopened = &plan.session.world;
                 let relief = reopened.relief.as_ref().unwrap().plan;
-                assert_eq!((relief.seed, relief.peak), (111, 13.));
+                assert_eq!((relief.seed, relief.peak), (74, 13.));
                 assert_eq!(
                     reopened.hydrology.unwrap().water,
                     crate::WaterInput::Runoff(25)

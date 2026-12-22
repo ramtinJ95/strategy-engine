@@ -1463,9 +1463,10 @@ fn opening_limits(cases: &[OpeningCase]) {
 // moves. A patch counts as covered only by a solid that stays put over
 // it: a roof, which cutaways lift, or a swinging door covers only pieces
 // of its own part.
-fn shared_faces(model: &Model) -> Vec<String> {
+fn shared_faces(model: &Model, ground: Option<f64>) -> Vec<String> {
     let pieces = parts(model);
-    let ground = pieces.iter().map(|p| p.lo.y).fold(f64::INFINITY, f64::min);
+    let ground =
+        ground.unwrap_or_else(|| pieces.iter().map(|p| p.lo.y).fold(f64::INFINITY, f64::min));
     let mut faults = Vec::new();
     for (i, a) in pieces.iter().enumerate() {
         for b in &pieces[..i] {
@@ -1529,10 +1530,12 @@ fn shown_models_share_no_faces() {
                 plan.barrier.as_mut().unwrap().closed = !barrier.closed;
                 models.push(Model::build(id, &plan, 0., 0.));
             }
+            // Moving parts can dip below a foundation into water.
+            let ground = world.surface(placed.center).0;
             faults.extend(
                 models
                     .iter()
-                    .flat_map(shared_faces)
+                    .flat_map(|m| shared_faces(m, Some(ground)))
                     .map(|f| format!("{id}: {f}")),
             );
         }
@@ -1556,7 +1559,7 @@ fn shown_models_share_no_faces() {
             model.section(Part::Wall, |m| {
                 m.place(kit, id, (glam::Vec3::ZERO, units, half), slots);
             });
-            let named = shared_faces(&model).into_iter();
+            let named = shared_faces(&model, None).into_iter();
             faults.extend(named.map(|f| format!("part {id:?} {half}: {f}")));
         }
     }

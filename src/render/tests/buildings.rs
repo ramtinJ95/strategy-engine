@@ -91,7 +91,7 @@ fn pair(r: &Renderer, w: &World) -> [Geometry; 2] {
 
 #[test]
 fn watermill_moves_with_its_door_and_keeps_the_wheel_when_the_roof_falls() {
-    let mut site = load("river").sites["plot2"].plan.clone();
+    let mut site = load("river").sites["plot2"].plan.body().into_owned();
     assert!(site.watermill());
     assert_eq!(site.construction.unwrap().tile, crate::Finish::Tile);
     site.center = glam::DVec2::new(1., -2.);

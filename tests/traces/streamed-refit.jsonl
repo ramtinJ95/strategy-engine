@@ -14,7 +14,7 @@
 {"op":"click","label":"Refit"}
 {"op":"click","label":"Refit plot3"}
 {"op":"click","label":"Door"}
-{"op":"click","label":"Door South"}
+{"op":"click","label":"Door North"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Size"}
@@ -28,14 +28,15 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Done"}
-{"op":"advance","frames":247}
+{"op":"advance","frames":572}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":780}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":300}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":450}
+{"op":"advance","frames":800}
 {"op":"settle"}
 {"op":"capture"}

@@ -34,7 +34,7 @@
 {"op":"click","label":"Commit"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":220}
+{"op":"advance","frames":600}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Clear"}
@@ -47,6 +47,6 @@
 {"op":"advance","frames":18}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":220}
+{"op":"advance","frames":600}
 {"op":"settle"}
 {"op":"capture"}

@@ -14,7 +14,7 @@ use std::{
 
 const RANGE: &str = include_str!("../../../scenes/range.jsonl");
 const HIGHLANDS: &str = include_str!("../../../scenes/highlands.jsonl");
-const RIVER: &str = include_str!("../../../scenes/river.jsonl");
+const RIVER: &str = include_str!("../../../tests/fixtures/river-pass.jsonl");
 
 struct Package(PathBuf, Recipe, Vec<Command>);
 

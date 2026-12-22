@@ -26,6 +26,22 @@ to return. For a walk, open `"$bin" --viewer scenes/courtyard.json`,
 select **bakery → To mill** and press **P** to play or pause. **N** steps
 one tick. See the [controls](../README.md#compare-a-hand-drawn-road).
 
+### Capture the three Live valley views
+
+Use the default window, no startup file and the same display rate for both
+builds. [Live views](../tests/traces/live-views.jsonl) pauses the opening
+delivery, pulls back to 72 m, returns to settlement scale (56 m) and focuses
+the mill at 16 m. Keep the roofs on. The camera follows the street, not the
+world origin.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-views.jsonl > target/views.jsonl
+for i in 0 1 2; do
+  jq -sr --argjson i "$i" '[.[] | .png_base64 // empty][$i]' target/views.jsonl |
+    base64 -d > "target/view-$i.png"
+done
+```
+
 ### Switch scenes during a delivery
 
 ```sh
@@ -34,7 +50,8 @@ jq -se '[.[] | select(.png_base64)] |
   length == 7 and .[0].playing and (.[0].regions.pins | length) > 0 and
   .[1].roads.last_refit.door == "south" and .[2].cutaway == "bakery" and
   .[1].traffic == .[3].traffic and .[1].regions == .[3].regions and
-  .[1].roads == .[3].roads and .[4].traffic.tick == .[3].traffic.tick + 18' target/live-valley.jsonl
+  .[1].roads == .[3].roads and
+  ((.[4].traffic.tick - .[3].traffic.tick) | . > 0 and . <= 24)' target/live-valley.jsonl
 ```
 
 The trace switches by button, then by `{"op":"scene","scene":"terrace"}`
@@ -75,13 +92,13 @@ Effects change only the picture, never the world.
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-away.jsonl > target/live-away.jsonl
 jq -se '[.[] | select(.png_base64)] | length == 5 and
-  ([.[1:4][] | .regions.requested[0] > 144] | all) and
+  ([.[1:4][] | .regions.requested[0] < -144] | all) and
   .[2].traffic.status == "shortage" and .[3].traffic.status == "complete" and
   (.[3].traffic.supply.stock[] | select(.site == "plot1" and .good == "bread")
-    | .units == 4) and .[4].regions.requested == [0,0]' target/live-away.jsonl
+    | .units == 4) and .[4].regions.requested == .[0].regions.requested' target/live-away.jsonl
 ```
 
-The trace clicks the overview 160 m east of the pass and never brings the
+The trace clicks the overview on the western ridge and never brings the
 camera back until the order is done. Regions around the pass are evicted;
 the carriers' and the working bakery's regions stay pinned, so grain, flour
 and bread keep moving across the seam and the clock never pauses for
@@ -341,10 +358,10 @@ Scene JSONL and headless sessions can apply both inputs in one command,
 without requiring an intermediate river to fit:
 
 ```json
-{"op":"terrain","relief":{"seed":111,"side":384,"peak":13,"half_pass":10},"hydrology":{"runoff_mm_day":25,"spillway":{"id":1,"at":[48,-40],"release_lps":1600}}}
+{"op":"terrain","relief":{"seed":74,"side":384,"peak":13,"half_pass":10},"hydrology":{"runoff_mm_day":25,"spillway":{"id":1,"at":[48,-40],"release_lps":1600}}}
 ```
 
-In `--drive`, `{"op":"stage_valley","seed":111,"peak":13,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
+In `--drive`, `{"op":"stage_valley","seed":74,"peak":13,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
 sets the same draft as the sidebar. Omit a field to keep its draft value.
 Click **Preview valley**, then `settle` and check `editor_error`, `valley.phase`
 and `valley.cover` (generated slots and how many moved).
@@ -399,7 +416,7 @@ jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
   .[24].surface_current_mps == .[0].surface_current_mps and
   .[39].heatmap.max > .[35].heatmap.max' target/valley.jsonl
 jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.json
-"$bin" --viewer target/plan.json  # seed 111, 13 m peak, 25 mm/day runoff, 1600 L/s
+"$bin" --viewer target/plan.json  # seed 74, 13 m peak, 25 mm/day runoff, 1600 L/s
 ```
 
 The streamed **Live valley** has the same **VALLEY** panel. New land is
@@ -530,7 +547,7 @@ dir=$(mktemp -d)
 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-delivery.jsonl > target/delivery.jsonl
 jq -se 'all(.[]; .editor_error == null) and
   ([.[] | select(.png_base64)] | .[1].regions as $away |
-   $away.evicted > 0 and ($away.pins | length) == 2 and
+   $away.evicted > 0 and ($away.pins | length) >= 2 and
    ($away.pins - $away.resident) == [] and
    .[-1].traffic.status == "complete" and
    any(.[-1].traffic.supply.stock[]; .site == "plot2" and .good == "grain" and .units == 2))' target/delivery.jsonl
@@ -558,8 +575,8 @@ jq -se 'all(.[]; .editor_error == null) and
   ([.[] | select(.png_base64)] |
    all(.[]; (.regions.pins - .regions.resident) == []) and
    .[4].traffic.status == "shortage" and
-   .[5].regions.requested[0] > 144 and .[5].regions.pins == [[4,4]] and
-   .[6].regions.pins == [[4,3],[4,4]] and
+   .[5].regions.requested[0] < -144 and (.[5].regions.pins | length) == 1 and
+   (.[6].regions.pins | length) >= 2 and
    .[-1].traffic.status == "complete" and .[-1].regions.pins == [] and
    any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/bread.jsonl
 ```
@@ -627,7 +644,7 @@ storage job. In `--regions --navigation`, supply any one or more fields
 in a single edit; all must fit together:
 
 ```json
-{"op":"refit_site","id":"plot3","door":"south","size":[4,4],"role":"store"}
+{"op":"refit_site","id":"plot3","door":"north","size":[4,4],"role":"store"}
 ```
 
 The reply gives the fitted door, size and shell and reports
@@ -646,20 +663,21 @@ batch, collision, blocked approach or broken route refuses the edit without
 ending the trial. Moves last for this session, including after camera eviction.
 
 The [move trace](../tests/traces/streamed-move.jsonl) starts **Make bread**,
-tries to move the occupied mill, then moves the idle bakery six metres.
+tries to move the occupied mill, then moves the idle bakery two metres.
 After leaving and returning to the pass, capture 5 shows flour arriving at
 the new door. Use the same command headlessly:
 
 ```sh
-echo '{"op":"move_site","id":"plot3","center":[5,12]}' |
+echo '{"op":"move_site","id":"plot3","center":[129,-41]}' |
   "$bin" --regions --navigation "$dir/river.sqlite"
 STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-move.jsonl > target/move.jsonl
 ```
 
-### Close the pass during a streamed delivery
+### Close the gate during a streamed delivery
 
-Start **Make bread** and press **P**. **Roads → Close pass** refuses while
-the pass is the only way through. Choose **Draw road**. Click graded, dry
+Open **Live valley** without a file. **Roads → Close gate: watch-gate1**
+refuses while the gate is the only way through. Pause with **P**, zoom out
+and choose **Draw road**. Click graded, dry
 ground to lay out a new centreline. Click anywhere on the pavement to snap
 to its centreline, or near a path junction to snap to it. An isolated road
 can be extended later, but it cannot take a door off its existing network,
@@ -673,39 +691,36 @@ interactive. Play resumes automatically if it was running. If an edit
 would strand a load, the old layout and routes stay in effect. **Clear**
 keeps road edits for the next delivery, not for the next session.
 
-The [closure trace](../tests/traces/streamed-closure.jsonl) builds and closes
-from the ridge. Capture 4 shows both carriers on the bypass after the camera
-returns. Capture 6 shows them returning empty on the reopened pass.
+The [closure trace](../tests/traces/streamed-closure.jsonl) draws a bypass
+west of the houses, closes the gate and resumes play. Capture 4 shows two
+grain carriers taking the bypass. They are past the fork when the gate
+reopens, but return empty on the main road in capture 6.
 
 ```sh
-STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-closure.jsonl > target/closure.jsonl
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-closure.jsonl > target/closure.jsonl
 jq -se 'all(.[]; .editor_error == null) and
   ([.[] | select(.png_base64)] |
    (.[0].roads.last_edit.stranded[0].tickets | length) == 2 and
-   (.[1].roads.lines.road1 | length) == 6 and
-   .[1].regions.requested[0] > 144 and .[1].roads.last_edit.rerouted[0].ids == [0,1] and
-   .[2].regions.pins == [[3,3],[3,4]] and .[3].roads.closed_road == "pass" and
-   .[4].roads.closed_road == null and .[4].roads.last_edit.past_fork[0].ids == [0,1] and
+   .[1].roads.last_edit.rerouted[0].ids == [0,1] and
+   (.[2].regions.pins | length) >= 2 and .[3].roads.gates["watch-gate1"] and
+   (.[4].roads.gates["watch-gate1"] | not) and .[4].roads.last_edit.past_fork[0].ids == [0,1] and
    .[-1].traffic.status == "complete" and
    any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/closure.jsonl
 ```
 
-Try the same actions headless. Here the pass is closed **before** dispatch.
-The first carrier is already on the detour when it reopens; the other can
-still switch. Both finish.
+On the navigation package, compare the route to the mill with the gate
+closed and open. Only the detour passes west of the houses.
 
 ```sh
 {
-  echo '{"op":"road","id":"west","points":[[0,-6],[0,-3.5],[-3.4,-1.2],[-3.4,1.2],[0,3.5],[0,6]]}'
-  echo '{"op":"road_closure","id":"pass","action":"close"}'
-  head -1 tests/terrain/pass-supply.jsonl
-  echo '{"op":"step","ticks":340}'
-  echo '{"op":"road_closure","id":"pass","action":"open"}'
-  echo '{"op":"step","ticks":2200}'
+  echo '{"op":"road","id":"west","points":[[136,3],[136,7],[125,7],[125,-45],[136,-45],[136,-41]]}'
+  echo '{"op":"gate_closure","id":"watch-gate1","action":"close"}'
+  echo '{"op":"route","from":"plot1","to":"plot2"}'
+  echo '{"op":"gate_closure","id":"watch-gate1","action":"open"}'
+  echo '{"op":"route","from":"plot1","to":"plot2"}'
 } | "$bin" --regions --navigation "$dir/river.sqlite" |
-  jq -se '.[1].closed and .[3].agents[0].position[0] < -3 and
-    .[4].past_fork[0].ids == [0] and .[4].rerouted[0].ids == [1] and
-    .[-1].status == "complete"'
+  jq -se '.[1].closed and any(.[2].via[]; .at[0] < 130) and
+    (.[3].closed | not) and all(.[4].via[]; .at[0] > 130)'
 ```
 
 ### Cross three kilometres

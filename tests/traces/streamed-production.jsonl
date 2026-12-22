@@ -4,31 +4,31 @@
 {"op":"key","key":"P"}
 {"op":"advance","frames":48}
 {"op":"capture"}
-{"op":"drag","from":[144,108],"to":[144,108]}
+{"op":"drag","from":[30,108],"to":[30,108]}
 {"op":"settle"}
-{"op":"advance","frames":72}
-{"op":"settle"}
-{"op":"capture"}
-{"op":"advance","frames":82}
+{"op":"advance","frames":230}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":190}
+{"op":"advance","frames":248}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"advance","frames":395}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Return to pass"}
 {"op":"settle"}
-{"op":"advance","frames":320}
+{"op":"advance","frames":940}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"scroll","at":[150,300],"delta":400}
 {"op":"advance","frames":10}
-{"op":"drag","from":[144,108],"to":[144,108]}
+{"op":"drag","from":[30,108],"to":[30,108]}
 {"op":"settle"}
 {"op":"key","key":"P"}
 {"op":"advance","frames":25}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":100}
+{"op":"advance","frames":276}
 {"op":"key","key":"F7"}
 {"op":"advance","frames":2}
 {"op":"settle"}
@@ -37,6 +37,6 @@
 {"op":"click","label":"Return to pass"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":162}
+{"op":"advance","frames":360}
 {"op":"settle"}
 {"op":"capture"}

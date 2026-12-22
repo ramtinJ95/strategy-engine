@@ -209,12 +209,23 @@ impl Navigation {
         (dt, zoom, pan != Vec2::ZERO || turn != 0.)
     }
 
-    pub fn survey(settlement: bool) -> Self {
-        let camera = Camera {
+    pub fn survey(live: &crate::regions::view::Live, settlement: bool) -> Self {
+        let mut camera = Camera {
             span: if settlement { 30. } else { 54. },
             tilt: Some(crate::regions::SURVEY_TILT),
             ..Camera::default()
         };
+        // A bank street runs inland end first. Look up it from the water
+        // and keep the waterfront in frame as more plots grow inland.
+        if settlement
+            && let Some(road) = live.roads.lines.get(crate::generate::PASS)
+            && let [a, b] = &road[..]
+        {
+            let along = (*b - *a).as_vec2().normalize();
+            camera.span = (a.distance(*b) as f32 + 12.).clamp(30., 56.);
+            camera.target = (b.as_vec2() - along * (camera.span * 0.38)).to_array();
+            camera.yaw = along.x.atan2(along.y).to_degrees() + 45.;
+        }
         Self {
             current: camera,
             goal: camera,

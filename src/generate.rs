@@ -11,6 +11,7 @@ mod cover;
 pub use cover::Cover;
 /// The through road every Highlands recipe generates.
 pub(crate) const PASS: &str = "pass";
+pub(crate) const MAX_PLOTS: u8 = 12;
 /// The stream that orders generated wings, clear of plot and scatter slots.
 const WINGS: u32 = 0x5749_4e47;
 
@@ -29,6 +30,14 @@ pub enum Landscape {
 }
 
 impl Landscape {
+    pub(crate) fn plot_limit(self) -> u8 {
+        if self == Self::Highlands {
+            MAX_PLOTS
+        } else {
+            4
+        }
+    }
+
     pub fn scenery_limits(self) -> (u8, u8) {
         match self {
             Self::Town | Self::Highlands => (240, 64),
@@ -61,8 +70,8 @@ pub struct Recipe {
     /// Highlands side in metres: 96 (default), 192, 384; 768, 1536, 3072 for region baking only.
     #[serde(skip_serializing_if = "crate::Relief::is_default_side")]
     pub side: u16,
-    /// Extra houses (0..4) per ward, or test plots along the highland pass.
-    #[schemars(range(max = 4))]
+    /// Extra houses per ward (0..4), or Highlands street plots (0..12).
+    #[schemars(range(max = 12))]
     pub homes: u8,
     /// 0..28, or 0..240 in towns and highlands (per 384 m square for large bakes).
     #[schemars(range(max = 240))]
@@ -82,6 +91,7 @@ pub struct Recipe {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hydrology: Option<crate::Hydrology>,
     /// Highlands curtains, laid in order as wall commands watch, watch2, ...
+    /// Coordinates follow the street: +Z towards the river, +X across it.
     #[serde(skip_serializing_if = "Few::is_empty", deserialize_with = "walls")]
     #[schemars(with = "Vec<RecipeWall>", length(max = 4))]
     pub walls: Few<RecipeWall, 4>,
@@ -111,6 +121,20 @@ pub struct RecipeWall {
     )]
     #[schemars(with = "Vec<[i32; 2]>", length(max = 4))]
     pub openings: Few<[i32; 2], 4>,
+}
+
+impl RecipeWall {
+    fn fits(&self, side: u16, place: impl Fn([i32; 2]) -> [i32; 2]) -> bool {
+        // A tower or opening reaches half its plot past its point.
+        let kit = self.kit.kit();
+        let reach = kit.tower.size.max(kit.opening.width) * 0.5;
+        self.points
+            .iter()
+            .chain(self.openings.iter())
+            .copied()
+            .flat_map(place)
+            .all(|v| f64::from(v).abs() + reach <= f64::from(side) / 2.)
+    }
 }
 
 /// A short list that keeps a recipe `Copy`. Reads and writes a JSON array.
@@ -340,22 +364,29 @@ impl Site {
 }
 
 // Local +X is the mill door normal; +Z is the wheel end. Keep the
-// four plots and their street in this frame, including on the dry pass.
+// plots, walls and their street in this frame, including on the dry pass.
 #[derive(Clone, Copy)]
 struct Street {
     center: IVec2,
     right: IVec2,
     doors: [Side; 2],
+    extension: i32,
 }
 
 impl crate::Bench {
     // The pinned street is part of the bake, even when closed. Its endpoints
     // determine the same grade without regenerating the river on a live edit.
     fn along([a, b]: [IVec2; 2]) -> Self {
-        let margin = if a.x == b.x {
-            IVec2::new(10, 1)
+        // Longer streets leave room behind both rows for joined wings.
+        let half_width = if (a - b).abs().max_element() > 2 * Street::YARD {
+            12
         } else {
-            IVec2::new(1, 10)
+            10
+        };
+        let margin = if a.x == b.x {
+            IVec2::new(half_width, 1)
+        } else {
+            IVec2::new(1, half_width)
         };
         Self {
             min: (a.min(b) - margin).to_array(),
@@ -365,14 +396,21 @@ impl crate::Bench {
 }
 
 impl Street {
-    const HALF_LENGTH: i32 = 10;
+    // From the gate line to either end of the original four-plot yard.
+    const YARD: i32 = 10;
+
+    // Grow inland in pairs, never towards the water. Both resident and
+    // streamed grades use this length.
+    fn extension(plots: u8) -> i32 {
+        i32::from(plots.saturating_sub(4).div_ceil(2)) * 8
+    }
 
     fn at(self, x: i32, z: i32) -> IVec2 {
         self.center + self.right * x + self.right.perp() * z
     }
 
     fn ends(self) -> [IVec2; 2] {
-        [-Self::HALF_LENGTH, Self::HALF_LENGTH].map(|z| self.at(0, z))
+        [-Self::YARD - self.extension, Self::YARD].map(|z| self.at(0, z))
     }
 
     fn bench(self) -> crate::Bench {
@@ -401,7 +439,7 @@ impl Street {
         Some(cut / count)
     }
 
-    fn riverside(world: &World) -> Option<Self> {
+    fn riverside(world: &World, recipe: &Recipe) -> Option<Self> {
         let field = world.relief.as_ref()?;
         let grid = &field.grid;
         let mut best = None;
@@ -432,10 +470,18 @@ impl Street {
                     center,
                     right,
                     doors,
+                    extension: Self::extension(recipe.homes),
                 };
                 let Some(cut) = street.mean_square_cut(field) else {
                     continue;
                 };
+                if recipe
+                    .walls
+                    .iter()
+                    .any(|wall| !wall.fits(recipe.side, |[x, z]| street.at(x, z).to_array()))
+                {
+                    continue;
+                }
                 if !*calm.get_or_insert_with(|| {
                     world
                         .calm_reach((water - 5).to_array(), (water + 5).to_array())
@@ -480,16 +526,7 @@ impl Recipe {
         if !self.walls.is_empty()
             && (self.landscape != Landscape::Highlands
                 || Self::bake_only(self.side)
-                || self.walls.iter().any(|w| {
-                    // A tower or opening reaches half its plot past its point.
-                    let kit = w.kit.kit();
-                    let reach = kit.tower.size.max(kit.opening.width) * 0.5;
-                    w.points
-                        .iter()
-                        .chain(w.openings.iter())
-                        .flatten()
-                        .any(|&v| f64::from(v).abs() + reach > f64::from(self.side) / 2.)
-                }))
+                || self.walls.iter().any(|w| !w.fits(self.side, |p| p)))
         {
             return Err("wall must fit inside a 96, 192 or 384 m Highlands map".into());
         }
@@ -500,18 +537,14 @@ impl Recipe {
                 "riverside needs hydrology and at least two plots on resident relief".into(),
             );
         }
-        // Wall points are pass coordinates. The bank street moves with the
-        // river, so a recipe wall would stand away from the street it guards.
-        if !self.walls.is_empty() && self.siting == Siting::Riverside {
-            return Err("a recipe wall follows the pass street, not a riverside bench".into());
-        }
         if self.landscape != Landscape::Highlands && self.side != crate::Relief::default_side() {
             return Err("only highlands support changing terrain side".into());
         }
         let (trees, rocks) = self.landscape.scenery_limits();
-        if self.homes > 4 || self.wings > 4 || self.trees > trees || self.rocks > rocks {
+        let plots = self.landscape.plot_limit();
+        if self.homes > plots || self.wings > 4 || self.trees > trees || self.rocks > rocks {
             return Err(format!(
-                "recipe supports 0..4 homes per ward, 0..4 wings, 0..{trees} trees and 0..{rocks} rocks"
+                "recipe supports 0..{plots} homes, 0..4 wings, 0..{trees} trees and 0..{rocks} rocks"
             ));
         }
         Ok(())
@@ -566,7 +599,7 @@ impl Recipe {
             || a.round() != *a
             || b.round() != *b
             || extent.min_element() != 0.
-            || extent.max_element() != f64::from(2 * Street::HALF_LENGTH)
+            || extent.max_element() != f64::from(2 * Street::YARD + Street::extension(self.homes))
         {
             return None;
         }
@@ -577,7 +610,7 @@ impl Recipe {
     pub(crate) fn pass(self, session: &mut Session) -> Result<(), String> {
         let half = f64::from(self.side) / 2.;
         let bank = (self.siting == Siting::Riverside)
-            .then(|| Street::riverside(&session.world))
+            .then(|| Street::riverside(&session.world, &self))
             .flatten();
         let (street, points) = if let Some(street) = bank {
             session
@@ -597,6 +630,7 @@ impl Recipe {
                     center: IVec2::ZERO,
                     right: IVec2::X,
                     doors: [Side::West, Side::East],
+                    extension: Street::extension(self.homes),
                 },
                 vec![
                     [1., -half],
@@ -617,7 +651,14 @@ impl Recipe {
         })?;
         for i in 0..self.homes {
             let east = i % 2 == 0;
-            let z = [-6, 6, 6, -6][i as usize];
+            // The loading yard takes the inland end of the approach.
+            // Two workshops face one another at the water; houses fill
+            // the two rows back from the gate.
+            let z = match i {
+                0 => -6 - street.extension,
+                1 | 2 => 6,
+                _ => -6 - Street::extension(i),
+            };
             let mut plot = Site::new(
                 street
                     .at(if east { 5 } else { -5 }, z)
@@ -637,19 +678,21 @@ impl Recipe {
                 }
                 (Some(_), 1) => crate::kit::kit()?.roll(&mut plot, Archetype::Watermill, seed),
                 (Some(_), 2) => crate::kit::kit()?.roll(&mut plot, Archetype::Bakery, seed),
+                (Some(_), _) => crate::kit::kit()?.roll(&mut plot, Archetype::House, seed),
                 _ => plot.vary_building(seed)?,
             }
             session.world.place(format!("plot{}", i + 1), plot)?;
         }
         for (i, wall) in self.walls.iter().enumerate() {
+            let place = |[x, z]: [i32; 2]| street.at(x, z).to_array();
             session.execute(Command::Wall {
                 id: if i == 0 {
                     "watch".into()
                 } else {
                     format!("watch{}", i + 1)
                 },
-                points: wall.points,
-                openings: wall.openings.to_vec(),
+                points: wall.points.map(place),
+                openings: wall.openings.iter().copied().map(place).collect(),
                 kit: wall.kit.name().into(),
                 top: wall.top,
             })?;
@@ -933,12 +976,32 @@ impl Recipe {
                         }
                     } else if wet_forest.is_some() {
                         const STANDS: u32 = 12;
-                        let mut grove = Stream::new(self.seed, 600 + u32::from(i) % STANDS);
-                        let range = extent_x - 64;
-                        [
-                            grove.offset(range) + roll.offset(64 + extra),
-                            grove.offset(range) + roll.offset(64 + extra),
-                        ]
+                        let stand = u32::from(i) % STANDS;
+                        if let Some(b) = world.relief.as_ref().and_then(|f| f.bench)
+                            && stand < 2
+                            && attempt < 32
+                        {
+                            // Two stands follow the long edges of a clearing;
+                            // the same slope, water and setback checks apply.
+                            let b = b.bounds();
+                            let mut p = (b.min + b.max) * 0.5;
+                            let across = usize::from(b.max.x - b.min.x > b.max.y - b.min.y);
+                            p[across] = if stand == 0 {
+                                b.min[across] - 6.
+                            } else {
+                                b.max[across] + 6.
+                            };
+                            p[across] += roll.offset(16);
+                            p[1 - across] += roll.offset(96);
+                            p.to_array()
+                        } else {
+                            let mut grove = Stream::new(self.seed, 600 + stand);
+                            let range = extent_x - 64;
+                            [
+                                grove.offset(range) + roll.offset(64 + extra),
+                                grove.offset(range) + roll.offset(64 + extra),
+                            ]
+                        }
                     } else if self.landscape == Landscape::Town && site.high_crown {
                         // Taper the edges of the stand; expand away from
                         // the houses as the middle fills up.

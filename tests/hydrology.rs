@@ -241,7 +241,9 @@ fn wet_footprint_precedes_missing_stair_only_on_wet_maps() {
 
 #[test]
 fn rejected_changes_keep_world_and_trial() {
-    let mut s = river();
+    let mut s = Session::default();
+    s.execute(serde_json::from_str(include_str!("fixtures/river-pass.jsonl")).unwrap())
+        .unwrap();
     // Varying a generated rock makes it authored; land must now fit it.
     send(&mut s, json!({"op":"vary","id":"rock2","seed":1}));
     let before = send(&mut s, json!({"op":"inspect"}));
@@ -374,7 +376,9 @@ fn rejected_crest_cuts_keep_the_old_relief_and_live_walk() {
 #[test]
 fn the_footprint_not_just_the_centre_must_stay_on_dry_land() {
     let mut s = Session::default();
-    let Command::Generate { mut recipe } = serde_json::from_str(RIVER).unwrap() else {
+    let Command::Generate { mut recipe } =
+        serde_json::from_str(include_str!("fixtures/river-pass.jsonl")).unwrap()
+    else {
         unreachable!()
     };
     recipe.trees = 0;

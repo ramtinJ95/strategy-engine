@@ -1,51 +1,51 @@
 {"op":"settle"}
-{"op":"click","label":"Make bread"}
-{"op":"settle"}
-{"op":"key","key":"P"}
-{"op":"advance","frames":8}
+{"op":"advance","frames":5}
 {"op":"click","label":"Roads"}
-{"op":"click","label":"Close pass"}
+{"op":"click","label":"Close gate: watch-gate1"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"key","key":"P"}
+{"op":"scroll","at":[700,370],"delta":-400}
+{"op":"settle"}
 {"op":"click","label":"Draw road"}
-{"op":"drag","from":[633,223],"to":[633,223]}
-{"op":"drag","from":[662,284],"to":[662,284]}
-{"op":"drag","from":[594,374],"to":[594,374]}
-{"op":"drag","from":[665,397],"to":[665,397]}
-{"op":"drag","from":[742,456],"to":[742,456]}
-{"op":"drag","from":[771,517],"to":[771,517]}
-{"op":"drag","from":[144,108],"to":[144,108]}
+{"op":"drag","from":[942,162],"to":[942,162]}
+{"op":"drag","from":[978,131],"to":[978,131]}
+{"op":"drag","from":[1077,216],"to":[1077,216]}
+{"op":"drag","from":[610,621],"to":[610,621]}
+{"op":"drag","from":[511,536],"to":[511,536]}
+{"op":"drag","from":[547,505],"to":[547,505]}
+{"op":"drag","from":[30,108],"to":[30,108]}
 {"op":"settle"}
 {"op":"click","label":"Build road"}
 {"op":"settle"}
-{"op":"advance","frames":4}
 {"op":"click","label":"Roads"}
-{"op":"click","label":"Close pass"}
+{"op":"click","label":"Close gate: watch-gate1"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":38}
+{"op":"key","key":"P"}
+{"op":"advance","frames":118}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
 {"op":"click","label":"Return to pass"}
-{"op":"key","key":"E","hold":11}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"drag","from":[144,108],"to":[144,108]}
+{"op":"drag","from":[30,108],"to":[30,108]}
 {"op":"settle"}
-{"op":"key","key":"P"}
 {"op":"click","label":"Roads"}
-{"op":"click","label":"Reopen pass"}
+{"op":"click","label":"Open gate: watch-gate1"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"key","key":"P"}
 {"op":"click","label":"Return to pass"}
 {"op":"settle"}
-{"op":"advance","frames":94}
+{"op":"advance","frames":368}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":600}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":500}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":300}
+{"op":"advance","frames":760}
 {"op":"capture"}

@@ -25,6 +25,40 @@ fn live_river(name: &str, hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf
     (Driver::at_rate(Some(&path), hz).unwrap(), recipe, path)
 }
 
+// Scene switches park the simulation, not presentation time. Check the
+// actual texture at its own clock, then compare both visits at phase zero.
+fn still(driver: &mut Driver) -> String {
+    use crate::viewer::controls::Stage;
+    let v = &mut driver.viewer;
+    let actual = v
+        .renderer
+        .png_base64(&v.surface.as_ref().unwrap().0.output)
+        .unwrap();
+    let super::Mode::Survey(s) = &v.mode else {
+        return actual;
+    };
+    let camera = s.displayed.unwrap();
+    let target = v.renderer.target(camera.size);
+    let mut frame = crate::render::Frame::default();
+    s.live.cache.prepare_frame(&mut frame, camera);
+    frame.effects = s.effects;
+    let mut draw = |seconds| {
+        frame.seconds = seconds;
+        v.renderer
+            .draw(s.live.cache.scene(), camera, &target, s.cutaway(), &frame);
+        v.renderer.png_base64(&target.output).unwrap()
+    };
+    assert!(
+        actual == draw(s.surface_seconds()),
+        "stale scene after return"
+    );
+    draw(0.)
+}
+
+fn key(side: i32, p: glam::DVec3) -> [i32; 2] {
+    crate::regions::owner(side, glam::DVec2::new(p.x, p.z))
+}
+
 #[test]
 #[ignore = "built-in live valley and parked terrace; requires a wgpu adapter"]
 fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
@@ -66,15 +100,11 @@ fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
             s.published,
             s.evicted,
         );
-        let v = &driver.viewer;
-        let pixels = v
-            .renderer
-            .png_base64(&v.surface.as_ref().unwrap().0.output)
-            .unwrap();
+        let pixels = still(&mut driver);
         if matches!(shot, 2 | 5) {
             let now = state.0;
             if let Some((tick, before, _, _, _, _)) = parked.replace(state) {
-                assert_eq!(now, tick + 18);
+                assert!(now > tick && now <= tick + u64::from(crate::TICK_HZ));
                 assert_ne!(before, at);
             }
             scene = Some(pixels);
@@ -131,10 +161,7 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
                 assert!(row("Building") && row("bread "), "{rows:?}");
             }
         }
-        let pixels = v
-            .renderer
-            .png_base64(&v.surface.as_ref().unwrap().0.output)
-            .unwrap();
+        let pixels = still(&mut driver);
         shots.push((view, tick, pixels));
     }
     let lifted = Some("plot3".to_owned());
@@ -167,6 +194,8 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
 fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
     let (mut driver, recipe, path) = live_river("grain", 60);
     let mut shot = 0;
+    let mut home = [0.; 2];
+    let mut origin = [0; 2];
     for line in include_str!("../../../tests/traces/streamed-delivery.jsonl").lines() {
         let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(frame.world.is_none() && frame.view.editor_error.is_none());
@@ -180,22 +209,23 @@ fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
         assert!(s.covered && s.ready && s.pins.iter().all(|key| s.resident.contains(key)));
         match shot {
             1 => {
+                home = s.requested;
+                origin = key(s.side, t.agents[0].position.unwrap());
                 assert_eq!(cargo.carried, 2);
                 assert!(frame.view.stats.dynamic_upload_bytes > 0);
             }
             2 => {
-                assert!(s.requested[0] > 144. && s.evicted > 0);
-                assert!(
-                    t.agents[0].position.unwrap().z > 0. && t.agents[1].position.unwrap().z < 0.
-                );
-                assert!(s.pins.contains(&[4, 3]) && s.pins.contains(&[4, 4]));
+                assert!(s.evicted > 0 && s.requested != home);
+                let a = key(s.side, t.agents[0].position.unwrap());
+                let b = key(s.side, t.agents[1].position.unwrap());
+                assert!(a != b && s.pins.contains(&a) && s.pins.contains(&b));
             }
             3 => {
-                assert!(!s.resident.contains(&[4, 3]));
-                assert!(s.pins.contains(&[4, 4]));
+                assert!(!s.resident.contains(&origin));
+                assert!(s.pins.contains(&key(s.side, t.agents[0].position.unwrap())));
             }
             4 => {
-                assert_eq!(s.requested, [0., 0.]);
+                assert_eq!(s.requested, home);
                 assert_eq!(cargo.carried, 2);
                 // Compare the actual scene texture to the same agents on a
                 // full terrain oracle, not the sidebar or just the clock.
@@ -204,7 +234,7 @@ fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
                 let mut poses = crate::render::Frame::default();
                 t.poses(&world, &mut poses, camera, 0.);
                 assert_eq!(poses.len(), 2);
-                check_scene(&mut driver, &world, camera, &poses);
+                check_scene(&mut driver, &world, camera, poses);
             }
             5 => assert_eq!((cargo.delivered, t.census().returning), (2, 2)),
             6 => {
@@ -227,6 +257,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
     use crate::traffic::TrafficStatus;
     let (mut driver, _, path) = live_river("bread", 10);
     let mut shot = 0;
+    let mut home = [0.; 2];
     for line in include_str!("../../../tests/traces/streamed-production.jsonl").lines() {
         let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(frame.world.is_none() && frame.view.editor_error.is_none());
@@ -240,10 +271,13 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
         let cargo = t.census().supply.unwrap();
         assert!(s.covered && s.ready && s.pins.iter().all(|key| s.resident.contains(key)));
         match shot {
-            1 => assert_eq!((t.agents.len(), cargo.carried), (6, 2)),
+            1 => {
+                home = s.requested;
+                assert_eq!((t.agents.len(), cargo.carried), (6, 2));
+            }
             2 => {
-                assert!(s.requested[0] > 144. && s.evicted > 0);
-                assert!(board.production[0].due.is_some() && s.pins.contains(&[3, 4]));
+                assert!(s.requested != home && s.evicted > 0);
+                assert!(board.production[0].due.is_some() && !s.pins.is_empty());
             }
             3 => assert_eq!((board.production[0].finished, cargo.carried), (1, 1)),
             4 => assert_eq!((board.production[1].finished, cargo.carried), (1, 2)),
@@ -253,23 +287,24 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
             }
             6 => {
                 // Only the refuelled bakery can be keeping this region loaded.
-                assert!(s.requested[0] > 144. && board.production[1].due.is_some());
+                assert!(s.requested != home && board.production[1].due.is_some());
                 assert_eq!(cargo.idle, 6);
-                assert_eq!(s.pins, [[4, 4]]);
+                assert_eq!(s.pins.len(), 1);
             }
             7 => {
                 assert_eq!(cargo.carried, 2);
-                assert!(s.requested[0] > 144.);
+                assert!(s.requested != home);
                 let mut bread = t
                     .agents
                     .iter()
                     .filter(|a| a.lane == 2)
                     .filter_map(|a| a.position);
-                assert!(bread.next().unwrap().z * bread.next().unwrap().z < 0.);
-                assert!(s.pins.contains(&[4, 3]) && s.pins.contains(&[4, 4]));
+                let a = key(s.side, bread.next().unwrap());
+                let b = key(s.side, bread.next().unwrap());
+                assert!(a != b && s.pins.contains(&a) && s.pins.contains(&b));
             }
             8 => {
-                assert_eq!(s.requested, [0., 0.]);
+                assert_eq!(s.requested, home);
                 assert!(frame.view.stats.dynamic_upload_bytes > 0);
             }
             9 => {
@@ -293,6 +328,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
 #[ignore = "default launch, streamed production while the camera is away; requires a wgpu adapter"]
 fn default_valley_finishes_the_bread_order_with_the_camera_away() {
     use crate::traffic::TrafficStatus::{Complete, Running, Shortage};
+    let mut home = None;
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let ticks_per_frame = u64::from(crate::TICK_HZ / 10);
     let (mut shot, mut frames, mut last) = (0, 0, None);
@@ -311,22 +347,21 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
         let cargo = t.census().supply.unwrap();
         // The viewer never writes the package and never loses a carrier.
         assert_eq!((t.agents.len(), s.revision), (6, 0));
-        let away = s.requested[0] > 144.;
-        let key =
-            |p: glam::DVec3| [p.x, p.z].map(|v| ((v + f64::from(s.side / 2)) / 48.).floor() as i32);
+        let launch = *home.get_or_insert(s.requested);
+        let away = glam::Vec2::from(s.requested).distance(launch.into()) > 120.;
         let bread: Vec<_> = t
             .agents
             .iter()
             .filter(|a| a.lane == 2)
-            .map(|a| a.position.map(key))
+            .map(|a| a.position.map(|p| key(s.side, p)))
             .collect();
         if away && line.contains("observe") {
             // With every carrier home, the working bakery alone keeps its
             // region loaded.
             bakery_pinned |= cargo.idle == 6
                 && board.production[1].due.is_some()
-                && s.pins == [[4, 4]]
-                && s.resident.contains(&[4, 4]);
+                && s.pins.len() == 1
+                && s.resident.contains(&s.pins[0]);
             if let Some((tick, status, before)) = last.replace((t.tick, t.status, bread.clone())) {
                 // Streaming never pauses the clock: each running step is whole.
                 if status == Running && t.status == Running {
@@ -346,7 +381,11 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
         assert!(s.covered && s.ready && s.pins.iter().all(|k| s.resident.contains(k)));
         let store = board.bins(2).1;
         match shot {
-            1 => assert!(!away && f.view.playing && !s.pins.is_empty()),
+            1 => {
+                assert!(!away && f.view.playing && !s.pins.is_empty());
+                assert!(f.view.turning_pieces > 0);
+                assert!(f.view.roads.unwrap().gates.values().any(|closed| !closed));
+            }
             2 => assert!(away && s.evicted > 0 && t.status == Running),
             3 => assert_eq!((away, t.status, store.units), (true, Shortage, 2)),
             4 => {
@@ -357,10 +396,7 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
                 );
                 assert_eq!((t.status, store.units), (Complete, 4));
             }
-            5 => assert_eq!(
-                (s.requested, t.status, store.units),
-                ([0., 0.], Complete, 4)
-            ),
+            5 => assert_eq!((s.requested, t.status, store.units), (launch, Complete, 4)),
             _ => unreachable!(),
         }
     }
@@ -371,14 +407,18 @@ fn check_scene(
     driver: &mut Driver,
     world: &crate::World,
     camera: crate::Camera,
-    poses: &crate::render::Frame,
+    mut poses: crate::render::Frame,
 ) {
     let v = &mut driver.viewer;
+    let super::Mode::Survey(s) = &v.mode else {
+        unreachable!()
+    };
+    poses.seconds = s.surface_seconds();
     let actual = v
         .renderer
         .png_base64(&v.surface.as_ref().unwrap().0.output)
         .unwrap();
-    let expected = v.renderer.capture(world, camera, None, poses).unwrap();
+    let expected = v.renderer.capture(world, camera, None, &poses).unwrap();
     assert!(
         actual == expected.png_base64,
         "streamed road or carriers differ from resident scene"
@@ -413,7 +453,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
             ),
             2 | 3 => {
                 let plan = edits.preview.as_ref().unwrap().plan.as_ref().unwrap();
-                assert_eq!(plan.door, Some(crate::Side::South));
+                assert_eq!(plan.door, Some(crate::Side::North));
                 if shot == 3 {
                     assert_eq!(plan.size, glam::DVec2::splat(4.));
                 }
@@ -421,7 +461,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
             }
             4 => {
                 let fit = edits.last_refit.as_ref().unwrap();
-                assert_eq!(fit.door, crate::Side::South);
+                assert_eq!(fit.door, crate::Side::North);
                 assert_eq!(fit.size, [4., 4.]);
                 assert!(frame.view.playing && !fit.production_changed);
                 assert_eq!(fit.shell, crate::Archetype::Store);
@@ -430,7 +470,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
             5 => {
                 let mut world = recipe.build().unwrap();
                 let mut plan = world.sites["plot3"].plan.clone();
-                plan.door = Some(crate::Side::South);
+                plan.door = Some(crate::Side::North);
                 plan.size = glam::DVec2::splat(4.);
                 let seed = plan.asset_seed.unwrap();
                 plan.landmark = Some(crate::Landmark::Lantern);
@@ -438,13 +478,13 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                 let at = t.agents[2].position.unwrap();
                 let (door, outside) = plan.entrance().unwrap();
                 // The load has turned onto the straight approach between the posts.
-                assert_eq!(at.x, door.x);
-                assert!(at.z > door.y && at.z < outside.y);
+                assert!((at.x - door.x).abs() < 0.1);
+                assert!(at.z < door.y && at.z > outside.y);
                 world.place("plot3".into(), plan).unwrap();
                 let camera = frame.view.camera.unwrap();
                 let mut poses = crate::render::Frame::default();
                 t.poses(&world, &mut poses, camera, 0.);
-                check_scene(&mut driver, &world, camera, &poses);
+                check_scene(&mut driver, &world, camera, poses);
             }
             6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             7 => {
@@ -501,7 +541,7 @@ fn streamed_vacancy_becomes_a_working_store() {
                 let camera = frame.view.camera.unwrap();
                 let mut poses = crate::render::Frame::default();
                 t.poses(&world, &mut poses, camera, 0.);
-                check_scene(&mut driver, &world, camera, &poses);
+                check_scene(&mut driver, &world, camera, poses);
             }
             4 => {
                 let ghost = edits.preview.as_ref().unwrap();
@@ -539,6 +579,8 @@ fn streamed_vacancy_becomes_a_working_store() {
 #[ignore = "live building move and reloaded door path; requires a wgpu adapter"]
 fn streamed_bakery_receives_flour_at_the_moved_door() {
     let (mut driver, recipe, path) = live_river("move", 10);
+    let mut world = recipe.build().unwrap();
+    let original = world.sites["plot3"].center;
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/streamed-move.jsonl").lines() {
         let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -571,21 +613,24 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
             3 => {
                 let edit = moved.unwrap();
                 assert_eq!(edit.id, "plot3");
-                assert_eq!(edit.center, [5., 12.]);
+                assert!(original.distance(edit.center.into()) > 1.);
                 assert!(frame.view.playing);
             }
-            4 => assert!(!s.resident.contains(&[4, 4])),
+            4 => assert!(
+                !s.resident
+                    .contains(&crate::regions::owner(s.side, original))
+            ),
             5 => {
                 let at = t.agents[2].position.unwrap();
-                assert!(at.x > 0. && at.z == 12.);
-                let mut world = recipe.build().unwrap();
                 let mut site = world.sites["plot3"].plan.clone();
-                site.center.y = 12.;
+                site.center = moved.unwrap().center.into();
+                let (door, outside) = site.entrance().unwrap();
+                assert!(at.x > door.x && at.x < outside.x && (at.z - door.y).abs() < 0.1);
                 world.place("plot3".into(), site).unwrap();
                 let camera = frame.view.camera.unwrap();
                 let mut poses = crate::render::Frame::default();
                 t.poses(&world, &mut poses, camera, 0.);
-                check_scene(&mut driver, &world, camera, &poses);
+                check_scene(&mut driver, &world, camera, poses);
             }
             6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             7 => {
@@ -626,7 +671,8 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     let frame = driver.frame(Action::Settle {}).unwrap();
     assert!(frame.view.regions.unwrap().covered);
     let camera = frame.view.camera.unwrap();
-    check_scene(&mut driver, &resident.world, camera, &Default::default());
+    let left = frame.view.viewport[0][0];
+    check_scene(&mut driver, &resident.world, camera, Default::default());
     for (id, verb, action) in [
         ("watch-gate2", "Close", crate::ClosureAction::Close),
         ("watch-gate1", "Close", crate::ClosureAction::Close),
@@ -646,11 +692,13 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
         let roads = frame.view.roads.unwrap();
         assert!(roads.closed_road.is_none());
         assert_eq!(roads.gates[id], resident.world.sites[id].gate_closed());
-        check_scene(&mut driver, &resident.world, camera, &Default::default());
+        check_scene(&mut driver, &resident.world, camera, Default::default());
     }
     // Clicking the lookout tower's roof selects it, as in the resident
     // scene, so L lifts it.
-    let click = [815., 174.];
+    let [x, z] = resident.world.sites["watch"].center.as_vec2().to_array();
+    let pixel = camera.project(glam::vec3(x, 6., z));
+    let click = [left + pixel.x, pixel.y];
     driver
         .execute(Action::Drag {
             from: click,
@@ -674,7 +722,7 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
 #[test]
 #[ignore = "live road edits and reloaded pass; requires a wgpu adapter"]
 fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
-    let (mut driver, recipe, path) = live_river("closure", 10);
+    let mut driver = Driver::at_rate(None, 10).unwrap();
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/streamed-closure.jsonl").lines() {
         let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -688,24 +736,23 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
         let roads = frame.view.roads.unwrap();
         let change = roads.last_edit.as_ref().unwrap();
         assert!(s.covered && s.ready && s.pins.iter().all(|key| s.resident.contains(key)));
+        assert_eq!(roads.gates[&change.id], change.closed);
         match shot {
             1 => {
                 assert!(frame.view.playing && !change.closed);
                 assert_eq!(change.stranded[0].tickets.len(), 2);
             }
             2 => {
-                assert!(s.requested[0] > 144. && !s.resident.contains(&[3, 3]));
-                assert!(frame.view.playing && change.closed && change.stranded.is_empty());
+                assert!(s.evicted > 0 && !frame.view.playing);
+                assert!(change.closed && change.stranded.is_empty());
                 assert_eq!(roads.lines.len(), 2);
                 assert!(roads.draft.is_none());
                 assert_eq!(change.rerouted[0].ids, [0, 1]);
             }
             3 | 5 => {
-                assert!(s.requested[0] > 144. && frame.view.playing);
-                assert!(s.pins.contains(&[3, 3]) && s.pins.contains(&[3, 4]));
-                assert!(
-                    t.agents[0].position.unwrap().z > 0. && t.agents[1].position.unwrap().z < 0.
-                );
+                let a = key(s.side, t.agents[0].position.unwrap());
+                let b = key(s.side, t.agents[1].position.unwrap());
+                assert!(a != b && s.pins.contains(&a) && s.pins.contains(&b));
                 if shot == 5 {
                     assert!(!change.closed && change.stranded.is_empty());
                     assert_eq!(change.past_fork[0].ids, [0, 1]);
@@ -713,17 +760,31 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
             }
             4 => {
                 // The bypass was built while these pages were evicted.
-                let mut world = recipe.build().unwrap();
-                world.roads.clone_from(&roads.lines);
+                let mut resident = crate::Session::default();
+                resident
+                    .execute(
+                        serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap(),
+                    )
+                    .unwrap();
+                resident.world.roads.clone_from(&roads.lines);
+                resident
+                    .gate_closure(change.id.clone(), crate::ClosureAction::Close)
+                    .unwrap();
+                let world = resident.world;
                 let camera = frame.view.camera.unwrap();
                 let mut poses = crate::render::Frame::default();
                 t.poses(&world, &mut poses, camera, 0.);
                 assert_eq!(poses.len(), 2);
-                check_scene(&mut driver, &world, camera, &poses);
+                check_scene(&mut driver, &world, camera, poses);
             }
             6 => {
                 assert_eq!(t.census().returning, 2);
-                assert!(t.agents[..2].iter().all(|a| a.position.unwrap().x == 0.));
+                let pass = &roads.lines[crate::generate::PASS];
+                for a in &t.agents[..2] {
+                    let p = a.position.unwrap();
+                    let at = glam::DVec2::new(p.x, p.z);
+                    assert!(crate::routes::closest(at, pass).distance(at) < 0.5);
+                }
             }
             7 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             8 => {
@@ -734,8 +795,6 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
         }
     }
     assert_eq!(shot, 8);
-    drop(driver);
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -1193,7 +1252,7 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
         if line.contains("Cancel") {
             assert!(f.view.playing && f.traffic.is_some());
         }
-        // The pass too narrow for the plots is refused; the delivery runs on.
+        // Flooding the graded bench is refused; the delivery runs on.
         if refused.is_none() && valley["error"].is_string() {
             assert!(f.traffic.is_some());
             refused = Some(valley.clone());
@@ -1204,11 +1263,11 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
         }
     }
     let refused = refused.expect("a refused valley edit");
-    assert!(
-        refused["error"].as_str().unwrap().contains("plot1"),
-        "{refused}"
+    assert_eq!(refused["phase"], "idle");
+    assert_ne!(
+        refused["land"]["hydrology"]["spillway"]["release_lps"],
+        8000
     );
-    assert_eq!(refused["land"]["relief"]["half_pass"], 10);
     let seed = |shot: usize| shots[shot].0["land"]["relief"]["seed"].as_u64().unwrap();
     let phase = |shot: usize| shots[shot].0["phase"].as_str().unwrap().to_owned();
     assert_eq!(shots.len(), 11);

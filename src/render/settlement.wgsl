@@ -234,7 +234,7 @@ fn relative(p: vec3f) -> vec3f {
 struct Surface {
     @builtin(position) clip: vec4f,
     @location(0) relative: vec3f,
-    @location(1) @interpolate(flat) pigment: vec3f,
+    @location(1) @interpolate(linear, centroid) pigment: vec3f,
     @location(2) quad: vec2f,
     @location(3) @interpolate(flat) finish_flags: u32,
     // The solved surface current in m/s (east, south), interpolated
@@ -243,7 +243,7 @@ struct Surface {
 }
 
 // Water paint carries the current in red and green around 128 and the
-// face's depth shade in blue (see finish::water).
+// vertex's depth shade in blue (see finish::water).
 fn current(paint: vec4f, finish: u32) -> vec2f {
     // Mirror finish::CURRENT_STEP, in m/s per paint step.
     const CURRENT_STEP = 0.04;
@@ -561,7 +561,7 @@ fn streaks(q: vec2f, along: vec2f) -> f32 {
 // The depth swatch the surface is drawn over; with the water surface
 // effect off, it is all that remains. Swatches are sRGB, like vertex paint.
 fn still_water(shade: f32) -> vec3f {
-    return mix(vec3f(0.40, 0.52, 0.46), vec3f(0.23, 0.38, 0.39), shade);
+    return mix(vec3f(0.34, 0.59, 0.54), vec3f(0.12, 0.42, 0.48), shade);
 }
 
 // Two layers carry the painted water finish and the streaks downstream at
@@ -796,7 +796,12 @@ fn tone_map(rgb: vec3f) -> vec3f {
             let stone = mix(vec3f(0.34,0.34,0.33),vec3f(0.81,0.75,0.62),
                 0.5*fleck + 0.25*rough + 0.25*meadow);
             let exposure = 1. - n.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
-            rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
+            let wet = clamp((151. - 255. * s.pigment.g) / 35., 0., 1.);
+            rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure) * (1. - wet));
+            // Wet earth darkens and flattens under the water, rather
+            // than reflecting a different grey from each bed triangle.
+            rgb = mix(rgb, vec3f(0.17,0.32,0.33), wet);
+            normal = normalize(mix(n, vec3f(0.,1.,0.), wet));
         }
     } else if material == WATER {
         // Water surface: ripples, current streaks and foam.

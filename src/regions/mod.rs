@@ -104,7 +104,7 @@ impl Area {
 
 // Generated scenery can extend onto the level ground just beyond the
 // lattice. The nearest edge chunk owns those plots; queries stay in bounds.
-fn owner(side: i32, at: DVec2) -> Key {
+pub(crate) fn owner(side: i32, at: DVec2) -> Key {
     at.to_array()
         .map(|n| ((n.floor() as i32 + side / 2) / SIDE).clamp(0, side / SIDE - 1))
 }
