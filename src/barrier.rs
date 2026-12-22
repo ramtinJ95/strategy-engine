@@ -6,6 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};
 
+pub(crate) mod seat;
+
 /// The kit a line uses when its command names none.
 pub(crate) const DEFAULT_KIT: &str = "stone";
 /// The longest panel, tower or opening of a wall line. Streamed regions
@@ -129,6 +131,33 @@ pub(crate) struct Kit {
     pub tower: Tower,
     pub opening: Opening,
     pub section: Vec<Layer>,
+    /// How its pieces stand on ground nobody levelled. A kit without this
+    /// keeps to graded ground.
+    #[serde(default)]
+    pub seating: Option<Seating>,
+}
+
+/// How the pieces of a line meet sloping ground, and how much of it they
+/// take. Heights are in metres.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Seating {
+    /// Every piece stands level on the highest ground under it, so the line
+    /// goes downhill in steps, and its footing runs down to the lowest.
+    Steps {
+        /// The most the ground may fall under one piece.
+        fall: f32,
+    },
+    /// Panels rake along the ground from joint to joint on plumb stakes;
+    /// towers stand level on stakes cut to the ground.
+    Follows {
+        /// The steepest rake of a panel, as rise over run.
+        slope: f32,
+        /// The most the ground may leave a panel's straight rake.
+        bow: f32,
+        /// The most the ground may fall under a tower.
+        fall: f32,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -266,6 +295,10 @@ pub(crate) struct Opening {
     pub width: f64,
     /// Across the line, along the road.
     pub depth: f64,
+    /// The most the ground may rise or fall within the bay, so that leaves
+    /// hung level still meet the road.
+    #[serde(default)]
+    pub rise: f32,
     pub form: OpeningForm,
 }
 

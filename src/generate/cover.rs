@@ -453,17 +453,26 @@ mod tests {
             })
             .unwrap();
         assert_eq!(sites(&reopened.world), sites(world));
-        // A pass too narrow for the wall's level ground is refused.
+        // Banks rising under it do not refuse a kit that stands on slopes:
+        // every piece is seated again, down to the lowest ground under it.
         let narrow = crate::Relief {
-            half_pass: 6,
+            half_pass: 4,
+            peak: 16.,
             ..world.relief.as_ref().unwrap().plan
         };
-        let committed = sites(world);
-        let error = session
-            .execute(Command::Relief { plan: narrow })
-            .unwrap_err();
-        assert!(error.contains("site w"), "{error}");
-        assert_eq!(sites(&session.world), committed);
+        session.execute(Command::Relief { plan: narrow }).unwrap();
+        let world = &session.world;
+        assert_eq!(defences(world), defences(&before));
+        let field = world.relief.as_ref().unwrap();
+        let mut sloped = 0;
+        for site in world.sites.values().filter(|s| s.defence()) {
+            let ground = site.parcel(0.).corners().map(|p| field.height(p));
+            let low = ground.into_iter().fold(f64::INFINITY, f64::min);
+            let high = ground.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            assert!(site.model.bounds[0].y <= low + 1e-3);
+            sloped += usize::from(high - low > 0.1);
+        }
+        assert!(sloped > 0);
     }
 
     #[test]
@@ -510,18 +519,18 @@ mod tests {
         let before = state(&mut session);
         assert_eq!(before.1.as_deref(), Some("spur"));
         let world = &session.world;
-        let mut two_roads = serde_json::to_value(world).unwrap();
-        two_roads["roads"]["gate2"] = serde_json::json!([[0, -10], [0, -2]]);
+        let mut askew = serde_json::to_value(world).unwrap();
+        askew["roads"]["gate2"] = serde_json::json!([[-3, -10], [3, -2]]);
         let mut onto_plot2 = world.sites["plot3"].plan.clone();
         onto_plot2.center = world.sites["plot2"].center;
         let narrow = crate::Relief {
-            half_pass: 6,
+            half_pass: 4,
+            peak: 16.,
             ..world.relief.as_ref().unwrap().plan
         };
-        // The import is refused only once the finished candidate is admitted.
         let refused = [
             Command::Map {
-                plan: serde_json::from_value(two_roads).unwrap(),
+                plan: serde_json::from_value(askew).unwrap(),
             },
             Command::Relief { plan: narrow },
             Command::Site {

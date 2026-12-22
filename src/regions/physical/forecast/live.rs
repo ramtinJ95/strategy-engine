@@ -603,6 +603,7 @@ impl Map<'_> {
         world.roads.insert(id.into(), road);
         let mut ground = (*self.land(header)?).clone();
         ground.lay_decks(&world.roads)?;
+        world.check_carried(&ground.decks)?;
         Ok(Arc::new(ground))
     }
 }
