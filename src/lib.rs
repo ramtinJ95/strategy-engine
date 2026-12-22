@@ -51,8 +51,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, Bench, CalmReach, Crossing, Fill, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
-    SpanOrientation, Spillway, Support, Terrace, Water, WaterInput,
+    Bank, Bench, CalmReach, Crossing, Earthwork, Fill, GradeContact, Hydrology, NorthSouthBank,
+    Relief, Span, SpanOrientation, Spillway, Support, Terrace, Water, WaterInput,
 };
 use traffic::{Flow, Traffic};
 
@@ -106,6 +106,9 @@ pub enum Command {
         /// "ground", a span ID, or "native" for a 1.2 m cart road on relief (10% max grade).
         level: Option<String>,
         points: Vec<[f64; 2]>,
+        /// Cut and fill a bed for a native cart road within these limits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        earthwork: Option<Earthwork>,
     },
     /// Legacy straight foot road on relief. Use road with level "native" for carts.
     NativeRoad {
@@ -949,6 +952,19 @@ impl World {
         points: Vec<DVec2>,
         native: Option<(f64, bool)>,
     ) -> Result<(), String> {
+        self.place_bed(id, level, points, native, None)
+    }
+
+    // A road with earthwork reshapes the ground, so its edits re-derive
+    // the whole land from the base and refit every road and site.
+    fn place_bed(
+        &mut self,
+        id: String,
+        level: Option<String>,
+        points: Vec<DVec2>,
+        native: Option<(f64, bool)>,
+        earthwork: Option<Earthwork>,
+    ) -> Result<(), String> {
         validate_id(&id)?;
         if self.spans.contains_key(&id) {
             return Err("id already used by a span".into());
@@ -980,9 +996,18 @@ impl World {
                 level.as_deref()
             },
         )?;
+        if let Some(limits) = earthwork {
+            if native != Some((routes::CART_WIDTH, true)) {
+                return Err("earthwork requires a native cart road".into());
+            }
+            limits.check()?;
+        }
+        let reshape = earthwork.is_some() || self.roads.get(&id).is_some_and(Road::shapes_ground);
         if let Some((width, cart)) = native {
             let field = self.relief.as_ref().ok_or("native road requires relief")?;
-            field.check_native(&points, width, cart)?;
+            if !reshape {
+                field.check_native(&points, width, cart)?;
+            }
             if self.bank_at(points[0]).is_some() {
                 return Err("native road cannot lie on a span bank".into());
             }
@@ -994,6 +1019,7 @@ impl World {
                 points,
                 native_width,
                 cart,
+                earthwork,
             },
             None => self.polyline(level, points),
         };
@@ -1009,21 +1035,39 @@ impl World {
             }
             return Err("road would intersect a site or its setback".into());
         }
-        self.stage(false, |next| {
+        // A bed reshapes the ground from the base land, so its candidate is
+        // always staged: a refusal leaves the current world untouched.
+        self.stage(reshape, |next| {
             next.roads.insert(id, road);
+            if reshape {
+                next.reshape()?;
+            }
             Ok(())
         })
+    }
+
+    fn reshape(&mut self) -> Result<(), String> {
+        let plan = self
+            .relief
+            .as_ref()
+            .ok_or("earthwork requires relief")?
+            .plan;
+        self.set_terrain(plan, self.hydrology)
     }
 
     fn remove(&mut self, id: &str) -> Result<(), String> {
         if self.sites.contains_key(id) {
             return self.edit_site(id.to_owned(), None);
         }
-        if !self.roads.contains_key(id) {
+        let Some(road) = self.roads.get(id) else {
             return Err("unknown id".into());
-        }
-        self.stage(false, |next| {
+        };
+        let reshape = road.shapes_ground();
+        self.stage(reshape, |next| {
             next.roads.remove(id);
+            if reshape {
+                next.reshape()?;
+            }
             Ok(())
         })
     }
@@ -1313,7 +1357,8 @@ impl World {
 
 /// What an edit invalidates once committed: every edit ends the running
 /// trial; a replaced map also drops the road closure and replaced ground
-/// drops the worn paths painted on it.
+/// drops the worn paths painted on it. A road bed is ground: placing,
+/// replacing or removing one re-digs the land, so it drops wear too.
 #[derive(Clone, Copy)]
 struct Settle {
     closure: bool,
@@ -1322,19 +1367,19 @@ struct Settle {
 
 impl Settle {
     /// `None` for commands that are not edits of the world.
-    fn of(command: &Command) -> Option<Self> {
+    fn of(command: &Command, world: &World) -> Option<Self> {
+        let bed = |id: &str| world.roads.get(id).is_some_and(Road::shapes_ground);
         let (closure, wear) = match command {
             Command::Generate { .. } | Command::Map { .. } | Command::Reset {} => (true, true),
             Command::Relief { .. } | Command::Terrain { .. } => (false, true),
+            Command::Road { id, earthwork, .. } => (false, earthwork.is_some() || bed(id)),
+            Command::NativeRoad { id, .. } | Command::Remove { id } => (false, bed(id)),
             Command::Hydrology { .. }
             | Command::MoveStairs { .. }
-            | Command::Road { .. }
-            | Command::NativeRoad { .. }
             | Command::Wall { .. }
             | Command::FitOpening { .. }
             | Command::Site { .. }
             | Command::Vary { .. }
-            | Command::Remove { .. }
             | Command::ClearMotion {} => (false, false),
             _ => return None,
         };
@@ -1404,7 +1449,7 @@ impl Session {
     /// what it invalidates (closure, wear, the running trial), so a refused
     /// command leaves the whole session exactly as it was.
     pub(crate) fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
-        let Some(settle) = Settle::of(&command) else {
+        let Some(settle) = Settle::of(&command, &self.world) else {
             return self.apply_edit(command);
         };
         let generated = matches!(command, Command::Generate { .. });
@@ -1514,18 +1559,23 @@ impl Session {
                 } else if plan.hydrology.is_some() {
                     return Err("hydrology requires relief".into());
                 }
-                for (id, road) in plan.roads {
-                    let (level, points, width) = match road {
-                        Road::Plain(points) => (None, points, None),
-                        Road::On { level, points } => (Some(level), points, None),
+                // Beds first: every other road is then checked on the final
+                // ground, whatever order the exported layout was built in.
+                let (beds, rest): (Vec<_>, Vec<_>) =
+                    plan.roads.into_iter().partition(|(_, r)| r.shapes_ground());
+                for (id, road) in beds.into_iter().chain(rest) {
+                    let (level, points, width, earthwork) = match road {
+                        Road::Plain(points) => (None, points, None, None),
+                        Road::On { level, points } => (Some(level), points, None, None),
                         Road::Native {
                             native_width,
                             cart,
                             points,
-                        } => (None, points, Some((native_width, cart))),
+                            earthwork,
+                        } => (None, points, Some((native_width, cart)), earthwork),
                     };
                     next.world
-                        .place_road(id.clone(), level, points, width)
+                        .place_bed(id.clone(), level, points, width, earthwork)
                         .map_err(|e| format!("road {id}: {e}"))?;
                 }
                 let mut sites = plan.sites;
@@ -1595,12 +1645,18 @@ impl Session {
                     Ok(())
                 })?;
             }
-            Command::Road { id, level, points } => {
-                world.place_road(
+            Command::Road {
+                id,
+                level,
+                points,
+                earthwork,
+            } => {
+                world.place_bed(
                     id,
                     level,
                     points.into_iter().map(DVec2::from).collect(),
                     None,
+                    earthwork,
                 )?;
             }
             Command::NativeRoad {

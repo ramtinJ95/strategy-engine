@@ -79,6 +79,17 @@ impl Header {
         self.land
             .map_or_else(|| self.recipe.highland_relief(), |(relief, _)| relief)
     }
+
+    /// The ground under the package now with its road beds dug, rebuilt the
+    /// way the baker built it: the recipe's world with this scene laid on
+    /// it. `None` when no baked road shapes ground.
+    pub(super) fn ground(&self) -> Result<Option<crate::terrain::Field>> {
+        if !self.roads.iter().any(crate::Road::shapes_ground) {
+            return Ok(None);
+        }
+        let world = scene_world(self.recipe, &self.scene)?;
+        Ok(Some(world.relief.ok_or("road beds need relief")?))
+    }
 }
 
 fn connect(path: &Path) -> Result<Connection> {

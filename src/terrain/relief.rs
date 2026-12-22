@@ -2,7 +2,10 @@
 //! continuous collision. Fixed diagonal (NW to SE), one metre per cell.
 //! Save only the generating parameters, bench and retained fill rectangles.
 mod crest;
+mod earthwork;
 mod fill;
+pub(crate) use earthwork::CART_GRADE;
+pub use earthwork::Earthwork;
 pub use fill::Fill;
 
 use super::{
@@ -17,7 +20,7 @@ use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 const TILE: usize = 8;
 
@@ -91,10 +94,13 @@ pub(crate) struct Field {
     pub(crate) grid: Arc<Lattice>,
     #[serde(skip)]
     base: Option<Arc<Base>>,
+    /// Each vertex a road bed moved, and that bed's road. Empty on base land.
+    #[serde(skip)]
+    pub(crate) moved: Arc<BTreeMap<usize, String>>,
 }
 
 // Relief rebuilds the dry base and drainage; the saved hydrology recuts the grid.
-crate::fingerprint::record!(Field: plan, fills; skip grid, base, bench);
+crate::fingerprint::record!(Field: plan, fills; skip grid, base, bench, moved);
 
 #[derive(Debug)]
 struct Base {
@@ -244,6 +250,7 @@ impl Relief {
                 heights,
             )),
             base: None,
+            moved: Arc::default(),
         }
     }
 
@@ -833,7 +840,7 @@ impl Field {
             let profile = self.profile(knots, 0.)?;
             for leg in profile.windows(2) {
                 let d = leg[1] - leg[0];
-                if d.y.abs() > 0.10 * d.xz().length() + 1e-10 {
+                if d.y.abs() > CART_GRADE * d.xz().length() + 1e-10 {
                     return Err(format!(
                         "cart road exceeds 10% grade near [{:.1},{:.1}]",
                         leg[0].x, leg[0].z
@@ -1172,17 +1179,18 @@ impl World {
             ));
         }
         let mut terrain = match self.relief.as_ref() {
-            // Never compute drainage on a previously graded dry surface.
+            // Never compute drainage on a previously graded or dug dry surface.
             Some(f)
                 if f.plan == plan
                     && hydrology.is_some()
-                    && (f.bench.is_none() || f.base.is_some()) =>
+                    && (f.base.is_some() || (f.bench.is_none() && f.moved.is_empty())) =>
             {
                 f.clone()
             }
             _ => plan.bake()?,
         };
         terrain.bench = None;
+        terrain.moved = Arc::default();
         terrain.fills = fills;
         terrain.check_fills(self, hydrology.is_some())?;
         self.check_span_relief(&terrain)?;
@@ -1192,6 +1200,7 @@ impl World {
         if let Some(bench) = bench {
             terrain.grade(bench)?;
         }
+        terrain.dig(&self.roads)?;
         for (id, road) in &self.roads {
             if let crate::Road::Native {
                 native_width, cart, ..
