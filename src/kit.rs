@@ -156,6 +156,25 @@ pub enum Wing {
         width: f32,
         depth: f32,
     },
+    /// A round end: two straight walls run out from the body's wall and
+    /// close in a half circle as wide as the wing, under a cone that
+    /// carries the ridge on. Its walls and pitch follow the body's as a
+    /// joined wing's do.
+    Round {
+        side: Flank,
+        offset: f32,
+        width: f32,
+        depth: f32,
+    },
+}
+
+/// The plan of a wing: a gabled range or a round end.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Plan {
+    #[default]
+    Joined,
+    Round,
 }
 
 /// Fills the unused slots of a wing list; never built.
@@ -171,29 +190,69 @@ impl Default for Wing {
 }
 
 impl Wing {
-    /// How far the wing reaches out from the body, in metres.
-    pub(crate) fn depth(self) -> f32 {
-        let Wing::Joined { depth, .. } = self;
-        depth
-    }
-
-    pub(crate) fn side(self) -> Flank {
-        let Wing::Joined { side, .. } = self;
-        side
-    }
-
-    /// The wing's own roof form, whatever the body's roll.
-    pub(crate) fn roof(self) -> Roof {
-        match self {
-            Wing::Joined { .. } => Roof::Gable,
+    /// A wing of `plan` on `side`.
+    pub(crate) fn new(plan: Plan, side: Flank, offset: f32, width: f32, depth: f32) -> Self {
+        match plan {
+            Plan::Joined => Wing::Joined {
+                side,
+                offset,
+                width,
+                depth,
+            },
+            Plan::Round => Wing::Round {
+                side,
+                offset,
+                width,
+                depth,
+            },
         }
     }
 
-    /// Wall height and roof rise for a wing joined to `body`. A joined range
+    pub(crate) fn plan(self) -> Plan {
+        match self {
+            Wing::Joined { .. } => Plan::Joined,
+            Wing::Round { .. } => Plan::Round,
+        }
+    }
+
+    /// Its side, offset, width and depth, whatever its plan.
+    pub(crate) fn parts(self) -> (Flank, f32, f32, f32) {
+        match self {
+            Wing::Joined {
+                side,
+                offset,
+                width,
+                depth,
+            }
+            | Wing::Round {
+                side,
+                offset,
+                width,
+                depth,
+            } => (side, offset, width, depth),
+        }
+    }
+
+    /// How far the wing reaches out from the body, in metres.
+    pub(crate) fn depth(self) -> f32 {
+        self.parts().3
+    }
+
+    pub(crate) fn side(self) -> Flank {
+        self.parts().0
+    }
+
+    /// The form whose eave lip the wing's roof takes, whatever the body's
+    /// roll. A round end's cone carries a gable's lip.
+    pub(crate) fn roof(self) -> Roof {
+        Roof::Gable
+    }
+
+    /// Wall height and roof rise for a wing joined to `body`. A wing
     /// takes the body's pitch across its own width and sets its ridge
     /// 0.3 m under the body's eaves. Validation measures the built roofs.
     pub(crate) fn walls(self, body: &Site) -> (f32, f32) {
-        let Wing::Joined { width, .. } = self;
+        let (_, _, width, _) = self.parts();
         let wall = body.wall_height.unwrap_or(3.);
         let depth = match body.door {
             Some(Side::East | Side::West) => body.size.x,
@@ -205,7 +264,7 @@ impl Wing {
 
     /// Width along its wall and offset from the wall's centre.
     pub(crate) fn span(self) -> (f32, f32) {
-        let Wing::Joined { offset, width, .. } = self;
+        let (_, offset, width, _) = self.parts();
         (width, offset)
     }
 }
@@ -325,12 +384,15 @@ struct Building {
     wings: Vec<WingSize>,
 }
 
-/// A joined wing's width along the body's wall and depth away from it,
-/// in metres. A generated wing takes the whole number of its wall's half
-/// bays nearest this width.
+/// A wing's plan, its width along the body's wall and depth away from
+/// it, in metres. A generated wing takes the whole number of its wall's
+/// half bays nearest this width. A round end closes the body like an
+/// apse, so the kit offers it on the back wall only.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WingSize {
+    #[serde(default)]
+    plan: Plan,
     width: f32,
     depth: f32,
 }
@@ -584,19 +646,20 @@ impl BuildingKit {
         let mut out = Vec::new();
         while !sides.is_empty() {
             let side = sides.remove(roll.pick(sides.len() as u32) as usize);
-            let WingSize { width, depth } = sizes[roll.pick(sizes.len() as u32) as usize];
+            let fits: Vec<_> = (sizes.iter())
+                .filter(|s| s.plan == Plan::Joined || side == Flank::Back)
+                .collect();
+            if fits.is_empty() {
+                continue;
+            }
+            let &WingSize { plan, width, depth } = fits[roll.pick(fits.len() as u32) as usize];
             let n = side.normal(door);
             // The direction a positive offset moves the wing along its wall.
             let along = DVec2::new(n.y, -n.x);
             let wall = n.perp().abs().dot(plot.size) as f32;
             let back = along.dot(-door.normal()) > 0.;
             let (width, offset) = on_bays(wall, width, side, back);
-            let wing = Wing::Joined {
-                side,
-                offset,
-                width,
-                depth,
-            };
+            let wing = Wing::new(plan, side, offset, width, depth);
             let grown = joined(plot, wing, n);
             if grown.size.max_element() <= longest {
                 out.push(grown);
@@ -730,12 +793,15 @@ impl BuildingKit {
             return Err("a wing must stand within the wall it joins".into());
         }
         let (wall, _) = wing.walls(body);
-        let Wing::Joined { width, depth, .. } = wing;
+        let (_, _, width, depth) = wing.parts();
         if width < WING_WIDTH - 1e-4 || depth < 2. {
-            return Err("a joined wing needs 2.5 m of width and 2 m of depth".into());
+            return Err("a wing needs 2.5 m of width and 2 m of depth".into());
+        }
+        if wing.plan() == Plan::Round && depth < width * 0.5 + ROUND_NECK {
+            return Err("a round wing needs 0.5 m of straight wall before its half circle".into());
         }
         if wall < 2.6 {
-            return Err("a joined wing under these eaves would be lower than 2.6 m".into());
+            return Err("a wing under these eaves would be lower than 2.6 m".into());
         }
         Ok(())
     }
@@ -763,30 +829,23 @@ pub(crate) fn rejoin(site: &Site, wing: Wing, n: DVec2, snap: bool) -> Option<Si
     let side = [Flank::Back, Flank::Left, Flank::Right]
         .into_iter()
         .find(|f| f.normal(door) == n)?;
-    let Wing::Joined {
-        mut offset,
-        mut width,
-        depth,
-        ..
-    } = wing;
+    let (_, mut offset, mut width, depth) = wing.parts();
     if snap {
         let wall = n.perp().abs().dot(site.body().size) as f32;
         let back = DVec2::new(n.y, -n.x).dot(-door.normal()) > 0.;
         (width, offset) = on_bays(wall, width, side, back);
     }
-    let wing = Wing::Joined {
-        side,
-        offset,
-        width,
-        depth,
-    };
+    let wing = Wing::new(wing.plan(), side, offset, width, depth);
     let grown = joined(site, wing, n);
     (crate::validate_site(&grown).is_ok() && grown.size.max_element() <= crate::MAX_BAKED_PARCEL)
         .then_some(grown)
 }
 
-/// The narrowest joined wing, along its wall.
+/// The narrowest wing, along its wall.
 const WING_WIDTH: f32 = 2.5;
+
+/// The shortest straight walls between the body and a round end.
+pub(crate) const ROUND_NECK: f32 = 0.5;
 
 /// A generated wing's width and offset along a body wall of length `wall`,
 /// snapped so each of its edges falls on a post or the middle of one of

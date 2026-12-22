@@ -175,6 +175,9 @@ impl Piece {
         }
         let faces = other.faces();
         for (n, a) in self.faces() {
+            if n.y < -1. + 1e-10 && self.lo.y <= ground + EPS {
+                continue;
+            }
             for (m, b) in &faces {
                 if n.dot(*m) < 1. - 1e-10 || b.iter().any(|p| n.dot(*p - a[0]).abs() > EPS) {
                     continue;
