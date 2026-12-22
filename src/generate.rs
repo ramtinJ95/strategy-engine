@@ -122,8 +122,14 @@ pub struct Recipe {
 #[serde(deny_unknown_fields)]
 pub struct RecipeBridge {
     pub plot: u8,
-    #[serde(deserialize_with = "crossing_kit")]
-    pub kit: DeckName,
+    /// A kit from assets/crossings.json that crosses water. When absent, the
+    /// highest ranked one that fits the river and its banks.
+    #[serde(
+        default,
+        deserialize_with = "crossing_kit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kit: Option<DeckName>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
@@ -140,9 +146,9 @@ pub struct RecipeTerrace {
 // Names borrow the baked-in kit catalogue, never the input string.
 type DeckName = &'static str;
 
-fn crossing_kit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DeckName, D::Error> {
+fn crossing_kit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DeckName>, D::Error> {
     crate::DeckPlan::span(&String::deserialize(d)?)
-        .map(|(name, _)| name)
+        .map(|(name, _)| Some(name))
         .map_err(serde::de::Error::custom)
 }
 
@@ -482,6 +488,8 @@ impl crate::Bench {
 impl Street {
     // From the gate line to either end of the original four-plot yard.
     const YARD: i32 = 10;
+    /// Farthest a parcel over the river starts from the street's own yard.
+    const ACROSS: i32 = 26;
 
     // Grow inland in pairs, never towards the water. Both resident and
     // streamed grades use this length.
@@ -507,12 +515,11 @@ impl Street {
     fn crossing(
         self,
         session: &mut Session,
-        bridge: RecipeBridge,
+        kit: DeckName,
         base: crate::Bench,
     ) -> Result<Option<IVec2>, String> {
-        let (_, span) = crate::DeckPlan::span(bridge.kit)?;
         let near = Self::YARD;
-        let far = near + span.ceil() as i32 + 2;
+        let far = near + Self::ACROSS;
         let field = session.world.relief.as_ref().unwrap();
         for far in [far, far - 4, far - 8, far - 12] {
             for offset in (0..Self::YARD).rev() {
@@ -562,19 +569,11 @@ impl Street {
                             .map(|p| p.as_dvec2().to_array())
                             .collect(),
                         deck: Some(crate::DeckPlan {
-                            kit: bridge.kit.to_owned(),
+                            kit: kit.to_owned(),
                         }),
                         earthwork: None,
                     })
                     .is_err()
-                {
-                    continue;
-                }
-                let grade = candidate.world.relief.as_ref().unwrap();
-                if grade
-                    .decks
-                    .iter()
-                    .any(|d| !crate::regions::contains_deck(i32::from(grade.plan.side), d))
                 {
                     continue;
                 }
@@ -708,11 +707,17 @@ impl Recipe {
             if let Some(bridge) = self.crossing {
                 // A failed crossing need not strand an otherwise good
                 // valley. Bound the number of expensive terrain regrades.
-                for candidate in candidates {
-                    if let Some(p) = candidate.bank.crossing(session, bridge, candidate.bench)? {
-                        layout = Some(candidate);
-                        landing = Some((bridge.plot, p));
-                        break;
+                let kits = match bridge.kit {
+                    Some(kit) => vec![kit],
+                    None => crate::DeckPlan::over_water(true),
+                };
+                'sited: for candidate in candidates {
+                    for &kit in &kits {
+                        if let Some(p) = candidate.bank.crossing(session, kit, candidate.bench)? {
+                            layout = Some(candidate);
+                            landing = Some((bridge.plot, p));
+                            break 'sited;
+                        }
                     }
                 }
             }

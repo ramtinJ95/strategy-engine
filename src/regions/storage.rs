@@ -336,14 +336,6 @@ pub(super) fn scene_world(
     {
         return Err(format!("baked race of {id} is not in its recipe; bake again").into());
     }
-    if let Some(field) = &session.world.relief
-        && field
-            .decks
-            .iter()
-            .any(|d| !super::contains_deck(recipe.side.into(), d))
-    {
-        return Err("keep the entire deck within one region".into());
-    }
     Ok(session.world)
 }
 
@@ -889,11 +881,7 @@ impl Store {
             sites.insert(id, placed);
             Ok(())
         })?;
-        Ok(Chunk {
-            grid,
-            sites,
-            decks: Default::default(),
-        })
+        Ok(Chunk { grid, sites })
     }
 
     // Scenery, buildings and wall pieces share the region budget. Bound input

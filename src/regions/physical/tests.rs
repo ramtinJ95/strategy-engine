@@ -110,6 +110,7 @@ fn a_streamed_road_is_refused_on_ground_a_baked_bed_moved() {
         id: "lane".into(),
         level: None,
         points: vec![[9., 8.], [9., 14.]],
+        deck: None,
     };
     let Err(error) = pkg.stream().execute(lane()) else {
         panic!("lane accepted")
@@ -132,6 +133,7 @@ fn streamed_door_approach_goes_round_the_abutment() {
     field.bench.as_mut().unwrap().landing.as_mut().unwrap()[1][1] = -60;
     let deck = &field.decks[0];
     nav.bench = field.bench;
+    nav.laid = sim.laid.clone();
     let at = deck.b + DVec2::Y * 0.5;
     let edit = crate::regions::SiteEdit::MoveSite {
         id: "plot3".into(),
@@ -152,7 +154,7 @@ fn streamed_door_approach_goes_round_the_abutment() {
     };
     // Inspect the proposed path itself. A separate loaded-body check
     // can still veto the move on this sloping ground.
-    let deck = &sim.decks[0];
+    let deck = &sim.laid.decks()[0];
     assert!(deck.station(at).is_some());
     assert!(
         p.path.last().is_some_and(|end| end.y < deck.b.y),
@@ -1621,4 +1623,81 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
         line: true,
     };
     assert!(stream.execute(stale).is_err());
+}
+
+#[test]
+fn a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go() {
+    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: serde_json::Value| {
+        let reply = s.execute(serde_json::from_value(line).unwrap())?;
+        Ok::<_, String>(serde_json::to_value(&reply).unwrap())
+    };
+    let focus = |s: &mut Stream, at: [i32; 2]| {
+        run(s, json!({"op":"focus","at":at})).unwrap();
+        run(s, json!({"op":"settle"})).unwrap();
+    };
+    let flow = |s: &mut Stream| {
+        [-47.5, -50., -55.].map(|z| run(s, json!({"op":"water","at":[136,z]})).unwrap())
+    };
+    let road = |points: serde_json::Value, deck: serde_json::Value| {
+        let mut road = json!({"op":"road","id":"span","points":points});
+        if !deck.is_null() {
+            road["deck"] = deck;
+        }
+        road
+    };
+    focus(&mut s, [136, -48]);
+    let before = flow(&mut s);
+    let line = json!([[136, -45], [136, -66], [127, -72]]);
+    let timber = json!({"kit":"timber"});
+    // Water needs a crossing, and a crossing needs both banks.
+    run(&mut s, road(line.clone(), json!(null))).unwrap_err();
+    run(
+        &mut s,
+        road(json!([[136, -45], [136, -55]]), timber.clone()),
+    )
+    .unwrap_err();
+    let supply = json!({"op":"supply","plan":{"crews":[{"home":"plot2","count":1}],
+        "stock":[{"site":"plot2","good":"flour","units":1}],
+        "requests":[{"from":"plot2","to":"plot3","good":"flour","units":1}]}});
+    run(&mut s, road(line, timber)).unwrap();
+    run(&mut s, supply).unwrap();
+    let laid = s.navigation().unwrap().laid.clone();
+    let mid = glam::DVec2::new(136., -55.);
+    let deck = laid.decks().iter().find(|d| d.station(mid).is_some());
+    let deck = deck.unwrap();
+    let side = i32::from(pkg.1.side);
+    let ends = [deck.a, deck.b].map(|p| owner(side, p));
+    assert_ne!(ends[0], ends[1]);
+    // The camera leaves and comes back all the way over, so each region
+    // under the deck is evicted and loaded again beneath the carrier.
+    let (mut over, mut delivered) = ([false; 2], false);
+    for beat in 0..400 {
+        focus(&mut s, [[136, -48], [-150, 150]][beat % 2]);
+        let t = run(&mut s, json!({"op":"step","ticks":15})).unwrap();
+        let at = &t["agents"][0]["position"];
+        if let Ok([x, y, z]) = serde_json::from_value::<[f64; 3]>(at.clone())
+            && let at = glam::DVec2::new(x, z)
+            && let Some(station) = deck.station(at)
+        {
+            // A body's centre rides 1.12 m over its feet.
+            assert!((y - deck.top(station) - 1.12).abs() < 0.01, "{at} {y}");
+            let i = ends.iter().position(|&e| e == owner(side, at)).unwrap();
+            if !over[i] {
+                // Nobody takes the deck up from under a carrier.
+                run(&mut s, json!({"op":"undo_layout"})).unwrap_err();
+            }
+            over[i] = true;
+        }
+        let census = run(&mut s, json!({"op":"census"})).unwrap();
+        delivered = census["supply"]["delivered"] == 1;
+        if delivered {
+            break;
+        }
+    }
+    assert!(delivered && over == [true; 2], "{over:?}");
+    assert!(s.cache.evicted > 0);
+    focus(&mut s, [136, -48]);
+    assert_eq!(flow(&mut s), before);
 }

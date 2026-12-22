@@ -1,5 +1,6 @@
 //! Road decks: a stretch of a native road carried on a crossing kit, over
-//! water on a span or up a steep bank on a flight of steps. The kit in
+//! water on a span or a masonry arch, or up a steep bank on a flight of
+//! steps. The kit in
 //! `assets/crossings.json` holds every number the design and its refusals
 //! use; the code knows no kit by name.
 use super::Field;
@@ -16,8 +17,8 @@ use std::{
 const STEP: f64 = 0.25;
 
 /// The authored part of a crossing: the kit that carries a native road
-/// wherever it passes over water (a span) or climbs a bank too steep to
-/// walk (steps).
+/// wherever it passes over water (a span or an arch) or climbs a bank too
+/// steep to walk (steps).
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeckPlan {
@@ -26,12 +27,23 @@ pub struct DeckPlan {
 }
 
 impl DeckPlan {
-    /// A span kit's name and longest deck.
+    /// The name of a kit that crosses water, and its longest deck.
     pub(crate) fn span(name: &str) -> Result<(&'static str, f64), String> {
         match &kits()[kit(name)?] {
-            (name, kit) if matches!(kit.form, Form::Span(_)) => Ok((name, kit.max_span)),
+            (name, kit) if kit.form.bearing().is_some() => Ok((name, kit.max_span)),
             _ => Err(format!("crossing kit {name} does not span water")),
         }
+    }
+
+    /// The kits that can carry a road over water, highest rank first. Where
+    /// the river or its banks refuse one, the next is tried.
+    pub(crate) fn over_water(cart: bool) -> Vec<&'static str> {
+        let load = if cart { Load::Cart } else { Load::Foot };
+        let mut fit: Vec<_> = (kits().iter())
+            .filter(|(_, k)| k.form.bearing().is_some() && k.loads.contains(&load))
+            .collect();
+        fit.sort_by_key(|(_, k)| std::cmp::Reverse(k.rank));
+        fit.into_iter().map(|(name, _)| name.as_str()).collect()
     }
 
     /// A stair kit's name and the shape of its flights.
@@ -46,6 +58,12 @@ impl DeckPlan {
             ) => Ok((name, steps)),
             _ => Err(format!("crossing kit {name} has no steps")),
         }
+    }
+
+    /// What a player calls a kit.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn label(name: &str) -> &str {
+        kit(name).map_or(name, |i| &kits()[i].1.label)
     }
 
     /// Whether a cart may ride this kit. An unknown kit is refused when it
@@ -87,6 +105,9 @@ impl Pigment {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Kit {
+    /// What a player calls it.
+    #[cfg_attr(not(feature = "viewer"), expect(dead_code))]
+    pub label: String,
     /// Longest deck or flight, in metres.
     max_span: f64,
     /// Deck width beyond the road on each side.
@@ -96,6 +117,9 @@ pub(crate) struct Kit {
     landing_step: f64,
     /// The road kinds this deck may carry.
     loads: Vec<Load>,
+    /// Among kits that would all fit a crossing, the highest is built.
+    #[serde(default)]
+    rank: u8,
     pub form: Form,
 }
 
@@ -104,8 +128,159 @@ pub(crate) struct Kit {
 pub(crate) enum Form {
     /// A deck laid over water between two banks.
     Span(Span),
+    /// Masonry carried over water on arches.
+    Arch(Arch),
     /// A flight of steps laid down a bank.
     Steps(Steps),
+}
+
+/// How a deck over water meets its banks.
+struct Bearing {
+    max_grade: f64,
+    bank_grade: f64,
+    seat: f64,
+}
+
+impl Form {
+    fn bearing(&self) -> Option<Bearing> {
+        let (max_grade, bank_grade, seat) = match self {
+            Form::Span(s) => (s.max_grade, s.bank_grade, s.seat),
+            Form::Arch(a) => (a.max_grade, a.bank_grade, a.seat),
+            Form::Steps(_) => return None,
+        };
+        Some(Bearing {
+            max_grade,
+            bank_grade,
+            seat,
+        })
+    }
+}
+
+/// A masonry crossing: segmental arches between abutments on the banks and
+/// piers in the bed, filled up to a paved road between parapets.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Arch {
+    /// The retaining kit from assets/terraces.json whose blocks, coping and
+    /// colours it is built in.
+    pub wall: super::Masonry,
+    /// As a span's.
+    max_grade: f64,
+    bank_grade: f64,
+    seat: f64,
+    /// Widest clear opening, and the most openings side by side. A wet run
+    /// gets the fewest that carry the road.
+    opening: f64,
+    openings: usize,
+    /// Rise of an arch per metre of its opening, and the least clear height
+    /// from the water to its crown.
+    rise: f64,
+    freeboard: f64,
+    /// Height of the springings above the water, and how far each abutment
+    /// stands back from the water's edge.
+    spring: f64,
+    margin: f64,
+    /// Thickness of the voussoir ring, and of the paving over its crown.
+    pub ring: f64,
+    pub cover: f64,
+    /// Thickness of a pier along the road, and the least share of the wet
+    /// width that the piers must leave to the river.
+    pub pier: f64,
+    waterway: f64,
+    /// Height of the parapets above the road, coping included.
+    pub parapet: f64,
+}
+
+impl Arch {
+    fn check(&self, kerb: f64) -> Result<(), String> {
+        let positive = [
+            self.max_grade,
+            self.bank_grade,
+            self.seat,
+            self.opening,
+            self.rise,
+            self.margin,
+            self.ring,
+            self.cover,
+            self.pier,
+            self.parapet,
+            kerb,
+        ];
+        if positive.iter().any(|v| v.is_nan() || *v <= 0.)
+            || [self.spring, self.freeboard]
+                .iter()
+                .any(|v| v.is_nan() || *v < 0.)
+            || !(0. ..=1.).contains(&self.waterway)
+            // Past a half circle an arch would lean back over its opening.
+            || self.rise > 0.5
+            || self.openings == 0
+        {
+            return Err("has an impossible dimension".into());
+        }
+        Ok(())
+    }
+
+    /// The openings over the wet run between two stations, `n` side by
+    /// side, their springings above `surface`.
+    fn span(&self, [from, to]: [f64; 2], surface: f64, n: usize) -> Result<Vec<Opening>, String> {
+        let (lo, hi) = (from - self.margin, to + self.margin);
+        let piers = (n - 1) as f64 * self.pier;
+        let width = (hi - lo - piers) / n as f64;
+        if width > self.opening {
+            return Err(format!(
+                "would need an arch wider than its kit's {:.1} m",
+                self.opening
+            ));
+        }
+        if width <= 0. || piers > (1. - self.waterway) * (to - from) {
+            return Err("would block too much of the river with its piers".into());
+        }
+        let rise = (width * self.rise).max(self.freeboard - self.spring);
+        if rise > width * 0.5 {
+            return Err("crosses too narrow a stream for an arch".into());
+        }
+        Ok((0..n)
+            .map(|k| Opening {
+                from: lo + k as f64 * (width + self.pier),
+                width,
+                spring: surface + self.spring,
+                rise,
+            })
+            .collect())
+    }
+}
+
+/// One arch of a deck: its clear width from station `from`, the level it
+/// springs at and the rise of its crown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Opening {
+    pub from: f64,
+    pub width: f64,
+    pub spring: f64,
+    pub rise: f64,
+}
+
+impl Opening {
+    pub(crate) fn to(&self) -> f64 {
+        self.from + self.width
+    }
+
+    /// The circle its underside lies on: centre (station, level), radius.
+    pub(crate) fn circle(&self) -> (DVec2, f64) {
+        let half = self.width * 0.5;
+        let radius = (half * half + self.rise * self.rise) / (2. * self.rise);
+        let centre = DVec2::new(self.from + half, self.spring + self.rise - radius);
+        (centre, radius)
+    }
+
+    /// The level of a ring `out` metres outside the underside, over station
+    /// `s`; `None` beside it.
+    pub(crate) fn over(&self, s: f64, out: f64) -> Option<f64> {
+        let (centre, radius) = self.circle();
+        let (d, r) = (s - centre.x, radius + out);
+        let foot = self.width * 0.5 * r / radius;
+        (d.abs() <= foot + 1e-9).then(|| centre.y + (r * r - d * d).max(0.).sqrt())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -255,14 +430,6 @@ impl Steps {
 }
 
 impl Kit {
-    /// How far the kit's own work reaches past each end of the deck.
-    pub(crate) fn reach(&self) -> f64 {
-        match &self.form {
-            Form::Span(span) => span.seat * 0.5,
-            Form::Steps(steps) => steps.landing[0],
-        }
-    }
-
     fn check(&self) -> Result<(), String> {
         let sizes = [self.kerb, self.landing_step];
         if self.max_span.is_nan()
@@ -277,6 +444,10 @@ impl Kit {
                 span.check(self.kerb)?;
                 let p = &span.palette;
                 vec![&p.deck, &p.beam, &p.seat]
+            }
+            Form::Arch(arch) => {
+                arch.check(self.kerb)?;
+                vec![]
             }
             Form::Steps(steps) => {
                 steps.check()?;
@@ -328,6 +499,8 @@ pub(crate) struct Deck {
     pub half: f64,
     step: f64,
     heights: Vec<f64>,
+    /// The arches under a masonry deck, in order from `a`.
+    pub arches: Vec<Opening>,
     pub kit: usize,
 }
 
@@ -453,6 +626,21 @@ impl Deck {
         open
     }
 
+    /// The stretches of each side, as `openings`, that a rail or parapet
+    /// guards.
+    pub(crate) fn guarded(
+        &self,
+        field: &Field,
+        legs: &[([DVec2; 2], f64)],
+        margin: f64,
+    ) -> [Vec<[f64; 2]>; 2] {
+        self.openings(field, legs, margin).map(|open| {
+            let ends = open.iter().map(|o| o[0]).chain([self.len()]);
+            let starts = std::iter::once(0.).chain(open.iter().map(|o| o[1]));
+            starts.zip(ends).map(|(lo, hi)| [lo, hi]).collect()
+        })
+    }
+
     pub(crate) fn kit(&self) -> &'static Kit {
         &kits()[self.kit].1
     }
@@ -539,6 +727,11 @@ impl Deck {
         let heading = (b - a).try_normalize();
         let along = heading.unwrap_or((self.b - self.a) / self.len());
         along.perp().abs().dot(size) * 0.5
+    }
+
+    /// Whether a leg whose body reaches `reach` to each side meets the deck.
+    pub(crate) fn meets(&self, a: DVec2, b: DVec2, reach: f64) -> bool {
+        self.overlap(a, b, reach).is_some()
     }
 
     /// The part of a leg from `a` to `b`, as leg parameters, where a body
@@ -657,6 +850,29 @@ impl Field {
                     .map_err(|e| format!("road {id}: {e}"))?;
             } else if self.blocks_road(road) {
                 return Err("relief would intersect a road".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse any of these legs that motion could not walk over the decks,
+    /// for every body traffic sends along it.
+    pub(crate) fn check_walks(
+        &self,
+        legs: impl IntoIterator<Item = ([DVec2; 2], crate::routes::Ribbon)>,
+    ) -> Result<(), String> {
+        for ([a, b], ribbon) in legs {
+            for width in crate::traffic::bodies(ribbon) {
+                let near = format!(
+                    "the leg [{:.1},{:.1}]-[{:.1},{:.1}] for a {width:.2} m body",
+                    a.x, a.y, b.x, b.y
+                );
+                if self
+                    .wet_uncarried(a, b, DVec2::splat(width))
+                    .map_err(|e| format!("{near}: {e}"))?
+                {
+                    return Err(format!("{near}: walking footprint crosses water"));
+                }
             }
         }
         Ok(())
@@ -932,21 +1148,8 @@ fn lay(field: &Field, roads: &BTreeMap<String, Road>) -> Result<Arc<Vec<Deck>>, 
         for pair in points.windows(2) {
             let leg = [pair[0], pair[1]];
             match &kit.form {
-                Form::Span(span) => {
-                    let grade = if *cart {
-                        span.max_grade.min(super::CART_GRADE)
-                    } else {
-                        span.max_grade
-                    };
-                    design(
-                        field,
-                        (kit, span),
-                        leg,
-                        *native_width,
-                        grade,
-                        index,
-                        &mut decks,
-                    )
+                Form::Span(_) | Form::Arch(_) => {
+                    design(field, index, leg, *native_width, *cart, &mut decks)
                 }
                 Form::Steps(steps) => {
                     climb(field, (kit, steps), leg, *native_width, index, &mut decks)
@@ -956,7 +1159,7 @@ fn lay(field: &Field, roads: &BTreeMap<String, Road>) -> Result<Arc<Vec<Deck>>, 
         }
         if decks.len() == before {
             return Err(fail(match kit.form {
-                Form::Span(_) => "has no water to cross".into(),
+                Form::Span(_) | Form::Arch(_) => "has no water to cross".into(),
                 Form::Steps(_) => "has no bank steep enough for steps".into(),
             }));
         }
@@ -990,27 +1193,79 @@ fn lay(field: &Field, roads: &BTreeMap<String, Road>) -> Result<Arc<Vec<Deck>>, 
     Ok(Arc::new(decks))
 }
 
+// The wet samples of one straight segment and what a deck over them must
+// clear: at each station, the lowest level its top may have.
+struct Clearance {
+    levels: Vec<(f64, f64)>,
+    arches: Vec<Opening>,
+}
+
+// A line clears every wet sample's surface by the freeboard and the deck's
+// own thickness. Arches clear their own undersides by the ring and the
+// paving, the fewest side by side first.
+fn clearances(form: &Form, wet: &[(f64, f64)], length: f64) -> Vec<Result<Clearance, String>> {
+    let arch = match form {
+        Form::Span(span) => {
+            let raise = |&(s, surface)| (s, surface + span.freeboard + span.deck_thickness);
+            return vec![Ok(Clearance {
+                levels: wet.iter().map(raise).collect(),
+                arches: Vec::new(),
+            })];
+        }
+        Form::Arch(arch) => arch,
+        Form::Steps(_) => unreachable!("steps cross no water"),
+    };
+    // Abutments need dry ground between two runs of water, or one row of
+    // arches crosses both.
+    let mut runs: Vec<([f64; 2], f64)> = Vec::new();
+    for &(s, surface) in wet {
+        match runs.last_mut() {
+            Some(([_, to], high)) if s - *to < 2. * arch.margin + arch.pier => {
+                (*to, *high) = (s, high.max(surface));
+            }
+            _ => runs.push(([s, s], surface)),
+        }
+    }
+    (1..=arch.openings)
+        .map(|n| {
+            let mut arches = Vec::new();
+            for &(run, surface) in &runs {
+                arches.extend(arch.span(run, surface, n)?);
+            }
+            let count = (length / STEP).ceil() as usize;
+            let levels = (0..=count)
+                .map(|i| (i as f64 * STEP).min(length))
+                .filter_map(|s| {
+                    let over = arches.iter().filter_map(|a| a.over(s, arch.ring));
+                    let top = over.reduce(f64::max)?;
+                    Some((s, top + arch.cover))
+                })
+                .collect();
+            Ok(Clearance { levels, arches })
+        })
+        .collect()
+}
+
 // Along one straight segment, the deck is the lowest line within its grade
-// that clears every wet sample's surface by the freeboard and the deck's
-// own thickness (the surface is the highest across the road's width). It runs out from the water until that line meets the
+// that clears the water as its kit asks (the surface is the highest across
+// the road's width). It runs out from the water until that line meets the
 // ground, which must happen before the segment ends.
 fn design(
     field: &Field,
-    (kit, form): (&Kit, &Span),
+    index: usize,
     [p, q]: [DVec2; 2],
     width: f64,
-    grade: f64,
-    index: usize,
+    cart: bool,
     decks: &mut Vec<Deck>,
 ) -> Result<(), String> {
+    let kit = &kits()[index].1;
     let length = p.distance(q);
     let count = (length / STEP).ceil() as usize;
-    let station = |i: usize| (i as f64 * STEP).min(length);
-    let at = |s: f64| p.lerp(q, s / length);
     let across = (q - p).perp() / length * (width * 0.5);
-    let mut clear = Vec::new();
+    let mut wet = Vec::new();
     for i in 0..=count {
-        let c = at(station(i));
+        let s = (i as f64 * STEP).min(length);
+        let c = p.lerp(q, s / length);
         let surface = [c - across, c, c + across]
             .into_iter()
             .filter(|e| e.abs().max_element() < f64::from(field.plan.half()))
@@ -1021,19 +1276,52 @@ fn design(
                     .surface_elevation
             })
             .reduce(f64::max);
-        if let Some(surface) = surface {
-            clear.push((station(i), surface + form.freeboard + form.deck_thickness));
-        }
+        wet.extend(surface.map(|surface| (s, surface)));
     }
-    if clear.is_empty() {
+    if wet.is_empty() {
         return Ok(());
     }
+    // Arches that fit the river say more about the banks than those that
+    // do not.
+    let (mut unfit, mut refusal) = (None, None);
+    for clear in clearances(&kit.form, &wet, length) {
+        match clear.map(|c| span(field, index, [p, q], width, cart, &c)) {
+            Ok(Ok(laid)) => {
+                decks.extend(laid);
+                return Ok(());
+            }
+            Ok(Err(e)) => refusal = Some(e),
+            Err(e) => unfit = Some(e),
+        }
+    }
+    Err(refusal.or(unfit).expect("every kit tries one clearance"))
+}
+
+fn span(
+    field: &Field,
+    index: usize,
+    [p, q]: [DVec2; 2],
+    width: f64,
+    cart: bool,
+    clear: &Clearance,
+) -> Result<Vec<Deck>, String> {
+    let kit = &kits()[index].1;
+    let form = kit.form.bearing().expect("a kit that crosses water");
+    let grade = if cart {
+        form.max_grade.min(super::CART_GRADE)
+    } else {
+        form.max_grade
+    };
+    let length = p.distance(q);
+    let count = (length / STEP).ceil() as usize;
+    let station = |i: usize| (i as f64 * STEP).min(length);
+    let at = |s: f64| p.lerp(q, s / length);
+    let mut decks = Vec::new();
     // Each clearance holds for one sample spacing either side before the
     // line falls away at the grade: the deck's straight pieces between its
     // samples then pass above every clearance, not just at the samples.
     let envelope = |s: f64| {
-        clear
-            .iter()
+        (clear.levels.iter())
             .map(|&(w, c)| c - grade * ((s - w).abs() - STEP).max(0.))
             .fold(f64::NEG_INFINITY, f64::max)
     };
@@ -1042,7 +1330,7 @@ fn design(
     // line merge into one.
     let mut i = 0;
     while i <= count {
-        if !clear.iter().any(|&(w, _)| w == station(i)) {
+        if !clear.levels.iter().any(|&(w, _)| w == station(i)) {
             i += 1;
             continue;
         }
@@ -1097,17 +1385,25 @@ fn design(
         let heights = (0..=n)
             .map(|k| envelope(s0 + k as f64 * step).max(field.height(at(s0 + k as f64 * step))))
             .collect();
+        let arches = (clear.arches.iter())
+            .filter(|a| (s0..=s1).contains(&a.from))
+            .map(|a| Opening {
+                from: a.from - s0,
+                ..*a
+            })
+            .collect();
         decks.push(Deck {
             a: at(s0),
             b: at(s1),
             half: width * 0.5 + kit.kerb,
             step,
             heights,
+            arches,
             kit: index,
         });
         i = hi + 1;
     }
-    Ok(())
+    Ok(decks)
 }
 
 // Along one straight segment, every stretch of ground steeper than the kit
@@ -1186,6 +1482,7 @@ fn climb(
             half: width * 0.5 + kit.kerb,
             step: run / n as f64,
             heights,
+            arches: Vec::new(),
             kit: index,
         });
         i = j.max((foot / STEP).ceil() as usize);
