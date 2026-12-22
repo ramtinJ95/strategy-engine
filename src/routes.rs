@@ -490,10 +490,8 @@ impl Site {
         ))
     }
 
-    fn door_apron(&self) -> Option<Bounds> {
-        let (door, start) = self.entrance()?;
-        let end = door + (start - door).normalize() * DOOR_LANDING;
-        Some(Bounds::segment(door, end).expanded(PATH_RADIUS))
+    pub(crate) fn door_apron(&self) -> Option<Bounds> {
+        Some(apron(self.entrance()?))
     }
 
     fn door_on(&self, b: Bounds) -> Option<DVec2> {
@@ -504,6 +502,12 @@ impl Site {
             Side::West => DVec2::new(b.min.x, self.center.y),
         })
     }
+}
+
+/// The doorstep reserved in front of an entrance line, round end included.
+pub(crate) fn apron((door, start): (DVec2, DVec2)) -> Bounds {
+    let end = door + (start - door).normalize() * DOOR_LANDING;
+    Bounds::segment(door, end).expanded(PATH_RADIUS)
 }
 
 impl crate::Relief {

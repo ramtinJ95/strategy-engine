@@ -348,6 +348,7 @@ impl Sites {
 
 // Routes depend on the ordered plots (including prop footprints), not on
 // wall kits, door swings or paint. Terrain changes also invalidate ribbons.
+// Yard props ride on the ribbon page: each building's yard key counts too.
 #[derive(Clone, PartialEq)]
 struct Plot {
     support: Option<Arc<crate::SiteSupport>>,
@@ -355,6 +356,7 @@ struct Plot {
     max: DVec2,
     door: Option<Side>,
     disconnected: bool,
+    yard: Option<(crate::Archetype, u32, Vec<crate::spatial::Bounds>)>,
 }
 
 struct Ribbons {
@@ -380,7 +382,7 @@ enum Surface {
 
 impl Ribbons {
     fn plots(world: &World) -> impl Iterator<Item = Plot> {
-        world.sites.values().map(|s| {
+        world.sites.iter().map(|(id, s)| {
             let bounds = s.setback();
             Plot {
                 support: s.support.clone().filter(|_| s.level.is_some()),
@@ -388,6 +390,7 @@ impl Ribbons {
                 max: bounds.max,
                 door: s.door,
                 disconnected: s.disconnected,
+                yard: crate::dressing::yard_key(world, id, s),
             }
         })
     }
@@ -771,7 +774,10 @@ impl Renderer {
             let ground = Mesh::ground(world, wear);
             let terrain_bytes = ground.bytes();
             let base = ground.with_ribbons(&snapshot);
+            // The cap measures the background; a village's yard props ride
+            // along so that dressing it costs no extra draws.
             if base.bytes() <= 64 * 1024 {
+                let base = base.with_dressing(&crate::dressing::resident(&snapshot));
                 debug_assert!(base.sections.is_empty() && base.chunks.is_empty());
                 return Ok(Surface::Packed {
                     base: Mesh {
@@ -795,7 +801,8 @@ impl Renderer {
             wear: wear.then_some(0),
             ..Mesh::default()
         }
-        .with_ribbons(&snapshot);
+        .with_ribbons(&snapshot)
+        .with_dressing(&crate::dressing::resident(&snapshot));
         let roads = (!mesh.indices.is_empty())
             .then(|| self.page(mesh))
             .transpose()?;
@@ -974,6 +981,18 @@ impl Renderer {
             self.page(Mesh::datum(wet_side))?,
             self.page(Mesh::default().ribbons_at(graded, paths.iter().map(Vec::as_slice), |_| 0.))?,
         ])
+    }
+
+    /// One region's yard props, on their own page so that a road or
+    /// site edit elsewhere can replace them without reloading the region.
+    pub(crate) fn dressing_page(
+        &self,
+        props: &[crate::dressing::Placed],
+    ) -> Result<Option<Page>, String> {
+        if props.is_empty() {
+            return Ok(None);
+        }
+        self.page(Mesh::default().with_dressing(props)).map(Some)
     }
 
     pub(crate) fn region_pages(
