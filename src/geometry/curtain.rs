@@ -2,27 +2,83 @@
 //! A panel follows its kit's section; towers and openings take the kit's
 //! palette and are fitted to its plot sizes.
 use super::{Model, Site, Vec3, finish, painted};
-use crate::barrier::{Kit, Layer, Role, TowerFrame as Frame, Width};
+use crate::barrier::{Kit, Layer, Role, Seating, TowerFrame as Frame, Width, seat::Seat};
 
 const UP: Vec3 = Vec3::Y;
+/// How far a piece reaches into ground that slopes under it.
+const DIG: f32 = 0.1;
+
+/// How a straight run meets the ground, in metres from its base line. The
+/// default is level ground at the base line.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Lie {
+    /// Where the courses start at the run's two ends.
+    rake: [f32; 2],
+    /// The ground at its two ends.
+    ground: [f32; 2],
+    /// How far below that ground its foot reaches.
+    pub(super) dig: f32,
+}
+
+impl Lie {
+    /// Level courses over ground that falls away below them.
+    pub(super) fn level(seat: &Seat) -> Self {
+        Self {
+            dig: if seat.low < 0. { DIG - seat.low } else { 0. },
+            ..Self::default()
+        }
+    }
+}
 
 impl Model {
-    pub(super) fn courses(&mut self, site: &Site, kit: &Kit) {
-        let along = [Vec3::X, Vec3::Z][site.line_axis()];
-        self.run(along, site.size.max_element() as f32, &kit.section, kit);
+    pub(super) fn courses(&mut self, site: &Site, kit: &Kit, seat: &Seat) {
+        let axis = site.line_axis();
+        let along = [Vec3::X, Vec3::Z][axis];
+        let width = site.size.max_element() as f32;
+        if !matches!(kit.seating, Some(Seating::Follows { .. })) || seat.flat() {
+            return self.run(along, width, &kit.section, kit, Lie::level(seat));
+        }
+        let [start, end] = seat.ends(axis);
+        for (side, ends) in [(-1., [start, seat.mid]), (1., [seat.mid, end])] {
+            let from = self.pieces.len();
+            let lie = Lie {
+                rake: ends,
+                ground: ends,
+                dig: DIG - seat.low,
+            };
+            self.run(along, width * 0.5, &kit.section, kit, lie);
+            self.shift(from, along * (width * 0.25 * side));
+        }
     }
 
     // Draw layers along a straight run of `width` metres centred on the
-    // local origin.
-    pub(super) fn run(&mut self, along: Vec3, width: f32, layers: &[Layer], kit: &Kit) {
+    // local origin. Stakes stay plumb and reach the ground under them, and
+    // the footing of a staked run lies on that ground; without stakes the
+    // courses that start at the base line run down to it.
+    pub(super) fn run(&mut self, along: Vec3, width: f32, layers: &[Layer], kit: &Kit, lie: Lie) {
         let face = along.cross(UP);
         let size = |w, h, d| along.abs() * w + UP * h + face.abs() * d;
+        let staked = layers.iter().any(|l| matches!(l, Layer::Stakes { .. }));
+        let at = |[a, b]: [f32; 2], x: f32| a + (b - a) * (x / width + 0.5);
+        let base = |paint| {
+            if staked && paint == Role::Footing {
+                lie.ground
+            } else {
+                lie.rake
+            }
+        };
         for (i, layer) in layers.iter().enumerate() {
             match layer {
                 &Layer::Course { depth, paint, .. } => {
                     for [low, high] in exposed(layers, i) {
+                        let low = if !staked && low <= 0. && lie.dig > 0. {
+                            lie.ground[0].min(lie.ground[1]) - lie.dig
+                        } else {
+                            low
+                        };
                         let mid = UP * ((low + high) * 0.5);
-                        self.block(mid, size(width, high - low, depth), kit.paint(paint));
+                        let size = size(width, high - low, depth);
+                        self.raked(mid, size, along, base(paint), kit.paint(paint));
                     }
                 }
                 &Layer::Batter {
@@ -30,18 +86,20 @@ impl Model {
                     shoulder: [high, inset],
                     paint,
                 } => {
+                    let [start, end] = base(paint);
                     let paint = kit.paint(paint);
+                    let mid = UP * ((start + end) * 0.5);
+                    let x = along * (width * 0.5) + UP * ((end - start) * 0.5);
                     for side in [-1., 1.] {
-                        let toe = UP * low + face * side * out;
-                        let shoulder = UP * high + face * side * inset;
-                        let x = along * (width * 0.5);
+                        let toe = mid + UP * low + face * side * out;
+                        let shoulder = mid + UP * high + face * side * inset;
                         self.quad([toe - x, toe + x, shoulder + x, shoulder - x], paint);
                         for end in [-x, x] {
                             self.triangle(
                                 [
                                     toe + end,
                                     shoulder + end,
-                                    end + face * side * inset + UP * low,
+                                    mid + end + face * side * inset + UP * low,
                                 ],
                                 paint,
                             );
@@ -52,7 +110,8 @@ impl Model {
                     let count = (width / spacing).round() as i32;
                     let step = width / count as f32;
                     for i in 0..count {
-                        let mid = along * ((i as f32 + 0.5) * step - width * 0.5);
+                        let x = (i as f32 + 0.5) * step - width * 0.5;
+                        let mid = along * x + UP * at(lie.rake, x);
                         for piece in pieces {
                             let w = match piece.width {
                                 Width::Metres(w) => w,
@@ -84,10 +143,11 @@ impl Model {
                         // same for a given place along any run.
                         let cut = vary * jitter(x);
                         let top = height - cut;
-                        let mid = along * x;
+                        let mid = along * x + UP * at(lie.rake, x);
+                        let foot = at(lie.ground, x) - at(lie.rake, x) - lie.dig;
                         self.block(
-                            mid + UP * (top * 0.5),
-                            size(thick, top, thick),
+                            mid + UP * ((foot + top) * 0.5),
+                            size(thick, top - foot, thick),
                             kit.paint(paint),
                         );
                         let apex = mid + UP * (top + point);
@@ -102,19 +162,56 @@ impl Model {
         }
     }
 
+    // A block of a run whose base line rakes from `start` to `end`.
+    fn raked(
+        &mut self,
+        mid: Vec3,
+        size: Vec3,
+        along: Vec3,
+        [start, end]: [f32; 2],
+        paint: super::Paint,
+    ) {
+        let mid = mid + UP * ((start + end) * 0.5);
+        if start == end {
+            return self.block(mid, size, paint);
+        }
+        let reach = along * (along.abs().dot(size) * 0.5) + UP * ((end - start) * 0.5);
+        let face = along.cross(UP);
+        self.oriented_block(
+            mid,
+            reach,
+            face.cross(reach).normalize() * (size.y * 0.5),
+            face * (face.abs().dot(size) * 0.5),
+            paint,
+        );
+    }
+
     // Draw layers along each face of a square of `size` metres, set in by
     // `inset` from its edge and lifted by `lift`. Each run's ends stop a
     // centimetre inside the square, behind the corner posts' faces.
-    fn ring(&mut self, size: f32, inset: f32, lift: f32, layers: &[Layer], kit: &Kit) {
+    fn ring(
+        &mut self,
+        [size, inset, lift]: [f32; 3],
+        layers: &[Layer],
+        kit: &Kit,
+        lie: impl Fn(Vec3) -> Lie,
+    ) {
         for n in [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
             let start = self.pieces.len();
-            self.run(UP.cross(n), size - 0.02, layers, kit);
+            self.run(UP.cross(n), size - 0.02, layers, kit, lie(n));
             self.shift(start, n * (size * 0.5 - inset) + UP * lift);
         }
     }
 
     // Without a roof the posts stop at the breastwork.
-    pub(super) fn frame_tower(&mut self, kit: &Kit, size: f32, frame: &Frame, roofed: bool) {
+    pub(super) fn frame_tower(
+        &mut self,
+        kit: &Kit,
+        size: f32,
+        frame: &Frame,
+        roofed: bool,
+        seat: &Seat,
+    ) {
         let &Frame {
             post,
             deck,
@@ -124,24 +221,50 @@ impl Model {
         } = frame;
         let timber = kit.paint(Role::Timber);
         let half = size * 0.5;
+        let level = Lie::level(seat);
+        // The ground under the corner on side `v` of the middle.
+        let corner = |v: Vec3| {
+            let [a, b, c, d] = seat.corners;
+            match (v.x > 0., v.z > 0.) {
+                (false, false) => a,
+                (true, false) => b,
+                (true, true) => c,
+                (false, true) => d,
+            }
+        };
         self.ring(
-            size,
-            kit.panel.thickness as f32 * 0.5,
-            0.,
+            [size, kit.panel.thickness as f32 * 0.5, 0.],
             &kit.section,
             kit,
+            |n| {
+                let t = UP.cross(n);
+                Lie {
+                    ground: [corner(n - t), corner(n + t)],
+                    ..level
+                }
+            },
         );
         let top = deck + if roofed { eave } else { 1. };
         for n in [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
-            let corner = (n + UP.cross(n)) * (half - post * 0.5);
+            let out = n + UP.cross(n);
+            let foot = if level.dig > 0. {
+                corner(out) - DIG
+            } else {
+                0.
+            };
             self.block(
-                corner + UP * (top * 0.5),
-                Vec3::new(post, top, post),
+                out * (half - post * 0.5) + UP * ((foot + top) * 0.5),
+                Vec3::new(post, top - foot, post),
                 timber,
             );
         }
         self.block(UP * deck, Vec3::new(size, 0.22, size), timber);
-        self.ring(size - post, post * 0.5, deck + 0.11, breastwork, kit);
+        self.ring(
+            [size - post, post * 0.5, deck + 0.11],
+            breastwork,
+            kit,
+            |_| Lie::default(),
+        );
     }
 
     pub(super) fn frame_roof(&mut self, kit: &Kit, size: f32, frame: &Frame) {
@@ -166,13 +289,15 @@ impl Model {
     }
 
     // A roofed top carries its roof on four corner posts above the merlons.
-    pub(super) fn lookout(&mut self, kit: &Kit, roofed: bool) {
+    pub(super) fn lookout(&mut self, kit: &Kit, roofed: bool, seat: &Seat) {
         let [rubble, field, dress, cap] =
             [Role::Footing, Role::Body, Role::Trim, Role::Cap].map(|r| kit.paint(r));
         let slit = painted("plain", [46, 40, 35]);
         let square = |w, h| Vec3::new(w, h, w);
         self.block(UP * 3.42, square(3.62, 6.84), field);
-        self.block(UP * 0.48, square(4., 0.96), rubble);
+        // The plinth runs down to the lowest ground.
+        let foot = -Lie::level(seat).dig;
+        self.block(UP * ((foot + 0.96) * 0.5), square(4., 0.96 - foot), rubble);
         self.block(UP * 1.22, square(3.9, 0.2), dress);
         self.block(UP * 4.09, square(3.82, 0.2), dress);
         self.block(UP * 6.30, square(3.77, 0.17), rubble);

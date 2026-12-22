@@ -16,6 +16,7 @@ mod support;
 mod watermill;
 use crate::{
     Finish, Landmark, Part, Site,
+    barrier::seat::Seat,
     kit::parts::PartId,
     spatial::{Frame, Rect},
 };
@@ -291,31 +292,7 @@ impl Model {
             let kit = crate::kit::kit().expect("building kit validated at placement");
             model.house(site, plaster, tile, kit);
         } else if let Some(barrier) = &site.barrier {
-            use crate::barrier::{Piece, Top, TowerForm};
-            let kit = barrier.kit.kit();
-            match barrier.piece {
-                Piece::Opening => return Self::gatehouse(site, kit, barrier.closed, elevation),
-                Piece::Panel => model.section(Part::Wall, |m| m.courses(site, kit)),
-                Piece::Tower => {
-                    let roofed = barrier.top() == Top::Roofed;
-                    match &kit.tower.form {
-                        TowerForm::Masonry => {
-                            model.section(Part::Wall, |m| m.lookout(kit, roofed));
-                            if roofed {
-                                model.section(Part::Roof, |m| m.lookout_roof(kit));
-                            }
-                        }
-                        TowerForm::Frame(frame) => {
-                            let size = kit.tower.size as f32;
-                            model.section(Part::Wall, |m| m.frame_tower(kit, size, frame, roofed));
-                            if roofed {
-                                model.section(Part::Roof, |m| m.frame_roof(kit, size, frame));
-                            }
-                        }
-                    }
-                }
-            }
-            model.translate(ground(site.center, 0.));
+            return Self::barrier(site, barrier, &Seat::level(elevation));
         } else if let Some(prop) = site.prop {
             model.nature(site, prop, crown_rise, elevation);
         } else {
@@ -360,6 +337,43 @@ impl Model {
             placement.units = placement.units.map(along);
         }
         self.bounds = Self::extent(self.pieces.iter().map(|&(s, _)| s));
+    }
+
+    /// A barrier piece on the ground of its seat.
+    pub(crate) fn barrier(site: &Site, barrier: &crate::Barrier, seat: &Seat) -> Self {
+        use crate::barrier::{Piece, Top, TowerForm};
+        let mut model = Self::default();
+        let kit = barrier.kit.kit();
+        match barrier.piece {
+            Piece::Opening => return Self::gatehouse(site, kit, barrier.closed, seat),
+            Piece::Panel => model.section(Part::Wall, |m| m.courses(site, kit, seat)),
+            Piece::Tower => {
+                let roofed = barrier.top() == Top::Roofed;
+                match &kit.tower.form {
+                    TowerForm::Masonry => {
+                        model.section(Part::Wall, |m| m.lookout(kit, roofed, seat));
+                        if roofed {
+                            model.section(Part::Roof, |m| m.lookout_roof(kit));
+                        }
+                    }
+                    TowerForm::Frame(frame) => {
+                        let size = kit.tower.size as f32;
+                        model.section(Part::Wall, |m| {
+                            m.frame_tower(kit, size, frame, roofed, seat);
+                        });
+                        if roofed {
+                            model.section(Part::Roof, |m| m.frame_roof(kit, size, frame));
+                        }
+                    }
+                }
+            }
+        }
+        model.translate(ground(site.center, 0.));
+        if seat.level != 0. {
+            model.translate(Vec3::Y * seat.level);
+        }
+        model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
+        model
     }
 
     fn translate(&mut self, offset: Vec3) {

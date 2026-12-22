@@ -444,6 +444,19 @@ impl Trail {
         (at.rolled + roll, axle)
     }
 
+    // Whether the `member`th of a crew has the shafts. Each bed fills before
+    // the next vehicle forms, and its first member pulls.
+    fn pulls(&self, member: usize) -> bool {
+        member.is_multiple_of(self.most)
+    }
+
+    // The farthest point of the vehicle and its load behind the member that
+    // pulls it. None for one that walks behind.
+    fn rear(&self, member: usize, at: f64, grip: DVec3) -> Option<DVec3> {
+        let back = || (self.at(at, grip).1 - grip).normalize();
+        (self.pulls(member)).then(|| grip + back() * f64::from(self.reach))
+    }
+
     fn covers(&self, at: f64) -> bool {
         (self.span.0..=self.span.1).contains(&at)
     }
@@ -1337,6 +1350,21 @@ impl Traffic {
         pins
     }
 
+    /// Every agent with its index and its place in its crew. Each lane's
+    /// agents are contiguous. A crew counts in departure order: a release
+    /// only ever removes members yet to set off.
+    fn members(&self) -> impl Iterator<Item = (usize, usize, &Agent)> {
+        let mut member = (usize::MAX, 0);
+        self.agents.iter().enumerate().map(move |(id, a)| {
+            if member.0 != a.lane {
+                member = (a.lane, 0);
+            }
+            let i = member.1;
+            member.1 += usize::from(a.state != State::Idle);
+            (id, i, a)
+        })
+    }
+
     pub(crate) fn poses(
         &self,
         world: &World,
@@ -1355,15 +1383,7 @@ impl Traffic {
         floor: f32,
     ) {
         let visible = camera.reaching_view(floor, output.shadow_direction());
-        // Each lane's agents are contiguous. Count its crew in departure
-        // order: a release only ever removes members yet to set off.
-        let mut member = (usize::MAX, 0);
-        for (id, a) in self.agents.iter().enumerate() {
-            if member.0 != a.lane {
-                member = (a.lane, 0);
-            }
-            let i = member.1;
-            member.1 += usize::from(a.state != State::Idle);
+        for (id, i, a) in self.members() {
             let Some(sim) = a.position else { continue };
             let lane = &self.lanes[a.lane];
             let leg = lane.leg_for(a);
@@ -1376,24 +1396,10 @@ impl Traffic {
             } else {
                 Load::UNKNOWN
             };
-            // The road kind is all the simulation knows of a vehicle: a crew
-            // with cargo tows the one its road kind names, on that road's
-            // trail, and is drawn where its member's own travel puts it.
             let travelled = trip.goal(a.elapsed).min(trip.distance);
-            let (at, p, trail) = if lane.flow.cargo.is_none() {
-                (travelled, sim, None)
-            } else {
-                let at = leg.drawn(i, travelled);
-                if at < 0. {
-                    // Still behind the door it walks out of.
-                    continue;
-                }
-                let p = if at == travelled {
-                    sim
-                } else {
-                    leg.point(at).0
-                };
-                (at, p, leg.trails.iter().find(|t| t.covers(at)))
+            // Else still behind the door it walks out of.
+            let Some((at, p, trail)) = lane.stands(a, i, sim) else {
+                continue;
             };
             let heading = trip.heading_at(if at == travelled {
                 a.next
@@ -1415,7 +1421,7 @@ impl Traffic {
                 output.push(Walker::pose(id, p, BODY, heading, pose(ground)), load);
                 continue;
             };
-            if i % trail.most != 0 {
+            if !trail.pulls(i) {
                 // A walker behind a vehicle: its load rides in the bed.
                 if !visible(p, 0.) {
                     continue;

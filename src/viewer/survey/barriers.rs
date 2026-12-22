@@ -344,11 +344,11 @@ impl Survey {
         let mut pieces: Vec<_> = aim.pieces.iter().collect();
         let depth = |site: &Site| eye.dot(site.center.as_vec2().extend(0.).xzy());
         pieces.sort_by(|a, b| depth(&a.1).total_cmp(&depth(&b.1)));
-        for (id, site) in &pieces {
-            let Some(y) = self.ground_y(site.center) else {
+        for (_, site) in &pieces {
+            let (Some(barrier), Some(seat)) = (&site.barrier, self.live.cache.seat(site)) else {
                 continue;
             };
-            let model = crate::geometry::Model::build(id, site, y, 0.);
+            let model = crate::geometry::Model::barrier(site, barrier, &seat);
             preview::shell(p, rect, camera, &model, color);
         }
         for (_, site) in &pieces {
@@ -461,6 +461,7 @@ impl Survey {
             return "Doubles back · Go on or turn at the tower".into();
         }
         if reason.contains("wall crosses road")
+            && !reason.contains("too wide for a gate")
             && matches!(
                 self.live.roads.tool,
                 Some(SiteTool::Wall { gates: true, .. })
@@ -498,14 +499,22 @@ pub(super) fn refusal(reason: &str, name: impl Fn(&str) -> String) -> Option<Str
     {
         return Some(format!("Cuts off the {}", name(id)));
     }
-    let words = if has("wall crosses road") {
+    let words = if has("too wide for a gate") {
+        "Too wide for a gate · Repave the road to 2 m first"
+    } else if has("wall crosses road") {
         "Crosses the road · Needs a gate"
-    } else if has("this road cannot take a gate") {
-        "This road cannot take a gate"
-    } else if has("spans more than one straight ground road") {
-        "A gate takes one straight road"
+    } else if has("gate ") && has(" is on too steep a slope:") {
+        "Too steep for a gate · Find a level stretch"
+    } else if has("tower ") && has(" is on too steep a slope:") {
+        "Too steep for a tower · Set it on flatter ground"
+    } else if has(" is on too steep a slope for a ") {
+        "Too steep for this wall · Go round the slope"
+    } else if has(" would stand on a retaining wall") {
+        "On the terrace wall · Move clear"
+    } else if has(" would stand on a bridge or stairs") {
+        "On a bridge or stairs · Move clear"
     } else if has("needs level ground") {
-        "Too near a slope · Walls need level ground"
+        "Too near a slope · This wall needs level ground"
     } else if has(" would enter the river") {
         "In the water · Move inland"
     } else if has("wall arms must be cardinal") {

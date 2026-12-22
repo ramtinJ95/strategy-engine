@@ -4,6 +4,7 @@
 use crate::{
     Site, World,
     barrier::{Barrier, Kit, KitName, Piece, Top},
+    terrain::GROUND,
 };
 use glam::DVec2;
 use std::collections::BTreeMap;
@@ -24,10 +25,10 @@ pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
 }
 
 impl crate::Road {
+    /// Whether the passage of a gate takes this road, which it does by the
+    /// paved width and not by what fitted the road to the land.
     pub(crate) fn supports_gate(&self) -> bool {
-        self.level() == crate::terrain::GROUND
-            && !matches!(self, Self::Native { .. })
-            && self.radius() <= crate::routes::ROAD_RADIUS
+        self.level() == GROUND && self.width() <= 2. * crate::routes::ROAD_RADIUS
     }
 }
 
@@ -46,6 +47,12 @@ impl Site {
     /// longer than the short side.
     pub(crate) fn line_axis(&self) -> usize {
         usize::from(self.size.x < self.size.y)
+    }
+
+    /// A piece of a kit that can stand on ground nobody levelled, within
+    /// the limits its seat is checked against.
+    pub(crate) fn takes_slopes(&self) -> bool {
+        (self.barrier.as_ref()).is_some_and(|b| b.kit.kit().seating.is_some())
     }
 
     pub(crate) fn gate(&self) -> bool {
@@ -77,22 +84,35 @@ impl Site {
         Some(crate::routes::projection(leaves))
     }
 
-    // Exactly one straight segment must cross the whole reservation.
-    // No bend, junction or second road can enter the swing of the leaves.
+    // One straight stretch must cross the whole reservation, so no bend can
+    // enter the swing of the leaves; it may pass points of the road on the
+    // way. Roads that share a street here share that line. What carries the
+    // road and how level it is are the seat's rules.
     pub(crate) fn admits(&self, road: &crate::Road) -> bool {
         if !self.gate() || !road.supports_gate() {
             return false;
         }
         let axis = self.line_axis();
         let across = 1 - axis;
-        let bounds = self.parcel(crate::routes::ROAD_RADIUS).local;
-        let mut cuts = road.windows(2).filter(|p| bounds.cuts(p[0], p[1]));
-        let Some(p) = cuts.next() else { return false };
-        p[0][axis] == self.center[axis]
-            && p[1][axis] == self.center[axis]
-            && p[0][across].min(p[1][across]) <= bounds.min[across]
-            && p[0][across].max(p[1][across]) >= bounds.max[across]
-            && cuts.next().is_none()
+        let bounds = self.parcel(road.radius()).local;
+        let legs = road.array_windows().enumerate();
+        let mut cuts = legs.filter(|(_, [a, b])| bounds.cuts(*a, *b));
+        let Some((first, &[start, mut end])) = cuts.next() else {
+            return false;
+        };
+        let mut last = first;
+        for (i, &[_, b]) in cuts {
+            if i != last + 1 || (b - end).dot(end - start) <= 0. {
+                return false;
+            }
+            (last, end) = (i, b);
+        }
+        let straight = road[first..=last + 1]
+            .iter()
+            .all(|p| p[axis] == self.center[axis]);
+        straight
+            && start[across].min(end[across]) <= bounds.min[across]
+            && start[across].max(end[across]) >= bounds.max[across]
     }
 
     pub(crate) fn validate_defence(&self) -> Result<(), String> {
@@ -252,6 +272,12 @@ pub(crate) fn lay(
         let mut start = half_tower;
         let mut panel = 0;
         gates.sort_by(f64::total_cmp);
+        // Ends are whole metres and gates need not be: an end less than a
+        // metre past the last gate meets it.
+        let length = match gates.last().map(|d| d + half) {
+            Some(edge) if length - edge < 1. => edge,
+            _ => length,
+        };
         for stop in gates.iter().map(|d| d - half).chain([length]) {
             if stop < start {
                 return Err(format!(
@@ -361,9 +387,9 @@ impl World {
             let end = ends.entry(axis.as_ivec2().to_array()).or_default();
             *end = end.max(reach);
         }
+        // A gate that ends an arm was drawn to the next whole metre.
         let point = |(axis, reach): (&[i32; 2], &f64)| {
-            (corner + glam::IVec2::from(*axis).as_dvec2() * *reach)
-                .round()
+            (corner + glam::IVec2::from(*axis).as_dvec2() * reach.ceil())
                 .as_ivec2()
                 .to_array()
         };
@@ -493,13 +519,16 @@ impl World {
                     if (near..=length - half).contains(&d)
                         && d.fract() == 0.
                         && (p[1] - p[0]).dot(axis) == 0.
-                        && (mid - p[0]).dot(mid - p[1]) < 0.
+                        && (mid - p[0]).dot(mid - p[1]) <= 0.
                     {
                         found.push(mid.as_ivec2().to_array());
                     }
                 }
             }
         }
+        // Roads that share a street cross the line at one place.
+        found.sort_unstable();
+        found.dedup();
         Ok(found)
     }
 }
@@ -751,17 +780,35 @@ fn defended_layouts_are_admitted_by_state_not_edit_order() {
     run(&mut terrace, close).unwrap();
     assert!(terrace.world.sites["watch-gate1"].gate_closed());
 
-    // A gate spans one straight road, whichever was built first.
+    // A gate takes every road along its street, and a road that runs any
+    // other way is refused, whichever was built first.
     let gate = r#"{"op":"wall","id":"watch","points":[[-14,0],[4,0],[8,0]],"openings":[[0,0]]}"#;
     let roads = r#"{"op":"road","id":"pass","points":[[0,-12],[0,12]]}
-{"op":"road","id":"pass2","points":[[0,-11],[0,11]]}"#;
+{"op":"road","id":"pass2","points":[[0,-11],[0,-2],[0,11]]}"#;
+    let askew = r#"{"op":"road","id":"askew","points":[[-2,-12],[2,12]]}"#;
     let mut wall_first = Session::default();
     lines(&mut wall_first, gate).unwrap();
-    assert!(lines(&mut wall_first, roads).is_err());
-    assert!(wall_first.world.roads.contains_key("pass"));
+    lines(&mut wall_first, roads).unwrap();
+    assert!(lines(&mut wall_first, askew).is_err());
     let mut roads_first = Session::default();
     lines(&mut roads_first, roads).unwrap();
-    assert!(lines(&mut roads_first, gate).is_err());
+    assert_eq!(
+        roads_first
+            .world
+            .wall_crossings("stone", [[-14, 0], [4, 0], [8, 0]]),
+        Ok(vec![[0, 0]])
+    );
+    lines(&mut roads_first, gate).unwrap();
+    lines(&mut Session::default(), &format!("{askew}\n{gate}")).unwrap_err();
+    // Its passage takes the paved width, whatever fitted the road.
+    let opening = &roads_first.world.sites["watch-gate1"];
+    for kind in ["width", "native_width"] {
+        for (width, passes) in [(1.2, true), (2.4, false)] {
+            let road = serde_json::json!({kind: width, "points": [[0, -12], [0, 12]]});
+            let road: crate::Road = serde_json::from_value(road).unwrap();
+            assert_eq!(opening.admits(&road), passes, "{kind} {width}");
+        }
+    }
 
     // Terrain edits judge the world they would leave behind.
     let mut stairs = Session::default();
@@ -848,37 +895,45 @@ fn fit_opening_relays_a_laid_line_and_keeps_its_gates() {
     // Three fits on a cornered line, one of which leaves an arm all
     // openings, give the line that one wall command lays; its asked-for
     // crenellated top survives them and leaves no roof to lift.
-    let corner = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4]],"top":"crenellated"}"#;
-    let mut fitted = Session::default();
-    run(&mut fitted, serde_json::from_str(corner).unwrap()).unwrap();
-    for at in [[-4, 0], [0, 12], [0, 18]] {
-        run(&mut fitted, fit("w", at)).unwrap();
+    for kit in ["palisade", "stone"] {
+        let corner = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4]],"top":"crenellated"}"#;
+        let in_kit = |line: &str, kit: &str| {
+            let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+            line["kit"] = kit.into();
+            serde_json::from_value(line).unwrap()
+        };
+        // The narrower palisade gate stops short of the metre the line ends at.
+        let mut fitted = Session::default();
+        run(&mut fitted, in_kit(corner, kit)).unwrap();
+        for at in [[-4, 0], [0, 12], [0, 18]] {
+            run(&mut fitted, fit("w", at)).unwrap();
+        }
+        let mut laid = Session::default();
+        let all = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4],[-4,0],[0,12],[0,18]],"top":"crenellated"}"#;
+        run(&mut laid, in_kit(all, kit)).unwrap();
+        let pieces = |s: &Session| {
+            let mut pieces: Vec<_> = s
+                .world
+                .sites
+                .values()
+                .map(|p| (key(p.center), key(p.size * 10.), format!("{:?}", p.piece())))
+                .collect();
+            pieces.sort();
+            pieces
+        };
+        assert_eq!(pieces(&fitted), pieces(&laid));
+        let roofs = |site: &Site| {
+            let model = crate::geometry::Model::build("", site, 0., 0.);
+            let roof = model.parts().filter(|(part, _)| *part == crate::Part::Roof);
+            roof.count()
+        };
+        let tower = &fitted.world.sites["w"];
+        assert_eq!(tower.barrier.as_ref().unwrap().top, Some(Top::Crenellated));
+        assert_eq!(roofs(tower), 0);
+        assert!(roofs(&terrace.world.sites["watch"]) > 0);
+        assert!(crate::check_roof_lift("w", Some(tower)).is_err());
+        assert!(crate::check_roof_lift("watch", Some(&terrace.world.sites["watch"])).is_ok());
     }
-    let mut laid = Session::default();
-    let all = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4],[-4,0],[0,12],[0,18]],"top":"crenellated"}"#;
-    run(&mut laid, serde_json::from_str(all).unwrap()).unwrap();
-    let pieces = |s: &Session| {
-        let mut pieces: Vec<_> = s
-            .world
-            .sites
-            .values()
-            .map(|p| (key(p.center), key(p.size * 10.), format!("{:?}", p.piece())))
-            .collect();
-        pieces.sort();
-        pieces
-    };
-    assert_eq!(pieces(&fitted), pieces(&laid));
-    let roofs = |site: &Site| {
-        let model = crate::geometry::Model::build("", site, 0., 0.);
-        let roof = model.parts().filter(|(part, _)| *part == crate::Part::Roof);
-        roof.count()
-    };
-    let tower = &fitted.world.sites["w"];
-    assert_eq!(tower.barrier.as_ref().unwrap().top, Some(Top::Crenellated));
-    assert_eq!(roofs(tower), 0);
-    assert!(roofs(&terrace.world.sites["watch"]) > 0);
-    assert!(crate::check_roof_lift("w", Some(tower)).is_err());
-    assert!(crate::check_roof_lift("watch", Some(&terrace.world.sites["watch"])).is_ok());
 
     // A plan saved before kits were data opens as the same stone line.
     let mut old = serde_json::to_value(&terrace.world).unwrap();
