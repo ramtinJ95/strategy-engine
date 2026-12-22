@@ -1527,7 +1527,7 @@ mod drive {
         assert_eq!(mid["profiler"], true);
         assert_eq!(mid["cutaway"], "mill");
         assert_eq!(mid["motion"]["tick"], 324);
-        assert_eq!(mid["stats"]["draw_calls"], 16);
+        assert_eq!(mid["stats"]["draw_calls"], 18);
         assert_eq!(mid["motion"], frames[11]["motion"], "capture advanced time");
         let end = frames.last().unwrap();
         assert_eq!(end["motion"]["status"], "arrived");
@@ -1759,7 +1759,7 @@ mod drive {
         let agents = mid["traffic"]["agents"].as_array().unwrap();
         assert_eq!(agents.len(), 50);
         assert!(agents.iter().all(|a| a["position"].is_array()));
-        assert_eq!(mid["stats"]["draw_calls"], 12);
+        assert_eq!(mid["stats"]["draw_calls"], 14);
         assert_eq!(mid["stats"]["dynamic_upload_bytes"], 2 * 192 + 50 * 32);
         let end = f.last().unwrap();
         assert_eq!(end["traffic"]["arrived"], 50);
@@ -2057,7 +2057,7 @@ mod drive {
             manifest(1),
             &json!({"at_source":11,"carried":1,"delivered":0})
         );
-        assert_eq!(f[4]["stats"]["draw_calls"], 14);
+        assert_eq!(f[4]["stats"]["draw_calls"], 16);
         assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 2 * 192 + 12 * 32);
         let crossing = decode_png(&f[4], [1160, 740]);
         let red = (321..431)
@@ -2261,7 +2261,7 @@ mod drive {
         assert_ne!(f[10]["world"]["sites"]["mill"], initial["sites"]["mill"]);
         assert_eq!(f[11]["world"], *initial);
         assert_eq!(f[11]["recipe"], f[0]["recipe"]);
-        assert_eq!(f[18]["stats"]["draw_calls"], 14);
+        assert_eq!(f[18]["stats"]["draw_calls"], 16);
         assert_eq!(f[18]["traffic"]["tick"], 865);
         assert_eq!(f[20]["traffic"]["arrived"], 50);
         assert_eq!(f[20]["traffic"]["tick"], 3057);

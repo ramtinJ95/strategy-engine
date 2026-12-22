@@ -459,7 +459,7 @@ impl Model {
     }
 
     /// Expand one shared part into pieces and record the placement.
-    fn place(
+    pub(crate) fn place(
         &mut self,
         kit: &crate::kit::BuildingKit,
         part: PartId,

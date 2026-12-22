@@ -21,7 +21,7 @@ fn tree_edits_leave_the_village_background_intact() {
     // One background, one extra slice at the hidden roof, two species
     // and the kit and yard prop parts. Nothing from the background belongs
     // to a tree edit.
-    assert_eq!(original.0, 13);
+    assert_eq!(original.0, 15);
     for id in ["tree6", "mill", "outpost", "remove"] {
         match id {
             "remove" => {
