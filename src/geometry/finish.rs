@@ -18,7 +18,7 @@ pub(crate) const PLASTER: u8 = 12;
 pub(crate) const CURRENT_STEP: f32 = 0.04;
 
 /// Water paint carries the solved surface current (east, south) in red
-/// and green and the face's depth shade (0 shallow, 255 deep) in blue.
+/// and green and the vertex's depth shade (0 shallow, 255 deep) in blue.
 pub(crate) fn water(current: glam::Vec2, deep: f32) -> [u8; 4] {
     let step = |v: f32| (128. + v / CURRENT_STEP).round().clamp(1., 255.) as u8;
     [

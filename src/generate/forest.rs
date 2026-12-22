@@ -329,7 +329,7 @@ fn slopes_keep_cargo_clear_after_refitting_the_terrain() {
 #[test]
 fn wet_forest_follows_a_release_without_moving_roots_into_water() {
     let Command::Generate { mut recipe } =
-        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+        serde_json::from_str(include_str!("../../tests/fixtures/river-pass.jsonl")).unwrap()
     else {
         unreachable!()
     };

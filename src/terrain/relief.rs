@@ -704,20 +704,21 @@ impl Lattice {
         (local.min_element() >= 0. && local.max_element() <= side).then(|| self.water_at(p))
     }
 
-    /// The solved current at a point of one lattice face, mixed in XZ
+    /// The solved current and depth at a water vertex, mixed in XZ
     /// from its three corners. A dry corner contributes zero, so the
     /// current falls to nothing at a clipped shoreline.
-    pub(crate) fn current_on(&self, face: [usize; 3], p: Vec3) -> glam::Vec2 {
-        let Some(samples) = &self.water else {
-            return glam::Vec2::ZERO;
-        };
+    pub(crate) fn flow_on(&self, face: [usize; 3], p: Vec3) -> (glam::Vec2, f32) {
+        let samples = self.water.as_ref().expect("water face");
+        let level = p.y;
         let [a, b, c] = face.map(|i| self.vertex(i).as_dvec3().xz());
         let p = p.as_dvec3().xz();
         let area = (b - a).perp_dot(c - a);
         let u = (p - a).perp_dot(c - a) / area;
         let v = (b - a).perp_dot(p - a) / area;
         let [ca, cb, cc] = face.map(|i| samples[i].current.as_dvec2());
-        (ca * (1. - u - v) + cb * u + cc * v).as_vec2()
+        let current = (ca * (1. - u - v) + cb * u + cc * v).as_vec2();
+        let bed = self.height_on((face, [1. - u - v, u, v]));
+        (current, level - bed as f32)
     }
 
     fn water_on(&self, p: DVec2, facet: ([usize; 3], [f64; 3])) -> super::Water {
@@ -1520,7 +1521,7 @@ mod tests {
             .build()
             .unwrap();
         let crate::Command::Generate { recipe } =
-            serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+            serde_json::from_str(include_str!("../../tests/fixtures/river-pass.jsonl")).unwrap()
         else {
             unreachable!()
         };

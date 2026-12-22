@@ -294,7 +294,7 @@ fn wide_forest_assemblies_clear_the_pass_and_share_seams() {
 #[test]
 fn strip_carving_matches_every_resident_sample_and_halo() {
     let crate::Command::Generate { mut recipe } =
-        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+        serde_json::from_str(include_str!("../../tests/fixtures/river-pass.jsonl")).unwrap()
     else {
         unreachable!()
     };
@@ -342,7 +342,7 @@ fn strip_carving_matches_every_resident_sample_and_halo() {
 #[test]
 fn inundated_seam_matches_resident_and_reopened_lake() {
     let crate::Command::Generate { mut recipe } =
-        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+        serde_json::from_str(include_str!("../../tests/fixtures/river-pass.jsonl")).unwrap()
     else {
         unreachable!()
     };
@@ -478,7 +478,7 @@ fn long_basin_course() {
 #[test]
 fn wide_package_round_trips_halos_and_keeps_plots_off_the_channel() {
     let crate::Command::Generate { mut recipe } =
-        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+        serde_json::from_str(include_str!("../../tests/fixtures/river-pass.jsonl")).unwrap()
     else {
         unreachable!()
     };

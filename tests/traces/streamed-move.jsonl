@@ -12,26 +12,26 @@
 {"op":"click","label":"Cancel"}
 {"op":"click","label":"Move"}
 {"op":"click","label":"Move plot3"}
-{"op":"drag","from":[981,615],"to":[981,615]}
+{"op":"drag","from":[583,613],"to":[583,613]}
 {"op":"settle"}
 {"op":"click","label":"Commit"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
-{"op":"drag","from":[144,108],"to":[144,108]}
+{"op":"drag","from":[30,108],"to":[30,108]}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Return to pass"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":236}
+{"op":"advance","frames":540}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":700}
+{"op":"advance","frames":1200}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":400}
+{"op":"advance","frames":720}
 {"op":"settle"}
 {"op":"capture"}

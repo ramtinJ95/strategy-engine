@@ -488,12 +488,12 @@ fn write_package(
                 .ok_or("a race without a wheel")?;
             tx.execute("INSERT INTO races VALUES(?,?)", [id, &rotor])?;
         }
-        if !recipe.walls.is_empty()
+        if (!recipe.walls.is_empty() || recipe.homes > 4)
             && tx
                 .prepare("SELECT 1 FROM sites GROUP BY x,z HAVING count(*) > 308")?
                 .exists([])?
         {
-            return Err("wall exceeds the region site budget".into());
+            return Err("settlement exceeds the region site budget".into());
         }
         tx.commit()?;
         // A package this build writes is one this build reads.
@@ -761,7 +761,7 @@ impl Store {
         Ok(Chunk { grid, sites })
     }
 
-    // At most one sector's scenery plus the four pass homes. Bound input
+    // Scenery, buildings and wall pieces share the region budget. Bound input
     // payloads before fetching blobs, parsing plans or allocating a page.
     pub fn physical_count(&self, coord: Key) -> Result<usize> {
         let (count, valid): (i64, bool) = self.db.query_one(

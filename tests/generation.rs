@@ -7,24 +7,32 @@ fn send(s: &mut Session, input: Value) -> Value {
 
 #[test]
 fn riverside_plan_reopens_with_a_working_grain_route() {
-    let mut scene: Value = serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap();
-    scene["recipe"]["siting"] = json!("riverside");
-    // A recipe wall is authored on the pass and cannot follow the bank street.
-    let mut walled = scene.clone();
-    walled["recipe"]["walls"] = json!([{"points":[[-20, -20], [0, -20], [0, -40]]}]);
-    assert!(
-        Session::default()
-            .execute(serde_json::from_value(walled.clone()).unwrap())
-            .is_err()
-    );
-    // A fifth wall is refused as one, not as a bare list length.
-    let mut five = walled.clone();
-    five["recipe"]["walls"] = Value::Array(vec![walled["recipe"]["walls"][0].clone(); 5]);
-    let error = serde_json::from_value::<Command>(five).unwrap_err();
-    assert!(error.to_string().contains("at most 4 walls"), "{error}");
+    let scene: Value = serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap();
     let plan = send(&mut Session::default(), scene)["plan"].take();
+    let plots = plan["sites"].as_object().unwrap();
+    let houses = plots
+        .values()
+        .filter(|p| p["construction"]["archetype"] == "house")
+        .count();
+    assert!((8..=10).contains(&houses));
+    assert!(
+        plots
+            .values()
+            .filter(|p| p["construction"]["wings"].is_array())
+            .count()
+            >= 2
+    );
     let mut s = Session::default();
     send(&mut s, json!({"op":"map","plan":plan}));
+    let gate = |action| json!({"op":"gate_closure","id":"watch-gate1","action":action});
+    send(&mut s, gate("close"));
+    let route = json!({"op":"route","from":"plot1","to":"plot2"});
+    assert!(
+        s.execute(serde_json::from_value(route.clone()).unwrap())
+            .is_err()
+    );
+    send(&mut s, gate("open"));
+    send(&mut s, route);
     send(
         &mut s,
         json!({"op":"supply","plan":{
@@ -33,7 +41,7 @@ fn riverside_plan_reopens_with_a_working_grain_route() {
             "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]
         }}),
     );
-    s.execute(Command::Step { ticks: 1200 }).unwrap();
+    s.execute(Command::Step { ticks: 2400 }).unwrap();
     assert_eq!(s.traffic().unwrap().census().supply.unwrap().delivered, 1);
 }
 

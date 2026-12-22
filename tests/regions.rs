@@ -64,7 +64,7 @@ fn focus(stream: &mut Stream, at: [f64; 2]) -> Value {
 
 fn river() -> Recipe {
     let Command::Generate { recipe } =
-        serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap()
+        serde_json::from_str(include_str!("../tests/fixtures/river-pass.jsonl")).unwrap()
     else {
         unreachable!()
     };

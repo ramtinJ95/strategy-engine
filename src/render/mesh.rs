@@ -572,18 +572,13 @@ impl<'a> Mesh<'a> {
                     })
                 });
                 self.indices.extend(face);
-                if let Some(samples) = &field.water {
+                if field.water.is_some() {
                     for tri in field.water_faces(triangle) {
-                        let deep = (triangle
-                            .map(|i| samples[i].depth.max(0.))
-                            .iter()
-                            .sum::<f32>()
-                            * 0.62)
-                            .min(1.);
-                        // Depth shade is per face; the solved current is
-                        // per vertex. Reuse an exact position and paint.
+                        // The bed meets the surface at a clipped bank.
+                        // A face average draws triangles across narrow races.
                         let face = tri.map(|p| {
-                            let current = field.current_on(triangle, p);
+                            let (current, depth) = field.flow_on(triangle, p);
+                            let deep = (depth * 1.86).clamp(0., 1.);
                             self.corner(p, finish::water(current, deep), &mut recent, false)
                         });
                         self.wet.extend(face);
@@ -2277,20 +2272,21 @@ mod tests {
             );
         }
 
-        // A view down past the wheel onto the bank under it, where only
-        // the axle runs as far along as the ray passes: the click is the
-        // ground, not the mill.
+        // Look just beyond the wheel at the far bank. Its location
+        // follows the axle, not the orientation of the generated street.
+        let outward = rotor.axle;
+        let bank = rotor.hub + outward * 2.;
         let camera = Camera {
-            target: [hub.x as f32, hub.z as f32 - 2.94],
+            target: [bank.x, bank.z],
             target_y: 0.,
-            yaw: 0.,
+            yaw: outward.x.atan2(outward.z).to_degrees(),
             tilt: Some(30.),
             span: 6.,
             size: [916, 740],
         }
         .resolve()
         .unwrap();
-        let (_, cast, _, _) = camera.terrain(&world, glam::Vec2::new(458., 610.), None);
+        let (_, cast, _, _) = camera.terrain(&world, glam::Vec2::new(458., 370.), None);
         let id = "plot2".to_owned();
         assert_eq!(
             Mesh::pick_sites([(&id, mill)].into_iter(), cast, None),

@@ -1,0 +1,12 @@
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"scroll","at":[700,370],"delta":-500}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"scroll","at":[700,370],"delta":84}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"focus","id":"plot2"}
+{"op":"scroll","at":[700,370],"delta":410}
+{"op":"settle"}
+{"op":"capture"}

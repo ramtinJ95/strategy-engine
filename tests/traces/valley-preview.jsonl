@@ -1,11 +1,11 @@
 {"op":"capture"}
-{"op":"stage_valley","seed":111}
+{"op":"stage_valley","seed":74}
 {"op":"click","label":"Preview valley"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Cancel"}
 {"op":"capture"}
-{"op":"stage_valley","seed":111}
+{"op":"stage_valley","seed":74}
 {"op":"stage_valley","peak":13}
 {"op":"stage_valley","runoff_mm_day":25}
 {"op":"stage_valley","release_lps":1600}
