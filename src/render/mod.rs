@@ -1278,8 +1278,10 @@ impl Renderer {
                     let first = *first_moving;
                     pass.draw_indexed(range, 0, first..first + 1);
                 };
+                // Water is drawn last, over the solid scene. It hides neither
+                // sun nor sky from its bed: only the eye sees it absorb.
                 let water = &page.water_run;
-                if colors.is_empty() || !wet || water.is_empty() {
+                if water.is_empty() {
                     buildings.ranges(chunks, page.count, matrix, hidden, &sight, &mut draw);
                 } else {
                     // Water lies on ground pages, which may carry span caps

@@ -217,11 +217,14 @@ fn the_water_pass_draws_each_water_face_once_and_keeps_span_cutaways() {
         let stats = renderer.draw(&geometry, camera, &target, cutaway, &Frame::default());
         (stats.passes, stats.last_static)
     };
-    // Sun, sky, solid surfaces, then water. The sun draws every face once
-    // at the same tree detail; the eye's two passes must draw the same.
+    // Sun, sky, solid surfaces, then water. The sun draws every solid face
+    // once at the same tree detail and no water; the eye's two passes draw
+    // those faces and then each water face once.
+    let water: u32 = geometry.pages().map(|p| p.water_run.len() as u32 / 3).sum();
     let (passes, full) = draw(None);
     assert_eq!(passes, 4);
-    assert_eq!(full.camera, full.shadow);
+    assert!(water > 0);
+    assert_eq!(full.camera, full.shadow + water);
     // The ground page that carries the water also carries the span's cap.
     let cap = geometry
         .pages()
