@@ -715,6 +715,41 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
     );
     let plan = serde_json::to_value(&s.world).unwrap();
     send(&mut Session::default(), json!({"op":"map","plan":plan}));
+
+    // Admission splits roads where the network will: a deck is refused
+    // where a working road would meet it off its top, so the delivery
+    // that road carries keeps its forecast. Two decks that cross must
+    // meet within a landing step.
+    let mut s = Session::default();
+    let door = |x: i32| json!({"center":[x,-34],"size":[2,3],"door":"north","door_angle":90});
+    send(
+        &mut s,
+        json!({"op":"map","plan":{
+            "relief":{"seed":73,"peak":14,"half_pass":10,"side":384},
+            "bench":{"min":[126,-46],"max":[146,-24]},
+            "hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":20},
+            "roads":{},"sites":{"a":door(130),"b":door(136),"c":door(142)}
+        }}),
+    );
+    let old = json!([[130, -40], [130, -49], [136, -49], [136, -40]]);
+    send(
+        &mut s,
+        json!({"op":"road","id":"old","level":"native","points":old}),
+    );
+    let forecast = json!({"op":"forecast","route":{"between":{"from":"a","to":"b"}},
+        "speed":2,"width":0.8,"height":1.8});
+    let before = send(&mut s, forecast.clone());
+    assert_eq!(before["status"], "arrived");
+    let error = reject(&mut s, decked("bridge", json!([[133, -42], [133, -66]])));
+    assert!(error.contains("off its top"), "{error}");
+    assert_eq!(send(&mut s, forecast)["tick"], before["tick"]);
+    send(&mut s, json!({"op":"remove","id":"old"}));
+    send(&mut s, decked("bridge", json!([[134, -42], [134, -66]])));
+    let error = reject(
+        &mut s,
+        decked("skew", json!([[142, -40], [150.5, -42], [128.5, -66]])),
+    );
+    assert!(error.contains("meets the deck of road bridge"), "{error}");
 }
 
 #[test]

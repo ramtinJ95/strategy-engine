@@ -191,6 +191,31 @@ impl Deck {
         (inside && (p - self.a).dot(along.perp()).abs() <= self.half + 1e-9).then_some(s)
     }
 
+    /// The station of `p` along the deck, held to its ends.
+    pub(crate) fn station_along(&self, p: DVec2) -> f64 {
+        ((p - self.a).dot(self.b - self.a) / self.len()).clamp(0., self.len())
+    }
+
+    /// The part of a leg from `a` to `b`, as leg parameters, where a body
+    /// reaching `reach` to each side of it overlaps the deck's footprint.
+    fn overlap(&self, a: DVec2, b: DVec2, reach: f64) -> Option<[f64; 2]> {
+        let along = (self.b - self.a) / self.len();
+        let side = self.half + reach;
+        let mut span = [0_f64, 1.];
+        for (axis, lo, hi) in [(along, 0., self.len()), (along.perp(), -side, side)] {
+            let (u, v) = ((a - self.a).dot(axis), (b - self.a).dot(axis));
+            if (v - u).abs() < 1e-12 {
+                if u < lo || u > hi {
+                    return None;
+                }
+                continue;
+            }
+            let [x, y] = [lo, hi].map(|e| (e - u) / (v - u));
+            span = [span[0].max(x.min(y)), span[1].min(x.max(y))];
+        }
+        (span[1] - span[0] > 1e-9).then_some(span)
+    }
+
     /// Where a leg from `a` to `b` whose body reaches `half_body` to each
     /// side rides this deck, as leg parameters and deck stations at entry
     /// and exit. A leg rides the part of it that lies on the deck, within
@@ -305,8 +330,7 @@ impl Field {
         if a == b {
             return Vec::new();
         }
-        let across = (b - a).normalize().perp().abs();
-        let half_body = across.dot(size) * 0.5;
+        let half_body = half_body(a, b, size);
         let mut rides: Vec<_> = self
             .decks
             .iter()
@@ -351,33 +375,46 @@ impl Field {
     }
 
     /// Whether the footprint of a leg meets water anywhere a deck does not
-    /// carry it. A walker under or beside a deck is still in the water. A
-    /// leg end on the ground inside a deck's footprint is refused unless
-    /// the ground there meets the deck's top within its landing step: a
-    /// walker would otherwise climb onto the deck from beside or below.
-    pub(crate) fn wet_uncarried(
-        &self,
-        a: DVec2,
-        b: DVec2,
-        size: DVec2,
-    ) -> Result<bool, &'static str> {
+    /// carry it. A walker under or beside a deck is still in the water.
+    /// Where the leg rests on dry ground, its footprint may meet a deck it
+    /// does not ride only within the kit's landing step of the deck's top:
+    /// otherwise it would climb onto the deck from beside or pass through
+    /// its structure. Roads are admitted by this same rule, so every
+    /// junction the network makes on a deck is one a walker can take.
+    pub(crate) fn wet_uncarried(&self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
         let parts = self.grounded(a, b, size);
-        for p in parts
+        if parts
             .iter()
-            .flat_map(|&[p, q]| [p, q])
-            .filter(|p| [a, b].contains(p))
+            .any(|&[p, q]| self.grid.wet_footprint(p, q, size))
         {
+            return Ok(true);
+        }
+        let reach = half_body(a, b, size);
+        for &[p, q] in &parts {
             for deck in self.decks.iter() {
-                if let Some(s) = deck.station(p)
-                    && (self.height(p) - deck.top(s)).abs() > deck.kit().landing_step
-                {
-                    return Err("walking footprint meets a deck off its top");
+                let Some([t0, t1]) = deck.overlap(p, q, reach) else {
+                    continue;
+                };
+                let [s0, s1] = [t0, t1].map(|t| deck.station_along(p.lerp(q, t)));
+                let inner = deck
+                    .stations(s0, s1)
+                    .map(|s| t0 + (t1 - t0) * (s - s0) / (s1 - s0));
+                for t in [t0].into_iter().chain(inner).chain([t1]) {
+                    let x = p.lerp(q, t);
+                    let gap = deck.top(deck.station_along(x)) - self.height(x);
+                    let step = deck.kit().landing_step;
+                    if gap.abs() > step {
+                        return Err(format!(
+                            "walking footprint meets a deck {:.2} m off its top near [{:.1},{:.1}], more than its kit's {step} m landing step",
+                            gap.abs(),
+                            x.x,
+                            x.y
+                        ));
+                    }
                 }
             }
         }
-        Ok(parts
-            .into_iter()
-            .any(|[p, q]| self.grid.wet_footprint(p, q, size)))
+        Ok(false)
     }
 
     /// The deck's top under `p`, when a leg from `a` to `b` by a body of
@@ -385,16 +422,19 @@ impl Field {
     pub(crate) fn ride_height(&self, a: DVec2, b: DVec2, size: DVec2, p: DVec2) -> Option<f64> {
         self.rides(a, b, size)
             .into_iter()
-            .find_map(|(deck, [(_, s0), (_, s1)])| {
-                let s = deck.station(p)?;
-                (s >= s0.min(s1) - 1e-9 && s <= s0.max(s1) + 1e-9).then(|| deck.top(s))
-            })
+            .find_map(|(deck, _)| Some(deck.top(deck.station(p)?)))
     }
+}
+
+/// How far a body of footprint `size` reaches to each side of its leg.
+fn half_body(a: DVec2, b: DVec2, size: DVec2) -> f64 {
+    (b - a).normalize().perp().abs().dot(size) * 0.5
 }
 
 // Lay the deck of every crossing road over the field's current water.
 fn lay(field: &Field, roads: &BTreeMap<String, Road>) -> Result<Arc<Vec<Deck>>, String> {
     let mut decks = Vec::new();
+    let mut owners = Vec::new();
     for (id, road) in roads {
         let Road::Native {
             native_width,
@@ -437,6 +477,32 @@ fn lay(field: &Field, roads: &BTreeMap<String, Road>) -> Result<Arc<Vec<Deck>>, 
         }
         if decks.len() == before {
             return Err(fail("has no water to cross".into()));
+        }
+        owners.resize(decks.len(), id);
+    }
+    // Where two decks cross, the network joins them: their tops must meet
+    // there within a landing step.
+    for i in 0..decks.len() {
+        for j in i + 1..decks.len() {
+            let [x, y] = [&decks[i], &decks[j]];
+            let (u, v) = (x.b - x.a, y.b - y.a);
+            let d = u.perp_dot(v);
+            if d == 0. {
+                continue;
+            }
+            let [t, w] = [(y.a - x.a).perp_dot(v) / d, (y.a - x.a).perp_dot(u) / d];
+            if !(0. ..=1.).contains(&t) || !(0. ..=1.).contains(&w) {
+                continue;
+            }
+            let at = x.a + u * t;
+            let gap = (x.top(x.len() * t) - y.top(y.len() * w)).abs();
+            let step = x.kit().landing_step.min(y.kit().landing_step);
+            if gap > step {
+                return Err(format!(
+                    "road {}: deck meets the deck of road {} at [{:.1},{:.1}] {gap:.2} m apart, more than a {step} m landing step",
+                    owners[j], owners[i], at.x, at.y
+                ));
+            }
         }
     }
     Ok(Arc::new(decks))

@@ -905,15 +905,15 @@ impl Field {
         points: &[DVec2],
         width: f64,
         emit: impl FnMut([DVec3; 3]),
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         check_ribbon(points, width)?;
         let size = DVec2::splat(width);
         for &[a, b] in points.array_windows() {
             if self.wet_uncarried(a, b, size)? {
-                return Err("walking footprint crosses water; no bridge or ford");
+                return Err("walking footprint crosses water; no bridge or ford".into());
             }
             if self.fills.iter().any(|f| f.crosses(a, b, width * 0.5)) {
-                return Err("native road crosses a retained side");
+                return Err("native road crosses a retained side".into());
             }
         }
         // A deck carries its stretch of the ribbon; only the rest lies on
