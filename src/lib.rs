@@ -330,6 +330,18 @@ pub enum Side {
     West,
 }
 
+impl Side {
+    /// Outward unit normal on the ground plane, as (x, z).
+    pub(crate) fn normal(self) -> DVec2 {
+        match self {
+            Side::North => DVec2::new(0., -1.),
+            Side::East => DVec2::new(1., 0.),
+            Side::South => DVec2::new(0., 1.),
+            Side::West => DVec2::new(-1., 0.),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Part {
@@ -517,6 +529,21 @@ impl Site {
                 .barrier
                 .as_ref()
                 .is_some_and(|b| b.piece == Piece::Tower && b.top() == Top::Crenellated)
+    }
+
+    /// The main body of a building with a back wing: the parcel less the
+    /// strip behind it that the wing stands on. The front, and so the door,
+    /// stays where the parcel puts it. Otherwise the parcel itself.
+    pub(crate) fn body(&self) -> std::borrow::Cow<'_, Site> {
+        let (Some(door), Some(wing)) = (self.door, self.construction.and_then(|c| c.wing)) else {
+            return std::borrow::Cow::Borrowed(self);
+        };
+        let strip = f64::from(wing.depth());
+        let front = door.normal();
+        let mut body = self.clone();
+        body.center += front * (strip * 0.5);
+        body.size -= front.abs() * strip;
+        std::borrow::Cow::Owned(body)
     }
 
     pub fn rise(&self) -> f32 {
