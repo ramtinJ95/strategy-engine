@@ -224,7 +224,8 @@ impl Land<'_> {
 
 impl Land<'_> {
     /// Outline a brush on the shown ground: the ring where it fades out,
-    /// the ring it paints at full strength inside, and its centre.
+    /// the ring it paints at full strength inside (when it fades at all),
+    /// and its centre.
     pub(super) fn footprint(
         &self,
         painter: &egui::Painter,
@@ -257,12 +258,14 @@ impl Land<'_> {
         };
         let sand = egui::Color32::from_rgb(240, 226, 170);
         painter.add(egui::Shape::line(ring(radius), egui::Stroke::new(2., sand)));
-        painter.add(egui::Shape::dashed_line(
-            &ring(core),
-            egui::Stroke::new(1.5, sand),
-            6.,
-            4.,
-        ));
+        if core < radius {
+            painter.add(egui::Shape::dashed_line(
+                &ring(core),
+                egui::Stroke::new(1.5, sand),
+                6.,
+                4.,
+            ));
+        }
         painter.circle_filled(ground(centre), 3., sand);
     }
 }

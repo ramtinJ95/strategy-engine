@@ -1207,6 +1207,7 @@ impl Viewer {
             Mode::Edit(w) => {
                 w.navigation.resize(size);
                 interact(&response, &mut w.editor, &mut w.navigation);
+                valley::aim(&mut w.brush, w.navigation.camera());
                 if let Some(trip) = &mut w.playback.comparison {
                     trip.refresh(&w.editor);
                 }

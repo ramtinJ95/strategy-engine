@@ -183,9 +183,12 @@ impl Stroke {
     }
 
     /// The ground a stroke covers: its centre, the radius painted at full
-    /// strength and the radius where it fades out. None for an unknown input.
+    /// strength and the radius where it fades out. Erasing resets every
+    /// covered cell, so its full-strength radius is the whole brush. None for
+    /// an unknown input.
     pub fn footprint(&self) -> Option<(DVec2, f64, f64)> {
         let core = INPUTS[input(&self.input).ok()?].core;
+        let core = if self.erase { 1. } else { core };
         Some((DVec2::from(self.at), self.radius * core, self.radius))
     }
 

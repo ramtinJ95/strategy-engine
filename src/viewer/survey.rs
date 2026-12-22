@@ -335,6 +335,7 @@ impl Survey {
         self.moving = self
             .navigation
             .survey_input(response, self.live.cache.side());
+        super::valley::aim(&mut self.brush, self.navigation.camera());
         self.scene_dirty |= self
             .live
             .upload_road(renderer, region_bytes.as_deref_mut())?;

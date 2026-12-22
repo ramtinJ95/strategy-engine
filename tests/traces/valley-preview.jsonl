@@ -47,3 +47,6 @@
 {"op":"click","label":"Brush"}
 {"op":"click","label":"Soil soak"}
 {"op":"capture"}
+{"op":"click","label":"Frame terrain"}
+{"op":"advance","frames":1}
+{"op":"capture"}

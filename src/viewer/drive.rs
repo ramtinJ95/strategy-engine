@@ -916,7 +916,7 @@ fn resolve(
 ) -> Result<Widget, String> {
     let matches: Vec<&Widget> = controls
         .iter()
-        .filter(|w| w.label == label && kind(w))
+        .filter(|w| w.names.iter().any(|n| n == label) && kind(w))
         .collect();
     let shown: Vec<&Widget> = matches.iter().copied().filter(|w| w.shown()).collect();
     match (shown.as_slice(), matches.as_slice()) {
@@ -934,7 +934,8 @@ fn resolve(
 /// of view.
 #[derive(Clone)]
 struct Widget {
-    label: String,
+    /// Its own text, else the row that labels it and the value it shows.
+    names: Vec<String>,
     role: egui::Role,
     node: egui::accesskit::NodeId,
     /// Interaction area clipped to its scroll area and panel.
@@ -976,27 +977,44 @@ fn controls(ctx: &egui::Context, update: Option<egui::accesskit::TreeUpdate>) ->
         .iter()
         .filter_map(|(id, node)| Some((*id, text(node)?)))
         .collect();
+    // A slider's row also labels the slider's own number field; that row
+    // names only the slider.
+    let slider_rows: std::collections::HashSet<_> = update
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::Role::Slider)
+        .flat_map(|(_, node)| node.labelled_by().iter().copied())
+        .collect();
     update
         .nodes
         .iter()
         .filter_map(|(id, node)| {
-            // A control is named by its own label, else by the text that
-            // labels it (a slider's text, a dropdown's or number field's
-            // row), and only then by its value: a dropdown's value is its
-            // current choice, which names nothing.
-            let by: Vec<&str> = node
-                .labelled_by()
-                .iter()
-                .filter_map(|by| names.get(by).map(String::as_str))
-                .collect();
-            let label = node
-                .label()
-                .map(str::to_owned)
-                .or_else(|| (!by.is_empty()).then(|| by.join(" ")))
-                .or_else(|| node.value().map(str::to_owned))?;
+            // A control is named by its own label. Without one it is named
+            // by the text that labels it (a slider's text, a dropdown's or
+            // number field's row) and by the value it shows (a dropdown's
+            // current choice, a number field's number).
+            let names = match node.label() {
+                Some(label) => vec![label.to_owned()],
+                None => {
+                    let own_field = node.role() == egui::Role::SpinButton
+                        && node.labelled_by().iter().any(|by| slider_rows.contains(by));
+                    let by: Vec<&str> = node
+                        .labelled_by()
+                        .iter()
+                        .filter_map(|by| names.get(by).map(String::as_str))
+                        .collect();
+                    let row = (!own_field && !by.is_empty()).then(|| by.join(" "));
+                    row.into_iter()
+                        .chain(node.value().map(str::to_owned))
+                        .collect()
+                }
+            };
+            if names.is_empty() {
+                return None;
+            }
             let (rect, enabled) = *laid_out.get(&id.0)?;
             Some(Widget {
-                label,
+                names,
                 role: node.role(),
                 node: *id,
                 rect,
@@ -1803,7 +1821,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     }
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
     let (mut scenes, mut shown, mut current) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut sites, mut soak) = (Vec::new(), Vec::new());
+    let (mut sites, mut soak, mut aimed) = (Vec::new(), Vec::new(), Vec::new());
     for (i, line) in include_str!("../../tests/traces/valley-preview.jsonl")
         .lines()
         .enumerate()
@@ -1857,11 +1875,17 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 assert_eq!(heatmap["field"], "slope");
                 let brush = frame.view.brush.unwrap();
                 assert_eq!((brush.input.as_str(), brush.radius), ("soak", 30.));
-                assert_eq!(brush.at, frame.view.camera.unwrap().target.map(f64::from));
                 let valley = serde_json::to_value(frame.view.valley).unwrap();
                 assert_eq!(valley["draft"]["relief"]["peak"], 12.);
             }
             _ => {}
+        }
+        // The brush is drawn and reported where the view is centred this
+        // frame, also one frame into a camera glide.
+        if matches!(i, 48 | 51) {
+            let target = frame.view.camera.unwrap().target.map(f64::from);
+            assert_eq!(frame.view.brush.unwrap().at, target, "step {i}");
+            aimed.push(target);
         }
         if frame.view.png_base64.is_some() {
             let viewer = &driver.viewer;
@@ -1874,6 +1898,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
             scenes.push(still(&mut driver));
         }
     }
+    assert_ne!(aimed[0], aimed[1]);
     // Compare the scene, not the sidebar or the preview badge.
     assert!(scenes[0] != scenes[1] && scenes[0] == scenes[2]);
     assert!(scenes[0] != scenes[3] && scenes[0] == scenes[4] && scenes[4] != scenes[6]);
@@ -2115,21 +2140,31 @@ fn measure(
 fn only_focusable_widgets_are_controls() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    let mut hinge = 1.0f64;
+    let (mut hinge, mut site) = (1.0f64, 2);
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         let _ = ui.button("To mill");
         ui.add_enabled(false, egui::Button::new("Rotate"));
         ui.label("mill");
         ui.add(egui::Slider::new(&mut hinge, 0.0..=90.0).text("Hinge"));
+        egui::ComboBox::from_label("Site")
+            .selected_text(format!("plot{site}"))
+            .show_ui(ui, |ui| ui.selectable_value(&mut site, 1, "plot1"));
     });
     out.textures_delta.clear();
     let found = controls(&ctx, out.platform_output.accesskit_update.take());
-    let named = |label: &str| found.iter().find(|w| w.label == label).map(|w| w.role);
+    let named = |label: &str| {
+        let mut roles = found.iter().filter(|w| w.names.iter().any(|n| n == label));
+        roles.next().map(|w| w.role)
+    };
     assert_eq!(named("To mill"), Some(egui::Role::Button));
-    assert_eq!(named("Hinge"), Some(egui::Role::Slider));
     assert_eq!(named("mill"), None);
     let labels = [("mill".to_owned(), [0., 0.])];
-    let click = |label| resolve(&found, &labels, label, |w| w.role != egui::Role::Slider);
+    let click = |label| resolve(&found, &labels, label, |w| !w.numeric());
+    // The slider's row names the slider alone, not its number field too;
+    // a dropdown answers to its row and to its current choice.
+    let set = resolve(&found, &labels, "Hinge", Widget::numeric).unwrap();
+    assert_eq!(set.role, egui::Role::Slider);
+    assert_eq!(click("Site").unwrap().node, click("plot2").unwrap().node);
     assert!(click("To mill").is_ok());
     // Found as a button, but a player cannot press it.
     assert_eq!(named("Rotate"), Some(egui::Role::Button));

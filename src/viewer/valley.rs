@@ -165,10 +165,21 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> egui::Response) {
     ui.end_row();
 }
 
+/// Aim a shown brush at the view's centre once navigation has moved this
+/// frame. The panel reads the centre before the camera moves, so without
+/// this the footprint and the reported brush trail the stroke the next
+/// "Paint at view centre" applies.
+pub(super) fn aim(brush: &mut Option<Stroke>, camera: crate::Camera) {
+    if let Some(brush) = brush {
+        brush.at = camera.target.map(f64::from);
+    }
+}
+
 /// The Paint section: an input, radius, strength or erase, painted at the
-/// view's centre into the draft. While it is open the brush is returned, so
-/// the scene can draw its footprint. A stroke that cannot apply is disabled
-/// with the reason.
+/// view's centre into the draft. While it is open and enabled the brush is
+/// returned, so the scene can draw its footprint; a disabled panel cannot
+/// paint, so it shows none. A stroke that cannot apply is disabled with the
+/// reason.
 fn brush(ui: &mut Ui, inputs: &mut Inputs, centre: [f64; 2]) -> Option<Stroke> {
     let id = ui.make_persistent_id("valley brush");
     let mut stroke = ui.data_mut(|d| {
@@ -237,7 +248,7 @@ fn brush(ui: &mut Ui, inputs: &mut Inputs, centre: [f64; 2]) -> Option<Stroke> {
         }
     }
     ui.data_mut(|d| d.insert_temp(id, stroke.clone()));
-    open.then_some(stroke)
+    (open && ui.is_enabled()).then_some(stroke)
 }
 
 /// Where a valley edit stands, as the shared panel shows it.
@@ -352,8 +363,7 @@ impl Panel {
         if matches!(self.phase, Phase::Idle) {
             armed = ui
                 .add_enabled_ui(!self.locked, |ui| brush(ui, &mut inputs, self.centre))
-                .inner
-                .filter(|_| !self.locked);
+                .inner;
         }
         let current = self.current;
         match self.phase {
