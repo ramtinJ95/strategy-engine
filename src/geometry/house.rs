@@ -161,7 +161,7 @@ impl Model {
         };
         let hearth = (w.min(d) >= 3.).then(|| c - front * (depth * 0.5 - 0.55));
         let wheel_end = site.wheel_end();
-        let wing = WingFrame::new(site, kit, front);
+        let wings = WingFrame::all(site, kit);
         self.section(Part::Floor, |m| {
             m.block(
                 c + UP * 0.07,
@@ -178,7 +178,7 @@ impl Model {
             if let Some(end) = wheel_end {
                 m.mill_yard(end, width, depth);
             }
-            if let Some(wing) = &wing {
+            for wing in &wings {
                 m.wing_floor(wing, kit);
             }
         });
@@ -230,7 +230,7 @@ impl Model {
             } else if site.loading_bay() {
                 m.loading_canopy(front, width, depth);
             }
-            if let Some(wing) = &wing {
+            for wing in &wings {
                 m.wing_walls(wing, kit, plaster);
             }
         });
@@ -270,8 +270,8 @@ impl Model {
             let frame = body_roof(site, kit, c, front, plaster);
             let rise = frame.rise;
             m.roof(&frame, kit, site.landmark, tile);
-            // The wing's roof lifts with the body's.
-            if let Some(wing) = &wing {
+            // The wings' roofs lift with the body's.
+            for wing in &wings {
                 m.roof(&wing.roof(plaster), kit, None, tile);
             }
             #[cfg(test)]

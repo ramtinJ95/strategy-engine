@@ -974,7 +974,7 @@ fn only_the_resolved_lip_controls_door_clearance() {
 }
 
 #[test]
-fn joined_wing_stands_behind_the_body_under_its_eaves() {
+fn joined_wings_stand_outside_the_body_under_its_eaves() {
     use crate::geometry::{Model, Shape};
     let mut terrace = Session::default();
     for line in include_str!("../../scenes/terrace.jsonl").lines() {
@@ -982,22 +982,26 @@ fn joined_wing_stands_behind_the_body_under_its_eaves() {
             .execute(serde_json::from_str(line).unwrap())
             .unwrap();
     }
-    // The north door's body takes the front 5 m; the wing the back 4 m,
-    // 4 m wide and 1.5 m to the right (+x) of the body's centre line.
+    // The north door's 8 x 5 m body stands at (1.5, -2). The back wing
+    // reaches 4 m south at x 1..5; the left wing 3 m west at z -3.5..-0.5.
     let mut site = terrace.world.sites["range"].plan.clone();
     site.center = glam::DVec2::ZERO;
     let mut w = World::default();
     w.place("range".into(), site.clone()).unwrap();
     let cover = |x, z| w.shelter([x, 2., z], [0.; 2]).unwrap();
-    assert_eq!(cover(1.5, 2.5).map(|h| h.part), Some(Part::Roof));
-    assert_eq!(cover(-3., 2.5), None);
-    // Just inside the body's back wall, above the wing, the rain meets the
-    // body's roof: nothing of the wing reaches through the wall.
+    for (x, z) in [(3., 2.5), (-4.5, -2.)] {
+        assert_eq!(cover(x, z).map(|h| h.part), Some(Part::Roof));
+    }
+    assert_eq!(cover(-1., 2.5), None);
+    // Just inside the body's back and left walls, above the wings, the
+    // rain meets the body's roof: nothing of a wing reaches through.
     let wall = site.wall_height.unwrap() as f64;
-    assert!(cover(1.5, 0.26).unwrap().position[1] > wall);
-    // The wing keeps its own gable whatever roof the body rolls: its ridge
+    for (x, z) in [(3., 0.26), (-2.26, -2.)] {
+        assert!(cover(x, z).unwrap().position[1] > wall);
+    }
+    // A wing keeps its own gable whatever roof the body rolls: its ridge
     // runs out to the far end.
-    let (eave, rise) = site.construction.unwrap().wing.unwrap().walls(&site.body());
+    let (eave, rise) = site.construction.unwrap().wings[0].walls(&site.body());
     for roof in [Roof::Gable, Roof::Hip] {
         site.construction.as_mut().unwrap().roof = roof;
         let model = Model::build("range", &site, 0., 0.);
@@ -1011,38 +1015,52 @@ fn joined_wing_stands_behind_the_body_under_its_eaves() {
         });
         assert_eq!(far.reduce(f32::max), Some(eave + rise), "{roof:?}");
     }
-    // The body's pitch over a wider wing would drop its walls too low, a
-    // wing has to stand within the back wall, and a steep body's eave
-    // falls onto a wing ridge set by the default 0.3 m drop.
     let kit = kit().unwrap();
     let mut c = site.construction.unwrap();
     c.roof = Roof::Gable;
-    for (offset, width, fits) in [(0., 4., true), (0., 6., false), (2.5, 4., false)] {
-        c.wing = Some(Wing::Joined {
-            offset,
-            width,
-            depth: 4.,
-        });
-        assert_eq!(
-            kit.validate(&site, Side::North, c).is_ok(),
-            fits,
-            "{offset} {width}"
-        );
+    let wing = |side, offset, width, depth| Wing::Joined {
+        side,
+        offset,
+        width,
+        depth,
+    };
+    let fits = |site: &Site, c: Construction, wings: &[Wing]| {
+        let c = Construction {
+            wings: wings.try_into().unwrap(),
+            ..c
+        };
+        kit.validate(site, Side::North, c).is_ok()
+    };
+    // On an 8 x 9 m parcel: the body's pitch over a wider wing would drop
+    // its walls too low, and a wing has to stand within its wall.
+    let mut plain = site.clone();
+    plain.size = [8., 9.].into();
+    for (offset, width, ok) in [(0., 4., true), (0., 6., false), (2.5, 4., false)] {
+        let back = wing(Flank::Back, offset, width, 4.);
+        assert_eq!(fits(&plain, c, &[back]), ok, "{offset} {width}");
     }
-    // The last two cross between any two points a fixed-step sampler of
-    // the roof edges would have tried.
+    // One wing per wall, and two wings' eaves may not meet at a corner.
+    plain.size = [11., 13.].into();
+    let back = wing(Flank::Back, 2., 4., 4.);
+    let twice = [back, wing(Flank::Back, -3., 3., 4.)];
+    assert!(!fits(&plain, c, &twice));
+    plain.size = [11., 9.].into();
+    for (offset, ok) in [(1.25, true), (-1.25, false)] {
+        let right = wing(Flank::Right, offset, 2.5, 3.);
+        assert_eq!(fits(&plain, c, &[back, right]), ok, "{offset}");
+    }
+    // A steep body's eave falls onto a wing ridge set by the default 0.3 m
+    // drop. The last two cross between any two points a fixed-step sampler
+    // of the roof edges would have tried.
     let mut steep = site.clone();
     steep.size = [8., 8.].into();
     steep.wall_height = Some(6.);
-    c.wing = Some(Wing::Joined {
-        offset: 1.5,
-        width: 2.5,
-        depth: 4.,
-    });
     for (rise, lip) in [(4., Some(0.35)), (3.33, Some(0.208)), (2.38, None)] {
         steep.roof_rise = Some(rise);
         c.eave_lip = lip;
-        steep.construction = Some(c);
-        assert!(kit.validate(&steep, Side::North, c).is_err(), "{rise}");
+        assert!(
+            !fits(&steep, c, &[wing(Flank::Back, 1.5, 2.5, 4.)]),
+            "{rise}"
+        );
     }
 }

@@ -1,6 +1,10 @@
 //! The embedded kit describes choices, not a save format. A placed building
 //! needs only its Site and the shared part definitions, never a random stream.
-use crate::{Side, Site, generate::Stream};
+use crate::{
+    Side, Site,
+    generate::{Few, Stream},
+};
+use glam::DVec2;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -99,28 +103,83 @@ pub struct Construction {
     pub side_bay: Bay,
     pub plaster: Finish,
     pub tile: Finish,
-    /// A wing joined to the back of the body, on the parcel's back strip.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wing: Option<Wing>,
+    /// Wings joined to the body's back and side walls, at most one each.
+    #[serde(
+        default,
+        skip_serializing_if = "Few::is_empty",
+        deserialize_with = "wings"
+    )]
+    #[schemars(with = "Vec<Wing>", length(max = 3))]
+    pub wings: Few<Wing, 3>,
 }
 
-/// A wing behind the body, opposite the door. The parcel keeps its size:
-/// the body gives up a strip at the back as deep as the wing. `offset`
-/// moves the wing along the back wall from the body's centre line, in
-/// metres, positive to the right when looking out through the door.
+fn wings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Few<Wing, 3>, D::Error> {
+    Few::read(d, "a building has at most 3 wings")
+}
+
+/// The body wall a wing joins, seen looking out through the door.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flank {
+    #[default]
+    Back,
+    Left,
+    Right,
+}
+
+impl Flank {
+    /// The outward normal of this wall on the ground plane, as (x, z).
+    pub(crate) fn normal(self, door: Side) -> DVec2 {
+        let front = door.normal();
+        let right = DVec2::new(-front.y, front.x);
+        match self {
+            Flank::Back => -front,
+            Flank::Left => -right,
+            Flank::Right => right,
+        }
+    }
+}
+
+/// A wing against one of the body's walls. The parcel keeps its size: the
+/// body gives up a strip on that side as deep as the wing. `offset` moves
+/// the wing along the wall from its centre, in metres, positive to the
+/// right when facing the wall from outside.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "plan", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Wing {
-    /// A lower gabled range at right angles to the body. Its ridge stays
-    /// under the body's eaves, so its walls follow from the body's pitch.
-    Joined { offset: f32, width: f32, depth: f32 },
+    /// A lower gabled range at right angles to the wall it joins. Its
+    /// ridge stays under the body's roof, so its walls follow from the
+    /// body's pitch.
+    Joined {
+        side: Flank,
+        offset: f32,
+        width: f32,
+        depth: f32,
+    },
+}
+
+/// Fills the unused slots of a wing list; never built.
+impl Default for Wing {
+    fn default() -> Self {
+        Wing::Joined {
+            side: Flank::Back,
+            offset: 0.,
+            width: 0.,
+            depth: 0.,
+        }
+    }
 }
 
 impl Wing {
-    /// How far the wing reaches back from the body, in metres.
+    /// How far the wing reaches out from the body, in metres.
     pub(crate) fn depth(self) -> f32 {
         let Wing::Joined { depth, .. } = self;
         depth
+    }
+
+    pub(crate) fn side(self) -> Flank {
+        let Wing::Joined { side, .. } = self;
+        side
     }
 
     /// The wing's own roof form, whatever the body's roll.
@@ -130,7 +189,7 @@ impl Wing {
         }
     }
 
-    /// Wall height and roof rise for a wing behind `body`. A joined range
+    /// Wall height and roof rise for a wing joined to `body`. A joined range
     /// takes the body's pitch across its own width and sets its ridge
     /// 0.3 m under the body's eaves. Validation measures the built roofs.
     pub(crate) fn walls(self, body: &Site) -> (f32, f32) {
@@ -144,7 +203,7 @@ impl Wing {
         (wall - rise - 0.3, rise)
     }
 
-    /// Width along the back wall and offset from its centre line.
+    /// Width along its wall and offset from the wall's centre.
     pub(crate) fn span(self) -> (f32, f32) {
         let Wing::Joined { offset, width, .. } = self;
         (width, offset)
@@ -464,7 +523,7 @@ impl BuildingKit {
             side_bay: choose(&b.side_bays, roll),
             plaster: choose(&b.plaster, roll),
             tile: choose(&b.tiles, roll),
-            wing: site.construction.and_then(|c| c.wing),
+            wings: site.construction.map(|c| c.wings).unwrap_or_default(),
         });
     }
 
@@ -483,7 +542,10 @@ impl BuildingKit {
         parcel.construction = Some(c);
         let body = parcel.body();
         let site = &*body;
-        if let Some(wing) = c.wing {
+        for (i, &wing) in c.wings.iter().enumerate() {
+            if c.wings[..i].iter().any(|w| w.side() == wing.side()) {
+                return Err("a building has at most one wing on each wall".into());
+            }
             Self::validate_wing(site, door, c, wing)?;
         }
         if site.size.min_element() < 4. {
@@ -530,7 +592,7 @@ impl BuildingKit {
         if !self.clears_door(self.eaves(c), span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
         }
-        if c.wing.is_some() && !crate::geometry::wing_clears(&parcel, self) {
+        if !c.wings.is_empty() && !crate::geometry::wing_clears(&parcel, self) {
             return Err("a wing's roof must stay under the body's eaves".into());
         }
         Ok(())
@@ -540,13 +602,11 @@ impl BuildingKit {
         if c.roof == Roof::Open {
             return Err("a wing joins a roofed body".into());
         }
-        let across = match door {
-            Side::North | Side::South => body.size.x,
-            Side::East | Side::West => body.size.y,
-        } as f32;
+        // The body's wall the wing joins runs across its normal.
+        let along = wing.side().normal(door).perp().abs().dot(body.size) as f32;
         let (width, offset) = wing.span();
-        if offset.abs() + width * 0.5 > across * 0.5 {
-            return Err("a wing must stand within the back wall".into());
+        if offset.abs() + width * 0.5 > along * 0.5 {
+            return Err("a wing must stand within the wall it joins".into());
         }
         let (wall, _) = wing.walls(body);
         let Wing::Joined { width, depth, .. } = wing;
