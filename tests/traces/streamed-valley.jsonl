@@ -31,3 +31,12 @@
 {"op":"click","label":"Preview valley"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"control","control":"heatmap","field":"soak"}
+{"op":"drag","from":[143,233],"to":[143,233]}
+{"op":"control","control":"heatmap","field":"slope"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"heatmap","field":"discharge"}
+{"op":"capture"}
+{"op":"control","control":"heatmap","field":"depth"}
+{"op":"capture"}
