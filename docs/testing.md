@@ -429,6 +429,12 @@ jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.js
 "$bin" --viewer target/plan.json  # seed 73, 12 m peak, 25 mm/day runoff, 1600 L/s
 ```
 
+In the **VALLEY** panel, **Next** previews the next seed without committing it.
+The [streamed trace](../tests/traces/streamed-valley.jsonl) goes from the two
+banks on seed 73 to the dry pass on 74. After committing 74, **Next** tries
+75: the river cannot run downhill, so the viewer explains the refusal and
+keeps 74. Discard the draft and undo to return to the original crossing.
+
 In **Live valley**, open **F4** to find the valley inputs. New land is
 baked from the package source (the recipe, then a `terrain` line, then its
 road lines) off the frame thread, into a private temporary directory. The
@@ -747,6 +753,16 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-
 
 ### Close the bridge during a streamed delivery
 
+In the default valley the road descends from the store through the gate
+to the mill bank. The two parcels follow the land independently. The
+connecting road drops 0.76 m over 8 m, within the 10% cart limit. To
+inspect the descent, send this trip to the baked package:
+
+```sh
+echo '{"op":"forecast","route":{"between":{"from":"plot1","to":"plot2"}},"speed":2,"width":0.8,"height":1.8}' |
+  "$bin" --regions --navigation "$dir/river.sqlite"
+```
+
 The default [recipe](../scenes/river.jsonl) sends plot 3 to the far bank
 with `"crossing":{"plot":3,"kit":"timber"}`. This requires a riverside
 street, a dry landing and a calm crossing within the kit's span, seat
@@ -821,7 +837,7 @@ closed and open. Only the detour passes west of the houses.
 
 ```sh
 {
-  echo '{"op":"road","id":"west","points":[[136,3],[136,7],[125,7],[125,-45],[127,-45]]}'
+  echo '{"op":"road","id":"west","points":[[136,15],[136,19],[125,19],[125,-26],[136,-26]]}'
   echo '{"op":"gate_closure","id":"watch-gate1","action":"close"}'
   echo '{"op":"route","from":"plot1","to":"plot2"}'
   echo '{"op":"gate_closure","id":"watch-gate1","action":"open"}'

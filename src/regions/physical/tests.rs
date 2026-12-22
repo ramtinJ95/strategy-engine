@@ -169,17 +169,17 @@ fn canopy_feet_on_a_slope_reach_the_ground_beside_the_stairs() {
         .execute(Action::PlaceSite {
             id: "site1".into(),
             role: crate::Archetype::Store,
-            center: [137., 13.],
-            door: Some(crate::Side::North),
+            center: [112., -48.],
+            door: Some(crate::Side::East),
         })
         .unwrap();
     // Above the grass but below the shoes: until the foundation followed
     // the assembled kit, a probe could pass under both posts here.
-    for x in [135.1, 138.9] {
+    for z in [-49.9, -46.1] {
         let Reading::Sweep { impacts } = probe(
             &mut stream,
             json!({
-                "kind":"sweep", "from":[x,0.44,9.42], "to":[x,0.55,9.42], "size":[0.1,0.1,0.1]
+                "kind":"sweep", "from":[115.58,0.44,z], "to":[115.58,0.55,z], "size":[0.1,0.1,0.1]
             }),
         ) else {
             unreachable!()
@@ -1556,13 +1556,13 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
     }
     let line = |openings: Vec<[i32; 2]>| Action::Wall {
         id: "wall1".into(),
-        points: [[128, -13], [132, -13], [144, -13]],
+        points: [[128, -1], [132, -1], [144, -1]],
         openings,
         kit: crate::barrier::default_kit(),
         top: None,
     };
     assert!(stream.execute(line(Vec::new())).is_err(), "cut the street");
-    let Ok(Reply::Plots { added, removed }) = stream.execute(line(vec![[136, -13]])) else {
+    let Ok(Reply::Plots { added, removed }) = stream.execute(line(vec![[136, -1]])) else {
         panic!("wall refused")
     };
     assert!(added.len() >= 4 && added.contains(&"wall1-gate1".into()) && removed.is_empty());
@@ -1584,18 +1584,19 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
     // One undo brings back every piece, the gate with it.
     stream.execute(Action::UndoLayout {}).unwrap();
     stream.execute(gate(crate::ClosureAction::Close)).unwrap();
-    // A gate fitted into the baked line keeps the old one where it was.
-    let fit = Action::FitOpening {
-        wall: "watch".into(),
-        at: [140, -35],
+    // A second gate fitted into a baked line keeps the first where it was.
+    let fit = |at| Action::FitOpening {
+        wall: "watch2".into(),
+        at,
     };
-    let Ok(Reply::Plots { added, .. }) = stream.execute(fit) else {
+    stream.execute(fit([119, -2])).unwrap();
+    let Ok(Reply::Plots { added, .. }) = stream.execute(fit([119, 10])) else {
         panic!("opening refused")
     };
-    assert!(added.contains(&"watch-gate2".into()) && !added.contains(&"watch-gate1".into()));
+    assert!(added.contains(&"watch2-gate2".into()) && !added.contains(&"watch2-gate1".into()));
     // The panel the opening replaced is gone: it no longer names the line.
     let stale = Action::RemoveBarrier {
-        id: "watch-a2".into(),
+        id: "watch2-b7".into(),
         line: true,
     };
     assert!(stream.execute(stale).is_err());

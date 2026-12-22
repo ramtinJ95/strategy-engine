@@ -28,7 +28,7 @@ pub(super) struct Valley {
     undo: Option<Inputs>,
     state: State,
     /// Why the last valley edit was refused; the session is unchanged.
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 impl Valley {

@@ -23,12 +23,12 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"House"}
-{"op":"click_map","at":[137,-6]}
+{"op":"click_map","at":[147.5,-16]}
 {"op":"settle"}
-{"op":"world_pointer","at":[137,13],"action":"hover"}
+{"op":"world_pointer","at":[147.5,3],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"world_pointer","at":[137,13],"action":"click"}
+{"op":"world_pointer","at":[147.5,3],"action":"click"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Scenario"}

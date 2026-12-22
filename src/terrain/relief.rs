@@ -63,7 +63,17 @@ pub struct Relief {
     pub age: f32,
 }
 
-/// A level parcel at the pass datum. Both corners are metre-grid vertices.
+/// Two level parcels joined by a straight strip of graded ground.
+/// All corners and the ends of the incline are metre-grid vertices.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Incline {
+    pub inland: [[i32; 2]; 2],
+    pub ends: [[i32; 2]; 2],
+    pub heights: [f32; 2],
+}
+
+/// A level parcel at the pass datum unless an incline sets its elevation.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bench {
@@ -72,6 +82,8 @@ pub struct Bench {
     /// A second level parcel on the opposite bank, in world coordinates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing: Option<[[i32; 2]; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incline: Option<Incline>,
 }
 
 impl Bench {
@@ -82,20 +94,58 @@ impl Bench {
         }
     }
 
-    pub(crate) fn parcels(self) -> impl Iterator<Item = Self> {
-        std::iter::once(Self {
-            landing: None,
-            ..self
-        })
-        .chain(self.landing.map(|[min, max]| Self {
+    pub(crate) fn rect([min, max]: [[i32; 2]; 2]) -> Self {
+        Self {
             min,
             max,
             landing: None,
-        }))
+            incline: None,
+        }
+    }
+
+    /// The ramp isn't a level foundation. Leave it out of the flat
+    /// door-path and road solver; only a native road can climb it.
+    pub(crate) fn parcels(self) -> impl Iterator<Item = Self> {
+        std::iter::once(Self::rect([self.min, self.max]))
+            .chain(self.landing.map(Self::rect))
+            .chain(self.incline.map(|r| Self::rect(r.inland)))
+    }
+
+    pub(crate) fn elevation(self, p: DVec2) -> f32 {
+        let Some(r) = self.incline else { return 0. };
+        if Self::rect(r.inland).bounds().contains(p) {
+            r.heights[1]
+        } else if self.bounds().contains(p)
+            || self
+                .landing
+                .is_some_and(|b| Self::rect(b).bounds().contains(p))
+        {
+            r.heights[0]
+        } else {
+            0.
+        }
     }
 
     pub(crate) fn fits(self, plan: Relief) -> bool {
-        self.parcels().all(|b| b.fits_one(plan))
+        if !self.parcels().all(|b| b.fits_one(plan)) {
+            return false;
+        }
+        let Some(r) = self.incline else { return true };
+        let [a, b] = r.ends.map(|p| DVec2::from(p.map(f64::from)));
+        let top = Self::rect(r.inland).bounds();
+        let delta = (b - a).abs();
+        self.bounds().contains(a)
+            && top.contains(b)
+            && !top.overlaps(self.bounds())
+            && delta.min_element() == 0.
+            && delta.max_element() >= 4.
+            && r.heights.iter().all(|y| y.is_finite() && y.abs() <= 32.)
+            && f64::from((r.heights[0] - r.heights[1]).abs()) <= delta.max_element() * CART_GRADE
+            && r.strip().fits_one(plan)
+            && self.landing.is_none_or(|pad| {
+                let far = Self::rect(pad).bounds();
+                !far.overlaps(top) && !far.overlaps(r.strip().bounds())
+            })
     }
 
     fn fits_one(self, plan: Relief) -> bool {
@@ -105,6 +155,22 @@ impl Bench {
         (b.max - b.min).min_element() >= 4.
             && b.min.abs().max(b.max.abs()).max_element() <= edge
             && (b.min.x >= pass || b.max.x <= -pass)
+    }
+}
+
+impl Incline {
+    // Two metres either side of the centreline leave dry shoulders
+    // under the entire cart ribbon, including the turns at its ends.
+    fn strip(self) -> Bench {
+        let [a, b] = self.ends.map(glam::IVec2::from);
+        let side = (b - a).signum().perp().abs() * 2;
+        Bench::rect([(a.min(b) - side).to_array(), (a.max(b) + side).to_array()])
+    }
+
+    fn height(self, p: DVec2) -> f32 {
+        let [a, b] = self.ends.map(|p| DVec2::from(p.map(f64::from)));
+        let t = ((p - a).dot(b - a) / a.distance_squared(b)).clamp(0., 1.) as f32;
+        self.heights[0] * (1. - t) + self.heights[1] * t
     }
 }
 
@@ -814,12 +880,14 @@ impl Field {
         }
         let land = &self.grid;
         let mut heights = land.heights.clone();
-        for bench in bench.parcels() {
-            let b = bench.bounds();
+        let strip = bench.incline.map(Incline::strip);
+        for parcel in bench.parcels().chain(strip) {
+            let b = parcel.bounds();
+            let level = bench.elevation(b.min);
             // Blend the shoulders over four metres. Never move a vertex on a
             // wet triangle, including the dry endpoints defining its shoreline.
-            for z in bench.min[1] - 3..=bench.max[1] + 3 {
-                for x in bench.min[0] - 3..=bench.max[0] + 3 {
+            for z in parcel.min[1] - 3..=parcel.max[1] + 3 {
+                for x in parcel.min[0] - 3..=parcel.max[0] + 3 {
                     let p = DVec2::new(x.into(), z.into());
                     let distance = p.distance(p.clamp(b.min, b.max));
                     if distance >= 4. {
@@ -837,7 +905,11 @@ impl Field {
                         }
                         continue;
                     }
-                    heights[i] *= smooth(distance / 4.) as f32;
+                    let target = match bench.incline {
+                        Some(r) if Some(parcel) == strip => r.height(p),
+                        _ => level,
+                    };
+                    heights[i] = target + (heights[i] - target) * smooth(distance / 4.) as f32;
                 }
             }
         }

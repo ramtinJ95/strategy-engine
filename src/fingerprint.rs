@@ -26,6 +26,25 @@ pub struct Fingerprint {
 
 pub(crate) struct Section(&'static str, Sha256);
 
+impl Canonical for crate::Bench {
+    fn feed(&self, out: &mut Section) {
+        "bench.v1".feed(out);
+        self.min.feed(out);
+        self.max.feed(out);
+        if let Some(r) = self.incline {
+            "incline.v1".feed(out);
+            r.inland.feed(out);
+            r.ends.feed(out);
+            r.heights.feed(out);
+        }
+        if let Some([min, max]) = self.landing {
+            "landing.v1".feed(out);
+            min.feed(out);
+            max.feed(out);
+        }
+    }
+}
+
 impl Section {
     pub fn new(name: &'static str) -> Self {
         let mut section = Self(
@@ -87,14 +106,7 @@ impl Section {
             weather.feed(&mut section);
         }
         if let Some(bench) = bench {
-            "bench.v1".feed(&mut section);
-            bench.min.feed(&mut section);
-            bench.max.feed(&mut section);
-            if let Some([min, max]) = bench.landing {
-                "landing.v1".feed(&mut section);
-                min.feed(&mut section);
-                max.feed(&mut section);
-            }
+            bench.feed(&mut section);
         }
         section
     }

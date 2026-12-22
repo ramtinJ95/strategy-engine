@@ -118,6 +118,7 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
         cover(&db, 96, id, site).unwrap();
     }
     let header = super::super::storage::Header {
+        bench: None,
         recipe: crate::Recipe {
             homes: 2,
             side: 96,

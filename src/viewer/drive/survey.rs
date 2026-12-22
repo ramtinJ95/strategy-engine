@@ -121,7 +121,7 @@ fn live_road_keeps_clicks_that_arrive_before_the_first_reply() {
         unreachable!()
     };
     // Submit before another frame can poll the worker, even on a fast GPU.
-    let stroke = [[136., 3.], [136., 7.], [125., 7.]];
+    let stroke = [[136., 15.], [136., 19.], [125., 19.]];
     for point in stroke {
         s.live.aim_road(point, true, false).unwrap();
     }
@@ -1601,6 +1601,7 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     driver.execute(Action::ProfileStart {}).unwrap();
     let mut shots = Vec::new();
     let mut refused = None;
+    let mut unfit_seed = None;
     for line in include_str!("../../../tests/traces/streamed-valley.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         let valley = f.view.valley.clone().unwrap();
@@ -1615,6 +1616,10 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
         if refused.is_none() && valley["error"].is_string() {
             assert!(f.traffic.is_some());
             refused = Some(valley.clone());
+        } else if valley["error"].is_string()
+            && valley["draft"]["relief"]["seed"] != valley["land"]["relief"]["seed"]
+        {
+            unfit_seed = Some(valley["land"].clone());
         }
         if f.view.png_base64.is_some() {
             let heatmap = serde_json::to_value(&f.view.heatmap).unwrap();
@@ -1653,6 +1658,7 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
     assert_eq!(phase(2), "idle");
     assert_eq!(land(2), &shots[1].0["draft"]);
     assert_eq!(&shots[2].0["undo"], land(0));
+    assert_eq!(unfit_seed.as_ref(), Some(land(2)));
     assert!(shots[2].1.is_none());
     assert_eq!(phase(3), "idle");
     assert_eq!(land(3), land(0));

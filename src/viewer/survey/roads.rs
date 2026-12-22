@@ -600,6 +600,8 @@ impl Survey {
                     site.body().size.y
                 )
             }
+        } else if let Some(error) = self.valley.as_ref().and_then(|v| v.error.as_ref()) {
+            error.clone()
         } else {
             return subject;
         };

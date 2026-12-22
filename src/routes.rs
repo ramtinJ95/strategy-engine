@@ -530,12 +530,10 @@ impl crate::Relief {
 
     // Cut the level bench out of its otherwise ungraded band. Overlapping
     // strips leave no diagonal shortcut through a corner of the cutout.
-    // Each of two parcels can split each affected strip in four; the
-    // other band stays whole (or gets at most four strips of its own).
-    fn ungraded(self, bench: Option<crate::Bench>, pad: f64) -> arrayvec::ArrayVec<Bounds, 17> {
+    fn ungraded(self, bench: Option<crate::Bench>, pad: f64) -> Vec<Bounds> {
         // Subtract each graded rectangle from the blocked bands. Trim the
         // remaining strip on each axis before cutting on the next one.
-        let mut blocked = arrayvec::ArrayVec::new();
+        let mut blocked = Vec::new();
         for band in self.bands(pad) {
             blocked.push(band);
         }
@@ -545,7 +543,7 @@ impl crate::Relief {
                 min: b.min + pad,
                 max: b.max - pad,
             };
-            let mut next = arrayvec::ArrayVec::new();
+            let mut next = Vec::new();
             for mut band in blocked {
                 if !band.overlaps(cut) {
                     next.push(band);

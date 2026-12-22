@@ -13,7 +13,7 @@ pub(crate) use relief::crossing_kits;
 pub(crate) use relief::{
     BENT_CAP, BENT_FOOT, Deck, Decks, Field, Ground, Lattice, Mover, paint_ribbon,
 };
-pub use relief::{Bench, DeckPlan, Earthwork, Fill, Relief};
+pub use relief::{Bench, DeckPlan, Earthwork, Fill, Incline, Relief};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use span::{Bank, Crossing, GROUND, NorthSouthBank, Span, SpanOrientation};

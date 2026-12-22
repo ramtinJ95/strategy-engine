@@ -224,6 +224,12 @@ impl Navigation {
             && let Some(road) = live.roads.lines.get(crate::generate::PASS)
             && let [a, b] = &road[..]
         {
+            let b = live
+                .roads
+                .lines
+                .get(crate::generate::RAMP)
+                .and_then(|r| r.first())
+                .unwrap_or(b);
             let along = (*b - *a).as_vec2().normalize();
             // The full-width view between the strips is wider than tall.
             // Keep both rows and the river end clear of the dock; leave

@@ -56,6 +56,7 @@ pub(super) fn halo(recipe: Recipe) -> i32 {
 
 pub(super) struct Header {
     pub recipe: Recipe,
+    pub bench: Option<crate::Bench>,
     pub bounds: [f32; 2],
     /// The longest side of any baked plot, and at least a pass plot's.
     pub plot: f32,
@@ -187,9 +188,17 @@ fn read_water(bytes: &[u8], stride: usize) -> Result<Vec<Sample>> {
 // Name every baked road from the source: the recipe's generated roads and
 // the scene's lines, whose geometry must match exactly. Older packages
 // have no scene lines.
-fn source_roads(db: &Connection, recipe: Recipe, roads: &[crate::Road]) -> Result<Vec<String>> {
+fn source_roads(
+    db: &Connection,
+    recipe: Recipe,
+    bench: Option<crate::Bench>,
+    roads: &[crate::Road],
+) -> Result<Vec<String>> {
     use crate::generate::{BRIDGE, PASS};
     let mut ids = vec![PASS.to_owned()];
+    if bench.is_some_and(|b| b.incline.is_some()) {
+        ids.push(crate::generate::RAMP.to_owned());
+    }
     let mut lines = Vec::new();
     if db.table_exists(None, "source_roads")? {
         let mut rows = db.prepare("SELECT id, command FROM source_roads")?;
@@ -421,6 +430,15 @@ fn write_package(
             "INSERT INTO source VALUES(?)",
             [serde_json::to_string(&recipe)?],
         )?;
+        // The small layout stays resident. A street's endpoints alone
+        // no longer tell us which door ribbons stand above the river.
+        if let Some(bench) = world.relief.as_ref().and_then(|f| f.bench) {
+            tx.execute_batch("CREATE TABLE grading(bench TEXT NOT NULL);")?;
+            tx.execute(
+                "INSERT INTO grading VALUES(?)",
+                [serde_json::to_string(&bench)?],
+            )?;
+        }
         for line in scene {
             let text = serde_json::to_string(line)?;
             match line {
@@ -679,7 +697,13 @@ impl Store {
             |r| r.get(0),
         )?;
         let roads: Vec<crate::Road> = serde_json::from_str(&roads)?;
-        let road_ids = source_roads(&db, recipe, &roads)?;
+        let bench: Option<crate::Bench> = if db.table_exists(None, "grading")? {
+            let value: String = db.query_one("SELECT bench FROM grading", [], |row| row.get(0))?;
+            Some(serde_json::from_str(&value)?)
+        } else {
+            None
+        };
+        let road_ids = source_roads(&db, recipe, bench, &roads)?;
         let scene = source_scene(&db)?;
         let land = match scene.first() {
             Some(&crate::Command::Terrain { relief, hydrology }) => Some((relief, hydrology)),
@@ -696,6 +720,7 @@ impl Store {
         )?;
         let plot = longest.unwrap_or(0.).max(5.);
         let header = Header {
+            bench,
             scene,
             land,
             races,
@@ -707,6 +732,9 @@ impl Store {
             paths: serde_json::from_str(&paths)?,
             revision,
         };
+        if bench.is_some_and(|b| !b.fits(header.relief())) {
+            return Err("baked grading does not fit the landscape".into());
+        }
         // A ceiling clears the lowest editable peak by the four metres
         // `World::ceiling` adds; no sample rises above the highest.
         if !(Relief::PEAK.start() + 4.0..=32.).contains(&ceiling)

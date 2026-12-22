@@ -627,7 +627,10 @@ fn fitted_profile_conserves_release_and_water_stays_above_the_cut() {
         assert_eq!(a.at, b.at);
         assert!((b.q - a.q - 1000.).abs() < 1e-8);
     }
-    let world = recipe.build().unwrap();
+    // The river only cuts the bed. The settlement can now raise dry
+    // land for its approach, so measure before grading the parcels.
+    let mut world = World::default();
+    world.set_terrain(relief, Some(h)).unwrap();
     let field = world.relief.as_ref().unwrap();
     let mut wet = 0;
     for i in 0..field.grid.sample_count() {

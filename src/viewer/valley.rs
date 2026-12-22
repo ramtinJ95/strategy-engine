@@ -301,6 +301,9 @@ impl Panel {
                             let seed = ui.add(egui::DragValue::new(&mut r.seed));
                             if ui.button("Next").clicked() {
                                 r.seed = r.seed.wrapping_add(1);
+                                if r.seed != self.current.relief.seed {
+                                    command = Some(Edit::Solve(Solve::Preview));
+                                }
                             }
                             seed
                         })

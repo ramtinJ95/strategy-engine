@@ -8,6 +8,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod cover;
+mod defences;
+mod parcels;
+pub(crate) const RAMP: &str = "ramp";
 pub use cover::Cover;
 /// The through road every Highlands recipe generates.
 pub(crate) const PASS: &str = "pass";
@@ -96,6 +99,8 @@ pub struct Recipe {
     pub crossing: Option<RecipeBridge>,
     /// Highlands curtains, laid in order as wall commands watch, watch2, ...
     /// Coordinates follow the street: +Z towards the river, +X across it.
+    /// A straight line's single gate is flanked by a tower each side. A line
+    /// the plots or the ground refuse is shortened, or left out.
     #[serde(skip_serializing_if = "Few::is_empty", deserialize_with = "walls")]
     #[schemars(with = "Vec<RecipeWall>", length(max = 4))]
     pub walls: Few<RecipeWall, 4>,
@@ -145,6 +150,36 @@ pub struct RecipeWall {
 }
 
 impl RecipeWall {
+    // The ground the line's pieces cover and the margin a rigid plot keeps
+    // from ungraded ground, in whole metres; none for a line that cannot lay.
+    fn footprint(&self, place: impl Fn([i32; 2]) -> IVec2) -> Option<[IVec2; 2]> {
+        let at = |p: [i32; 2]| place(p).to_array();
+        let openings: Vec<_> = self.openings.iter().copied().map(at).collect();
+        let pieces = crate::wall::lay(self.kit.name(), None, "_", self.points.map(at), &openings);
+        let (mut min, mut max) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+        for (_, site) in pieces.ok()? {
+            min = min.min(site.center - site.size * 0.5);
+            max = max.max(site.center + site.size * 0.5);
+        }
+        Some([(min - 2.).floor().as_ivec2(), (max + 2.).ceil().as_ivec2()])
+    }
+
+    // The line, then the line a metre shorter at its far end at a time,
+    // then at its near end, down to the shortest arms a wall can lay.
+    fn shortened(self) -> impl Iterator<Item = Self> {
+        let tower = IVec2::from(self.points[1]);
+        let pull = move |mut wall: Self, end: usize| {
+            let p = IVec2::from(wall.points[end]);
+            ((p - tower).abs().max_element() > 4).then(|| {
+                wall.points[end] = (p - (p - tower).signum()).to_array();
+                wall
+            })
+        };
+        let far = std::iter::successors(Some(self), move |w| pull(*w, 2));
+        let near = std::iter::successors(pull(self, 0), move |w| pull(*w, 0));
+        far.chain(near)
+    }
+
     fn fits(&self, side: u16, place: impl Fn([i32; 2]) -> [i32; 2]) -> bool {
         // A tower or opening reaches half its plot past its point.
         let kit = self.kit.kit();
@@ -414,6 +449,7 @@ impl crate::Bench {
             min: (a.min(b) - margin).to_array(),
             max: (a.max(b) + margin).to_array(),
             landing: None,
+            incline: None,
         }
     }
 }
@@ -440,28 +476,6 @@ impl Street {
         crate::Bench::along(self.ends())
     }
 
-    // Measure the cut to the street datum, including one untouched dry
-    // ring. A steep cut or water on that ring rules out this orientation.
-    fn mean_square_cut(self, field: &crate::terrain::Field) -> Option<f64> {
-        let bench = self.bench();
-        if !bench.fits(field.plan) {
-            return None;
-        }
-        let mut cut = 0.;
-        let mut count = 0.;
-        for z in bench.min[1] - 1..=bench.max[1] + 1 {
-            for x in bench.min[0] - 1..=bench.max[0] + 1 {
-                let (h, w) = field.grid.sample(DVec2::new(x.into(), z.into()));
-                if w?.depth > 0. || h.abs() > 3. {
-                    return None;
-                }
-                cut += f64::from(h).powi(2);
-                count += 1.;
-            }
-        }
-        Some(cut / count)
-    }
-
     // Continue the street along the clear edge of the yard opposite the
     // wheel. Work in the same frame as the plots and look across the
     // solved channel for a second, dry parcel.
@@ -469,132 +483,81 @@ impl Street {
         self,
         session: &mut Session,
         bridge: RecipeBridge,
+        base: crate::Bench,
     ) -> Result<Option<IVec2>, String> {
         let (_, span) = crate::DeckPlan::kit(bridge.kit)?;
         let near = Self::YARD;
         let far = near + span.ceil() as i32 + 2;
         let field = session.world.relief.as_ref().unwrap();
-        for offset in (0..Self::YARD).rev() {
-            let a = self.at(offset, near);
-            let b = self.at(offset, far + 8);
-            let across = self.right.perp();
-            let pad = self.right.abs();
-            let mut bench = self.bench();
-            let left = self.at(offset - 14, far);
-            let right = b + self.right * 3 + across * 6;
-            bench.landing = Some([left.min(right).to_array(), left.max(right).to_array()]);
-            if !bench.fits(field.plan) {
-                continue;
-            }
-            let reach = session
-                .world
-                .calm_reach((a.min(b) - pad).to_array(), (a.max(b) + pad).to_array())?;
-            if reach.wet_samples == 0 || reach.first_over_limit.is_some() {
-                continue;
-            }
-            let mut grade = field.clone();
-            if grade.grade(bench).is_err() {
-                continue;
-            }
-            let mut points = vec![self.at(0, near), a, b];
-            points.dedup();
-            let mut candidate = Session {
-                world: World {
-                    relief: Some(grade),
-                    ..session.world.clone()
-                },
-                ..Default::default()
-            };
-            if candidate
-                .execute(Command::Road {
-                    id: BRIDGE.into(),
-                    level: Some("native".into()),
-                    points: points
-                        .into_iter()
-                        .map(|p| p.as_dvec2().to_array())
-                        .collect(),
-                    deck: Some(crate::DeckPlan {
-                        kit: bridge.kit.to_owned(),
-                    }),
-                    earthwork: None,
-                })
-                .is_err()
-            {
-                continue;
-            }
-            let grade = candidate.world.relief.as_ref().unwrap();
-            if grade
-                .decks
-                .iter()
-                .any(|d| !crate::regions::contains_deck(i32::from(grade.plan.side), d))
-            {
-                continue;
-            }
-            session.world = candidate.world;
-            return Ok(Some(self.at(offset - 5, far + 6)));
-        }
-        Ok(None)
-    }
-
-    fn riverside(world: &World, recipe: &Recipe) -> Option<Self> {
-        let field = world.relief.as_ref()?;
-        let grid = &field.grid;
-        let mut best = None;
-        let mut cost = f64::INFINITY;
-        // The seeded lattice gives a stable ordering, including equal scores.
-        // Look along the wheel axis from the first wet sample on each bank.
-        for (i, sample) in grid.water.as_ref()?.iter().enumerate() {
-            if sample.depth <= 0. || sample.current.length() < 0.1 {
-                continue;
-            }
-            let p = grid.vertex(i);
-            let head = f64::from(p.y + sample.depth);
-            if !(-0.75..=0.).contains(&head) {
-                continue;
-            }
-            let water = IVec2::new(p.x as i32, p.z as i32);
-            let mut calm = None;
-            for (right, doors) in [
-                (IVec2::X, [Side::West, Side::East]),
-                (IVec2::Y, [Side::North, Side::South]),
-                (-IVec2::X, [Side::East, Side::West]),
-                (-IVec2::Y, [Side::South, Side::North]),
-            ] {
-                // The mill is at (-5, 6). Put the first wet sample 7 m
-                // along its wheel axis, two metres beyond the level edge.
-                let center = water + right * 5 - right.perp() * 13;
-                let street = Self {
-                    center,
-                    right,
-                    doors,
-                    extension: Self::extension(recipe.homes),
-                };
-                let Some(cut) = street.mean_square_cut(field) else {
+        for far in [far, far - 4, far - 8, far - 12] {
+            for offset in (0..Self::YARD).rev() {
+                let a = self.at(offset, near);
+                let b = self.at(offset, far + 8);
+                let across = self.right.perp();
+                let pad = self.right.abs();
+                let mut bench = base;
+                let left = self.at(offset - 14, far);
+                let right = b + self.right * 3 + across * 6;
+                let landing = [left.min(right).to_array(), left.max(right).to_array()];
+                bench.landing = Some(landing);
+                if !bench.fits(field.plan) {
                     continue;
-                };
-                if recipe
-                    .walls
-                    .iter()
-                    .any(|wall| !wall.fits(recipe.side, |[x, z]| street.at(x, z).to_array()))
+                }
+                let pad_h = base.incline.map_or(0., |r| r.heights[0]);
+                if base.incline.is_some()
+                    && !parcels::Survey::fits(field, crate::Bench::rect(landing), pad_h)
                 {
                     continue;
                 }
-                if !*calm.get_or_insert_with(|| {
-                    world
-                        .calm_reach((water - 5).to_array(), (water + 5).to_array())
-                        .is_ok_and(|r| r.wet_samples >= 12 && r.first_over_limit.is_none())
-                }) {
-                    break;
+                let reach = session
+                    .world
+                    .calm_reach((a.min(b) - pad).to_array(), (a.max(b) + pad).to_array())?;
+                if reach.wet_samples == 0 || reach.first_over_limit.is_some() {
+                    continue;
                 }
-                // Prefer less grading and less lift from the reach.
-                let score = cut + head * head;
-                if score < cost {
-                    cost = score;
-                    best = Some(street);
+                let mut grade = field.clone();
+                if grade.grade(bench).is_err() {
+                    continue;
                 }
+                let mut points = vec![self.at(0, near), a, b];
+                points.dedup();
+                let mut candidate = Session {
+                    world: World {
+                        relief: Some(grade),
+                        ..session.world.clone()
+                    },
+                    ..Default::default()
+                };
+                if candidate
+                    .execute(Command::Road {
+                        id: BRIDGE.into(),
+                        level: Some("native".into()),
+                        points: points
+                            .into_iter()
+                            .map(|p| p.as_dvec2().to_array())
+                            .collect(),
+                        deck: Some(crate::DeckPlan {
+                            kit: bridge.kit.to_owned(),
+                        }),
+                        earthwork: None,
+                    })
+                    .is_err()
+                {
+                    continue;
+                }
+                let grade = candidate.world.relief.as_ref().unwrap();
+                if grade
+                    .decks
+                    .iter()
+                    .any(|d| !crate::regions::contains_deck(i32::from(grade.plan.side), d))
+                {
+                    continue;
+                }
+                session.world = candidate.world;
+                return Ok(Some(self.at(offset - 5, far + 6)));
             }
         }
-        best
+        Ok(None)
     }
 }
 
@@ -705,28 +668,44 @@ impl Recipe {
 
     pub(crate) fn pass(self, session: &mut Session) -> Result<(), String> {
         let half = f64::from(self.side) / 2.;
-        let bank = (self.siting == Siting::Riverside)
-            .then(|| Street::riverside(&session.world, &self))
-            .flatten();
-        let landing = match (bank, self.crossing) {
-            (Some(street), Some(bridge)) => {
-                street.crossing(session, bridge)?.map(|p| (bridge.plot, p))
+        let mut layout = None;
+        let mut landing = None;
+        if self.siting == Siting::Riverside {
+            let field = session.world.relief.as_ref().unwrap();
+            let candidates: Vec<_> = (parcels::Layout::survey(&session.world, &self).into_iter())
+                .take(16)
+                .map(|c| c.walled(field, &self))
+                .collect();
+            layout = candidates.first().copied();
+            if let Some(bridge) = self.crossing {
+                // A failed crossing need not strand an otherwise good
+                // valley. Bound the number of expensive terrain regrades.
+                for candidate in candidates {
+                    if let Some(p) = candidate.bank.crossing(session, bridge, candidate.bench)? {
+                        layout = Some(candidate);
+                        landing = Some((bridge.plot, p));
+                        break;
+                    }
+                }
             }
-            _ => None,
-        };
-        let (street, points) = if let Some(street) = bank {
+        }
+        let (street, points) = if let Some(plan) = layout {
             if landing.is_none() {
-                session
-                    .world
-                    .relief
-                    .as_mut()
-                    .unwrap()
-                    .grade(street.bench())?;
+                session.world.relief.as_mut().unwrap().grade(plan.bench)?;
             }
-            (
-                street,
-                street.ends().map(|p| p.as_dvec2().to_array()).to_vec(),
-            )
+            let ends = if plan.bench.incline.is_some() {
+                session.execute(Command::Road {
+                    id: RAMP.into(),
+                    level: Some("native".into()),
+                    points: plan.approach(),
+                    deck: None,
+                    earthwork: None,
+                })?;
+                [plan.gate.ends()[0], plan.gate.at(0, 4)]
+            } else {
+                plan.gate.ends()
+            };
+            (plan.gate, ends.map(|p| p.as_dvec2().to_array()).to_vec())
         } else {
             // Dry recipes and rivers without a suitable bench keep the pass.
             (
@@ -755,6 +734,8 @@ impl Recipe {
         })?;
         for i in 0..self.homes {
             let east = i % 2 == 0;
+            let quay = layout.map_or(street, |plan| plan.bank);
+            let street = if matches!(i, 1 | 2) { quay } else { street };
             // The loading yard takes the inland end of the approach.
             // Two workshops face one another at the water; houses fill
             // the two rows back from the gate.
@@ -764,7 +745,7 @@ impl Recipe {
                 _ => -6 - Street::extension(i),
             };
             let (at, door) = match landing {
-                Some((slot, p)) if slot == i + 1 => (p, street.doors[1]),
+                Some((slot, p)) if slot == i + 1 => (p, quay.doors[1]),
                 _ => (
                     street.at(if east { 5 } else { -5 }, z),
                     street.doors[usize::from(!east)],
@@ -798,20 +779,7 @@ impl Recipe {
                 world.place(id, mill)?;
             }
         }
-        for (i, wall) in self.walls.iter().enumerate() {
-            let place = |[x, z]: [i32; 2]| street.at(x, z).to_array();
-            session.execute(Command::Wall {
-                id: if i == 0 {
-                    "watch".into()
-                } else {
-                    format!("watch{}", i + 1)
-                },
-                points: wall.points.map(place),
-                openings: wall.openings.iter().copied().map(place).collect(),
-                kit: wall.kit.name().into(),
-                top: wall.top,
-            })?;
-        }
+        self.defences(&mut session.world, street);
         Ok(())
     }
 
@@ -1098,7 +1066,10 @@ impl Recipe {
                         {
                             // Two stands follow the long edges of a clearing;
                             // the same slope, water and setback checks apply.
-                            let b = b.bounds();
+                            let b = b
+                                .incline
+                                .map_or(b, |r| crate::Bench::rect(r.inland))
+                                .bounds();
                             let mut p = (b.min + b.max) * 0.5;
                             let across = usize::from(b.max.x - b.min.x > b.max.y - b.min.y);
                             p[across] = if stand == 0 {
