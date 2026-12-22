@@ -107,6 +107,10 @@ impl Map<'_> {
             if points.len() > routes::MAX_CART_POINTS {
                 return Err(format!("road {name} has no room for another bend"));
             }
+            let end = from + stretch.windows(2).map(|p| p[0].distance(p[1])).sum::<f64>();
+            if !crate::traffic::passes_crew(&points, [from, end]) {
+                return Err(blocked());
+            }
             let road = Road::level_ground(points, road.width());
             for &p in &stretch {
                 check_point(self.sim.side, p)?;
