@@ -6,10 +6,10 @@ mod deck;
 mod earthwork;
 mod fill;
 mod race;
-pub(crate) use deck::Deck;
 pub use deck::DeckPlan;
 #[cfg(feature = "viewer")]
 pub(crate) use deck::kit_names as crossing_kits;
+pub(crate) use deck::{BENT_CAP, BENT_FOOT, Deck};
 pub(crate) use earthwork::CART_GRADE;
 pub use earthwork::Earthwork;
 pub(crate) use earthwork::Mover;

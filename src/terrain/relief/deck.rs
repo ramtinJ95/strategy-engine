@@ -80,12 +80,16 @@ pub(crate) struct Kit {
     landing_step: f64,
     /// The road kinds this deck may carry.
     loads: Vec<Load>,
-    /// The look alone. Pitch of the deck boards along the road (0: one
-    /// slab), height of the kerb rail (0: none) and spacing of its posts,
-    /// and spacing of the bents that stand on the bed under a long deck
-    /// (0: none).
+    /// Pitch of the deck boards along the road (0: one slab), height of
+    /// the kerb rail (0: none), the square sections of its posts and rail,
+    /// spacing of its posts, and spacing of the bents that stand on the
+    /// bed under a long deck (0: none). Posts stand flush with the deck's
+    /// edges, inside the kerb, so the clear width between them is at least
+    /// the road's ribbon.
     pub board: f64,
     pub rail_height: f64,
+    pub post: f64,
+    pub rail: f64,
     pub post_spacing: f64,
     pub bent_spacing: f64,
     palette: Palette,
@@ -123,9 +127,18 @@ fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
             || [kit.board, kit.rail_height, kit.bent_spacing]
                 .iter()
                 .any(|v| v.is_nan() || *v < 0.)
-            || (kit.rail_height > 0. && (kit.post_spacing.is_nan() || kit.post_spacing <= 0.))
+            || (kit.rail_height > 0.
+                && [kit.post_spacing, kit.post, kit.rail]
+                    .iter()
+                    .any(|v| v.is_nan() || *v <= 0.))
         {
             return Err(format!("crossing kit {name} has an impossible dimension"));
+        }
+        if kit.rail_height > 0. && kit.post > kit.kerb {
+            return Err(format!(
+                "crossing kit {name}: its {} m posts would stand inside the ribbon; the kerb is {} m",
+                kit.post, kit.kerb
+            ));
         }
     }
     Ok(kits.into_iter().collect())
@@ -164,7 +177,122 @@ pub(crate) struct Deck {
     pub kit: usize,
 }
 
+/// A bent standing under a deck over water: its station along the deck
+/// and, for each of its two posts, the post's footing on the plan and the
+/// level it is founded at, below the lowest bed under that footing.
+pub(crate) struct Bent {
+    pub station: f64,
+    pub posts: [(DVec2, f64); 2],
+}
+
+/// Half the side of a bent post's square footing.
+pub(crate) const BENT_FOOT: f64 = 0.1;
+/// How far a bent post stands in from the deck's edge.
+pub(crate) const BENT_INSET: f64 = 0.15;
+/// How deep a bent post is sunk into the bed.
+const BURIAL: f64 = 0.2;
+/// The bent's cap: its depth, and its drop below the deck's underside.
+pub(crate) const BENT_CAP: f64 = 0.1;
+
 impl Deck {
+    /// The bents under a long deck, `bent_spacing` apart between its seats.
+    /// A bent stands only where water runs under one of its footings, and
+    /// only where its posts are at least half a metre long.
+    pub(crate) fn bents(&self, field: &Field) -> Vec<Bent> {
+        let kit = self.kit();
+        if kit.bent_spacing <= 0. {
+            return Vec::new();
+        }
+        let length = self.len();
+        let along = (self.b - self.a) / length;
+        let n = (length / kit.bent_spacing).ceil().max(1.) as usize;
+        let mut bents = Vec::new();
+        for k in 1..n {
+            let station = length * k as f64 / n as f64;
+            let underside = self.top(station) - kit.deck_thickness - 2. * BENT_CAP;
+            let posts = [-1., 1.].map(|side| {
+                let p = self.a + along * station + along.perp() * (side * (self.half - BENT_INSET));
+                let corners = [[-1., -1.], [-1., 1.], [1., -1.], [1., 1.], [0., 0.]]
+                    .map(|[u, v]| p + along * (u * BENT_FOOT) + along.perp() * (v * BENT_FOOT));
+                let bed = corners
+                    .map(|c| field.height(c))
+                    .into_iter()
+                    .fold(f64::MAX, f64::min);
+                (p, bed - BURIAL)
+            });
+            let wet = posts
+                .iter()
+                .any(|&(p, _)| field.grid.water_at(p).depth > 0.);
+            if wet && posts.iter().all(|&(_, foot)| underside - foot >= 0.5) {
+                bents.push(Bent { station, posts });
+            }
+        }
+        bents
+    }
+
+    /// Where each side of the deck, at `-half` then `half` across its run
+    /// from `a` to `b`, is open: the stations at which a walked leg that this deck
+    /// does not carry, or another deck, meets that side, widened by the
+    /// leg's widest body and `margin`. A rail or post there would stand in
+    /// the way of something admission lets through.
+    pub(crate) fn openings(
+        &self,
+        field: &Field,
+        legs: &[([DVec2; 2], f64)],
+        margin: f64,
+    ) -> [Vec<[f64; 2]>; 2] {
+        let length = self.len();
+        let along = (self.b - self.a) / length;
+        let frame = |p: DVec2| DVec2::new((p - self.a).dot(along), (p - self.a).dot(along.perp()));
+        let others = (field.decks.iter())
+            .filter(|d| *d != self)
+            .map(|d| ([d.a, d.b], 2. * d.half));
+        let mut open = [Vec::new(), Vec::new()];
+        for ([a, b], width) in legs.iter().copied().chain(others) {
+            if a == b {
+                continue;
+            }
+            let size = DVec2::splat(width);
+            if self.carries(field, a, b, half_body(a, b, size)).is_some() {
+                continue;
+            }
+            let reach = width * 0.5 + margin;
+            let [p, q] = [a, b].map(frame);
+            for (k, side) in [-self.half, self.half].into_iter().enumerate() {
+                // The part of the leg within `reach` of this side's line.
+                let [t0, t1] = if (q.y - p.y).abs() < 1e-12 {
+                    if (p.y - side).abs() > reach {
+                        continue;
+                    }
+                    [0., 1.]
+                } else {
+                    let [u, v] = [side - reach, side + reach].map(|l| (l - p.y) / (q.y - p.y));
+                    [u.min(v).max(0.), u.max(v).min(1.)]
+                };
+                if t0 > t1 {
+                    continue;
+                }
+                let [s0, s1] = [t0, t1].map(|t| p.x + (q.x - p.x) * t);
+                let (lo, hi) = (s0.min(s1) - reach, s0.max(s1) + reach);
+                if hi > 0. && lo < length {
+                    open[k].push([lo.max(0.), hi.min(length)]);
+                }
+            }
+        }
+        for side in &mut open {
+            side.sort_by(|x, y| x[0].total_cmp(&y[0]));
+            let mut merged: Vec<[f64; 2]> = Vec::new();
+            for &[lo, hi] in side.iter() {
+                match merged.last_mut() {
+                    Some(last) if lo <= last[1] => last[1] = last[1].max(hi),
+                    _ => merged.push([lo, hi]),
+                }
+            }
+            *side = merged;
+        }
+        open
+    }
+
     pub(crate) fn kit(&self) -> &'static Kit {
         &kits()[self.kit].1
     }
@@ -633,4 +761,80 @@ fn design(
         i = hi + 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Session, World};
+    use glam::DVec2;
+    use serde_json::json;
+
+    fn world(peak: u8, roads: serde_json::Value) -> World {
+        let mut s = Session::default();
+        let mut map = json!({"op":"map","plan":{
+            "relief":{"seed":73,"peak":peak,"half_pass":10,"side":384},
+            "hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":20},
+            "roads":roads,"sites":{}}});
+        if peak > 1 {
+            map["plan"]["bench"] = json!({"min":[126,-46],"max":[146,-24]});
+        }
+        s.execute(serde_json::from_value(map).unwrap()).unwrap();
+        s.world
+    }
+
+    // Rails stay open wherever an admitted leg or another deck meets a
+    // deck's side, and bents stand only over water, founded below the
+    // lowest bed under each post.
+    #[test]
+    fn rails_open_where_legs_meet_a_deck_and_bents_found_on_the_bed() {
+        let deck = |points: serde_json::Value| json!({"native_width":1.2,"cart":true,"points":points,"deck":{"kit":"timber"}});
+        let widest = |w: &World| -> Vec<_> {
+            let legs = w.snapshot().walked_legs().unwrap().into_iter();
+            legs.map(|(leg, r)| (leg, crate::traffic::bodies(r).fold(0., f64::max)))
+                .collect()
+        };
+        // A spur meets the bridge's west side at z = -49; nothing meets
+        // its return deck.
+        let w = world(
+            14,
+            json!({"bridge":deck(json!([[130,-46],[130,-66],[136,-66],[136,-40]])),
+                "spur":{"native_width":1.2,"cart":true,"points":[[128,-40],[128,-49],[130,-49]]}}),
+        );
+        let (field, legs) = (w.relief.as_ref().unwrap(), widest(&w));
+        let [west, east] = [130., 136.].map(|x| field.decks.iter().find(|d| d.a.x == x).unwrap());
+        let cart = crate::traffic::bodies(crate::routes::Ribbon::Cart).fold(0., f64::max);
+        let junction = west.station_along(DVec2::new(130., -49.));
+        let open = west.openings(field, &legs, 0.06);
+        let [lo, hi] = [junction - cart * 0.5, junction + cart * 0.5];
+        let clear = |o: &&[f64; 2]| o[0] <= lo.max(0.) && hi.min(west.len()) <= o[1];
+        assert!(open.iter().flatten().any(|o| clear(&o)), "{open:?}");
+        assert!(east.openings(field, &legs, 0.06).iter().all(Vec::is_empty));
+        // Two decks that cross open both sides of each other.
+        let w = world(
+            14,
+            json!({"x":deck(json!([[134,-42],[134,-66]])),"y":deck(json!([[138,-44],[130,-64]]))}),
+        );
+        let (field, legs) = (w.relief.as_ref().unwrap(), widest(&w));
+        for d in field.decks.iter() {
+            let open = d.openings(field, &legs, 0.06);
+            assert!(open.iter().all(|side| !side.is_empty()), "{open:?}");
+        }
+        // Bents over the channel stand on the bed under their own posts.
+        let w = world(1, json!({"r":deck(json!([[138,-38],[156,-72]]))}));
+        let field = w.relief.as_ref().unwrap();
+        let d = &field.decks[0];
+        let bents = d.bents(field);
+        assert!(!bents.is_empty());
+        let wet = |p: DVec2| field.grid.water_at(p).depth > 0.;
+        let along = (d.b - d.a).normalize();
+        for bent in &bents {
+            assert!(bent.posts.iter().any(|&(p, _)| wet(p)));
+            for (p, foot) in bent.posts {
+                for [u, v] in [[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]] {
+                    let corner = p + (along * u + along.perp() * v) * super::BENT_FOOT;
+                    assert!(foot < field.height(corner), "post at {p} founded at {foot}");
+                }
+            }
+        }
+    }
 }

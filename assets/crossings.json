@@ -11,6 +11,8 @@
     "loads": ["foot", "cart"],
     "board": 0.32,
     "rail_height": 0.95,
+    "post": 0.12,
+    "rail": 0.1,
     "post_spacing": 1.8,
     "bent_spacing": 4.5,
     "palette": {
