@@ -1,7 +1,7 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"F4"}
-{"op":"drag","from":[168,183],"to":[168,183]}
+{"op":"click_map","at":[96,-96]}
 {"op":"capture"}
 {"op":"settle"}
 {"op":"capture"}
@@ -12,6 +12,6 @@
 {"op":"scroll","at":[680,325],"delta":180}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Return to pass"}
+{"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"capture"}

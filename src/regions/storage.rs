@@ -552,11 +552,53 @@ pub(super) enum Plot {
         // Live equivalent of nav_cover, including the roof and wheel.
         cover: crate::spatial::Bounds,
     },
-    Gate(std::sync::Arc<Site>),
+    /// A wall piece or opening: a pose override of a baked piece, or a
+    /// piece a session edit laid. Like a building, a re-laid baked piece
+    /// shadows its row wherever it now stands.
+    Barrier {
+        site: std::sync::Arc<Site>,
+        baked: Option<Key>,
+        cover: crate::spatial::Bounds,
+    },
     Vacant,
 }
 
 impl Plot {
+    /// The plan this plot stands for, when it stands at all.
+    pub(super) fn site(&self) -> Option<&Site> {
+        match self {
+            Self::Building { site, .. } => Some(site),
+            Self::Barrier { site, .. } => Some(site),
+            Self::Vacant => None,
+        }
+    }
+
+    pub(super) fn baked(&self) -> Option<Key> {
+        match self {
+            Self::Building { baked, .. } | Self::Barrier { baked, .. } => *baked,
+            Self::Vacant => None,
+        }
+    }
+
+    /// Ground the plot reaches beyond its centre owner.
+    fn cover(&self) -> Option<(DVec2, crate::spatial::Bounds)> {
+        match self {
+            Self::Building { site, cover, .. } => Some((site.center, *cover)),
+            Self::Barrier { site, cover, .. } => Some((site.center, *cover)),
+            Self::Vacant => None,
+        }
+    }
+
+    pub(super) fn barrier(id: &str, site: Site, baked: Option<Key>) -> Self {
+        let model = crate::geometry::Model::build(id, &site, 0., 0.);
+        let cover = crate::routes::projection(model.bounds).expanded(crate::network::EPS);
+        Self::Barrier {
+            site: std::sync::Arc::new(site),
+            baked,
+            cover,
+        }
+    }
+
     pub(super) fn building(
         id: &str,
         site: Site,
@@ -896,7 +938,7 @@ impl Store {
             let key = |i: usize| -> rusqlite::Result<Key> { Ok([row.get(i)?, row.get(i + 1)?]) };
             if !matches!(
                 self.plots.get(row.get_ref(6)?.as_str()?),
-                Some(Plot::Building { .. } | Plot::Vacant)
+                Some(Plot::Building { .. } | Plot::Barrier { .. } | Plot::Vacant)
             ) {
                 visit(key(0)?, key(2)?, key(4)?);
             }
@@ -904,13 +946,11 @@ impl Store {
         // The worker stages this overlay before any loaded-route sweep.
         // Discover the centre owner from either side without duplicating
         // geometry, even for an edit that will ultimately be refused.
-        for plot in self.plots.values() {
-            if let Plot::Building { site, cover, .. } = plot {
-                let lo = owner(self.side, cover.min);
-                let hi = owner(self.side, cover.max);
-                if lo != hi {
-                    visit(owner(self.side, site.center), lo, hi);
-                }
+        for (center, cover) in self.plots.values().filter_map(Plot::cover) {
+            let lo = owner(self.side, cover.min);
+            let hi = owner(self.side, cover.max);
+            if lo != hi {
+                visit(owner(self.side, center), lo, hi);
             }
         }
         Ok(())
@@ -963,13 +1003,10 @@ impl Store {
     }
 
     fn placed(&self, coord: Key) -> impl Iterator<Item = (&String, &Site)> {
-        self.plots.iter().filter_map(move |(id, plot)| match plot {
-            Plot::Building { site, baked, .. }
-                if *baked != Some(coord) && owner(self.side, site.center) == coord =>
-            {
-                Some((id, site.as_ref()))
-            }
-            _ => None,
+        self.plots.iter().filter_map(move |(id, plot)| {
+            let site = plot.site()?;
+            (plot.baked() != Some(coord) && owner(self.side, site.center) == coord)
+                .then_some((id, site))
         })
     }
 
@@ -990,6 +1027,36 @@ impl Store {
                 .db
                 .prepare_cached("SELECT 1 FROM sites WHERE id=?")?
                 .exists([id])?)
+    }
+
+    /// The region whose row holds a baked site, overlay or not.
+    pub(super) fn baked_owner(&self, id: &str) -> Result<Option<Key>> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT x,z FROM sites WHERE id=?")?
+            .query_row([id], |r| Ok([r.get(0)?, r.get(1)?]))
+            .optional()?)
+    }
+
+    /// Whether a baked row is a wall piece or opening.
+    pub(super) fn baked_defence(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT json_extract(plan, '$.barrier') IS NOT NULL FROM sites WHERE id=?",
+            )?
+            .query_row([id], |r| r.get(0))
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Where a site stands now: its overlay plot, else its baked row.
+    pub(super) fn site_owner(&self, id: &str) -> Result<Option<Key>> {
+        match self.plots.get(id) {
+            Some(Plot::Vacant) => Ok(None),
+            Some(plot) => Ok(plot.site().map(|s| owner(self.side, s.center))),
+            None => self.baked_owner(id),
+        }
     }
 
     pub fn visit_sites(
@@ -1015,13 +1082,13 @@ impl Store {
             }
             match self.plots.get(&id) {
                 Some(Plot::Vacant) => continue,
-                Some(Plot::Building { site, .. }) => {
+                Some(plot @ (Plot::Building { .. } | Plot::Barrier { .. })) => {
+                    let site = plot.site().expect("standing plot");
                     if owner(self.side, site.center) != coord {
                         continue;
                     }
-                    plan = (**site).clone();
+                    plan = site.clone();
                 }
-                Some(Plot::Gate(gate)) => plan = (**gate).clone(),
                 None => {}
             }
             if Self::apply_saved(&id, &mut plan, row.get(2)?)? {
@@ -1089,10 +1156,11 @@ impl Store {
                 })
                 .optional()?
                 .ok_or_else(|| format!("unknown site {id}"))?;
-            let owner = match self.plots.get(id) {
-                Some(Plot::Building { site, .. }) => owner(self.side, site.center),
-                _ => baked,
-            };
+            let owner = self
+                .plots
+                .get(id)
+                .and_then(Plot::site)
+                .map_or(baked, |site| owner(self.side, site.center));
             if active.is_some_and(|pages| pages.contains(owner)) {
                 return Err("cannot save a region used by the active walk".into());
             }

@@ -4,6 +4,7 @@ use super::{
     controls::{self, Control, Stage},
     egui,
 };
+use crate::viewer::hud::{self, APPLY, BACK, CANCEL, MOVE, ROTATE, UNDO, VACATE};
 use crate::{
     Archetype, Side,
     regions::{RefitSite, SiteEdit, view::SiteTool},
@@ -96,21 +97,69 @@ impl Survey {
         }
     }
 
+    fn tool_actions(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if let Some(points) = &self.live.roads.draft {
+                let n = points.len();
+                if ui
+                    .add_enabled(n >= 2, egui::Button::new(APPLY.label("Finish")))
+                    .on_hover_text(APPLY.label("Finish drawing this road"))
+                    .clicked()
+                {
+                    self.live.error = self.live.finish_road().err();
+                }
+                if ui
+                    .add_enabled(n > 0, egui::Button::new(BACK.label("Back")))
+                    .on_hover_text(BACK.label("Remove last point"))
+                    .clicked()
+                {
+                    self.undo_action();
+                }
+            } else {
+                let center = self.live.roads.preview.as_ref().and_then(|p| match p.edit {
+                    SiteEdit::PlaceSite { center, .. } | SiteEdit::MoveSite { center, .. } => {
+                        Some(center)
+                    }
+                    _ => None,
+                });
+                if ui
+                    .add_enabled(center.is_some(), egui::Button::new(ROTATE.label("Rotate")))
+                    .on_hover_text(ROTATE.label("Turn the door"))
+                    .on_disabled_hover_text("Point at the site first")
+                    .clicked()
+                    && let Some(center) = center
+                {
+                    self.live.error = self.aim_site(center, true, false).err();
+                }
+            }
+            if ui
+                .button(CANCEL.label("Cancel"))
+                .on_hover_text(CANCEL.label("Cancel tool"))
+                .clicked()
+            {
+                self.live.roads.draft = None;
+                self.cancel_site();
+            }
+        });
+    }
+
     pub(super) fn selection(&mut self, ui: &Ui, rect: egui::Rect) -> egui::Rect {
-        if self.live.roads.tool.is_some()
-            || self.live.roads.draft.is_some()
-            || (self.selected.is_none()
-                && self.live.roads.selected.is_none()
-                && self.cutaway.is_none())
+        let tool = self.live.roads.tool.is_some() || self.live.roads.draft.is_some();
+        if !tool
+            && self.selected.is_none()
+            && self.live.roads.selected.is_none()
+            && self.cutaway.is_none()
         {
             return egui::Rect::NOTHING;
         }
+        let corner = super::hud::CARD[self.hud.card];
         egui::Area::new(egui::Id::unique("selection"))
-            .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(rect.left_bottom() + egui::vec2(16., -16.))
+            .pivot(corner)
+            .fixed_pos(corner.pos_in_rect(&rect.shrink(hud::MARGIN)))
             .movable(false)
             .fade_in(false)
             .show(ui.ctx(), |ui| {
+                hud::style(ui);
                 egui::Frame::NONE
                     .fill(INK)
                     .corner_radius(8)
@@ -118,7 +167,12 @@ impl Survey {
                     .show(ui, |ui| {
                         ui.set_width(328.);
                         ui.spacing_mut().interact_size.y = 32.;
-                        ui.visuals_mut().widgets.active.bg_stroke.width = 2.;
+                        if tool {
+                            ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
+                                self.tool_actions(ui)
+                            });
+                            return;
+                        }
                         ui.add_enabled_ui(
                             !self.busy() && (!self.live.preparing() || self.live.roads.checking),
                             |ui| {
@@ -143,8 +197,8 @@ impl Survey {
             ui.heading(egui::RichText::new(title).color(egui::Color32::WHITE));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .button("Dismiss")
-                    .on_hover_text("Esc or right-click")
+                    .button(CANCEL.label("Dismiss"))
+                    .on_hover_text(format!("{} or right-click", CANCEL.name()))
                     .clicked()
                 {
                     self.control(Control::Select { id: None });
@@ -172,25 +226,38 @@ impl Survey {
         let mut control = None;
         let mut moving = false;
         let mut cancel = false;
+        let mut rotate = false;
+        let mut apply = false;
         if self.entrances.iter().any(|name| name == id) {
             let enabled = self.can_move(id);
             if staged.is_none() && !self.refitting {
                 let reason = self.vacate_block(id);
                 ui.horizontal(|ui| {
                     moving = ui
-                        .add_enabled(enabled, egui::Button::new("Move  M"))
-                        .on_hover_text("Press M or drag this building")
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(MOVE.label("Move"))
+                                .fill(egui::Color32::from_rgb(32, 99, 90)),
+                        )
+                        .on_hover_text(format!("Press {} or drag this building", MOVE.name()))
                         .clicked();
                     if ui
                         .add_enabled(enabled, egui::Button::new("Refit"))
-                        .on_hover_text("Door, size or shell · R rotates the door")
+                        .on_hover_text(format!(
+                            "Door, size or shell · {} rotates the door",
+                            ROTATE.name()
+                        ))
                         .clicked()
                     {
                         self.refitting = true;
                     }
                     if ui
-                        .add_enabled(reason.is_none(), egui::Button::new("Vacate  Delete"))
-                        .on_hover_text("Delete or Backspace · Remove building and keep the plot")
+                        .add_enabled(reason.is_none(), egui::Button::new(VACATE.label("Vacate")))
+                        .on_hover_text(format!(
+                            "{} or {} · Remove building and keep the plot",
+                            VACATE.name(),
+                            BACK.name()
+                        ))
                         .on_disabled_hover_text(reason.unwrap_or_default())
                         .clicked()
                     {
@@ -210,7 +277,10 @@ impl Survey {
             } else {
                 let side = staged.and_then(|fit| fit.door).or(site.door);
                 ui.horizontal(|ui| {
-                    ui.label("Door  R").on_hover_text("R rotates the door");
+                    rotate = ui
+                        .button(ROTATE.label("Rotate"))
+                        .on_hover_text(ROTATE.label("Turn the door"))
+                        .clicked();
                     for (name, door) in [
                         ("N", Side::North),
                         ("E", Side::East),
@@ -222,7 +292,7 @@ impl Survey {
                                 [36., 32.],
                                 egui::Button::selectable(side == Some(door), name),
                             )
-                            .on_hover_text(format!("Face {door:?}  ·  R rotates"))
+                            .on_hover_text(format!("Face {door:?}  ·  {} rotates", ROTATE.name()))
                             .clicked()
                         {
                             action = Some(refit(id, staged, Some(door), None, None));
@@ -231,10 +301,16 @@ impl Survey {
                 });
                 ui.horizontal(|ui| {
                     action = refit_controls(ui, id, staged).or(action.take());
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui
+                        .button(CANCEL.label("Cancel"))
+                        .on_hover_text(CANCEL.label("Discard changes"))
+                        .clicked();
                 });
                 if staged.is_some() {
-                    ui.label("Click on map or Enter to apply");
+                    apply = ui
+                        .button(APPLY.label("Apply"))
+                        .on_hover_text(APPLY.label("Apply changes or click in the scene"))
+                        .clicked();
                 }
             }
         }
@@ -249,6 +325,10 @@ impl Survey {
         }
         if cancel {
             self.cancel_site();
+        } else if rotate {
+            self.rotate_selection();
+        } else if apply {
+            self.live.error = self.live.confirm().err();
         } else if moving {
             self.begin_move(id.into(), glam::DVec2::ZERO);
         } else if let Some(action) = action {
@@ -263,24 +343,25 @@ impl Survey {
     pub(super) fn site_input(&mut self, response: &egui::Response) {
         let scene_keys = response.ctx.memory(|m| m.focused().is_none());
         let (cancel, rotate, moving, vacate, enter, undo, back, origin) = response.ctx.input(|i| {
-            let key = |k| scene_keys && super::super::pressed_once(i, k);
+            let key = |k: hud::Binding| scene_keys && k.hit(i);
             (
-                key(egui::Key::Escape),
-                key(egui::Key::R),
-                key(egui::Key::M),
-                key(egui::Key::Delete) || key(egui::Key::Backspace),
-                key(egui::Key::Enter),
-                key(egui::Key::Z)
-                    && (i.modifiers.ctrl || i.modifiers.command)
-                    && !i.modifiers.shift,
-                key(egui::Key::Backspace),
+                key(CANCEL),
+                key(ROTATE),
+                key(MOVE),
+                key(VACATE),
+                key(APPLY),
+                key(UNDO),
+                key(BACK),
                 i.pointer.press_origin(),
             )
         });
         self.hovered = None;
         self.live.roads.hovered = None;
         if cancel || response.secondary_clicked() {
-            if self.refitting || self.live.editing_site() || self.live.roads.draft.is_some() {
+            if self.hud.drawer.is_some() {
+                self.control(Control::Drawer { panel: None });
+            } else if self.refitting || self.live.editing_site() || self.live.roads.draft.is_some()
+            {
                 self.live.roads.draft = None;
                 self.cancel_site();
             } else if self.selected.is_some() || self.live.roads.selected.is_some() {
@@ -321,7 +402,7 @@ impl Survey {
             let double = response.double_clicked_by(primary) || response.triple_clicked_by(primary);
             if enter || (double && self.live.roads.confirming) {
                 self.live.error = self.live.finish_road().err();
-            } else if !self.live.roads.confirming {
+            } else if clicked || !self.live.roads.confirming {
                 let pos = response
                     .hover_pos()
                     .or_else(|| response.interact_pointer_pos());
@@ -332,7 +413,7 @@ impl Survey {
                     if let Err(error) = self.live.aim_road(at, clicked, double) {
                         self.live.error = Some(error);
                     }
-                } else {
+                } else if !self.live.roads.confirming {
                     self.live.roads.road_preview = None;
                 }
             }
@@ -446,7 +527,7 @@ impl Survey {
         if (clicked || dropped)
             && let Some(SiteTool::Place { repeat, .. }) = &mut self.live.roads.tool
         {
-            *repeat = response.ctx.input(|i| i.modifiers.shift);
+            *repeat = response.ctx.input(|i| i.modifiers.contains(hud::REPEAT.1));
         }
         let result = self.aim_site(center, rotate, clicked || dropped);
         if let Err(error) = result {

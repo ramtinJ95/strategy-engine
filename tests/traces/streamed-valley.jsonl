@@ -1,6 +1,7 @@
 {"op":"scroll","at":[700,370],"delta":-400}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"key","key":"F4"}
 {"op":"stage_valley","release_lps":8000}
 {"op":"click","label":"Preview valley"}
 {"op":"settle"}

@@ -1,7 +1,16 @@
 //! Draw on the displayed ground plane, then submit the same region actions
 //! as the headless client. A draft can outlive a camera jump.
 use super::{Action, GOLD, INK, Rect, Survey, Ui, controls::Stage, egui};
+use crate::viewer::hud::{self, APPLY, BACK, CANCEL, ROTATE, UNDO};
 use crate::{Archetype, ClosureAction, regions::view::SiteTool};
+
+fn group(role: Archetype) -> &'static str {
+    match role {
+        Archetype::House => "Homes",
+        Archetype::Store => "Storage",
+        Archetype::Bakery | Archetype::Watermill | Archetype::Mill => "Production",
+    }
+}
 
 impl Survey {
     pub(super) fn pick_road(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<String> {
@@ -60,88 +69,96 @@ impl Survey {
         }
     }
 
-    pub(super) fn road_controls(&mut self, ui: &mut Ui) {
-        let roads = &self.live.roads;
-        if self.live.preparing() && !roads.checking {
-            ui.label("Applying change…");
-            return;
+    pub(super) fn build_bar(&mut self, ui: &mut Ui) {
+        let drawing = self.live.roads.draft.is_some();
+        let mut pick = None;
+        if ui
+            .add_sized([92., 40.], egui::Button::new("Draw road").selected(drawing))
+            .on_hover_text(format!(
+                "Click to add points · Double-click or {} to finish",
+                APPLY.name()
+            ))
+            .clicked()
+        {
+            pick = Some(None);
         }
-        if let Some(tool) = &roads.tool {
-            let title = match tool {
-                SiteTool::Place { role, .. } => format!("Place {role:?}"),
-                SiteTool::Move { id, .. } => format!("Move {}", self.site_name(id)),
-            };
-            ui.horizontal(|ui| {
-                ui.label(title);
-                if ui.button("Cancel").clicked() {
-                    self.cancel_site();
-                }
-            });
-            ui.label("R  Rotate door   ·   Esc  Cancel");
-            if matches!(self.live.roads.tool, Some(SiteTool::Place { .. })) {
-                ui.label("Shift-click to keep building");
+        let active = |role| matches!(self.live.roads.tool, Some(SiteTool::Place { role: r, .. }) if r == role);
+        let mut building = |ui: &mut Ui, role| {
+            if ui
+                .add(
+                    egui::Button::new(format!("{role:?}"))
+                        .selected(active(role))
+                        .min_size(egui::vec2(64., 40.)),
+                )
+                .on_hover_text(format!(
+                    "Click to build · {} rotates · {} repeats",
+                    ROTATE.name(),
+                    hud::REPEAT.0
+                ))
+                .clicked()
+            {
+                pick = Some(Some(role));
+                ui.close_kind(egui::UiKind::Menu);
             }
-            return;
-        }
-        if self.refitting || roads.preview.is_some() {
-            return;
-        }
-        let mut action = None;
-        if self.live.roads.draft.is_some() {
-            ui.label("Double-click or Enter to finish");
-        } else {
-            ui.colored_label(GOLD, "BUILD");
-            ui.horizontal_wrapped(|ui| {
-                for role in Archetype::ALL {
-                    if ui.button(format!("{role:?}")).clicked() {
-                        self.live.clear_feedback();
-                        self.live.roads.tool = Some(SiteTool::Place {
-                            id: self.live.new_site_id(),
-                            role,
-                            repeat: false,
-                        });
+        };
+        if Archetype::ALL.len() > 7
+            || ui.available_width() < 280. + 76. * Archetype::ALL.len() as f32
+        {
+            for name in ["Homes", "Production", "Storage"] {
+                let roles = Archetype::ALL.into_iter().filter(|&r| group(r) == name);
+                let button = egui::Button::new(name)
+                    .selected(roles.clone().any(active))
+                    .min_size(egui::vec2(72., 40.));
+                egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                    for role in roles {
+                        building(ui, role);
                     }
-                }
-            });
+                });
+            }
+        } else {
+            for role in Archetype::ALL {
+                building(ui, role);
+            }
         }
-        ui.horizontal(|ui| {
-            if let Some(points) = &self.live.roads.draft {
-                if ui
-                    .add_enabled(!points.is_empty(), egui::Button::new("Remove · Backspace"))
-                    .on_hover_text("Backspace · Remove the last road point")
-                    .clicked()
-                {
-                    self.undo_action();
+        if let Some(role) = pick {
+            let active = match role {
+                Some(role) => {
+                    matches!(self.live.roads.tool, Some(SiteTool::Place { role: r, .. }) if r == role)
                 }
-                if ui.button("Cancel").clicked() {
-                    self.live.roads.draft = None;
-                    self.live.clear_feedback();
-                }
-            } else {
-                if ui.button("Draw road").clicked() {
-                    self.live.roads.draft = Some(Vec::new());
-                    self.live.clear_feedback();
-                }
-                if !self.live.roads.gates.is_empty() {
-                    ui.menu_button("Gates", |ui| {
-                        for (index, (id, closed)) in self.live.roads.gates.iter().enumerate() {
-                            let (verb, change) = if *closed {
-                                ("Open", ClosureAction::Open)
-                            } else {
-                                ("Close", ClosureAction::Close)
-                            };
-                            if ui.button(format!("{verb} gate {}", index + 1)).clicked() {
-                                action = Some(Action::GateClosure {
-                                    id: id.clone(),
-                                    action: change,
-                                });
-                                ui.close();
-                            }
-                        }
+                None => drawing,
+            };
+            self.control(super::controls::Control::Drawer { panel: None });
+            self.cancel_site();
+            self.live.roads.draft = None;
+            if !active {
+                if let Some(role) = role {
+                    self.live.roads.tool = Some(SiteTool::Place {
+                        id: self.live.new_site_id(),
+                        role,
+                        repeat: false,
                     });
+                } else {
+                    self.live.roads.draft = Some(Vec::new());
                 }
             }
-        });
+        }
+    }
+
+    pub(super) fn gates(&mut self, ui: &mut Ui) {
+        let mut action = None;
+        for (index, (id, closed)) in self.live.roads.gates.iter().enumerate() {
+            let (verb, change) = if *closed {
+                ("Open", ClosureAction::Open)
+            } else {
+                ("Close", ClosureAction::Close)
+            };
+            if ui.button(format!("{verb} gate {}", index + 1)).clicked() {
+                action = Some(Action::GateClosure {
+                    id: id.clone(),
+                    action: change,
+                });
+            }
+        }
         if let Some(action) = action {
             self.live.error = self.live.execute(action).err();
             ui.ctx().request_repaint();
@@ -203,7 +220,7 @@ impl Survey {
         } else if roads.vacancy.is_some() && self.live.last_vacated {
             "Building vacated · Plot kept".into()
         } else {
-            return;
+            return self.delivery_notice(ui, rect);
         };
         // One actionable notice, always for the top of the undo stack. Use
         // display time, not simulation ticks: Pause must not pin it forever.
@@ -211,42 +228,46 @@ impl Survey {
         let start = *self.live.roads.toast_start.get_or_insert(now);
         let left = 6. - (now - start);
         if left <= 0. {
-            return;
+            return self.delivery_notice(ui, rect);
         }
         let mut undo = false;
-        egui::Area::new(egui::Id::unique("layout outcome"))
-            .fixed_pos(rect.right_top() + egui::vec2(-16., 16.))
-            .pivot(egui::Align2::RIGHT_TOP)
-            .movable(false)
-            .fade_in(false)
-            .show(ui.ctx(), |ui| {
-                ui.set_opacity((left * 3.).min(1.) as f32);
-                egui::Frame::NONE
-                    .fill(INK)
-                    .corner_radius(6)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.set_max_width(if offer_undo { 254. } else { 360. });
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(note).color(egui::Color32::WHITE),
-                                )
+        let id = egui::Id::unique("layout outcome");
+        super::hud::notice(ui, id, rect, &self.hud.panels).show(ui.ctx(), |ui| {
+            hud::style(ui);
+            ui.set_opacity((left * 3.).min(1.) as f32);
+            egui::Frame::NONE
+                .fill(INK)
+                .corner_radius(6)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_max_width(if offer_undo { 254. } else { 360. });
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(note).color(egui::Color32::WHITE))
                                 .wrap(),
-                            );
-                            if offer_undo {
-                                undo = ui
-                                    .add_enabled(
-                                        !self.busy() && !self.live.committing(),
-                                        egui::Button::new("Undo  Ctrl+Z")
-                                            .min_size(egui::vec2(98., 32.)),
-                                    )
-                                    .on_hover_text("Undo the last layout change · Ctrl+Z")
-                                    .clicked();
-                            }
-                        });
+                        );
+                        if offer_undo {
+                            let button = ui
+                                .add_enabled(
+                                    !self.busy() && !self.live.committing(),
+                                    egui::Button::new("Undo")
+                                        .shortcut_text(UNDO.name())
+                                        .min_size(egui::vec2(98., 32.)),
+                                )
+                                .on_hover_text(UNDO.label("Undo the last layout change"));
+                            // Keep the action name stable across platform-specific shortcut legends.
+                            button.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    button.enabled(),
+                                    "Undo",
+                                )
+                            });
+                            undo = button.clicked();
+                        }
                     });
-            });
+                });
+        });
         if undo {
             self.undo_action();
         }
@@ -284,13 +305,15 @@ impl Survey {
             "door steps overlap the road" => "Steps on the road · Move back",
             _ if reason.contains("the race of site") => "Too close to the millrace",
             "site too steep for a level foundation" => "Too steep · Find gentler ground",
-            "door needs too many steps" => "Too steep at the door · Try R to turn it",
+            "door needs too many steps" => {
+                return format!("Too steep at the door · Try {} to turn it", ROTATE.name());
+            }
             "path would cross water" | "walking footprint crosses water; no bridge or ford" => {
                 "Path crosses water · Move inland"
             }
             "path to the road is too steep"
             | "native road too steep for full-width foot clearance" => {
-                "Path too steep · Try R to turn the door"
+                return format!("Path too steep · Try {} to turn the door", ROTATE.name());
             }
             _ if reason.starts_with("tree would intersect")
                 || reason.ends_with("would intersect a tree") =>
@@ -304,11 +327,18 @@ impl Survey {
                 "Go straight through the gate"
             }
             "road segments must be at least 0.01 m long" => "Move farther from the last point",
-            "a streamed road needs 2..32 points" => "Road full · Finish with Enter",
+            "a streamed road needs 2..32 points" => {
+                return format!("Road full · Finish with {}", APPLY.name());
+            }
             "at most 16 streamed roads" => "No more roads fit in the valley",
             "at most 16 streamed buildings" => "Town full · Vacate a building first",
             "site footprint would enter the river" => "In the water · Move inland",
-            "no road approach for this building" => "No path to the road · Try R to turn the door",
+            "no road approach for this building" => {
+                return format!(
+                    "No path to the road · Try {} to turn the door",
+                    ROTATE.name()
+                );
+            }
             "building needs a nearby road" => "Too far from a road",
             "point outside baked terrain" => "Outside the valley",
             _ if reason.starts_with("site would overlap a road") => "Too close to the road",
@@ -318,10 +348,13 @@ impl Survey {
         .to_owned()
     }
 
-    pub(super) fn road_overlay(&self, p: &egui::Painter, rect: Rect, card: Rect) {
+    /// Returns what the player is working on, on screen: the building being
+    /// placed or moved, or the selected one.
+    pub(super) fn road_overlay(&self, p: &egui::Painter, rect: Rect, card: Rect) -> Rect {
         let roads = &self.live.roads;
         let delivery = self.live.cache.delivery();
         let mut anchor = None;
+        let mut subject = Rect::NOTHING;
         if let Some(camera) = self.displayed {
             if let Some(preview) = &roads.preview
                 && let Some(site) = &preview.plan
@@ -329,6 +362,7 @@ impl Survey {
             {
                 let bounds =
                     super::preview::ghost(p, rect, camera, preview, roads.checking, y as f32);
+                subject = bounds;
                 if bounds.intersects(rect) {
                     anchor = Some(bounds);
                 }
@@ -339,7 +373,7 @@ impl Survey {
                     .filter(|id| Some(*id) != self.hovered.as_ref())
                     && let Some(model) = self.live.cache.visible_building(id)
                 {
-                    super::preview::outline(
+                    subject = super::preview::outline(
                         p,
                         rect,
                         camera,
@@ -359,6 +393,9 @@ impl Survey {
                         self.cutaway.as_ref() == Some(id),
                         self.selected.as_ref() == Some(id),
                     );
+                    if self.selected.as_ref() == Some(id) {
+                        subject = bounds;
+                    }
                     let name = self.site_name(id);
                     let status = if self.can_move(id) {
                         "Drag to move"
@@ -510,7 +547,12 @@ impl Survey {
                             rect,
                             card,
                             bounds,
-                            format!("{text}\nEnter finish · Backspace undo"),
+                            format!(
+                                "{text}\n{} finish · {} undo · {} cancel",
+                                APPLY.name(),
+                                BACK.name(),
+                                CANCEL.name()
+                            ),
                             color,
                         );
                     }
@@ -549,7 +591,7 @@ impl Survey {
                         "Release to move"
                     }
                     Some(SiteTool::Move { .. }) => "Click to move",
-                    None => "Click or Enter to refit",
+                    None => &format!("Click or {} to refit", APPLY.name()),
                 };
                 format!(
                     "{hint}  ·  Door {:?}\n{role:?}  ·  {} × {} m{projection}{removed}",
@@ -561,7 +603,7 @@ impl Survey {
         } else if let Some(error) = self.valley.as_ref().and_then(|v| v.error.as_ref()) {
             error.clone()
         } else {
-            return;
+            return subject;
         };
         if let Some(anchor) = anchor {
             let color = if roads.preview.as_ref().is_some_and(|p| p.refusal.is_some()) {
@@ -569,13 +611,19 @@ impl Survey {
             } else {
                 GOLD
             };
-            let keys = if matches!(roads.tool, Some(SiteTool::Place { .. })) {
-                "R rotate · Shift repeat · Esc cancel"
+            let repeat = if matches!(roads.tool, Some(SiteTool::Place { .. })) {
+                &format!(" · {} repeat", hud::REPEAT.0)
             } else {
-                "R rotate · Esc cancel"
+                ""
             };
+            let keys = format!(
+                "{} rotate{repeat} · {} cancel",
+                ROTATE.name(),
+                CANCEL.name()
+            );
             super::preview::caption(p, rect, card, anchor, format!("{note}\n{keys}"), color);
         }
+        subject
     }
 }
 

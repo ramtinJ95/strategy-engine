@@ -1,5 +1,6 @@
+use super::hud::{Binding, ORBIT, PAN};
 use crate::Camera;
-use eframe::egui::{self, Key};
+use eframe::egui;
 use glam::Vec2;
 
 /// Keep an unwrapped heading so a smooth orbit across north is a short turn.
@@ -180,11 +181,13 @@ impl Navigation {
     fn controls(&mut self, response: &egui::Response, scale: Vec2) -> (f32, f32, bool) {
         let camera = self.camera();
         let (dt, pan, turn, zoom) = response.ctx.input(|input| {
-            let axis = |a, b| input.key_down(a) as i32 as f32 - input.key_down(b) as i32 as f32;
+            let axis =
+                |a: Binding, b: Binding| a.held(input) as i32 as f32 - b.held(input) as i32 as f32;
+            let [up, left, down, right] = PAN;
             (
                 input.stable_dt.min(0.06),
-                Vec2::new(axis(Key::D, Key::A), axis(Key::S, Key::W)).normalize_or_zero(),
-                axis(Key::E, Key::Q),
+                Vec2::new(axis(right, left), axis(down, up)).normalize_or_zero(),
+                axis(ORBIT[1], ORBIT[0]),
                 (-input.smooth_scroll_delta().y * 0.003).exp() / input.zoom_delta(),
             )
         });
@@ -228,16 +231,12 @@ impl Navigation {
                 .and_then(|r| r.first())
                 .unwrap_or(b);
             let along = (*b - *a).as_vec2().normalize();
-            camera.span = (a.distance(*b) as f32 + 12.).clamp(30., 56.);
-            // A deck continues the street out onto the water. Frame
-            // both its near landing and the approach through the gate.
-            let inland = if live.roads.lines.values().any(crate::Road::decked) {
-                0.15
-            } else {
-                0.38
-            };
-            camera.target = (b.as_vec2() - along * (camera.span * inland)).to_array();
-            camera.yaw = along.x.atan2(along.y).to_degrees() + 45.;
+            // The full-width view between the strips is wider than tall.
+            // Keep both rows and the river end clear of the dock; leave
+            // room above the street for pitched roofs.
+            camera.span = (a.distance(*b) as f32 + 16.).clamp(30., crate::regions::SURVEY_MAX_SPAN);
+            camera.target = (a.midpoint(*b).as_vec2() + along.perp() * 2.).to_array();
+            camera.yaw = along.x.atan2(along.y).to_degrees() + 67.5;
         }
         Self {
             current: camera,

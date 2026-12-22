@@ -84,7 +84,7 @@ fn delivery_panel_matches_session_across_pickup_and_credit() {
         let (_, at) = driver.labels.iter().find(|(s, _)| s == text).unwrap();
         Action::Drag { from: *at, to: *at }
     };
-    let requests = "Delivery requests";
+    let requests = "Delivery requests  F7";
     for tick in [30, 1119] {
         let source = format!("{street}\n{{\"op\":\"step\",\"ticks\":{}}}", tick - 1);
         let mut session = Session::default();
@@ -151,7 +151,7 @@ fn delivery_panel_distinguishes_evicted_active_tickets() {
             Driver::from_source(Source::Editor(Box::new(editor)), crate::TICK_HZ, false).unwrap();
         let frame = driver
             .frame(Action::Click {
-                label: "Delivery requests".into(),
+                label: "Delivery requests  F7".into(),
             })
             .unwrap();
         let labels = &frame.view.labels;

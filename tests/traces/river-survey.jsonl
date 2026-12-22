@@ -1,9 +1,9 @@
 {"op":"settle"}
 {"op":"capture"}
-{"op":"drag","from":[168,193],"to":[168,193]}
+{"op":"click_map","at":[96,-77]}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"drag","from":[193,208],"to":[193,208]}
+{"op":"click_map","at":[144,-48]}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"Home"}

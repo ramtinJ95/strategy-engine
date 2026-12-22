@@ -153,10 +153,11 @@ pub(super) fn caption(
     text: String,
     color: Color32,
 ) {
-    let font = egui::FontId::proportional(14.);
+    let font = egui::FontId::proportional(crate::viewer::hud::BODY);
     let label = p.layout(text, font, color, (rect.width() - 32.).clamp(64., 245.));
     let size = label.size();
-    let bounds = rect.shrink(16.);
+    let padding = egui::vec2(10., 6.);
+    let bounds = rect.shrink(crate::viewer::hud::MARGIN).shrink2(padding);
     let anchor = anchor.expand(20.);
     let center = anchor.center() - size * 0.5;
     let choices = [
@@ -173,11 +174,7 @@ pub(super) fn caption(
         .find(|&at| clear(at) && !anchor.shrink(1.).intersects(Rect::from_min_size(at, size)))
         .or_else(|| choices.into_iter().find(|&at| clear(at)))
         .unwrap_or(bounds.min);
-    p.rect_filled(
-        Rect::from_min_size(at, size).expand2(egui::vec2(10., 6.)),
-        5.,
-        INK,
-    );
+    p.rect_filled(Rect::from_min_size(at, size).expand2(padding), 5., INK);
     p.galley(at, label, color);
 }
 

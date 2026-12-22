@@ -1,5 +1,7 @@
 {"op":"settle"}
+{"op":"click","label":"Scenario"}
 {"op":"click","label":"Deliver 2 grain"}
+{"op":"click","label":"Scenario"}
 {"op":"settle"}
 {"op":"key","key":"P"}
 {"op":"wait_for","until":{"state":"walking","agent":1},"max_frames":1800}
@@ -12,7 +14,7 @@
 {"op":"wait_for","until":{"state":"together","agents":[0,1]},"max_frames":1800}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Return to pass"}
+{"op":"click","label":"Home"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"wait_for","until":{"state":"returning","units":2},"max_frames":1800}

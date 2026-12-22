@@ -1543,3 +1543,60 @@ fn generated_wings_keep_their_doors_and_stream_like_resident() {
     );
     assert_eq!(hits[0].hit.site, "plot2");
 }
+
+#[test]
+fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
+    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut stream = package.stream();
+    // The street's rows leave no gap a gate fits: clear one pair of homes.
+    for id in ["plot8", "plot9"] {
+        stream
+            .execute(Action::VacateSite { id: id.into() })
+            .unwrap();
+    }
+    let line = |openings: Vec<[i32; 2]>| Action::Wall {
+        id: "wall1".into(),
+        points: [[128, -13], [132, -13], [144, -13]],
+        openings,
+        kit: crate::barrier::default_kit(),
+        top: None,
+    };
+    assert!(stream.execute(line(Vec::new())).is_err(), "cut the street");
+    let Ok(Reply::Plots { added, removed }) = stream.execute(line(vec![[136, -13]])) else {
+        panic!("wall refused")
+    };
+    assert!(added.len() >= 4 && added.contains(&"wall1-gate1".into()) && removed.is_empty());
+    let gate = |action| Action::GateClosure {
+        id: "wall1-gate1".into(),
+        action,
+    };
+    let down = || Action::RemoveBarrier {
+        id: "wall1-a1".into(),
+        line: true,
+    };
+    stream.execute(gate(crate::ClosureAction::Close)).unwrap();
+    assert!(stream.execute(down()).is_err(), "took down a closed gate");
+    stream.execute(gate(crate::ClosureAction::Open)).unwrap();
+    let Ok(Reply::Plots { removed, .. }) = stream.execute(down()) else {
+        panic!("removal refused")
+    };
+    assert_eq!(removed, added);
+    // One undo brings back every piece, the gate with it.
+    stream.execute(Action::UndoLayout {}).unwrap();
+    stream.execute(gate(crate::ClosureAction::Close)).unwrap();
+    // A gate fitted into the baked line keeps the old one where it was.
+    let fit = Action::FitOpening {
+        wall: "watch".into(),
+        at: [140, -35],
+    };
+    let Ok(Reply::Plots { added, .. }) = stream.execute(fit) else {
+        panic!("opening refused")
+    };
+    assert!(added.contains(&"watch-gate2".into()) && !added.contains(&"watch-gate1".into()));
+    // The panel the opening replaced is gone: it no longer names the line.
+    let stale = Action::RemoveBarrier {
+        id: "watch-a2".into(),
+        line: true,
+    };
+    assert!(stream.execute(stale).is_err());
+}

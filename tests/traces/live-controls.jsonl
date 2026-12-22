@@ -7,12 +7,14 @@
 {"op":"click","label":"Dusk"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click","label":"View  F8"}
 {"op":"click","label":"Terrace"}
 {"op":"capture"}
 {"op":"click","label":"bakery"}
 {"op":"control","control":"focus","id":"bakery"}
 {"op":"advance","frames":20}
 {"op":"key","key":"L"}
+{"op":"key","key":"F6"}
 {"op":"click","label":"Night"}
 {"op":"capture"}
 {"op":"click","label":"Live valley"}

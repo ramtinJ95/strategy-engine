@@ -21,16 +21,22 @@ cargo run --release --locked -- --viewer
 
 The first launch of each build prepares the [river](scenes/river.jsonl)
 in the user cache. Damaged packages rebuild automatically.
-Six carriers start the grain → flour → bread run. **P** pauses play.
+Six carriers start the grain → flour → bread run. The top strip shows
+store stock, time of day and the compass. Click the clock for light presets,
+**Pause** (Space or P) to stop, **Step** (N) for one tick, or **Home** to
+return to the settlement. At a shortage, open **Orders** to add fuel and
+resume play. **Scenario** holds the full order controls.
 Pick **House** and hover over the grass beyond either end of the road.
 A stone base and steps fit gentle slopes. Press **R** to turn the door
 and click to build. Drag an idle building to move it. Click a building
 for **Refit**, or a road to close it. **Draw road** follows the pointer;
 **Backspace** removes a point. Double-click or press **Enter** to finish.
-Click **Undo** or press **Ctrl+Z** to reverse a layout change without rewinding
+Click **Undo** or press **Cmd+Z** (elsewhere **Ctrl+Z**) to reverse an edit without rewinding
 the delivery. **Esc** or right-click cancels a tool, then clears the selection.
 [Replay these edits](docs/testing.md#preview-a-building-edit).
-**Terrace** switches to the market road editor. **Live valley** returns
+**Overlays** shows terrain fields, **View** (F8) holds graphics and gates,
+and **F4** shows the region grid, timings and valley inputs.
+**View → Terrace** switches to the market road editor. **Live valley** returns
 to the same delivery, edits and camera. Only the active scene advances.
 Closing the viewer ends this unsaved session.
 
@@ -59,7 +65,7 @@ target/release/strategy-engine --bake-regions scenes/long-range.jsonl "$dir/map.
 target/release/strategy-engine --viewer "$dir/map.sqlite"
 ```
 
-Click the shaded map to jump to a ridge. Pan with **WASD**, orbit with **Q/E**
+Open **Map** and click a ridge to jump there. Pan with **WASD**, orbit with **Q/E**
 and press **F4** to watch regions load. **Home** returns to the pass.
 This view shows
 [saved changes](docs/testing.md#stream-a-mountain-pass-and-revisit-a-save)
@@ -220,7 +226,7 @@ These are static architectural parts, not production or wind simulation.
 
 ### Compare a hand-drawn road
 
-Launch with `--viewer` and choose **Terrace** for the
+Launch with `--viewer` and choose **View → Terrace** for the
 [market road scene](scenes/terrace.jsonl). This road is hand-drawn.
 The bakery path bends around the fountain, but dragging the fountain
 onto the road is rejected rather than moving the road.

@@ -10,6 +10,8 @@ impl Navigation {
         self.paths.insert(
             id.into(),
             Entrance {
+                #[cfg(feature = "viewer")]
+                role: crate::Archetype::House,
                 side: Side::West,
                 disconnected: false,
                 approach: None,

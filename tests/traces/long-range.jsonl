@@ -1,7 +1,7 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"F4"}
-{"op":"drag","from":[21,194],"to":[21,194]}
+{"op":"click_map","at":[-1489.92,-599.04]}
 {"op":"settle"}
 {"op":"scroll","at":[700,400],"delta":-420}
 {"op":"settle"}

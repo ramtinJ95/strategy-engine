@@ -153,7 +153,7 @@ pub enum Action {
         /// One brush stroke on the draft, as the panel's Paint button.
         paint: Option<crate::Stroke>,
     },
-    /// A key press and release (e.g. P, N, L, F4, Home or Ctrl+Z).
+    /// A key press and release (e.g. Space, N, L, F4, Home, Cmd+Z or Ctrl+Z).
     /// Hold for up to 1200 frames for continuous input like WASD or Q/E.
     Key {
         key: String,
@@ -262,6 +262,8 @@ struct View<'a> {
     result: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     scene: Option<BuiltinScene>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drawer: Option<super::Drawer>,
     backend: &'a str,
     size: [u32; 2],
     frame: u64,
@@ -560,6 +562,8 @@ impl Driver {
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
         self.copied = None;
         let size = self.size();
+        let scale = self.ctx.zoom_factor();
+        let point = |p| pixel(p, size).map(|pos| pos / scale);
         let mut png_base64 = None;
         let mut gpu = None;
         let mut replay_state = None;
@@ -734,6 +738,12 @@ impl Driver {
                 self.pointer(point, action)?;
             }
             Action::ClickMap { at } => {
+                // Use the ordinary Map button when the panel is tucked away.
+                let open = matches!(&self.viewer.mode, Mode::Survey(s) if s.panel.is_none());
+                if open {
+                    let button = self.control("Map", |_| true)?.rect.center();
+                    self.drag(button, button)?;
+                }
                 let shown = self.control("Overview map", |_| true)?.rect;
                 let Mode::Survey(s) = &self.viewer.mode else {
                     return Err("click_map requires a survey".into());
@@ -748,6 +758,10 @@ impl Driver {
                     return Err("target clipped on overview map".into());
                 }
                 self.drag(point, point)?;
+                if open {
+                    let button = self.control("Map", |_| true)?.rect.center();
+                    self.drag(button, button)?;
+                }
             }
             Action::WaitFor { until, max_frames } => {
                 if !(1..=3600).contains(&max_frames) {
@@ -766,14 +780,14 @@ impl Driver {
                     self.advance(1)?;
                 }
             }
-            Action::Pointer { at, action } => self.pointer(pixel(at, size)?, action)?,
-            Action::Drag { from, to } => self.drag(pixel(from, size)?, pixel(to, size)?)?,
+            Action::Pointer { at, action } => self.pointer(point(at)?, action)?,
+            Action::Drag { from, to } => self.drag(point(from)?, point(to)?)?,
             Action::Scroll { at, delta } => {
                 if !(-2000.0..=2000.0).contains(&delta) {
                     return Err("scroll delta must be within +/-2000 points".into());
                 }
                 self.input(vec![
-                    Event::PointerMoved(pixel(at, size)?),
+                    Event::PointerMoved(point(at)?),
                     Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
                         delta: egui::vec2(0., delta),
@@ -784,11 +798,13 @@ impl Driver {
                 ])?;
             }
             Action::Key { key, hold } => {
-                let (name, modifiers) = key
-                    .strip_prefix("Ctrl+")
-                    .map_or((key.as_str(), Modifiers::NONE), |name| {
-                        (name, Modifiers::CTRL)
-                    });
+                let (name, modifiers) = if let Some(name) = key.strip_prefix("Ctrl+") {
+                    (name, Modifiers::CTRL)
+                } else if let Some(name) = key.strip_prefix("Cmd+") {
+                    (name, Modifiers::MAC_CMD | Modifiers::COMMAND)
+                } else {
+                    (key.as_str(), Modifiers::NONE)
+                };
                 let key = Key::from_name(name).ok_or_else(|| format!("unknown key: {key}"))?;
                 if hold > 1200 {
                     return Err("hold requires 0..1200 frames".into());
@@ -838,10 +854,17 @@ impl Driver {
             view: View {
                 result: "frame",
                 scene: v.scene(),
+                drawer: match &v.mode {
+                    Mode::Survey(s) => s.drawer(),
+                    _ => None,
+                },
                 backend: &v.renderer.backend,
                 size,
                 frame: self.clock.frame,
-                viewport: [self.viewport.min.into(), self.viewport.max.into()],
+                viewport: [
+                    (self.viewport.min * scale).into(),
+                    (self.viewport.max * scale).into(),
+                ],
                 camera,
                 regions,
                 roads: match &v.mode {
@@ -1010,7 +1033,7 @@ impl Driver {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
-                size.map(|n| n as f32).into(),
+                size.map(|n| n as f32 / self.ctx.zoom_factor()).into(),
             )),
             time: Some(self.clock.seconds()),
             focused: true,
@@ -1049,8 +1072,10 @@ impl Driver {
             if let egui::Shape::Text(t) = &clipped.shape {
                 let center = t.pos + t.galley.size() * 0.5;
                 if clipped.clip_rect.contains(center) {
-                    self.labels
-                        .push((t.galley.text().to_owned(), center.into()));
+                    self.labels.push((
+                        t.galley.text().to_owned(),
+                        (center * out.pixels_per_point).into(),
+                    ));
                 }
             }
         }
@@ -1279,6 +1304,7 @@ fn view_without_a_slot_omits_saved() {
     let view = View {
         result: "frame",
         scene: None,
+        drawer: None,
         backend: "test",
         size: WINDOW_SIZE,
         frame: 0,

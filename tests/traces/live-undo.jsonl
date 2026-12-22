@@ -14,7 +14,7 @@
 {"op":"world_pointer","at":[147.5,3],"action":"shift_click"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Undo  Ctrl+Z"}
+{"op":"click","label":"Undo"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Draw road"}
