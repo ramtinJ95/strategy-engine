@@ -90,10 +90,12 @@ fn riverside_faces_the_wheel_toward_moving_calm_water_without_recutting_it() {
         assert!(reach.max_grade <= 0.15 && reach.wet_samples >= 12);
         let original = &pass.relief.as_ref().unwrap().grid;
         let graded = &bank.relief.as_ref().unwrap().grid;
-        assert!(original.water == graded.water);
+        // The mill's race joins the river; the river keeps its own water.
+        let graded_water = graded.water.as_ref().unwrap();
         for (i, sample) in original.water.as_ref().unwrap().iter().enumerate() {
             if sample.depth > 0. {
                 assert_eq!(original.vertex(i), graded.vertex(i));
+                assert_eq!(*sample, graded_water[i]);
             }
         }
     }

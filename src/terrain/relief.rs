@@ -4,8 +4,10 @@
 mod crest;
 mod earthwork;
 mod fill;
+mod race;
 pub(crate) use earthwork::CART_GRADE;
 pub use earthwork::Earthwork;
+pub(crate) use earthwork::Mover;
 pub use fill::Fill;
 
 use super::{
@@ -94,9 +96,10 @@ pub(crate) struct Field {
     pub(crate) grid: Arc<Lattice>,
     #[serde(skip)]
     base: Option<Arc<Base>>,
-    /// Each vertex a road bed moved, and that bed's road. Empty on base land.
+    /// Each vertex a road bed or race moved, and what moved it. Empty on
+    /// base land.
     #[serde(skip)]
-    pub(crate) moved: Arc<BTreeMap<usize, String>>,
+    pub(crate) moved: Arc<BTreeMap<usize, earthwork::Mover>>,
 }
 
 // Relief rebuilds the dry base and drainage; the saved hydrology recuts the grid.
@@ -1200,7 +1203,7 @@ impl World {
         if let Some(bench) = bench {
             terrain.grade(bench)?;
         }
-        terrain.dig(&self.roads)?;
+        terrain.dig(&self.roads, &self.sites)?;
         for (id, road) in &self.roads {
             if let crate::Road::Native {
                 native_width, cart, ..
@@ -1224,11 +1227,12 @@ impl World {
         {
             return Err(format!("river would intersect site {id}"));
         }
-        // Only props can lie on slopes. Refitting preserves authored
+        // Every site on the ground stands on the final ground: a building
+        // assembled over a bed or race that this reshape filled is rebuilt,
+        // as a prop on a recut slope is. Refitting preserves authored
         // positions and every asset seed, including across undo/reset.
         for (id, site) in &mut self.sites {
-            if site.prop.is_some()
-                && site.owner() == super::GROUND
+            if site.owner() == super::GROUND
                 && !self
                     .spans
                     .banks()
@@ -1246,6 +1250,9 @@ impl World {
                 }
                 site.model = Arc::new(crate::geometry::Model::build(id, site, y, rise));
             }
+        }
+        for site in self.sites.values_mut() {
+            site.seat(&terrain.grid);
         }
         self.relief = Some(terrain);
         self.hydrology = hydrology;
