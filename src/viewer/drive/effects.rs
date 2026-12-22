@@ -1,4 +1,4 @@
-use super::{Action, Driver, Source, survey::live_river};
+use super::{Action, Driver, Source};
 use crate::{
     render::{EFFECTS, Effect},
     viewer::{Control, Editor},
@@ -25,8 +25,8 @@ fn effect(effect: Effect, on: bool) -> Action {
 
 // Effects are presentation only. Switching every one of them mid-play
 // leaves the street's tick and fingerprint where an untouched run is, while
-// the picture changes. The working street has no water, so the streamed
-// river shows that switch. Captures go to target/effects.
+// the picture changes. The working street has no water, so the river
+// scene shows that switch. Captures go to target/effects.
 #[test]
 #[ignore = "offscreen effects; requires a wgpu adapter"]
 fn effects_change_the_picture_but_not_the_street() {
@@ -59,7 +59,7 @@ fn effects_change_the_picture_but_not_the_street() {
             }
             let f = d.frame(Action::Observe {}).unwrap();
             assert_eq!(f.view.effects_off.len(), EFFECTS.len());
-            assert_ne!(save(&d, "all-off"), on);
+            assert!(save(&d, "all-off") != on, "no effect changed the street");
         }
         d.execute(advance()).unwrap();
         let f = d.frame(Action::Observe {}).unwrap();
@@ -70,8 +70,8 @@ fn effects_change_the_picture_but_not_the_street() {
     assert!(plain.0 > 60);
     assert_eq!(run(true), plain);
 
-    // The F8 panel reaches the same control in the streamed valley.
-    let (mut d, _, path) = live_river("effects", 10);
+    // The F8 panel reaches the same control at the river's spillway.
+    let mut d = Driver::new(Some(std::path::Path::new("scenes/river.jsonl"))).unwrap();
     d.execute(Action::Settle {}).unwrap();
     let on = save(&d, "river-on");
     d.execute(Action::Key {
@@ -85,6 +85,8 @@ fn effects_change_the_picture_but_not_the_street() {
         })
         .unwrap();
     assert_eq!(f.view.effects_off, [Effect::Water]);
-    assert_ne!(save(&d, "river-water-off"), on);
-    std::fs::remove_file(path).ok();
+    assert!(
+        save(&d, "river-water-off") != on,
+        "water switch changed nothing"
+    );
 }

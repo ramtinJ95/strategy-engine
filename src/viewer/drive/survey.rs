@@ -14,7 +14,7 @@ fn survey_fixture(name: &str, scene: &str) -> (Driver, crate::Recipe, std::path:
     (driver, recipe, path)
 }
 
-pub(super) fn live_river(name: &str, hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf) {
+fn live_river(name: &str, hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf) {
     let crate::Command::Generate { recipe } =
         serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap()
     else {
