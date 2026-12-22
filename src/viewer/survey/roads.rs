@@ -231,49 +231,43 @@ impl Survey {
             return self.delivery_notice(ui, rect);
         }
         let mut undo = false;
-        egui::Area::new(egui::Id::unique("layout outcome"))
-            .fixed_pos(rect.shrink(hud::MARGIN).right_top())
-            .pivot(egui::Align2::RIGHT_TOP)
-            .movable(false)
-            .fade_in(false)
-            .show(ui.ctx(), |ui| {
-                hud::style(ui);
-                ui.set_opacity((left * 3.).min(1.) as f32);
-                egui::Frame::NONE
-                    .fill(INK)
-                    .corner_radius(6)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.set_max_width(if offer_undo { 254. } else { 360. });
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(note).color(egui::Color32::WHITE),
-                                )
+        let id = egui::Id::unique("layout outcome");
+        super::hud::notice(ui, id, rect, &self.hud.panels).show(ui.ctx(), |ui| {
+            hud::style(ui);
+            ui.set_opacity((left * 3.).min(1.) as f32);
+            egui::Frame::NONE
+                .fill(INK)
+                .corner_radius(6)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_max_width(if offer_undo { 254. } else { 360. });
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(note).color(egui::Color32::WHITE))
                                 .wrap(),
-                            );
-                            if offer_undo {
-                                let button = ui
-                                    .add_enabled(
-                                        !self.busy() && !self.live.committing(),
-                                        egui::Button::new("Undo")
-                                            .shortcut_text(UNDO.name())
-                                            .min_size(egui::vec2(98., 32.)),
-                                    )
-                                    .on_hover_text(UNDO.label("Undo the last layout change"));
-                                // Keep the action name stable across platform-specific shortcut legends.
-                                button.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::Role::Button,
-                                        button.enabled(),
-                                        "Undo",
-                                    )
-                                });
-                                undo = button.clicked();
-                            }
-                        });
+                        );
+                        if offer_undo {
+                            let button = ui
+                                .add_enabled(
+                                    !self.busy() && !self.live.committing(),
+                                    egui::Button::new("Undo")
+                                        .shortcut_text(UNDO.name())
+                                        .min_size(egui::vec2(98., 32.)),
+                                )
+                                .on_hover_text(UNDO.label("Undo the last layout change"));
+                            // Keep the action name stable across platform-specific shortcut legends.
+                            button.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    button.enabled(),
+                                    "Undo",
+                                )
+                            });
+                            undo = button.clicked();
+                        }
                     });
-            });
+                });
+        });
         if undo {
             self.undo_action();
         }
@@ -354,10 +348,13 @@ impl Survey {
         .to_owned()
     }
 
-    pub(super) fn road_overlay(&self, p: &egui::Painter, rect: Rect, card: Rect) {
+    /// Returns what the player is working on, on screen: the building being
+    /// placed or moved, or the selected one.
+    pub(super) fn road_overlay(&self, p: &egui::Painter, rect: Rect, card: Rect) -> Rect {
         let roads = &self.live.roads;
         let delivery = self.live.cache.delivery();
         let mut anchor = None;
+        let mut subject = Rect::NOTHING;
         if let Some(camera) = self.displayed {
             if let Some(preview) = &roads.preview
                 && let Some(site) = &preview.plan
@@ -365,6 +362,7 @@ impl Survey {
             {
                 let bounds =
                     super::preview::ghost(p, rect, camera, preview, roads.checking, y as f32);
+                subject = bounds;
                 if bounds.intersects(rect) {
                     anchor = Some(bounds);
                 }
@@ -375,7 +373,7 @@ impl Survey {
                     .filter(|id| Some(*id) != self.hovered.as_ref())
                     && let Some(model) = self.live.cache.visible_building(id)
                 {
-                    super::preview::outline(
+                    subject = super::preview::outline(
                         p,
                         rect,
                         camera,
@@ -395,6 +393,9 @@ impl Survey {
                         self.cutaway.as_ref() == Some(id),
                         self.selected.as_ref() == Some(id),
                     );
+                    if self.selected.as_ref() == Some(id) {
+                        subject = bounds;
+                    }
                     let name = self.site_name(id);
                     let status = if self.can_move(id) {
                         "Drag to move"
@@ -600,7 +601,7 @@ impl Survey {
                 )
             }
         } else {
-            return;
+            return subject;
         };
         if let Some(anchor) = anchor {
             let color = if roads.preview.as_ref().is_some_and(|p| p.refusal.is_some()) {
@@ -620,6 +621,7 @@ impl Survey {
             );
             super::preview::caption(p, rect, card, anchor, format!("{note}\n{keys}"), color);
         }
+        subject
     }
 }
 
