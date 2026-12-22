@@ -6,14 +6,16 @@ mod deck;
 mod earthwork;
 mod fill;
 mod race;
+mod retain;
 pub use deck::DeckPlan;
 #[cfg(feature = "viewer")]
 pub(crate) use deck::kit_names as crossing_kits;
-pub(crate) use deck::{BENT_CAP, BENT_FOOT, Deck, Decks, Ground};
+pub(crate) use deck::{BENT_CAP, BENT_FOOT, Deck, Decks, Form, Ground, Steps};
 pub(crate) use earthwork::CART_GRADE;
 pub use earthwork::Earthwork;
 pub(crate) use earthwork::Mover;
 pub use fill::Fill;
+pub use retain::{Masonry, Step};
 
 use super::{
     Hydrology, Part, World,
@@ -71,6 +73,10 @@ pub struct Incline {
     pub inland: [[i32; 2]; 2],
     pub ends: [[i32; 2]; 2],
     pub heights: [f32; 2],
+    /// Gather the fall between the parcels into one step held by a
+    /// retaining wall; without it they are joined by natural ground.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Step>,
 }
 
 /// A level parcel at the pass datum unless an incline sets its elevation.
@@ -109,16 +115,22 @@ impl Bench {
         std::iter::once(Self::rect([self.min, self.max]))
             .chain(self.landing.map(Self::rect))
             .chain(self.incline.map(|r| Self::rect(r.inland)))
+            .chain(
+                self.incline
+                    .and_then(|r| r.step)
+                    .into_iter()
+                    .flat_map(|s| [s.foot, s.brow].map(Self::rect)),
+            )
     }
 
     pub(crate) fn elevation(self, p: DVec2) -> f32 {
         let Some(r) = self.incline else { return 0. };
-        if Self::rect(r.inland).bounds().contains(p) {
+        let holds = |b: [[i32; 2]; 2]| Self::rect(b).bounds().contains(p);
+        if holds(r.inland) || r.step.is_some_and(|s| holds(s.brow)) {
             r.heights[1]
         } else if self.bounds().contains(p)
-            || self
-                .landing
-                .is_some_and(|b| Self::rect(b).bounds().contains(p))
+            || self.landing.is_some_and(holds)
+            || r.step.is_some_and(|s| holds(s.foot))
         {
             r.heights[0]
         } else {
@@ -134,8 +146,25 @@ impl Bench {
         let [a, b] = r.ends.map(|p| DVec2::from(p.map(f64::from)));
         let top = Self::rect(r.inland).bounds();
         let delta = (b - a).abs();
-        self.bounds().contains(a)
-            && top.contains(b)
+        // With a step the road may also start on the ground at its foot
+        // and end on the ground at its brow, which stay a metre apart.
+        let [foot, brow] = match r.step {
+            Some(s) => [s.foot, s.brow].map(|b| Some(Self::rect(b).bounds())),
+            None => [None; 2],
+        };
+        let stepped = foot.zip(brow).is_none_or(|(foot, brow)| {
+            r.heights[1] > r.heights[0]
+                && !foot.overlaps(brow)
+                && !foot.overlaps(top)
+                && !brow.overlaps(self.bounds())
+                && self.landing.is_none_or(|pad| {
+                    let far = Self::rect(pad).bounds();
+                    !far.overlaps(foot) && !far.overlaps(brow)
+                })
+        });
+        stepped
+            && (self.bounds().contains(a) || foot.is_some_and(|b| b.contains(a)))
+            && (top.contains(b) || brow.is_some_and(|t| t.contains(b)))
             && !top.overlaps(self.bounds())
             && delta.min_element() == 0.
             && delta.max_element() >= 4.
@@ -881,16 +910,26 @@ impl Field {
         let land = &self.grid;
         let mut heights = land.heights.clone();
         let strip = bench.incline.map(Incline::strip);
-        for parcel in bench.parcels().chain(strip) {
+        let graded: Vec<_> = bench.parcels().chain(strip).collect();
+        for &parcel in &graded {
             let b = parcel.bounds();
             let level = bench.elevation(b.min);
+            // Where a step parts two levels their shoulders meet, and each
+            // vertex follows the nearer one. The step then fades out in line
+            // with its wall; the upper level never heaps ground on the lower.
+            let high = bench.incline.is_some_and(|r| level == r.heights[1]);
             // Blend the shoulders over four metres. Never move a vertex on a
             // wet triangle, including the dry endpoints defining its shoreline.
             for z in parcel.min[1] - 3..=parcel.max[1] + 3 {
                 for x in parcel.min[0] - 3..=parcel.max[0] + 3 {
                     let p = DVec2::new(x.into(), z.into());
                     let distance = p.distance(p.clamp(b.min, b.max));
-                    if distance >= 4. {
+                    // Shoulders blend natural ground only: where two levels
+                    // of the plan meet, each keeps its own to the edge.
+                    if distance >= 4.
+                        || (distance > 0. && graded.iter().any(|g| g.bounds().contains(p)))
+                        || bench.upper(p).is_some_and(|upper| upper != high)
+                    {
                         continue;
                     }
                     let q = (p - land.origin).as_usizevec2();
@@ -963,8 +1002,9 @@ impl Field {
         points: &[DVec2],
         width: f64,
         cart: bool,
+        decked: bool,
     ) -> Result<(), String> {
-        if !cart && points.len() != 2 {
+        if !cart && !decked && points.len() != 2 {
             return Err("use a native cart road for more than two points".into());
         }
         if cart && width != crate::routes::CART_WIDTH {
@@ -1665,6 +1705,47 @@ mod tests {
             assert_eq!([lo.y, hi.y], [f64::from(y), f64::from(y) + 0.5]);
             assert!(grid.wet_footprint(DVec2::ONE, DVec2::splat(5.), DVec2::ONE));
         }
+    }
+
+    #[test]
+    fn a_terrace_leaves_the_ground_beside_its_decks_and_past_its_wall_ordinary() {
+        let crate::Command::Generate { recipe } =
+            serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+        else {
+            unreachable!()
+        };
+        let mut field = recipe.build().unwrap().relief.unwrap();
+        // A body stands in line with each deck, clear of its sides.
+        assert!(field.decks.len() >= 2);
+        for deck in field.decks.iter() {
+            let across = (deck.b - deck.a).normalize().perp() * (deck.half + 4.);
+            for at in [across, -across].map(|o| deck.a.midpoint(deck.b) + o) {
+                field.wet_uncarried(at, at, DVec2::splat(2.)).unwrap();
+            }
+        }
+        // On land level with the foot, the brow's shoulder heaps no ground
+        // below the wall, which runs on past the parcels as it comes down.
+        let bench = field.bench.unwrap();
+        let low = bench.incline.unwrap().heights[0];
+        let land = field.grid.clone();
+        field.grid = Arc::new(Lattice::with_water(
+            land.origin,
+            land.stride - 1,
+            0,
+            vec![low; land.heights.len()],
+            None,
+        ));
+        field.grade(bench).unwrap();
+        let below = (0..field.grid.sample_count())
+            .map(|i| field.grid.vertex(i))
+            .filter(|v| bench.upper(v.xz().as_dvec2()) == Some(false));
+        assert!(below.map(|v| (v.y - low).abs()).all(|y| y < 1e-3));
+        let step = bench.incline.unwrap().step.unwrap();
+        let ends = step.brow.map(|p| p[0]);
+        assert!(
+            (field.retained().iter())
+                .any(|c| c.nw.x < ends[0].min(ends[1]) || c.nw.x >= ends[0].max(ends[1]))
+        );
     }
 
     #[test]

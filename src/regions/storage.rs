@@ -213,6 +213,9 @@ fn source_roads(
     if bench.is_some_and(|b| b.incline.is_some()) {
         ids.push(crate::generate::RAMP.to_owned());
     }
+    if bench.is_some_and(|b| b.incline.is_some_and(|r| r.step.is_some())) {
+        ids.push(crate::generate::STAIRS.to_owned());
+    }
     let mut lines = Vec::new();
     if db.table_exists(None, "source_roads")? {
         let mut rows = db.prepare("SELECT id, command FROM source_roads")?;

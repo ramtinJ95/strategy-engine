@@ -250,8 +250,9 @@ impl<'a> Reads<'a> for &mut Map<'a> {
         &self,
         from: &str,
         to: &str,
+        width: f64,
     ) -> Result<Vec<(RoutePoint<'a>, crate::routes::Ribbon)>, String> {
-        Routing::between_with(*self, from, to, |p, native| (p, native))
+        Routing::between_with(*self, from, to, width, |p, native| (p, native))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'a>, String> {
         self.index.layers.surface_at(p, level)

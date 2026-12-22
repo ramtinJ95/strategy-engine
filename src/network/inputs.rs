@@ -16,19 +16,19 @@ fn original<'a>(map: &Snapshot<'a>) -> Result<Network<'a>, String> {
         let level = road.owner(map.world);
         for p in road.windows(2) {
             if p[0] != p[1] {
-                pairs.push(([p[0], p[1]], [level; 2]));
+                pairs.push(([p[0], p[1]], [level; 2], false));
             }
         }
     }
     if let Some(stairs) = map.stair_link {
-        pairs.push((stairs, [GROUND; 2]));
+        pairs.push((stairs, [GROUND; 2], false));
     }
     for (&level, c) in &map.crossings {
-        pairs.push((c.ground, [GROUND; 2]));
-        pairs.push((c.upper, [level; 2]));
-        pairs.extend(c.grades().map(|pair| (pair, [GROUND, level])));
+        pairs.push((c.ground, [GROUND; 2], false));
+        pairs.push((c.upper, [level; 2], false));
+        pairs.extend(c.grades().map(|pair| (pair, [GROUND, level], false)));
         if let Some(stairs) = c.stairs {
-            pairs.push((stairs, [level, GROUND]));
+            pairs.push((stairs, [level, GROUND], false));
         }
     }
     Network::from_pairs(pairs, 0).map_err(|e| e.to_string())

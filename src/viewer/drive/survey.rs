@@ -624,6 +624,37 @@ fn streamed_bridge_carries_flour_and_reports_a_stranded_load() {
     assert_eq!(shot, 6);
 }
 
+#[test]
+#[ignore = "streamed terrace, cart and feet; requires a wgpu adapter"]
+fn streamed_terrace_sends_the_cart_round_and_walkers_up_the_steps() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-terrace.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let t = f.traffic.unwrap();
+        let at = t.agents[0].position.unwrap();
+        let census = t.census();
+        let super::Mode::Survey(s) = &driver.viewer.mode else {
+            unreachable!()
+        };
+        let p = glam::DVec2::new(at.x, at.z);
+        let on = |id| crate::routes::closest(p, &s.live.roads.lines[id]).distance(p) < 0.25;
+        if shot == 1 {
+            assert!(census.supply.unwrap().carried > 0);
+            assert!(on("ramp") && !on("stairs"));
+        } else {
+            assert!(census.returning > 0 && census.supply.unwrap().delivered > 0);
+            assert!(on("stairs") && !on("ramp") && s.live.cache.on_deck(p));
+        }
+    }
+    assert_eq!(shot, 2);
+}
+
 fn assert_entry(at: glam::DVec3, door: glam::DVec2, outside: glam::DVec2) {
     let v = outside - door;
     let u = glam::DVec2::new(at.x, at.z) - door;

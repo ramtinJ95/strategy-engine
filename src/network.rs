@@ -60,6 +60,8 @@ struct Segment<'a> {
     // Node IDs, including both endpoints. Coincident nodes on the same
     // segment are joined just like any other pair of adjacent cuts.
     cuts: Vec<usize>,
+    // Steps on this road: a loaded crew goes round where it can.
+    foot_only: bool,
 }
 
 impl<'a> Segment<'a> {
@@ -76,8 +78,9 @@ impl<'a> Segment<'a> {
         (self.a + v * t.clamp(0., 1.)).distance(p) <= EPS
     }
 
-    fn bare(([a, b], levels): Pair<'a>) -> Self {
+    fn bare(([a, b], levels, foot_only): Pair<'a>) -> Self {
         Self {
+            foot_only,
             levels,
             a,
             b,
@@ -210,14 +213,17 @@ pub(crate) trait Routing<'a> {
     }
 
     fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
-        self.between_with(from, to, |point, _| point)
+        self.between_with(from, to, 0., |point, _| point)
     }
 
-    // The flag belongs to the incoming graph leg, never a door approach.
+    // A body wider than a walker carries a load, and keeps off steps where
+    // a road goes round. The flag belongs to the incoming graph leg, never
+    // a door approach.
     fn between_with<T>(
         &self,
         from: &str,
         to: &str,
+        width: f64,
         mut resolve: impl FnMut(RoutePoint<'a>, Ribbon) -> T,
     ) -> Result<Vec<T>, String> {
         if from == to {
@@ -238,7 +244,12 @@ pub(crate) trait Routing<'a> {
             level: self.level(path),
         };
         let (a, b) = (endpoint(start), endpoint(end));
-        let road = graph.shortest(a, b).ok_or_else(|| {
+        let road = if width > crate::traffic::WIDTH {
+            graph.hauled(a, b)
+        } else {
+            graph.shortest(a, b)
+        }
+        .ok_or_else(|| {
             let mut reason = format!("no road connection from {from} to {to}");
             if a.level != b.level {
                 let links = if self.has_grades() {
@@ -307,7 +318,7 @@ impl From<&Snapshot<'_>> for Inputs {
     }
 }
 
-type Pair<'a> = ([DVec2; 2], [&'a str; 2]);
+type Pair<'a> = ([DVec2; 2], [&'a str; 2], bool);
 
 // The runs of one segment inside the blocked boxes, as ordered,
 // disjoint parameter intervals along it.
@@ -393,7 +404,7 @@ impl Inputs {
             let level = intern(road.level());
             road.windows(2)
                 .filter(|p| p[0] != p[1])
-                .map(move |p| ([p[0], p[1]], [level; 2]))
+                .map(move |p| ([p[0], p[1]], [level; 2], road.foot_only()))
         });
         let terrace = self.terrace.map(|stairs| (stairs, [GROUND; 2]));
         let spans = self.spans.iter().flat_map(move |(id, c)| {
@@ -403,7 +414,7 @@ impl Inputs {
                 .chain(c.grades().map(move |pair| (pair, [GROUND, level])))
                 .chain(c.stairs.map(|stairs| (stairs, [level, GROUND])))
         });
-        roads.chain(terrace).chain(spans)
+        roads.chain((terrace.into_iter().chain(spans)).map(|(p, levels)| (p, levels, false)))
     }
 }
 
@@ -458,14 +469,15 @@ impl<'a> Network<'a> {
         let mut segments = Vec::<Segment>::with_capacity(pairs.len());
         let boxes: Vec<_> = pairs
             .iter()
-            .map(|(p, _)| Bounds::segment(p[0], p[1]))
+            .map(|(p, ..)| Bounds::segment(p[0], p[1]))
             .collect();
         let index = Index::new(&boxes);
         let mut nodes = Vec::with_capacity(node_capacity);
         let mut candidates = Vec::with_capacity(pairs.len());
         let mut overlaps = 0;
-        for (i, (p, levels)) in pairs.into_iter().enumerate() {
-            let mut segment = Segment::bare((p, levels));
+        for (i, pair) in pairs.into_iter().enumerate() {
+            let (p, levels, _) = pair;
+            let mut segment = Segment::bare(pair);
             segment.cuts = vec![nodes.len(), nodes.len() + 1];
             nodes.extend([0, 1].map(|i| RoutePoint {
                 at: p[i],
@@ -537,15 +549,50 @@ impl<'a> Network<'a> {
             .collect()
     }
 
+    /// The shortest way for a loaded crew: round every foot-only stretch
+    /// if any road goes round, else over the steps with the load carried.
+    pub(crate) fn hauled(
+        &self,
+        start: RoutePoint<'a>,
+        end: RoutePoint<'a>,
+    ) -> Option<Vec<RoutePoint<'a>>> {
+        if !self.segments.iter().any(|s| s.foot_only) {
+            return self.shortest(start, end);
+        }
+        self.solve(start, end, true)
+            .or_else(|| self.shortest(start, end))
+    }
+
     pub(crate) fn shortest(
         &self,
         start: RoutePoint<'a>,
         end: RoutePoint<'a>,
     ) -> Option<Vec<RoutePoint<'a>>> {
+        self.solve(start, end, false)
+    }
+
+    fn solve(
+        &self,
+        start: RoutePoint<'a>,
+        end: RoutePoint<'a>,
+        hauling: bool,
+    ) -> Option<Vec<RoutePoint<'a>>> {
         #[cfg(test)]
         crate::candidate::tests::SOLVES.set(crate::candidate::tests::SOLVES.get() + 1);
-        let origins = self.attach(start.at, start.level);
-        let ends = self.attach(end.at, end.level);
+        let shut = |s: &Segment| hauling && s.foot_only;
+        let attach = |p: RoutePoint| {
+            let mut at = self.attach(p.at, p.level);
+            at.retain(|&(id, _)| !shut(&self.segments[id]));
+            at
+        };
+        let (origins, ends) = (attach(start), attach(end));
+        // The arcs only a shut segment joins. Flights are few and short.
+        let joins = |s: &Segment, i, j| s.cuts.windows(2).any(|c| c == [i, j] || c == [j, i]);
+        let steps: Vec<_> = (self.segments.iter())
+            .filter(|s| shut(s))
+            .flat_map(|s| s.cuts.windows(2).map(|c| [c[0], c[1]]))
+            .filter(|&[i, j]| !(self.segments.iter()).any(|s| !shut(s) && joins(s, i, j)))
+            .collect();
         if origins.iter().any(|a| ends.contains(a)) {
             return Some(vec![start, end]);
         }
@@ -591,6 +638,9 @@ impl<'a> Network<'a> {
                 }
             }
             for &j in &self.edges[i] {
+                if steps.contains(&[i, j]) || steps.contains(&[j, i]) {
+                    continue;
+                }
                 let candidate = d + self.nodes[i].at.distance(self.nodes[j].at);
                 if candidate < cost[j] {
                     cost[j] = candidate;
@@ -630,6 +680,7 @@ fn mixed_segment_only_accepts_each_landing_on_its_own_level() {
         a: DVec2::new(-9., 0.),
         b: DVec2::new(-7., 0.),
         cuts: vec![0, 1],
+        foot_only: false,
     };
     for (point, owner, other) in [(link.a, GROUND, "pass"), (link.b, "pass", GROUND)] {
         assert!(link.contains(point, owner));

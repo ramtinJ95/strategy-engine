@@ -1,0 +1,15 @@
+{
+  "sandstone": {
+    "min_step": 0.5,
+    "edge": 0.12,
+    "block": 0.5,
+    "cope": [0.08, 0.36, 0.05],
+    "pier": [0.48, 0.14],
+    "palette": {
+      "face": [168, 140, 100, "stone"],
+      "cope": [190, 166, 126, "plain"],
+      "pier": [174, 146, 106, "stone"],
+      "paving": [176, 152, 114, "rock"]
+    }
+  }
+}
