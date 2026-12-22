@@ -34,11 +34,21 @@ fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<usize> {
     Ok(BUDGET - sites as usize * 128 - (roads + paths) as usize * 1024)
 }
 
+// Compiled once from the same streamed samples as the physical sweep.
+// No dependence on which terrain pages are still on camera.
+pub(super) struct Approach {
+    pub base: crate::geometry::Foundation,
+    pub walk: Box<[glam::DVec3]>,
+    pub landing: usize,
+    pub paint: Box<[[glam::Vec3; 3]]>,
+}
+
 #[derive(Clone)]
 pub(super) struct Entrance {
-    side: Side,
+    pub(super) side: Side,
     disconnected: bool,
     pub road: Option<Road>,
+    pub approach: Option<std::sync::Arc<Approach>>,
     pub line: (DVec2, DVec2),
     pub center: DVec2,
     // The building belongs to its centre cell, not necessarily its threshold.
@@ -51,6 +61,7 @@ impl Entrance {
             side: site.door.expect("building"),
             disconnected: false,
             road: Some(road),
+            approach: None,
             line: site.entrance().expect("building"),
             center: site.center,
             owner,
@@ -155,7 +166,40 @@ impl Navigation {
         if roads.len() > 16 {
             return Err("at most 16 streamed roads".into());
         }
-        let limit = BUDGET - MAX_SITES as usize * 128 - (roads.len() + paths.len()) * 1024;
+        let mut limit = BUDGET - MAX_SITES as usize * 128 - (roads.len() + paths.len()) * 1024;
+        // A step projects beyond the parcel. Protect both directions:
+        // a new flight across an old path, or a new stroke across old steps.
+        for (id, entry) in &paths {
+            let Some(approach) = &entry.approach else {
+                continue;
+            };
+            let bytes = size_of_val(&*approach.walk)
+                + size_of_val(&*approach.paint)
+                + size_of_val(&*approach.base.pads);
+            limit = limit
+                .checked_sub(bytes)
+                .ok_or("fitted approaches exceed navigation budget")?;
+            let blocks = |line: &[DVec2], radius| {
+                approach.base.footprints(entry.line).any(|area| {
+                    let b = area.expanded(radius);
+                    line.windows(2).any(|s| b.cuts(s[0], s[1]))
+                })
+            };
+            if roads
+                .values()
+                .any(|r| blocks(r, crate::routes::ROAD_RADIUS))
+            {
+                return Err("door steps overlap the road".into());
+            }
+            if let Some((other, _)) = paths.iter().find(|(other, e)| {
+                *other != id
+                    && e.road
+                        .as_ref()
+                        .is_some_and(|p| blocks(p, crate::routes::PATH_RADIUS))
+            }) {
+                return Err(format!("building would block the approach to {other}"));
+            }
+        }
         let (road_ids, all): (Vec<_>, Vec<_>) = roads.into_iter().unzip();
         let inputs = Inputs {
             roads: all,
@@ -502,6 +546,7 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
                     side: door,
                     disconnected: out,
                     road: (n != 0).then_some(Road::Plain(line)),
+                    approach: None,
                     line: entry,
                     center: site.center,
                     owner: super::owner(side, site.center),

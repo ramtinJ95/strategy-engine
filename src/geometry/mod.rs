@@ -5,6 +5,7 @@
 mod assembly;
 mod curtain;
 pub(crate) mod finish;
+mod foundation;
 mod gatehouse;
 mod house;
 mod landmark;
@@ -14,6 +15,7 @@ mod store;
 mod support;
 mod watermill;
 use crate::{Finish, Landmark, Part, Site, kit::parts::PartId};
+pub(crate) use foundation::Foundation;
 pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
 pub(crate) use house::{FLOOR, bays, wing_clears, wing_room};

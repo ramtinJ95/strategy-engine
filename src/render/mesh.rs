@@ -785,13 +785,17 @@ impl<'a> Mesh<'a> {
         mut self,
         roads: impl Iterator<Item = &'r [DVec2]>,
         paths: impl Iterator<Item = &'r [DVec2]>,
-        elevation: impl Fn(DVec2) -> f32,
+        fitted: impl Iterator<Item = [Vec3; 3]>,
     ) -> Self {
         for road in roads {
-            self.ribbon(road, ROAD_RADIUS as f32, elevation(road[0]) + 0.02, ROAD);
+            self.ribbon(road, ROAD_RADIUS as f32, 0.02, ROAD);
         }
         for path in paths {
-            self.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);
+            self.ribbon(path, PATH_RADIUS as f32, 0.012, PATH);
+        }
+        for face in fitted {
+            let indices = face.map(|p| self.vertex(p + Vec3::Y * 0.012, PATH));
+            self.indices.extend(indices);
         }
         self
     }

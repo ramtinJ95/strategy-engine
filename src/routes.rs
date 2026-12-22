@@ -424,7 +424,7 @@ impl Bounds {
             .map(move |(a, b)| Bounds::segment(a, b).expanded(clearance))
     }
 
-    fn corners(&self) -> [DVec2; 4] {
+    pub(crate) fn corners(&self) -> [DVec2; 4] {
         [
             self.min,
             DVec2::new(self.max.x, self.min.y),
@@ -712,6 +712,16 @@ pub(super) fn connect_where<'a>(
     generated: &[Road],
     affected: impl Fn(&str) -> bool,
 ) -> BTreeMap<&'a str, Option<Road>> {
+    connect_with_landing(world, generated, affected, 0.)
+}
+
+/// The body must be clear of the last riser before a turn.
+pub(crate) fn connect_with_landing<'a>(
+    world: &'a World,
+    generated: &[Road],
+    affected: impl Fn(&str) -> bool,
+    straight: f64,
+) -> BTreeMap<&'a str, Option<Road>> {
     let mut paths = BTreeMap::new();
     for level in world.approach_levels() {
         let portals = portals(world, level);
@@ -735,9 +745,12 @@ pub(super) fn connect_where<'a>(
                     if !affected(id) {
                         return None;
                     }
-                    let path = if site.disconnected {
+                    let landing = door + (start - door).normalize() * straight;
+                    let extend = straight > door.distance(start);
+                    let path = if site.disconnected || (extend && graph.blocked(start, landing)) {
                         None
                     } else {
+                        let start = if extend { landing } else { start };
                         route(start).map(|(_, mut points)| {
                             // A diagonal last turn can clip the outer tip of an open
                             // door. Reserve a straight approach for its swing, but
@@ -746,7 +759,8 @@ pub(super) fn connect_where<'a>(
                             if let Some(&next) = points.get(1) {
                                 let forward = (start - door).normalize();
                                 let landing = door + forward * DOOR_LANDING;
-                                if forward.perp_dot(next - start).abs() > 1e-8
+                                if straight < DOOR_LANDING
+                                    && forward.perp_dot(next - start).abs() > 1e-8
                                     && forward.dot(next - landing) >= 0.
                                     && !graph.blocked(start, landing)
                                     && !graph.blocked(landing, next)
@@ -1284,7 +1298,13 @@ impl Visibility {
         }
         // A door approach keeps off decks: it meets a road where the road
         // is on the ground, never on a deck's side or under it.
-        let decks = world.relief.iter().flat_map(|f| f.decks.iter());
+        let decks = world
+            .relief
+            .as_ref()
+            .map(|f| &f.decks)
+            .or(world.streamed_decks.as_ref())
+            .into_iter()
+            .flat_map(|ds| ds.iter());
         let mut slabs = Vec::new();
         for deck in decks.filter(|_| level == GROUND) {
             slabs.push(Slab::new(deck, clearance));

@@ -23,6 +23,7 @@ pub enum Pointer {
     Release,
     RightClick,
     ShiftClick,
+    DoubleClick,
 }
 
 /// Delivery milestones, observed after ordinary display frames, never by
@@ -152,7 +153,7 @@ pub enum Action {
         /// One brush stroke on the draft, as the panel's Paint button.
         paint: Option<crate::Stroke>,
     },
-    /// A key press and release (e.g. P, N, L, F4 or Home).
+    /// A key press and release (e.g. P, N, L, F4, Home or Ctrl+Z).
     /// Hold for up to 1200 frames for continuous input like WASD or Q/E.
     Key {
         key: String,
@@ -783,7 +784,12 @@ impl Driver {
                 ])?;
             }
             Action::Key { key, hold } => {
-                let key = Key::from_name(&key).ok_or_else(|| format!("unknown key: {key}"))?;
+                let (name, modifiers) = key
+                    .strip_prefix("Ctrl+")
+                    .map_or((key.as_str(), Modifiers::NONE), |name| {
+                        (name, Modifiers::CTRL)
+                    });
+                let key = Key::from_name(name).ok_or_else(|| format!("unknown key: {key}"))?;
                 if hold > 1200 {
                     return Err("hold requires 0..1200 frames".into());
                 }
@@ -792,11 +798,11 @@ impl Driver {
                     physical_key: Some(key),
                     pressed,
                     repeat: false,
-                    modifiers: Modifiers::NONE,
+                    modifiers,
                 };
-                self.paint(vec![event(true)])?;
+                self.paint(vec![Event::ModifiersChanged(modifiers), event(true)])?;
                 self.advance(hold)?;
-                self.input(vec![event(false)])?;
+                self.input(vec![event(false), Event::ModifiersChanged(Modifiers::NONE)])?;
             }
             Action::Advance { frames } => {
                 if !(1..=1200).contains(&frames) {
@@ -937,6 +943,10 @@ impl Driver {
         let moved = Event::PointerMoved(at);
         match action {
             Pointer::Click => self.drag(at, at),
+            Pointer::DoubleClick => {
+                self.drag(at, at)?;
+                self.drag(at, at)
+            }
             Pointer::Hover => self.paint(vec![moved]),
             Pointer::Press => self.paint(vec![moved, button(PointerButton::Primary, true)]),
             Pointer::Release => self.input(vec![moved, button(PointerButton::Primary, false)]),

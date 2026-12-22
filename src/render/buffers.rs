@@ -1022,6 +1022,7 @@ impl Renderer {
         &self,
         roads: &[crate::Road],
         paths: &[Vec<DVec2>],
+        fitted: impl Iterator<Item = [glam::Vec3; 3]>,
         wet_side: Option<u16>,
     ) -> Result<Vec<Page>, String> {
         let graded = roads
@@ -1030,7 +1031,7 @@ impl Renderer {
             .map(|r| &r[..]);
         Ok(vec![
             self.page(Mesh::datum(wet_side))?,
-            self.page(Mesh::default().ribbons_at(graded, paths.iter().map(Vec::as_slice), |_| 0.))?,
+            self.page(Mesh::default().ribbons_at(graded, paths.iter().map(Vec::as_slice), fitted))?,
         ])
     }
 
