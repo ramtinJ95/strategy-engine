@@ -1287,3 +1287,36 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
         assert_eq!(live.roads.closed_road, None);
     }
 }
+
+#[test]
+fn generated_wings_keep_their_doors_and_stream_like_resident() {
+    let pkg = Package::with(RIVER, |recipe| {
+        recipe.homes = 4;
+        recipe.wings = 2;
+    });
+    let winged = pkg.resident().world;
+    let plain = Package::with(RIVER, |recipe| recipe.homes = 4)
+        .resident()
+        .world;
+    let grown: Vec<_> = (winged.sites.iter())
+        .filter(|(_, s)| s.construction.is_some_and(|c| !c.wings.is_empty()))
+        .collect();
+    assert_eq!(grown.len(), 2);
+    let mut s = pkg.stream();
+    for (id, site) in grown {
+        // The body is the plot the recipe placed, so the door is too.
+        let before = &plain.sites[id];
+        assert_eq!(site.entrance(), before.entrance());
+        assert_eq!(site.body().center, before.center);
+        // Rain falls on the wing's roof in the package as at home.
+        let out = (site.center - before.center).normalize();
+        let crate::kit::Wing::Joined { offset, .. } = site.construction.unwrap().wings[0];
+        let along = glam::DVec2::new(out.y, -out.x) * f64::from(offset);
+        let [x, z] = (site.center + out * (site.size.dot(out.abs()) * 0.5 - 1.) + along).to_array();
+        let hits = sweep(&mut s, &winged, [x, 32., z], [x, -8., z], [0.05; 3]);
+        assert_eq!(
+            (hits[0].hit.site.as_str(), hits[0].hit.part),
+            (id.as_str(), crate::Part::Roof)
+        );
+    }
+}

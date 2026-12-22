@@ -327,14 +327,17 @@ impl Camera {
         // The target follows the terrain, between floor and 14 m. Bound each
         // horizontal axis at the receiver, then at its highest possible
         // caster. The displacement is linear in receiver height, so check
-        // the extremes. Add 3 m for a plot straddling a region boundary.
+        // the extremes. Add half the largest baked plot and its eaves for
+        // a plot straddling a region boundary.
         debug_assert!(sun.y > 0. && sun.is_finite());
         let tilt = self.tilt.unwrap().to_radians();
         let footprint = (self.span * 0.5).hypot(self.half_height() / tilt.sin());
         let view = tilt.tan().recip();
         let cast = Vec2::new(sun.x, sun.z) * ((top - floor) / sun.y);
-        let side =
-            |c: f32| footprint + ((top - floor) * view).max((14. - floor) * view + c.max(0.)) + 3.;
+        let straddle = crate::MAX_BAKED_PARCEL as f32 * 0.5 + 0.5;
+        let side = |c: f32| {
+            footprint + ((top - floor) * view).max((14. - floor) * view + c.max(0.)) + straddle
+        };
         [
             Vec2::new(side(-cast.x), side(-cast.y)),
             Vec2::new(side(cast.x), side(cast.y)),
