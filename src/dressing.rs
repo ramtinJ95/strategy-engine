@@ -320,11 +320,9 @@ fn floor(world: &crate::World, site: &PlacedSite) -> Option<f32> {
 /// it: its archetype, its seed and the low parts it builds outside its
 /// walls. A cache keyed on this and the plots re-dresses exactly when
 /// the yard could move, and not on a tree edit or a repaint.
-pub(crate) fn yard_key(
-    world: &crate::World,
-    id: &str,
-    site: &PlacedSite,
-) -> Option<(Archetype, u32, Vec<(Bounds, f64)>)> {
+pub(crate) type YardKey = (Archetype, u32, Vec<(Bounds, f64)>);
+
+pub(crate) fn yard_key(world: &crate::World, id: &str, site: &PlacedSite) -> Option<YardKey> {
     site.door?;
     let floor = floor(world, site)?;
     let archetype = site.construction.map_or(Archetype::House, |c| c.archetype);
@@ -481,5 +479,31 @@ mod tests {
         });
         assert!(keys[0].is_some());
         assert_eq!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn short_props_stand_under_eaves_they_clear() {
+        // A tall house's joined side wing hangs its eaves 2.2 m up, over
+        // the strip a barrel would stand on: the barrel stays, and no prop
+        // reaches up into anything it stands under.
+        let house = r#"{"center":[0,0],"size":[10,4],"door":"north","wall_height":5.16,"roof_rise":3,"construction":{"archetype":"house","roof":"gable","front_bay":"window","side_bay":"window","plaster":"lime","tile":"clay","wings":[{"plan":"joined","side":"left","offset":0.5,"width":3,"depth":3}]}}"#;
+        let map = format!(r#"{{"op":"map","plan":{{"sites":{{"supply":{house}}}}}}}"#);
+        let session = run(&map);
+        let world = &session.world;
+        let site = &world.sites["supply"];
+        let floor = floor(world, site).unwrap();
+        let parts = low_parts(site, floor);
+        let props = resident(&world.snapshot());
+        let mut sheltered = 0;
+        for p in &props {
+            let top = f64::from(p.center.y + p.half.y - floor);
+            for (part, low) in &parts {
+                if part.overlaps(footprint(p)) {
+                    assert!(*low >= top, "{:?} reaches into a part {low} m up", p.part);
+                    sheltered += 1;
+                }
+            }
+        }
+        assert!(sheltered > 0, "no prop stands under the wing's eaves");
     }
 }
