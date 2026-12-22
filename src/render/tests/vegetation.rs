@@ -175,7 +175,7 @@ fn shared_tree_budget() {
         assert_eq!(actual.last_static.uploaded, full);
         assert_eq!(actual.last_static.camera, full - savings - camera_saved);
         assert_eq!(actual.last_static.shadow, full - savings - shadow_saved);
-        assert_eq!(actual.dynamic_upload_bytes, 160);
+        assert_eq!(actual.dynamic_upload_bytes, 192);
         assert_eq!(actual.bind_group_sets, 4);
         assert_eq!(actual.scene_index_bytes, 24);
         // Permit rounding in vertex deformation, not a missing species,

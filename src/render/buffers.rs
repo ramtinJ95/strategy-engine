@@ -682,7 +682,8 @@ fn daylight_emission_uses_the_low_byte_on_a_moving_quad() {
     let lit = draw(131, 0);
     assert!(lit[red] > 180);
     assert!(lit == draw(131, 4), "moving bit suppressed emission");
-    assert_eq!(draw(0, 4)[red], 0, "moving bit alone emitted");
+    // Night mist lifts even a black quad, so compare with the still one.
+    assert!(draw(0, 4) == draw(0, 0), "moving bit alone emitted");
 }
 
 impl super::Emission {

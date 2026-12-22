@@ -12,7 +12,11 @@ mod trees;
 mod visibility;
 mod wear;
 
-use crate::{Part, World, environment::Light, kit::vehicles::VEHICLES};
+use crate::{
+    Part, World,
+    environment::{Air, Light},
+    kit::vehicles::VEHICLES,
+};
 pub use atlas::{AtlasStats, finish_code};
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(any(feature = "viewer", test))]
@@ -45,8 +49,8 @@ fn submitted_bytes(n: usize) {
 
 // Mirrored by Projection, clip() and lighting() in settlement.wgsl.
 // Orthographic W is always one. Its redundant row carries RGB and one
-// direction component; the 160-byte frame upload adds only the clock
-// and the exposure.
+// direction component; the 192-byte frame upload adds the clock, the
+// exposure and the air.
 // Revisit before using perspective or cascades. CPU culling stays unpacked.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -76,9 +80,24 @@ struct SceneUniform {
     seconds: f32,
     exposure: f32,
     padding: [f32; 2],
+    /// Lowest ground, mist height, mist and haze extinction per metre.
+    air: [f32; 4],
+    /// Linear light the air scatters toward the eye, then the clip depth
+    /// of the camera target, behind which haze starts.
+    scatter: [f32; 4],
 }
 
 impl SceneUniform {
+    /// Haze and mist for this view. The camera is orthographic, so every
+    /// pixel looks the same way and shares one scattered colour. The
+    /// background stays black: terrain fills the view at every zoom.
+    fn breathe(&mut self, sun: Light, air: Air, camera: Camera, floor: f32, view: glam::Mat4) {
+        let scatter = sun.scatter(-camera.direction());
+        let target = view.project_point3(camera.center()).z;
+        self.air = [floor, air.mist_height, air.mist * sun.mist(), air.haze];
+        self.scatter = scatter.extend(target).to_array();
+    }
+
     fn pack([view, light]: [glam::Mat4; 2], sun: Light, limb_scale: f32, origin: [f32; 2]) -> Self {
         Self {
             view: Projection::pack(view, sun.ambient, sun.direction.x),
@@ -89,6 +108,8 @@ impl SceneUniform {
             seconds: 0.,
             exposure: sun.exposure(),
             padding: [0.; 2],
+            air: [0.; 4],
+            scatter: [0.; 4],
         }
     }
 }
@@ -974,10 +995,12 @@ impl Renderer {
         };
         let [view, light] = local.matrices(geometry.height_bounds(), frame.light.direction);
         let pixel = camera.span / target.output.width() as f32;
-        let data = SceneUniform {
+        let mut data = SceneUniform {
             seconds: frame.seconds,
             ..SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin)
         };
+        let floor = geometry.height_bounds()[0];
+        data.breathe(frame.light, Air::VALLEY, local, floor, view);
         // Visibility bounds are still in absolute world space.
         let shift = glam::Mat4::from_translation(glam::Vec3::new(-origin[0], 0., -origin[1]));
         let [view, light] = [view * shift, light * shift];
