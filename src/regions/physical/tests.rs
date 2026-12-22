@@ -229,8 +229,9 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
         // 65648 + 24 × 15 + 88 × 8 = 66712.
         // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
         // A wing slot adds 16 bytes per model; 66832 + 16 × 15 = 67072.
-        // Each lattice keeps an 8-byte stamp; 67072 + 8 × 2 = 67088.
-        (2, 32, 67_088)
+        // Room for three wings adds 32 more; 67072 + 32 × 15 = 67552.
+        // Each lattice keeps an 8-byte stamp; 67552 + 8 × 2 = 67568.
+        (2, 32, 67_568)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -924,8 +925,9 @@ fn revisits_pin_cache_and_work() {
         // 64134 + 24 × 10 + 88 × 8 = 65078.
         // A tower top adds 8 bytes per site; 65078 + 8 × 10 = 65158.
         // A wing slot adds 16 bytes per model; 65158 + 16 × 10 = 65318.
-        // Each lattice keeps an 8-byte stamp; 65318 + 8 × 2 = 65334.
-        (12, 65_334, 527_216)
+        // Room for three wings adds 32 more; 65318 + 32 × 10 = 65638.
+        // Each lattice keeps an 8-byte stamp; 65638 + 8 × 2 = 65654.
+        (12, 65_654, 527_216)
     );
 }
 

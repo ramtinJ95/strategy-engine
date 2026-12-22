@@ -494,12 +494,15 @@ impl Site {
         Some(apron(self.entrance()?))
     }
 
+    // The door stands in the middle of the body's front wall, which a
+    // side wing moves along the parcel's front.
     fn door_on(&self, b: Bounds) -> Option<DVec2> {
+        let mid = self.body().center;
         Some(match self.door? {
-            Side::North => DVec2::new(self.center.x, b.min.y),
-            Side::East => DVec2::new(b.max.x, self.center.y),
-            Side::South => DVec2::new(self.center.x, b.max.y),
-            Side::West => DVec2::new(b.min.x, self.center.y),
+            Side::North => DVec2::new(mid.x, b.min.y),
+            Side::East => DVec2::new(b.max.x, mid.y),
+            Side::South => DVec2::new(mid.x, b.max.y),
+            Side::West => DVec2::new(b.min.x, mid.y),
         })
     }
 }

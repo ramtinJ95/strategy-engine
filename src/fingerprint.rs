@@ -450,7 +450,7 @@ impl Canonical for crate::Barrier {
         tag.feed(out);
     }
 }
-// A plan without a wing keeps its earlier digest.
+// A plan without wings keeps its earlier digest.
 impl Canonical for Construction {
     fn feed(&self, out: &mut Section) {
         let Self {
@@ -462,7 +462,7 @@ impl Canonical for Construction {
             side_bay,
             plaster,
             tile,
-            wing,
+            wings,
         } = self;
         archetype.feed(out);
         roof.feed(out);
@@ -472,7 +472,7 @@ impl Canonical for Construction {
         side_bay.feed(out);
         plaster.feed(out);
         tile.feed(out);
-        if let Some(wing) = wing {
+        for wing in wings.iter() {
             wing.feed(out);
         }
     }
@@ -481,11 +481,12 @@ impl Canonical for Construction {
 impl Canonical for crate::kit::Wing {
     fn feed(&self, out: &mut Section) {
         let crate::kit::Wing::Joined {
+            side,
             offset,
             width,
             depth,
         } = *self;
-        [7u8, 0].feed(out);
+        [7u8, 0, side as u8].feed(out);
         [offset, width, depth].feed(out);
     }
 }
