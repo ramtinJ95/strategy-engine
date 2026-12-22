@@ -83,6 +83,11 @@ impl Placed {
         self.axle[..3] != [0.; 3]
     }
 
+    /// Whether its pose changes with the clock: a rotor that turns now.
+    pub(super) fn moves(&self) -> bool {
+        self.spin[3] != 0.
+    }
+
     /// The angle shown at a presentation time, in [0, TAU).
     pub(super) fn angle(&self, seconds: f32) -> f32 {
         (self.spin[3] * seconds + self.axle[3]).rem_euclid(TAU)
