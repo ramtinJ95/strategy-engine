@@ -1680,6 +1680,11 @@ fn links_and_roads_change_alone_and_an_unpinned_street_bends_round_a_house() {
     .unwrap();
     let before = street(&stream);
     let doors = ["plot6", "plot9", "plot10"].map(|id| door(&stream, id));
+    // Off centre, the only way round doubles back on itself.
+    let hairpin =
+        json!({"op":"place_site","id":"site1","role":"house","center":[136,0.5],"door":"west"});
+    let preview = run(&mut stream, json!({"op":"preview_site","edit":hairpin})).unwrap();
+    assert!(!preview["refusal"].is_null() && run(&mut stream, hairpin).is_err());
     let preview = run(&mut stream, json!({"op":"preview_site","edit":house})).unwrap();
     assert!(preview["refusal"].is_null() && !preview["bent"]["pass"].is_null());
     assert_eq!(street(&stream), before, "a preview publishes nothing");
@@ -1695,4 +1700,35 @@ fn links_and_roads_change_alone_and_an_unpinned_street_bends_round_a_house() {
     run(&mut stream, json!({"op":"undo_layout"})).unwrap();
     assert_eq!(street(&stream), before);
     assert_eq!(door(&stream, "plot9"), doors[1]);
+}
+
+#[test]
+fn undoing_the_road_a_crew_jammed_on_lets_its_delivery_finish() {
+    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut stream = package.stream();
+    let mut run = |op: serde_json::Value| {
+        let reply = stream.execute(serde_json::from_value(op).unwrap());
+        serde_json::to_value(reply.unwrap()).unwrap()
+    };
+    for id in ["plot7", "plot9", "plot11"] {
+        run(json!({"op":"vacate_site","id":id}));
+    }
+    run(json!({"op":"road","id":"yard","points":[[125,11],[125,-4]]}));
+    run(json!({"op":"road","id":"lane","points":[[136,11],[125,11]]}));
+    run(json!({"op":"place_site","id":"site1","role":"house","center":[130,-4],"door":"west"}));
+    // Shorter than the lane, but it doubles back on itself.
+    run(json!({"op":"road","id":"back",
+        "points":[[136,5],[131,5],[130.4,2],[129.8,5],[125,5]]}));
+    run(
+        json!({"op":"supply","plan":{"crews":[{"home":"plot10","count":4}],
+        "stock":[{"site":"plot10","good":"grain","units":4}],
+        "requests":[{"from":"plot10","to":"site1","good":"grain","units":4}]}}),
+    );
+    let jam = run(json!({"op":"step","ticks":1200}));
+    assert_eq!(jam["status"], "stalled");
+    run(json!({"op":"undo_layout"}));
+    run(json!({"op":"step","ticks":3600}));
+    let end = run(json!({"op":"census"}));
+    assert_eq!(end["status"], "complete");
+    assert_eq!(end["supply"]["delivered"], 4);
 }
