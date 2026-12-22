@@ -193,6 +193,8 @@ pub struct RefittedSite {
     pub size: [f64; 2],
     pub shell: crate::Archetype,
     pub production_changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dry: Option<String>,
 }
 
 /// Only edits that fit a building can be staged. The embedded operation
@@ -475,10 +477,13 @@ pub enum Reply<'a> {
     Resident(traffic::Resident<'a>),
     LaneDistance(traffic::LaneDistance),
     Applied,
+    /// `dry` says why a wheel stands without the race its kit cuts.
     SitePlaced {
         id: String,
         role: crate::Archetype,
         center: [f64; 2],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dry: Option<String>,
     },
     SiteVacated {
         id: String,
@@ -489,6 +494,8 @@ pub enum Reply<'a> {
     SiteMoved {
         id: String,
         center: [f64; 2],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dry: Option<String>,
     },
     Road(crate::RoadClosure),
     RoadClosure(crate::RoadClosure),
@@ -967,6 +974,7 @@ impl Cache {
                 prepared,
                 id,
                 change,
+                dry,
             } => {
                 use physical::SiteChange;
                 let (key, reply) = match change {
@@ -983,11 +991,17 @@ impl Cache {
                     }
                     SiteChange::Place(role, center) => (
                         navigation.paths[&id].owner,
-                        Reply::SitePlaced { id, role, center },
+                        Reply::SitePlaced {
+                            id,
+                            role,
+                            center,
+                            dry,
+                        },
                     ),
-                    SiteChange::Move(center) => {
-                        (navigation.paths[&id].owner, Reply::SiteMoved { id, center })
-                    }
+                    SiteChange::Move(center) => (
+                        navigation.paths[&id].owner,
+                        Reply::SiteMoved { id, center, dry },
+                    ),
                     SiteChange::Refit { door, size, shell } => (
                         navigation.paths[&id].owner,
                         Reply::SiteRefitted(RefittedSite {
@@ -996,6 +1010,7 @@ impl Cache {
                             size,
                             shell,
                             production_changed: false,
+                            dry,
                         }),
                     ),
                 };

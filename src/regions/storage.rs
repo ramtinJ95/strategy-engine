@@ -393,7 +393,7 @@ fn write_package(
             CREATE INDEX owners ON sites(x,z);
             CREATE TABLE saves(id TEXT PRIMARY KEY REFERENCES sites(id), change TEXT NOT NULL);
             CREATE TABLE openings(id TEXT PRIMARY KEY REFERENCES sites(id));
-            CREATE TABLE races(id TEXT PRIMARY KEY REFERENCES sites(id));
+            CREATE TABLE races(id TEXT PRIMARY KEY REFERENCES sites(id), rotor TEXT NOT NULL);
             CREATE TABLE clock(revision INTEGER NOT NULL);
             INSERT INTO clock VALUES(0);",
         )?;
@@ -473,7 +473,10 @@ fn write_package(
             })
             .collect();
         for id in races {
-            tx.execute("INSERT INTO races VALUES(?)", [id])?;
+            // The kit's wheel and race the bed was dug for.
+            let rotor = crate::fingerprint::Section::rotor(&world.sites[id].plan)
+                .ok_or("a race without a wheel")?;
+            tx.execute("INSERT INTO races VALUES(?,?)", [id, &rotor])?;
         }
         if !recipe.walls.is_empty()
             && tx
@@ -540,13 +543,7 @@ impl Store {
             [],
             |row| row.get::<_, i64>(0).map(|n| n == 1),
         )?;
-        let races = if db.table_exists(None, "races")? {
-            db.prepare("SELECT id FROM races")?
-                .query_map([], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?
-        } else {
-            Default::default()
-        };
+        let races = races(&db)?;
         if !openings && !recipe.walls.is_empty() {
             return Err("this package predates baked openings; bake the recipe again".into());
         }
@@ -824,6 +821,23 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether `site`'s wheel runs without the race its kit cuts. The
+    /// streamed ground stays as baked: only a race dug for this wheel,
+    /// where it stands, carries the river under it.
+    pub fn stands_dry(&self, races: &BTreeSet<String>, id: &str, site: &Site) -> Result<bool> {
+        if !site.rotor().is_some_and(|(rotor, _)| rotor.race.is_some()) {
+            return Ok(false);
+        }
+        if !races.contains(id) {
+            return Ok(true);
+        }
+        let sql = "SELECT plan FROM sites WHERE id=?";
+        let text: String = self.db.query_one(sql, [id], |row| row.get(0))?;
+        let baked = baked_plan(&text)?;
+        let rotor = crate::fingerprint::Section::rotor;
+        Ok(baked.center != site.center || rotor(&baked) != rotor(site))
+    }
+
     pub fn has_site(&self, id: &str) -> Result<bool> {
         Ok(self.plots.contains_key(id)
             || self
@@ -954,6 +968,32 @@ impl Store {
         tx.commit()?;
         Ok((revision, touched))
     }
+}
+
+/// The races a package dug. A race dug for other wheel or race parameters
+/// than today's kit gives is refused, like any other identity change.
+fn races(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
+    if !db.table_exists(None, "races")? {
+        return Ok(Default::default());
+    }
+    if !db.column_exists(None, "races", "rotor")? {
+        return Err("this package predates baked rotor parameters; bake the recipe again".into());
+    }
+    let mut query = db.prepare("SELECT races.id, rotor, plan FROM races JOIN sites USING(id)")?;
+    let mut rows = query.query([])?;
+    let mut races = std::collections::BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let today = crate::fingerprint::Section::rotor(&baked_plan(row.get_ref(2)?.as_str()?)?);
+        if today.as_deref() != Some(row.get_ref(1)?.as_str()?) {
+            return Err(format!(
+                "the race of {id} was dug for other wheel parameters; bake the recipe again"
+            )
+            .into());
+        }
+        races.insert(id);
+    }
+    Ok(races)
 }
 
 pub(super) fn baked_plan(text: &str) -> Result<Site> {

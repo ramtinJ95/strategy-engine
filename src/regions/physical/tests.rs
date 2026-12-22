@@ -125,6 +125,17 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
     };
     assert!(stream.execute(refit(6.)).is_err());
     stream.execute(refit(4.)).unwrap();
+    // The streamed ground stays as baked: a wheel given no race says so.
+    let wheel = Action::RefitSite(crate::regions::RefitSite {
+        id: "new_bakery".into(),
+        size: None,
+        door: None,
+        role: Some(crate::Archetype::Watermill),
+    });
+    let Ok(Reply::SiteRefitted(fit)) = stream.execute(wheel) else {
+        panic!("refit refused")
+    };
+    assert!(fit.dry.is_some_and(|why| why.contains("no race is dug")));
     for (length, accepted) in [(12., false), (6., true)] {
         let road = json!({"op":"road","id":"spur","points":[center, center + across * length]});
         assert_eq!(

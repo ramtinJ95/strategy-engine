@@ -36,6 +36,8 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         id: String,
         change: SiteChange,
+        /// Why the site's wheel runs without the race its kit cuts, if so.
+        dry: Option<String>,
     },
     Edit {
         navigation: Arc<Navigation>,
@@ -421,11 +423,29 @@ fn prepare_layout(
             t.check_retained_paths(site)?;
         }
     }
+    // The streamed ground stays as baked: say so when a wheel loses its race.
+    let dry = match &plot {
+        Plot::Edited(site) | Plot::Placed(site)
+            if store
+                .stands_dry(&header.races, &id, site)
+                .map_err(|e| e.to_string())? =>
+        {
+            Some(format!(
+                "streamed ground stays as baked, so no race is dug for {id}: its wheel \
+                 turns only where the river already runs under it; bake the recipe \
+                 with it to dig one"
+            ))
+        }
+        _ => None,
+    };
     // Only the storage owner can observe this candidate. Compile every
     // profile against it, then publish once or restore the previous plot.
     let old = store.plots.insert(id.clone(), plot);
     sim.pages.retain(|p| p.key != key);
     let mut result = prepare_edit(stage, action, prepared, sim, store);
+    if let Ok(Update::Site { dry: note, .. }) = &mut result {
+        *note = dry;
+    }
     if let Ok(Update::Edit {
         report, gate_owner, ..
     }) = &mut result
@@ -664,6 +684,7 @@ fn prepare_edit(
             prepared,
             id: report.id,
             change,
+            dry: None,
         });
     }
     if added && report.stranded.is_empty() {

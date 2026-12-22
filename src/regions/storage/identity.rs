@@ -294,12 +294,13 @@ impl Bake {
             }
         }
         // Dug races; packages without them keep their identity.
-        let races = table_rows(db, "races", "SELECT id, '' FROM races")?;
+        let races = table_rows(db, "races", "SELECT id, rotor FROM races")?;
         if !races.is_empty() {
-            "races.v1".feed(&mut sites);
+            "races.v2".feed(&mut sites);
             races.len().feed(&mut sites);
-            for (id, _) in &races {
+            for (id, rotor) in &races {
                 id.as_str().feed(&mut sites);
+                rotor.as_str().feed(&mut sites);
             }
         }
 
@@ -455,5 +456,11 @@ mod tests {
         let verified = super::verify(&dir, &layout, None).map(|(id, _)| id);
         std::fs::remove_dir_all(&dir).unwrap();
         verified.unwrap().check(&baked).unwrap();
+
+        // A race dug for other wheel or race parameters than today's kit
+        // is refused when read, never streamed on the old bed.
+        let sql = "UPDATE races SET rotor='other kit'";
+        assert!(store.db.execute(sql, []).unwrap() > 0);
+        assert!(Store::read(store.db).is_err());
     }
 }

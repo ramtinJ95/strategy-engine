@@ -298,7 +298,7 @@ impl Live {
                 self.roads.last_refit = Some(fit);
                 true
             }
-            Reply::SiteMoved { id, center } => {
+            Reply::SiteMoved { id, center, .. } => {
                 self.roads.last_move = Some(SiteLocation { id, center });
                 self.roads.vacancy = None;
                 true
@@ -308,7 +308,9 @@ impl Live {
                 self.entrances_changed = true;
                 true
             }
-            Reply::SitePlaced { id, center, role } => {
+            Reply::SitePlaced {
+                id, center, role, ..
+            } => {
                 self.roads.last_place = Some(Placement { id, center, role });
                 self.roads.vacancy = None;
                 self.entrances_changed = true;
