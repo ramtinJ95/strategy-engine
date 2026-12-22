@@ -653,8 +653,12 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
 
     // A walker on the road rides the deck: over the channel it stays at
     // least the kit's freeboard and deck thickness (0.6 + 0.35 m) above
-    // the water, which still flows beneath.
-    let trip = send(&mut s, walk(line.clone()));
+    // the water, which still flows beneath. Its legs split where junctions
+    // would (on the dry approach and over the channel) chain across.
+    let trip = send(
+        &mut s,
+        walk(json!([[135, -42], [135, -49], [135, -55], [135, -64]])),
+    );
     let start = send(&mut s, json!({"op":"water","at":[135,-42]}));
     let water = send(&mut s, json!({"op":"water","at":[135,-54]}));
     assert!(water["discharge_lps"].as_f64().unwrap() > 1000.);
@@ -670,7 +674,14 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
         !over.is_empty() && over.iter().all(|y| *y >= surface + 0.95 - 1e-9),
         "{over:?}"
     );
-    let done = send(&mut s, json!({"op":"step","ticks":900}));
+    // Its feet stand on the deck it rides, not on the river bed.
+    send(&mut s, json!({"op":"step","ticks":360}));
+    let pose = send(&mut s, json!({"op":"pose","id":0}));
+    for foot in ["left", "right"] {
+        let y = pose[foot]["position"][1].as_f64().unwrap();
+        assert!(y >= surface + 0.95 - 1e-9, "{pose}");
+    }
+    let done = send(&mut s, json!({"op":"step","ticks":540}));
     assert_eq!(done["status"], "arrived", "{done}");
 
     // The same water refuses a walker under the deck or beside it, and a
@@ -681,6 +692,10 @@ fn a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it() 
     ] {
         assert!(reject(&mut s, walk(path)).contains("crosses water"));
     }
+    // Over the dry approach the deck stands half a metre off the ground: a leg
+    // from beside cannot step onto it.
+    let side = walk(json!([[133, -50], [135, -50], [135, -64]]));
+    assert!(reject(&mut s, side).contains("off its top"));
     for center in [[135., -47.5], [135., -53.]] {
         let store = json!({"op":"site","id":"store","center":center,"size":[2,2],"door":"south"});
         assert!(reject(&mut s, store).contains("road"));

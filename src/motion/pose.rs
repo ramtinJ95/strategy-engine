@@ -144,9 +144,19 @@ impl Footing for World {
                 self.spans.get(name)?.flight()
             })
             .or_else(|| self.terrace.map(crate::Terrace::flight));
-        if !flight.is_some_and(|f| f.seat_foot(p, inset)) {
-            let level = trip.level_at(next, *p).unwrap_or(GROUND);
-            p.y = self.road_height(p.xz(), level);
+        if flight.is_some_and(|f| f.seat_foot(p, inset)) {
+            return;
         }
+        let level = trip.level_at(next, *p).unwrap_or(GROUND);
+        // A foot on a deck stands on the deck the body rides, by the same
+        // rule that carries the body's leg.
+        let deck = (level == GROUND && next > 0)
+            .then_some(self.relief.as_ref())
+            .flatten()
+            .and_then(|field| {
+                let [a, b] = [next - 1, next].map(|i| trip.points[i].xz());
+                field.ride_height(a, b, trip.size.xz(), p.xz())
+            });
+        p.y = deck.unwrap_or_else(|| self.road_height(p.xz(), level));
     }
 }

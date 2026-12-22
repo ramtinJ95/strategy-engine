@@ -182,11 +182,22 @@ impl Deck {
         inner.into_iter()
     }
 
+    /// The station of `p` when it stands on the deck's footprint, strictly
+    /// between its ends.
+    pub(crate) fn station(&self, p: DVec2) -> Option<f64> {
+        let along = (self.b - self.a) / self.len();
+        let s = (p - self.a).dot(along);
+        let inside = s > 1e-9 && s < self.len() - 1e-9;
+        (inside && (p - self.a).dot(along.perp()).abs() <= self.half + 1e-9).then_some(s)
+    }
+
     /// Where a leg from `a` to `b` whose body reaches `half_body` to each
     /// side rides this deck, as leg parameters and deck stations at entry
-    /// and exit. A leg rides only if it crosses both ends of the deck within
-    /// its width where the ground meets the deck's top: a leg under or
-    /// beside the deck never does, in either direction.
+    /// and exit. A leg rides the part of it that lies on the deck, within
+    /// the deck's width, and comes on or off only at a leg end on the deck
+    /// (a junction there chains it to the next leg) or across a deck end
+    /// where the ground meets the deck's top. A leg from under or beside the
+    /// deck crosses its side, so it never rides.
     pub(crate) fn carries(
         &self,
         field: &Field,
@@ -196,32 +207,38 @@ impl Deck {
     ) -> Option<[(f64, f64); 2]> {
         let length = self.len();
         let along = (self.b - self.a) / length;
-        let across = along.perp();
         let s = |p: DVec2| (p - self.a).dot(along);
-        let l = |p: DVec2| (p - self.a).dot(across);
+        let l = |p: DVec2| (p - self.a).dot(along.perp());
         let (sa, sb) = (s(a), s(b));
-        let (enter, leave) = if sa <= 1e-9 && sb >= length - 1e-9 {
-            (0., length)
-        } else if sb <= 1e-9 && sa >= length - 1e-9 {
-            (length, 0.)
+        // The part of the leg between the deck's two end lines.
+        let [t0, t1] = if (sb - sa).abs() < 1e-12 {
+            if sa < 0. || sa > length {
+                return None;
+            }
+            [0., 1.]
         } else {
-            return None;
+            let [u, v] = [0., length].map(|e| (e - sa) / (sb - sa));
+            [u.min(v).max(0.), u.max(v).min(1.)]
         };
-        let t = |station: f64| (station - sa) / (sb - sa);
+        if (t1 - t0) * a.distance(b) < 1e-6 {
+            return None;
+        }
         let room = self.half - half_body + 1e-9;
-        let at = |station: f64| a.lerp(b, t(station));
-        let ends = [enter, leave];
-        if ends.iter().any(|&e| l(at(e)).abs() > room) {
-            return None;
-        }
         let step = self.kit().landing_step;
-        if ends
-            .iter()
-            .any(|&e| (field.height(at(e)) - self.top(e)).abs() > step)
-        {
-            return None;
+        let ends = [t0, t1].map(|t| {
+            let p = a.lerp(b, t);
+            (t, s(p).clamp(0., length), p)
+        });
+        for &(_, station, p) in &ends {
+            if l(p).abs() > room {
+                return None;
+            }
+            let on_end = station <= 1e-9 || station >= length - 1e-9;
+            if on_end && (field.height(p) - self.top(station)).abs() > step {
+                return None;
+            }
         }
-        Some(ends.map(|e| (t(e), e)))
+        Some(ends.map(|(t, station, _)| (t, station)))
     }
 
     /// The deck's top along its centre line, one point per sample.
@@ -241,14 +258,16 @@ impl Deck {
         [(t0, s0), (t1, s1)]: [(f64, f64); 2],
         lift: f64,
     ) -> Vec<DVec3> {
-        let at = |s: f64| {
-            let p = a.lerp(b, t0 + (t1 - t0) * (s - s0) / (s1 - s0));
+        let at = |t: f64, s: f64| {
+            let p = a.lerp(b, t);
             DVec3::new(p.x, lift + self.top(s), p.y)
         };
-        std::iter::once(s0)
-            .chain(self.stations(s0, s1))
-            .chain([s1])
-            .map(at)
+        let inner = self
+            .stations(s0, s1)
+            .map(|s| at(t0 + (t1 - t0) * (s - s0) / (s1 - s0), s));
+        std::iter::once(at(t0, s0))
+            .chain(inner)
+            .chain([at(t1, s1)])
             .collect()
     }
 
@@ -332,11 +351,44 @@ impl Field {
     }
 
     /// Whether the footprint of a leg meets water anywhere a deck does not
-    /// carry it. A walker under or beside a deck is still in the water.
-    pub(crate) fn wet_uncarried(&self, a: DVec2, b: DVec2, size: DVec2) -> bool {
-        self.grounded(a, b, size)
+    /// carry it. A walker under or beside a deck is still in the water. A
+    /// leg end on the ground inside a deck's footprint is refused unless
+    /// the ground there meets the deck's top within its landing step: a
+    /// walker would otherwise climb onto the deck from beside or below.
+    pub(crate) fn wet_uncarried(
+        &self,
+        a: DVec2,
+        b: DVec2,
+        size: DVec2,
+    ) -> Result<bool, &'static str> {
+        let parts = self.grounded(a, b, size);
+        for p in parts
+            .iter()
+            .flat_map(|&[p, q]| [p, q])
+            .filter(|p| [a, b].contains(p))
+        {
+            for deck in self.decks.iter() {
+                if let Some(s) = deck.station(p)
+                    && (self.height(p) - deck.top(s)).abs() > deck.kit().landing_step
+                {
+                    return Err("walking footprint meets a deck off its top");
+                }
+            }
+        }
+        Ok(parts
             .into_iter()
-            .any(|[p, q]| self.grid.wet_footprint(p, q, size))
+            .any(|[p, q]| self.grid.wet_footprint(p, q, size)))
+    }
+
+    /// The deck's top under `p`, when a leg from `a` to `b` by a body of
+    /// footprint `size` rides a deck there.
+    pub(crate) fn ride_height(&self, a: DVec2, b: DVec2, size: DVec2, p: DVec2) -> Option<f64> {
+        self.rides(a, b, size)
+            .into_iter()
+            .find_map(|(deck, [(_, s0), (_, s1)])| {
+                let s = deck.station(p)?;
+                (s >= s0.min(s1) - 1e-9 && s <= s0.max(s1) + 1e-9).then(|| deck.top(s))
+            })
     }
 }
 

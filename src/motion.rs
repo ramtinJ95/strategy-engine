@@ -106,10 +106,10 @@ impl<'a> Reads<'a> for &'a World {
         Ok(World::road_height(self, p.at, p.level))
     }
     fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
-        Ok(self
-            .relief
-            .as_ref()
-            .is_some_and(|f| f.wet_uncarried(a, b, size)))
+        match &self.relief {
+            Some(field) => Ok(field.wet_uncarried(a, b, size)?),
+            None => Ok(false),
+        }
     }
     fn profile(
         &mut self,
@@ -383,13 +383,16 @@ impl Levels {
                 let mut ribbons = vec![Ribbon::Graded];
                 for leg in input.windows(2) {
                     let pair = [leg[0].pos, leg[1].pos];
+                    let mut end = pair[1];
                     if leg[1].ribbon.follows_relief() {
                         let leg = read.profile(pair.to_vec(), lift, size.xz())?;
-                        path.extend_from_slice(&leg[1..leg.len() - 1]);
+                        seat_junction(&mut path, &leg);
+                        path.extend_from_slice(&leg[1..]);
+                        end = path.pop().unwrap();
                     } else if pair[0].y != pair[1].y {
                         return Err(unsupported(GROUND));
                     }
-                    path.push(pair[1]);
+                    path.push(end);
                     ribbons.resize(path.len(), leg[1].ribbon);
                     if path.len() > *Route::POINT_COUNTS.end() {
                         return Err("terrain profile exceeds 4096 points".into());
@@ -421,6 +424,7 @@ impl Levels {
         let mut stop = None;
         for leg in input.windows(2) {
             let pair = [leg[0].pos, leg[1].pos];
+            let mut end = pair[1];
             let (a, b) = (pair[0].xz(), pair[1].xz());
             let next = leg[1].level;
             let first = path.len();
@@ -455,14 +459,16 @@ impl Levels {
                 if path.len() + leg.len() - 1 > *Route::POINT_COUNTS.end() {
                     return Err("terrain profile exceeds 4096 points".into());
                 }
+                seat_junction(&mut path, &leg);
                 path.extend_from_slice(&leg[1..leg.len() - 1]);
+                end = leg[leg.len() - 1];
             } else if pair[0].y != pair[1].y {
                 // Only a flight or a relief profile may change height.
                 // Never turn a stair or a cliff into a sloping approach.
                 return Err(unsupported(owner));
             }
             owner = next;
-            path.push(pair[1]);
+            path.push(end);
             ribbons.resize(path.len(), leg[1].ribbon);
             if path.len() > *Route::POINT_COUNTS.end() {
                 return Err("terrain profile exceeds 4096 points".into());
@@ -789,5 +795,15 @@ impl Motion {
         if self.level.as_deref() != id {
             self.level = id.map(str::to_owned);
         }
+    }
+}
+
+// A relief profile starts where its leg does, except on a deck, where it
+// starts at the deck's top: a junction there stands on the deck.
+fn seat_junction(path: &mut [DVec3], leg: &[DVec3]) {
+    if let Some(last) = path.last_mut()
+        && last.xz() == leg[0].xz()
+    {
+        *last = leg[0];
     }
 }

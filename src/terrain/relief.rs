@@ -875,7 +875,7 @@ impl Field {
         check_ribbon(points, width)?;
         let size = DVec2::splat(width);
         for &[a, b] in points.array_windows() {
-            if self.wet_uncarried(a, b, size) {
+            if self.wet_uncarried(a, b, size)? {
                 return Err("walking footprint crosses water; no bridge or ford");
             }
             if self.fills.iter().any(|f| f.crosses(a, b, width * 0.5)) {
@@ -930,6 +930,11 @@ impl Field {
             let (a, b) = (pair[0].xz(), pair[1].xz());
             for (deck, ends) in self.rides(a, b, size) {
                 let on = deck.walk(a, b, ends, lift);
+                // A leg that starts on the deck starts at its top.
+                let last = path.last_mut().unwrap();
+                if last.xz() == on[0].xz() {
+                    *last = on[0];
+                }
                 ground(&mut path, on[0])?;
                 path.extend(on.into_iter().skip(1));
             }
