@@ -385,7 +385,10 @@ impl Survey {
             };
             let site = self.live.cache.loaded_site(&id).expect("picked site");
             // Keep the grabbed point under the pointer, even for roof hits.
-            let offset = site.center - camera.plane(at, 0.).as_dvec2();
+            let Some(grab) = self.live.cache.ground_pick(camera, at.as_dvec2()) else {
+                return;
+            };
+            let offset = site.center - glam::dvec2(grab.x, grab.z);
             self.begin_move(id, offset);
         }
         let pos = response
@@ -406,18 +409,11 @@ impl Survey {
             self.live.error = Some("Choose loaded ground".into());
             return;
         };
-        let place = matches!(self.live.roads.tool, Some(SiteTool::Place { .. }));
-        let target = match self.live.roads.tool.as_ref().unwrap() {
-            SiteTool::Place { .. } => glam::dvec2(ground.x, ground.z),
-            SiteTool::Move { offset, .. } => camera.plane(at, 0.).as_dvec2() + *offset,
-        };
-        let mut center = ((target * 10.).round() / 10.).to_array();
-        if place
-            && let Some(vacant) = &self.live.roads.vacancy
-            && target.distance(vacant.center.into()) < 0.4
-        {
-            center = vacant.center;
+        let mut target = glam::dvec2(ground.x, ground.z);
+        if let Some(SiteTool::Move { offset, .. }) = &self.live.roads.tool {
+            target += *offset;
         }
+        let center = ((target * 10.).round() / 10.).to_array();
         if (clicked || dropped)
             && let Some(SiteTool::Place { repeat, .. }) = &mut self.live.roads.tool
         {
@@ -452,7 +448,6 @@ impl Survey {
                 door,
             },
         };
-        self.live.snap_site(&mut edit)?;
         self.live
             .execute(Action::PreviewSite { edit: edit.clone() })?;
         if rotate {

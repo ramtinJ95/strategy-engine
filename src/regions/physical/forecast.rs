@@ -276,14 +276,26 @@ impl Map<'_> {
 
 impl Reads<'static> for &mut Map<'_> {
     fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'static str), String> {
-        let (door, outside) = self
+        let entry = self
             .nav
             .paths
             .get(id)
-            .ok_or_else(|| format!("doorway requires a building: {id}"))?
-            .line;
-        let (a, b) = World::door_line(door, outside, y + self.height(door)?);
+            .ok_or_else(|| format!("doorway requires a building: {id}"))?;
+        let (door, outside) = entry.line;
+        let floor = match &entry.approach {
+            Some(path) => path.base.elevation,
+            None => self.height(door)?,
+        };
+        let (a, b) = World::door_line(door, outside, y + floor);
         Ok((a, b, GROUND))
+    }
+    fn approach(&self, id: &str, door_only: bool) -> Option<&[DVec3]> {
+        let path = self.nav.paths.get(id)?.approach.as_ref()?;
+        Some(if door_only {
+            &path.walk[..=path.landing]
+        } else {
+            &path.walk
+        })
     }
     fn path(&self, id: &str) -> Result<Vec<RoutePoint<'static>>, String> {
         Ok(self

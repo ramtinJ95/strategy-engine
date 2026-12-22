@@ -223,70 +223,6 @@ impl Live {
         self.pending.is_some()
     }
 
-    /// Snap to a nearby clear shoulder only if the requested centre
-    /// conflicts. Stay within the footprint of the pointer, never assume
-    /// a valid route. The authoritative preview receives the snapped edit.
-    pub fn snap_site(&self, edit: &mut SiteEdit) -> Result<(), String> {
-        let nav = self.cache.worker.navigation()?;
-        let recipe = self.cache.source.0;
-        let relief = self
-            .cache
-            .land
-            .map_or_else(|| recipe.highland_relief(), |(r, _)| r);
-        let bench = nav.bench(recipe, relief);
-        let (id, center, mut site) = match edit {
-            SiteEdit::PlaceSite {
-                id,
-                role,
-                center,
-                door,
-            } => {
-                let plan = nav.new_building(id, recipe.seed, *role, (*center).into(), *door)?;
-                (id, center, plan)
-            }
-            SiteEdit::MoveSite { id, center, door } => {
-                let mut plan = self
-                    .cache
-                    .loaded_site(id)
-                    .ok_or("building not loaded")?
-                    .clone();
-                plan.relocate(*center, *door, recipe.seed)?;
-                (id, center, plan)
-            }
-            SiteEdit::RefitSite(_) => return Ok(()),
-        };
-        let at = site.center;
-        let nearby: Vec<_> = self
-            .cache
-            .window
-            .drawn()
-            .flat_map(|r| &r.chunk.sites)
-            .filter(|(name, _)| *name != id)
-            .map(|(_, site)| site.setback())
-            .filter(|b| b.crowds(site.setback().expanded(3.)))
-            .collect();
-        // Search outward in half-metre steps, but leave a clear aim at
-        // full (decimetre) precision. Neither pathfinding nor I/O here.
-        static STEPS: std::sync::LazyLock<Vec<DVec2>> = std::sync::LazyLock::new(|| {
-            let mut offsets: Vec<_> = (-5..=5)
-                .flat_map(|x| (-5..=5).map(move |z| DVec2::new(x as f64, z as f64) * 0.5))
-                .collect();
-            offsets.sort_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
-            offsets
-        });
-        for &offset in STEPS.iter() {
-            site.center = at + offset;
-            if !relief.conflicts(&site, bench)
-                && !nearby.iter().any(|b| b.crowds(site.setback()))
-                && !nav.roads().any(|(_, road)| site.crosses(road))
-            {
-                *center = site.center.to_array();
-                break;
-            }
-        }
-        Ok(())
-    }
-
     /// Display the exact shell now. Only the worker judges clearance,
     /// connectivity, loaded access and the held delivery. Keep just the
     /// newest request while it is checking an older position.
@@ -302,7 +238,7 @@ impl Live {
                 .cloned()
                 .ok_or("building not loaded")
         };
-        let plan = match &preview.edit {
+        let mut plan = match &preview.edit {
             SiteEdit::PlaceSite {
                 id,
                 role,
@@ -326,6 +262,19 @@ impl Live {
                 site
             }
         };
+        if let SiteEdit::PlaceSite { id, .. } | SiteEdit::MoveSite { id, .. } = &preview.edit {
+            let neighbours = self
+                .cache
+                .window
+                .drawn()
+                .flat_map(|r| &r.chunk.sites)
+                .filter(|(name, _)| *name != id)
+                .map(|(_, site)| &site.plan);
+            self.cache
+                .worker
+                .navigation()?
+                .snap_site(&mut plan, neighbours);
+        }
         preview.fit(plan);
         if !self.roads.checking {
             self.check_preview(preview.edit.clone())?;
@@ -408,10 +357,17 @@ impl Live {
         let nav = self.cache.worker.navigation()?;
         let roads: Vec<_> = nav.roads().map(|(_, r)| r.clone()).collect();
         let paths: Vec<_> = nav
-            .paths()
-            .filter_map(|(.., r)| r.map(|p| p.to_vec()))
+            .paths
+            .values()
+            .filter(|e| e.approach.is_none())
+            .filter_map(|e| e.road.as_ref().map(|p| p.to_vec()))
             .collect();
-        let mut pages = renderer.region_base(&roads, &paths, None)?;
+        let fitted = nav
+            .paths
+            .values()
+            .filter_map(|e| e.approach.as_ref())
+            .flat_map(|a| a.paint.iter().copied());
+        let mut pages = renderer.region_base(&roads, &paths, fitted, None)?;
         let mut uploaded = pages.iter().map(super::Page::bytes).sum::<u64>();
         let ribbon = pages.pop().expect("base includes ribbons");
         self.cache.window.upload = crate::render::StaticUpload {
@@ -555,11 +511,35 @@ impl Live {
     }
 }
 
-impl crate::motion::Footing for super::Lattice {
-    fn seat(&self, _: &crate::Motion, _: usize, p: &mut DVec3, _: f64) {
-        // Navigation v1 is ground-only. Both feet fit in the actor page's
-        // halo, even when the planted foot is across a region boundary.
-        p.y = self.height(p.xz());
+impl crate::motion::Footing for Cache {
+    fn seat(&self, trip: &crate::Motion, _: usize, p: &mut DVec3, inset: f64) {
+        // A planted foot may be just across an unloaded seam. In that case
+        // use the actor page's halo rather than a different support rule.
+        let at = p.xz();
+        let grid = self
+            .window
+            .residents
+            .get(&super::owner(self.side, at))
+            .or_else(|| {
+                self.window.residents.values().find(|r| {
+                    let (origin, stride) = r.chunk.grid.extent();
+                    (at - origin).min_element() >= 0.
+                        && (at - origin).max_element() < (stride - 1) as f64
+                })
+            })
+            .expect("actor page covers its feet");
+        p.y = grid.chunk.grid.height(at);
+        if let Some(ends) = &trip.between
+            && let Ok(nav) = self.worker.navigation()
+        {
+            for id in ends {
+                if let Some(e) = nav.paths.get(id)
+                    && let Some(path) = &e.approach
+                {
+                    path.base.seat(e.line, p, inset);
+                }
+            }
+        }
     }
 }
 
@@ -640,7 +620,7 @@ impl Cache {
                     self.window
                         .residents
                         .get(&super::owner(self.side, p.xz()))
-                        .map(|r| &r.chunk.grid)
+                        .map(|_| self)
                 },
                 frame,
                 camera,

@@ -517,6 +517,7 @@ fn write_package(
 pub(super) enum Plot {
     Building {
         site: Box<Site>,
+        foundation: Option<crate::geometry::Foundation>,
         // A moved baked site shadows its row even after changing owner.
         baked: Option<Key>,
         // Live equivalent of nav_cover, including the roof and wheel.
@@ -527,11 +528,25 @@ pub(super) enum Plot {
 }
 
 impl Plot {
-    pub(super) fn building(id: &str, site: Site, baked: Option<Key>) -> Self {
-        let model = crate::geometry::Model::build(id, &site, 0., 0.);
+    pub(super) fn building(
+        id: &str,
+        site: Site,
+        baked: Option<Key>,
+        foundation: Option<crate::geometry::Foundation>,
+    ) -> Self {
+        let mut model = crate::geometry::Model::build(
+            id,
+            &site,
+            foundation.map_or(0., |f| f.elevation as f32),
+            0.,
+        );
+        if let Some(base) = foundation {
+            base.extend(&mut model, &site);
+        }
         let cover = crate::routes::projection(model.bounds).expanded(crate::network::EPS);
         Self::Building {
             site: Box::new(site),
+            foundation,
             baked,
             cover,
         }
@@ -744,7 +759,20 @@ impl Store {
         elevation: f32,
         grid: &Lattice,
     ) -> Result<PlacedSite> {
-        let mut site = PlacedSite::assemble(id, plan, elevation, Some(grid));
+        let base = match self.plots.get(id) {
+            Some(Plot::Building { foundation, .. }) => *foundation,
+            _ => None,
+        };
+        let y = base.map_or(elevation, |f| f.elevation as f32);
+        let mut site = PlacedSite::assemble(id, plan, y, Some(grid));
+        if let Some(base) = base {
+            base.extend(std::sync::Arc::make_mut(&mut site.model), &site.plan);
+            site.support = Some(std::sync::Arc::new(crate::SiteSupport {
+                level: crate::terrain::GROUND.into(),
+                elevation: base.elevation,
+                cap: None,
+            }));
+        }
         let mut beyond = Vec::new();
         for p in site.model.rotors.iter().map(|r| r.bottom()) {
             if grid.water_within(p).is_none() && super::check_point(self.side, p).is_ok() {

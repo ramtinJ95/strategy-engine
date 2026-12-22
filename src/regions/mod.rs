@@ -246,6 +246,8 @@ pub struct SitePreview {
     pub plan: Option<Site>,
     pub reserved: Option<[DVec2; 2]>,
     pub path: Vec<DVec2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) foundation: Option<crate::geometry::Foundation>,
     pub loaded: Option<crate::Motion>,
     pub refusal: Option<String>,
     /// The walls whose wings a refit would take off.
@@ -602,8 +604,7 @@ struct Baked {
 }
 
 impl Chunk {
-    // The same rule as the resident world. Sites are seated as the store
-    // seats them: on the grid at their centre.
+    // Yard kits assume level ground. Do not float props around a raised plinth.
     fn dress(&self, renderer: &Renderer, clear: &Clearance) -> Result<Option<Page>, String> {
         renderer.dressing_page(&self.props(clear))
     }
@@ -616,6 +617,9 @@ impl Chunk {
         }
         let mut props = Vec::new();
         for (id, site) in &self.sites {
+            if site.support.is_some() {
+                continue;
+            }
             let floor = self.grid.height(site.center) as f32;
             yard(id, site, floor, &clear, &mut props);
         }
@@ -776,7 +780,8 @@ impl Cache {
         let mut upload = StaticUpload::default();
         let fixed = if let Some(r) = renderer {
             let wet_side = header.recipe.hydrology.map(|_| header.recipe.side);
-            let pages = r.region_base(&header.roads, &header.paths, wet_side)?;
+            let pages =
+                r.region_base(&header.roads, &header.paths, std::iter::empty(), wet_side)?;
             upload.terrain_bytes = pages[0].bytes();
             upload.ribbon_bytes = pages[1].bytes();
             pages
@@ -1020,7 +1025,7 @@ impl Cache {
 
     // Both the CLI barrier and viewer poll publish a complete snapshot.
     fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
-        let edit = self.requested.take();
+        let mut edit = self.requested.take();
         match update {
             physical::Update::Delivery(p) => Reply::trial(&self.prepared.insert(p).trial),
             physical::Update::Preview(p) => Reply::SitePreview(p),
@@ -1039,6 +1044,16 @@ impl Cache {
                     .as_ref()
                     .and_then(|n| n.paths.get(&id))
                     .map(|e| e.owner);
+                // Replay the accepted plot, not a cursor position that
+                // could snap somewhere else on different terrain.
+                if let Some(
+                    Action::PlaceSite { center, door, .. } | Action::MoveSite { center, door, .. },
+                ) = &mut edit
+                {
+                    let entry = &navigation.paths[&id];
+                    *center = entry.center.to_array();
+                    *door = Some(entry.side);
+                }
                 let (key, reply) = match change {
                     SiteChange::Vacate => {
                         let previous =
@@ -1206,9 +1221,21 @@ impl Cache {
         }
         let mut next = session(next);
         for (n, edit) in self.edits.iter().enumerate() {
-            let edit = edit.replay().expect("only replayable edits are kept");
-            take(&mut next, edit)
+            let replay = edit.replay().expect("only replayable edits are kept");
+            take(&mut next, replay)
                 .and_then(|()| {
+                    if let Action::PlaceSite { id, center, .. }
+                    | Action::MoveSite { id, center, .. } = edit
+                        && !next
+                            .as_mut()
+                            .worker
+                            .navigation()?
+                            .paths
+                            .get(id)
+                            .is_some_and(|p| p.center.to_array() == *center)
+                    {
+                        return Err("the building would have to move".into());
+                    }
                     // A route check that strands a building keeps no edit.
                     (next.as_mut().edits.len() == n + 1)
                         .then_some(())

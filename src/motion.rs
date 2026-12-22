@@ -64,6 +64,7 @@ struct Resolved<'a> {
     level: &'a str,
     // What the leg ending here rides on.
     ribbon: Ribbon,
+    fitted: bool,
 }
 
 // Only preparation reads geometry. The resulting Motion owns its whole
@@ -75,6 +76,10 @@ pub(crate) trait Reads<'a> {
 
     fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'a str), String>;
     fn path(&self, id: &str) -> Result<Vec<RoutePoint<'a>>, String>;
+    /// Already split at treads and terrain facets, from the sill out.
+    fn approach(&self, _id: &str, _door_only: bool) -> Option<&[DVec3]> {
+        None
+    }
     fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, Ribbon)>, String>;
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String>;
     fn road_height(&mut self, p: RoutePoint<'a>) -> Result<f64, String>;
@@ -139,6 +144,7 @@ impl<'a> RoutePoint<'a> {
             pos: DVec3::new(self.at.x, y, self.at.y),
             level: self.level,
             ribbon,
+            fitted: false,
         })
     }
 }
@@ -175,6 +181,7 @@ impl Route {
                     pos: DVec3::new(at[0], lift + support.elevation, at[1]),
                     level: support.level,
                     ribbon: Ribbon::Native,
+                    fitted: false,
                 })
             })
             .collect()
@@ -389,7 +396,7 @@ impl Levels {
                         seat_junction(&mut path, &leg);
                         path.extend_from_slice(&leg[1..]);
                         end = path.pop().unwrap();
-                    } else if pair[0].y != pair[1].y {
+                    } else if !leg[1].fitted && pair[0].y != pair[1].y {
                         return Err(unsupported(GROUND));
                     }
                     path.push(end);
@@ -544,7 +551,7 @@ impl Motion {
     ) -> Result<Self, String> {
         let (size, y) = Self::body(speed, width, height)?;
         let mut between = None;
-        let points: Vec<_> = match &route {
+        let mut points: Vec<_> = match &route {
             Route::Doorway(id) => {
                 let (from, to, level) = read.entry(id, y)?;
                 [from, to]
@@ -552,6 +559,7 @@ impl Motion {
                         pos,
                         level,
                         ribbon: Ribbon::Graded,
+                        fitted: false,
                     })
                     .to_vec()
             }
@@ -566,6 +574,7 @@ impl Motion {
                         pos: inside,
                         level,
                         ribbon: Ribbon::Graded,
+                        fitted: false,
                     })])
                     .collect::<Result<_, _>>()?
             }
@@ -589,11 +598,13 @@ impl Motion {
                     pos: origin,
                     level: route[0].0.level,
                     ribbon: Ribbon::Graded,
+                    fitted: false,
                 };
                 let end = Resolved {
                     pos: destination,
                     level: route.last().unwrap().0.level,
                     ribbon: Ribbon::Graded,
+                    fitted: false,
                 };
                 std::iter::once(Ok(start))
                     .chain(
@@ -609,6 +620,55 @@ impl Motion {
             }
             Route::Via(points) => route.custom_points(&mut read, y, points.iter().map(|p| p.at))?,
         };
+        // A streamed entrance may already own the complete relief profile.
+        // Keep the road junction (and its incoming ribbon) on the graph;
+        // replace only the door side. Never interpolate a chord over a hill.
+        let mut fit = |id: &str, outgoing: bool, doorway: bool| -> Result<(), String> {
+            let Some(walk) = read.approach(id, doorway) else {
+                return Ok(());
+            };
+            let at = walk.last().expect("road landing").xz();
+            let joins = |p: &Resolved<'_>| p.pos.xz().distance(at) <= crate::network::EPS;
+            let resolved = |&p: &DVec3| Resolved {
+                pos: p + DVec3::Y * y,
+                level: GROUND,
+                ribbon: Ribbon::Graded,
+                fitted: true,
+            };
+            let inner = walk[..walk.len() - 1].iter().map(resolved);
+            if outgoing {
+                let junction = points
+                    .iter()
+                    .position(joins)
+                    .ok_or("missing departure landing")?;
+                points[junction].fitted = true;
+                points.splice(1..junction, inner);
+            } else {
+                let junction = if doorway {
+                    points[0] = resolved(walk.last().unwrap());
+                    0
+                } else {
+                    points
+                        .iter()
+                        .rposition(joins)
+                        .ok_or("missing arrival landing")?
+                };
+                points.splice(junction + 1..points.len() - 1, inner.rev());
+            }
+            Ok(())
+        };
+        match &route {
+            Route::Doorway(id) => fit(id, false, true)?,
+            Route::Path(id) => fit(id, false, false)?,
+            Route::Between { from, to } => {
+                fit(from, true, false)?;
+                fit(to, false, false)?;
+            }
+            _ => {}
+        }
+        if points.len() > *Route::POINT_COUNTS.end() && points.iter().any(|p| p.fitted) {
+            return Err("terrain profile exceeds 4096 points".into());
+        }
         if points.windows(2).any(|p| p[0].pos == p[1].pos) {
             return Err("travel legs must have nonzero length".into());
         }

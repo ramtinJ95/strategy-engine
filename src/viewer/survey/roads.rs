@@ -191,7 +191,22 @@ impl Survey {
             );
         }
         match reason {
-            "building requires graded ground" => "Needs level ground · Try a vacant plot",
+            "door steps overlap the road" => "Steps on the road · Move back",
+            _ if reason.contains("the race of site") => "Too close to the millrace",
+            "site too steep for a level foundation" => "Too steep · Find gentler ground",
+            "door needs too many steps" => "Too steep at the door · Try R to turn it",
+            "path would cross water" | "walking footprint crosses water; no bridge or ford" => {
+                "Path crosses water · Move inland"
+            }
+            "path to the road is too steep"
+            | "native road too steep for full-width foot clearance" => {
+                "Path too steep · Try R to turn the door"
+            }
+            _ if reason.starts_with("tree would intersect")
+                || reason.ends_with("would intersect a tree") =>
+            {
+                "Too close to a tree"
+            }
             "at most 16 streamed buildings" => "Town full · Vacate a building first",
             "site footprint would enter the river" => "In the water · Move inland",
             "no road approach for this building" => "No path to the road · Try R to turn the door",

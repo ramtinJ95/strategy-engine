@@ -121,7 +121,7 @@ fn a_streamed_road_is_refused_on_ground_a_baked_bed_moved() {
 }
 
 #[test]
-fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
+fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
     let mut scene: serde_json::Value = serde_json::from_str(RIVER).unwrap();
     scene["recipe"]["siting"] = json!("riverside");
     let pkg = Package::new(&scene.to_string());
@@ -141,7 +141,8 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
             center: site.center.to_array(),
         };
         assert_eq!(resident.world.place("plot3".into(), site).is_ok(), accepted);
-        assert_eq!(stream.execute(edit).is_ok(), accepted);
+        // Both positions have sound ground, but only one is graded.
+        stream.execute(edit).unwrap();
     }
     stream
         .execute(Action::VacateSite { id: "plot3".into() })
@@ -152,8 +153,14 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
         role: crate::Archetype::Bakery,
         center: at.to_array(),
     };
-    assert!(stream.execute(place(bakery.center - across * 6.)).is_err());
-    stream.execute(place(bakery.center - across * 0.4)).unwrap();
+    stream.execute(place(bakery.center - across * 6.)).unwrap();
+    stream
+        .execute(Action::MoveSite {
+            id: "new_bakery".into(),
+            center: (bakery.center - across * 0.4).to_array(),
+            door: None,
+        })
+        .unwrap();
     // At this offset a 6 m shell would put the foundation margin off the bench.
     let refit = |side| {
         Action::RefitSite(crate::regions::RefitSite {
@@ -163,7 +170,7 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
             role: None,
         })
     };
-    assert!(stream.execute(refit(6.)).is_err());
+    stream.execute(refit(6.)).unwrap();
     stream.execute(refit(4.)).unwrap();
     // The streamed ground stays as baked: a wheel given no race says so.
     let wheel = Action::RefitSite(crate::regions::RefitSite {
