@@ -49,6 +49,8 @@ pub enum Control {
         points: [[i32; 2]; 3],
         #[serde(default)]
         openings: Vec<[i32; 2]>,
+        /// A kit from assets/barriers.json; defaults to stone.
+        kit: Option<String>,
     },
     /// Fit one more gate into the line under this tower.
     FitGate { wall: String, at: [i32; 2] },
@@ -70,6 +72,7 @@ pub(super) enum WallEdit {
     Lay {
         points: [[i32; 2]; 3],
         openings: Vec<[i32; 2]>,
+        kit: Option<String>,
     },
     Fit {
         wall: String,
@@ -190,7 +193,15 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             }
             stage.set_heatmap(field);
         }
-        Control::LayWall { points, openings } => stage.wall(WallEdit::Lay { points, openings })?,
+        Control::LayWall {
+            points,
+            openings,
+            kit,
+        } => stage.wall(WallEdit::Lay {
+            points,
+            openings,
+            kit,
+        })?,
         Control::FitGate { wall, at } => stage.wall(WallEdit::Fit { wall, at })?,
         Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
         Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,

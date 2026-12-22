@@ -1561,6 +1561,26 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
         kit: crate::barrier::default_kit(),
         top: None,
     };
+    let preview = |stream: &mut crate::regions::Stream, openings| {
+        let edit = crate::regions::WallEdit::Wall {
+            id: "wall1".into(),
+            points: vec![[128, -1], [132, -1], [144, -1]],
+            openings,
+            kit: crate::barrier::default_kit(),
+            top: None,
+        };
+        let Ok(Reply::WallPreview(p)) = stream.execute(Action::PreviewWall { edit }) else {
+            panic!("no preview")
+        };
+        *p
+    };
+    // Looked at first: the cut street is named, the gated line is clear
+    // and neither leaves anything standing or to undo.
+    let cut = preview(&mut stream, Vec::new());
+    assert!(cut.refusal.is_some() && cut.roads == [crate::generate::PASS]);
+    let clear = preview(&mut stream, vec![[136, -1]]);
+    assert!(clear.refusal.is_none() && clear.roads.is_empty());
+    assert!(!clear.doors.is_empty() && clear.doors.iter().all(|d| !d.blocked));
     assert!(stream.execute(line(Vec::new())).is_err(), "cut the street");
     let Ok(Reply::Plots { added, removed }) = stream.execute(line(vec![[136, -1]])) else {
         panic!("wall refused")
@@ -1581,6 +1601,7 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
         panic!("removal refused")
     };
     assert_eq!(removed, added);
+    assert!(preview(&mut stream, vec![[136, -1]]).refusal.is_none());
     // One undo brings back every piece, the gate with it.
     stream.execute(Action::UndoLayout {}).unwrap();
     stream.execute(gate(crate::ClosureAction::Close)).unwrap();

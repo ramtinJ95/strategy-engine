@@ -12,6 +12,16 @@ fn group(role: Archetype) -> &'static str {
     }
 }
 
+/// What the dock's build bar has in hand.
+#[derive(Clone, Copy, PartialEq)]
+enum Dock {
+    None,
+    Road,
+    Wall,
+    Gate,
+    Build(Archetype),
+}
+
 impl Survey {
     pub(super) fn pick_road(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<String> {
         let ground = self.live.cache.ground_pick(camera, pixel)?;
@@ -27,8 +37,8 @@ impl Survey {
     }
 
     fn road_name(&self, id: &str) -> String {
-        if let Some(n) = self.live.roads.gates.keys().position(|key| key == id) {
-            return format!("Gate {}", n + 1);
+        if self.live.roads.gates.contains_key(id) {
+            return self.barrier_name(id);
         }
         let roads = &self.live.roads.lines;
         if roads.len() > 1
@@ -70,19 +80,48 @@ impl Survey {
     }
 
     pub(super) fn build_bar(&mut self, ui: &mut Ui) {
-        let drawing = self.live.roads.draft.is_some();
+        let current = match &self.live.roads.tool {
+            _ if self.live.roads.draft.is_some() => Dock::Road,
+            Some(SiteTool::Wall { .. }) => Dock::Wall,
+            Some(SiteTool::Gate { .. }) => Dock::Gate,
+            Some(SiteTool::Place { role, .. }) => Dock::Build(*role),
+            Some(SiteTool::Move { .. }) | None => Dock::None,
+        };
         let mut pick = None;
         if ui
-            .add_sized([92., 40.], egui::Button::new("Draw road").selected(drawing))
+            .add_sized(
+                [92., 40.],
+                egui::Button::new("Draw road").selected(current == Dock::Road),
+            )
             .on_hover_text(format!(
                 "Click to add points · Double-click or {} to finish",
                 APPLY.name()
             ))
             .clicked()
         {
-            pick = Some(None);
+            pick = Some(Dock::Road);
         }
-        let active = |role| matches!(self.live.roads.tool, Some(SiteTool::Place { role: r, .. }) if r == role);
+        for (tool, name, help) in [
+            (
+                Dock::Wall,
+                "Wall",
+                "Click an end, the tower and the other end",
+            ),
+            (Dock::Gate, "Gate", "Click a wall to fit a gate"),
+        ] {
+            if ui
+                .add(
+                    egui::Button::new(name)
+                        .selected(current == tool)
+                        .min_size(egui::vec2(52., 40.)),
+                )
+                .on_hover_text(format!("{help} · {} repeats", hud::REPEAT.0))
+                .clicked()
+            {
+                pick = Some(tool);
+            }
+        }
+        let active = |role| current == Dock::Build(role);
         let mut building = |ui: &mut Ui, role| {
             if ui
                 .add(
@@ -97,7 +136,7 @@ impl Survey {
                 ))
                 .clicked()
             {
-                pick = Some(Some(role));
+                pick = Some(Dock::Build(role));
                 ui.close_kind(egui::UiKind::Menu);
             }
         };
@@ -120,57 +159,59 @@ impl Survey {
                 building(ui, role);
             }
         }
-        if let Some(role) = pick {
-            let active = match role {
-                Some(role) => {
-                    matches!(self.live.roads.tool, Some(SiteTool::Place { role: r, .. }) if r == role)
-                }
-                None => drawing,
-            };
+        if let Some(tool) = pick {
+            let active = tool == current;
             self.control(super::controls::Control::Drawer { panel: None });
             self.cancel_site();
             self.live.roads.draft = None;
-            if !active {
-                if let Some(role) = role {
-                    self.live.roads.tool = Some(SiteTool::Place {
-                        id: self.live.new_site_id(),
-                        role,
-                        repeat: false,
-                    });
-                } else {
+            if active {
+                return;
+            }
+            self.live.roads.tool = Some(match tool {
+                Dock::Road => {
                     self.live.roads.draft = Some(Vec::new());
+                    return;
                 }
-            }
+                Dock::Wall => SiteTool::Wall {
+                    points: Vec::new(),
+                    kit: crate::barrier::default_kit(),
+                    gates: true,
+                    repeat: false,
+                },
+                Dock::Gate => SiteTool::Gate { repeat: false },
+                Dock::Build(role) => SiteTool::Place {
+                    id: self.live.new_site_id(),
+                    role,
+                    repeat: false,
+                },
+                Dock::None => return,
+            });
         }
     }
 
-    pub(super) fn gates(&mut self, ui: &mut Ui) {
-        let mut action = None;
-        for (index, (id, closed)) in self.live.roads.gates.iter().enumerate() {
-            let (verb, change) = if *closed {
-                ("Open", ClosureAction::Open)
-            } else {
-                ("Close", ClosureAction::Close)
-            };
-            if ui.button(format!("{verb} gate {}", index + 1)).clicked() {
-                action = Some(Action::GateClosure {
-                    id: id.clone(),
-                    action: change,
-                });
+    /// Take back the last point of the road or wall being drawn, or a wall
+    /// click still being checked. False when there is none: only undo may
+    /// go on to the layout.
+    pub(super) fn point_back(&mut self) -> bool {
+        let roads = &mut self.live.roads;
+        let back = match (&mut roads.draft, &mut roads.tool) {
+            (Some(points), _) => {
+                points.pop();
+                true
             }
-        }
-        if let Some(action) = action {
-            self.live.error = self.live.execute(action).err();
-            ui.ctx().request_repaint();
-        }
-    }
-
-    /// Backspace and undo edit the stroke until it is finished. In the
-    /// scene, undo always means the most recent accepted layout change.
-    pub(super) fn undo_action(&mut self) {
-        if let Some(points) = &mut self.live.roads.draft {
-            points.pop();
+            (_, Some(SiteTool::Wall { points, .. })) => points.pop().is_some() || roads.confirming,
+            _ => false,
+        };
+        if back {
             self.live.clear_feedback();
+        }
+        back
+    }
+
+    /// Undo edits the stroke until it is finished. In the scene, it always
+    /// means the most recent accepted layout change.
+    pub(super) fn undo_action(&mut self) {
+        if self.point_back() {
             return;
         }
         self.refitting = false;
@@ -217,6 +258,8 @@ impl Survey {
                     format!("{name} {state}")
                 }
             }
+        } else if let Some(note) = self.wall_outcome() {
+            note
         } else if roads.vacancy.is_some() && self.live.last_vacated {
             "Building vacated · Plot kept".into()
         } else {
@@ -275,7 +318,10 @@ impl Survey {
             .request_repaint_after(std::time::Duration::from_secs_f64((left - 0.35).max(0.)));
     }
 
-    fn blocker(&self, reason: &str) -> String {
+    pub(super) fn blocker(&self, reason: &str) -> String {
+        if let Some(words) = super::barriers::refusal(reason, |id| self.site_name(id)) {
+            return words;
+        }
         if let Some(id) = reason.strip_prefix("road would cross site ") {
             return format!("Road overlaps the {}", self.site_name(id));
         }
@@ -370,12 +416,14 @@ impl Survey {
                 if bounds.intersects(rect) {
                     anchor = Some(bounds);
                 }
+            } else if self.barrier_tool() {
+                return self.barrier_overlay(p, rect, card, camera);
             } else if roads.draft.is_none() && roads.tool.is_none() {
                 if let Some(id) = self
                     .selected
                     .as_ref()
                     .filter(|id| Some(*id) != self.hovered.as_ref())
-                    && let Some(model) = self.live.cache.visible_building(id)
+                    && let Some(model) = self.live.cache.visible_model(id)
                 {
                     subject = super::preview::outline(
                         p,
@@ -387,7 +435,7 @@ impl Survey {
                     );
                 }
                 if let Some(id) = &self.hovered
-                    && let Some(model) = self.live.cache.visible_building(id)
+                    && let Some(model) = self.live.cache.visible_model(id)
                 {
                     let bounds = super::preview::outline(
                         p,
@@ -401,7 +449,15 @@ impl Survey {
                         subject = bounds;
                     }
                     let name = self.site_name(id);
-                    let status = if self.can_move(id) {
+                    let status = if let Some(closed) = roads.gates.get(id) {
+                        if *closed {
+                            "Closed · Click for options"
+                        } else {
+                            "Open · Click for options"
+                        }
+                    } else if self.is_barrier(id) {
+                        "Click for options"
+                    } else if self.can_move(id) {
                         "Drag to move"
                     } else {
                         "Working · Cannot move yet"
@@ -595,7 +651,7 @@ impl Survey {
                         "Release to move"
                     }
                     Some(SiteTool::Move { .. }) => "Click to move",
-                    None => &format!("Click or {} to refit", APPLY.name()),
+                    _ => &format!("Click or {} to refit", APPLY.name()),
                 };
                 format!(
                     "{hint}  ·  Door {:?}\n{role:?}  ·  {} × {} m{projection}{removed}",

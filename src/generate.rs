@@ -179,7 +179,7 @@ impl RecipeWall {
     fn footprint(&self, place: impl Fn([i32; 2]) -> IVec2) -> Option<[IVec2; 2]> {
         let at = |p: [i32; 2]| place(p).to_array();
         let openings: Vec<_> = self.openings.iter().copied().map(at).collect();
-        let pieces = crate::wall::lay(self.kit.name(), None, "_", self.points.map(at), &openings);
+        let pieces = crate::wall::lay(self.kit.name(), None, "_", &self.points.map(at), &openings);
         let (mut min, mut max) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
         for (_, site) in pieces.ok()? {
             min = min.min(site.center - site.size * 0.5);

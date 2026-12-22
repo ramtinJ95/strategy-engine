@@ -164,11 +164,22 @@ impl Undo {
             return Err(error);
         }
         store.undo.pop_back();
+        let mut removed = Vec::new();
+        for (piece, _) in restored {
+            if store
+                .site_owner(&piece)
+                .map_err(|e| e.to_string())?
+                .is_none()
+            {
+                removed.push(piece);
+            }
+        }
         Ok(Update::Undone {
             id,
             navigation: target,
             prepared,
             dirty,
+            removed,
             remaining: store.undo.len(),
         })
     }

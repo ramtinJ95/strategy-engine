@@ -392,9 +392,6 @@ impl Survey {
                             ui.ctx().request_repaint();
                         }
                         controls::graphics(ui, self);
-                        ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
-                            self.gates(ui)
-                        });
                         if self.live.roads.draft.is_none()
                             && ui
                                 .add_enabled(

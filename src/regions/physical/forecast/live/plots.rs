@@ -2,8 +2,8 @@
 //! owner stages every plot, compiles the delivery against all of them at
 //! once and publishes all or none, with a single inverse.
 use super::{
-    Arc, Cost, Map, Navigation, Owners, Plot, Prepared, RoadClosure, Simulation, Stage, Store,
-    Trial, Undo, Update, migrate, owner,
+    Arc, Cost, DoorPath, Map, Navigation, Owners, Plot, Prepared, RoadClosure, Simulation, Stage,
+    Store, Trial, Undo, Update, migrate, owner,
 };
 use crate::regions::Key;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +20,46 @@ pub(super) struct Planned {
     pub gates: BTreeMap<String, Arc<crate::Site>>,
     pub added: Vec<String>,
     pub removed: Vec<String>,
+}
+
+impl Planned {
+    fn standing(&self) -> impl Iterator<Item = &crate::Site> {
+        self.plots
+            .iter()
+            .filter_map(|(_, plot)| plot.as_ref()?.site())
+    }
+
+    /// An edit that is not whole yet and lays nothing.
+    pub(super) fn nothing(id: &str, gates: &BTreeMap<String, Arc<crate::Site>>) -> Self {
+        Self {
+            id: id.into(),
+            plots: Vec::new(),
+            gates: gates.clone(),
+            added: Vec::new(),
+            removed: Vec::new(),
+        }
+    }
+}
+
+/// The plots of an edit in place on the storage owner, and what they
+/// replaced. Nobody else sees them until the edit is published.
+struct Staged {
+    previous: Plots,
+    dirty: Vec<Key>,
+}
+
+impl Staged {
+    fn put(plots: &Plots, sim: &mut Simulation, store: &mut Store) -> Result<Self, String> {
+        let dirty = store.plot_owners(sim.side, plots)?;
+        let previous = store.swap_plots(plots);
+        sim.pages.retain(|p| !dirty.contains(&p.key));
+        Ok(Self { previous, dirty })
+    }
+
+    fn restore(self, sim: &mut Simulation, store: &mut Store) {
+        store.swap_plots(&self.previous);
+        sim.pages.retain(|p| !self.dirty.contains(&p.key));
+    }
 }
 
 impl Store {
@@ -53,6 +93,93 @@ impl Store {
     }
 }
 
+/// Compile the delivery and the nearby doors against the staged plots.
+/// Every door looked at is reported, also when it is the one that refuses.
+fn check(
+    stage: &Stage<'_>,
+    planned: &Planned,
+    prepared: &mut Option<Prepared>,
+    sim: &mut Simulation,
+    store: &Store,
+    doors: &mut Vec<DoorPath>,
+) -> Result<Navigation, String> {
+    let nav = stage.nav;
+    let next = nav.rebuild_with_gates(
+        nav.layout(),
+        nav.paths.clone(),
+        nav.closed.clone(),
+        planned.gates.clone(),
+    )?;
+    let standing: Vec<&crate::Site> = planned.standing().collect();
+    if let Some(Prepared {
+        trial: Trial::Traffic(t),
+        ..
+    }) = &prepared
+    {
+        // An open gate admits the road its carriers are on.
+        for site in standing.iter().filter(|s| !s.gate() || s.gate_closed()) {
+            t.check_retained_paths(site.padded(0.))?;
+        }
+    }
+    let mut map = Map {
+        sim,
+        store,
+        nav: &next,
+        revision: stage.revision,
+        cost: Cost::default(),
+        owners: prepared
+            .as_ref()
+            .map_or(Owners([0; 64]), |p| (*p.owners).clone()),
+    };
+    // A loaded cart must still reach every door beside the new plots.
+    for (name, entry) in &next.paths {
+        let near = standing
+            .iter()
+            .any(|s| (s.center - entry.center).abs().max_element() <= NEAR);
+        if !near {
+            continue;
+        }
+        let loaded = crate::traffic::loaded_approach(&mut map, name)?;
+        let hit = match &loaded.status {
+            crate::MotionStatus::Blocked { hit } => Some(hit),
+            _ => None,
+        };
+        doors.push(DoorPath {
+            id: name.clone(),
+            path: entry.road.iter().flat_map(|r| r.iter().copied()).collect(),
+            blocked: hit.is_some(),
+        });
+        if let Some(hit) = hit {
+            return Err(format!(
+                "loaded approach to {name} blocked by {} / {:?}",
+                hit.site, hit.part
+            ));
+        }
+    }
+    let mut report = RoadClosure::new(planned.id.clone(), false);
+    migrate(&mut map, prepared, &mut report, nav);
+    if let Some(no) = report.stranded.first() {
+        return Err(format!("cannot edit {}: {}", planned.id, no.error));
+    }
+    Ok(next)
+}
+
+/// Stage and check a planned edit exactly as publishing it would, then
+/// always put everything back. Records no undo.
+pub(super) fn preview(
+    stage: &Stage<'_>,
+    planned: &Planned,
+    mut prepared: Option<Prepared>,
+    sim: &mut Simulation,
+    store: &mut Store,
+    doors: &mut Vec<DoorPath>,
+) -> Result<(), String> {
+    let staged = Staged::put(&planned.plots, sim, store)?;
+    let result = check(stage, planned, &mut prepared, sim, store, doors);
+    staged.restore(sim, store);
+    result.map(drop)
+}
+
 /// Stage a planned edit, compile the delivery against it and publish it,
 /// or restore every plot and every page it touched.
 pub(super) fn publish(
@@ -63,80 +190,23 @@ pub(super) fn publish(
     sim: &mut Simulation,
     store: &mut Store,
 ) -> Result<(Update, Undo), String> {
-    let nav = stage.nav;
-    let Planned {
-        id,
-        plots,
-        gates,
-        added,
-        removed,
-    } = planned;
-    let dirty = store.plot_owners(sim.side, &plots)?;
-    let previous = store.swap_plots(&plots);
-    sim.pages.retain(|p| !dirty.contains(&p.key));
-    let result = (|| {
-        let next =
-            nav.rebuild_with_gates(nav.layout(), nav.paths.clone(), nav.closed.clone(), gates)?;
-        let standing: Vec<&crate::Site> = plots
-            .iter()
-            .filter_map(|(_, plot)| plot.as_ref()?.site())
-            .collect();
-        if let Some(Prepared {
-            trial: Trial::Traffic(t),
-            ..
-        }) = &prepared
-        {
-            // An open gate admits the road its carriers are on.
-            for site in standing.iter().filter(|s| !s.gate() || s.gate_closed()) {
-                t.check_retained_paths(site.padded(0.))?;
-            }
-        }
-        let mut map = Map {
-            sim: &mut *sim,
-            store: &*store,
-            nav: &next,
-            revision: stage.revision,
-            cost: Cost::default(),
-            owners: prepared
-                .as_ref()
-                .map_or(Owners([0; 64]), |p| (*p.owners).clone()),
-        };
-        // A loaded cart must still reach every door beside the new plots.
-        for (name, entry) in &next.paths {
-            let near = standing
-                .iter()
-                .any(|s| (s.center - entry.center).abs().max_element() <= NEAR);
-            if !near {
-                continue;
-            }
-            let loaded = crate::traffic::loaded_approach(&mut map, name)?;
-            if let crate::MotionStatus::Blocked { hit } = &loaded.status {
-                return Err(format!(
-                    "loaded approach to {name} blocked by {} / {:?}",
-                    hit.site, hit.part
-                ));
-            }
-        }
-        let mut report = RoadClosure::new(id.clone(), false);
-        migrate(&mut map, &mut prepared, &mut report, nav);
-        if let Some(no) = report.stranded.first() {
-            return Err(format!("cannot edit {id}: {}", no.error));
-        }
-        Ok(next)
-    })();
+    let staged = Staged::put(&planned.plots, sim, store)?;
+    let result = check(stage, &planned, &mut prepared, sim, store, &mut Vec::new());
     let navigation = match result {
         Ok(next) => Arc::new(next),
         Err(error) => {
-            store.swap_plots(&previous);
-            sim.pages.retain(|p| !dirty.contains(&p.key));
+            staged.restore(sim, store);
             return Err(error);
         }
     };
-    let reach = plots
-        .iter()
-        .filter_map(|(_, plot)| plot.as_ref()?.site())
+    let reach = planned
+        .standing()
         .map(|s| 0.5 * s.size.max_element() as f32)
         .fold(0., f32::max);
+    let Staged { previous, dirty } = staged;
+    let Planned {
+        id, added, removed, ..
+    } = planned;
     let undo = Undo::plots(id, before, previous, dirty.clone(), stage.revision);
     Ok((
         Update::Plots {

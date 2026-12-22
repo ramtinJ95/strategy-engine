@@ -7,7 +7,7 @@ use crate::{
     admission::Footing,
     motion::Reads,
     regions::{
-        Action, RefitSite, SitePreview, check_point, owner,
+        Action, DoorPath, RefitSite, SitePreview, WallPreview, check_point, owner,
         storage::{Header, Plot},
     },
     routes,
@@ -47,11 +47,13 @@ pub(in crate::regions) enum Update {
         points: Vec<[f64; 2]>,
         refusal: Option<String>,
     },
+    WallPreview(Box<WallPreview>),
     Undone {
         id: String,
         navigation: Arc<Navigation>,
         prepared: Option<Prepared>,
         dirty: Vec<crate::regions::Key>,
+        removed: Vec<String>,
         remaining: usize,
     },
     Site {
@@ -395,15 +397,9 @@ pub(in crate::regions) fn prepare(
     }
     if let Action::PreviewRoad { id, points } = action {
         let fit = if let [point] = points.as_slice() {
-            let mut map = Map {
-                sim,
-                store,
-                nav,
-                revision,
-                cost: Cost::default(),
-                owners: Owners([0; 64]),
-            };
-            map.road_start(header, &id, DVec2::from(*point))
+            stage
+                .map(sim, store)
+                .road_start(header, &id, DVec2::from(*point))
         } else {
             // Validate every prefix exactly like a finished stroke, including
             // door paths and active loads. Never publish its tentative routes.
@@ -428,28 +424,40 @@ pub(in crate::regions) fn prepare(
             refusal: fit.err(),
         });
     }
-    if matches!(
-        action,
-        Action::Wall { .. } | Action::FitOpening { .. } | Action::RemoveBarrier { .. }
-    ) {
-        if sim.revision != revision {
-            return Err("stale layout edit".into());
-        }
-        if matches!(prepared.as_ref().map(|p| &p.trial), Some(Trial::Solo(_))) {
-            return Err("clear the solo walk before editing the layout".into());
-        }
-        let planned = Map {
-            sim: &mut *sim,
-            store,
-            nav,
-            revision,
-            cost: Cost::default(),
-            owners: Owners([0; 64]),
-        }
-        .plan_barriers(header, &action)?;
-        let (update, undo) = plots::publish(&stage, nav, planned, prepared, sim, store)?;
-        undo.record(store);
-        return Ok(update);
+    let preview = if let Action::PreviewWall { edit } = &action {
+        Some(edit)
+    } else {
+        None
+    };
+    if let Some(edit) = preview
+        .map(barrier::Edit::from)
+        .or_else(|| barrier::Edit::of(&action))
+    {
+        let mut plan = || {
+            if sim.revision != revision {
+                return Err("stale layout edit".into());
+            }
+            if matches!(prepared.as_ref().map(|p| &p.trial), Some(Trial::Solo(_))) {
+                return Err("clear the solo walk before editing the layout".into());
+            }
+            stage.map(&mut *sim, &*store).plan_barriers(header, edit)
+        };
+        let planned = plan();
+        let Some(edit) = preview else {
+            let (update, undo) = plots::publish(&stage, nav, planned?, prepared, sim, store)?;
+            undo.record(store);
+            return Ok(update);
+        };
+        let pieces = edit.pieces().unwrap_or_default();
+        let (mut doors, roads) = stage.map(&mut *sim, &*store).cut_off(&pieces);
+        let fit = planned
+            .and_then(|plan| plots::preview(&stage, &plan, prepared, sim, store, &mut doors));
+        return Ok(Update::WallPreview(Box::new(WallPreview {
+            edit: edit.clone(),
+            refusal: fit.err(),
+            doors,
+            roads,
+        })));
     }
     let inverse = Undo::capture(&action, nav, store, revision);
     let action = if let Action::PreviewSite { edit } = action {
@@ -488,7 +496,22 @@ struct Stage<'a> {
     fitted: Option<Navigation>,
 }
 
-impl Stage<'_> {
+impl<'a> Stage<'a> {
+    /// Reads of the live layout, with no path or page charged to it yet.
+    fn map<'m>(&self, sim: &'m mut Simulation, store: &'m Store) -> Map<'m>
+    where
+        'a: 'm,
+    {
+        Map {
+            sim,
+            store,
+            nav: self.nav,
+            revision: self.revision,
+            cost: Cost::default(),
+            owners: Owners([0; 64]),
+        }
+    }
+
     fn building(
         &mut self,
         sim: &mut Simulation,
@@ -498,15 +521,7 @@ impl Stage<'_> {
         baked: Option<crate::regions::Key>,
         snap: bool,
     ) -> Result<Plot, String> {
-        let mut map = Map {
-            sim,
-            store,
-            nav: self.nav,
-            revision: self.revision,
-            cost: Cost::default(),
-            owners: Owners([0; 64]),
-        };
-        let nav = map.refit_site(
+        let nav = self.map(sim, store).refit_site(
             self.header,
             id,
             &mut plan,
