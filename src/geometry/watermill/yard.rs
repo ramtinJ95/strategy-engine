@@ -69,7 +69,7 @@ impl Model {
         for sign in [-1., 1.] {
             let x = 1.07 * sign;
             self.block(at(x, 0.2, 0.42), size(0.079, 0.016, 0.64), IRON);
-            self.block(at(x, 0.11, 0.73), size(0.079, 0.19, 0.024), IRON);
+            self.block(at(x, 0.11, 0.73), size(0.079, 0.19, 0.03), IRON);
             for z in [0.21, 0.62] {
                 self.block(at(x, 0.208, z), size(0.038, 0.012, 0.038), BRASS);
             }

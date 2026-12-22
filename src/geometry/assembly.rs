@@ -142,24 +142,36 @@ impl Piece {
     // Only co-facing skins can fight for the same pixels. Opposed
     // mating faces and undersides embedded in the ground are not skins.
     fn shared_face(&self, other: &Self, ground: f64) -> Option<(V, f64)> {
+        let first = self.shared_faces(other, ground).into_iter().next();
+        first.map(|(n, area, _)| (n, area))
+    }
+
+    // Each co-facing skin the two share in different paints: its outward
+    // normal, its area and the middle of the shared patch.
+    fn shared_faces(&self, other: &Self, ground: f64) -> Vec<(V, f64, V)> {
+        let mut shared = Vec::new();
         if self.paint == other.paint {
-            return None;
+            return shared;
         }
         if self.aligned && other.aligned {
-            let overlap = self.hi.min(other.hi) - self.lo.max(other.lo);
+            let (lo, hi) = (self.lo.max(other.lo), self.hi.min(other.hi));
+            let overlap = hi - lo;
             for (i, n) in V::AXES.into_iter().enumerate() {
                 let area = overlap[(i + 1) % 3] * overlap[(i + 2) % 3];
                 if !conflicts(area, overlap[(i + 1) % 3].max(overlap[(i + 2) % 3])) {
                     continue;
                 }
+                let mut at = (lo + hi) * 0.5;
                 if (self.hi[i] - other.hi[i]).abs() < EPS {
-                    return Some((n, area));
+                    at[i] = self.hi[i];
+                    shared.push((n, area, at));
                 }
                 if (self.lo[i] - other.lo[i]).abs() < EPS && (i != 1 || self.lo.y > ground + EPS) {
-                    return Some((-n, area));
+                    at[i] = self.lo[i];
+                    shared.push((-n, area, at));
                 }
             }
-            return None;
+            return shared;
         }
         let faces = other.faces();
         for (n, a) in self.faces() {
@@ -167,13 +179,27 @@ impl Piece {
                 if n.dot(*m) < 1. - 1e-10 || b.iter().any(|p| n.dot(*p - a[0]).abs() > EPS) {
                     continue;
                 }
+                let patch = clipped(a.clone(), b, n);
                 let (area, span) = clipped_area(a.clone(), b, n);
                 if conflicts(area, span) {
-                    return Some((n, area));
+                    let middle = patch.iter().sum::<V>() / patch.len() as f64;
+                    shared.push((n, area, middle));
                 }
             }
         }
-        None
+        shared
+    }
+
+    // Whether a point lies strictly inside this block.
+    fn encloses(&self, p: V) -> bool {
+        let Shape::Block { center, axes } = self.shape else {
+            return false;
+        };
+        axes.iter().all(|a| {
+            let a = a.as_dvec3();
+            let reach = a.length_squared();
+            reach > 0. && ((p - center.as_dvec3()).dot(a) / reach).abs() < 1. - 1e-6
+        })
     }
 }
 
@@ -1430,4 +1456,113 @@ fn opening_limits(cases: &[OpeningCase]) {
     }
     eprintln!("limit failures hinge/collision/face/seal/margin: {failures:?} of {count}");
     assert_eq!(failures, [0; 5]);
+}
+
+// Pairs of pieces whose co-facing skins share a face in two paints where
+// it can be seen. Such faces z-fight: whole faces flicker as the view
+// moves. A patch counts as covered only by a solid that stays put over
+// it: a roof, which cutaways lift, or a swinging door covers only pieces
+// of its own part.
+fn shared_faces(model: &Model) -> Vec<String> {
+    let pieces = parts(model);
+    let ground = pieces.iter().map(|p| p.lo.y).fold(f64::INFINITY, f64::min);
+    let mut faults = Vec::new();
+    for (i, a) in pieces.iter().enumerate() {
+        for b in &pieces[..i] {
+            if a.gap(b) > EPS {
+                continue;
+            }
+            let covers = |c: &&Piece| {
+                !matches!(c.part, Part::Roof | Part::Door) || (c.part == a.part && c.part == b.part)
+            };
+            for (n, area, at) in a.shared_faces(b, ground) {
+                let outside = at + n * 0.005;
+                let mut over = pieces.iter().filter(covers);
+                if !over.any(|c| c.encloses(outside) || c.encloses(at)) {
+                    faults.push(format!("{n:?} {area:.4} m2 at {at:.2}: {a:?} {b:?}"));
+                }
+            }
+        }
+    }
+    faults
+}
+
+#[test]
+fn shown_models_share_no_faces() {
+    use crate::{Command, Recipe, Session, barrier::Top};
+    let mut worlds = Vec::new();
+    // The default valley and the Terrace, as generated and as authored.
+    let Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    worlds.push(Recipe::build(recipe).unwrap());
+    let mut terrace = Session::default();
+    for line in include_str!("../../scenes/terrace.jsonl").lines() {
+        terrace
+            .execute(serde_json::from_str(line).unwrap())
+            .unwrap();
+    }
+    worlds.push(terrace.world);
+    // Every barrier kit's panels, towers under both tops, and gates.
+    for kit in crate::barrier::kit_names() {
+        for top in [Top::Roofed, Top::Crenellated] {
+            let mut s = Session::default();
+            s.execute(Command::Wall {
+                id: "w".into(),
+                points: [[-12, 0], [0, 0], [0, 24]],
+                openings: vec![[0, 12], [-6, 0]],
+                kit: kit.into(),
+                top: Some(top),
+            })
+            .unwrap();
+            worlds.push(s.world);
+        }
+    }
+    let mut faults = Vec::new();
+    for world in &worlds {
+        for (id, placed) in &world.sites {
+            let mut models = vec![placed.model.as_ref().clone()];
+            if let Some(barrier) = &placed.plan.barrier {
+                let mut plan = placed.plan.clone();
+                plan.barrier.as_mut().unwrap().closed = !barrier.closed;
+                models.push(Model::build(id, &plan, 0., 0.));
+            }
+            faults.extend(
+                models
+                    .iter()
+                    .flat_map(shared_faces)
+                    .map(|f| format!("{id}: {f}")),
+            );
+        }
+    }
+    // Each shared part on its own, so a new part is checked before any
+    // building places it.
+    let kit = kit().unwrap();
+    let parts = crate::kit::parts::parts();
+    let slots = [
+        kit.glass.paint(),
+        [238, 210, 164, crate::geometry::finish::PLASTER],
+    ];
+    let units = [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z];
+    for id in (0..parts.len()).map(|i| crate::kit::parts::PartId(i as u16)) {
+        let halves = [[0.45, 1., 1.], [0.8, 1.1, 1.], [0.3, 0.45, 1.]];
+        for half in halves.map(glam::Vec3::from) {
+            if !parts.fits(id, half) {
+                continue;
+            }
+            let mut model = Model::default();
+            model.section(Part::Wall, |m| {
+                m.place(kit, id, (glam::Vec3::ZERO, units, half), slots);
+            });
+            let named = shared_faces(&model).into_iter();
+            faults.extend(named.map(|f| format!("part {id:?} {half}: {f}")));
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "{} shared faces: {faults:#?}",
+        faults.len()
+    );
 }

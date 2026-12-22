@@ -108,10 +108,12 @@ impl Model {
         let size = |across: f32, height: f32, along: f32| {
             f.along.abs() * across + UP * height + f.out.abs() * along
         };
-        // The plinth laps out on the three open sides only.
+        // The plinth laps out on the three open sides only. Its fourth
+        // edge tucks a centimetre under the body's, clear of the body's
+        // corner posts standing on the join.
         self.block(
-            f.center + f.out * 0.0225 + UP * 0.07,
-            size(f.width + 0.09, 0.14, f.depth + 0.045),
+            f.center + f.out * 0.0175 + UP * 0.07,
+            size(f.width + 0.09, 0.14, f.depth + 0.055),
             kit.foundation.paint(),
         );
         self.block(

@@ -17,14 +17,14 @@ impl Model {
     pub(super) fn run(&mut self, along: Vec3, width: f32, layers: &[Layer], kit: &Kit) {
         let face = along.cross(UP);
         let size = |w, h, d| along.abs() * w + UP * h + face.abs() * d;
-        for layer in layers {
+        for (i, layer) in layers.iter().enumerate() {
             match layer {
-                &Layer::Course {
-                    y,
-                    height,
-                    depth,
-                    paint,
-                } => self.block(UP * y, size(width, height, depth), kit.paint(paint)),
+                &Layer::Course { depth, paint, .. } => {
+                    for [low, high] in exposed(layers, i) {
+                        let mid = UP * ((low + high) * 0.5);
+                        self.block(mid, size(width, high - low, depth), kit.paint(paint));
+                    }
+                }
                 &Layer::Batter {
                     toe: [low, out],
                     shoulder: [high, inset],
@@ -103,11 +103,12 @@ impl Model {
     }
 
     // Draw layers along each face of a square of `size` metres, set in by
-    // `inset` from its edge and lifted by `lift`.
+    // `inset` from its edge and lifted by `lift`. Each run's ends stop a
+    // centimetre inside the square, behind the corner posts' faces.
     fn ring(&mut self, size: f32, inset: f32, lift: f32, layers: &[Layer], kit: &Kit) {
         for n in [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
             let start = self.pieces.len();
-            self.run(UP.cross(n), size, layers, kit);
+            self.run(UP.cross(n), size - 0.02, layers, kit);
             self.shift(start, n * (size * 0.5 - inset) + UP * lift);
         }
     }
@@ -248,6 +249,33 @@ impl Model {
             [207, 156, 76, finish::PLAIN],
         );
     }
+}
+
+// The heights where course `i` of a run shows. Every course spans the
+// whole run, so where a deeper course wraps a shallower one their end
+// faces would share a plane and z-fight in two paints. The shallower
+// course stops there instead; it would be hidden inside anyway. Of two
+// equally deep courses the earlier one keeps the overlap.
+fn exposed(layers: &[Layer], i: usize) -> Vec<[f32; 2]> {
+    let course = |layer: &Layer| match *layer {
+        Layer::Course {
+            y, height, depth, ..
+        } => Some(([y - height * 0.5, y + height * 0.5], depth)),
+        _ => None,
+    };
+    let ([low, high], depth) = course(&layers[i]).expect("a course");
+    let mut spans = vec![[low, high]];
+    let wrapping = (layers.iter().enumerate())
+        .filter_map(|(j, layer)| course(layer).map(|c| (j, c)))
+        .filter(|&(j, (_, d))| d > depth || (d == depth && j < i));
+    for (_, ([lo, hi], _)) in wrapping {
+        spans = spans
+            .into_iter()
+            .flat_map(|[a, b]| [[a, b.min(lo)], [a.max(hi), b]])
+            .filter(|[a, b]| b - a > 1e-4)
+            .collect();
+    }
+    spans
 }
 
 // A fixed fraction in 0..1 for a place along a run.
