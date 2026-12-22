@@ -326,5 +326,6 @@ mod passes;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "viewer")]
 pub use passes::GpuPasses;
 pub(crate) use passes::Passes;

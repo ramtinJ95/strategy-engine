@@ -9,7 +9,8 @@ mod emission;
 mod mesh;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "viewer")]
+// The renderer times its passes in every build; only the viewer reads them.
+#[cfg_attr(not(feature = "viewer"), allow(dead_code))]
 pub(crate) mod timestamps;
 mod trees;
 mod visibility;
@@ -890,6 +891,7 @@ impl Renderer {
     }
 
     /// GPU time of each scene pass over the last frames drawn.
+    #[cfg(feature = "viewer")]
     pub(crate) fn gpu_passes(&self) -> timestamps::GpuPasses {
         self.passes.report()
     }
