@@ -12,15 +12,15 @@
         "max_grade": 0.1,
         "bank_grade": 0.5,
         "seat": 0.8,
-        "opening": 5,
+        "opening": 9,
         "openings": 3,
-        "rise": 0.36,
+        "rise": 0.14,
         "freeboard": 0.6,
         "spring": 0.05,
         "margin": 0.25,
         "ring": 0.3,
         "cover": 0.08,
-        "pier": 0.9,
+        "pier": 0.8,
         "waterway": 0.7,
         "parapet": 0.75
       }
