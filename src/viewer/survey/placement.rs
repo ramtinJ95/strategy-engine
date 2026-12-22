@@ -425,13 +425,15 @@ impl Survey {
             }
         }
         if !self.refitting && staged.is_none() && !linking {
-            ui.horizontal(|ui| {
-                control = controls::roof_button(ui, self, id);
-                if ui.button("Focus").clicked() {
-                    control = Some(Control::Focus { id: id.into() });
-                }
+            ui.collapsing("Details", |ui| {
+                controls::details(ui, self, id, site);
+                ui.horizontal(|ui| {
+                    control = controls::roof_button(ui, self, id);
+                    if ui.button("Focus").clicked() {
+                        control = Some(Control::Focus { id: id.into() });
+                    }
+                });
             });
-            ui.collapsing("Details", |ui| controls::details(ui, self, id, site));
         }
         if cancel {
             self.cancel_site();
