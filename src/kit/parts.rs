@@ -89,6 +89,11 @@ struct Drum {
     rings: Vec<[f32; 3]>,
     /// Close the bottom and top rings.
     caps: bool,
+    /// Turn every ring by this fraction of a segment, at least none and
+    /// less than a whole one: a half turn sets a four-sided drum square
+    /// to its frame, as a hipped roof.
+    #[serde(default)]
+    turn: f32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -321,9 +326,12 @@ impl Drum {
         if self.segments < 3 || self.rings.len() < 2 || !round {
             return Err("a drum needs three segments, two rings and a radius".into());
         }
+        if !(0. ..1.).contains(&self.turn) {
+            return Err("a drum turns by less than one segment".into());
+        }
         let n = f32::from(self.segments);
         let at = |[y, r, o]: [f32; 3], k: u8| {
-            let (sin, cos) = (TAU * f32::from(k) / n).sin_cos();
+            let (sin, cos) = (TAU * (f32::from(k) + self.turn) / n).sin_cos();
             Corner {
                 anchor: Vec3::new(cos * r, y, sin * r),
                 offset: Vec3::new(cos * o, 0., sin * o),
@@ -382,6 +390,16 @@ mod tests {
         ] {
             assert!(!parts.prims(parts.id(name)).is_empty(), "{name}");
         }
+        // A valid kit but for the drum's turn.
+        let turned = |turn: &str| {
+            let block =
+                r#"{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "placed"}"#;
+            let drum = r#"{"segments": 4, "rings": [[-1, 1, 0], [1, 1, 0]], "caps": true"#;
+            format!(
+                r#"{{"block": [{block}], "p": [{{"drum": {drum}, "turn": {turn}}}, "finish": "oak"}}]}}"#
+            )
+        };
+        assert!(Parts::load(&turned("0.5")).is_ok());
         for bad in [
             r#"{"p": []}"#,
             r#"{"p": [{"box": [[[0,0],[0,0],[0,0]],[[0,0],[1,0],[1,0]]], "finish": "frame"}]}"#,
@@ -389,6 +407,7 @@ mod tests {
             r#"{"p": [{"arch": {"rise": 0.3, "segments": 4, "inner": 0.1, "outer": 0.05, "depth": 0.1}, "finish": "frame"}]}"#,
             r#"{"p": [{"drum": {"segments": 2, "rings": [[-1, 1, 0], [1, 1, 0]], "caps": false}, "finish": "oak"}]}"#,
             r#"{"p": [{"drum": {"segments": 8, "rings": [[-1, 0, 0], [1, 0, 0]], "caps": true}, "finish": "oak"}]}"#,
+            &turned("1e38"),
             r#"{"block": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0.1]]], "finish": "placed"}]}"#,
             r#"{"p": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "placed"}]}"#,
         ] {
