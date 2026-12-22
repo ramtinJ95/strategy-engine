@@ -22,8 +22,8 @@ cargo run --release --locked -- --viewer
 The first launch of each build prepares the [river](scenes/river.jsonl)
 in the user cache. Damaged packages rebuild automatically.
 Six carriers start the grain → flour → bread run. **P** pauses play.
-The starting street is full. Click an idle house and **Vacate** it, then
-pick **House**, hover over the free ground, press **R** to turn the door
+Pick **House** and hover over the grass beyond either end of the road.
+A stone base and steps fit gentle slopes. Press **R** to turn the door
 and click to build. Drag an idle building to move it. Click a building
 for **Refit**, or a road to close it. **Esc** or right-click cancels a tool,
 then clears the selection. [Replay these edits](docs/testing.md#preview-a-building-edit).

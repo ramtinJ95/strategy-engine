@@ -586,9 +586,9 @@ jq -se 'all(.[]; .editor_error == null) and
 
 ### Preview a building edit
 
-The starting street is full. Select an idle house and **Vacate** it, then
-pick a building type or drag a neighbour into the gap. The fitted shell follows the
-pointer while a worker checks access. The delivery holds at its current tick.
+Pick **House** and try the grass beyond either end of the starting street.
+No vacancy is needed. The fitted shell follows the pointer while a worker
+checks access. The delivery holds at its current tick.
 Mint means the edit fits. The outer line marks the setback; gold ground
 marks a canopy or wheel. The arrow shows the path to the door; the dark strip
 is the loaded approach. A red ghost explains the refusal beside the building.
@@ -623,21 +623,37 @@ In `--regions --navigation`, wrap any `place_site`, `move_site` or
 ```
 
 The reply includes the plan, reserved bounds, door path, loaded motion and
-any refusal. Nothing is pending on the engine. Send just the inner command
-to commit, or discard the reply to cancel.
+any refusal. On a slope, `foundation` gives the level, base, tread count and
+drop per step. The worker can snap a crowded aim to a nearby clear shoulder:
+compare `edit.center` (where you aimed) with `plan.center` (where it fits).
+Send the inner command to commit, or discard the reply to cancel.
 
 ### Place or vacate during play
 
 On a navigation-baked settlement, choose a house, store, mill,
-watermill or bakery. Click the centre of a free, dry, graded 5 m plot. The
-door faces the nearest road. The centre determines the owning region;
-the building may span a seam. Leave room for a loaded approach and a route
-to another building.
-The session supports up to 16 buildings.
+watermill or bakery. Click the centre of a free, dry 5 m plot. The door
+faces the nearest road. The centre determines the owning region; the
+building may span a seam. The session supports up to 16 buildings.
+
+Off the graded street the stone base accepts up to 1 m of relief under
+the building. Steps lead to a dry path within 16 m of the centre. It
+follows the ground at up to 25% grade, with room for a loaded carrier.
+The terrain, river and baked roads do not change. A later road can shorten
+a graded connector but does not move a fitted flight of steps.
+
+The [natural ground trace](../tests/traces/live-foundations.jsonl) checks
+water and steep land, builds two houses, leaves the valley centre and
+returns. Watch the carriers climb the steps to deliver grain.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-foundations.jsonl > target/foundations.jsonl
+jq -se '.[-1].traffic.status == "complete" and
+  any(.[-1].traffic.supply.requests[]; .from == "site1" and .to == "site2" and .delivered == 2)' target/foundations.jsonl
+```
 
 Select a building. **Vacate** (**Delete** or **Backspace**) removes it and its approach. The last
 building and sites still referenced by the trial (including stock and pending
-orders) cannot be vacated. Aim at the last vacancy to snap to its centre.
+orders) cannot be vacated.
 After clearing a finished delivery, select the new site in a destination dropdown.
 
 The equivalent `--regions --navigation` operations are `vacate_site` with
@@ -678,7 +694,7 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-
 ### Move a building during a streamed delivery
 
 Drag an idle building, or select it and choose **Move** (**M**), then click
-the new centre on dry, graded ground. A busy door, running
+the new centre on dry, gentle ground. A busy door, running
 batch, collision, blocked approach or broken route refuses the edit without
 ending the trial. Moves last for this session, including after camera eviction.
 

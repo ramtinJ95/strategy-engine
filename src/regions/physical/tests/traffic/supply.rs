@@ -144,10 +144,10 @@ fn live_pass_edits_match_resident_admission_and_custody() {
     // The carrier is still on the old detour even though the next trip
     // has switched to the pass. Only the unfinished leg reserves ground.
     let traffic = s.cache.traffic().unwrap();
-    assert!(traffic.check_retained_paths(&parcel).is_err());
+    assert!(traffic.check_retained_paths(parcel.padded(0.)).is_err());
     step(&mut s, &mut r, 2200);
     let traffic = s.cache.traffic().unwrap();
-    traffic.check_retained_paths(&parcel).unwrap();
+    traffic.check_retained_paths(parcel.padded(0.)).unwrap();
     assert_eq!(traffic.status, TrafficStatus::Complete);
     same(&mut s, &mut r, closure("west", "close")).unwrap();
     assert_eq!(s.navigation().unwrap().closed.as_deref(), Some("west"));

@@ -498,6 +498,68 @@ fn live_placement_tracks_the_pointer_and_commits_the_gesture() {
 }
 
 #[test]
+#[ignore = "new houses, streaming and loaded stair travel; requires a wgpu adapter"]
+fn live_houses_on_natural_ground_receive_grain_after_reload() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut sites = std::collections::BTreeMap::new();
+    let mut raised = None;
+    let mut refused = false;
+    let mut away = false;
+    let mut climbed = false;
+    for line in include_str!("../../../tests/traces/live-foundations.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        let s = f.view.regions.unwrap();
+        assert!(s.covered && s.ready);
+        let roads = f.view.roads.unwrap();
+        if let Some(p) = &roads.preview {
+            if p.refusal.is_some() {
+                refused = true;
+                continue;
+            }
+            assert_eq!(
+                p.loaded.as_ref().unwrap().status,
+                crate::MotionStatus::Arrived
+            );
+            let plan = p.plan.as_ref().unwrap();
+            let base = p.foundation.as_ref().unwrap();
+            if base.steps > 1 {
+                raised = Some(base.elevation);
+            }
+            let crate::regions::SiteEdit::PlaceSite { id, .. } = &p.edit else {
+                unreachable!()
+            };
+            sites.insert(id.clone(), plan.center.to_array());
+        }
+        if let Some(built) = &roads.last_place {
+            assert_eq!(built.center, sites[&built.id]);
+        }
+        if !sites.is_empty() && s.requested[0] < -100. {
+            away = sites.values().all(|p| {
+                !s.resident
+                    .contains(&crate::regions::owner(s.side, (*p).into()))
+            });
+        }
+        if away
+            && let Some(t) = f.traffic
+            && let Some(at) = t.agents[0].position
+        {
+            let floor = at.y - crate::geometry::BODY_CLEARANCE - crate::traffic::BODY.y * 0.5;
+            climbed |= (floor - raised.unwrap()).abs() < 0.1;
+        }
+    }
+    let frame = driver.frame(Action::Observe {}).unwrap();
+    let t = frame.traffic.unwrap();
+    let target = t.supply.as_ref().unwrap().bins(0).1;
+    assert!(refused && away && climbed);
+    assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
+    assert_eq!((target.site.as_str(), target.units), ("site2", 2));
+}
+
+#[test]
 #[ignore = "streamed refit and loaded arrival; requires a wgpu adapter"]
 fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
     let (mut driver, recipe, path) = live_river("refit", 10);

@@ -1,5 +1,6 @@
 //! Stage one edit against a held tick on the exclusive storage owner.
 //! Neither camera eviction nor a refused route can publish half a layout.
+mod ground;
 use super::{Cost, Map, Navigation, Owners, Prepared, Profiles, Request, Simulation, Store};
 use crate::{
     Command, RoadClosure, Session, Trial,
@@ -76,60 +77,94 @@ impl Map<'_> {
         &mut self,
         header: &Header,
         id: &str,
-        preview: Option<&mut SitePreview>,
+        plan: &mut crate::Site,
+        snap: bool,
+        mut preview: Option<&mut SitePreview>,
     ) -> Result<Navigation, String> {
         use crate::network::Routing;
         let relief = header.relief();
         let side = self.sim.side;
-        let Plot::Building { site, .. } = &self.store.plots[id] else {
-            unreachable!("staged building")
-        };
-        let center = site.center;
-        let key = owner(side, center);
         let mut world = crate::World {
             roads: self.nav.layout(),
             ..Default::default()
         };
-        world.on_graded_plan(relief, self.nav.bench(header.recipe, relief));
-        // Keep a full parcel of neighbours beyond the local approach search.
-        let [x0, z0] = owner(side, center - 24.);
-        let [x1, z1] = owner(side, center + 24.);
+        // Include a full parcel beyond the approach search and snap range.
+        let aim = plan.center;
+        let [x0, z0] = owner(side, aim - 28.);
+        let [x1, z1] = owner(side, aim + 28.);
         for x in x0..=x1 {
             for z in z0..=z1 {
                 for (name, site) in &self.page([x, z])?.sites {
-                    if (site.center - center).abs().max_element() <= 24. {
+                    if name != id && (site.center - aim).abs().max_element() <= 28. {
                         world.sites.insert(name.clone(), site.clone());
                     }
                 }
             }
         }
-        let site = &world.sites[id];
-        // The resident rule: water may not enter the walls' footprint; the
-        // site footings below judge its own race running beside them.
-        let (center, size) = (site.plan.center, site.plan.size);
-        if (&mut *self).wet(center, center, size)? {
+        if snap {
+            self.nav
+                .snap_site(plan, world.sites.values().map(|s| &s.plan));
+        }
+        if let Some(p) = preview.as_deref_mut() {
+            p.fit(plan.clone());
+        }
+        let center = plan.center;
+        let key = owner(side, center);
+        let bench = self.nav.bench(header.recipe, relief);
+        let natural = relief.conflicts(plan, bench);
+        if !natural && (&mut *self).wet(center, center, plan.size)? {
             return Err("site footprint would enter the river".into());
         }
-        if relief.conflicts(site, self.nav.bench(header.recipe, relief)) {
-            return Err("building requires graded ground".into());
-        }
-        world.replacement(id, site.plan.clone())?;
+        let placed = world.replacement(id, plan.clone())?;
+        world.sites.insert(id.into(), placed);
         for (other, _, _, path) in self.nav.paths() {
-            if other != id && path.is_some_and(|p| site.obstructs(p, routes::PATH_RADIUS)) {
+            if other != id && path.is_some_and(|p| plan.obstructs(p, routes::PATH_RADIUS)) {
                 return Err(format!("building would block the approach to {other}"));
             }
         }
-        let path = routes::connect_where(&world, &[], |name| name == id)
+        let foundation = if natural {
+            Some(self.foundation(&world.sites[id])?)
+        } else {
+            world.on_graded_plan(relief, bench);
+            None
+        };
+        // Check both placement orders: a new pier beside an existing
+        // building, and a new setback over an existing pier or flight.
+        let line = plan.entrance().expect("building");
+        let supports = || foundation.iter().flat_map(|base| base.footprints(line));
+        for (name, other) in &world.sites {
+            if name == id {
+                continue;
+            }
+            let mut old = self.nav.paths.get(name).into_iter().flat_map(|entry| {
+                entry
+                    .approach
+                    .iter()
+                    .flat_map(|a| a.base.footprints(entry.line))
+            });
+            if supports().any(|pad| pad.crowds(other.setback()))
+                || old
+                    .any(|pad| pad.crowds(plan.setback()) || supports().any(|new| pad.crowds(new)))
+            {
+                return Err(format!("sites require 1.5 m of clearance from {name}"));
+            }
+        }
+        let straight = foundation.as_ref().map_or(0., |f| f.landing(f.steps));
+        let path = routes::connect_with_landing(&world, &[], |name| name == id, straight)
             .remove(id)
             .flatten()
             .ok_or("no road approach for this building")?;
         if let Some(p) = preview {
+            p.foundation = foundation.clone();
             p.path = path.to_vec();
         }
         if path.iter().any(|p| p.distance(center) > 16.) {
             return Err("building needs a nearby road".into());
         }
-        for footing in Footing::site(id, site) {
+        for footing in Footing::site(id, plan)
+            .into_iter()
+            .chain(supports().map(Footing::area))
+        {
             self.on_dug(header, &format!("site {id}"), footing)?;
         }
         self.on_dug(
@@ -137,11 +172,13 @@ impl Map<'_> {
             &format!("the road approach to {id}"),
             Footing::path(&path),
         )?;
+        let approach = foundation
+            .map(|base| self.approach(base, &path).map(Arc::new))
+            .transpose()?;
+        let mut entry = crate::regions::navigation::Entrance::connected(plan, path, key);
+        entry.approach = approach;
         let mut paths = self.nav.paths.clone();
-        paths.insert(
-            id.into(),
-            crate::regions::navigation::Entrance::connected(site, path, key),
-        );
+        paths.insert(id.into(), entry);
         let next = self
             .nav
             .rebuild(world.roads, paths, self.nav.closed.clone())?;
@@ -196,6 +233,11 @@ impl Map<'_> {
         let mut lo = line.iter().copied().reduce(DVec2::min).unwrap();
         let mut hi = line.iter().copied().reduce(DVec2::max).unwrap();
         for (name, entry) in &self.nav.paths {
+            // A fitted approach includes its own physical treads and
+            // relief profile. A new graded road cannot move that flight.
+            if entry.approach.is_some() {
+                continue;
+            }
             let Some(path) = &entry.road else { continue };
             let start = entry.line.1;
             let reach = path.windows(2).map(|p| p[0].distance(p[1])).sum::<f64>();
@@ -268,6 +310,7 @@ pub(in crate::regions) fn prepare(
         header,
         revision,
         preview: None,
+        fitted: None,
     };
     let action = if let Action::PreviewSite { edit } = action {
         let commit = edit.clone().into();
@@ -293,6 +336,38 @@ struct Stage<'a> {
     header: &'a Header,
     revision: i64,
     preview: Option<Box<SitePreview>>,
+    fitted: Option<Navigation>,
+}
+
+impl Stage<'_> {
+    fn building(
+        &mut self,
+        sim: &mut Simulation,
+        store: &Store,
+        id: &str,
+        mut plan: crate::Site,
+        baked: Option<crate::regions::Key>,
+        snap: bool,
+    ) -> Result<Plot, String> {
+        let mut map = Map {
+            sim,
+            store,
+            nav: self.nav,
+            revision: self.revision,
+            cost: Cost::default(),
+            owners: Owners([0; 64]),
+        };
+        let nav = map.refit_site(
+            self.header,
+            id,
+            &mut plan,
+            snap,
+            self.preview.as_deref_mut(),
+        )?;
+        let base = nav.paths[id].approach.as_ref().map(|a| a.base.clone());
+        self.fitted = Some(nav);
+        Ok(Plot::building(id, plan, baked, base))
+    }
 }
 
 fn prepare_layout(
@@ -347,11 +422,8 @@ fn prepare_layout(
                 return Err("at most 16 streamed buildings".into());
             }
             let site = nav.new_building(id, recipe.seed, *role, at, *door)?;
-            (
-                id.clone(),
-                owner(sim.side, at),
-                Plot::building(id, site, None),
-            )
+            let plot = stage.building(sim, store, id, site, None, true)?;
+            (id.clone(), owner(sim.side, at), plot)
         }
         Action::MoveSite { id, .. }
         | Action::VacateSite { id }
@@ -393,16 +465,28 @@ fn prepare_layout(
                     Some(Plot::Building { baked, .. }) => *baked,
                     _ => Some(key),
                 };
-                Plot::building(id, plan, baked)
+                stage.building(
+                    sim,
+                    store,
+                    id,
+                    plan,
+                    baked,
+                    matches!(action, Action::MoveSite { .. }),
+                )?
             };
             (id.clone(), key, plot)
         }
         _ => return prepare_edit(stage, action, prepared, sim, store),
     };
     let mut key = previous;
-    if let Plot::Building { site, cover, .. } = &plot {
+    if let Plot::Building {
+        site,
+        cover,
+        foundation,
+        ..
+    } = &plot
+    {
         if let Some(p) = &mut stage.preview {
-            p.fit((**site).clone());
             p.wings_removed = wings_removed.clone();
         }
         if matches!(trial, Some(Trial::Traffic(t)) if t.site_in_use(&id)) {
@@ -413,7 +497,12 @@ fn prepare_layout(
         }
         key = owner(sim.side, site.center);
         if let Some(Trial::Traffic(t)) = trial {
-            t.check_retained_paths(site)?;
+            t.check_retained_paths(site.padded(0.))?;
+            if let Some(base) = foundation {
+                for pad in base.footprints(site.entrance().expect("building")) {
+                    t.check_retained_paths(pad)?;
+                }
+            }
         }
     }
     // Only the storage owner can observe this candidate. Compile every
@@ -477,6 +566,7 @@ impl SitePreview {
             plan: None,
             reserved: None,
             path: Vec::new(),
+            foundation: None,
             loaded: None,
             refusal: None,
             wings_removed: Vec::new(),
@@ -655,8 +745,15 @@ fn prepare_edit(
                 wings_removed: Vec::new(),
             })
         }
-        Action::MoveSite { center, .. } => Some(SiteChange::Move(*center)),
-        Action::PlaceSite { role, center, .. } => Some(SiteChange::Place(*role, *center)),
+        Action::MoveSite { id, .. } | Action::PlaceSite { id, .. } => {
+            let at = stage.fitted.as_ref().expect("fitted plot").paths[id]
+                .center
+                .to_array();
+            Some(match &action {
+                Action::PlaceSite { role, .. } => SiteChange::Place(*role, at),
+                _ => SiteChange::Move(at),
+            })
+        }
         Action::VacateSite { .. } => Some(SiteChange::Vacate),
         _ => None,
     };
@@ -673,7 +770,7 @@ fn prepare_edit(
         Action::RefitSite(RefitSite { id, .. })
         | Action::MoveSite { id, .. }
         | Action::PlaceSite { id, .. } => (
-            map.refit_site(header, &id, stage.preview.as_deref_mut())?,
+            stage.fitted.take().expect("fitted plot"),
             RoadClosure::new(id, false),
             false,
         ),
