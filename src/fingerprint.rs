@@ -508,13 +508,9 @@ impl Canonical for Construction {
 
 impl Canonical for crate::kit::Wing {
     fn feed(&self, out: &mut Section) {
-        let crate::kit::Wing::Joined {
-            side,
-            offset,
-            width,
-            depth,
-        } = *self;
-        [7u8, 0, side as u8].feed(out);
+        // A joined wing keeps its earlier digest.
+        let (side, offset, width, depth) = self.parts();
+        [7u8, self.plan() as u8, side as u8].feed(out);
         [offset, width, depth].feed(out);
     }
 }

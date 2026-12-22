@@ -291,7 +291,7 @@ impl Model {
             m.roof(&frame, kit, site.landmark, tile);
             // The wings' roofs lift with the body's.
             for wing in &wings {
-                m.roof(&wing.roof(plaster), kit, None, tile);
+                m.wing_roof(wing, kit, plaster, tile);
             }
             #[cfg(test)]
             {
