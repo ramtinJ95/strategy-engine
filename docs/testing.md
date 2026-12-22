@@ -386,7 +386,7 @@ water row chooses **Runoff** (the same mm/day off every square metre) or
 `stage_valley` takes `runoff_mm_day` or `rainfall_mm_day`. In
 `--regions --navigation`, `{"op":"terrain","relief":{...},"hydrology":{...}}`
 is the same edit as one command. With the heavy-rain preview held, the
-trace widens the view, is refused the soak heatmap (streamed regions keep
+trace clicks the spillway on the overview map, is refused the soak heatmap (streamed regions keep
 their solved water, not the drainage graph) and captures slope, discharge
 and depth on the previewed land.
 

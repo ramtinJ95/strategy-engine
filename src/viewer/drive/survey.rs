@@ -1243,4 +1243,6 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
         assert!(map["max"].as_f64() > map["min"].as_f64(), "{map}");
     }
     assert!(shots[7].2["max"].as_f64().unwrap() >= river(5));
+    // The overview click put the camera on the river at the spillway.
+    assert!(shots[7].2["value"].as_f64() > Some(0.) && shots[8].2["value"].as_f64() > Some(0.));
 }
