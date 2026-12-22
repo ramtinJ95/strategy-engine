@@ -86,7 +86,8 @@ impl Profiler {
     pub fn paint(&self, ui: &Ui, rect: Rect, sample: Sample) {
         let p = ui.painter_at(rect);
         let gpu = gpu_lines(sample.gpu.as_ref());
-        // One line per two timed passes; the panel grows to fit them.
+        // One line per two timed passes under the title. The panel grows
+        // upward to fit them, so everything below keeps its place.
         let extra = 17. * gpu.len() as f32;
         let origin = rect.right_bottom() - egui::vec2(286., 241. + extra);
         let panel = Rect::from_min_size(origin, egui::vec2(274., 229. + extra));
@@ -101,7 +102,10 @@ impl Profiler {
             );
         };
         text(10., format!("F4   {}", self.rates()), GOLD);
-        let baseline = origin + egui::vec2(252., 72.);
+        for (i, line) in gpu.into_iter().enumerate() {
+            text(27. + 17. * i as f32, line, Color32::WHITE);
+        }
+        let baseline = origin + egui::vec2(252., 72. + extra);
         let scale = 40. / 0.050;
         let line = baseline - egui::vec2(0., scale / 60.);
         p.line_segment(
@@ -132,12 +136,12 @@ impl Profiler {
         let ms = |d: Duration| d.as_secs_f64() * 1000.;
         let mib = |n: u64| n as f64 / 1048576.;
         text(
-            80.,
+            80. + extra,
             format!("{} frames  ·  line 16.7 ms", self.intervals.len()),
             MUTED,
         );
         text(
-            99.,
+            99. + extra,
             format!(
                 "CPU update {:.2} incl step {:.2} ms",
                 ms(sample.update),
@@ -146,12 +150,12 @@ impl Profiler {
             Color32::WHITE,
         );
         text(
-            116.,
+            116. + extra,
             format!("CPU render {:.2} ms  ·  {state}", ms(sample.render)),
             Color32::WHITE,
         );
         text(
-            133.,
+            133. + extra,
             format!(
                 "{} draws  ·  {} passes  ·  {} triangles  ·  sky {} / {}",
                 d.draw_calls, d.passes, d.triangles, d.sky.draw_calls, d.sky.triangles
@@ -159,7 +163,7 @@ impl Profiler {
             Color32::WHITE,
         );
         text(
-            150.,
+            150. + extra,
             format!(
                 "Dynamic {} B  ·  mesh {:.2} MiB",
                 d.dynamic_upload_bytes,
@@ -168,7 +172,7 @@ impl Profiler {
             Color32::WHITE,
         );
         text(
-            167.,
+            167. + extra,
             format!(
                 "Est. {:.2} MiB · atlas {:.2} MiB",
                 mib(d.estimated_renderer_bytes),
@@ -179,7 +183,7 @@ impl Profiler {
         let last = d.last_static;
         let pct = |n: u32| 100. * f64::from(n) / f64::from(last.uploaded.max(1));
         text(
-            184.,
+            184. + extra,
             format!(
                 "Last mesh: view {:.0}%  shadow {:.0}%",
                 pct(last.camera),
@@ -187,16 +191,11 @@ impl Profiler {
             ),
             GOLD,
         );
-        let mut y = 201.;
-        for line in gpu {
-            text(y, line, Color32::WHITE);
-            y += 17.;
-        }
         let line = match sample.streaming {
             Some((count, missing)) => format!("Streaming {count} loaded · {missing} needed"),
             None => "Streaming: n/a".into(),
         };
-        text(y, line, MUTED);
+        text(201. + extra, line, MUTED);
     }
 }
 
