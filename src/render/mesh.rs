@@ -223,7 +223,7 @@ const PATH: Paint = [225, 185, 124, finish::DIRT];
 // Each corner names three offsets from the centre, in evaluation
 // order, in [x, y, z, -x, -y, -z]. The tree template carries those
 // same three indices, not another implementation of the face layout.
-pub(super) const BLOCK_FACES: [[[usize; 3]; 4]; 6] = {
+pub(crate) const BLOCK_FACES: [[[usize; 3]; 4]; 6] = {
     const fn face(axis: usize, u: usize, v: usize) -> [[usize; 3]; 4] {
         [
             [axis, u + 3, v + 3],

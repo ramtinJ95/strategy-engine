@@ -1,51 +1,52 @@
 {"op":"settle"}
-{"op":"advance","frames":5}
-{"op":"click","label":"Roads"}
-{"op":"click","label":"Close gate: watch-gate1"}
+{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":80}
+{"op":"click","label":"Gates"}
+{"op":"click","label":"Close gate 1"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
 {"op":"scroll","at":[700,370],"delta":-400}
 {"op":"settle"}
 {"op":"click","label":"Draw road"}
-{"op":"drag","from":[942,162],"to":[942,162]}
-{"op":"drag","from":[978,131],"to":[978,131]}
-{"op":"drag","from":[1077,216],"to":[1077,216]}
-{"op":"drag","from":[610,621],"to":[610,621]}
-{"op":"drag","from":[511,536],"to":[511,536]}
-{"op":"drag","from":[547,505],"to":[547,505]}
-{"op":"drag","from":[30,108],"to":[30,108]}
+{"op":"world_pointer","at":[136,3],"action":"click"}
+{"op":"world_pointer","at":[136,7],"action":"click"}
+{"op":"world_pointer","at":[125,7],"action":"click"}
+{"op":"world_pointer","at":[125,-45],"action":"click"}
+{"op":"world_pointer","at":[136,-45],"action":"click"}
+{"op":"world_pointer","at":[136,-41],"action":"click"}
+{"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
 {"op":"click","label":"Build road"}
 {"op":"settle"}
-{"op":"click","label":"Roads"}
-{"op":"click","label":"Close gate: watch-gate1"}
+{"op":"click","label":"Gates"}
+{"op":"click","label":"Close gate 1"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":118}
-{"op":"settle"}
-{"op":"capture"}
-{"op":"key","key":"P"}
-{"op":"click","label":"Return to pass"}
-{"op":"settle"}
-{"op":"capture"}
-{"op":"drag","from":[30,108],"to":[30,108]}
-{"op":"settle"}
-{"op":"click","label":"Roads"}
-{"op":"click","label":"Open gate: watch-gate1"}
+{"op":"wait_for","until":{"state":"across_seam","agents":[0,1]},"max_frames":400}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
 {"op":"click","label":"Return to pass"}
 {"op":"settle"}
-{"op":"advance","frames":368}
+{"op":"capture"}
+{"op":"click_map","at":[-150,-150]}
+{"op":"settle"}
+{"op":"click","label":"Gates"}
+{"op":"click","label":"Open gate 1"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":1200}
-{"op":"advance","frames":500}
+{"op":"key","key":"P"}
+{"op":"click","label":"Return to pass"}
+{"op":"settle"}
+{"op":"wait_for","until":{"state":"returning_on","agents":[0,1],"road":"pass"},"max_frames":800}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":1900}
+{"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":760}
+{"op":"wait_for","until":{"state":"complete"},"max_frames":1300}
+{"op":"settle"}
 {"op":"capture"}

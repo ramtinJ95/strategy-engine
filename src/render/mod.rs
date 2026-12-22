@@ -7,6 +7,8 @@ mod camera;
 mod effects;
 mod emission;
 mod mesh;
+#[cfg(feature = "viewer")]
+pub(crate) use mesh::BLOCK_FACES;
 mod multisample;
 #[cfg(test)]
 mod tests;

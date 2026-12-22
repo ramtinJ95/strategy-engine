@@ -1,5 +1,7 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
-use super::{Action, Cache, Key, Renderer, Reply, SIDE, Scene, worker::LiveResult};
+use super::{
+    Action, Cache, Key, Renderer, Reply, SIDE, Scene, SiteEdit, SitePreview, worker::LiveResult,
+};
 use crate::{Camera, Road, RoadClosure, Trial, render::Frame, traffic::Traffic};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use serde::Serialize;
@@ -26,16 +28,34 @@ pub(crate) struct Placement {
     pub dry: Option<String>,
 }
 
+/// The active gesture, independent of how far the route worker has got.
+#[derive(Serialize)]
+#[serde(tag = "tool", rename_all = "snake_case")]
+pub(crate) enum SiteTool {
+    Place {
+        id: String,
+        role: crate::Archetype,
+        repeat: bool,
+    },
+    Move {
+        id: String,
+        offset: DVec2,
+    },
+}
+
 #[derive(Default, Serialize)]
 pub(crate) struct Roads {
     pub preview: Option<Box<super::SitePreview>>,
     pub lines: BTreeMap<String, Road>,
     pub draft: Option<Vec<[f64; 2]>>,
     pub closed_road: Option<String>,
+    pub selected: Option<String>,
+    pub hovered: Option<String>,
     pub gates: BTreeMap<String, bool>,
-    pub moving_site: Option<String>,
-    pub refitting: Option<String>,
-    pub placing: Option<crate::Archetype>,
+    pub tool: Option<SiteTool>,
+    /// Preview geometry is synchronous; access is unknown until checked.
+    pub checking: bool,
+    pub confirming: bool,
     pub vacancy: Option<SiteLocation>,
     pub last_place: Option<Placement>,
     pub last_move: Option<SiteLocation>,
@@ -185,6 +205,7 @@ impl Live {
 
     pub fn clear_feedback(&mut self) {
         self.roads.preview = None;
+        self.roads.confirming = false;
         self.error = None;
         self.roads.last_edit = None;
         self.roads.last_move = None;
@@ -194,8 +215,146 @@ impl Live {
         self.roads.added = false;
     }
 
+    pub fn editing_site(&self) -> bool {
+        self.roads.tool.is_some() || self.roads.preview.is_some()
+    }
+
     pub fn preparing(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Snap to a nearby clear shoulder only if the requested centre
+    /// conflicts. Stay within the footprint of the pointer, never assume
+    /// a valid route. The authoritative preview receives the snapped edit.
+    pub fn snap_site(&self, edit: &mut SiteEdit) -> Result<(), String> {
+        let nav = self.cache.worker.navigation()?;
+        let recipe = self.cache.source.0;
+        let relief = self
+            .cache
+            .land
+            .map_or_else(|| recipe.highland_relief(), |(r, _)| r);
+        let bench = nav.bench(recipe, relief);
+        let (id, center, mut site) = match edit {
+            SiteEdit::PlaceSite {
+                id,
+                role,
+                center,
+                door,
+            } => {
+                let plan = nav.new_building(id, recipe.seed, *role, (*center).into(), *door)?;
+                (id, center, plan)
+            }
+            SiteEdit::MoveSite { id, center, door } => {
+                let mut plan = self
+                    .cache
+                    .loaded_site(id)
+                    .ok_or("building not loaded")?
+                    .clone();
+                plan.relocate(*center, *door, recipe.seed)?;
+                (id, center, plan)
+            }
+            SiteEdit::RefitSite(_) => return Ok(()),
+        };
+        let at = site.center;
+        let nearby: Vec<_> = self
+            .cache
+            .window
+            .drawn()
+            .flat_map(|r| &r.chunk.sites)
+            .filter(|(name, _)| *name != id)
+            .map(|(_, site)| site.setback())
+            .filter(|b| b.crowds(site.setback().expanded(3.)))
+            .collect();
+        // Search outward in half-metre steps, but leave a clear aim at
+        // full (decimetre) precision. Neither pathfinding nor I/O here.
+        static STEPS: std::sync::LazyLock<Vec<DVec2>> = std::sync::LazyLock::new(|| {
+            let mut offsets: Vec<_> = (-5..=5)
+                .flat_map(|x| (-5..=5).map(move |z| DVec2::new(x as f64, z as f64) * 0.5))
+                .collect();
+            offsets.sort_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
+            offsets
+        });
+        for &offset in STEPS.iter() {
+            site.center = at + offset;
+            if !relief.conflicts(&site, bench)
+                && !nearby.iter().any(|b| b.crowds(site.setback()))
+                && !nav.roads().any(|(_, road)| site.crosses(road))
+            {
+                *center = site.center.to_array();
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Display the exact shell now. Only the worker judges clearance,
+    /// connectivity, loaded access and the held delivery. Keep just the
+    /// newest request while it is checking an older position.
+    fn preview(&mut self, edit: SiteEdit) -> Result<(), String> {
+        if self.roads.preview.as_ref().is_some_and(|p| p.edit == edit) {
+            return Ok(());
+        }
+        let seed = self.cache.source.0.seed;
+        let mut preview = SitePreview::new(edit);
+        let existing = |id: &str| {
+            self.cache
+                .loaded_site(id)
+                .cloned()
+                .ok_or("building not loaded")
+        };
+        let plan = match &preview.edit {
+            SiteEdit::PlaceSite {
+                id,
+                role,
+                center,
+                door,
+            } => self.cache.worker.navigation()?.new_building(
+                id,
+                seed,
+                *role,
+                (*center).into(),
+                *door,
+            )?,
+            SiteEdit::MoveSite { id, center, door } => {
+                let mut site = existing(id)?;
+                preview.wings_removed = site.relocate(*center, *door, seed)?;
+                site
+            }
+            SiteEdit::RefitSite(fit) => {
+                let mut site = existing(&fit.id)?;
+                preview.wings_removed = fit.apply(&mut site, seed)?;
+                site
+            }
+        };
+        preview.fit(plan);
+        if !self.roads.checking {
+            self.check_preview(preview.edit.clone())?;
+        }
+        self.error = None;
+        self.roads.preview = Some(Box::new(preview));
+        Ok(())
+    }
+
+    fn check_preview(&mut self, edit: SiteEdit) -> Result<(), String> {
+        self.pending = Some(self.cache.request_live(Action::PreviewSite { edit })?);
+        self.roads.checking = true;
+        Ok(())
+    }
+
+    /// A fast click/drop pins this exact edit, never a later hover.
+    pub fn confirm(&mut self) -> Result<(), String> {
+        let Some(p) = &self.roads.preview else {
+            return Ok(());
+        };
+        if self.roads.checking {
+            self.roads.confirming = true;
+        } else if p.refusal.is_none() {
+            self.execute(p.edit.clone().into())?;
+            if !matches!(self.roads.tool, Some(SiteTool::Place { repeat: true, .. })) {
+                self.roads.tool = None;
+            }
+        }
+        Ok(())
     }
 
     pub fn execute(&mut self, action: Action) -> Result<(), String> {
@@ -203,12 +362,14 @@ impl Live {
         if let Action::SetTime { .. } = action {
             return self.cache.execute(action, None).map(|_| ());
         }
-        if self.preparing() {
+        if self.preparing()
+            && !(self.roads.checking && matches!(action, Action::PreviewSite { .. }))
+        {
             return Err("checking routes".into());
         }
         match action {
+            Action::PreviewSite { edit } => return self.preview(edit),
             Action::Supply { .. }
-            | Action::PreviewSite { .. }
             | Action::PlaceSite { .. }
             | Action::RefitSite(_)
             | Action::VacateSite { .. }
@@ -294,18 +455,40 @@ impl Live {
 
     fn finish(&mut self, result: LiveResult) {
         self.pending = None;
+        self.roads.checking = false;
         let reply = match result {
             Ok(update) => self.cache.apply_live(update),
             Err(error) => {
+                self.clear_feedback();
                 self.error = Some(error);
                 return;
             }
         };
         let added = matches!(reply, Reply::Road(_));
         self.publish_road |= match reply {
-            Reply::SitePreview(preview) => {
+            Reply::SitePreview(mut preview) => {
+                let Some(latest) = &mut self.roads.preview else {
+                    return; // cancelled
+                };
+                if latest.edit != preview.edit {
+                    let edit = latest.edit.clone();
+                    if let Err(error) = self.check_preview(edit) {
+                        self.clear_feedback();
+                        self.error = Some(error);
+                    }
+                    return;
+                }
+                // An early refusal such as the settlement limit happens
+                // before fitting. Keep the red shell visible in that case.
+                if preview.plan.is_none() {
+                    preview.plan = latest.plan.take();
+                    preview.reserved = latest.reserved;
+                }
                 self.roads.preview = Some(preview);
-                false
+                if std::mem::take(&mut self.roads.confirming) {
+                    self.error = self.confirm().err();
+                }
+                return;
             }
             Reply::SiteRefitted(fit) => {
                 self.roads.last_refit = Some(fit);
@@ -328,6 +511,13 @@ impl Live {
                 role,
                 dry,
             } => {
+                if self.roads.tool.is_some() {
+                    self.roads.tool = Some(SiteTool::Place {
+                        id: self.new_site_id(),
+                        role,
+                        repeat: false,
+                    });
+                }
                 self.roads.last_place = Some(Placement {
                     id,
                     center,
@@ -374,6 +564,14 @@ impl crate::motion::Footing for super::Lattice {
 }
 
 impl Cache {
+    pub(crate) fn visible_building(&self, id: &str) -> Option<&crate::geometry::Model> {
+        self.window
+            .drawn()
+            .find_map(|r| r.chunk.sites.get(id))
+            .filter(|s| s.door.is_some())
+            .map(|s| s.model.as_ref())
+    }
+
     pub(crate) fn loaded_site(&self, id: &str) -> Option<&crate::Site> {
         self.window
             .residents

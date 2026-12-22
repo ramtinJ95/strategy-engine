@@ -515,10 +515,27 @@ fn write_package(
 // Session overlay. A refitted baked door still takes its angle from saves;
 // a new plot has no database row, and a vacancy masks an existing row.
 pub(super) enum Plot {
-    Edited(Site),
-    Placed(Site),
+    Building {
+        site: Box<Site>,
+        // A moved baked site shadows its row even after changing owner.
+        baked: Option<Key>,
+        // Live equivalent of nav_cover, including the roof and wheel.
+        cover: crate::spatial::Bounds,
+    },
     Gate(std::sync::Arc<Site>),
     Vacant,
+}
+
+impl Plot {
+    pub(super) fn building(id: &str, site: Site, baked: Option<Key>) -> Self {
+        let model = crate::geometry::Model::build(id, &site, 0., 0.);
+        let cover = crate::routes::projection(model.bounds).expanded(crate::network::EPS);
+        Self::Building {
+            site: Box::new(site),
+            baked,
+            cover,
+        }
+    }
 }
 
 pub(super) struct Store {
@@ -798,13 +815,30 @@ impl Store {
     // The single storage owner visits the validated side owners in place.
     pub fn side_owners(&self, mut visit: impl FnMut(Key, Key, Key)) -> Result<()> {
         let mut sql = self.db.prepare_cached(
-            "SELECT x,z,x0,z0,x1,z1 FROM nav_cover JOIN sites USING(id)
+            "SELECT x,z,x0,z0,x1,z1,id FROM nav_cover JOIN sites USING(id)
              WHERE x0!=x1 OR z0!=z1",
         )?;
         let mut rows = sql.query([])?;
         while let Some(row) = rows.next()? {
             let key = |i: usize| -> rusqlite::Result<Key> { Ok([row.get(i)?, row.get(i + 1)?]) };
-            visit(key(0)?, key(2)?, key(4)?);
+            if !matches!(
+                self.plots.get(row.get_ref(6)?.as_str()?),
+                Some(Plot::Building { .. } | Plot::Vacant)
+            ) {
+                visit(key(0)?, key(2)?, key(4)?);
+            }
+        }
+        // The worker stages this overlay before any loaded-route sweep.
+        // Discover the centre owner from either side without duplicating
+        // geometry, even for an edit that will ultimately be refused.
+        for plot in self.plots.values() {
+            if let Plot::Building { site, cover, .. } = plot {
+                let lo = owner(self.side, cover.min);
+                let hi = owner(self.side, cover.max);
+                if lo != hi {
+                    visit(owner(self.side, site.center), lo, hi);
+                }
+            }
         }
         Ok(())
     }
@@ -857,7 +891,11 @@ impl Store {
 
     fn placed(&self, coord: Key) -> impl Iterator<Item = (&String, &Site)> {
         self.plots.iter().filter_map(move |(id, plot)| match plot {
-            Plot::Placed(site) if owner(self.side, site.center) == coord => Some((id, site)),
+            Plot::Building { site, baked, .. }
+                if *baked != Some(coord) && owner(self.side, site.center) == coord =>
+            {
+                Some((id, site.as_ref()))
+            }
             _ => None,
         })
     }
@@ -904,26 +942,41 @@ impl Store {
             }
             match self.plots.get(&id) {
                 Some(Plot::Vacant) => continue,
-                Some(Plot::Edited(site)) => plan = site.clone(),
-                Some(Plot::Placed(_)) => return Err("duplicate session site".into()),
+                Some(Plot::Building { site, .. }) => {
+                    if owner(self.side, site.center) != coord {
+                        continue;
+                    }
+                    plan = (**site).clone();
+                }
                 Some(Plot::Gate(gate)) => plan = (**gate).clone(),
                 None => {}
             }
-            if let Some(data) = row.get::<_, Option<String>>(2)? {
-                let edit: Change = serde_json::from_str(&data)?;
-                if edit.id() != id {
-                    return Err("mismatched save identity".into());
-                }
-                if !edit.apply(&mut plan)? {
-                    continue;
-                }
+            if Self::apply_saved(&id, &mut plan, row.get(2)?)? {
+                visit(id, plan)?;
             }
-            visit(id, plan)?;
         }
         for (id, site) in self.placed(coord) {
-            visit(id.clone(), site.clone())?;
+            // A moved baked building still takes its door angle from saves.
+            let mut plan = site.clone();
+            let saved = self
+                .db
+                .prepare_cached("SELECT change FROM saves WHERE id=?")?
+                .query_row([id], |r| r.get(0))
+                .optional()?;
+            if Self::apply_saved(id, &mut plan, saved)? {
+                visit(id.clone(), plan)?;
+            }
         }
         Ok(())
+    }
+
+    fn apply_saved(id: &str, plan: &mut Site, data: Option<String>) -> Result<bool> {
+        let Some(data) = data else { return Ok(true) };
+        let edit: Change = serde_json::from_str(&data)?;
+        if edit.id() != id {
+            return Err("mismatched save identity".into());
+        }
+        Ok(edit.apply(plan)?)
     }
 
     /// The overrides saved in this package, by site.
@@ -957,12 +1010,16 @@ impl Store {
             if !ids.insert(id) {
                 return Err(format!("duplicate change for {id}").into());
             }
-            let (owner, data): (Key, String) = tx
+            let (baked, data): (Key, String) = tx
                 .query_row("SELECT x,z,plan FROM sites WHERE id=?", [id], |r| {
                     Ok(([r.get(0)?, r.get(1)?], r.get(2)?))
                 })
                 .optional()?
                 .ok_or_else(|| format!("unknown site {id}"))?;
+            let owner = match self.plots.get(id) {
+                Some(Plot::Building { site, .. }) => owner(self.side, site.center),
+                _ => baked,
+            };
             if active.is_some_and(|pages| pages.contains(owner)) {
                 return Err("cannot save a region used by the active walk".into());
             }
@@ -980,7 +1037,7 @@ impl Store {
             }
             if matches!(change, Change::Prop { removed: false, .. })
                 && self.plots.values().any(|plot| {
-                    let (Plot::Edited(plan) | Plot::Placed(plan)) = plot else {
+                    let Plot::Building { site: plan, .. } = plot else {
                         return false;
                     };
                     plan.setback().crowds(site.setback())

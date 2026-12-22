@@ -58,6 +58,44 @@ impl Drop for Package {
 }
 
 #[test]
+fn moved_roof_is_found_from_across_the_seam_but_not_at_its_old_address() {
+    let package = Package::new(
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"trees":0,"rocks":0}}"#,
+    );
+    let mut stream = package.stream();
+    let mut world = package.resident().world;
+    let mut house = world.sites["plot4"].plan.clone();
+    let old = house.center;
+    world.remove("plot2").unwrap();
+    stream
+        .execute(Action::VacateSite { id: "plot2".into() })
+        .unwrap();
+    house.center.y = 0.5;
+    stream
+        .execute(Action::MoveSite {
+            id: "plot4".into(),
+            center: house.center.to_array(),
+            door: None,
+        })
+        .unwrap();
+    world.place("plot4".into(), house).unwrap();
+    let mut down = |z| {
+        sweep(
+            &mut stream,
+            &world,
+            [old.x, 15., z],
+            [old.x, 1., z],
+            [0.3; 3],
+        )
+    };
+    // The full probe is on the other side from the centre.
+    let hits = down(-1.2);
+    assert_eq!(hits[0].hit.site, "plot4");
+    assert_eq!(hits[0].owner, owner(96, DVec2::new(old.x, 0.5)));
+    assert!(down(old.y).is_empty());
+}
+
+#[test]
 fn a_streamed_road_is_refused_on_ground_a_baked_bed_moved() {
     // The lane clears the relief bands, but the bed beside it raises its
     // ground. Streamed admission judges the package's dug ground.
@@ -98,6 +136,7 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
         let mut site = bakery.clone();
         site.center += shift;
         let edit = Action::MoveSite {
+            door: None,
             id: "plot3".into(),
             center: site.center.to_array(),
         };
@@ -108,6 +147,7 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
         .execute(Action::VacateSite { id: "plot3".into() })
         .unwrap();
     let place = |at: DVec2| Action::PlaceSite {
+        door: None,
         id: "new_bakery".into(),
         role: crate::Archetype::Bakery,
         center: at.to_array(),
@@ -140,6 +180,7 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
     // the race beside its walls is not water under its footprint.
     let mill = &resident.world.sites["plot2"].plan;
     let stay = Action::MoveSite {
+        door: None,
         id: "plot2".into(),
         center: mill.center.to_array(),
     };
@@ -161,6 +202,7 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
     for (shift, still) in [([-0.5, 0.], false), ([0., 1.], true), ([0., 0.], false)] {
         let center = (mill.center + DVec2::from(shift)).to_array();
         let edit = Action::MoveSite {
+            door: None,
             id: "plot2".into(),
             center,
         };

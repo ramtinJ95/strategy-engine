@@ -204,7 +204,7 @@ impl Survey {
                 State::Preview { .. } => Phase::Preview(None),
             },
             trial: committed.cache.delivery().is_some(),
-            locked: self.live.roads.preview.is_some(),
+            locked: self.live.editing_site(),
             centre: self.navigation.camera().target.map(f64::from),
         };
         let (staged, command, brush) = panel.show(ui);
