@@ -311,7 +311,7 @@ impl Reads<'static> for &mut Map<'_> {
     fn road_height(&mut self, p: RoutePoint<'static>) -> Result<f64, String> {
         self.height(p.at)
     }
-    fn profile(&mut self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String> {
+    fn profile(&mut self, points: Vec<DVec3>, lift: f64, _: DVec2) -> Result<Vec<DVec3>, String> {
         Field::profile_with(points, lift, self.sim.side / 2, |p| self.height(p))
     }
     fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {

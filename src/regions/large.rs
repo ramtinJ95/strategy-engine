@@ -482,7 +482,8 @@ fn wide_package_round_trips_halos_and_keeps_plots_off_the_channel() {
     else {
         unreachable!()
     };
-    recipe.side = 768;
+    // A bake-only side grows no wings.
+    (recipe.side, recipe.wings) = (768, 0);
     for forest in [false, true] {
         recipe.forest = forest;
         check_wet_package(recipe);

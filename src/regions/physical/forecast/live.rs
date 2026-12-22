@@ -22,6 +22,8 @@ pub(in crate::regions) enum SiteChange {
         door: crate::Side,
         size: [f64; 2],
         shell: crate::Archetype,
+        /// The walls whose wings the refit took off.
+        wings_removed: Vec<crate::Side>,
     },
     Move([f64; 2]),
     Place(crate::Archetype, [f64; 2]),
@@ -240,6 +242,7 @@ impl Map<'_> {
             level,
             points,
             earthwork: None,
+            deck: None,
         })?;
         for pair in line.windows(2) {
             if (&mut *self).wet(pair[0], pair[1], DVec2::splat(2. * routes::ROAD_RADIUS))? {
@@ -287,6 +290,7 @@ pub(in crate::regions) fn prepare(
             path: Vec::new(),
             loaded: None,
             refusal: None,
+            wings_removed: Vec::new(),
         }));
         commit
     } else {
@@ -295,6 +299,9 @@ pub(in crate::regions) fn prepare(
     let result = prepare_layout(&mut stage, action, prepared, sim, store);
     if let Some(mut preview) = stage.preview {
         preview.refusal = result.err();
+        if preview.refusal.is_some() {
+            preview.wings_removed.clear();
+        }
         return Ok(Update::Preview(preview));
     }
     result
@@ -334,6 +341,7 @@ fn prepare_layout(
     if matches!(trial, Some(Trial::Solo(_))) {
         return Err("clear the solo walk before editing the layout".into());
     }
+    let mut wings_removed = Vec::new();
     let (id, key, plot) = match &action {
         Action::GateClosure { id, action } => {
             let mut plan = (**nav.gates.get(id).ok_or("unknown gate")?).clone();
@@ -396,7 +404,7 @@ fn prepare_layout(
                     plan.center = DVec2::from(*center);
                     check_point(sim.side, plan.center)?;
                 } else if let Action::RefitSite(edit) = &action {
-                    edit.apply(&mut plan, recipe.seed)?;
+                    wings_removed = edit.apply(&mut plan, recipe.seed)?;
                 }
                 if matches!(store.plots.get(id), Some(Plot::Placed(_))) {
                     Plot::Placed(plan)
@@ -413,6 +421,7 @@ fn prepare_layout(
             let b = site.setback();
             p.reserved = Some([b.min, b.max]);
             p.plan = Some(site.clone());
+            p.wings_removed = wings_removed.clone();
         }
         if matches!(trial, Some(Trial::Traffic(t)) if t.site_in_use(&id)) {
             return Err(format!("{id} is occupied by a delivery or production job"));
@@ -435,7 +444,13 @@ fn prepare_layout(
         match sim.stands_still(store, key, revision, &id) {
             Err(e) => result = Err(e.to_string()),
             Ok(still) => {
-                if let Ok(Update::Site { dry, .. }) = &mut result {
+                if let Ok(Update::Site { dry, change, .. }) = &mut result {
+                    if let SiteChange::Refit {
+                        wings_removed: w, ..
+                    } = change
+                    {
+                        *w = std::mem::take(&mut wings_removed);
+                    }
                     *dry = still.then(|| {
                         format!(
                             "the wheel of {id} stands still: streamed ground stays as \
@@ -471,10 +486,15 @@ fn prepare_layout(
 }
 
 impl RefitSite {
-    fn apply(&self, site: &mut crate::Site, seed: u32) -> Result<(), String> {
+    /// Fit the new door, size or shell to the building's body. Each wing
+    /// stays on the wall it stands on; a new size or shell fits it to that
+    /// wall's bays again. Returns the walls whose wings no longer fit and
+    /// came off.
+    fn apply(&self, site: &mut crate::Site, seed: u32) -> Result<Vec<crate::Side>, String> {
         if self.door.is_none() && self.size.is_none() && self.role.is_none() {
             return Err("choose a door side, size or shell".into());
         }
+        let old = std::mem::replace(site, site.body().into_owned());
         if let Some(side) = self.door {
             site.door = Some(side);
         }
@@ -487,7 +507,17 @@ impl RefitSite {
         if let Some(role) = self.role {
             fit_shell(site, role, seed)?;
         }
-        crate::validate_site(site)
+        crate::validate_site(site)?;
+        let resized = self.size.is_some() || self.role.is_some();
+        let mut removed = Vec::new();
+        for &wing in old.construction.map(|c| c.wings).unwrap_or_default().iter() {
+            let n = wing.side().normal(old.door.expect("a building"));
+            match crate::kit::rejoin(site, wing, n, resized) {
+                Some(grown) => *site = grown,
+                None => removed.push(crate::Side::facing(n)),
+            }
+        }
+        Ok(removed)
     }
 }
 
@@ -565,10 +595,12 @@ fn prepare_edit(
             };
             Some(SiteChange::Refit {
                 door: site.door.expect("building"),
-                size: site.size.to_array(),
+                // The body's size, as the refit sets it.
+                size: site.body().size.to_array(),
                 shell: site
                     .construction
                     .map_or(crate::Archetype::House, |c| c.archetype),
+                wings_removed: Vec::new(),
             })
         }
         Action::MoveSite { center, .. } => Some(SiteChange::Move(*center)),

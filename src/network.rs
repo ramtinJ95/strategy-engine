@@ -508,6 +508,16 @@ impl<'a> Network<'a> {
         })
     }
 
+    /// Every leg of the graph, between adjacent nodes: what routing hands
+    /// to motion.
+    pub(crate) fn legs(&self) -> impl Iterator<Item = [RoutePoint<'a>; 2]> + '_ {
+        self.edges.iter().enumerate().flat_map(move |(i, next)| {
+            next.iter()
+                .filter(move |&&j| i < j)
+                .map(move |&j| [self.nodes[i], self.nodes[j]])
+        })
+    }
+
     // A projection attaches to the adjacent cuts on each segment it
     // touches, including collinear overlaps and T junctions.
     fn attach(&self, p: DVec2, level: &str) -> Vec<(usize, usize)> {

@@ -1,0 +1,18 @@
+{
+  "timber": {
+    "max_span": 24,
+    "max_grade": 0.1,
+    "bank_grade": 0.5,
+    "seat": 1.5,
+    "freeboard": 0.6,
+    "deck_thickness": 0.35,
+    "kerb": 0.3,
+    "landing_step": 0.1,
+    "loads": ["foot", "cart"],
+    "palette": {
+      "deck": [124, 92, 62, "floorboards"],
+      "beam": [92, 66, 46, "timber"],
+      "seat": [118, 112, 98, "stone"]
+    }
+  }
+}

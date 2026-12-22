@@ -613,6 +613,7 @@ impl Recipe {
             level: None,
             points,
             earthwork: None,
+            deck: None,
         })?;
         for i in 0..self.homes {
             let east = i % 2 == 0;
@@ -668,6 +669,7 @@ impl Recipe {
                 level: None,
                 points: vec![[-79., z], [79., z]],
                 earthwork: None,
+                deck: None,
             })?;
         }
         // Keep cross streets in reserved gaps. Each intersects every
@@ -678,6 +680,7 @@ impl Recipe {
                 level: None,
                 points: streets.map(|z| [x + layout.offset(4), z]).to_vec(),
                 earthwork: None,
+                deck: None,
             })?;
         }
         for ward in 0..16_u32 {
@@ -852,6 +855,7 @@ impl Recipe {
                     level: None,
                     points: vec![[-radius, z], [radius, z]],
                     earthwork: None,
+                    deck: None,
                 })
                 .map(|_| ())
         };

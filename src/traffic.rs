@@ -42,6 +42,16 @@ pub(crate) const BODY: DVec3 = DVec3::new(WIDTH, HEIGHT, WIDTH);
 // Neither body can cross that margin between consecutive samples.
 const RESERVE: f64 = 2. * SPEED / TICK_HZ as f64;
 
+/// Every body width traffic sends along a leg of this ribbon: a carrier
+/// and a loaded carrier wherever carriers walk, and the vehicle the ribbon
+/// admits. Admission probes every leg with each of them: whether a deck
+/// carries a footprint is not monotone in its width, so no one body
+/// stands in for the others.
+pub(crate) fn bodies(ribbon: crate::routes::Ribbon) -> impl Iterator<Item = f64> {
+    let vehicle = VEHICLES.on(ribbon).map(|(_, v)| 2. * v.half_width);
+    [WIDTH, LOADED_WIDTH].into_iter().chain(vehicle)
+}
+
 fn gap(size: DVec3) -> DVec3 {
     size + RESERVE
 }

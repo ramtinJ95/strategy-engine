@@ -118,6 +118,13 @@ fn cart_road(ui: &mut Ui, editor: &mut Editor, playback: &mut Playback) {
         return;
     };
     ui.label(format!("Click terrain · {}/32 · 10% max", points.len()));
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut editor.road_deck, None, "No deck");
+        for kit in crate::terrain::crossing_kits() {
+            ui.selectable_value(&mut editor.road_deck, Some(kit), format!("Deck: {kit}"))
+                .on_hover_text("Carry the road over water on this crossing kit");
+        }
+    });
     let mut build = false;
     let mut cancel = false;
     ui.horizontal(|ui| {
@@ -145,6 +152,9 @@ fn cart_road(ui: &mut Ui, editor: &mut Editor, playback: &mut Playback) {
             level: Some("native".into()),
             points,
             earthwork: None,
+            deck: editor
+                .road_deck
+                .map(|kit| crate::DeckPlan { kit: kit.into() }),
         });
         if editor.error.is_none() {
             playback.pause();

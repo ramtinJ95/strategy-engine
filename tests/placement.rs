@@ -7,6 +7,7 @@ fn road() -> Command {
         level: None,
         points: vec![[-10.0, 10.0], [10.0, 10.0]],
         earthwork: None,
+        deck: None,
     }
 }
 

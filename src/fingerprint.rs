@@ -543,6 +543,7 @@ impl Canonical for Road {
                 cart,
                 points,
                 earthwork,
+                deck,
             } => {
                 (if *cart { 3u8 } else { 2u8 }).feed(out);
                 native_width.feed(out);
@@ -551,6 +552,10 @@ impl Canonical for Road {
                 if let Some(e) = earthwork {
                     "earthwork.v1".feed(out);
                     e.feed(out);
+                }
+                if let Some(d) = deck {
+                    "deck.v1".feed(out);
+                    d.kit.feed(out);
                 }
             }
         }

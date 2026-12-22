@@ -166,6 +166,7 @@ mod tests {
             bench: None,
             base: None,
             moved: Default::default(),
+            decks: Default::default(),
         }
     }
 
