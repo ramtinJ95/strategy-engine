@@ -1,0 +1,6 @@
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"scroll","at":[700,370],"delta":-500}
+{"op":"settle"}
+{"op":"pointer","at":[200,32],"action":"hover"}
+{"op":"capture"}
