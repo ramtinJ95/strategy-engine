@@ -707,8 +707,8 @@ fn a_crossing_kit_refuses_what_it_cannot_carry() {
     let mut s = riverside();
     for (points, refusal) in [
         // From assets/crossings.json: max_span 24 m, bank_grade 0.5.
-        (json!([[109, -67], [147, -45]]), "longer than its kit's"),
-        (json!([[168, -42], [168, -60]]), "steeper than its kit's"),
+        (json!([[111, -61], [153, -45]]), "longer than its kit's"),
+        (json!([[170, -42], [170, -64]]), "steeper than its kit's"),
         // A deck must land on the bank within the road's straight run.
         (json!([[135, -50], [135, -64]]), "meet the bank"),
         (json!([[120, -20], [120, -30]]), "no water to cross"),
