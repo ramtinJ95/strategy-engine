@@ -5,8 +5,7 @@
 {"op":"click","label":"Preview valley"}
 {"op":"settle"}
 {"op":"click","label":"Discard draft"}
-{"op":"stage_valley","seed":74}
-{"op":"click","label":"Preview valley"}
+{"op":"click","label":"Next"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"control","control":"set_time","minute":720}
@@ -18,6 +17,9 @@
 {"op":"click","label":"Commit valley"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click","label":"Next"}
+{"op":"settle"}
+{"op":"click","label":"Discard draft"}
 {"op":"click","label":"Undo valley"}
 {"op":"settle"}
 {"op":"capture"}

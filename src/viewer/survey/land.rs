@@ -28,7 +28,7 @@ pub(super) struct Valley {
     undo: Option<Inputs>,
     state: State,
     /// Why the last valley edit was refused; the session is unchanged.
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 impl Valley {
@@ -172,7 +172,19 @@ impl Survey {
                     valley.draft = Inputs::of(self.live.cache.land.expect("river land"));
                 }
             }
-            Err(error) => self.valley.as_mut().unwrap().error = Some(error),
+            Err(error) => {
+                let draft = valley.draft.relief.seed;
+                valley.error = Some(
+                    if draft != current.relief.seed && error.starts_with("spillway cannot sustain")
+                    {
+                        format!(
+                            "The river cannot flow safely downhill on seed {draft}. Valley unchanged. Try Next or lower the peak."
+                        )
+                    } else {
+                        error
+                    },
+                );
+            }
         }
     }
 

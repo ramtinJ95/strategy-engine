@@ -456,6 +456,8 @@ impl Survey {
             )
         } else if roads.vacancy.is_some() && recent {
             "Plot vacant  ·  Approach removed".into()
+        } else if let Some(error) = self.valley.as_ref().and_then(|v| v.error.as_ref()) {
+            error.clone()
         } else if let Some(id) = &roads.closed_road {
             format!("{} closed", self.road_name(id))
         } else {
