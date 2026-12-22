@@ -318,7 +318,21 @@ impl Canonical for Vec<crate::Fill> {
         }
     }
 }
-record!(Hydrology: spillway, runoff_mm_day);
+impl Canonical for Hydrology {
+    fn feed(&self, out: &mut Section) {
+        let Hydrology { spillway, water } = self;
+        spillway.feed(out);
+        match *water {
+            // Direct runoff keeps the hash it had before rainfall existed.
+            crate::WaterInput::Runoff(mm) => mm.feed(out),
+            // No legal runoff is u16::MAX, so this prefix is rainfall's own.
+            crate::WaterInput::Rainfall(mm) => {
+                u16::MAX.feed(out);
+                mm.feed(out);
+            }
+        }
+    }
+}
 record!(Spillway: id, at, release_lps);
 record!(Terrace: edge_z, stair_x, steps);
 impl Canonical for Span {
