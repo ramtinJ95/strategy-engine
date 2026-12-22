@@ -2,9 +2,11 @@
 //! windows; no regional solve or read from a neighbouring mesh.
 mod bank;
 mod current;
+mod paint;
 use super::relief::{noise, smooth};
 use bank::neighbours;
 use glam::{DVec2, IVec2, Vec2};
+pub use paint::{INPUTS as PAINTABLE, Paint, Stroke};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,6 +30,8 @@ const TOLERANCE: f64 = 1e-5;
 pub struct Hydrology {
     pub spillway: Spillway,
     pub water: WaterInput,
+    /// Local multipliers on the land's inputs; blank by default.
+    pub paint: Paint,
 }
 
 /// How the land's water reaches the river, in mm/day, 0..100.
@@ -53,24 +57,29 @@ struct Wire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(max = 100))]
     rainfall_mm_day: Option<u16>,
+    /// Painted cells per input ("rain", "soak"): [column, row, percent] on
+    /// a 24 × 24 grid of 16 m cells over a 384 m map, from its northwest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    paint: paint::Wire,
 }
 
 impl TryFrom<Wire> for Hydrology {
-    type Error = &'static str;
+    type Error = String;
 
     fn try_from(wire: Wire) -> Result<Self, Self::Error> {
         let water = match (wire.runoff_mm_day, wire.rainfall_mm_day) {
             (Some(mm), None) => WaterInput::Runoff(mm),
             (None, Some(mm)) => WaterInput::Rainfall(mm),
-            _ => return Err("hydrology needs one of runoff_mm_day or rainfall_mm_day"),
+            _ => return Err("hydrology needs one of runoff_mm_day or rainfall_mm_day".into()),
         };
         // Refused on every load path, before anything is baked or hashed.
         if water.mm_day() > 100 {
-            return Err("hydrology water must be 0..100 mm/day");
+            return Err("hydrology water must be 0..100 mm/day".into());
         }
         Ok(Self {
             spillway: wire.spillway,
             water,
+            paint: Paint::read(wire.paint)?,
         })
     }
 }
@@ -85,6 +94,7 @@ impl From<Hydrology> for Wire {
             spillway: plan.spillway,
             runoff_mm_day,
             rainfall_mm_day,
+            paint: plan.paint.write(),
         }
     }
 }
@@ -103,6 +113,26 @@ impl WaterInput {
     pub fn mm_day(self) -> u16 {
         let (Self::Runoff(mm) | Self::Rainfall(mm)) = self;
         mm
+    }
+}
+
+impl Hydrology {
+    /// Water on `p` in mm/day as painted, before the soil soaks any.
+    pub(crate) fn rain_mm(&self, p: DVec2) -> f64 {
+        f64::from(self.water.mm_day()) * self.percent(paint::RAIN, p) / 100.
+    }
+
+    /// The soil's own soak at `p`, scaled by its paint, in mm/day.
+    pub(crate) fn soak_mm(&self, soil: u16, p: DVec2) -> f64 {
+        f64::from(soil) * self.percent(paint::SOAK, p) / 100.
+    }
+
+    /// Paint as drainage applies it: at the 4 m node nearest `p`, the
+    /// node `Drainage::soak_mm` reads. Paint exists only on a 384 m map.
+    fn percent(&self, input: usize, p: DVec2) -> f64 {
+        let (half, step) = (f64::from(paint::SIDE / 2), f64::from(STEP));
+        let node = ((p + half) / step).round() * step - half;
+        self.paint.percent(input, node) as f64
     }
 }
 
@@ -365,16 +395,28 @@ impl Drainage {
         graph
     }
 
-    /// Litres a day reaching each node: rain the soil did not soak up on
-    /// its own cell and every cell draining into it.
-    fn rain_litres(&self, rain_mm: u16) -> Vec<u64> {
+    /// Hundredths of a litre a day reaching each node: water the soil did
+    /// not soak up on its own cell and every cell draining into it, each
+    /// input scaled by its paint. Direct runoff soaks nothing.
+    fn rain_litres(&self, plan: Hydrology) -> Vec<u64> {
         let cell = u64::from((STEP * STEP) as u32);
+        let soaks = matches!(plan.water, WaterInput::Rainfall(_));
         let mut litres: Vec<u64> = self
             .nodes
             .iter()
-            .map(|n| match n.receiver {
+            .enumerate()
+            .map(|(i, n)| match n.receiver {
                 ABSENT | UNSEEN => 0,
-                _ => cell * u64::from(rain_mm.saturating_sub(n.soak_mm)),
+                _ => {
+                    let at = |k| plan.paint.percent(k, self.point(i as u32));
+                    let rain = u64::from(plan.water.mm_day()) * at(paint::RAIN);
+                    let soak = if soaks {
+                        u64::from(n.soak_mm) * at(paint::SOAK)
+                    } else {
+                        0
+                    };
+                    cell * rain.saturating_sub(soak)
+                }
             })
             .collect();
         for &i in self.order.iter().rev() {
@@ -446,9 +488,13 @@ impl Drainage {
             ..
         } = plan.spillway;
         let mut i = ((z + self.half) / STEP * self.stride + (x + self.half) / STEP) as u32;
+        if !plan.paint.is_blank() && self.half * 2 != i32::from(paint::SIDE) {
+            return Err(format!("paint needs a {} m map", paint::SIDE));
+        }
+        // Unpainted runoff keeps its exact drained-area sum.
         let rain = match plan.water {
-            WaterInput::Rainfall(mm) => self.rain_litres(mm),
-            WaterInput::Runoff(_) => Vec::new(),
+            WaterInput::Runoff(_) if plan.paint.is_blank() => Vec::new(),
+            _ => self.rain_litres(plan),
         };
         let mut path = Vec::new();
         loop {
@@ -458,9 +504,9 @@ impl Drainage {
             }
             // One mm over one square metre is one litre. Round only
             // after accumulation, not at every confluence.
-            let runoff = match plan.water {
-                WaterInput::Runoff(mm) => u64::from(node.area) * u64::from(mm),
-                WaterInput::Rainfall(_) => rain[i as usize],
+            let runoff = match rain.get(i as usize) {
+                Some(&centilitres) => centilitres / 100,
+                None => u64::from(node.area) * u64::from(plan.water.mm_day()),
             };
             let daily = runoff + u64::from(release_lps) * 86400;
             let q = daily as f64 / 86400.;
