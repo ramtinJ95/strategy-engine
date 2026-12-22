@@ -228,7 +228,15 @@ pub(crate) fn variants() -> Vec<(KitName, Top, crate::showcase::Variant)> {
         let kit = name.kit();
         let word = format!("{top:?}").to_lowercase();
         let [shortest, longest] = kit.panel.length;
+        let slopes = match kit.seating {
+            None => "level ground only".to_owned(),
+            Some(Seating::Steps { fall }) => format!("in steps · {fall} m under a piece"),
+            Some(Seating::Follows { slope, fall, .. }) => {
+                format!("up to {:.0}% · {fall} m under a tower", slope * 100.)
+            }
+        };
         let facts = vec![
+            ("Slopes", slopes),
             (
                 "Panels",
                 format!(
