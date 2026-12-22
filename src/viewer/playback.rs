@@ -126,6 +126,25 @@ fn dispatch_refusal_pauses_at_the_accepted_prefix_and_shows_the_error() {
     assert_eq!(editor.session.traffic().unwrap().tick, 2227);
 }
 
+fn order_buttons(ui: &mut Ui, source: &Stock) -> (Option<Stock>, bool) {
+    ui.horizontal(|ui| {
+        let restock = ui
+            .button("Restock +1")
+            .on_hover_text(format!("Add one {} at the source", source.good))
+            .clicked()
+            .then(|| Stock {
+                units: 1,
+                ..source.clone()
+            });
+        let reorder = ui
+            .button("Order +1")
+            .on_hover_text("Request one more unit")
+            .clicked();
+        (restock, reorder)
+    })
+    .inner
+}
+
 impl Playback {
     pub fn playing(&self) -> bool {
         self.started.is_some()
@@ -543,6 +562,73 @@ impl Playback {
         }
     }
 
+    pub fn clock_controls(
+        &mut self,
+        ui: &mut Ui,
+        target: &mut impl PlaybackTarget,
+        recording: &mut Recorder,
+    ) {
+        use super::hud::{PLAY, STEP};
+        let clock = target.trial().map(Trial::clock);
+        let enabled =
+            ui.is_enabled() && ui.input(|i| i.focused) && clock.is_some_and(|(_, moving)| moving);
+        let keys = ui.memory(|m| m.focused().is_none());
+        let verb = if self.playing() { "Pause" } else { "Play" };
+        let toggle = ui
+            .add_enabled(
+                enabled,
+                egui::Button::new(PLAY.label(verb))
+                    .min_size(egui::vec2(104., 32.))
+                    .fill(ui.visuals().selection.bg_fill),
+            )
+            .on_hover_text(PLAY.label(verb))
+            .clicked();
+        let next = ui
+            .add_enabled(
+                enabled,
+                egui::Button::new(STEP.label("Step")).min_size(egui::vec2(70., 32.)),
+            )
+            .on_hover_text(STEP.label("Pause and advance one step"))
+            .clicked();
+        self.playback_input(
+            ui,
+            target,
+            recording,
+            clock.filter(|_| enabled),
+            next || keys && ui.input(|i| STEP.hit(i)),
+            toggle || keys && ui.input(|i| PLAY.hit(i)),
+        );
+    }
+
+    fn playback_input(
+        &mut self,
+        ui: &Ui,
+        target: &mut impl PlaybackTarget,
+        recording: &mut Recorder,
+        clock: Option<(u64, bool)>,
+        step: bool,
+        play: bool,
+    ) {
+        if ui.ctx().current_pass_index() == 0
+            && let Some((tick, true)) = clock
+        {
+            if step {
+                self.pause();
+                self.step(target, tick, 1, recording);
+                ui.ctx().request_repaint();
+            } else if play {
+                if self.playing() {
+                    self.pause();
+                } else {
+                    self.play(ui, tick);
+                }
+            }
+        }
+        if self.playing() {
+            ui.ctx().request_repaint();
+        }
+    }
+
     pub fn transport(
         &mut self,
         ui: &mut Ui,
@@ -552,8 +638,8 @@ impl Playback {
         let Some((tick, moving)) = target.trial().map(Trial::clock) else {
             return;
         };
-        let (focused, play, single) =
-            ui.input(|i| (i.focused, pressed_once(i, Key::P), pressed_once(i, Key::N)));
+        use super::hud::{PLAY, STEP};
+        let (focused, play, single) = ui.input(|i| (i.focused, PLAY.hit(i), STEP.hit(i)));
         let enabled = focused && !target.dragging();
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal(|ui| {
@@ -568,20 +654,96 @@ impl Playback {
                     self.pause();
                     self.comparison = None;
                     target.clear();
-                } else if moving && enabled && (next || single) {
-                    self.pause();
-                    self.step(target, tick, 1, recording);
-                    ui.ctx().request_repaint();
-                } else if moving && enabled && (toggle || play) {
-                    if self.playing() {
-                        self.pause();
-                    } else {
-                        self.play(ui, tick);
-                    }
+                } else if enabled {
+                    self.playback_input(
+                        ui,
+                        target,
+                        recording,
+                        Some((tick, moving)),
+                        next || single,
+                        toggle || play,
+                    );
                 }
             });
         });
-        if self.started.is_some() {
+    }
+
+    /// The player picks a delivery by its goods and destination. The full
+    /// request ledger and custody trace are developer tools.
+    pub fn orders<'a>(
+        &mut self,
+        ui: &mut Ui,
+        player: &mut impl PlaybackTarget,
+        name: impl Fn(&str) -> &'a str,
+    ) {
+        let Some(Trial::Traffic(t)) = player.trial() else {
+            return;
+        };
+        let Some(board) = &t.supply else { return };
+        self.request = self.request.min(board.requests.len() - 1);
+        let label = |i: usize| {
+            let r = &board.requests[i];
+            format!(
+                "{} to {} · {}/{}",
+                r.demand.good,
+                name(&r.demand.to),
+                r.delivered,
+                r.demand.units
+            )
+        };
+        egui::ComboBox::from_id_salt("order")
+            .selected_text(label(self.request))
+            .width(250.)
+            .show_ui(ui, |ui| {
+                for i in 0..board.requests.len() {
+                    ui.selectable_value(&mut self.request, i, label(i));
+                }
+            });
+        let (source, target) = board.bins(self.request);
+        ui.label(format!(
+            "{} · {} in {} · {} in {}",
+            source.good,
+            source.units,
+            name(&source.site),
+            target.units,
+            name(&target.site)
+        ));
+        let (mut stock, more) = order_buttons(ui, source);
+        ui.scope(|ui| {
+            // Reserve two lines so the order controls and Clear stay put.
+            ui.set_min_height(54.);
+            if board.production.is_empty() {
+                ui.label(format!(
+                    "Delivered {} of {}",
+                    board.requests[self.request].delivered,
+                    board.requests[self.request].demand.units
+                ));
+            }
+            for job in &board.production {
+                let site = &job.process.site;
+                if t.status == TrafficStatus::Shortage
+                    && let Some(item) = job.missing(&board.stock)
+                {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(GOLD, format!("{} needs {}", name(site), item.good));
+                        if ui.button(format!("Add 1 {}", item.good)).clicked() {
+                            stock = Some(Stock {
+                                site: site.clone(),
+                                good: item.good.clone(),
+                                units: 1,
+                            });
+                        }
+                    });
+                } else {
+                    ui.label(format!("{} · {}", name(site), station_state(job, board)));
+                }
+            }
+        });
+        if let Some(stock) = stock {
+            player.restock(stock);
+            ui.ctx().request_repaint();
+        } else if more {
+            player.reorder(self.request);
             ui.ctx().request_repaint();
         }
     }
@@ -632,25 +794,7 @@ impl Playback {
                 "{} stock · {} {} · {} {}",
                 source.good, source.site, source.units, target.site, target.units
             ));
-            ui.horizontal(|ui| {
-                if ui
-                    .button("Restock +1")
-                    .on_hover_text("Add one unit at the source")
-                    .clicked()
-                {
-                    restock = Some(Stock {
-                        units: 1,
-                        ..source.clone()
-                    });
-                }
-                if ui
-                    .button("Order +1")
-                    .on_hover_text("Request one more unit")
-                    .clicked()
-                {
-                    reorder = true;
-                }
-            });
+            (restock, reorder) = order_buttons(ui, source);
             if !board.production.is_empty() {
                 ui.colored_label(GOLD, "Production");
                 let mut stations = |ui: &mut Ui| {
@@ -658,7 +802,7 @@ impl Playback {
                         let process = &job.process;
                         let site = &process.site;
                         let missing = job.missing(&board.stock);
-                        ui.label(format!("{site} · {}", station_state(job, board, t.tick)))
+                        ui.label(format!("{site} · {}", station_state(job, board)))
                             .on_hover_text(format!(
                                 "{} ticks per batch · {} {} produced per batch",
                                 process.ticks, process.output.units, process.output.good
@@ -802,11 +946,10 @@ impl Playback {
 pub(super) fn station_state(
     job: &crate::traffic::Station,
     board: &crate::traffic::Supply,
-    tick: u64,
 ) -> String {
     let process = &job.process;
-    let state = if let Some(due) = job.due {
-        format!("{} ticks left", due - tick)
+    let state = if job.due.is_some() {
+        "working".into()
     } else if let Some(item) = job.missing(&board.stock) {
         format!("needs {}", item.good)
     } else if job.finished < process.batches {

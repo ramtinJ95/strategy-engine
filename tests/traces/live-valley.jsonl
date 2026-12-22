@@ -9,6 +9,7 @@
 {"op":"key","key":"D","hold":3}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click","label":"View  F8"}
 {"op":"click","label":"Terrace"}
 {"op":"click","label":"bakery"}
 {"op":"key","key":"L"}

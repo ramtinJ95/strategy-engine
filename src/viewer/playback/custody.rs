@@ -1,21 +1,20 @@
-use super::{GOLD, Key, Ui, egui, pressed_once};
+use super::{GOLD, Ui, egui};
 use crate::traffic::{
     Traffic,
     custody::{Holder, Row, Stage},
 };
+use crate::viewer::hud::CUSTODY;
 
 pub(super) fn heading(ui: &mut Ui, traffic: &Traffic) {
     let title = ui
         .add(
-            egui::Label::new(egui::RichText::new("Delivery requests").color(GOLD))
+            egui::Label::new(egui::RichText::new(CUSTODY.label("Delivery requests")).color(GOLD))
                 .sense(egui::Sense::click()),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Show active tickets and recent transfers · F7");
+        .on_hover_text(CUSTODY.label("Show active tickets and recent transfers"));
     let toggle = title.clicked()
-        || (ui.is_enabled()
-            && ui.ctx().current_pass_index() == 0
-            && ui.input(|i| pressed_once(i, Key::F7)));
+        || (ui.is_enabled() && ui.ctx().current_pass_index() == 0 && ui.input(|i| CUSTODY.hit(i)));
     egui::Popup::from_response(&title)
         .id(ui.make_persistent_id("custody"))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

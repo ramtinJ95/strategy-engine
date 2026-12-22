@@ -1,11 +1,12 @@
 //! Native placement workbench. egui composites the scene texture on the GPU.
 mod comparison;
 mod controls;
-pub use controls::Control;
 use controls::Stage;
+pub use controls::{Control, Drawer};
 pub mod drive;
 mod editor;
 mod heatmap;
+mod hud;
 mod navigation;
 mod playback;
 mod probe;
@@ -290,7 +291,7 @@ struct Workbench {
 }
 
 fn heading_text(title: &str) -> RichText {
-    RichText::new(title).color(GOLD).size(11.).strong()
+    RichText::new(title).strong()
 }
 
 fn heading(ui: &mut Ui, title: &str) {
@@ -1057,7 +1058,7 @@ fn overlay(
     });
     let text = painter.layout_no_wrap(
         status,
-        egui::FontId::proportional(14.),
+        egui::FontId::proportional(hud::BODY),
         if editor.error.is_some() {
             GOLD
         } else {
@@ -1154,6 +1155,15 @@ impl Viewer {
     }
 
     fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
+        // Measure the native window in points, not already-scaled egui
+        // points. Keep the two strips usable even in a tall, narrow window.
+        let window = ui.ctx().content_rect().size() * ui.ctx().zoom_factor();
+        let zoom = (window.y / 820.)
+            .min(window.x / MIN_WINDOW_SIZE[0] as f32)
+            .max(1.);
+        if (ui.ctx().zoom_factor() - zoom).abs() > 0.001 {
+            ui.ctx().set_zoom_factor(zoom);
+        }
         self.recording.lap(|p| &mut p.ui_ns);
         let start = self.profiler.begin(ui).then(Instant::now);
         // Consume due simulation ticks on pass 0 before the time panel reads
@@ -1186,39 +1196,52 @@ impl Viewer {
                 }
                 Mode::Survey(s) => s.begin_frame(ui, &mut self.recording),
             }
-            if ui.input(|i| pressed_once(i, Key::F6)) {
+            if matches!(self.mode, Mode::Edit(_)) && ui.input(|i| hud::CLOCK.hit(i)) {
                 self.daylight_panel = !self.daylight_panel;
             }
-            if ui.input(|i| pressed_once(i, Key::F8)) {
+            if matches!(self.mode, Mode::Edit(_)) && ui.input(|i| hud::VIEW.hit(i)) {
                 self.graphics_panel = !self.graphics_panel;
             }
             controls::keys(ui, self.mode.stage());
         }
-        egui::Panel::left("tools")
-            .exact_size(244.)
-            .resizable(false)
-            .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
-            .show(ui, |ui| {
-                self.scene_controls(ui);
-                let mut clock = None;
-                if self.daylight_panel {
-                    clock = Some(controls::daylight(ui, self.mode.stage()));
-                    ui.separator();
-                }
-                if self.graphics_panel {
-                    controls::graphics(ui, self.mode.stage());
-                    ui.separator();
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt(self.scene())
-                    .show(ui, |ui| match &mut self.mode {
-                        Mode::Survey(s) => s.sidebar(ui, &mut self.recording),
-                        Mode::Edit(w) => sidebar(ui, w, &mut self.recording),
-                    });
-                if let Some(refresh) = clock {
-                    refresh(ui, self.mode.stage().environment().minute());
-                }
-            });
+        if let Mode::Survey(s) = &mut self.mode {
+            if s.strips(
+                ui,
+                &mut self.recording,
+                &mut self.profiler,
+                self.parked.is_some(),
+            ) {
+                self.select_scene(BuiltinScene::Terrace)?;
+                ui.ctx().request_repaint();
+            }
+        } else {
+            egui::Panel::left("tools")
+                .exact_size(244.)
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
+                .show(ui, |ui| {
+                    self.scene_controls(ui);
+                    let mut clock = None;
+                    if self.daylight_panel {
+                        clock = Some(controls::daylight(ui, self.mode.stage()));
+                        ui.separator();
+                    }
+                    if self.graphics_panel {
+                        controls::graphics(ui, self.mode.stage());
+                        ui.separator();
+                    }
+                    egui::ScrollArea::vertical().id_salt(self.scene()).show(
+                        ui,
+                        |ui| match &mut self.mode {
+                            Mode::Survey(_) => ui.ctx().request_repaint(),
+                            Mode::Edit(w) => sidebar(ui, w, &mut self.recording),
+                        },
+                    );
+                    if let Some(refresh) = clock {
+                        refresh(ui, self.mode.stage().environment().minute());
+                    }
+                });
+        }
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         if !rect.is_positive() {
@@ -1299,7 +1322,7 @@ impl Viewer {
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "Loading nearby regions…",
-                egui::FontId::proportional(16.),
+                egui::FontId::proportional(hud::BODY),
                 GOLD,
             );
         } else if let Some((_, id)) = &self.surface {
@@ -1423,7 +1446,7 @@ impl eframe::App for Viewer {
                 ui.max_rect().center(),
                 egui::Align2::CENTER_CENTER,
                 error,
-                egui::FontId::proportional(16.),
+                egui::FontId::proportional(hud::BODY),
                 GOLD,
             );
             return;
