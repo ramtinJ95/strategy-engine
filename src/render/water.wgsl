@@ -17,7 +17,7 @@ const SAMPLE_OFFSETS = array(vec2f(-0.125, -0.375), vec2f(0.375, -0.125),
     let surface = lit_surface(s);
     let slope = vec2f(dpdx(s.clip.z), dpdy(s.clip.z));
     // Water depth: light from the bed fades with the water it crosses.
-    if !effect(32u) {
+    if !effect(64u) {
         return surface;
     }
     // Both projections are orthographic, so clip depth grows linearly

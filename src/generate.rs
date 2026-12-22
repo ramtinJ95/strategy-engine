@@ -11,6 +11,8 @@ mod cover;
 pub use cover::Cover;
 /// The through road every Highlands recipe generates.
 pub(crate) const PASS: &str = "pass";
+/// The stream that orders generated wings, clear of plot and scatter slots.
+const WINGS: u32 = 0x5749_4e47;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,7 +72,7 @@ pub struct Recipe {
     pub forest: bool,
     /// Reserve the first N town tree slots for the verges of the streets.
     #[schemars(range(max = 64))]
-    #[serde(skip_serializing_if = "no_roadside")]
+    #[serde(skip_serializing_if = "none")]
     pub roadside: u8,
     /// 0..10, or 0..64 in towns and highlands (per 384 m square for large bakes).
     #[schemars(range(max = 64))]
@@ -83,6 +85,11 @@ pub struct Recipe {
     #[serde(skip_serializing_if = "Few::is_empty", deserialize_with = "walls")]
     #[schemars(with = "Vec<RecipeWall>", length(max = 4))]
     pub walls: Few<RecipeWall, 4>,
+    /// How many generated buildings (0..4) grow a joined wing, where the
+    /// kit gives their kind wings and a side of the plot has room.
+    #[schemars(range(max = 4))]
+    #[serde(skip_serializing_if = "none")]
+    pub wings: u8,
 }
 
 /// One wall command: end, tower, end, with gates at the openings.
@@ -198,7 +205,7 @@ fn openings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Few<[i32; 2], 4>, 
     Few::read(d, "a recipe wall has at most 4 openings")
 }
 
-fn no_roadside(count: &u8) -> bool {
+fn none(count: &u8) -> bool {
     *count == 0
 }
 
@@ -216,6 +223,7 @@ impl Default for Recipe {
             siting: Siting::Pass,
             hydrology: None,
             walls: Few::default(),
+            wings: 0,
         }
     }
 }
@@ -464,6 +472,11 @@ impl Recipe {
         if self.hydrology.is_some() && self.landscape != Landscape::Highlands {
             return Err("hydrology requires highlands".into());
         }
+        // A bake-only side fits its plots to land prepared region by region,
+        // after the pass; no resident world tries their wings.
+        if self.wings > 0 && Self::bake_only(self.side) {
+            return Err("wings need a map side of at most 384 m".into());
+        }
         if !self.walls.is_empty()
             && (self.landscape != Landscape::Highlands
                 || Self::bake_only(self.side)
@@ -496,9 +509,9 @@ impl Recipe {
             return Err("only highlands support changing terrain side".into());
         }
         let (trees, rocks) = self.landscape.scenery_limits();
-        if self.homes > 4 || self.trees > trees || self.rocks > rocks {
+        if self.homes > 4 || self.wings > 4 || self.trees > trees || self.rocks > rocks {
             return Err(format!(
-                "recipe supports 0..4 homes per ward, 0..{trees} trees and 0..{rocks} rocks"
+                "recipe supports 0..4 homes per ward, 0..4 wings, 0..{trees} trees and 0..{rocks} rocks"
             ));
         }
         Ok(())
@@ -520,6 +533,7 @@ impl Recipe {
             }
             _ => self.village(&mut session)?,
         }
+        self.grow_wings(&mut session.world)?;
         self.scatter(&mut session.world)?;
         if self.landscape == Landscape::Highlands {
             let cover = Cover::generated(self, &session.world);
@@ -696,6 +710,44 @@ impl Recipe {
                 site.landmark = kit;
                 self.roll_plot(&mut site, slot, plot.next())?;
                 session.world.place(id, site)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Give `wings` of the generated buildings a joined wing, in a seeded
+    /// order of buildings, sides and kit sizes. A wing grows the parcel on
+    /// its side, so the body, and with it the door, stays where it was.
+    /// The world's own placement rules decide whether that side has room;
+    /// a building without room on any side keeps its plot.
+    fn grow_wings(self, world: &mut World) -> Result<(), String> {
+        if self.wings == 0 {
+            return Ok(());
+        }
+        let kit = crate::kit::kit()?;
+        let mut order = Stream::new(self.seed, WINGS);
+        let mut ids: Vec<_> = (world.sites.iter())
+            .filter(|(_, s)| {
+                s.construction
+                    .is_some_and(|c| !kit.wings(c.archetype).is_empty())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        // Only a highlands map can be baked into streamed regions.
+        let longest = if self.landscape == Landscape::Highlands {
+            crate::MAX_BAKED_PARCEL
+        } else {
+            f64::INFINITY
+        };
+        let mut grown = 0;
+        while grown < self.wings && !ids.is_empty() {
+            let id = ids.remove(order.pick(ids.len() as u32) as usize);
+            let plot = world.sites[&id].plan.clone();
+            let mut roll = Stream::new(order.next(), 0);
+            if (kit.grown(&plot, longest, &mut roll).into_iter())
+                .any(|winged| world.place(id.clone(), winged).is_ok())
+            {
+                grown += 1;
             }
         }
         Ok(())

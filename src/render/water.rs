@@ -51,8 +51,12 @@ pub(super) fn bed(
     })
 }
 
-/// The water pipeline with the camera's group 0: same uniform, sun map and atlas.
-pub(super) fn batch(device: &gpu::Device, camera: &[gpu::BindGroupEntry<'_>]) -> Batch {
+/// The water pipeline with the camera's group 0: same uniform, sun and sky maps and atlas.
+pub(super) fn batch(
+    device: &gpu::Device,
+    scene: &gpu::Buffer,
+    camera: &[gpu::BindGroupEntry<'_>],
+) -> Batch {
     let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("water"),
         source: gpu::ShaderSource::Wgsl(shader().into()),
@@ -61,7 +65,14 @@ pub(super) fn batch(device: &gpu::Device, camera: &[gpu::BindGroupEntry<'_>]) ->
     let group = device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("camera view"),
         layout: &pipeline.get_bind_group_layout(0),
-        entries: camera,
+        entries: &[
+            &[gpu::BindGroupEntry {
+                binding: 0,
+                resource: scene.as_entire_binding(),
+            }],
+            camera,
+        ]
+        .concat(),
     });
     Batch { pipeline, group }
 }

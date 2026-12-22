@@ -25,6 +25,7 @@ impl Canonical for Recipe {
             hydrology,
             siting,
             walls,
+            wings,
         } = self;
         seed.feed(out);
         landscape.feed(out);
@@ -40,6 +41,11 @@ impl Canonical for Recipe {
         if !walls.is_empty() {
             "walls.v1".feed(out);
             walls[..].feed(out);
+        }
+        // And for recipes that grow no wings.
+        if *wings > 0 {
+            "wings.v1".feed(out);
+            wings.feed(out);
         }
     }
 }

@@ -319,6 +319,19 @@ struct Building {
     /// A rotor from `rotors` that every building of this kind carries.
     #[serde(default)]
     rotor: Option<String>,
+    /// The joined wings a generated building of this kind may grow; none
+    /// when absent.
+    #[serde(default)]
+    wings: Vec<WingSize>,
+}
+
+/// A joined wing's width along the body's wall and depth away from it,
+/// in metres.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WingSize {
+    width: f32,
+    depth: f32,
 }
 
 /// Shared part library in assets/buildings.json. Lengths in metres unless noted.
@@ -504,6 +517,11 @@ impl BuildingKit {
                     return Err(format!("{name}.{field} needs at least one choice"));
                 }
             }
+            if (b.wings.iter()).any(|w| w.width < 2.5 || w.depth < 2. || w.depth > 3.) {
+                return Err(format!(
+                    "{name}.wings need 2.5 m of width and 2..3 m of depth"
+                ));
+            }
             // Keep the original clearance envelope on the steepest 4 m
             // plot, even though the tile bed now lifts the soffit.
             for &form in &b.roofs {
@@ -539,6 +557,58 @@ impl BuildingKit {
             Archetype::Bakery => &self.bakery,
             Archetype::Store => &self.store,
         }
+    }
+
+    /// The wings a generated building of this kind may grow.
+    pub(crate) fn wings(&self, archetype: Archetype) -> &[WingSize] {
+        &self.building(archetype).wings
+    }
+
+    /// A wingless `plot` grown by one wing of its kind on each side, in a
+    /// seeded order of sides and with a seeded size. The parcel grows out
+    /// on the wing's side, so its body stays the plot and its door stays
+    /// put. A side wing stands flush with the back wall. Candidates longer
+    /// than `longest` are left out; placement decides which of the others
+    /// has room.
+    pub(crate) fn grown(&self, plot: &Site, longest: f64, roll: &mut Stream) -> Vec<Site> {
+        let (Some(c), Some(door)) = (plot.construction, plot.door) else {
+            return Vec::new();
+        };
+        let sizes = self.wings(c.archetype);
+        if !c.wings.is_empty() || sizes.is_empty() {
+            return Vec::new();
+        }
+        let mut sides = vec![Flank::Left, Flank::Right, Flank::Back];
+        let mut out = Vec::new();
+        while !sides.is_empty() {
+            let side = sides.remove(roll.pick(sides.len() as u32) as usize);
+            let WingSize { width, depth } = sizes[roll.pick(sizes.len() as u32) as usize];
+            let n = side.normal(door);
+            // The direction a positive offset moves the wing along its wall.
+            let along = DVec2::new(n.y, -n.x);
+            let wall = n.perp().abs().dot(plot.size) as f32;
+            let offset = match side {
+                Flank::Back => 0.,
+                _ => (wall - width) * 0.5 * along.dot(-door.normal()).signum() as f32,
+            };
+            let wing = Wing::Joined {
+                side,
+                offset,
+                width,
+                depth,
+            };
+            let mut grown = plot.clone();
+            grown.center += n * f64::from(depth * 0.5);
+            grown.size += n.abs() * f64::from(depth);
+            grown.construction = Some(Construction {
+                wings: [wing][..].try_into().unwrap(),
+                ..c
+            });
+            if grown.size.max_element() <= longest {
+                out.push(grown);
+            }
+        }
+        out
     }
 
     /// The rotor every building of this kind carries, if any.
@@ -596,7 +666,12 @@ impl BuildingKit {
             Self::validate_wing(site, door, c, wing)?;
         }
         if site.size.min_element() < 4. {
-            return Err("kit buildings need at least 4 m of width and depth".into());
+            return Err(if c.wings.is_empty() {
+                "kit buildings need at least 4 m of width and depth"
+            } else {
+                "the body beside a building's wings needs at least 4 m of width and depth"
+            }
+            .into());
         }
         if c.eave_lip.is_some_and(|lip| !(0.18..=0.35).contains(&lip)) {
             return Err("eave_lip must be 0.18..0.35 m including the plate".into());
