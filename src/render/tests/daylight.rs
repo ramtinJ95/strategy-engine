@@ -839,3 +839,200 @@ fn check_eave(
         }
     }
 }
+
+// OKLab lightness, chroma and hue in degrees of an sRGB colour, 0..255.
+fn oklab(rgb: [f32; 3]) -> [f32; 3] {
+    let [r, g, b] = rgb.map(|c| {
+        let c = c / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let l = (0.41222147 * r + 0.53633254 * g + 0.05144599 * b).cbrt();
+    let m = (0.2119035 * r + 0.6806995 * g + 0.10739696 * b).cbrt();
+    let s = (0.08830246 * r + 0.28171884 * g + 0.6299787 * b).cbrt();
+    let a = 1.9779985 * l - 2.4285922 * m + 0.4505937 * s;
+    let b = 0.02590404 * l + 0.78277177 * m - 0.80867577 * s;
+    [
+        0.21045426 * l + 0.7936178 * m - 0.00407205 * s,
+        a.hypot(b),
+        b.atan2(a).to_degrees(),
+    ]
+}
+
+fn hue_gap(a: f32, b: f32) -> f32 {
+    let d = (a - b).rem_euclid(360.);
+    d.min(360. - d)
+}
+
+// Mean sRGB of a square of pixels, averaging over the brush strokes.
+fn patch(pixels: &[u8], width: u32, at: glam::Vec2, half: i32) -> [f32; 3] {
+    let mut sum = [0.; 3];
+    for y in -half..=half {
+        for x in -half..=half {
+            let i = ((at.y as i32 + y) as usize * width as usize + (at.x as i32 + x) as usize) * 4;
+            for (c, s) in sum.iter_mut().enumerate() {
+                *s += f32::from(pixels[i + c]);
+            }
+        }
+    }
+    sum.map(|s| s / ((2 * half + 1) * (2 * half + 1)) as f32)
+}
+
+#[test]
+#[ignore = "read back clay, slate and pale plaster in sun, shade and mist; requires a wgpu adapter"]
+fn materials_keep_their_identity_through_sun_shade_and_mist() {
+    use crate::Finish;
+    // Pale masonry is limewashed: the palest plaster in the kit.
+    let materials = [Finish::Clay, Finish::Slate, Finish::Chalk];
+    let mut r = Renderer::new().unwrap();
+    let mut failures = Vec::new();
+    // Noon, and the low warm sun of 17:00 with the dusk mist standing.
+    for minute in [720, 1020] {
+        let environment = crate::Environment::new(minute).unwrap();
+        let sun = environment.light().direction;
+        // The door is on the north face; the other three are plain wall.
+        let faces = [Vec3::NEG_X, Vec3::X, Vec3::Z];
+        let by_sun = |a: &Vec3, b: &Vec3| a.dot(sun).total_cmp(&b.dot(sun));
+        let lit = faces.into_iter().max_by(by_sun).unwrap();
+        let shade = faces.into_iter().min_by(by_sun).unwrap();
+        assert!(shade.dot(sun) < 0., "{minute}");
+        for (face, n) in [("sun", lit), ("shade", shade)] {
+            let cam = Camera {
+                size: [320, 200],
+                span: 11.,
+                tilt: Some(30.),
+                yaw: n.x.atan2(n.z).to_degrees(),
+                target_y: 1.5,
+                ..Camera::default()
+            }
+            .resolve()
+            .unwrap();
+            let target = r.target(cam.size);
+            let mut seen = [[0.; 3]; 3];
+            for (material, seen) in materials.iter().zip(&mut seen) {
+                let mut world = World::default();
+                let hall = crate::Site::new([0.; 2], [6.; 2], Some(crate::Side::North));
+                world.place("hall".into(), hall).unwrap();
+                world.environment = environment;
+                let model =
+                    std::sync::Arc::get_mut(&mut world.sites.get_mut("hall").unwrap().model)
+                        .unwrap();
+                for (_, paint) in &mut model.pieces {
+                    *paint = material.paint();
+                }
+                let g = r.upload(&world, None).unwrap();
+                let mut frame = Frame::default();
+                frame.prepare(world.environment.sample(false));
+                r.draw(&g, cam, &target, None, &frame);
+                let pixels = r.readback(&target.output).unwrap();
+                // Below the windows, clear of trim and the eave shadow.
+                let at = cam.project(n * 3. + Vec3::Y * 0.65);
+                *seen = oklab(patch(&pixels, cam.size[0], at, 4));
+            }
+            for (material, [l, c, h]) in materials.iter().zip(seen) {
+                let [pr, pg, pb, _] = material.paint();
+                let [pl, pc, ph] = oklab([pr, pg, pb].map(f32::from));
+                eprintln!(
+                    "{minute} {face} {material:?}: L {l:.3} C {c:.3} h {h:.0} \
+                     (paint L {pl:.3} C {pc:.3} h {ph:.0})"
+                );
+                let keeps = match material {
+                    // Near-white limewash is known by staying the palest
+                    // surface (below). Its faint warmth may fade to grey in
+                    // the 17:00 shade, but never past grey toward blue.
+                    Finish::Chalk => hue_gap(h, ph) <= 90.,
+                    // Clay stays red earth and slate blue-grey: the
+                    // pigment's hue, and at least half its colourfulness
+                    // for its lightness.
+                    _ => hue_gap(h, ph) <= 35. && c / l >= 0.5 * pc / pl,
+                };
+                if !keeps {
+                    failures.push(format!("{minute} {face} {material:?}"));
+                }
+            }
+            let [clay, slate, chalk] = seen;
+            // Limewash stays the pale surface, and the two roofs stay apart.
+            if chalk[0] < clay[0].max(slate[0]) + 0.1 || hue_gap(clay[2], slate[2]) < 90. {
+                failures.push(format!("{minute} {face} separation"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+// Mean absolute change per channel between two images of one size.
+fn drift(a: &[u8], b: &[u8]) -> f64 {
+    let total: u64 = a
+        .iter()
+        .zip(b)
+        .enumerate()
+        .filter(|(i, _)| i % 4 != 3)
+        .map(|(_, (x, y))| u64::from(x.abs_diff(*y)))
+        .sum();
+    total as f64 / (a.len() / 4 * 3) as f64
+}
+
+#[test]
+#[ignore = "painted ground and walls under quarter-pixel pan and zoom; requires a wgpu adapter"]
+fn painted_surfaces_hold_still_under_sub_pixel_pan_and_zoom() {
+    // A picture that moves by a quarter pixel should change by about a
+    // quarter as much as one moved by a whole pixel. Detail finer than a
+    // pixel instead flickers by nearly as much at either step. Unfaded
+    // eighth-metre grass grain measured 0.43 at 88 m; smooth detail is
+    // about 0.3.
+    const LIMIT: f64 = 0.36;
+    let mut world = World::default();
+    let hall = crate::Site::new([0.; 2], [6.; 2], Some(crate::Side::North));
+    world.place("hall".into(), hall).unwrap();
+    let mut r = Renderer::new().unwrap();
+    let g = r.upload(&world, None).unwrap();
+    let mut frame = Frame::default();
+    frame.prepare(world.environment.sample(false));
+    let mut failures = Vec::new();
+    // From settlement zoom out past the grass grain fade, in metres per
+    // pixel 0.034 to 0.55.
+    for span in [11., 22., 44., 88., 176.] {
+        let base = Camera {
+            size: [320, 200],
+            span,
+            tilt: Some(40.),
+            yaw: -45.,
+            ..Camera::default()
+        };
+        let cam = base.resolve().unwrap();
+        // Metres of target per pixel of image along the screen's x.
+        let o = cam.project(Vec3::ZERO);
+        let ex = cam.project(Vec3::X) - o;
+        let ez = cam.project(Vec3::Z) - o;
+        let det = ex.x * ez.y - ex.y * ez.x;
+        let right = glam::Vec2::new(ez.y, -ex.y) / det;
+        let target = r.target(cam.size);
+        let mut image = |c: Camera| {
+            r.draw(&g, c.resolve().unwrap(), &target, None, &frame);
+            r.readback(&target.output).unwrap()
+        };
+        let still = image(base);
+        let pan = |px: f32| Camera {
+            target: (right * px).to_array(),
+            ..base
+        };
+        // Zoom about the centre so the image edges move by `px`.
+        let zoom = |px: f32| Camera {
+            span: span * (1. + 2. * px / 320.),
+            ..base
+        };
+        for (motion, step) in [("pan", &pan as &dyn Fn(f32) -> Camera), ("zoom", &zoom)] {
+            let quarter = drift(&still, &image(step(0.25)));
+            let whole = drift(&still, &image(step(1.)));
+            let ratio = quarter / whole;
+            eprintln!("{span} m {motion}: {quarter:.3} / {whole:.3} = {ratio:.2}");
+            if ratio > LIMIT {
+                failures.push(format!("{span} m {motion} {ratio:.2}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
