@@ -338,7 +338,7 @@ fn append_tree(inputs: &mut Vec<u8>, corners: &[[u32; 4]], site: &crate::PlacedS
 #[test]
 #[ignore = "read back WGSL light and both clip positions; requires a wgpu adapter"]
 fn packed_light_preserves_orthographic_w_and_every_light_bit() {
-    assert_eq!(size_of::<SceneUniform>(), 160);
+    assert_eq!(size_of::<SceneUniform>(), 192);
     let r = Renderer::new().unwrap();
     let pipeline = corner_pipeline(&r);
     let world = single(Prop::Oak, 3., 4., false, 17, 0.);

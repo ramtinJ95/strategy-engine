@@ -13,6 +13,10 @@ struct Scene {
     seconds: f32,
     // Linear scale before the tone map (environment::Light::exposure).
     exposure: f32,
+    // Lowest ground, mist height, mist and haze extinction per metre.
+    air: vec4f,
+    // Light the air scatters toward the eye; clip depth of the camera target.
+    scatter: vec4f,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -641,6 +645,23 @@ fn ground_bounce(key: Light, normal: vec3f, sun_dir: vec3f) -> vec3f {
     return ground * (0.5 - 0.5 * normal.y);
 }
 
+// Air between a surface and the orthographic eye, far above and behind
+// the view. Mist thins exponentially with height above the lowest ground,
+// so its optical depth along the slanted ray is closed-form; haze grows
+// with view depth behind the camera target. Every surface, water included,
+// fades toward the same scattered light as the background.
+fn through_air(p: vec3f, lit: vec3f) -> vec3f {
+    let air = scene.air;
+    let depth_row = transpose(scene.view.columns)[2].xyz;
+    let depth_per_m = length(depth_row);
+    // The sine of the view's tilt; the ray rises toward the eye.
+    let rise = max(-depth_row.y / depth_per_m, 0.05);
+    let above = max(0., p.y - air.x);
+    let mist = air.z * air.y / rise * exp(-above / max(air.y, 1e-3));
+    let behind = max(0., (clip(scene.view, p).z - scene.scatter.w) / depth_per_m);
+    return mix(scene.scatter.rgb, lit, exp(-(mist + air.w * behind)));
+}
+
 // Leave the painted palette alone until the brightest channel approaches
 // clipping. Scale all three together so highlights keep their hue.
 fn tone_map(rgb: vec3f) -> vec3f {
@@ -749,6 +770,7 @@ fn tone_map(rgb: vec3f) -> vec3f {
         const LAMP_STRENGTH = 0.50;
         lit += LAMP_COLOR * LAMP_STRENGTH;
     }
+    lit = through_air(p, lit);
     lit *= scene.exposure;
     return vec4f(tone_map(lit), 1.);
 }
