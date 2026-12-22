@@ -864,11 +864,14 @@ fitted or drawn.
 Decks, stairs and retaining walls stay clear of every piece.
 
 **Break** lists the parts of a piece that still stand and what each would
-bring down. `parts` in the kit names what a part rests `on`, how many of those
-it `needs`, and the `rubble` it `falls` as; `way` is the width of the trodden
-middle that rubble leaves. A breached panel lets a road through, a fallen tower
-does not, and a gate that lost a leaf stands open. A break that would leave a
-delivery no way, or fall on a carrier, is refused.
+bring down; hovering one tints it and those on the wall. `parts` in the kit
+gives a part its `name` (and which `end` it is at), what it rests `on`, how many
+of those it `needs`, and the `rubble` it `falls` as. The volume that fell heaps
+up against what still stands, whose torn ends reach in by `ragged`; `way` is the
+width it leaves open, with nothing on the track down its middle. A breached
+panel lets a road through, a fallen tower does not, and a gate that lost a leaf
+stands open. A break that would leave a delivery no way, or fall on a carrier,
+is refused.
 
 The drive controls `lay_wall`, `fit_gate`, `remove_wall`, `gate` and `break`
 (`id`, `part`) make the same edits. In `--regions --navigation`,
