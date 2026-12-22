@@ -2,7 +2,7 @@
 {"op":"click","label":"Make bread"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":8}
+{"op":"until","event":{"walking":1}}
 {"op":"click","label":"Refit"}
 {"op":"click","label":"Refit plot2"}
 {"op":"click","label":"Door"}
@@ -28,15 +28,15 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Done"}
-{"op":"advance","frames":572}
+{"op":"control","control":"focus","id":"plot3"}
 {"op":"settle"}
+{"op":"until","event":{"at_door":{"agent":2,"site":"plot3"}}}
 {"op":"capture"}
-{"op":"advance","frames":1200}
-{"op":"advance","frames":300}
+{"op":"until","event":{"status":"shortage"}}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":800}
+{"op":"until","event":{"status":"complete"}}
 {"op":"settle"}
 {"op":"capture"}

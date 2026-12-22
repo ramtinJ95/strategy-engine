@@ -1,0 +1,30 @@
+{"op":"settle"}
+{"op":"drag","from":[128,166],"to":[128,166]}
+{"op":"settle"}
+{"op":"scroll","at":[700,370],"delta":205}
+{"op":"settle"}
+{"op":"until","event":{"on_deck":2}}
+{"op":"capture"}
+{"op":"click","label":"Roads"}
+{"op":"click","label":"Close bridge"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"until","event":{"on_deck":4}}
+{"op":"capture"}
+{"op":"click","label":"Clear"}
+{"op":"settle"}
+{"op":"click","label":"Deliver 2 grain"}
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"until","event":{"walking":1}}
+{"op":"click","label":"Roads"}
+{"op":"click","label":"Close bridge"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Roads"}
+{"op":"click","label":"Reopen bridge"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"until","event":{"status":"complete"}}
+{"op":"settle"}
+{"op":"capture"}

@@ -2,17 +2,21 @@
 {"op":"click","label":"Make bread"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":8}
+{"op":"until","event":{"walking":1}}
 {"op":"capture"}
+{"op":"control","control":"focus","id":"plot2"}
+{"op":"settle"}
 {"op":"click","label":"Move"}
 {"op":"click","label":"Move plot2"}
-{"op":"drag","from":[698,714],"to":[698,714]}
+{"op":"click_ground","at":{"site":{"id":"plot2","outward":-2}}}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Cancel"}
+{"op":"control","control":"focus","id":"plot3"}
+{"op":"settle"}
 {"op":"click","label":"Move"}
 {"op":"click","label":"Move plot3"}
-{"op":"drag","from":[583,613],"to":[583,613]}
+{"op":"click_ground","at":{"site":{"id":"plot3","outward":-2}}}
 {"op":"settle"}
 {"op":"click","label":"Commit"}
 {"op":"settle"}
@@ -24,14 +28,15 @@
 {"op":"click","label":"Return to pass"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":540}
+{"op":"control","control":"focus","id":"plot3"}
 {"op":"settle"}
+{"op":"until","event":{"at_door":{"agent":2,"site":"plot3"}}}
 {"op":"capture"}
-{"op":"advance","frames":1200}
+{"op":"until","event":{"status":"shortage"}}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":720}
+{"op":"until","event":{"status":"complete"}}
 {"op":"settle"}
 {"op":"capture"}

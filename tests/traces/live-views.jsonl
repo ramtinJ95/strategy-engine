@@ -10,3 +10,8 @@
 {"op":"scroll","at":[700,370],"delta":410}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"drag","from":[128,166],"to":[128,166]}
+{"op":"settle"}
+{"op":"scroll","at":[700,370],"delta":-205}
+{"op":"settle"}
+{"op":"capture"}

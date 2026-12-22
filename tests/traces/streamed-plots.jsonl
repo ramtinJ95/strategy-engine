@@ -10,7 +10,7 @@
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":8}
+{"op":"until","event":{"walking":1}}
 {"op":"click","label":"Vacate"}
 {"op":"click","label":"Vacate plot2"}
 {"op":"settle"}
@@ -34,7 +34,7 @@
 {"op":"click","label":"Commit"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":600}
+{"op":"until","event":{"status":"complete"}}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Clear"}
@@ -44,9 +44,9 @@
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":18}
+{"op":"until","event":{"walking":1}}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":600}
+{"op":"until","event":{"status":"complete"}}
 {"op":"settle"}
 {"op":"capture"}

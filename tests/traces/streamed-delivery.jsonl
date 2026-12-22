@@ -2,21 +2,22 @@
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":96}
+{"op":"until","event":{"walking":1}}
 {"op":"capture"}
 {"op":"drag","from":[30,158],"to":[30,158]}
 {"op":"settle"}
-{"op":"advance","frames":110}
+{"op":"until","event":{"split":[0,1]}}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":252}
+{"op":"until","event":{"together":[0,1]}}
+{"op":"advance","frames":20}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Return to pass"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":1200}
+{"op":"until","event":{"returning":2}}
 {"op":"capture"}
-{"op":"advance","frames":1200}
-{"op":"advance","frames":500}
+{"op":"until","event":{"status":"complete"}}
+{"op":"settle"}
 {"op":"capture"}

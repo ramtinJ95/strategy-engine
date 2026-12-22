@@ -353,6 +353,8 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
         let action = serde_json::from_str(line).unwrap();
         if let Action::Advance { frames: n } = action {
             frames = n;
+        } else if matches!(action, Action::Until { .. }) {
+            last = None;
         }
         let f = driver.frame(action).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
@@ -419,6 +421,71 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
     assert_eq!(shot, 5);
 }
 
+#[test]
+#[ignore = "streamed deck, feet and live closure; requires a wgpu adapter"]
+fn streamed_bridge_carries_flour_and_reports_a_stranded_load() {
+    use glam::Vec3Swizzles;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/streamed-bridge.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let t = f.traffic.unwrap();
+        match shot {
+            1 | 3 => {
+                let crate::Command::Generate { recipe } =
+                    serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap()
+                else {
+                    unreachable!()
+                };
+                let world = recipe.build().unwrap();
+                let (agent, good) = if shot == 1 {
+                    (2, "flour")
+                } else {
+                    (4, "bread")
+                };
+                let carrier = &t.agents[agent];
+                assert_eq!(t.supply.as_ref().unwrap().bins(carrier.lane).1.good, good);
+                let p = carrier.position.unwrap();
+                let water = world.water(p.xz());
+                assert!(water.discharge_lps > 0. && p.y > water.surface_elevation.unwrap());
+                let camera = f.view.camera.unwrap();
+                let mut poses = crate::render::Frame::default();
+                t.poses(&world, &mut poses, camera, 0.);
+                assert!(poses.len() > 0);
+                check_scene(&mut driver, &world, camera, poses);
+            }
+            2 | 4 | 5 => {
+                let edit = f.view.roads.unwrap().last_edit.as_ref().unwrap();
+                assert!(f.view.playing && edit.id == "bridge");
+                assert_eq!(edit.closed, shot == 4);
+                if shot == 2 {
+                    assert!(edit.stranded.iter().any(|lane| !lane.tickets.is_empty()));
+                } else {
+                    assert!(edit.stranded.is_empty());
+                }
+            }
+            6 => {
+                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
+                assert_eq!(t.supply.as_ref().unwrap().bins(0).1.units, 2);
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 6);
+}
+
+fn assert_entry(at: glam::DVec3, door: glam::DVec2, outside: glam::DVec2) {
+    let v = outside - door;
+    let u = glam::DVec2::new(at.x, at.z) - door;
+    let t = u.dot(v) / v.length_squared();
+    assert!((0. ..1.).contains(&t) && (u - t * v).length() < 0.1);
+}
+
 fn check_scene(
     driver: &mut Driver,
     world: &crate::World,
@@ -445,6 +512,7 @@ fn check_scene(
 #[ignore = "streamed refit and loaded arrival; requires a wgpu adapter"]
 fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
     let (mut driver, recipe, path) = live_river("refit", 10);
+    let mut fitted_door = None;
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/streamed-refit.jsonl").lines() {
         let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -477,6 +545,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
             }
             4 => {
                 let fit = edits.last_refit.as_ref().unwrap();
+                fitted_door = Some(fit.door);
                 assert_eq!(fit.door, crate::Side::North);
                 assert_eq!(fit.size, [4., 4.]);
                 assert!(frame.view.playing && !fit.production_changed);
@@ -486,7 +555,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
             5 => {
                 let mut world = recipe.build().unwrap();
                 let mut plan = world.sites["plot3"].plan.clone();
-                plan.door = Some(crate::Side::North);
+                plan.door = fitted_door;
                 plan.size = glam::DVec2::splat(4.);
                 let seed = plan.asset_seed.unwrap();
                 plan.landmark = Some(crate::Landmark::Lantern);
@@ -494,8 +563,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                 let at = t.agents[2].position.unwrap();
                 let (door, outside) = plan.entrance().unwrap();
                 // The load has turned onto the straight approach between the posts.
-                assert!((at.x - door.x).abs() < 0.1);
-                assert!(at.z < door.y && at.z > outside.y);
+                assert_entry(at, door, outside);
                 world.place("plot3".into(), plan).unwrap();
                 let camera = frame.view.camera.unwrap();
                 let mut poses = crate::render::Frame::default();
@@ -641,7 +709,7 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
                 let mut site = world.sites["plot3"].plan.clone();
                 site.center = moved.unwrap().center.into();
                 let (door, outside) = site.entrance().unwrap();
-                assert!(at.x > door.x && at.x < outside.x && (at.z - door.y).abs() < 0.1);
+                assert_entry(at, door, outside);
                 world.place("plot3".into(), site).unwrap();
                 let camera = frame.view.camera.unwrap();
                 let mut poses = crate::render::Frame::default();
@@ -761,7 +829,7 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
             2 => {
                 assert!(s.evicted > 0 && !frame.view.playing);
                 assert!(change.closed && change.stranded.is_empty());
-                assert_eq!(roads.lines.len(), 2);
+                assert!(roads.lines.contains_key("road1"));
                 assert!(roads.draft.is_none());
                 assert_eq!(change.rerouted[0].ids, [0, 1]);
             }
@@ -1284,21 +1352,26 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
         refused["land"]["hydrology"]["spillway"]["release_lps"],
         8000
     );
-    let seed = |shot: usize| shots[shot].0["land"]["relief"]["seed"].as_u64().unwrap();
+    let land = |shot: usize| &shots[shot].0["land"];
     let phase = |shot: usize| shots[shot].0["phase"].as_str().unwrap().to_owned();
     assert_eq!(shots.len(), 11);
-    // Opening: the bread delivery on the recipe's land.
-    assert_eq!((seed(0), phase(0)), (73, "idle".into()));
+    assert_eq!(phase(0), "idle");
     assert!(shots[0].1.is_some());
-    // Preview shows seed 74 with no trial; the committed land is unchanged.
-    assert_eq!((seed(1), phase(1)), (73, "preview".into()));
-    assert_eq!(shots[1].0["draft"]["relief"]["seed"], 74);
+    // Changing the peak keeps the existing crossings over water. A preview
+    // pauses the trial but leaves the committed plan untouched.
+    assert_eq!(phase(1), "preview");
+    assert_eq!(land(1), land(0));
+    assert_ne!(
+        shots[1].0["draft"]["relief"]["peak"],
+        land(0)["relief"]["peak"]
+    );
     assert!(shots[1].1.is_none());
-    // Commit publishes the new land and ends the delivery; undo returns.
-    assert_eq!((seed(2), phase(2)), (74, "idle".into()));
-    assert_eq!(shots[2].0["undo"]["relief"]["seed"], 73);
+    assert_eq!(phase(2), "idle");
+    assert_eq!(land(2), &shots[1].0["draft"]);
+    assert_eq!(&shots[2].0["undo"], land(0));
     assert!(shots[2].1.is_none());
-    assert_eq!((seed(3), phase(3)), (73, "idle".into()));
+    assert_eq!(phase(3), "idle");
+    assert_eq!(land(3), land(0));
     assert!(shots[3].0["undo"].is_null());
     // Light rain committed, then heavier rain previewed: more of it runs
     // off the same land, so the river carries more.

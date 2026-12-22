@@ -26,17 +26,17 @@ to return. For a walk, open `"$bin" --viewer scenes/courtyard.json`,
 select **bakery → To mill** and press **P** to play or pause. **N** steps
 one tick. See the [controls](../README.md#compare-a-hand-drawn-road).
 
-### Capture the three Live valley views
+### Capture the four Live valley views
 
 Use the default window, no startup file and the same display rate for both
 builds. [Live views](../tests/traces/live-views.jsonl) pauses the opening
-delivery, pulls back to 72 m, returns to settlement scale (56 m) and focuses
-the mill at 16 m. Keep the roofs on. The camera follows the street, not the
+delivery, pulls back to 72 m, returns to settlement scale (56 m), then frames
+the mill at 16 m and the bridge at 30 m. Keep the roofs on. The camera follows the street, not the
 world origin.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-views.jsonl > target/views.jsonl
-for i in 0 1 2; do
+for i in 0 1 2 3; do
   jq -sr --argjson i "$i" '[.[] | .png_base64 // empty][$i]' target/views.jsonl |
     base64 -d > "target/view-$i.png"
 done
@@ -51,7 +51,7 @@ jq -se '[.[] | select(.png_base64)] |
   .[1].roads.last_refit.door == "south" and .[2].cutaway == "bakery" and
   .[1].traffic == .[3].traffic and .[1].regions == .[3].regions and
   .[1].roads == .[3].roads and
-  ((.[4].traffic.tick - .[3].traffic.tick) | . > 0 and . <= 24)' target/live-valley.jsonl
+  ((.[4].traffic.tick - .[3].traffic.tick) | . > 0 and . <= 60)' target/live-valley.jsonl
 ```
 
 The trace switches by button, then by `{"op":"scene","scene":"terrace"}`
@@ -171,6 +171,8 @@ after its effect lands, so captions and controls match the world.
 | `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider or number field with this name. It clamps to the control's current range, so `0` or `100` picks an end. |
 | `{"op":"key","key":"P"}` | Tap a key. Add e.g. `"hold":30` for a sustained pan or orbit. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels: the scene, or text that isn't a control. Equal endpoints click. |
+| `{"op":"click_ground","at":{"site":{"id":"plot3","outward":-2}}}` | Click relative to a loaded site along its door normal. For a road use `{"road":{"id":"pass","end":false,"along":4,"across":0}}`, in metres from the chosen end along the road direction and its perpendicular. |
+| `{"op":"until","event":{"on_deck":2}}` | Advance a streamed delivery to a state, here carrier 2 over the middle of a deck. Examples: `{"working":"plot3"}`, `{"split":[0,1]}`, `{"status":"complete"}`. Fails if paused before reaching it or after 3,600 frames. Use the trace’s display rate. |
 | `{"op":"scroll","at":[680,325],"delta":180}` | Zoom over the scene or scroll the inspector. |
 | `{"op":"advance","frames":60}` | Run 1–1,200 display frames. Read the trial tick rather than assuming it advanced. |
 | `{"op":"settle"}` | On a package, wait for camera motion, prefetch and delivery setup. Playback keeps ticking if playing. |
@@ -358,10 +360,10 @@ Scene JSONL and headless sessions can apply both inputs in one command,
 without requiring an intermediate river to fit:
 
 ```json
-{"op":"terrain","relief":{"seed":74,"side":384,"peak":13,"half_pass":10},"hydrology":{"runoff_mm_day":25,"spillway":{"id":1,"at":[48,-40],"release_lps":1600}}}
+{"op":"terrain","relief":{"seed":73,"side":384,"peak":12,"half_pass":10},"hydrology":{"runoff_mm_day":25,"spillway":{"id":1,"at":[48,-40],"release_lps":1600}}}
 ```
 
-In `--drive`, `{"op":"stage_valley","seed":74,"peak":13,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
+In `--drive`, `{"op":"stage_valley","seed":73,"peak":12,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
 sets the same draft as the sidebar. Omit a field to keep its draft value.
 Click **Preview valley**, then `settle` and check `editor_error`, `valley.phase`
 and `valley.cover` (generated slots and how many moved).
@@ -416,7 +418,7 @@ jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
   .[24].surface_current_mps == .[0].surface_current_mps and
   .[39].heatmap.max > .[35].heatmap.max' target/valley.jsonl
 jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.json
-"$bin" --viewer target/plan.json  # seed 74, 13 m peak, 25 mm/day runoff, 1600 L/s
+"$bin" --viewer target/plan.json  # seed 73, 12 m peak, 25 mm/day runoff, 1600 L/s
 ```
 
 The streamed **Live valley** has the same **VALLEY** panel. New land is
@@ -448,7 +450,8 @@ reads 40–100 mm/day and the previewed river carries less.
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-valley.jsonl > target/streamed-valley.jsonl
 jq -se '[.[] | select(.png_base64)] | length == 11 and
   [.[].heatmap.field] == [null,null,null,null,null,null,"slope","discharge","depth","rain","rain"] and
-  [.[].valley.land.relief.seed] == [73,73,74,73,73,73,73,73,73,73,73] and
+  .[2].valley.land.relief.peak == .[1].valley.draft.relief.peak and
+  .[3].valley.land == .[0].valley.land and
   .[1].valley.phase == "preview" and .[2].traffic == null and
   .[5].valley.river_lps > .[4].valley.river_lps and
   [.[10].heatmap.min, .[10].heatmap.max] == [40, 100] and
@@ -476,7 +479,7 @@ surface grade, not bridge clearance or walkability.
 
 #### Carry a cart road over the river
 
-While drafting a road, **Deck: timber** (one choice per kit in
+In the resident viewer, **Deck: timber** (one choice per kit in
 `assets/crossings.json`) adds `"deck":{"kit":"timber"}` to the same `road`
 command. The trace draws a line from the mill street across the calm reach.
 Without a deck, the water refuses it. With the deck it is built, and walkers
@@ -561,7 +564,7 @@ deliver and return empty. This is a dry road, not a river crossing.
 With three connected buildings, choose **Make bread** on the same package.
 The [production plan](../scenes/production.jsonl) now uses the selected
 store, mill and bakery (by default `plot1`, `plot2` and `plot3`). Press **P**.
-Six carriers move grain, flour and bread. Press **F7** to see who has each
+Six carriers move grain through the gate, flour across the bridge and bread back. Press **F7** to see who has each
 load. When the bakery runs out of fuel, click **Add 1 fuel at plot3** and
 press **P** again.
 
@@ -668,9 +671,37 @@ After leaving and returning to the pass, capture 5 shows flour arriving at
 the new door. Use the same command headlessly:
 
 ```sh
-echo '{"op":"move_site","id":"plot3","center":[129,-41]}' |
+echo '{"op":"move_site","id":"plot3","center":[134,-77]}' |
   "$bin" --regions --navigation "$dir/river.sqlite"
 STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-move.jsonl > target/move.jsonl
+```
+
+### Close the bridge during a streamed delivery
+
+The default [recipe](../scenes/river.jsonl) sends plot 3 to the far bank
+with `"crossing":{"plot":3,"kit":"timber"}`. This requires a riverside
+street, a dry landing and a calm crossing within the kit's span, seat
+and grade limits. The approach may cross a region seam; the entire deck
+must fit in one region. If those checks fail, generation refuses the
+crossing rather than substituting a dry street. A land edit that moves
+the water out from under the bridge is also refused.
+
+On **Live valley**, choose **Roads → Close bridge** while flour is on
+the deck. The closure would strand that load, so the route stays open
+and the viewer names the missing connection. Watch the bread come back.
+Then **Clear**, **Deliver 2 grain** and **P**. This trip stays on the mill
+bank, so you can close and reopen the bridge during the delivery.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-bridge.jsonl > target/bridge.jsonl
+jq -se 'all(.[]; .error == null and .editor_error == null) and
+  ([.[] | select(.png_base64)] |
+   (.[1].roads.last_edit.closed | not) and
+   any(.[1].roads.last_edit.stranded[]; (.tickets | length) > 0) and
+   .[3].playing and .[3].roads.last_edit.closed and
+   .[4].playing and (.[4].roads.last_edit.closed | not) and
+   .[-1].traffic.status == "complete" and
+   any(.[-1].traffic.supply.stock[]; .site == "plot2" and .good == "grain" and .units == 2))' target/bridge.jsonl
 ```
 
 ### Close the gate during a streamed delivery
@@ -713,7 +744,7 @@ closed and open. Only the detour passes west of the houses.
 
 ```sh
 {
-  echo '{"op":"road","id":"west","points":[[136,3],[136,7],[125,7],[125,-45],[136,-45],[136,-41]]}'
+  echo '{"op":"road","id":"west","points":[[136,3],[136,7],[125,7],[125,-45],[127,-45]]}'
   echo '{"op":"gate_closure","id":"watch-gate1","action":"close"}'
   echo '{"op":"route","from":"plot1","to":"plot2"}'
   echo '{"op":"gate_closure","id":"watch-gate1","action":"open"}'

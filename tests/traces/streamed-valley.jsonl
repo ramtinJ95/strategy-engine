@@ -5,14 +5,14 @@
 {"op":"click","label":"Preview valley"}
 {"op":"settle"}
 {"op":"click","label":"Discard draft"}
-{"op":"stage_valley","seed":74}
+{"op":"stage_valley","peak":11}
 {"op":"click","label":"Preview valley"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"control","control":"set_time","minute":720}
 {"op":"click","label":"Cancel"}
 {"op":"settle"}
-{"op":"stage_valley","seed":74}
+{"op":"stage_valley","peak":11}
 {"op":"click","label":"Preview valley"}
 {"op":"settle"}
 {"op":"click","label":"Commit valley"}
