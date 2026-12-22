@@ -37,7 +37,9 @@ pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
-pub use generate::{Cover, Few, Landscape, Recipe, RecipeBridge, RecipeWall, Siting};
+pub use generate::{
+    Cover, Few, Landscape, Recipe, RecipeBridge, RecipeTerrace, RecipeWall, Siting,
+};
 pub use geometry::{Doorway, Hit, SupportGroup, SupportSlot, SupportState};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
@@ -53,8 +55,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
     Bank, Bench, CalmReach, Crossing, DeckPlan, Earthwork, Fill, GradeContact, Hydrology, Incline,
-    NorthSouthBank, PAINTABLE, Paint, Relief, Span, SpanOrientation, Spillway, Stroke, Support,
-    Terrace, Water, WaterInput,
+    Masonry, NorthSouthBank, PAINTABLE, Paint, Relief, Span, SpanOrientation, Spillway, Step,
+    Stroke, Support, Terrace, Water, WaterInput,
 };
 use traffic::{Flow, Traffic};
 
@@ -117,7 +119,8 @@ pub enum Command {
         /// Cut and fill a bed for a native cart road within these limits.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         earthwork: Option<Earthwork>,
-        /// Carry a native road over water on a deck from a crossing kit.
+        /// Carry a native road on a crossing kit: over water on a deck, or
+        /// up a bank on steps, which only walkers take.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         deck: Option<DeckPlan>,
     },
@@ -1094,7 +1097,9 @@ impl World {
         // Existing maps can have a deck named "native". A cart ribbon
         // follows the ground; it is not a new navigation level.
         let native = if level.as_deref() == Some("native") && !self.spans.contains_key("native") {
-            Some((routes::CART_WIDTH, true))
+            // The kit decides what the ribbon carries: steps make a footway.
+            let cart = deck.as_ref().is_none_or(DeckPlan::takes_carts);
+            Some((routes::CART_WIDTH, cart))
         } else {
             native
         };
@@ -1120,7 +1125,7 @@ impl World {
         if let Some((width, cart)) = native {
             let field = self.relief.as_ref().ok_or("native road requires relief")?;
             if !reshape && !relay {
-                field.check_native(&points, width, cart)?;
+                field.check_native(&points, width, cart, deck.is_some())?;
             }
             if self.bank_at(points[0]).is_some() {
                 return Err("native road cannot lie on a span bank".into());

@@ -56,6 +56,40 @@ fn riverside_plan_reopens_with_a_working_grain_route() {
 }
 
 #[test]
+fn a_high_step_becomes_a_terrace_that_walkers_climb_and_loads_go_round() {
+    let mut scene: Value = serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap();
+    let plan = send(&mut Session::default(), scene.clone())["plan"].take();
+    let incline = &plan["bench"]["incline"];
+    let [low, high] = [0, 1].map(|i| incline["heights"][i].as_f64().unwrap());
+    assert!(incline["step"].is_object() && (0.5..1.5).contains(&(high - low)));
+    let mut s = Session::default();
+    send(&mut s, json!({"op":"map","plan":plan}));
+    // The flight is on the footway's last stretch, across the step.
+    let line = plan["roads"]["stairs"]["points"].as_array().unwrap();
+    let ends: [[f64; 2]; 2] =
+        serde_json::from_value(line[line.len() - 2..].to_vec().into()).unwrap();
+    let flight = glam::DVec2::from(ends[0]).midpoint(ends[1].into());
+    // Whether the way from the mill to the store goes over the flight.
+    let climbs = |width: f64| {
+        let way = Route::Between {
+            from: "plot2".into(),
+            to: "plot1".into(),
+        };
+        let trip = Motion::forecast(&s.world, way, 2., width, 1.8).unwrap();
+        trip.points.array_windows().any(|[a, b]| {
+            let (a, b) = (glam::DVec2::new(a.x, a.z), glam::DVec2::new(b.x, b.z));
+            a.distance(flight) + flight.distance(b) < a.distance(b) + 1e-3
+        })
+    };
+    assert!(climbs(0.6) && !climbs(0.8));
+    // A fall too low for the wall keeps its grassed slope and one road.
+    scene["recipe"]["seed"] = json!(106);
+    let plan = send(&mut Session::default(), scene)["plan"].take();
+    assert!(plan["bench"]["incline"].is_object());
+    assert!(plan["bench"]["incline"]["step"].is_null() && plan["roads"]["stairs"].is_null());
+}
+
+#[test]
 fn a_dry_pass_keeps_its_settlement_and_leaves_out_walls_its_ground_refuses() {
     let mut scene: Value = serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap();
     // This seed's river has no calm bench, so the street keeps the pass.

@@ -1,24 +1,50 @@
 {
+  "steps": {
+    "max_span": 9,
+    "kerb": 0.4,
+    "landing_step": 0.1,
+    "loads": ["foot"],
+    "form": {
+      "steps": {
+        "from_grade": 0.3,
+        "riser": 0.17,
+        "tread": 0.32,
+        "nosing": 0.03,
+        "cheek": 0.12,
+        "landing": [1.4, 3],
+        "palette": {
+          "tread": [164, 149, 124, "plain"],
+          "riser": [104, 93, 78, "stone"],
+          "cheek": [140, 126, 105, "stone"],
+          "paving": [148, 134, 111, "rock"]
+        }
+      }
+    }
+  },
   "timber": {
     "max_span": 24,
-    "max_grade": 0.1,
-    "bank_grade": 0.5,
-    "seat": 1.5,
-    "freeboard": 0.6,
-    "deck_thickness": 0.35,
     "kerb": 0.3,
     "landing_step": 0.1,
     "loads": ["foot", "cart"],
-    "board": 0.32,
-    "rail_height": 0.95,
-    "post": 0.12,
-    "rail": 0.1,
-    "post_spacing": 1.8,
-    "bent_spacing": 4.5,
-    "palette": {
-      "deck": [126, 108, 86, "floorboards"],
-      "beam": [94, 80, 64, "timber"],
-      "seat": [118, 112, 98, "stone"]
+    "form": {
+      "span": {
+        "max_grade": 0.1,
+        "bank_grade": 0.5,
+        "seat": 1.5,
+        "freeboard": 0.6,
+        "deck_thickness": 0.35,
+        "board": 0.32,
+        "rail_height": 0.95,
+        "post": 0.12,
+        "rail": 0.1,
+        "post_spacing": 1.8,
+        "bent_spacing": 4.5,
+        "palette": {
+          "deck": [126, 108, 86, "floorboards"],
+          "beam": [94, 80, 64, "timber"],
+          "seat": [118, 112, 98, "stone"]
+        }
+      }
     }
   }
 }

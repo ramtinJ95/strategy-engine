@@ -1,7 +1,7 @@
 //! Fit two short frontages independently to dry land. A graded strip
 //! carries the cart road between them, straight or around a corner.
 use super::{Recipe, Street};
-use crate::{Bench, Incline, Side, World, terrain::Field};
+use crate::{Bench, Command, Incline, Session, Side, Step, World, terrain::Field};
 use glam::{DVec2, IVec2};
 
 #[derive(Clone, Copy)]
@@ -9,6 +9,8 @@ pub(super) struct Layout {
     pub bank: Street,
     pub gate: Street,
     pub bench: Bench,
+    /// The straight line between the parcels, from the lower one's edge.
+    line: [IVec2; 2],
 }
 
 impl Layout {
@@ -44,17 +46,223 @@ impl Layout {
         self
     }
 
-    pub fn approach(self) -> Vec<[f64; 2]> {
-        let [toe, crest] = self.bench.incline.unwrap().ends.map(IVec2::from);
-        let mut points = vec![self.bank.at(0, Street::YARD)];
-        if (toe - self.bank.center).dot(self.bank.right) != 0 {
-            points.push(self.bank.at(0, 2));
+    /// The roads between the parcels: the cart road up the ramp, and, where
+    /// a step parts them, the footway straight up its stairs. Both run from
+    /// street to street, so each still leads through with the other closed.
+    pub fn approach(self, recipe: &Recipe) -> Vec<Command> {
+        let incline = self.bench.incline.unwrap();
+        let axis = Axis::of(&self);
+        let [toe, crest] = incline.ends.map(IVec2::from);
+        let mut cart = vec![self.bank.at(0, Street::YARD)];
+        if !axis.on_bank {
+            cart.push(self.bank.at(0, 2));
         }
-        points.extend([toe, crest, self.gate.at(0, 4)]);
-        points
+        let mut roads = Vec::new();
+        if incline.step.is_some() {
+            // Leave the axis before the steps and return to it above them.
+            let [low, high] = axis.lanes();
+            let aside = axis.offset(toe);
+            let [foot, brow] = [low, high].map(|row| axis.at(0, row));
+            cart.push(foot);
+            let mut walk = cart.clone();
+            walk.extend([brow, self.gate.at(0, 4)]);
+            walk.dedup();
+            roads.push((super::STAIRS, walk));
+            cart.extend([axis.at(aside, low), toe, crest]);
+            cart.extend([axis.at(aside, high), brow]);
+        } else {
+            cart.extend([toe, crest]);
+        }
+        cart.push(self.gate.at(0, 4));
+        cart.dedup();
+        roads.insert(0, (super::RAMP, cart));
+        let stairs = recipe.terrace.map(|t| crate::DeckPlan {
+            kit: t.stairs.to_owned(),
+        });
+        roads
             .into_iter()
-            .map(|p| p.as_dvec2().to_array())
+            .map(|(id, points)| Command::Road {
+                id: id.into(),
+                level: Some("native".into()),
+                points: points
+                    .into_iter()
+                    .map(|p| p.as_dvec2().to_array())
+                    .collect(),
+                deck: stairs.clone().filter(|_| id == super::STAIRS),
+                earthwork: None,
+            })
             .collect()
+    }
+}
+
+/// The line between two parcels, in rows from the lower one's edge inland
+/// and metres to its side.
+#[derive(Clone, Copy)]
+struct Axis {
+    toe: IVec2,
+    inland: IVec2,
+    /// Rows from the lower parcel's edge to the upper one's.
+    run: i32,
+    /// Whether the street in each parcel runs along the axis. If it does,
+    /// the cart road turns aside on that parcel, else on the ground between.
+    on_bank: bool,
+    on_gate: bool,
+}
+
+/// Rows a cart needs beside its lane to turn onto the ramp.
+const TURN: i32 = 2;
+/// Clear ground between a flight and whatever passes its foot.
+const CLEAR: f64 = 1.5;
+
+impl Axis {
+    fn of(layout: &Layout) -> Self {
+        let [toe, crest] = layout.line;
+        let inland = (crest - toe).signum();
+        Self {
+            toe,
+            inland,
+            run: (crest - toe).dot(inland),
+            on_bank: layout.bank.right.dot(inland) == 0,
+            on_gate: layout.gate.right.dot(inland) == 0,
+        }
+    }
+
+    fn at(self, aside: i32, row: i32) -> IVec2 {
+        self.toe + self.inland * row + self.inland.perp() * aside
+    }
+
+    fn offset(self, p: IVec2) -> i32 {
+        (p - self.toe).dot(self.inland.perp())
+    }
+
+    fn rect(self, aside: [i32; 2], rows: [i32; 2]) -> [[i32; 2]; 2] {
+        let (a, b) = (self.at(aside[0], rows[0]), self.at(aside[1], rows[1]));
+        [a.min(b).to_array(), a.max(b).to_array()]
+    }
+
+    /// The rows where the cart road crosses to the ramp and back.
+    fn lanes(self) -> [i32; 2] {
+        [
+            if self.on_bank { -1 } else { 1 },
+            if self.on_gate {
+                self.run + 1
+            } else {
+                self.run - 1
+            },
+        ]
+    }
+
+    /// The rows the ramp may climb between.
+    fn climb(self) -> [i32; 2] {
+        [
+            if self.on_bank { 0 } else { TURN },
+            if self.on_gate {
+                self.run
+            } else {
+                self.run - TURN
+            },
+        ]
+    }
+}
+
+impl Layout {
+    /// Gather the fall between the parcels into one walled step with a
+    /// flight on the axis, and set the cart road's ramp aside. The widest
+    /// wall that the ground takes wins, then the one that moves the least
+    /// earth. A fall too low for the wall's kit, or ground that takes
+    /// neither, keeps the straight ramp.
+    pub fn terraced(self, world: &World, recipe: &Recipe) -> Self {
+        let field = world.relief.as_ref().unwrap();
+        let (Some(plan), Some(incline)) = (recipe.terrace, self.bench.incline) else {
+            return self;
+        };
+        let kit = plan.wall.kit();
+        let (_, stairs) = crate::DeckPlan::steps(plan.stairs).expect("a named kit was loaded");
+        let axis = Axis::of(&self);
+        let [datum, level] = incline.heights.map(f64::from);
+        if level - datum < kit.min_step {
+            return self;
+        }
+        let Some(far) = Survey::new(field, Bench::rect(incline.inland)) else {
+            return self;
+        };
+        let ([low, high], [from, to]) = (axis.lanes(), axis.climb());
+        // The ramp keeps its strip and a metre of wall clear of the flight.
+        let ramps: Vec<_> = [6, 7, 8]
+            .into_iter()
+            .flat_map(|a| [a, -a])
+            .filter_map(|aside| {
+                let mut slopes = Slopes {
+                    low: -0.095,
+                    high: 0.095,
+                };
+                (0..=to - from)
+                    .all(|k| slopes.extend(field, axis.at(aside, from + k), axis.inland, k, datum))
+                    .then_some(())?;
+                let run = f64::from(to - from);
+                let y = far.level(level, datum + slopes.low * run, datum + slopes.high * run)?;
+                (to > from && y - datum >= kit.min_step).then_some((aside, y))
+            })
+            .collect();
+        let mut trials = Vec::new();
+        for wide in (4..=10).rev() {
+            for &(aside, y) in &ramps {
+                let flight = stairs.run(y - datum);
+                // The flight's foot stays clear of the cart lane or street.
+                let first = (f64::from(low.max(0)) + CLEAR + flight).ceil() as i32;
+                for brow in first..=to.min(high) - 2 {
+                    let way = aside.signum();
+                    // Out to the ramp's strip, or past it where the lane
+                    // crosses this level on the way to it.
+                    let side = |crosses: bool| {
+                        let end = way * (aside.abs() + if crosses { 2 } else { -3 });
+                        [end.min(-way * wide), end.max(-way * wide)]
+                    };
+                    let step = Step {
+                        foot: axis.rect(side(!axis.on_bank), [-3, brow - 1]),
+                        brow: axis.rect(side(!axis.on_gate), [brow, axis.run + 3]),
+                        wall: plan.wall,
+                    };
+                    let bench = Bench {
+                        incline: Some(Incline {
+                            ends: [from, to].map(|row| axis.at(aside, row).to_array()),
+                            heights: [datum as f32, y as f32],
+                            step: Some(step),
+                            ..incline
+                        }),
+                        ..self.bench
+                    };
+                    if !bench.fits(field.plan) {
+                        continue;
+                    }
+                    let cost = |rect, y| {
+                        let s = Survey::new(field, Bench::rect(rect))?;
+                        s.level(y, y, y).map(|_| s.cut(y) * s.count)
+                    };
+                    if let (Some(a), Some(b)) = (cost(step.foot, datum), cost(step.brow, y)) {
+                        trials.push((wide, a + b, Self { bench, ..self }));
+                    }
+                }
+            }
+        }
+        trials.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
+        // The world has the last word: its own road rules judge both roads.
+        (trials.into_iter().take(8))
+            .map(|(.., layout)| layout)
+            .find(|layout| layout.stands(world, recipe))
+            .unwrap_or(self)
+    }
+
+    fn stands(&self, world: &World, recipe: &Recipe) -> bool {
+        let mut trial = Session {
+            world: world.clone(),
+            ..Default::default()
+        };
+        let relief = trial.world.relief.as_mut().unwrap();
+        relief.grade(self.bench).is_ok()
+            && (self.approach(recipe).into_iter()).all(|road| trial.execute(road).is_ok())
+            && (trial.world.relief.iter().flat_map(|f| f.decks.iter()))
+                .all(|d| crate::regions::contains_deck(recipe.side.into(), d))
     }
 }
 
@@ -65,6 +273,7 @@ pub(super) struct Survey {
     high: f64,
     mean: f64,
     squares: f64,
+    count: f64,
 }
 
 impl Survey {
@@ -95,6 +304,7 @@ impl Survey {
             high,
             mean: sum / n,
             squares: squares / n,
+            count: n,
         })
     }
 
@@ -195,6 +405,7 @@ impl Street {
                     bank: self,
                     gate: self,
                     bench,
+                    line: [self.center; 2],
                 },
             ));
         }
@@ -241,6 +452,7 @@ impl Street {
                         inland: [pad.min, pad.max],
                         ends: [toe.to_array(), top.to_array()],
                         heights: [datum as f32, y as f32],
+                        step: None,
                     };
                     let bench = Bench {
                         incline: Some(incline),
@@ -254,6 +466,7 @@ impl Street {
                                 bank: self,
                                 gate,
                                 bench,
+                                line: [toe, top],
                             },
                         ));
                     }

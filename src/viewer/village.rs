@@ -124,7 +124,7 @@ fn cart_road(ui: &mut Ui, editor: &mut Editor, playback: &mut Playback) {
         ui.selectable_value(&mut editor.road_deck, None, "No deck");
         for kit in crate::terrain::crossing_kits() {
             ui.selectable_value(&mut editor.road_deck, Some(kit), format!("Deck: {kit}"))
-                .on_hover_text("Carry the road over water on this crossing kit");
+                .on_hover_text("Carry the road on this crossing kit");
         }
     });
     let mut build = false;

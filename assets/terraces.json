@@ -1,0 +1,15 @@
+{
+  "fieldstone": {
+    "min_step": 0.5,
+    "edge": 0.12,
+    "block": 0.5,
+    "cope": [0.08, 0.36, 0.05],
+    "pier": [0.48, 0.14],
+    "palette": {
+      "face": [134, 120, 100, "stone"],
+      "cope": [158, 143, 119, "plain"],
+      "pier": [140, 126, 105, "stone"],
+      "paving": [148, 134, 111, "rock"]
+    }
+  }
+}

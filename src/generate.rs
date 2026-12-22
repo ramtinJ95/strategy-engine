@@ -15,6 +15,8 @@ pub use cover::Cover;
 /// The through road every Highlands recipe generates.
 pub(crate) const PASS: &str = "pass";
 pub(crate) const BRIDGE: &str = "bridge";
+/// The footway down the step between a terraced valley's parcels.
+pub(crate) const STAIRS: &str = "stairs";
 pub(crate) const MAX_PLOTS: u8 = 12;
 /// The stream that orders generated wings, clear of plot and scatter slots.
 const WINGS: u32 = 0x5749_4e47;
@@ -97,6 +99,11 @@ pub struct Recipe {
     /// Move one plot across a native deck where both banks can carry it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crossing: Option<RecipeBridge>,
+    /// Build the fall between two riverside parcels as a walled terrace
+    /// with a flight of steps, where it is high enough for the wall's kit
+    /// and the ground takes both. The cart road goes round it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terrace: Option<RecipeTerrace>,
     /// Highlands curtains, laid in order as wall commands watch, watch2, ...
     /// Coordinates follow the street: +Z towards the river, +X across it.
     /// A straight line's single gate is flanked by a tower each side. A line
@@ -119,11 +126,28 @@ pub struct RecipeBridge {
     pub kit: DeckName,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeTerrace {
+    /// A retaining kit from assets/terraces.json.
+    #[schemars(with = "String")]
+    pub wall: crate::terrain::Masonry,
+    /// A crossing kit with steps from assets/crossings.json.
+    #[serde(deserialize_with = "stair_kit")]
+    pub stairs: DeckName,
+}
+
 // Names borrow the baked-in kit catalogue, never the input string.
 type DeckName = &'static str;
 
 fn crossing_kit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DeckName, D::Error> {
-    crate::DeckPlan::kit(&String::deserialize(d)?)
+    crate::DeckPlan::span(&String::deserialize(d)?)
+        .map(|(name, _)| name)
+        .map_err(serde::de::Error::custom)
+}
+
+fn stair_kit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DeckName, D::Error> {
+    crate::DeckPlan::steps(&String::deserialize(d)?)
         .map(|(name, _)| name)
         .map_err(serde::de::Error::custom)
 }
@@ -303,6 +327,7 @@ impl Default for Recipe {
             siting: Siting::Pass,
             hydrology: None,
             crossing: None,
+            terrace: None,
             walls: Few::default(),
             wings: 0,
         }
@@ -485,7 +510,7 @@ impl Street {
         bridge: RecipeBridge,
         base: crate::Bench,
     ) -> Result<Option<IVec2>, String> {
-        let (_, span) = crate::DeckPlan::kit(bridge.kit)?;
+        let (_, span) = crate::DeckPlan::span(bridge.kit)?;
         let near = Self::YARD;
         let far = near + span.ceil() as i32 + 2;
         let field = session.world.relief.as_ref().unwrap();
@@ -595,6 +620,9 @@ impl Recipe {
         {
             return Err("a crossing needs a riverside plot".into());
         }
+        if self.terrace.is_some() && self.siting != Siting::Riverside {
+            return Err("a terrace needs a riverside street".into());
+        }
         if self.siting == Siting::Riverside
             && (self.hydrology.is_none() || self.homes < 2 || Self::bake_only(self.side))
         {
@@ -674,7 +702,7 @@ impl Recipe {
             let field = session.world.relief.as_ref().unwrap();
             let candidates: Vec<_> = (parcels::Layout::survey(&session.world, &self).into_iter())
                 .take(16)
-                .map(|c| c.walled(field, &self))
+                .map(|c| c.terraced(&session.world, &self).walled(field, &self))
                 .collect();
             layout = candidates.first().copied();
             if let Some(bridge) = self.crossing {
@@ -694,13 +722,9 @@ impl Recipe {
                 session.world.relief.as_mut().unwrap().grade(plan.bench)?;
             }
             let ends = if plan.bench.incline.is_some() {
-                session.execute(Command::Road {
-                    id: RAMP.into(),
-                    level: Some("native".into()),
-                    points: plan.approach(),
-                    deck: None,
-                    earthwork: None,
-                })?;
+                for road in plan.approach(&self) {
+                    session.execute(road)?;
+                }
                 [plan.gate.ends()[0], plan.gate.at(0, 4)]
             } else {
                 plan.gate.ends()

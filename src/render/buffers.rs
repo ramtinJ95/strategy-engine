@@ -558,6 +558,13 @@ impl RegionMeshes {
                     self.terrain.deck(deck, field, legs);
                 }
             }
+            let owned: std::collections::HashSet<_> = (field.bench.iter())
+                .flat_map(|b| b.retained())
+                .map(|c| c.nw)
+                .filter(|nw| cell(nw.as_dvec2()).is_some())
+                .collect();
+            self.terrain
+                .retaining(field, |nw| owned.contains(&nw.as_ivec2()));
         }
         self.terrain = std::mem::take(&mut self.terrain).native_ribbons(roads, ground, cell)?;
         Ok(self)

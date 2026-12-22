@@ -803,12 +803,11 @@ impl crate::motion::Footing for Cache {
             .expect("actor page covers its feet");
         let chunk = &grid.chunk;
         if next > 0 && !chunk.decks.is_empty() {
-            let [a, b] = [next - 1, next].map(|i| trip.points[i].xz());
-            if let Some(y) = crate::terrain::Decks(&chunk.decks)
-                .ride_height(&mut &chunk.grid, a, b, trip.size.xz(), at)
+            let leg = [next - 1, next].map(|i| trip.points[i].xz());
+            if crate::terrain::Decks(&chunk.decks)
+                .seat_foot(&mut &chunk.grid, leg, trip.size.xz(), p, inset)
                 .expect("resident actor page")
             {
-                p.y = y;
                 return;
             }
         }
