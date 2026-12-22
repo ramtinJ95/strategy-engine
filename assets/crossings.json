@@ -13,10 +13,10 @@
         "cheek": 0.12,
         "landing": [1.4, 3],
         "palette": {
-          "tread": [164, 149, 124, "plain"],
-          "riser": [104, 93, 78, "stone"],
-          "cheek": [140, 126, 105, "stone"],
-          "paving": [148, 134, 111, "rock"]
+          "tread": [190, 166, 126, "plain"],
+          "riser": [128, 105, 75, "stone"],
+          "cheek": [174, 146, 106, "stone"],
+          "paving": [176, 152, 114, "rock"]
         }
       }
     }
