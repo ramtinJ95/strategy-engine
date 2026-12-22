@@ -2,6 +2,7 @@
 //! ground. Each field is one row of `FIELDS`, read from what the land model
 //! stores; nothing here recomputes the model. Presentation only.
 use super::{Camera, Rect, egui};
+use crate::Hydrology;
 use crate::terrain::{Field, Lattice, Sample};
 use glam::{DVec2, Vec3};
 
@@ -11,7 +12,8 @@ const STEP: usize = 2;
 /// What the land model stores at one lattice point.
 struct Ground {
     slope: f64,
-    soak_mm: Option<u16>,
+    rain_mm: Option<f64>,
+    soak_mm: Option<f64>,
     water: Option<Sample>,
 }
 
@@ -25,11 +27,10 @@ struct Row(
     fn(&Ground) -> Option<f64>,
 );
 
-const FIELDS: [Row; 4] = [
+const FIELDS: [Row; 5] = [
     Row("slope", "Slope", "m/m", false, |g| Some(g.slope)),
-    Row("soak", "Soil soak", "mm/day", false, |g| {
-        g.soak_mm.map(f64::from)
-    }),
+    Row("rain", "Rain", "mm/day", false, |g| g.rain_mm),
+    Row("soak", "Soil soak", "mm/day", false, |g| g.soak_mm),
     // Section discharge counts only on wet ground, as the water query has it.
     Row("discharge", "Discharge", "L/s", true, |g| {
         g.water.map(|w| {
@@ -45,8 +46,9 @@ const FIELDS: [Row; 4] = [
     }),
 ];
 
-/// A field and each shown grid's stamp, first point and side.
-type Key = (&'static str, Vec<(u64, DVec2, usize)>);
+/// A field, each shown grid's stamp, first point and side, and the plan
+/// whose paint scales the inputs.
+type Key = (&'static str, Vec<(u64, DVec2, usize)>, Option<Hydrology>);
 
 thread_local! {
     /// The last range scanned. Stamps never repeat, so a hit is that land.
@@ -60,11 +62,12 @@ thread_local! {
 }
 
 /// The shown land: each grid with the square of metre points it owns
-/// (first point and side), and the solved relief when the scene keeps
-/// its drainage graph.
+/// (first point and side), the solved relief when the scene keeps its
+/// drainage graph, and the water plan with its painted inputs.
 pub(super) struct Land<'a> {
     pub grids: Vec<(DVec2, usize, &'a Lattice)>,
     pub relief: Option<&'a Field>,
+    pub hydrology: Option<Hydrology>,
 }
 
 /// A field over the shown land, as the frame state reports it.
@@ -93,9 +96,12 @@ pub(super) fn choices() -> impl Iterator<Item = (&'static str, &'static str)> {
 
 impl Land<'_> {
     fn value(&self, row: &Row, grid: &Lattice, p: DVec2) -> Option<f64> {
+        let plan = self.hydrology;
+        let soil = self.relief.and_then(|r| r.soak_mm(p));
         (row.4)(&Ground {
             slope: grid.slope(p),
-            soak_mm: self.relief.and_then(|r| r.soak_mm(p)),
+            rain_mm: plan.map(|h| h.rain_mm(p)),
+            soak_mm: soil.map(|s| plan.map_or(s.into(), |h| h.soak_mm(s, p))),
             water: grid.sample(p).1,
         })
     }
@@ -125,6 +131,7 @@ impl Land<'_> {
                 .iter()
                 .map(|&(min, side, g)| (g.stamp(), min, side))
                 .collect(),
+            self.hydrology,
         );
         if let Some(range) = RANGE.with_borrow(|c| c.as_ref().filter(|c| c.0 == key).map(|c| c.1)) {
             return range;
@@ -231,10 +238,8 @@ fn ramp(t: f32) -> egui::Color32 {
 #[test]
 fn every_field_reads_the_solved_land_and_changes_nothing() {
     use super::controls::{Control, Stage, run};
-    let mut editor = super::editor::Editor::load(
-        r#"{"op":"terrain","relief":{"seed":73,"side":384,"peak":14,"half_pass":10,"age":4},"hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"rainfall_mm_day":30}}"#,
-    )
-    .unwrap();
+    const TERRAIN: &str = r#"{"op":"terrain","relief":{"seed":73,"side":384,"peak":14,"half_pass":10,"age":4},"hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"rainfall_mm_day":30}}"#;
+    let mut editor = super::editor::Editor::load(TERRAIN).unwrap();
     let world = serde_json::to_string(&editor.session.world).unwrap();
     let summary =
         |editor: &super::editor::Editor, id| editor.land().summary(id, [48., -40.]).unwrap();
@@ -243,6 +248,16 @@ fn every_field_reads_the_solved_land_and_changes_nothing() {
     let soak = summary(&editor, "soak");
     assert!(soak.min >= 0. && soak.max <= 0.1 * 40. + 0.25 * 2. * 40. && soak.max > soak.min);
     assert!(summary(&editor, "discharge").max >= 1450.);
+    // Painted cells scale rain and soak where they lie, read from the plan.
+    let painted = super::editor::Editor::load(&TERRAIN.replace(
+        r#""rainfall_mm_day":30"#,
+        r#""rainfall_mm_day":30,"paint":{"rain":[[15,9,200]],"soak":[[15,9,50]]}"#,
+    ))
+    .unwrap();
+    let rain = summary(&painted, "rain");
+    assert_eq!((rain.min, rain.max, rain.value), (30., 60., Some(60.)));
+    let half = summary(&painted, "soak").value.unwrap();
+    assert!(half > 0. && Some(half * 2.) == soak.value);
     assert!(summary(&editor, "depth").max > 0.);
     assert!(summary(&editor, "slope").max > 0.);
     // The range and point query cover every lattice point, not the drawn
@@ -279,6 +294,7 @@ fn every_field_reads_the_solved_land_and_changes_nothing() {
             (origin + DVec2::new(half as f64, 0.), half, grid),
         ],
         relief: None,
+        hydrology: None,
     };
     for dx in [
         half as f64 - 1.,
@@ -294,7 +310,7 @@ fn every_field_reads_the_solved_land_and_changes_nothing() {
         );
     }
     // The control refuses an unknown field and leaves the shown one.
-    for field in ["soak", "rain"] {
+    for field in ["soak", "humidity"] {
         let field = Some(field.into());
         run(&mut editor, Control::Heatmap { field });
     }
