@@ -129,9 +129,19 @@ impl World {
     /// whichever command made it.
     fn check_decks(&self) -> Result<(), String> {
         match self.relief.as_ref() {
-            Some(field) => field.check_walks(self.snapshot().walked_legs()?),
+            Some(field) => {
+                self.check_carried(&field.decks)?;
+                field.check_walks(self.snapshot().walked_legs()?)
+            }
             None => Ok(()),
         }
+    }
+
+    /// No wall or gate may stand where one of these decks lies, whichever
+    /// was built first.
+    pub(crate) fn check_carried(&self, decks: &[crate::terrain::Deck]) -> Result<(), String> {
+        (self.sites.iter().filter(|(_, site)| site.defence()))
+            .try_for_each(|(id, site)| crate::terrain::stands_clear(id, site, &[], decks))
     }
 
     /// Everything the ground layer paints or builds on this land, read from

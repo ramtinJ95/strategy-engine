@@ -766,17 +766,26 @@ fn defended_layouts_are_admitted_by_state_not_edit_order() {
     run(&mut terrace, close).unwrap();
     assert!(terrace.world.sites["watch-gate1"].gate_closed());
 
-    // A gate spans one straight road, whichever was built first.
+    // A gate takes every road along its street, and a road that runs any
+    // other way is refused, whichever was built first.
     let gate = r#"{"op":"wall","id":"watch","points":[[-14,0],[4,0],[8,0]],"openings":[[0,0]]}"#;
     let roads = r#"{"op":"road","id":"pass","points":[[0,-12],[0,12]]}
-{"op":"road","id":"pass2","points":[[0,-11],[0,11]]}"#;
+{"op":"road","id":"pass2","points":[[0,-11],[0,-2],[0,11]]}"#;
+    let askew = r#"{"op":"road","id":"askew","points":[[-2,-12],[2,12]]}"#;
     let mut wall_first = Session::default();
     lines(&mut wall_first, gate).unwrap();
-    assert!(lines(&mut wall_first, roads).is_err());
-    assert!(wall_first.world.roads.contains_key("pass"));
+    lines(&mut wall_first, roads).unwrap();
+    assert!(lines(&mut wall_first, askew).is_err());
     let mut roads_first = Session::default();
     lines(&mut roads_first, roads).unwrap();
-    assert!(lines(&mut roads_first, gate).is_err());
+    assert_eq!(
+        roads_first
+            .world
+            .wall_crossings("stone", [[-14, 0], [4, 0], [8, 0]]),
+        Ok(vec![[0, 0]])
+    );
+    lines(&mut roads_first, gate).unwrap();
+    lines(&mut Session::default(), &format!("{askew}\n{gate}")).unwrap_err();
 
     // Terrain edits judge the world they would leave behind.
     let mut stairs = Session::default();

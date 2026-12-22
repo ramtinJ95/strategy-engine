@@ -1469,7 +1469,8 @@ impl World {
             return Err(format!("relief would intersect site {id}"));
         }
         for (id, site) in &self.sites {
-            terrain.check_barrier(id, site)?;
+            (terrain.check_barrier(id, site))
+                .map_err(|e| format!("relief would intersect site {id}: {e}"))?;
         }
 
         if let Some((id, _)) = self

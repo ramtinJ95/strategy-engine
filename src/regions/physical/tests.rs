@@ -1612,14 +1612,16 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
         wall: "watch2".into(),
         at,
     };
-    stream.execute(fit([119, -2])).unwrap();
+    let Ok(Reply::Plots { removed, .. }) = stream.execute(fit([119, -2])) else {
+        panic!("opening refused")
+    };
     let Ok(Reply::Plots { added, .. }) = stream.execute(fit([119, 10])) else {
         panic!("opening refused")
     };
     assert!(added.contains(&"watch2-gate2".into()) && !added.contains(&"watch2-gate1".into()));
     // The panel the opening replaced is gone: it no longer names the line.
     let stale = Action::RemoveBarrier {
-        id: "watch2-b7".into(),
+        id: removed[0].clone(),
         line: true,
     };
     assert!(stream.execute(stale).is_err());
