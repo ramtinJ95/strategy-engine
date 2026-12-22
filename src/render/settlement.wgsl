@@ -649,7 +649,7 @@ fn ground_bounce(key: Light, normal: vec3f, sun_dir: vec3f) -> vec3f {
 // the view. Mist thins exponentially with height above the lowest ground,
 // so its optical depth along the slanted ray is closed-form; haze grows
 // with view depth behind the camera target. Every surface, water included,
-// fades toward the same scattered light as the background.
+// fades toward the same scattered light.
 fn through_air(p: vec3f, lit: vec3f) -> vec3f {
     let air = scene.air;
     let depth_row = transpose(scene.view.columns)[2].xyz;

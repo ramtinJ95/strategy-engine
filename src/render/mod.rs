@@ -87,37 +87,15 @@ struct SceneUniform {
     scatter: [f32; 4],
 }
 
-// Mirror tone_map in settlement.wgsl, for the background.
-fn tone_map(rgb: glam::Vec3) -> glam::Vec3 {
-    const KNEE: f32 = 0.85;
-    let peak = rgb.max_element();
-    if peak <= KNEE {
-        return rgb;
-    }
-    let excess = peak - KNEE;
-    rgb * ((KNEE + excess / (1. + excess / (1. - KNEE))) / peak)
-}
-
 impl SceneUniform {
     /// Haze and mist for this view. The camera is orthographic, so every
-    /// pixel looks the same way and shares one scattered colour; the
-    /// background takes that colour as a fully hazed surface would.
+    /// pixel looks the same way and shares one scattered colour. The
+    /// background stays black: terrain fills the view at every zoom.
     fn breathe(&mut self, sun: Light, air: Air, camera: Camera, floor: f32, view: glam::Mat4) {
         let scatter = sun.scatter(-camera.direction());
         let target = view.project_point3(camera.center()).z;
         self.air = [floor, air.mist_height, air.mist * sun.mist(), air.haze];
         self.scatter = scatter.extend(target).to_array();
-    }
-
-    fn background(&self) -> gpu::Color {
-        let [r, g, b, _] = self.scatter;
-        let [r, g, b] = tone_map(glam::Vec3::new(r, g, b) * self.exposure).to_array();
-        gpu::Color {
-            r: r.into(),
-            g: g.into(),
-            b: b.into(),
-            a: 1.,
-        }
     }
 
     fn pack([view, light]: [glam::Mat4; 2], sun: Light, limb_scale: f32, origin: [f32; 2]) -> Self {
@@ -1037,7 +1015,7 @@ impl Renderer {
             depth_slice: None,
             resolve_target: Some(&target.resolved),
             ops: gpu::Operations {
-                load: gpu::LoadOp::Clear(data.background()),
+                load: gpu::LoadOp::Clear(gpu::Color::BLACK),
                 store: gpu::StoreOp::Discard,
             },
         })];

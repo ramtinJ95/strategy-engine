@@ -367,8 +367,8 @@ impl Light {
 
     /// Linear radiance the air scatters toward a viewer looking along
     /// `forward`: part of the sky and the direct key, and more of the key
-    /// when the view runs toward a low source. Fully hazed surfaces and
-    /// the background both take this colour.
+    /// when the view runs toward a low source. Fully hazed surfaces, land
+    /// and water alike, take this colour.
     pub(crate) fn scatter(self, forward: Vec3) -> Vec3 {
         // Fraction of the incoming light the air sends on.
         const ALBEDO: f32 = 0.6;
@@ -401,7 +401,8 @@ pub(crate) struct Air {
 impl Air {
     pub(crate) const VALLEY: Self = Self {
         haze: 0.002,
-        mist: 0.04,
+        // Keeps moonlit grass 25 luma levels above moon shadow.
+        mist: 0.025,
         mist_height: 2.5,
     };
 }
