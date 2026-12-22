@@ -34,7 +34,7 @@ Agent sandboxes on the previous machine could commit but could not push, fetch, 
 
 `main` is at `bc925d9a` (the merge of #340). Roadmap ticks: A1 2 of 7, A2 1 of 8, A3 to A5 none.
 
-What the default valley shows today: a street of kit-built homes, a store with a round back wing and a watermill on two graded parcels; a stone gate flanked by two crenellated towers, with a timber palisade and watchtower along the town's flank; a graded cart road from the gate down to the mill; a railed timber bridge to a bakery on the far bank; six carriers running grain, flour and bread. The controls are a top strip (stock, clock, Map, Home) and a bottom dock (Draw road, five buildings, Overlays, View, Scenario), with a selection card, previews before every click, and undo.
+What the default valley shows today: a street of kit-built homes, a store with a round back wing and a watermill on two graded parcels; a stone gate flanked by two crenellated towers, with a timber palisade and watchtower along the town's flank; a graded cart road from the gate down to the mill; a stone arch bridge to a bakery on the far bank; six carriers running grain, flour and bread. The controls are a top strip (stock, clock, Map, Home) and a bottom dock (Draw road, five buildings, Overlays, View, Scenario), with a selection card, previews before every click, and undo.
 
 Merged in the last working session, oldest first: #327, #330 (buildings on natural ground), #331 (undo and road preview), #336 (two-strip controls in place of the sidebar), #339 (walls and gates by typed command in the streamed valley), #329 (timber bridge and far-bank bakery), #342 (round back wings), #340 (two-tower gate, palisade, and the graded parcels of #334, which landed through it).
 
@@ -52,10 +52,7 @@ None of this is started. The first feature is the Live valley's controls; the se
 
 **Feature 2: the valley's landform and street**
 
-4. **Retaining wall, paved landings and stairs between the two parcels.** The step between parcels is 0.05–2.76 m across the riverside seeds and 0.76 m in the default valley. The default straight grade fits only 6–8 m. The idea noted by the last worker: return the cart ramp around a direct pedestrian flight, with a retaining edge and paved landings; split road paint at the stair toes; share foot seating between streamed and resident code. The description of #340 ends with "What comes next for crossings and terraces", which has the measurements.
-5. **Masonry arch** as a second crossing kind beside the timber deck.
-6. **A deck across a region seam, with the flow query beneath it.** With 4 and 5, ticks A2 "Walkable crossings and terraces".
-7. **A palisade that steps with the ground and lines the approach**, and gates on native roads. Not needed for a tick (A1 "Working street and defences" is ticked with its coverage stated: 7 of 24 seeds get a palisade, 12 the second tower), but it is what would make the defences read on most seeds.
+4. **A palisade that steps with the ground and lines the approach**, and gates on native roads. Not needed for a tick (A1 "Working street and defences" is ticked with its coverage stated: 7 of 24 seeds get a palisade, 12 the second tower), but it is what would make the defences read on most seeds.
 
 Roadmap items that the two picked features do not reach: Painted kit (painted atlases), Light and material depth (HDR target, warm glow, stable edges), Live graphics controls (cost per effect, VSync, 120 Hz), Inhabited ground, Water in motion, Watershed to gorge, the rest of Seeded world editing (vistas, old roads, former settlements), Seasonal planting, and all of A3, A4 and A5.
 
@@ -72,7 +69,6 @@ Roadmap items that the two picked features do not reach: Painted kit (painted at
 
 - **26 of 50 seeds (60–109) fail hydrology** before any siting runs, so they have no valley to judge. Count river errors separately from dry passes when sweeping seeds.
 - **A bank is not a guarantee of water.** The street generator checks whether the dug race turns the wheel and falls back to an ordinary mill where it does not.
-- **A bridge deck must fit inside one region.** A deck across a region seam is refused; the roadmap asks for one.
 - **Native roads cannot pass a gate.** The cart ramp and the bridge road are native roads, so no wall can ring the mill parcel yet.
 - **Two GPU tests fail on `main` and have for a long time**; both are hydrology comparisons. Treat any other GPU failure as new.
 - **The bridge is just off-frame in the start view.** A player finds it by following the road past the watermill. Shifting the start camera broke other traces, so it was left; the whole-valley camera in "Next work" item 3 is the real fix.

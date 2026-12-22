@@ -54,8 +54,8 @@ pub(super) struct Worker {
     pub requests: u64,
 }
 
-// Baked roads are immutable package data. Each region paints the cells it
-// owns from its own ground, so a ribbon survives eviction and reload.
+// Each region paints the cells it owns from its own ground, so a ribbon or
+// a deck across a seam survives eviction and reload of either side.
 fn region_meshes(
     header: &Header,
     sim: &Simulation,
@@ -65,9 +65,9 @@ fn region_meshes(
     let side = i32::from(header.recipe.side);
     RegionMeshes::prepare_with::<false>(&chunk.grid, &chunk.sites, sim.surface())
         .with_roads(
-            header.roads.iter(),
+            sim.laid.roads.iter(),
             sim.surface(),
-            &sim.deck_legs,
+            &sim.laid.legs,
             region_cell(side, key, &chunk.grid),
         )
         .map_err(str::to_owned)
@@ -108,8 +108,11 @@ impl Worker {
                 let mut navigation = store.navigation(&header).map_err(|e| e.to_string());
                 // A pass alone cannot describe a second graded landing.
                 // Snapping and authoritative edits share the baker's bench.
-                if let (Ok(Some(nav)), Some(field)) = (&mut navigation, sim.surface()) {
-                    nav.bench = field.bench;
+                if let Ok(Some(nav)) = &mut navigation {
+                    if let Some(field) = sim.surface() {
+                        nav.bench = field.bench;
+                    }
+                    nav.laid = sim.laid.clone();
                 }
                 let _ = start.send(navigation);
                 loop {
@@ -143,17 +146,9 @@ impl Worker {
                                 &header,
                                 revision,
                             );
-                            if matches!(
-                                update,
-                                Ok(super::physical::Update::Site { .. }
-                                    | super::physical::Update::Undone { .. }
-                                    | super::physical::Update::Plots { .. }
-                                    | super::physical::Update::Edit {
-                                        gate_owner: Some(_),
-                                        ..
-                                    })
-                            ) {
+                            if let Some(nav) = update.as_ref().ok().and_then(|u| u.repaints()) {
                                 layout += 1;
+                                sim.laid = nav.laid.clone();
                             }
                             let _ = reply.send(update);
                         }
@@ -161,8 +156,7 @@ impl Worker {
                             let result = store
                                 .load(key)
                                 .map_err(|e| e.to_string())
-                                .and_then(|mut chunk| {
-                                    chunk.decks = sim.decks.clone();
+                                .and_then(|chunk| {
                                     let buffers = render
                                         .then(|| region_meshes(&header, &sim, key, &chunk))
                                         .transpose()?;

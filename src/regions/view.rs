@@ -1,7 +1,7 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
 use super::{
-    Action, Cache, Key, Renderer, Reply, SIDE, Scene, SiteEdit, SitePreview, WallEdit, WallPreview,
-    worker::LiveResult,
+    Action, Cache, Carried, Crossing, Key, Renderer, Reply, SIDE, Scene, SiteEdit, SitePreview,
+    WallEdit, WallPreview, worker::LiveResult,
 };
 use crate::{
     Camera, Road, RoadClosure, Site, Trial, World, render::Frame, traffic::Traffic, wall::line_of,
@@ -71,6 +71,8 @@ pub(crate) struct WallAim {
 #[derive(Serialize)]
 pub(crate) struct RoadAim {
     pub points: Vec<[f64; 2]>,
+    pub deck: Crossing,
+    pub crossing: Option<Carried>,
     pub refusal: Option<String>,
 }
 
@@ -85,6 +87,8 @@ pub(crate) struct Roads {
     pub preview: Option<Box<super::SitePreview>>,
     pub lines: BTreeMap<String, Road>,
     pub draft: Option<Vec<[f64; 2]>>,
+    /// What carries a drawn road where it meets water.
+    pub crossing: Crossing,
     pub closed_road: Option<String>,
     pub selected: Option<String>,
     pub hovered: Option<String>,
@@ -588,6 +592,7 @@ impl Live {
             Action::PreviewRoad {
                 id: self.new_road_id(),
                 points: p.points.clone(),
+                deck: Some(p.deck.clone()),
             }
         } else if let Some(p) = &self.roads.wall_preview {
             Action::PreviewWall {
@@ -672,10 +677,12 @@ impl Live {
             .roads
             .road_preview
             .as_ref()
-            .is_none_or(|p| p.points != points)
+            .is_none_or(|p| p.points != points || p.deck != self.roads.crossing)
         {
             self.roads.road_preview = Some(RoadAim {
                 points,
+                deck: self.roads.crossing.clone(),
+                crossing: None,
                 refusal: None,
             });
             self.error = None;
@@ -730,6 +737,7 @@ impl Live {
             id: self.new_road_id(),
             level: None,
             points,
+            deck: Some(self.roads.crossing.clone()),
         })
     }
 
@@ -916,17 +924,23 @@ impl Live {
                 }
                 return;
             }
-            Reply::RoadPreview { points, refusal } => {
-                if self
-                    .roads
-                    .road_preview
-                    .as_ref()
-                    .is_none_or(|p| p.points != points)
-                {
+            Reply::RoadPreview {
+                points,
+                deck,
+                crossing,
+                refusal,
+            } => {
+                let aimed = self.roads.road_preview.as_ref();
+                if aimed.is_none_or(|p| p.points != points || Some(&p.deck) != deck.as_ref()) {
                     self.error = self.check_aim().err();
                     return;
                 }
-                self.roads.road_preview = Some(RoadAim { points, refusal });
+                self.roads.road_preview = Some(RoadAim {
+                    points,
+                    deck: deck.unwrap_or_default(),
+                    crossing,
+                    refusal,
+                });
                 if std::mem::take(&mut self.roads.confirming) {
                     self.error = self.accept_point().err();
                 }
@@ -1066,17 +1080,18 @@ impl crate::motion::Footing for Cache {
                 })
             })
             .expect("actor page covers its feet");
-        let chunk = &grid.chunk;
-        if next > 0 && !chunk.decks.is_empty() {
+        // A deck can cross a seam with only one of its ends loaded, so the
+        // layout's own ground says what carries this leg.
+        if next > 0
+            && let Ok(nav) = self.worker.navigation()
+            && let Some(ground) = &nav.laid.ground
+        {
             let leg = [next - 1, next].map(|i| trip.points[i].xz());
-            if crate::terrain::Decks(&chunk.decks)
-                .seat_foot(&mut &chunk.grid, leg, trip.size.xz(), p, inset)
-                .expect("resident actor page")
-            {
+            if ground.seat_foot(leg, trip.size.xz(), p, inset) {
                 return;
             }
         }
-        p.y = chunk.grid.height(at);
+        p.y = grid.chunk.grid.height(at);
         if let Some(ends) = &trip.between
             && let Ok(nav) = self.worker.navigation()
         {
@@ -1187,15 +1202,10 @@ impl Cache {
     }
 
     pub(crate) fn on_deck(&self, p: DVec2) -> bool {
-        self.window
-            .residents
-            .get(&super::owner(self.side, p))
-            .is_some_and(|r| {
-                r.chunk.decks.iter().any(|d| {
-                    d.station(p)
-                        .is_some_and(|s| (0.4..=0.6).contains(&(s / d.len())))
-                })
-            })
+        self.decks().iter().any(|d| {
+            d.station(p)
+                .is_some_and(|s| (0.4..=0.6).contains(&(s / d.len())))
+        })
     }
 
     pub(crate) fn side(&self) -> i32 {
@@ -1217,13 +1227,10 @@ impl Cache {
         Some(self.grid(at).ok()?.1.height(at) as f32)
     }
 
-    /// Every deck the package's roads carry, once any region is loaded.
+    /// Every deck the roads of the live layout carry.
     pub(crate) fn decks(&self) -> &[crate::terrain::Deck] {
-        self.window
-            .residents
-            .values()
-            .next()
-            .map_or(&[], |r| &r.chunk.decks)
+        let nav = self.worker.navigation.as_ref();
+        nav.map_or(&[], |nav| nav.laid.decks())
     }
 
     pub(crate) fn scene(&self) -> &impl Scene {

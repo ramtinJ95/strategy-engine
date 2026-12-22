@@ -6,12 +6,13 @@
 use super::{SIDE, owner, storage::Result};
 use crate::{
     PlacedSite, Road, Side, Site, Snapshot,
+    admission::WalkedLeg,
     network::{Inputs, Network},
-    terrain::GROUND,
+    terrain::{Deck, Field, GROUND},
 };
 use glam::DVec2;
 use rusqlite::{Connection, params};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[cfg(test)]
 mod tests;
@@ -76,7 +77,72 @@ impl Entrance {
     }
 }
 
+/// The ground this layout's roads lie on: the resident field with every
+/// road's deck laid on it, the legs walked over it with their widest body,
+/// and the roads whose ribbons its regions paint.
+#[derive(Default)]
+pub(super) struct Laid {
+    pub ground: Option<Arc<Field>>,
+    pub legs: Vec<([DVec2; 2], f64)>,
+    pub roads: Vec<Road>,
+}
+
+impl Laid {
+    pub fn new(ground: Arc<Field>, walked: &[WalkedLeg], roads: Vec<Road>) -> Self {
+        let widest = |r| crate::traffic::bodies(r).fold(0., f64::max);
+        Self {
+            ground: Some(ground),
+            legs: walked.iter().map(|&(leg, r)| (leg, widest(r))).collect(),
+            roads,
+        }
+    }
+
+    pub fn decks(&self) -> &[Deck] {
+        self.ground.as_ref().map_or(&[], |f| &f.decks)
+    }
+
+    /// The decks in only one of these two.
+    pub fn changed<'l>(&'l self, other: &'l Self) -> impl Iterator<Item = &'l Deck> {
+        let only = |a: &'l Self, b: &'l Self| {
+            let kept = b.decks();
+            a.decks().iter().filter(move |d| !kept.contains(d))
+        };
+        only(self, other).chain(only(other, self))
+    }
+
+    /// The regions that draw a native ribbon, a deck or an opening in its
+    /// rails differently in these two.
+    pub fn repainted(&self, other: &Self, side: i32) -> Vec<super::Key> {
+        let mut keys = std::collections::BTreeSet::new();
+        // A rail, seat or cutwater stands up to this far off its road.
+        let mut touch = |a: DVec2, b: DVec2| {
+            let [lo, hi] = [a.min(b) - REACH, a.max(b) + REACH].map(|p| owner(side, p));
+            keys.extend((lo[0]..=hi[0]).flat_map(|x| (lo[1]..=hi[1]).map(move |z| [x, z])));
+        };
+        for (a, b) in [(self, other), (other, self)] {
+            for road in &a.roads {
+                if matches!(road, Road::Native { .. }) && !b.roads.contains(road) {
+                    road.windows(2).for_each(|w| touch(w[0], w[1]));
+                }
+            }
+            let (Some(f), Some(g)) = (&a.ground, &b.ground) else {
+                continue;
+            };
+            for deck in f.decks.iter().filter(|d| g.decks.contains(d)) {
+                if deck.openings(f, &a.legs, 0.) != deck.openings(g, &b.legs, 0.) {
+                    touch(deck.a, deck.b);
+                }
+            }
+        }
+        keys.into_iter().collect()
+    }
+}
+
+/// How far a crossing's own work reaches off its road.
+const REACH: f64 = 3.;
+
 pub struct Navigation {
+    pub(super) laid: Arc<Laid>,
     pub(crate) graph: Network<'static>,
     pub(crate) inputs: Inputs,
     road_ids: Vec<String>,
@@ -238,10 +304,21 @@ impl Navigation {
             inputs,
             road_ids,
             bench: self.bench,
+            laid: self.laid.clone(),
             paths,
             closed,
             gates,
         })
+    }
+
+    /// This layout on ground with its decks laid, if every leg of it can be
+    /// walked over them.
+    pub(super) fn on(mut self, ground: Arc<Field>) -> std::result::Result<Self, String> {
+        let paths = self.paths.values().filter_map(|p| p.road.as_ref());
+        let legs = crate::admission::walked_legs(&self, paths)?;
+        ground.check_walks(legs.iter().copied())?;
+        self.laid = Arc::new(Laid::new(ground, &legs, self.inputs.roads.clone()));
+        Ok(self)
     }
 
     pub(super) fn layout(&self) -> BTreeMap<String, Road> {
@@ -617,6 +694,8 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
     });
     Ok(Some(Navigation {
         bench,
+        // The worker lays the package's decks when it opens.
+        laid: Arc::default(),
         inputs,
         road_ids,
         paths: entrances,

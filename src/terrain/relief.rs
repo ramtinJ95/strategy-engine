@@ -10,7 +10,7 @@ mod retain;
 pub use deck::DeckPlan;
 #[cfg(feature = "viewer")]
 pub(crate) use deck::kit_names as crossing_kits;
-pub(crate) use deck::{BENT_CAP, BENT_FOOT, Deck, Decks, Form, Ground, Steps};
+pub(crate) use deck::{Arch, BENT_CAP, BENT_FOOT, Deck, Decks, Form, Ground, Steps};
 pub(crate) use earthwork::CART_GRADE;
 pub use earthwork::Earthwork;
 pub(crate) use earthwork::Mover;
@@ -1183,7 +1183,7 @@ pub(crate) fn stands_clear(
     if Bench::walls_off(walls, plot, &[]) {
         return Err(format!("{id} would stand on a retaining wall"));
     }
-    if decks.iter().any(|deck| deck.meets(plot)) {
+    if decks.iter().any(|deck| deck.covers(plot)) {
         return Err(format!("{id} would stand on a bridge or stairs"));
     }
     Ok(())
@@ -1798,6 +1798,31 @@ mod tests {
             (field.retained().iter())
                 .any(|c| c.nw.x < ends[0].min(ends[1]) || c.nw.x >= ends[0].max(ends[1]))
         );
+    }
+
+    #[test]
+    fn a_river_is_bridged_on_arches_that_leave_it_room() {
+        let crate::Command::Generate { recipe } =
+            serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+        else {
+            unreachable!()
+        };
+        let field = recipe.build().unwrap().relief.unwrap();
+        let deck = field.decks.iter().find(|d| !d.arches.is_empty()).unwrap();
+        let along = (deck.b - deck.a).normalize();
+        let water = |s: f64| field.grid.water_at(deck.a + along * s);
+        let wet: Vec<f64> = (0..=(deck.len() * 10.) as usize)
+            .map(|i| i as f64 * 0.1)
+            .filter(|&s| water(s).depth > 0.)
+            .collect();
+        let open = |s: &&f64| deck.arches.iter().any(|a| (a.from..=a.to()).contains(*s));
+        assert!(wet.iter().filter(open).count() * 10 >= wet.len() * 7);
+        for arch in &deck.arches {
+            let crown = arch.from + arch.width * 0.5;
+            let under = arch.spring + arch.rise;
+            assert!(under - water(crown).surface_elevation.unwrap() >= 0.6 - 1e-6);
+            assert!(deck.top(crown) > under + 0.3);
+        }
     }
 
     #[test]

@@ -716,7 +716,7 @@ impl<'a> Mesh<'a> {
                 })
                 .collect();
             for deck in field.decks.iter() {
-                self.deck(deck, field, &legs);
+                self.deck(deck, field, &legs, |_| true);
             }
         }
         if let Some(field) = &scene.world.relief {
@@ -1597,6 +1597,7 @@ impl<'a> Mesh<'a> {
         deck: &crate::terrain::Deck,
         kit: &crate::terrain::Steps,
         field: &crate::terrain::Field,
+        owned: impl Fn(DVec2) -> bool,
     ) {
         let flat = (deck.b - deck.a) / deck.len();
         let falls = deck.top(0.) > deck.top(deck.len());
@@ -1613,6 +1614,9 @@ impl<'a> Mesh<'a> {
         let foot = low - 0.35;
         let mut solid =
             |from: f64, to: f64, bottom: f64, top: f64, side: [f32; 2], paint: Paint| {
+                if !owned(brow + down * ((from + to) * 0.5)) {
+                    return;
+                }
                 let mid = at((from + to) * 0.5, (top + bottom) * 0.5);
                 let [l, r] = side;
                 self.oriented_block(
@@ -1707,15 +1711,19 @@ impl<'a> Mesh<'a> {
     // A deck from its kit: boards at the deck's own top over a stringer
     // under each edge, a kerb rail on posts, bents standing on the bed
     // under a long span, and a seat across each end where it meets the
-    // bank. Every dimension comes from the kit.
+    // bank. Every dimension comes from the kit. A page draws the parts whose
+    // station it `owned`, so a deck over a seam is whole as soon as every
+    // page under it is drawn, and none of it hangs over a missing one.
     pub(crate) fn deck(
         &mut self,
         deck: &crate::terrain::Deck,
         field: &crate::terrain::Field,
         legs: &[([glam::DVec2; 2], f64)],
+        owned: impl Fn(DVec2) -> bool,
     ) {
         let kit = match &deck.kit().form {
-            crate::terrain::Form::Steps(steps) => return self.flight(deck, steps, field),
+            crate::terrain::Form::Steps(steps) => return self.flight(deck, steps, field, owned),
+            crate::terrain::Form::Arch(arch) => return self.arches(deck, arch, field, legs, owned),
             crate::terrain::Form::Span(span) => span,
         };
         let thick = kit.deck_thickness as f32;
@@ -1728,6 +1736,7 @@ impl<'a> Mesh<'a> {
             let p = deck.a + flat * s;
             Vec3::new(p.x as f32, deck.top(s) as f32, p.y as f32)
         };
+        let owns = |s: f64| owned(deck.a + flat * s);
         // Spread `spacing` evenly over the deck: the stations of n + 1
         // marks, both ends included.
         let marks = |spacing: f64| {
@@ -1739,10 +1748,19 @@ impl<'a> Mesh<'a> {
         let [plank, stringer] = [thick * 0.3, thick * 0.7];
         let [plank_mid, stringer_mid] = [plank * 0.5, plank + stringer * 0.5].map(|d| Vec3::Y * d);
         let tops: Vec<Vec3> = deck.samples().map(|p| p.as_vec3()).collect();
+        let spans = || {
+            tops.windows(2).filter(|pair| {
+                let mid = (pair[0] + pair[1]).as_dvec3() * 0.5;
+                owned(DVec2::new(mid.x, mid.z))
+            })
+        };
         if kit.board > 0. {
             // Each board stops short of the next; weathering varies its tone.
             let stations: Vec<f64> = marks(kit.board).collect();
             for (k, pair) in stations.windows(2).enumerate() {
+                if !owns((pair[0] + pair[1]) * 0.5) {
+                    continue;
+                }
                 let [r, g, b, finish] = kit.deck_paint();
                 let shade = |c: u8| c.saturating_add_signed(((k * 7) % 5) as i8 * 3 - 6);
                 let gap = (pair[1] - pair[0]) * 0.1;
@@ -1755,12 +1773,12 @@ impl<'a> Mesh<'a> {
                 );
             }
         } else {
-            for pair in tops.windows(2) {
+            for pair in spans() {
                 let [p, q] = [pair[0], pair[1]].map(|t| t - plank_mid);
                 self.beam(Vec3::ZERO, p, q, [2. * half, plank], kit.deck_paint());
             }
         }
-        for pair in tops.windows(2) {
+        for pair in spans() {
             for side in [-1., 1.] {
                 let edge = across * (side * (half - 0.15)) - stringer_mid;
                 let [p, q] = [pair[0], pair[1]].map(|t| t + edge);
@@ -1773,31 +1791,32 @@ impl<'a> Mesh<'a> {
             // of every run.
             let rise = kit.rail_height as f32;
             let post = kit.post as f32;
-            let openings = deck.openings(field, legs, kit.post * 0.5);
-            for (side, open) in [-1_f32, 1.].into_iter().zip(openings) {
+            for (side, runs) in
+                [-1_f32, 1.]
+                    .into_iter()
+                    .zip(deck.guarded(field, legs, kit.post * 0.5))
+            {
                 let edge = across * (side * (half - post * 0.5));
-                let ends = open.iter().map(|o| o[0]).chain([length]);
-                let starts = open.iter().map(|o| o[1]);
-                let runs: Vec<[f64; 2]> = std::iter::once(0.)
-                    .chain(starts)
-                    .zip(ends)
-                    .filter(|&(lo, hi)| hi - lo >= kit.post)
-                    .map(|(lo, hi)| [lo, hi])
-                    .collect();
                 for [lo, hi] in runs {
+                    if hi - lo < kit.post {
+                        continue;
+                    }
                     // Keep each end post on the deck, beside its opening.
                     let (lo, hi) = (lo + kit.post * 0.5, hi - kit.post * 0.5);
                     let n = ((hi - lo) / kit.post_spacing).ceil().max(1.) as usize;
                     let posts: Vec<f64> = (0..=n)
                         .map(|k| lo + (hi - lo) * k as f64 / n as f64)
                         .collect();
-                    for &s in &posts {
+                    for &s in posts.iter().filter(|s| owns(**s)) {
                         let up = Vec3::Y * (rise * 0.5);
                         let [x, z] = [along, across].map(|v| v * (post * 0.5));
                         self.oriented_block(at(s) + edge + up, x, up, z, kit.beam_paint());
                     }
                     let top = Vec3::Y * (rise - kit.rail as f32 * 0.5);
                     for pair in posts.windows(2) {
+                        if !owns((pair[0] + pair[1]) * 0.5) {
+                            continue;
+                        }
                         let [p, q] = [pair[0], pair[1]].map(|s| at(s) + edge + top);
                         let rail = kit.rail as f32;
                         self.beam(Vec3::ZERO, p, q, [rail, rail], kit.beam_paint());
@@ -1805,7 +1824,7 @@ impl<'a> Mesh<'a> {
                 }
             }
         }
-        for bent in deck.bents(field) {
+        for bent in deck.bents(field).iter().filter(|b| owns(b.station)) {
             use crate::terrain::{BENT_CAP, BENT_FOOT};
             let cap = at(bent.station) - Vec3::Y * (thick + BENT_CAP as f32);
             let [x, y] = [along * 0.12, Vec3::Y * BENT_CAP as f32];
@@ -1818,7 +1837,10 @@ impl<'a> Mesh<'a> {
             }
         }
         let seat = kit.seat as f32 * 0.5;
-        for end in [tops[0], tops[tops.len() - 1]] {
+        for (s, end) in [(0., tops[0]), (length, tops[tops.len() - 1])] {
+            if !owns(s) {
+                continue;
+            }
             let center = end - Vec3::Y * (thick + 0.45);
             self.oriented_block(
                 center,
@@ -1827,6 +1849,217 @@ impl<'a> Mesh<'a> {
                 across * (half + 0.1),
                 kit.seat_paint(),
             );
+        }
+    }
+
+    // A masonry crossing from its kit, in the blocks and coping of the
+    // retaining kit it names: rings of voussoirs on the abutments and
+    // piers, spandrels filled up to a paved road, and coped parapets.
+    fn arches(
+        &mut self,
+        deck: &crate::terrain::Deck,
+        kit: &crate::terrain::Arch,
+        field: &crate::terrain::Field,
+        legs: &[([DVec2; 2], f64)],
+        owned: impl Fn(DVec2) -> bool,
+    ) {
+        let wall = kit.wall.kit();
+        let length = deck.len();
+        let flat = (deck.b - deck.a) / length;
+        let side = flat.perp();
+        let [along, across] = [flat, side].map(|v| Vec3::new(v.x as f32, 0., v.y as f32));
+        let owns = |s: f64| owned(deck.a + flat * s);
+        // Station, metres to the side, level.
+        let at = |s: f64, l: f64, y: f64| {
+            let p = deck.a + flat * s + side * l;
+            Vec3::new(p.x as f32, y as f32, p.y as f32)
+        };
+        let half = deck.half;
+        let foot = |s: f64| {
+            let bed = [-half, 0., half].map(|l| field.height(deck.a + flat * s + side * l));
+            bed.into_iter().fold(f64::MAX, f64::min) - 0.4
+        };
+        let tone = |[r, g, b, finish]: Paint, k: usize| {
+            let k = (k * 7 % 5) as i8 * 4 - 8;
+            let [r, g, b] = [r, g, b].map(|c| c.saturating_add_signed(k));
+            [r, g, b, finish]
+        };
+        // Stations at most `pitch` apart from `lo` to `hi`, as pairs.
+        let courses = |lo: f64, hi: f64, pitch: f64| {
+            let n = ((hi - lo) / pitch).ceil().max(1.) as usize;
+            (0..n).map(move |k| [k, k + 1].map(|k| lo + (hi - lo) * k as f64 / n as f64))
+        };
+        // A stone along the road, its top and underside following it.
+        let stone = |mesh: &mut Self,
+                     [s0, s1]: [f64; 2],
+                     [l0, l1]: [f64; 2],
+                     [low, high]: [f64; 2],
+                     paint: Paint| {
+            let (s, l) = ((s0 + s1) * 0.5, (l0 + l1) * 0.5);
+            if s1 - s0 < 1e-6 || !owns(s) {
+                return;
+            }
+            let [y0, y1] = [s0, s1].map(|s| deck.top(s));
+            let run = along * ((s1 - s0) * 0.5) as f32 + Vec3::Y * ((y1 - y0) * 0.5) as f32;
+            mesh.oriented_block(
+                at(s, l, (y0 + y1 + low + high) * 0.5),
+                run,
+                Vec3::Y * ((high - low) * 0.5) as f32,
+                across * ((l1 - l0) * 0.5) as f32,
+                paint,
+            );
+        };
+        // The faces: down to the bed beside the openings, down to the middle
+        // of the ring over them, so no joint between two stones shows light.
+        let mut solid = 0.;
+        let mut faces = Vec::new();
+        for arch in &deck.arches {
+            faces.extend(courses(solid, arch.from, wall.block).map(|c| (c, None)));
+            faces.extend(courses(arch.from, arch.to(), 0.25).map(|c| (c, Some(arch))));
+            solid = arch.to();
+        }
+        faces.extend(courses(solid, length, wall.block).map(|c| (c, None)));
+        for ([s0, s1], arch) in faces {
+            if s1 - s0 < 1e-6 || !owns((s0 + s1) * 0.5) {
+                continue;
+            }
+            let low = |s: f64| match arch {
+                Some(arch) => arch.over(s, kit.ring * 0.5).expect("over the opening"),
+                None => foot(s0).min(foot(s1)),
+            };
+            for l in [-half, half] {
+                let high = |s: f64| deck.top(s);
+                let mut face = [
+                    at(s0, l, low(s0)),
+                    at(s1, l, low(s1)),
+                    at(s1, l, high(s1)),
+                    at(s0, l, high(s0)),
+                ];
+                if l < 0. {
+                    face.reverse();
+                }
+                self.quad(face, wall.face_paint());
+            }
+        }
+        for (i, arch) in deck.arches.iter().enumerate() {
+            // The abutment or pier faces that the opening looks onto.
+            for (s, out) in [(arch.from, 1.), (arch.to(), -1.)] {
+                if !owns(s) {
+                    continue;
+                }
+                let (low, high) = (foot(s), arch.spring + kit.ring * 0.5);
+                let l = half * out;
+                let face = [
+                    at(s, l, low),
+                    at(s, -l, low),
+                    at(s, -l, high),
+                    at(s, l, high),
+                ];
+                self.quad(face, wall.face_paint());
+            }
+            let (centre, radius) = arch.circle();
+            let sweep = (arch.width * 0.5 / radius).min(1.).asin();
+            let stones = (2. * sweep * radius / wall.block * 0.5 - 0.5)
+                .round()
+                .max(1.) as usize;
+            let stones = 2 * stones + 1;
+            let wedge = 2. * sweep / stones as f64;
+            for k in 0..stones {
+                let turn = (k as f64 + 0.5) * wedge - sweep;
+                let key = if k == stones / 2 { 0.07 } else { 0. };
+                let (sin, cos) = turn.sin_cos();
+                // The keystone hangs below the ring: the paving lies close over it.
+                let mid = centre + DVec2::new(sin, cos) * (radius + (kit.ring - key) * 0.5);
+                if !owns(mid.x) {
+                    continue;
+                }
+                let tangent = along * cos as f32 - Vec3::Y * sin as f32;
+                let up = along * sin as f32 + Vec3::Y * cos as f32;
+                self.oriented_block(
+                    at(mid.x, 0., mid.y),
+                    tangent * (radius * (wedge * 0.5).tan()) as f32,
+                    up * ((kit.ring + key) * 0.5) as f32,
+                    across * (half + 0.05 + key * 0.6) as f32,
+                    tone(wall.cope_paint(), k),
+                );
+            }
+            // A cutwater splits the stream on each side of a pier.
+            let next = deck.arches.get(i + 1).map(|n| n.from);
+            let Some(next) = next.filter(|n| n - arch.to() < kit.pier + 1e-6) else {
+                continue;
+            };
+            let s = (arch.to() + next) * 0.5;
+            if !owns(s) {
+                continue;
+            }
+            let (low, high) = (foot(s), arch.spring + arch.rise * 0.6);
+            let quarter = (kit.pier * 0.25) as f32;
+            for l in [-half, half] {
+                let mut course = |low: f64, high: f64, scale: f32, paint: Paint| {
+                    let [x, z] = [along + across, across - along].map(|v| v * quarter * scale);
+                    let y = Vec3::Y * ((high - low) * 0.5) as f32;
+                    self.oriented_block(at(s, l, (low + high) * 0.5), x, y, z, paint);
+                };
+                course(low, high, 1., wall.pier_paint());
+                course(high, high + 0.1, 1.15, wall.cope_paint());
+                course(high + 0.1, high + 0.24, 0.7, wall.cope_paint());
+            }
+        }
+        // The road: flags on a bed of mortar, their tops where feet stand.
+        let kerb = deck.kerb();
+        let inner = half - kerb;
+        for (i, [s0, s1]) in courses(0., length, 0.5).enumerate() {
+            let bed = [-kit.cover - 0.05, -0.02];
+            stone(self, [s0, s1], [-inner, inner], bed, wall.pier_paint());
+            let flags = 2 + i % 2;
+            for j in 0..flags {
+                let [l0, l1] = [j, j + 1].map(|j| inner * (2. * j as f64 / flags as f64 - 1.));
+                stone(
+                    self,
+                    [s0, s1 - 0.03],
+                    [l0, l1 - 0.03],
+                    [-kit.cover, 0.],
+                    tone(wall.paving_paint(), i * 5 + j * 3),
+                );
+            }
+        }
+        // Parapets stand on the kerbs, with a string course under them on
+        // the outer face, and break where a leg or another deck comes on.
+        let [rise, _, proud] = wall.cope;
+        let runs = deck.guarded(field, legs, wall.pier[0] * 0.5);
+        for (out, runs) in [-1., 1.].into_iter().zip(runs) {
+            let strip = |lo: f64, hi: f64| {
+                let [a, b] = [out * lo, out * hi];
+                [a.min(b), a.max(b)]
+            };
+            let kerbs = strip(inner, half);
+            for (k, course) in courses(0., length, 2. * wall.block).enumerate() {
+                let lip = strip(inner, half + proud);
+                stone(self, course, lip, [-0.14, 0.02], tone(wall.cope_paint(), k));
+            }
+            for [lo, hi] in runs {
+                if hi - lo < 2. * wall.pier[0] {
+                    continue;
+                }
+                let body = [0.02, kit.parapet - rise];
+                for (k, [s0, s1]) in courses(lo, hi, 2. * wall.block).enumerate() {
+                    stone(self, [s0, s1], kerbs, body, wall.face_paint());
+                    let cap = strip(inner, half + proud);
+                    let over = [kit.parapet - rise, kit.parapet];
+                    let paint = tone(wall.cope_paint(), k + 2);
+                    stone(self, [s0, s1 - 0.02], cap, over, paint);
+                }
+                let [size, tall] = wall.pier;
+                for s in [lo, hi - size] {
+                    let post = strip(inner, inner + size);
+                    let cap = strip(inner, inner + size + proud);
+                    let top = kit.parapet + tall;
+                    stone(self, [s, s + size], post, [-0.6, top], wall.pier_paint());
+                    let slab = [top, top + 0.1];
+                    let lid = [s - proud, s + size + proud];
+                    stone(self, lid, cap, slab, wall.cope_paint());
+                }
+            }
         }
     }
 
