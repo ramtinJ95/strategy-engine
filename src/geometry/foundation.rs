@@ -1,16 +1,63 @@
 //! A level stone plinth on an unmodified slope. The doorway's first
 //! tread runs under the kit sill. The rest descend to the actual path.
 use super::{Model, Part, STONE, Site, Vec3, ground};
+use crate::spatial::Bounds;
 #[cfg(feature = "viewer")]
 use glam::Vec3Swizzles;
 use glam::{DVec2, DVec3};
+use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+impl Model {
+    /// Read the assembled kit at local ground level, before lifting or
+    /// seating it. Include thin paving but never a moving leaf or rotor.
+    /// Merge touching courses into one plinth; detached shoes keep their
+    /// own piers rather than closing off the space under a canopy.
+    pub(crate) fn footings(&self, site: &Site) -> Vec<Bounds> {
+        let parcel = site.parcel(0.);
+        let mut slab = parcel;
+        let mut pads: Vec<Bounds> = Vec::new();
+        for section in &self.sections {
+            if !matches!(section.part, Part::Floor | Part::Wall) {
+                continue;
+            }
+            for i in section.range.clone() {
+                if self.rotors.iter().any(|r| r.pieces.contains(&i)) {
+                    continue;
+                }
+                let extent = Self::footprint(std::iter::once(self.pieces[i].0));
+                if extent[0].y > 0.01 {
+                    continue;
+                }
+                let mut area = crate::routes::projection(extent);
+                if parcel.contains(area.min.midpoint(area.max)) {
+                    slab.min = slab.min.min(area.min);
+                    slab.max = slab.max.max(area.max);
+                    continue;
+                }
+                // Outside the walls, join only connected feet. A narrow
+                // doorstep must not enlarge the entire front of the plot.
+                while let Some(j) = pads.iter().position(|p| p.overlaps(area)) {
+                    let b = pads.swap_remove(j);
+                    area.min = area.min.min(b.min);
+                    area.max = area.max.max(b.max);
+                }
+                pads.push(area);
+            }
+        }
+        pads.push(slab);
+        pads
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct Foundation {
     pub elevation: f64,
     pub bottom: f64,
     pub steps: u32,
     pub drop: f64,
+    #[serde(skip)]
+    pub pads: Arc<[Bounds]>,
+    pub sill: f64,
 }
 
 impl Foundation {
@@ -18,27 +65,34 @@ impl Foundation {
     const SILL: f64 = 0.5;
     const HALF_WIDTH: f64 = crate::routes::PATH_RADIUS;
 
-    fn edge(i: u32) -> f64 {
-        Self::SILL + Self::RUN * f64::from(i + 1)
+    fn edge(&self, i: u32) -> f64 {
+        self.sill.max(Self::SILL) + Self::RUN * f64::from(i + 1)
     }
 
-    pub fn landing(steps: u32) -> f64 {
+    pub fn landing(&self, steps: u32) -> f64 {
         // Keep a loaded body's back clear of each previous tread,
         // including the kit's protruding threshold.
-        Self::edge(steps - 1) + (crate::traffic::LOADED_WIDTH * 0.5 - Self::RUN) + 0.01
+        self.edge(steps - 1) + (crate::traffic::LOADED_WIDTH * 0.5 - Self::RUN) + 0.01
     }
 
-    pub fn footprint(self, (door, outside): (DVec2, DVec2)) -> crate::spatial::Bounds {
+    pub fn footprints(&self, line: (DVec2, DVec2)) -> impl Iterator<Item = Bounds> + '_ {
+        self.pads
+            .iter()
+            .copied()
+            .chain(std::iter::once(self.stairs(line)))
+    }
+
+    pub fn stairs(&self, (door, outside): (DVec2, DVec2)) -> Bounds {
         let n = (outside - door).normalize();
         let side = n.perp() * Self::HALF_WIDTH;
-        crate::spatial::Bounds::segment(door - side, door + n * Self::edge(self.steps - 1) + side)
+        Bounds::segment(door - side, door + n * self.edge(self.steps - 1) + side)
     }
 
-    fn level(self, i: u32) -> f64 {
+    fn level(&self, i: u32) -> f64 {
         self.elevation - self.drop * f64::from(i)
     }
 
-    pub fn extend(self, model: &mut Model, site: &Site) {
+    pub fn extend(&self, model: &mut Model, site: &Site) {
         let (door, outside) = site.entrance().expect("building");
         let n = ground((outside - door).normalize(), 0.);
         let across = Vec3::Y.cross(n).abs();
@@ -51,16 +105,17 @@ impl Foundation {
                     STONE,
                 );
             };
-            // Tuck just inside the projecting stone lip, not flush with it.
-            block(
-                m,
-                site.center,
-                ground(site.size + 0.04, 0.),
-                self.elevation as f32,
-            );
-            let mut from = 0.;
+            for pad in self.pads.iter() {
+                block(
+                    m,
+                    pad.min.midpoint(pad.max),
+                    ground(pad.max - pad.min, 0.),
+                    self.elevation as f32,
+                );
+            }
+            let mut from = self.sill;
             for i in 0..self.steps {
-                let to = Self::edge(i);
+                let to = self.edge(i);
                 let at = door + (outside - door).normalize() * ((from + to) * 0.5);
                 block(
                     m,
@@ -76,11 +131,11 @@ impl Foundation {
 
     /// The swept body rides the same risers as the visible steps, with
     /// clearance for the load. The last point is the terrain contact.
-    pub fn walk(self, door: DVec2, n: DVec2) -> Vec<DVec3> {
+    pub fn walk(&self, door: DVec2, n: DVec2) -> Vec<DVec3> {
         let point = |p: DVec2, y| DVec3::new(p.x, y, p.y);
         let mut path = vec![point(door, self.elevation)];
         for i in 0..self.steps {
-            let at = door + n * Self::landing(i + 1);
+            let at = door + n * self.landing(i + 1);
             path.push(point(at, self.level(i)));
             if self.drop > 0. {
                 path.push(point(at, self.level(i + 1)));
@@ -90,7 +145,7 @@ impl Foundation {
     }
 
     #[cfg(feature = "viewer")]
-    pub fn seat(self, (door, outside): (DVec2, DVec2), p: &mut DVec3, inset: f64) {
+    pub fn seat(&self, (door, outside): (DVec2, DVec2), p: &mut DVec3, inset: f64) {
         let n = (outside - door).normalize();
         let delta = p.xz() - door;
         let along = delta.dot(n);
@@ -102,13 +157,13 @@ impl Foundation {
             return;
         }
         for i in 0..self.steps {
-            if along <= Self::edge(i) {
+            if along <= self.edge(i) {
                 let min = if i == 0 {
                     Self::SILL + inset
                 } else {
-                    Self::edge(i - 1) + inset
+                    self.edge(i - 1) + inset
                 };
-                let shift = along.clamp(min, Self::edge(i) - inset) - along;
+                let shift = along.clamp(min, self.edge(i) - inset) - along;
                 p.x += n.x * shift;
                 p.z += n.y * shift;
                 p.y = p.y.max(self.level(i));

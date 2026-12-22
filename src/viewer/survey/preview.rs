@@ -214,7 +214,10 @@ pub(super) fn ghost(
                 v.y * rect.height() / camera.size[1] as f32,
             )
     };
-    let y = preview.foundation.map_or(y, |f| f.elevation as f32);
+    let y = preview
+        .foundation
+        .as_ref()
+        .map_or(y, |f| f.elevation as f32);
     let ground = |at| project(at, y);
     let polygon = |points: Vec<Pos2>, color: Color32, alpha: u8| {
         p.add(Shape::convex_polygon(
@@ -247,7 +250,7 @@ pub(super) fn ghost(
         SiteEdit::RefitSite(fit) => &fit.id,
     };
     let mut model = crate::geometry::Model::build(id, site, y, 0.);
-    if let Some(base) = preview.foundation {
+    if let Some(base) = &preview.foundation {
         base.extend(&mut model, site);
     }
     shell(p, rect, camera, &model, tint);

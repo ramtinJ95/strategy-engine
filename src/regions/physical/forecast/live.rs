@@ -129,8 +129,7 @@ impl Map<'_> {
         let key = owner(side, center);
         let bench = self.nav.bench(header.recipe, relief);
         let natural = relief.conflicts(plan, bench);
-        let size = if natural { plan.size + 0.09 } else { plan.size };
-        if (&mut *self).wet(center, center, size)? {
+        if !natural && (&mut *self).wet(center, center, plan.size)? {
             return Err("site footprint would enter the river".into());
         }
         let placed = world.replacement(id, plan.clone())?;
@@ -141,24 +140,48 @@ impl Map<'_> {
             }
         }
         let foundation = if natural {
-            Some(self.foundation(plan)?)
+            Some(self.foundation(&world.sites[id])?)
         } else {
             world.on_graded_plan(relief, bench);
             None
         };
-        let straight = foundation.map_or(0., |f| crate::geometry::Foundation::landing(f.steps));
+        // Check both placement orders: a new pier beside an existing
+        // building, and a new setback over an existing pier or flight.
+        let line = plan.entrance().expect("building");
+        let supports = || foundation.iter().flat_map(|base| base.footprints(line));
+        for (name, other) in &world.sites {
+            if name == id {
+                continue;
+            }
+            let mut old = self.nav.paths.get(name).into_iter().flat_map(|entry| {
+                entry
+                    .approach
+                    .iter()
+                    .flat_map(|a| a.base.footprints(entry.line))
+            });
+            if supports().any(|pad| pad.crowds(other.setback()))
+                || old
+                    .any(|pad| pad.crowds(plan.setback()) || supports().any(|new| pad.crowds(new)))
+            {
+                return Err(format!("sites require 1.5 m of clearance from {name}"));
+            }
+        }
+        let straight = foundation.as_ref().map_or(0., |f| f.landing(f.steps));
         let path = routes::connect_with_landing(&world, &[], |name| name == id, straight)
             .remove(id)
             .flatten()
             .ok_or("no road approach for this building")?;
         if let Some(p) = preview {
-            p.foundation = foundation;
+            p.foundation = foundation.clone();
             p.path = path.to_vec();
         }
         if path.iter().any(|p| p.distance(center) > 16.) {
             return Err("building needs a nearby road".into());
         }
-        for footing in Footing::site(id, plan) {
+        for footing in Footing::site(id, plan)
+            .into_iter()
+            .chain(supports().map(Footing::area))
+        {
             self.on_dug(header, &format!("site {id}"), footing)?;
         }
         self.on_dug(
@@ -433,7 +456,7 @@ impl Stage<'_> {
             snap,
             self.preview.as_deref_mut(),
         )?;
-        let base = nav.paths[id].approach.as_ref().map(|a| a.base);
+        let base = nav.paths[id].approach.as_ref().map(|a| a.base.clone());
         self.fitted = Some(nav);
         Ok(Plot::building(id, plan, baked, base))
     }
@@ -568,7 +591,9 @@ fn prepare_layout(
         if let Some(Trial::Traffic(t)) = trial {
             t.check_retained_paths(site.padded(0.))?;
             if let Some(base) = foundation {
-                t.check_retained_paths(base.footprint(site.entrance().expect("building")))?;
+                for pad in base.footprints(site.entrance().expect("building")) {
+                    t.check_retained_paths(pad)?;
+                }
             }
         }
     }

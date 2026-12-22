@@ -538,10 +538,10 @@ impl Plot {
         let mut model = crate::geometry::Model::build(
             id,
             &site,
-            foundation.map_or(0., |f| f.elevation as f32),
+            foundation.as_ref().map_or(0., |f| f.elevation as f32),
             0.,
         );
-        if let Some(base) = foundation {
+        if let Some(base) = &foundation {
             base.extend(&mut model, &site);
         }
         let cover = crate::routes::projection(model.bounds).expanded(crate::network::EPS);
@@ -763,7 +763,7 @@ impl Store {
         grid: &Lattice,
     ) -> Result<PlacedSite> {
         let base = match self.plots.get(id) {
-            Some(Plot::Building { foundation, .. }) => *foundation,
+            Some(Plot::Building { foundation, .. }) => foundation.as_ref(),
             _ => None,
         };
         let y = base.map_or(elevation, |f| f.elevation as f32);

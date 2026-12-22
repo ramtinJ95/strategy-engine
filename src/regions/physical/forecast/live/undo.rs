@@ -124,7 +124,9 @@ impl Undo {
                     ..
                 }) = &edit.plot
                 {
-                    t.check_retained_paths(base.footprint(building.entrance().expect("building")))?;
+                    for pad in base.footprints(building.entrance().expect("building")) {
+                        t.check_retained_paths(pad)?;
+                    }
                 }
             }
             Ok(())
