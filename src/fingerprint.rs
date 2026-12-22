@@ -412,6 +412,11 @@ impl Canonical for crate::Barrier {
             6u8.feed(out);
             self.kit.name().feed(out);
         }
+        // Only a tower that overrides its kit's top names it.
+        if let Some(top) = self.top {
+            7u8.feed(out);
+            (top as u8).feed(out);
+        }
         tag.feed(out);
     }
 }

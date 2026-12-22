@@ -11,7 +11,7 @@
       "leaf_shade": [106, 80, 56, "oak"]
     },
     "panel": { "thickness": 1.2, "length": [2, 5] },
-    "tower": { "size": 4.5, "form": { "frame": {
+    "tower": { "size": 4.5, "top": "roofed", "form": { "frame": {
       "post": 0.38, "deck": 3.5, "eave": 2.0, "roof": 1.5,
       "breastwork": [
         { "stakes": { "spacing": 0.3, "width": 0.22, "height": 1.15, "vary": 0.12, "point": 0.25, "paint": "body", "tip": "cap" } },
@@ -46,7 +46,7 @@
       "leaf_shade": [127, 70, 37, "timber"]
     },
     "panel": { "thickness": 1.5, "length": [2, 5] },
-    "tower": { "size": 4, "form": "masonry" },
+    "tower": { "size": 4, "form": "masonry", "top": "roofed" },
     "opening": { "width": 4, "depth": 3, "form": "arch" },
     "section": [
       { "course": { "y": 1.97, "height": 3.94, "depth": 1.2, "paint": "body" } },

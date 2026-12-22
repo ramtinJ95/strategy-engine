@@ -3,7 +3,7 @@
 //! plot of every piece; the layout itself knows no kit by name.
 use crate::{
     Site, World,
-    barrier::{Barrier, Kit, KitName, Piece},
+    barrier::{Barrier, Kit, KitName, Piece, Top},
 };
 use glam::DVec2;
 use std::collections::BTreeMap;
@@ -104,6 +104,9 @@ impl Site {
         if barrier.closed && barrier.piece != Piece::Opening {
             return Err("only an opening has leaves to close".into());
         }
+        if barrier.top.is_some() && barrier.piece != Piece::Tower {
+            return Err("only a tower has a top".into());
+        }
         let (short, long) = (self.size.min_element(), self.size.max_element());
         let [shortest, longest] = kit.panel.length.map(f64::from);
         let fits = match barrier.piece {
@@ -130,9 +133,11 @@ impl Site {
     }
 }
 
-/// A laid line: its kit, the points it was laid along and its pieces by id.
+/// A laid line: its kit and tower top, the points it was laid along and
+/// its pieces by id.
 pub struct Line {
     pub kit: String,
+    pub top: Option<Top>,
     pub points: [[i32; 2]; 3],
     pub ids: Vec<String>,
 }
@@ -141,6 +146,7 @@ pub struct Line {
 /// panels and openings outward from the tower.
 fn lay(
     kit_name: &str,
+    top: Option<Top>,
     id: &str,
     points: [[i32; 2]; 3],
     openings: &[[i32; 2]],
@@ -174,6 +180,7 @@ fn lay(
         site.barrier = Some(Barrier {
             kit: name,
             piece,
+            top: top.filter(|_| piece == Piece::Tower),
             closed: false,
         });
         site
@@ -252,12 +259,13 @@ impl World {
     pub(crate) fn wall(
         &mut self,
         kit: &str,
+        top: Option<Top>,
         id: String,
         points: [[i32; 2]; 3],
         openings: &[[i32; 2]],
     ) -> Result<(), String> {
         crate::validate_id(&id)?;
-        let pieces = lay(kit, &id, points, openings)?;
+        let pieces = lay(kit, top, &id, points, openings)?;
         self.relay(&[], pieces)
     }
 
@@ -283,8 +291,8 @@ impl World {
     pub fn wall_line(&self, wall: &str) -> Result<Line, String> {
         let not_a_line = || format!("{wall} is not the tower of a laid line");
         let tower = self.sites.get(wall).ok_or_else(not_a_line)?;
-        let kit = match &tower.barrier {
-            Some(b) if b.piece == Piece::Tower => b.kit.name().to_owned(),
+        let (kit, top) = match &tower.barrier {
+            Some(b) if b.piece == Piece::Tower => (b.kit.name().to_owned(), b.top),
             _ => return Err(not_a_line()),
         };
         let prefix = format!("{wall}-");
@@ -332,7 +340,7 @@ impl World {
         let points = [[a, tower_at, b], [b, tower_at, a]]
             .into_iter()
             .find(|&points| {
-                lay(&kit, wall, points, &openings).is_ok_and(|laid| {
+                lay(&kit, top, wall, points, &openings).is_ok_and(|laid| {
                     laid.len() == ids.len() + 1
                         && laid.iter().all(|(name, site)| {
                             let id = if site.gate() {
@@ -354,14 +362,24 @@ impl World {
                 )
             })?;
         ids.push(wall.to_owned());
-        Ok(Line { kit, points, ids })
+        Ok(Line {
+            kit,
+            top,
+            points,
+            ids,
+        })
     }
 
     /// Fit one more opening into a laid line at a whole metre on an arm.
     /// The panels are laid again; every existing opening keeps its id and
     /// pose, closed or open, and the new one takes the next free `id-gateN`.
     pub(crate) fn fit_opening(&mut self, wall: &str, at: [i32; 2]) -> Result<String, String> {
-        let Line { kit, points, ids } = self.wall_line(wall)?;
+        let Line {
+            kit,
+            top,
+            points,
+            ids,
+        } = self.wall_line(wall)?;
         let gates: BTreeMap<[i64; 2], &String> = ids
             .iter()
             .filter(|id| self.sites[*id].gate())
@@ -375,7 +393,7 @@ impl World {
         openings.push(at);
         let mut free = (1..).map(|n| format!("{wall}-gate{n}"));
         let mut fitted = None;
-        let mut pieces = lay(&kit, wall, points, &openings)?;
+        let mut pieces = lay(&kit, top, wall, points, &openings)?;
         for (name, site) in &mut pieces {
             if !site.gate() {
                 continue;
@@ -522,12 +540,18 @@ fn curtain_may_join_another_but_not_seal_off_a_house() {
         )
         .unwrap();
     world
-        .wall("stone", "w1".into(), [[20, 0], [0, 0], [0, 20]], &[])
+        .wall("stone", None, "w1".into(), [[20, 0], [0, 0], [0, 20]], &[])
         .unwrap();
     let approach = world.snapshot().paths["house"].clone().unwrap();
     assert!(
         world
-            .wall("stone", "w2".into(), [[1, 20], [20, 20], [20, 1]], &[])
+            .wall(
+                "stone",
+                None,
+                "w2".into(),
+                [[1, 20], [20, 20], [20, 1]],
+                &[]
+            )
             .is_err()
     );
     assert_eq!(world.snapshot().paths["house"].as_ref(), Some(&approach));
@@ -536,8 +560,14 @@ fn curtain_may_join_another_but_not_seal_off_a_house() {
     let mut outside = house.clone();
     outside.center.y = 31.;
     ring.place("house".into(), outside.clone()).unwrap();
-    ring.wall("stone", "w2".into(), [[1, 20], [20, 20], [20, 1]], &[])
-        .unwrap();
+    ring.wall(
+        "stone",
+        None,
+        "w2".into(),
+        [[1, 20], [20, 20], [20, 1]],
+        &[],
+    )
+    .unwrap();
     let mut scene = crate::Session {
         world: ring,
         ..Default::default()
@@ -554,19 +584,32 @@ fn curtain_may_join_another_but_not_seal_off_a_house() {
     scene.world.remove("house").unwrap();
     scene
         .world
-        .wall("stone", "w2".into(), [[1, 20], [20, 20], [20, 5]], &[])
+        .wall(
+            "stone",
+            None,
+            "w2".into(),
+            [[1, 20], [20, 20], [20, 5]],
+            &[],
+        )
         .unwrap();
     scene.execute(place("house", house)).unwrap();
     let mut plug = Site::new([20., 3.], [1.5, 4.], None);
     plug.barrier = Some(Barrier {
         kit: KitName::named("stone").unwrap(),
         piece: Piece::Panel,
+        top: None,
         closed: false,
     });
     assert!(scene.execute(place("plug", plug)).is_err());
     assert!(scene.world.snapshot().paths["house"].is_some());
     world
-        .wall("stone", "w2".into(), [[20, 0], [26, 0], [26, 12]], &[])
+        .wall(
+            "stone",
+            None,
+            "w2".into(),
+            [[20, 0], [26, 0], [26, 12]],
+            &[],
+        )
         .unwrap();
 }
 
@@ -588,11 +631,23 @@ fn curtain_blocks_crossings_and_turns_the_loaded_walk_around_its_end() {
     // The second arm runs into the street. Retry under the same id.
     assert!(
         world
-            .wall("stone", "watch".into(), [[-9, 0], [0, 0], [0, 8]], &[])
+            .wall(
+                "stone",
+                None,
+                "watch".into(),
+                [[-9, 0], [0, 0], [0, 8]],
+                &[]
+            )
             .is_err()
     );
     world
-        .wall("stone", "watch".into(), [[-9, 0], [0, 0], [0, 6]], &[])
+        .wall(
+            "stone",
+            None,
+            "watch".into(),
+            [[-9, 0], [0, 0], [0, 6]],
+            &[],
+        )
         .unwrap();
     let across = vec![[-4., -3.].into(), [-4., 3.].into()];
     assert!(
@@ -750,15 +805,16 @@ fn fit_opening_relays_a_laid_line_and_keeps_its_gates() {
     assert!(fresh.execute(fit("watch", [18, -1])).is_err());
 
     // Three fits on a cornered line, one of which leaves an arm all
-    // openings, give the line that one wall command lays.
-    let corner = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4]]}"#;
+    // openings, give the line that one wall command lays; its asked-for
+    // crenellated top survives them and leaves no roof to lift.
+    let corner = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4]],"top":"crenellated"}"#;
     let mut fitted = Session::default();
     run(&mut fitted, serde_json::from_str(corner).unwrap()).unwrap();
     for at in [[-4, 0], [0, 12], [0, 18]] {
         run(&mut fitted, fit("w", at)).unwrap();
     }
     let mut laid = Session::default();
-    let all = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4],[-4,0],[0,12],[0,18]]}"#;
+    let all = r#"{"op":"wall","id":"w","points":[[-6,0],[0,0],[0,20]],"openings":[[0,4],[-4,0],[0,12],[0,18]],"top":"crenellated"}"#;
     run(&mut laid, serde_json::from_str(all).unwrap()).unwrap();
     let pieces = |s: &Session| {
         let mut pieces: Vec<_> = s
@@ -771,6 +827,17 @@ fn fit_opening_relays_a_laid_line_and_keeps_its_gates() {
         pieces
     };
     assert_eq!(pieces(&fitted), pieces(&laid));
+    let roofs = |site: &Site| {
+        let model = crate::geometry::Model::build("", site, 0., 0.);
+        let roof = model.parts().filter(|(part, _)| *part == crate::Part::Roof);
+        roof.count()
+    };
+    let tower = &fitted.world.sites["w"];
+    assert_eq!(tower.barrier.as_ref().unwrap().top, Some(Top::Crenellated));
+    assert_eq!(roofs(tower), 0);
+    assert!(roofs(&terrace.world.sites["watch"]) > 0);
+    assert!(crate::check_roof_lift("w", Some(tower)).is_err());
+    assert!(crate::check_roof_lift("watch", Some(&terrace.world.sites["watch"])).is_ok());
 
     // A plan saved before kits were data opens as the same stone line.
     let mut old = serde_json::to_value(&terrace.world).unwrap();
@@ -892,7 +959,7 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
                   "cap": [1,1,1,"stone"], "timber": [1,1,1,"timber"], "roof": [1,1,1,"tile"],
                   "leaf": [1,1,1,"oak"], "leaf_shade": [1,1,1,"oak"] }},
                 "panel": {panel},
-                "tower": {{ "size": {tower}, "form": {{ "frame": {{ "post": 0.4, "deck": 3, "eave": 2, "roof": 1, "breastwork": [] }} }} }},
+                "tower": {{ "size": {tower}, "top": "roofed", "form": {{ "frame": {{ "post": 0.4, "deck": 3, "eave": 2, "roof": 1, "breastwork": [] }} }} }},
                 "opening": {opening},
                 "section": []
             }}}}"#
@@ -946,6 +1013,9 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
         (panel, 5., frame(3., 2.5, 0.4, 3.)),
         // A walk at 2 m puts its beam in a carrier's way.
         (panel, 5., frame(3.5, 3., 0.35, 2.)),
+        // At 2.14 m the beam clears it at the origin by a rounding, which
+        // moving the gate onto a terrace shelf can take back.
+        (panel, 5., frame(3.5, 3., 0.35, 2.14)),
     ] {
         assert!(
             load(panel, tower, &opening).is_err(),

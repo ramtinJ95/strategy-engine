@@ -154,8 +154,9 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
         // Rotors add 24 bytes per model; 65288 + 24 × 15 = 65648.
         // Part placements add 24 bytes per model and 88 per placement;
         // 65648 + 24 × 15 + 88 × 8 = 66712.
-        // A wing slot adds 16 bytes per model; 66712 + 16 × 15 = 66952.
-        (2, 32, 66_952)
+        // A tower top adds 8 bytes per site; 66712 + 8 × 15 = 66832.
+        // A wing slot adds 16 bytes per model; 66832 + 16 × 15 = 67072.
+        (2, 32, 67_072)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -823,8 +824,9 @@ fn revisits_pin_cache_and_work() {
         // Rotors add 24 bytes per model; 63894 + 24 × 10 = 64134.
         // Part placements add 24 bytes per model and 88 per placement;
         // 64134 + 24 × 10 + 88 × 8 = 65078.
-        // A wing slot adds 16 bytes per model; 65078 + 16 × 10 = 65238.
-        (12, 65_238, 527_216)
+        // A tower top adds 8 bytes per site; 65078 + 8 × 10 = 65158.
+        // A wing slot adds 16 bytes per model; 65158 + 16 × 10 = 65318.
+        (12, 65_318, 527_216)
     );
 }
 

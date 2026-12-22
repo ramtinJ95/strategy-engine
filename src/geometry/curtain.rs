@@ -112,7 +112,8 @@ impl Model {
         }
     }
 
-    pub(super) fn frame_tower(&mut self, kit: &Kit, size: f32, frame: &Frame) {
+    // Without a roof the posts stop at the breastwork.
+    pub(super) fn frame_tower(&mut self, kit: &Kit, size: f32, frame: &Frame, roofed: bool) {
         let &Frame {
             post,
             deck,
@@ -129,7 +130,7 @@ impl Model {
             &kit.section,
             kit,
         );
-        let top = deck + eave;
+        let top = deck + if roofed { eave } else { 1. };
         for n in [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
             let corner = (n + UP.cross(n)) * (half - post * 0.5);
             self.block(
@@ -163,7 +164,8 @@ impl Model {
         }
     }
 
-    pub(super) fn lookout(&mut self, kit: &Kit) {
+    // A roofed top carries its roof on four corner posts above the merlons.
+    pub(super) fn lookout(&mut self, kit: &Kit, roofed: bool) {
         let [rubble, field, dress, cap] =
             [Role::Footing, Role::Body, Role::Trim, Role::Cap].map(|r| kit.paint(r));
         let slit = painted("plain", [46, 40, 35]);
@@ -177,11 +179,13 @@ impl Model {
         self.block(UP * 7.03, square(3.7, 0.12), rubble);
         for n in [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
             let t = UP.cross(n);
-            self.block(
-                (n + t) * 1.25 + UP * 7.98,
-                square(0.20, 1.88),
-                kit.paint(Role::Timber),
-            );
+            if roofed {
+                self.block(
+                    (n + t) * 1.25 + UP * 7.98,
+                    square(0.20, 1.88),
+                    kit.paint(Role::Timber),
+                );
+            }
             let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
             let edge = |d| n * d + t * d;
             self.quad(
