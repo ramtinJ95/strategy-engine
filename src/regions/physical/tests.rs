@@ -1347,6 +1347,8 @@ fn generated_wings_keep_their_doors_and_stream_like_resident() {
         .collect();
     assert_eq!(grown.len(), 2);
     let mut s = pkg.stream();
+    // The view reaches as far past a region edge as its longest plot needs.
+    assert_eq!(s.cache.window.plot, 7.);
     for (id, site) in grown {
         // The body is the plot the recipe placed, so the door is too.
         let before = &plain.sites[id];
@@ -1363,4 +1365,28 @@ fn generated_wings_keep_their_doors_and_stream_like_resident() {
             (id.as_str(), crate::Part::Roof)
         );
     }
+    // A wing can carry a watermill's centre into the next region while its
+    // wheel still dips in water the first one holds: the package seats the
+    // wheel on that water too.
+    let cart = include_str!("../../../scenes/riverside-cart-road.jsonl");
+    let pkg = Package::with(cart.lines().next().unwrap(), |recipe| {
+        recipe.seed = 9;
+        recipe.homes = 4;
+        recipe.wings = 2;
+    });
+    let world = pkg.resident().world;
+    let wheel = [46.61, -43.83];
+    assert_ne!(
+        owner(384, world.sites["plot2"].center),
+        owner(384, wheel.into())
+    );
+    let [x, z] = wheel;
+    let hits = sweep(
+        &mut pkg.stream(),
+        &world,
+        [x, 32., z],
+        [x, -8., z],
+        [0.05; 3],
+    );
+    assert_eq!(hits[0].hit.site, "plot2");
 }

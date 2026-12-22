@@ -624,15 +624,15 @@ impl PlacedSite {
         self.model.rotors.iter().any(|r| r.race.is_some())
     }
 
-    /// Stand each rotor that runs on a race on the water under it in
-    /// `grid`, or at its built height where there is none.
-    fn seat(&mut self, grid: &terrain::Lattice) {
+    /// Stand each rotor that runs on a race on the `water` under it, or
+    /// at its built height where there is none.
+    fn seat(&mut self, water: impl Fn(DVec2) -> Option<terrain::Water>) {
         let hubs: Vec<_> = self
             .model
             .rotors
             .iter()
             .map(|r| {
-                let surface = grid.water_within(r.bottom())?.surface_elevation?;
+                let surface = water(r.bottom())?.surface_elevation?;
                 r.race.map(|_| surface as f32 - r.dip + r.radius)
             })
             .collect();
@@ -660,7 +660,7 @@ impl PlacedSite {
             support: None,
         };
         if let Some(grid) = grid {
-            site.seat(grid);
+            site.seat(|p| grid.water_within(p));
         }
         site
     }

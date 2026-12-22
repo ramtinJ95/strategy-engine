@@ -567,10 +567,10 @@ impl BuildingKit {
     /// A wingless `plot` grown by one wing of its kind on each side, in a
     /// seeded order of sides and with a seeded size. The parcel grows out
     /// on the wing's side, so its body stays the plot and its door stays
-    /// put. A side wing stands flush with the back wall. Candidates beyond
-    /// the largest parcel a streamed region reads back are left out;
-    /// placement decides which of the others has room.
-    pub(crate) fn grown(&self, plot: &Site, roll: &mut Stream) -> Vec<Site> {
+    /// put. A side wing stands flush with the back wall. Candidates longer
+    /// than `longest` are left out; placement decides which of the others
+    /// has room.
+    pub(crate) fn grown(&self, plot: &Site, longest: f64, roll: &mut Stream) -> Vec<Site> {
         let (Some(c), Some(door)) = (plot.construction, plot.door) else {
             return Vec::new();
         };
@@ -604,7 +604,7 @@ impl BuildingKit {
                 wings: [wing][..].try_into().unwrap(),
                 ..c
             });
-            if grown.size.max_element() <= crate::MAX_BAKED_PARCEL {
+            if grown.size.max_element() <= longest {
                 out.push(grown);
             }
         }
@@ -666,7 +666,12 @@ impl BuildingKit {
             Self::validate_wing(site, door, c, wing)?;
         }
         if site.size.min_element() < 4. {
-            return Err("kit buildings need at least 4 m of width and depth".into());
+            return Err(if c.wings.is_empty() {
+                "kit buildings need at least 4 m of width and depth"
+            } else {
+                "the body beside a building's wings needs at least 4 m of width and depth"
+            }
+            .into());
         }
         if c.eave_lip.is_some_and(|lip| !(0.18..=0.35).contains(&lip)) {
             return Err("eave_lip must be 0.18..0.35 m including the plate".into());

@@ -1259,6 +1259,38 @@ fn display_time_pauses_only_beyond_fifteen_due_ticks() {
 }
 
 #[test]
+#[ignore = "offscreen map settings; requires a wgpu adapter"]
+fn the_wings_slider_regenerates_through_the_generate_command() {
+    let scene = include_str!("../../scenes/street.jsonl");
+    let mut driver = Driver::new(Some(Path::new("scenes/street.jsonl"))).unwrap();
+    for line in [
+        r#"{"op":"click","label":"Map settings"}"#,
+        r#"{"op":"advance","frames":20}"#,
+        r#"{"op":"set","label":"Wings","value":2}"#,
+        r#"{"op":"click","label":"Replace map"}"#,
+    ] {
+        driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let frame = driver.frame(Action::Advance { frames: 1 }).unwrap();
+    // The panel stages the recipe; replacing the map runs the same typed
+    // command a scene or an agent sends.
+    let crate::Command::Generate { recipe } = serde_json::from_str(scene).unwrap() else {
+        unreachable!()
+    };
+    let mut expected = crate::Session::default();
+    let recipe = crate::Recipe { wings: 2, ..recipe };
+    expected
+        .execute(crate::Command::Generate { recipe })
+        .unwrap();
+    let world = frame.world.unwrap();
+    assert_eq!(
+        serde_json::to_string(&world.sites).unwrap(),
+        serde_json::to_string(&expected.world.sites).unwrap()
+    );
+    assert!((world.sites.values()).any(|s| s.construction.is_some_and(|c| !c.wings.is_empty())));
+}
+
+#[test]
 #[ignore = "paused daylight controls; requires a wgpu adapter"]
 fn daylight_changes_the_paused_image_once() {
     let mut driver = Driver::new(Some(Path::new("scenes/walk.jsonl"))).unwrap();

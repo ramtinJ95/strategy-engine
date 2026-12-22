@@ -472,6 +472,11 @@ impl Recipe {
         if self.hydrology.is_some() && self.landscape != Landscape::Highlands {
             return Err("hydrology requires highlands".into());
         }
+        // A bake-only side fits its plots to land prepared region by region,
+        // after the pass; no resident world tries their wings.
+        if self.wings > 0 && Self::bake_only(self.side) {
+            return Err("wings need a map side of at most 384 m".into());
+        }
         if !self.walls.is_empty()
             && (self.landscape != Landscape::Highlands
                 || Self::bake_only(self.side)
@@ -728,12 +733,18 @@ impl Recipe {
             })
             .map(|(id, _)| id.clone())
             .collect();
+        // Only a highlands map can be baked into streamed regions.
+        let longest = if self.landscape == Landscape::Highlands {
+            crate::MAX_BAKED_PARCEL
+        } else {
+            f64::INFINITY
+        };
         let mut grown = 0;
         while grown < self.wings && !ids.is_empty() {
             let id = ids.remove(order.pick(ids.len() as u32) as usize);
             let plot = world.sites[&id].plan.clone();
             let mut roll = Stream::new(order.next(), 0);
-            if (kit.grown(&plot, &mut roll).into_iter())
+            if (kit.grown(&plot, longest, &mut roll).into_iter())
                 .any(|winged| world.place(id.clone(), winged).is_ok())
             {
                 grown += 1;
