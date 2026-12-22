@@ -24,6 +24,14 @@ pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
     Ok(delta)
 }
 
+impl crate::Road {
+    /// Whether the passage of a gate takes this road, which it does by the
+    /// paved width and not by what fitted the road to the land.
+    pub(crate) fn supports_gate(&self) -> bool {
+        self.level() == GROUND && self.width() <= 2. * crate::routes::ROAD_RADIUS
+    }
+}
+
 impl Site {
     pub(crate) fn defence(&self) -> bool {
         self.barrier.is_some()
@@ -31,7 +39,7 @@ impl Site {
 
     /// A road over this plot that no opening of it admits.
     pub(crate) fn crosses(&self, road: &crate::Road) -> bool {
-        self.blocks(road) && !self.admits(road)
+        self.obstructs(road, road.radius()) && !self.admits(road)
     }
 
     /// The axis (0 for x, 1 for z) a barrier piece's line runs along: the
@@ -81,12 +89,12 @@ impl Site {
     // way. Roads that share a street here share that line. What carries the
     // road and how level it is are the seat's rules.
     pub(crate) fn admits(&self, road: &crate::Road) -> bool {
-        if !self.gate() || road.level() != GROUND {
+        if !self.gate() || !road.supports_gate() {
             return false;
         }
         let axis = self.line_axis();
         let across = 1 - axis;
-        let bounds = self.parcel(crate::routes::ROAD_RADIUS);
+        let bounds = self.parcel(road.radius());
         let legs = road.array_windows().enumerate();
         let mut cuts = legs.filter(|(_, [a, b])| bounds.cuts(*a, *b));
         let Some((first, &[start, mut end])) = cuts.next() else {
@@ -504,7 +512,7 @@ impl World {
         for delta in [start, end].into_iter().filter_map(|p| arm(p, tower).ok()) {
             let length = delta.abs().max_element();
             let axis = delta / length;
-            for road in self.roads.values().filter(|r| r.level() == GROUND) {
+            for road in self.roads.values().filter(|r| r.supports_gate()) {
                 for p in road.windows(2) {
                     let d = (p[0] - corner).dot(axis);
                     let mid = corner + axis * d;
@@ -792,6 +800,15 @@ fn defended_layouts_are_admitted_by_state_not_edit_order() {
     );
     lines(&mut roads_first, gate).unwrap();
     lines(&mut Session::default(), &format!("{askew}\n{gate}")).unwrap_err();
+    // Its passage takes the paved width, whatever fitted the road.
+    let opening = &roads_first.world.sites["watch-gate1"];
+    for kind in ["width", "native_width"] {
+        for (width, passes) in [(1.2, true), (2.4, false)] {
+            let road = serde_json::json!({kind: width, "points": [[0, -12], [0, 12]]});
+            let road: crate::Road = serde_json::from_value(road).unwrap();
+            assert_eq!(opening.admits(&road), passes, "{kind} {width}");
+        }
+    }
 
     // Terrain edits judge the world they would leave behind.
     let mut stairs = Session::default();

@@ -322,7 +322,7 @@ type Pair<'a> = ([DVec2; 2], [&'a str; 2], bool);
 
 // The runs of one segment inside the blocked boxes, as ordered,
 // disjoint parameter intervals along it.
-fn inside(blocked: &[Bounds], p: &[DVec2]) -> Vec<(f64, f64)> {
+pub(crate) fn inside(blocked: &[Bounds], p: &[DVec2]) -> Vec<(f64, f64)> {
     let (a, d) = (p[0], p[1] - p[0]);
     let mut runs: Vec<(f64, f64)> = blocked
         .iter()

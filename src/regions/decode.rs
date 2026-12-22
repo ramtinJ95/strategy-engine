@@ -161,15 +161,33 @@ enum Operation {
         door: Option<crate::Side>,
     },
     UndoLayout {},
+    ConnectSite {
+        id: String,
+        connected: bool,
+    },
+    RoadWidth {
+        id: String,
+        width: f64,
+    },
+    PreviewRoadWidth {
+        id: String,
+        width: f64,
+    },
+    PinRoad {
+        id: String,
+        pinned: bool,
+    },
     PreviewRoad {
         id: String,
         points: Vec<[f64; 2]>,
+        width: Option<f64>,
         deck: Option<super::Crossing>,
     },
     Road {
         id: String,
         level: Option<String>,
         points: Vec<[f64; 2]>,
+        width: Option<f64>,
         deck: Option<super::Crossing>,
     },
     RoadClosure {
@@ -306,16 +324,32 @@ impl<'de> Deserialize<'de> for Action {
             Operation::RefitSite(edit) => Self::RefitSite(edit),
             Operation::MoveSite { id, center, door } => Self::MoveSite { id, center, door },
             Operation::UndoLayout {} => Self::UndoLayout {},
-            Operation::PreviewRoad { id, points, deck } => Self::PreviewRoad { id, points, deck },
+            Operation::ConnectSite { id, connected } => Self::ConnectSite { id, connected },
+            Operation::RoadWidth { id, width } => Self::RoadWidth { id, width },
+            Operation::PreviewRoadWidth { id, width } => Self::PreviewRoadWidth { id, width },
+            Operation::PinRoad { id, pinned } => Self::PinRoad { id, pinned },
+            Operation::PreviewRoad {
+                id,
+                points,
+                width,
+                deck,
+            } => Self::PreviewRoad {
+                id,
+                points,
+                width,
+                deck,
+            },
             Operation::Road {
                 id,
                 level,
                 points,
+                width,
                 deck,
             } => Self::Road {
                 id,
                 level,
                 points,
+                width,
                 deck,
             },
             Operation::RoadClosure { id, action } => Self::RoadClosure { id, action },

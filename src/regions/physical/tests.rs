@@ -109,6 +109,7 @@ fn a_streamed_road_is_refused_on_ground_a_baked_bed_moved() {
     let lane = || Action::Road {
         id: "lane".into(),
         level: None,
+        width: None,
         points: vec![[9., 8.], [9., 14.]],
         deck: None,
     };
@@ -1627,6 +1628,124 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
     assert!(stream.execute(stale).is_err());
 }
 
+/// The street's own houses, one road pinned and then let go, one lane drawn.
+#[test]
+fn links_and_roads_change_alone_and_an_unpinned_street_bends_round_a_house() {
+    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut stream = package.stream();
+    let run = |stream: &mut Stream, op: serde_json::Value| {
+        let action = serde_json::from_value(op).unwrap();
+        let reply = stream.execute(action)?;
+        Ok::<_, String>(serde_json::to_value(reply).unwrap())
+    };
+    let street = |stream: &Stream| stream.navigation().unwrap().layout()["pass"].to_vec();
+    let door = |stream: &Stream, id: &str| {
+        let nav = stream.navigation().unwrap();
+        nav.paths[id].road.as_ref().map(|path| path.to_vec())
+    };
+
+    // A door leaves the road and joins it again; the building never moves.
+    let link = |on: bool| json!({"op":"connect_site","id":"plot10","connected":on});
+    let path = door(&stream, "plot10");
+    let off = run(&mut stream, link(false)).unwrap();
+    assert_eq!(off["reaches"], 0);
+    let route = json!({"op":"route","from":"plot10","to":"plot4"});
+    assert!(door(&stream, "plot10").is_none() && run(&mut stream, route).is_err());
+    assert!(run(&mut stream, link(false)).is_err());
+    let on = run(&mut stream, link(true)).unwrap();
+    assert!(on["reaches"].as_u64().unwrap() >= 10);
+    assert_eq!(door(&stream, "plot10"), path);
+
+    // Widths: the street runs through a 2 m gate, a lane of its own does not.
+    let width = |id: &str, w: f64| json!({"op":"road_width","id":id,"width":w});
+    assert!(run(&mut stream, width("pass", 3.)).is_err());
+    let lane = json!({"op":"road","id":"lane","width":1.2,"points":[[136,11],[124,11],[124,18]]});
+    run(&mut stream, lane).unwrap();
+    run(&mut stream, width("lane", 3.)).unwrap();
+    assert!(run(&mut stream, width("lane", 1.)).is_err());
+    assert_eq!(
+        stream.navigation().unwrap().layout()["lane"].width(),
+        3.,
+        "a refused width leaves the road alone"
+    );
+
+    // A bridge's road is fitted to its banks: no width, no bends. A lane on
+    // the bank beside it cannot be paved out into it.
+    assert!(run(&mut stream, width("bridge", 2.)).is_err());
+    let unpin = json!({"op":"pin_road","id":"bridge","pinned":false});
+    assert!(run(&mut stream, unpin).is_err());
+    let quay = json!({"op":"road","id":"quay","width":1.2,"points":[[128.3,-45.2],[134,-45.2]]});
+    run(&mut stream, quay).unwrap();
+    assert!(run(&mut stream, width("quay", 4.)).is_err());
+
+    // A pinned street keeps its line. Let go, it bends round the house and
+    // takes along the one door that opened on the moved stretch.
+    run(&mut stream, json!({"op":"vacate_site","id":"plot8"})).unwrap();
+    let aside = json!({"op":"move_site","id":"plot9","center":[127,-1]});
+    run(&mut stream, aside).unwrap();
+    let house =
+        json!({"op":"place_site","id":"site1","role":"house","center":[136,-1],"door":"west"});
+    assert!(run(&mut stream, house.clone()).is_err());
+    run(
+        &mut stream,
+        json!({"op":"pin_road","id":"pass","pinned":false}),
+    )
+    .unwrap();
+    let before = street(&stream);
+    let doors = ["plot6", "plot9", "plot10"].map(|id| door(&stream, id));
+    // Off centre, the only way round doubles back on itself.
+    let hairpin =
+        json!({"op":"place_site","id":"site1","role":"house","center":[136,0.5],"door":"west"});
+    let preview = run(&mut stream, json!({"op":"preview_site","edit":hairpin})).unwrap();
+    assert!(!preview["refusal"].is_null() && run(&mut stream, hairpin).is_err());
+    let preview = run(&mut stream, json!({"op":"preview_site","edit":house})).unwrap();
+    assert!(preview["refusal"].is_null() && !preview["bent"]["pass"].is_null());
+    assert_eq!(street(&stream), before, "a preview publishes nothing");
+    run(&mut stream, house).unwrap();
+    let bent = street(&stream);
+    assert!(bent.len() > before.len());
+    assert_eq!([bent[0], bent[bent.len() - 1]], [before[0], before[1]]);
+    let [six, nine, ten] = ["plot6", "plot9", "plot10"].map(|id| door(&stream, id));
+    assert!(six == doors[0] && ten == doors[2] && nine != doors[1]);
+    for (from, to) in [("plot10", "plot6"), ("plot9", "site1")] {
+        run(&mut stream, json!({"op":"route","from":from,"to":to})).unwrap();
+    }
+    run(&mut stream, json!({"op":"undo_layout"})).unwrap();
+    assert_eq!(street(&stream), before);
+    assert_eq!(door(&stream, "plot9"), doors[1]);
+}
+
+#[test]
+fn undoing_the_road_a_crew_jammed_on_lets_its_delivery_finish() {
+    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut stream = package.stream();
+    let mut run = |op: serde_json::Value| {
+        let reply = stream.execute(serde_json::from_value(op).unwrap());
+        serde_json::to_value(reply.unwrap()).unwrap()
+    };
+    for id in ["plot7", "plot9", "plot11"] {
+        run(json!({"op":"vacate_site","id":id}));
+    }
+    run(json!({"op":"road","id":"yard","points":[[125,11],[125,-4]]}));
+    run(json!({"op":"road","id":"lane","points":[[136,11],[125,11]]}));
+    run(json!({"op":"place_site","id":"site1","role":"house","center":[130,-4],"door":"west"}));
+    // Shorter than the lane, but it doubles back on itself.
+    run(json!({"op":"road","id":"back",
+        "points":[[136,5],[131,5],[130.4,2],[129.8,5],[125,5]]}));
+    run(
+        json!({"op":"supply","plan":{"crews":[{"home":"plot10","count":4}],
+        "stock":[{"site":"plot10","good":"grain","units":4}],
+        "requests":[{"from":"plot10","to":"site1","good":"grain","units":4}]}}),
+    );
+    let jam = run(json!({"op":"step","ticks":1200}));
+    assert_eq!(jam["status"], "stalled");
+    run(json!({"op":"undo_layout"}));
+    run(json!({"op":"step","ticks":3600}));
+    let end = run(json!({"op":"census"}));
+    assert_eq!(end["status"], "complete");
+    assert_eq!(end["supply"]["delivered"], 4);
+}
+
 #[test]
 fn a_gate_on_the_streamed_cart_ramp_turns_a_delivery_up_the_stairs() {
     let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
@@ -1700,6 +1819,11 @@ fn a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go() {
     let before = flow(&mut s);
     let line = json!([[136, -45], [136, -66], [127, -72]]);
     let timber = json!({"kit":"timber"});
+    // A lane as close to the slope beside the pass as its width allows still
+    // stands there when the bridge judges every road again.
+    let lane = |x: f64| json!({"op":"road","id":"lane","width":1.2,"points":[[x,0],[x,3]]});
+    run(&mut s, lane(9.5)).unwrap_err();
+    run(&mut s, lane(9.2)).unwrap();
     // Water needs a crossing, and a crossing needs both banks.
     run(&mut s, road(line.clone(), json!(null))).unwrap_err();
     run(

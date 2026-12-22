@@ -7,7 +7,7 @@
 //! never reads; trials and road closures are session state.
 use crate::{
     World,
-    routes::{PATH_RADIUS, ROAD_RADIUS},
+    routes::PATH_RADIUS,
     spatial::Bounds,
     terrain::{Field, Mover},
 };
@@ -33,8 +33,8 @@ pub(crate) enum Cut<'a> {
 }
 
 impl<'a> Footing<'a> {
-    pub(crate) fn road(line: &'a [DVec2]) -> Self {
-        Self::Line(line, ROAD_RADIUS)
+    pub(crate) fn road(road: &'a crate::Road) -> Self {
+        Self::Line(road, road.radius())
     }
 
     pub(crate) fn path(line: &'a [DVec2]) -> Self {

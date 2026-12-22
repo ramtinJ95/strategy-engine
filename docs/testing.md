@@ -843,8 +843,9 @@ Walls stand on slopes as far as their kit allows. `seating` in
 `assets/barriers.json` says how: `steps` keeps each piece level and carries
 its footing down to the ground, up to `fall` metres; `follows` rakes the
 panels up to `slope`, bending at the middle, and leaves the ground by at most
-`bow`. A gate takes `rise` metres of fall in its road. Any ground road that
-runs straight and square through the opening can pass it, fitted or drawn.
+`bow`. A gate takes `rise` metres of fall in its road. Any ground road up to
+2 m wide that runs straight and square through the opening can pass it,
+fitted or drawn.
 Decks, stairs and retaining walls stay clear of every piece.
 
 The drive controls `lay_wall`, `fit_gate`, `remove_wall` and `gate` make the

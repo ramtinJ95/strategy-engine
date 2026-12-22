@@ -1,8 +1,22 @@
 //! Draw on the displayed ground plane, then submit the same region actions
 //! as the headless client. A draft can outlive a camera jump.
-use super::{Action, GOLD, INK, Rect, Survey, Ui, controls::Stage, egui};
+use super::{
+    Action, GOLD, INK, MUTED, Rect, Survey, Ui,
+    controls::Stage,
+    egui,
+    placement::{plural, purpose},
+};
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, ROTATE, UNDO};
-use crate::{Archetype, ClosureAction, regions::view::SiteTool};
+use crate::{
+    Archetype, ClosureAction,
+    regions::{
+        SiteEdit,
+        view::{LinkChange, SiteTool},
+    },
+};
+
+/// Road widths by name, in metres. Lane is the least a cart needs.
+const WIDTHS: [(&str, f64); 3] = [("Lane", 1.2), ("Road", 2.), ("High road", 3.)];
 
 fn group(role: Archetype) -> &'static str {
     match role {
@@ -31,7 +45,7 @@ impl Survey {
             .lines
             .iter()
             .map(|(id, line)| (id, at.distance(crate::routes::closest(at, line))))
-            .filter(|(_, d)| *d <= crate::routes::ROAD_RADIUS)
+            .filter(|(id, d)| *d <= self.live.roads.lines[*id].width() * 0.5)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id.clone())
     }
@@ -50,8 +64,87 @@ impl Survey {
         }
     }
 
+    /// The widths to choose from: for the road being drawn, or a preview on
+    /// a standing one.
+    pub(super) fn width_choices(&mut self, ui: &mut Ui, id: Option<&str>) {
+        let roads = &self.live.roads;
+        let aimed = roads.width_preview.as_ref().map(|p| p.width);
+        let now = id.map_or(roads.width, |id| aimed.unwrap_or(roads.lines[id].width()));
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            for (name, width) in WIDTHS {
+                if ui
+                    .add(egui::Button::selectable(
+                        now == width,
+                        format!("{name} {width} m"),
+                    ))
+                    .on_hover_text(match name {
+                        "Lane" => "The narrowest a cart can ride",
+                        "Road" => "Fits a gate",
+                        _ => "Too wide for a gate",
+                    })
+                    .clicked()
+                {
+                    pick = Some(width);
+                }
+            }
+        });
+        if let Some(width) = pick {
+            let result = self.live.aim_width(id.map(str::to_owned), width);
+            self.live.error = result.err();
+            ui.ctx().request_repaint();
+        }
+    }
+
     pub(super) fn road_card(&mut self, ui: &mut Ui, id: &str) {
         self.card_title(ui, self.road_name(id));
+        let Some(road) = self.live.roads.lines.get(id) else {
+            return;
+        };
+        if road.foot_only() {
+            ui.colored_label(MUTED, "Steps · On foot only, carts go round");
+        } else if matches!(road, crate::Road::Native { .. }) {
+            let (kind, onto) = match crossing_label(road) {
+                Some(kit) => (kit, "banks"),
+                None => ("Old road", "land"),
+            };
+            let text = format!("{kind} · Fitted to the {onto}, keeps its line and width");
+            ui.colored_label(MUTED, text);
+        } else {
+            self.width_choices(ui, Some(id));
+            if self.live.roads.width_preview.is_some() {
+                let mut apply = false;
+                let mut cancel = false;
+                ui.horizontal(|ui| {
+                    apply = ui.button(APPLY.label("Apply")).clicked();
+                    cancel = ui.button(CANCEL.label("Cancel")).clicked();
+                });
+                if apply {
+                    self.live.error = self.live.confirm().err();
+                } else if cancel {
+                    self.live.clear_feedback();
+                }
+                return;
+            }
+            let pinned = self.live.roads.pinned.contains(id);
+            let (label, help) = if pinned {
+                (
+                    "Unpin · may bend",
+                    "Let it bend round a building placed on it",
+                )
+            } else {
+                (
+                    "Pin · keeps its line",
+                    "Buildings can no longer push it aside",
+                )
+            };
+            if ui.button(label).on_hover_text(help).clicked() {
+                self.control(super::controls::Control::PinRoad {
+                    id: id.into(),
+                    pinned: !pinned,
+                });
+            }
+        }
         let closed = self.live.roads.closed_road.as_deref();
         let reopen = closed == Some(id);
         let label = if reopen {
@@ -140,24 +233,24 @@ impl Survey {
                 ui.close_kind(egui::UiKind::Menu);
             }
         };
-        if Archetype::ALL.len() > 7
-            || ui.available_width() < 280. + 76. * Archetype::ALL.len() as f32
-        {
-            for name in ["Homes", "Production", "Storage"] {
-                let roles = Archetype::ALL.into_iter().filter(|&r| group(r) == name);
-                let button = egui::Button::new(name)
-                    .selected(roles.clone().any(active))
-                    .min_size(egui::vec2(72., 40.));
-                egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-                    for role in roles {
-                        building(ui, role);
-                    }
-                });
-            }
-        } else {
-            for role in Archetype::ALL {
+        // At most seven choices: a use with several buildings opens a menu, one
+        // with a single building is its own button.
+        for name in ["Homes", "Production", "Storage"] {
+            let roles: Vec<_> = (Archetype::ALL.into_iter())
+                .filter(|&r| group(r) == name)
+                .collect();
+            if let [role] = roles[..] {
                 building(ui, role);
+                continue;
             }
+            let button = egui::Button::new(name)
+                .selected(roles.iter().copied().any(active))
+                .min_size(egui::vec2(72., 40.));
+            egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                for role in roles {
+                    building(ui, role);
+                }
+            });
         }
         if let Some(tool) = pick {
             let active = tool == current;
@@ -256,6 +349,30 @@ impl Survey {
                 fit.door,
                 still(&fit.dry)
             )
+        } else if let Some(change) = &roads.last_link {
+            match change {
+                LinkChange::Width { id, width } => {
+                    format!("{} is now {width} m wide", self.road_name(id))
+                }
+                LinkChange::Pinned { id, pinned: true } => {
+                    format!("{} pinned · Keeps its line", self.road_name(id))
+                }
+                LinkChange::Pinned { id, .. } => {
+                    format!("{} unpinned · May bend", self.road_name(id))
+                }
+                LinkChange::Connected {
+                    id,
+                    connected: true,
+                    reaches: n,
+                } => format!(
+                    "{} connected · Reaches {n} building{}",
+                    self.site_name(id),
+                    plural(*n)
+                ),
+                LinkChange::Connected { id, .. } => {
+                    format!("{} disconnected · Building kept", self.site_name(id))
+                }
+            }
         } else if let Some(at) = &roads.last_place {
             format!("{:?} built{}", at.role, still(&at.dry))
         } else if let Some(site) = &roads.last_move {
@@ -364,6 +481,18 @@ impl Survey {
         if let Some(id) = reason.strip_prefix("building would block the approach to ") {
             return format!("Blocks the path to the {}", self.site_name(id));
         }
+        for (prefix, words) in [
+            ("building would cover the end of road ", "Covers the end of"),
+            (
+                "building would cover a junction of road ",
+                "Covers a junction of",
+            ),
+            ("no way round the building for road ", "No room to bend"),
+        ] {
+            if let Some(id) = reason.strip_prefix(prefix) {
+                return format!("{words} {}", self.road_name(id));
+            }
+        }
         if let Some((from, to)) = reason
             .strip_prefix("no road connection from ")
             .and_then(|route| route.split_once(" to "))
@@ -375,6 +504,13 @@ impl Survey {
             );
         }
         match reason {
+            _ if reason.starts_with("gate ") && reason.ends_with("up to 2 m wide") => {
+                "Too wide for the gate · 2\u{a0}m at most"
+            }
+            _ if reason.ends_with("out of its gate") => "The road must stay in its gate",
+            _ if reason.ends_with("is still part of the current trial") => {
+                "Still assigned to a delivery"
+            }
             _ if named.is_some() && reason.contains("too steep") => "Too steep for a road",
             _ if reason.contains("would not meet the bank before the road turns") => {
                 "Bridge needs a longer run · Click farther from the water"
@@ -586,6 +722,56 @@ impl Survey {
                     );
                 }
             }
+            // A road as wide as it is paved, seen from this camera.
+            let paved = |width: f64| width as f32 * rect.width() / camera.span;
+            if let Some(aim) = &roads.width_preview
+                && let Some(line) = roads.lines.get(&aim.id)
+            {
+                let color = if aim.refusal.is_some() {
+                    super::preview::BLOCKED
+                } else if roads.checking {
+                    GOLD
+                } else {
+                    super::preview::CLEAR
+                };
+                let profile = on_ground(line);
+                stroke(
+                    &profile,
+                    egui::Stroke::new(paved(aim.width), color.gamma_multiply(0.55)),
+                );
+                stroke(&profile, egui::Stroke::new(2., color));
+                let text = if let Some(no) = &aim.refusal {
+                    self.blocker(no)
+                } else if roads.checking {
+                    "Checking road…".into()
+                } else {
+                    let now = line.width();
+                    format!(
+                        "From {now} to {} m wide · {} to pave",
+                        aim.width,
+                        APPLY.name()
+                    )
+                };
+                // Beside the shown part of the road, never off screen.
+                let shown = profile.iter().filter_map(|&v| at(v));
+                let near = shown.filter(|p| rect.contains(*p)).min_by(|a, b| {
+                    let d = |p: &egui::Pos2| p.distance_sq(rect.center());
+                    d(a).total_cmp(&d(b))
+                });
+                if let Some(center) = near {
+                    let bounds =
+                        Rect::from_center_size(center, egui::Vec2::splat(paved(aim.width)));
+                    let text = format!("{text}\n{} cancel", CANCEL.name());
+                    super::preview::caption(p, rect, card, bounds, text, color);
+                }
+            }
+            if let Some(preview) = &roads.preview {
+                for line in preview.bent.values() {
+                    let profile = on_ground(line);
+                    stroke(&profile, egui::Stroke::new(5., INK));
+                    stroke(&profile, egui::Stroke::new(3., super::preview::CLEAR));
+                }
+            }
             if let Some(id) = &roads.closed_road {
                 for edge in roads.lines[id].windows(2) {
                     let profile = on_ground(edge);
@@ -624,6 +810,11 @@ impl Survey {
                     };
                     let origin = line.last().and_then(|&start| {
                         let profile = on_ground(&[start, end]);
+                        let width = paved(match aim.crossing {
+                            Some(_) => crate::routes::CART_WIDTH,
+                            None => roads.width,
+                        });
+                        stroke(&profile, egui::Stroke::new(width, INK.gamma_multiply(0.5)));
                         stroke(&profile, egui::Stroke::new(6., INK));
                         stroke(&profile, egui::Stroke::new(3., color));
                         profile.first().copied().and_then(at)
@@ -661,7 +852,10 @@ impl Survey {
                         let text = match &aim.crossing {
                             Some(c) => {
                                 let kit = crate::DeckPlan::label(&c.kit);
-                                format!("{kit} · {:.0}\u{a0}m\n{text}", length(&c.decks))
+                                // The cart road's width, not the chosen one.
+                                let width = crate::routes::CART_WIDTH;
+                                let length = length(&c.decks);
+                                format!("{kit} · {length:.0}\u{a0}m · {width}\u{a0}m wide\n{text}")
                             }
                             None => text,
                         };
@@ -697,7 +891,7 @@ impl Survey {
                 self.blocker(reason)
             } else {
                 let site = preview.plan.as_ref().expect("fitted preview");
-                let role = site.construction.map_or(Archetype::House, |c| c.archetype);
+                let role = site.role();
                 let projection = if site.loading_bay() {
                     "  ·  Canopy reserved"
                 } else if site.watermill() {
@@ -708,20 +902,45 @@ impl Survey {
                 let removed: String = (preview.wings_removed.iter())
                     .map(|side| format!("  ·  {side:?} wing comes off"))
                     .collect();
+                let removed = preview.bent.keys().fold(removed, |text, id| {
+                    format!("{text}  ·  {} bends round it", self.road_name(id))
+                });
+                let changed = match &preview.edit {
+                    SiteEdit::ConnectSite { id, connected } => Some(format!(
+                        "{} {}\n{}",
+                        if *connected { "Connect" } else { "Disconnect" },
+                        self.site_name(id),
+                        match preview.reaches {
+                            _ if !connected => "Path goes · Carriers cannot come".to_owned(),
+                            n => format!("Path to the road · Reaches {n} building{}", plural(n)),
+                        }
+                    )),
+                    SiteEdit::RefitSite(fit) if fit.role.is_some() => {
+                        let was = self.live.role(&fit.id);
+                        was.filter(|was| *was != role)
+                            .map(|was| format!("{was:?} becomes {role:?}\n{}", purpose(role)))
+                    }
+                    _ => None,
+                };
                 let hint = match roads.tool {
                     Some(SiteTool::Place { .. }) => "Click to place",
                     Some(SiteTool::Move { .. }) if p.ctx().input(|i| i.pointer.primary_down()) => {
                         "Release to move"
                     }
                     Some(SiteTool::Move { .. }) => "Click to move",
+                    _ if changed.is_some() => &format!("Click or {} to apply", APPLY.name()),
                     _ => &format!("Click or {} to refit", APPLY.name()),
                 };
-                format!(
-                    "{hint}  ·  Door {:?}\n{role:?}  ·  {} × {} m{projection}{removed}",
-                    site.door.unwrap(),
-                    site.body().size.x,
-                    site.body().size.y
-                )
+                if let Some(changed) = changed {
+                    format!("{changed}{projection}{removed}\n{hint}")
+                } else {
+                    format!(
+                        "{hint}  ·  Door {:?}\n{role:?}  ·  {} × {} m{projection}{removed}",
+                        site.door.unwrap(),
+                        site.body().size.x,
+                        site.body().size.y
+                    )
+                }
             }
         } else if let Some(error) = self.valley.as_ref().and_then(|v| v.error.as_ref()) {
             error.clone()
@@ -739,9 +958,17 @@ impl Survey {
             } else {
                 ""
             };
+            let turns = !matches!(
+                roads.preview.as_ref().map(|p| &p.edit),
+                Some(SiteEdit::ConnectSite { .. })
+            );
             let keys = format!(
-                "{} rotate{repeat} · {} cancel",
-                ROTATE.name(),
+                "{}{} cancel",
+                if turns {
+                    format!("{} rotate{repeat} · ", ROTATE.name())
+                } else {
+                    String::new()
+                },
                 CANCEL.name()
             );
             super::preview::caption(p, rect, card, anchor, format!("{note}\n{keys}"), color);

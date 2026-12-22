@@ -462,6 +462,7 @@ impl Survey {
             return "Doubles back · Go on or turn at the tower".into();
         }
         if reason.contains("wall crosses road")
+            && !reason.contains("too wide for a gate")
             && matches!(
                 self.live.roads.tool,
                 Some(SiteTool::Wall { gates: true, .. })
@@ -499,7 +500,9 @@ pub(super) fn refusal(reason: &str, name: impl Fn(&str) -> String) -> Option<Str
     {
         return Some(format!("Cuts off the {}", name(id)));
     }
-    let words = if has("wall crosses road") {
+    let words = if has("too wide for a gate") {
+        "Too wide for a gate · Repave the road to 2 m first"
+    } else if has("wall crosses road") {
         "Crosses the road · Needs a gate"
     } else if has("gate ") && has(" is on too steep a slope:") {
         "Too steep for a gate · Find a level stretch"

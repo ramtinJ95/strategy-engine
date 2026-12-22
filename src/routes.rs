@@ -27,6 +27,13 @@ pub enum Road {
         #[schemars(with = "Vec<[f64; 2]>")]
         points: Vec<DVec2>,
     },
+    /// A road on level ground with its own paved width in metres. The
+    /// other level roads are 2 m wide.
+    Sized {
+        width: f64,
+        #[schemars(with = "Vec<[f64; 2]>")]
+        points: Vec<DVec2>,
+    },
     /// A ground ribbon fitted to relief, including any retained fill.
     Native {
         native_width: f64,
@@ -49,7 +56,10 @@ impl std::ops::Deref for Road {
 
     fn deref(&self) -> &Self::Target {
         match self {
-            Self::Plain(points) | Self::On { points, .. } | Self::Native { points, .. } => points,
+            Self::Plain(points)
+            | Self::On { points, .. }
+            | Self::Sized { points, .. }
+            | Self::Native { points, .. } => points,
         }
     }
 }
@@ -59,11 +69,43 @@ impl Road {
     pub(crate) fn stretch(&self, part: Vec<DVec2>) -> Self {
         let mut road = self.clone();
         match &mut road {
-            Self::Plain(points) | Self::On { points, .. } | Self::Native { points, .. } => {
+            Self::Plain(points)
+            | Self::On { points, .. }
+            | Self::Sized { points, .. }
+            | Self::Native { points, .. } => {
                 *points = part;
             }
         }
         road
+    }
+
+    /// Paved widths a level road can have: as narrow as a cart still rides.
+    pub(crate) const WIDTHS: std::ops::RangeInclusive<f64> = CART_WIDTH..=4.;
+
+    /// A road on level ground, as wide as asked.
+    pub(crate) fn level_ground(points: Vec<DVec2>, width: f64) -> Self {
+        if width == 2. * ROAD_RADIUS {
+            Self::Plain(points)
+        } else {
+            Self::Sized { width, points }
+        }
+    }
+
+    /// Half the ground kept clear along the centre line. A native ribbon
+    /// reserves the common road's, whatever its paint.
+    pub(crate) fn radius(&self) -> f64 {
+        match self {
+            Self::Sized { width, .. } => width * 0.5,
+            _ => ROAD_RADIUS,
+        }
+    }
+
+    /// The paved width.
+    pub fn width(&self) -> f64 {
+        match self {
+            Self::Native { native_width, .. } => *native_width,
+            _ => 2. * self.radius(),
+        }
     }
 
     pub(crate) fn decked(&self) -> bool {
@@ -88,7 +130,7 @@ impl Road {
 
     pub fn level(&self) -> &str {
         match self {
-            Self::Plain(_) | Self::Native { .. } => GROUND,
+            Self::Plain(_) | Self::Sized { .. } | Self::Native { .. } => GROUND,
             Self::On { level, .. } => level,
         }
     }
@@ -587,7 +629,16 @@ impl crate::Relief {
     }
 
     pub(crate) fn blocks_road(self, points: &[DVec2], bench: Option<crate::Bench>) -> bool {
-        let bounds = self.ungraded(bench, ROAD_RADIUS);
+        self.blocks_strip(points, bench, ROAD_RADIUS)
+    }
+
+    pub(crate) fn blocks_strip(
+        self,
+        points: &[DVec2],
+        bench: Option<crate::Bench>,
+        radius: f64,
+    ) -> bool {
+        let bounds = self.ungraded(bench, radius);
         points
             .windows(2)
             .any(|p| bounds.iter().any(|b| b.cuts(p[0], p[1])))
@@ -604,8 +655,8 @@ impl crate::Relief {
 }
 
 impl crate::terrain::Field {
-    pub(crate) fn blocks_road(&self, points: &[DVec2]) -> bool {
-        self.plan.blocks_road(points, self.bench)
+    pub(crate) fn blocks_road(&self, points: &[DVec2], radius: f64) -> bool {
+        self.plan.blocks_strip(points, self.bench, radius)
     }
 
     pub(crate) fn conflicts(&self, site: &Site) -> bool {
@@ -1484,6 +1535,19 @@ fn projections(from: DVec2, roads: &[&[DVec2]]) -> impl Iterator<Item = Link> {
         .iter()
         .flat_map(|r| r.windows(2))
         .map(move |pair| project(from, pair))
+}
+
+/// The shortest line between two points round every obstacle, with this
+/// clearance and `extra` room at the turns.
+pub(crate) fn detour(
+    world: &World,
+    clearance: f64,
+    extra: f64,
+    from: DVec2,
+    to: DVec2,
+) -> Option<Vec<DVec2>> {
+    let graph = Visibility::new(world, clearance, extra, GROUND);
+    graph.router(&[&[to, to]])(from).map(|(_, line)| line)
 }
 
 pub(crate) fn closest(from: DVec2, road: &[DVec2]) -> DVec2 {

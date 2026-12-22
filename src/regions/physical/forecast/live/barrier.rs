@@ -289,7 +289,7 @@ impl Map<'_> {
             Some(b) if b.step_within(12., site.center) => b.retained(|p| self.height(p))?,
             _ => Vec::new(),
         };
-        stands_clear(id, site, &walls, &self.decks())?;
+        stands_clear(id, site, &walls, self.decks())?;
         if (&mut *self).wet(site.center, site.center, site.size)? {
             return Err(format!("{id} would enter the river"));
         }
