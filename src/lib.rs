@@ -5,6 +5,7 @@ mod candidate;
 mod closure;
 #[cfg(feature = "luau-dispatch")]
 mod dispatch;
+mod dressing;
 mod environment;
 mod fingerprint;
 mod generate;
@@ -51,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
     Bank, Bench, CalmReach, Crossing, Fill, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
-    SpanOrientation, Spillway, Support, Terrace, Water,
+    SpanOrientation, Spillway, Support, Terrace, Water, WaterInput,
 };
 use traffic::{Flow, Traffic};
 

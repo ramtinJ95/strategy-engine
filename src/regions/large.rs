@@ -354,7 +354,7 @@ fn inundated_seam_matches_resident_and_reopened_lake() {
     let h = recipe.hydrology.as_mut().unwrap();
     h.spillway.at = [24, -8];
     h.spillway.release_lps = 8000;
-    h.runoff_mm_day = 0;
+    h.water = crate::WaterInput::Runoff(0);
     let resident = recipe.build().unwrap().relief.unwrap();
     let land = prepare(recipe).unwrap();
     let river = land.river.as_ref().unwrap();

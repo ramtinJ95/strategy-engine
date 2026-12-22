@@ -1640,7 +1640,8 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
-    assert_eq!(wide.uploaded, 315_704);
+    // Includes 45_952 of yard props on the town's ribbon page.
+    assert_eq!(wide.uploaded, 361_656);
     // At 916 px, both fir pages (81 trees) use short lists.
     let coarse = wide.uploaded - 81 * 14;
     assert_eq!(wide.camera, coarse - 22_752);
@@ -1782,7 +1783,10 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 let reopened = &plan.session.world;
                 let relief = reopened.relief.as_ref().unwrap().plan;
                 assert_eq!((relief.seed, relief.peak), (111, 13.));
-                assert_eq!(reopened.hydrology.unwrap().runoff_mm_day, 25);
+                assert_eq!(
+                    reopened.hydrology.unwrap().water,
+                    crate::WaterInput::Runoff(25)
+                );
                 assert_eq!(reopened.hydrology, world.hydrology);
                 assert_eq!(reopened.cover_ids().count(), 240 + 64);
                 assert_eq!(release, 1600);

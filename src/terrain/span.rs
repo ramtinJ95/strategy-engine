@@ -451,6 +451,13 @@ impl Span {
         ]
     }
 
+    /// The ground it builds solid: both shoulders, jambs included. The
+    /// passage between the jambs stays open.
+    pub(crate) fn shoulders(self) -> [Bounds; 2] {
+        let [first, last, _] = self.slabs_over(self.extent());
+        [first, last].map(|s| s.footprint())
+    }
+
     pub(crate) fn footprint(self) -> impl Iterator<Item = Bounds> {
         std::iter::once(self.bounds()).chain(self.flight().map(|f| f.bounds(0.)))
     }

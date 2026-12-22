@@ -29,7 +29,7 @@ impl Rigid {
 
 /// Refuse a vehicle whose bed cannot hold a load. Return the farthest any
 /// of its vertices can reach from the puller, and the farthest on the ground.
-pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<(f32, f64), String> {
+pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<(f32, f64, f64), String> {
     let vertices = built(name, vehicle)?;
     let far = vertices.iter().map(distance).fold(0., f32::max);
     let grip = glam::Vec2::new(0., vehicle.hitch as f32);
@@ -38,7 +38,10 @@ pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<(f32, f64
         .fold(0., f32::max);
     // The axle is a hitch from the puller's centre, half a body above ground.
     let reach = vehicle.hitch as f32 + crate::traffic::BODY.y as f32 * 0.5 + far;
-    Ok((reach, f64::from(ground)))
+    let across = (vertices.iter())
+        .map(|v| v.vertex.position[0].abs())
+        .fold(0., f32::max);
+    Ok((reach, f64::from(ground), f64::from(across)))
 }
 
 // The body with every load it can carry.

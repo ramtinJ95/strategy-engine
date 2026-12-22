@@ -42,7 +42,7 @@ fn painted(surface: &str, [r, g, b]: [u8; 3]) -> Paint {
 }
 
 impl Finish {
-    fn paint(self) -> Paint {
+    pub(crate) fn paint(self) -> Paint {
         match self {
             Self::Lime => painted("plaster", [238, 210, 164]),
             Self::Ochre => painted("plaster", [230, 187, 131]),
