@@ -875,7 +875,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
                 at: [88, 20],
                 release_lps: 1450,
             },
-            runoff_mm_day: 20,
+            water: crate::WaterInput::Runoff(20),
         }),
         ..Recipe::default()
     }

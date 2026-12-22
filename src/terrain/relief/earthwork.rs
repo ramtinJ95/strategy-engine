@@ -270,6 +270,12 @@ impl Work<'_> {
     }
 }
 
+fn bounds(points: &[DVec2]) -> (DVec2, DVec2) {
+    let lo = points.iter().copied().reduce(DVec2::min).unwrap();
+    let hi = points.iter().copied().reduce(DVec2::max).unwrap();
+    (lo, hi)
+}
+
 impl Field {
     /// Cut every road bed and rotor race into the current land and water.
     /// Callers pass freshly derived ground; beds never read an earlier
@@ -280,6 +286,7 @@ impl Field {
         sites: &BTreeMap<String, crate::PlacedSite>,
     ) -> Result<(), String> {
         let mut beds = Vec::new();
+        let edge = f64::from(self.plan.half()) - 1.;
         for (id, road) in roads {
             if let Road::Native {
                 native_width,
@@ -288,9 +295,14 @@ impl Field {
                 ..
             } = road
             {
-                let bed = limits
-                    .design(self, points, *native_width)
-                    .map_err(|e| format!("road {id}: earthwork {e}"))?;
+                let fail = |e: String| format!("road {id}: earthwork {e}");
+                // The level bed must lie on the map before anything walks it.
+                let half = DVec2::splat(limits.level(*native_width));
+                let (lo, hi) = bounds(points);
+                if (lo - half).min_element() < -edge || (hi + half).max_element() > edge {
+                    return Err(fail("would reach the map edge".into()));
+                }
+                let bed = limits.design(self, points, *native_width).map_err(fail)?;
                 beds.push((Work::Road(id), bed));
             }
         }
@@ -322,6 +334,13 @@ impl Field {
                 .map(|&s| channel.surface_at(s) - channel.depth)
                 .collect();
             let work = Work::Race { site, channel };
+            // A race's level bed lies on the map like a road's, checked the
+            // same way before anything walks it.
+            let (lo, hi) = bounds(&channel.path);
+            let half = width * 0.5;
+            if (lo - half).min_element() < -edge || (hi + half).max_element() > edge {
+                return Err(format!("{} would reach the map edge", work.name()));
+            }
             beds.push((work, Bed::level(&channel.path, width, limits, heights)));
         }
         if beds.is_empty() {
@@ -334,16 +353,14 @@ impl Field {
         // never share a vertex, so neither names nor order change the result.
         let mut claimed = BTreeMap::new();
         let mut formations = Vec::new();
-        let edge = f64::from(self.plan.half()) - 1.;
         for (work, bed) in &beds {
             let fail = |e: String| format!("{} {e}", work.name());
             let race = matches!(work, Work::Race { .. });
             // Start from every vertex of the level bed and follow each face
             // outward, vertex by vertex, until it meets the ground. No scan
             // window ends a face early, and no limit decides where it runs.
-            let half = DVec2::splat(bed.half);
-            let lo = bed.points.iter().copied().reduce(DVec2::min).unwrap() - half;
-            let hi = bed.points.iter().copied().reduce(DVec2::max).unwrap() + half;
+            let (lo, hi) = bounds(bed.points);
+            let (lo, hi) = (lo - bed.half, hi + bed.half);
             let mut queue: VecDeque<[i32; 2]> = (lo.y.ceil() as i32..=hi.y.floor() as i32)
                 .flat_map(|z| (lo.x.ceil() as i32..=hi.x.floor() as i32).map(move |x| [x, z]))
                 .filter(|&[x, z]| bed.formation(DVec2::new(x.into(), z.into())).is_some())

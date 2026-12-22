@@ -292,7 +292,7 @@ impl Relief {
     }
 
     pub(crate) fn drainage(self, height: impl Fn(DVec2) -> f32) -> Drainage {
-        Drainage::solve(self.half(), i32::from(self.half_pass), |p| {
+        Drainage::solve(self.half(), i32::from(self.half_pass), self.age, |p| {
             // Reserve room for the bank and bends along the level pass.
             (p.x.abs() >= f64::from(self.half_pass) + MARGIN + 2.).then(|| height(p))
         })
