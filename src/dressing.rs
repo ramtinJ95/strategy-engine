@@ -63,8 +63,9 @@ pub(crate) struct Clearance<'a> {
 
 impl<'a> Clearance<'a> {
     /// A road's painted ribbon. Where its kind takes a vehicle, also that
-    /// vehicle's width, run on straight past both ends by its hitch: the
-    /// vehicle is hitched there, straight behind its puller.
+    /// vehicle's width along every segment, run on straight past both of
+    /// its ends by the vehicle's ground reach: a trip may join the road at
+    /// any vertex, with the vehicle hitched straight behind its puller.
     pub(crate) fn road(&mut self, road: &'a Road) {
         let (radius, kind) = match *road {
             Road::Native {
@@ -81,13 +82,13 @@ impl<'a> Clearance<'a> {
             self.ribbons.push((Cow::Borrowed(line), radius));
             return;
         };
-        let run = |end: DVec2, inner: DVec2| end + (end - inner).normalize() * vehicle.hitch;
-        let n = line.len();
-        let line = std::iter::once(run(line[0], line[1]))
-            .chain(line.iter().copied())
-            .chain(std::iter::once(run(line[n - 1], line[n - 2])));
-        let radius = radius.max(vehicle.half_width);
-        self.ribbons.push((Cow::Owned(line.collect()), radius));
+        self.ribbons.push((Cow::Borrowed(line), radius));
+        let width = radius.max(vehicle.half_width);
+        for pair in line.windows(2) {
+            let run = (pair[1] - pair[0]).normalize_or_zero() * vehicle.radius;
+            let reach = vec![pair[0] - run, pair[1] + run];
+            self.ribbons.push((Cow::Owned(reach), width));
+        }
     }
 
     pub(crate) fn path(&mut self, path: &'a [DVec2]) {
@@ -100,12 +101,26 @@ impl<'a> Clearance<'a> {
         self.reserved.push(swing(line));
     }
 
-    /// A span's ground street, painted under it, and the solid ground it
-    /// builds: both shoulders and the flight.
+    /// A span's ground street, painted under it, its shoulders and stairs.
     pub(crate) fn span(&mut self, span: crate::Span, links: &'a crate::Crossing) {
         self.ribbons
             .push((Cow::Borrowed(&links.ground[..]), ROAD_RADIUS));
-        self.reserved.extend(span.solid());
+        self.reserved.extend(span.shoulders());
+        if let Some(flight) = span.flight() {
+            self.flight(flight);
+        }
+    }
+
+    /// A flight's treads and the street painted from each end to its
+    /// landing disc.
+    pub(crate) fn flight(&mut self, flight: crate::terrain::Flight) {
+        self.reserved.push(flight.bounds(0.));
+        let [top, bottom] = flight.landings();
+        for (landing, end) in [(top, flight.edge_z), (bottom, flight.toe())] {
+            let end = DVec2::new(flight.stair_x, end);
+            self.ribbons
+                .push((Cow::Owned(vec![landing, end]), ROAD_RADIUS));
+        }
     }
 
     pub(crate) fn site(&mut self, id: &'a str, site: &Site) {
@@ -279,6 +294,9 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
     for (id, links) in &scene.crossings {
         clear.span(world.spans[*id], links);
     }
+    if let Some(terrace) = world.terrace {
+        clear.flight(terrace.flight());
+    }
     for (id, site) in &world.sites {
         clear.site(id, site);
     }
@@ -371,20 +389,28 @@ mod tests {
     }
 
     // Every prop clears every apron, ribbon (exact segment distance), span
-    // street, shoulder and flight, and site.
+    // street, shoulder, flight and painted landing, and site.
     fn clear_yards(world: &crate::World) -> Vec<Placed> {
         let scene = world.snapshot();
         let props = resident(&scene);
-        let ribbons = scene.roads().map(|r| (&r[..], ROAD_RADIUS));
+        let ribbons = scene.roads().map(|r| (r.to_vec(), ROAD_RADIUS));
         let paths = scene.paths.values().flatten();
         let streets = scene
             .crossings
             .values()
-            .map(|c| (&c.ground[..], ROAD_RADIUS));
-        let ribbons: Vec<_> = (ribbons.chain(streets))
-            .chain(paths.map(|p| (&p[..], PATH_RADIUS)))
+            .map(|c| (c.ground.to_vec(), ROAD_RADIUS));
+        let mut ribbons: Vec<_> = (ribbons.chain(streets))
+            .chain(paths.map(|p| (p.to_vec(), PATH_RADIUS)))
             .collect();
-        let solid: Vec<_> = world.spans.values().flat_map(|s| s.solid()).collect();
+        let mut solid: Vec<_> = world.spans.values().flat_map(|s| s.shoulders()).collect();
+        let flights = world.spans.values().filter_map(|s| s.flight());
+        for f in flights.chain(world.terrace.map(crate::Terrace::flight)) {
+            solid.push(f.bounds(0.));
+            let [top, bottom] = f.landings();
+            for (landing, end) in [(top, f.edge_z), (bottom, f.toe())] {
+                ribbons.push((vec![landing, DVec2::new(f.stair_x, end)], ROAD_RADIUS));
+            }
+        }
         for p in &props {
             let rect = footprint(p);
             for site in world.sites.values() {
@@ -423,20 +449,28 @@ mod tests {
             r#"{{"op":"map","plan":{{"spans":{{"pass":{span}}},"sites":{{"low":{house}}}}}}}"#
         );
         assert!(!clear_yards(&run(&map).world).is_empty());
-        // A cart is hitched straight behind its puller where its road ends:
-        // its width runs on past the end, beyond the painted ribbon.
+        // So does one beside the landing painted at the foot of its stairs.
+        let span = r#"{"center":[0,0],"size":[48,20],"height":7,"clear_height":6,"opening_width":24,"stair_x":16}"#;
+        let house = r#"{"center":[17.32,34.6],"size":[6,6],"door":"north","asset_seed":1,"disconnected":true}"#;
+        let map = format!(
+            r#"{{"op":"map","plan":{{"spans":{{"pass":{span}}},"sites":{{"low":{house}}}}}}}"#
+        );
+        assert!(!clear_yards(&run(&map).world).is_empty());
+        // A cart may join a bending cart road at its corner, hitched straight
+        // behind its puller: its shafts reach back past the corner, beyond
+        // the painted ribbon.
         let (_, cart) = VEHICLES.on(Ribbon::Cart).unwrap();
         let road = Road::Native {
             native_width: 1.,
             cart: true,
-            points: vec![DVec2::ZERO, DVec2::new(8., 0.)],
+            points: vec![DVec2::new(0., -8.), DVec2::ZERO, DVec2::new(8., 0.)],
         };
         let mut clear = Clearance::default();
         clear.road(&road);
-        let wheel = DVec2::new(-cart.hitch, cart.half_width - 0.05);
+        let shafts = DVec2::new(0.05 - cart.radius, cart.half_width - 0.1);
         let rect = Bounds {
-            min: wheel,
-            max: wheel + 0.1,
+            min: shafts,
+            max: shafts + 0.05,
         };
         assert!(!clear.clears("", rect));
         // The renderer keys yards without door angles: a plain hut's leaf
