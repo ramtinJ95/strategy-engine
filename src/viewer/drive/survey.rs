@@ -1403,6 +1403,14 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
         if f.view.png_base64.is_some() {
             let heatmap = serde_json::to_value(&f.view.heatmap).unwrap();
             shots.push((valley, f.traffic.map(|t| t.tick), heatmap));
+            if shots.len() == 3 {
+                let super::Mode::Survey(s) = &driver.viewer.mode else {
+                    unreachable!()
+                };
+                // On the dry pass there is no water to drive the mill.
+                let mill = s.live.cache.loaded_site("plot2").unwrap();
+                assert_eq!(mill.construction.unwrap().archetype, crate::Archetype::Mill);
+            }
         }
     }
     let refused = refused.expect("a refused valley edit");

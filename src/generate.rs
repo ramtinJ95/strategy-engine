@@ -729,7 +729,18 @@ impl Recipe {
                 (Some(_), _) => crate::kit::kit()?.roll(&mut plot, Archetype::House, seed),
                 _ => plot.vary_building(seed)?,
             }
-            session.world.place(format!("plot{}", i + 1), plot)?;
+            let id = format!("plot{}", i + 1);
+            let world = &mut session.world;
+            world.place(id.clone(), plot)?;
+            // Placement cuts the race and seats the wheel. If neither
+            // that race nor the river turns it, keep the same workshop
+            // on this plot but remove the water drive and its earthwork.
+            let built = &world.sites[&id];
+            if built.stalled(|p| Some(world.water(p))) {
+                let mut mill = built.plan.clone();
+                crate::kit::kit()?.roll(&mut mill, Archetype::Mill, seed);
+                world.place(id, mill)?;
+            }
         }
         for (i, wall) in self.walls.iter().enumerate() {
             let place = |[x, z]: [i32; 2]| street.at(x, z).to_array();
