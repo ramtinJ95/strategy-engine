@@ -49,6 +49,7 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"H"}
+{"op":"key","key":"L"}
 {"op":"pointer","at":[580,370],"action":"click"}
 {"op":"capture"}
 {"op":"key","key":"Escape"}

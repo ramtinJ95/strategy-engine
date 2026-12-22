@@ -286,6 +286,7 @@ impl Survey {
     ) -> bool {
         let debug = profiler.enabled();
         hud::style(ui);
+        self.navigation.wheel.begin(ui.ctx());
         self.panel = None;
         self.brush = None;
         self.hud.panels.clear();
@@ -298,6 +299,8 @@ impl Survey {
         if keys && ui.input(|i| HOME.hit(i)) {
             self.control(Control::Home {});
         }
+        // With nothing on screen only the camera and clock keys act. Every
+        // other key is read below here, or not at all.
         if self.hud.hidden {
             if keys && !self.busy() && !self.live.committing() {
                 self.playback.clock_keys(ui, &mut self.live, recording);
@@ -305,6 +308,7 @@ impl Survey {
             return false;
         }
         if first {
+            crate::viewer::controls::keys(ui, self);
             if ui.input(|i| CLOCK.hit(i)) {
                 self.toggle(Drawer::Clock);
             }

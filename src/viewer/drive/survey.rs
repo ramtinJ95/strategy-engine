@@ -134,6 +134,8 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
             views.push((f.view.camera.unwrap(), f.view.drawer));
             hidden.push((f.view.interface_hidden, f.view.selected == Some("plot1")));
         }
+        // L lifts no roof while nothing on screen would show it.
+        assert!(!f.view.interface_hidden || f.view.cutaway.is_none());
     }
     let [
         start,

@@ -1169,7 +1169,8 @@ impl Viewer {
             ui.ctx().set_zoom_factor(zoom);
         }
         self.recording.lap(|p| &mut p.ui_ns);
-        let start = self.profiler.begin(ui).then(Instant::now);
+        let shown = !matches!(&self.mode, Mode::Survey(s) if s.interface_hidden());
+        let start = self.profiler.begin(ui, shown).then(Instant::now);
         // Consume due simulation ticks on pass 0 before the time panel reads
         // the minute, so its label and the light describe the same frame.
         // A sizing pass must not reset the frame's accumulated step time.
@@ -1206,7 +1207,10 @@ impl Viewer {
             if matches!(self.mode, Mode::Edit(_)) && ui.input(|i| hud::VIEW.hit(i)) {
                 self.graphics_panel = !self.graphics_panel;
             }
-            controls::keys(ui, self.mode.stage());
+            // The live valley reads its own, as it can hide its controls.
+            if matches!(self.mode, Mode::Edit(_)) {
+                controls::keys(ui, self.mode.stage());
+            }
         }
         if let Mode::Survey(s) = &mut self.mode {
             if s.strips(

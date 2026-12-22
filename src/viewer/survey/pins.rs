@@ -86,7 +86,7 @@ impl Survey {
             let pin = ui.interact(rect, ui.scope_id().with(&action), egui::Sense::click());
             pin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &action));
             if enabled && pin.clicked() {
-                self.navigation.drop_wheel();
+                self.navigation.wheel.drop();
                 self.control(control);
                 ui.ctx().request_repaint();
             }

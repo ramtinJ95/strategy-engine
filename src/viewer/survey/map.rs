@@ -4,7 +4,7 @@
 use super::{INK, Rect, Survey, Ui, controls::Stage, egui};
 use crate::{
     traffic::{State, TrafficStatus},
-    viewer::hud::SMALL,
+    viewer::{hud::SMALL, navigation::Over},
 };
 use egui::Color32;
 use glam::{DVec2, Vec2};
@@ -239,15 +239,12 @@ impl Survey {
 
     /// Wheel over the map zooms it at the pointer, a drag moves it.
     pub(super) fn move_map(&mut self, response: &egui::Response) {
+        let factor = self.navigation.wheel.zoom(Over::Map, response);
         let map = response.rect;
         let (at, side) = self.window();
         let drag = response.drag_delta() * (side / map.width());
         let mut next = (at - Vec2::new(drag.x, drag.y), side);
         if let Some(pointer) = response.hover_pos() {
-            let ctx = &response.ctx;
-            let factor = ctx.input(|i| (-i.smooth_scroll_delta().y * 0.003).exp() / i.zoom_delta());
-            // The panel's own scroll must not take it too.
-            ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             let land = self.live.cache.side() as f32;
             let wide = (side * factor).clamp(48., land);
             let off = (pointer - map.center()) / map.width() * (side - wide);
