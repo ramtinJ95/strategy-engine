@@ -312,3 +312,37 @@ impl Site {
         Ok(())
     }
 }
+
+#[test]
+fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
+    for kit in crate::barrier::kit_names() {
+        let arms = [[-20, 0], [0, 0], [20, 0]];
+        let pieces = crate::wall::lay(kit, None, "w", &arms, &[[10, 0]]).unwrap();
+        for (id, site) in pieces {
+            let across = [-9., 9.].map(|z| DVec2::new(site.center.x, z));
+            let bars = |s: &Site| s.obstructs(&across, 1.);
+            assert!(bars(&site), "{kit} {id}");
+            for part in site.standing_parts() {
+                let mut hit = site.clone();
+                let dropped = hit.break_part(part).unwrap();
+                hit.validate_damage().unwrap();
+                match (site.piece().unwrap(), part) {
+                    // The arch needs both of its sides; the far side stands.
+                    (Piece::Opening, "jamb_a" | "post_a") => {
+                        assert!(dropped.contains(&"leaf_a".into()) && !hit.can_close());
+                        let up = hit.standing_parts();
+                        assert!(up.contains(&"leaf_b") && !up.contains(&"vault"));
+                        assert!(!bars(&hit), "{kit} {id} {part}");
+                    }
+                    (Piece::Opening, _) => assert!(!bars(&hit), "{kit} {id} {part}"),
+                    // A breached panel is a way through, a fallen tower a heap.
+                    // So is a timber tower without its stakes, between its posts.
+                    (Piece::Panel, "wall") | (_, "stakes") => {
+                        assert!(!dropped.is_empty() && !bars(&hit), "{kit} {id}");
+                    }
+                    _ => assert!(bars(&hit), "{kit} {id} {part}"),
+                }
+            }
+        }
+    }
+}

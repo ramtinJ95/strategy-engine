@@ -591,6 +591,12 @@ pub(super) fn refusal(reason: &str, name: impl Fn(&str) -> String) -> Option<Str
         "This wall has gaps · Remove it and draw it again"
     } else if has(" before taking it down") {
         "Reopen the gate first"
+    } else if has("off their hinges") {
+        "Off its hinges · This gate no longer closes"
+    } else if has("wait for carrier ") && has(" to pass") {
+        "Carrier in the way · Try again soon"
+    } else if has("cannot edit ") && has("no road connection from ") {
+        "Would cut off a delivery"
     } else {
         return None;
     };

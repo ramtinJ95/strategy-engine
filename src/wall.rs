@@ -1014,7 +1014,7 @@ fn the_palisade_kit_lays_closes_and_fits_from_its_own_data() {
     run(&mut terrace, close).unwrap();
     // Closed leaves fill the 2.8 m between the gate posts, not the 2.5 m
     // of the stone arch: blocking follows the kit.
-    let leaves = terrace.world.sites["watch-gate1"].closed_leaves().unwrap();
+    let leaves = terrace.world.sites["watch-gate1"].shut_ground()[0];
     assert!((2.5..2.8).contains(&(leaves.max.x - leaves.min.x)));
     let fit = Command::FitOpening {
         wall: "watch".into(),
@@ -1067,6 +1067,7 @@ fn the_palisade_kit_lays_closes_and_fits_from_its_own_data() {
 
 #[test]
 fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
+    let fall = r#"{ "falls": "bits" }"#;
     let kit = |panel: &str, tower: f64, opening: &str| {
         format!(
             r#"{{"test": {{
@@ -1074,17 +1075,21 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
                   "cap": [1,1,1,"stone"], "timber": [1,1,1,"timber"], "roof": [1,1,1,"tile"],
                   "leaf": [1,1,1,"oak"], "leaf_shade": [1,1,1,"oak"] }},
                 "panel": {panel},
-                "tower": {{ "size": {tower}, "top": "roofed", "form": {{ "frame": {{ "post": 0.4, "deck": 3, "eave": 2, "roof": 1, "breastwork": [] }} }} }},
+                "tower": {{ "size": {tower}, "top": "roofed", "form": {{ "frame": {{ "post": 0.4, "deck": 3, "eave": 2, "roof": 1, "breastwork": [] }} }},
+                  "parts": {{ "frame": {fall}, "breastwork": {{ "on": ["frame"], "falls": "bits" }}, "roof": {{ "on": ["frame"], "falls": "bits" }} }} }},
                 "opening": {opening},
+                "rubble": {{ "bits": {{ "chunk": [0.5, 0.2, 0.2], "bulk": 1, "most": 9, "height": 0.2, "way": 9, "spread": 0 }} }},
                 "section": []
             }}}}"#
         )
     };
-    let panel = r#"{ "thickness": 1.2, "length": [2, 5] }"#;
+    let panel = r#"{ "thickness": 1.2, "length": [2, 5], "parts": {} }"#;
     let frame = |width: f64, depth: f64, post: f64, walk: f64| {
         format!(
             r#"{{ "width": {width}, "depth": {depth}, "form": {{ "frame": {{ "post": {post}, "height": 4, "walk": {walk},
-                "top": [{{ "course": {{ "y": 0, "height": 0.24, "depth": 1.4, "paint": "timber" }} }}] }} }} }}"#
+                "top": [{{ "course": {{ "y": 0, "height": 0.24, "depth": 1.4, "paint": "timber" }} }}] }} }},
+                "parts": {{ "post_a": {fall}, "post_b": {fall}, "walk": {{ "on": ["post_a", "post_b"], "needs": 2, "falls": "bits" }},
+                  "hinge_a": {fall}, "hinge_b": {fall}, "leaf_a": {fall}, "leaf_b": {{ "on": ["hinge_b"], "falls": "bits" }} }} }}"#
         )
     };
     let gate = frame(3.5, 3., 0.35, 3.);
@@ -1094,19 +1099,19 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
     for (panel, tower, opening) in [
         // Thinner than any site may be.
         (
-            r#"{ "thickness": 0.8, "length": [2, 5] }"#,
+            r#"{ "thickness": 0.8, "length": [2, 5], "parts": {} }"#,
             5.,
             gate.clone(),
         ),
         // A 5.5 m span fits neither one panel nor two.
         (
-            r#"{ "thickness": 1.2, "length": [3, 5] }"#,
+            r#"{ "thickness": 1.2, "length": [3, 5], "parts": {} }"#,
             5.,
             gate.clone(),
         ),
         // A 5.5 m panel is longer than a streamed region reads back.
         (
-            r#"{ "thickness": 1.2, "length": [3, 6] }"#,
+            r#"{ "thickness": 1.2, "length": [3, 6], "parts": {} }"#,
             5.,
             gate.clone(),
         ),
@@ -1114,7 +1119,7 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
         (panel, 8., gate.clone()),
         // A tower thinner than its panels lets the arms cross at the corner.
         (
-            r#"{ "thickness": 1.8, "length": [2, 5] }"#,
+            r#"{ "thickness": 1.8, "length": [2, 5], "parts": {} }"#,
             1.5,
             gate.clone(),
         ),
@@ -1131,6 +1136,8 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
         // At 2.14 m the beam clears it at the origin by a rounding, which
         // moving the gate onto a terrace shelf can take back.
         (panel, 5., frame(3.5, 3., 0.35, 2.14)),
+        // A leaf hangs on a part the kit does not have.
+        (panel, 5., gate.replace(r#"["hinge_b"]"#, r#"["hinge_c"]"#)),
     ] {
         assert!(
             load(panel, tower, &opening).is_err(),

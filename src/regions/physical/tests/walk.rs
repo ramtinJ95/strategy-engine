@@ -107,7 +107,9 @@ fn exact_seams_and_fractional_positions_survive_churn() {
         // A wing slot adds 16 bytes per model; 64821 + 16 × 12 = 65013.
         // Room for three wings adds 32 more; 65013 + 32 × 12 = 65397.
         // Each lattice keeps an 8-byte stamp; 65397 + 8 × 2 = 65413.
-        (6, 2, 65_413, 55)
+        // Broken parts add 24 bytes per site and a part's name 16 per section;
+        // 65413 + 24 × 12 + 16 × 20 = 66021.
+        (6, 2, 66_021, 55)
     );
     assert_eq!(
         send(&mut s, &mut r, json!({"op":"step","ticks":48}))
@@ -265,7 +267,8 @@ fn view_traces_do_not_notice_a_walk_or_change_its_ticks() {
                         // A wing slot adds 16 bytes per model; 66832 + 16 × 15 = 67072.
                         // Room for three wings: + 32 × 15 = 67552.
                         // Each lattice keeps an 8-byte stamp; 67552 + 8 × 2 = 67568.
-                        (2, 32, 67_568, 619)
+                        // Broken parts and part names: + 24 × 15 + 16 × 20 = 68248.
+                        (2, 32, 68_248, 619)
                     );
                 }
             }

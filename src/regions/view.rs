@@ -505,6 +505,7 @@ impl Live {
                     refusal: None,
                     doors: Vec::new(),
                     roads: Vec::new(),
+                    dropped: Vec::new(),
                 },
                 pieces,
             });

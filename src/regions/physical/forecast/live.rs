@@ -772,6 +772,9 @@ pub(in crate::regions) fn prepare(
         };
         let pieces = edit.pieces().unwrap_or_default();
         let (mut doors, roads) = stage.map(&mut *sim, &*store).cut_off(&pieces);
+        let dropped = (planned.as_ref().ok())
+            .and_then(|plan| Some(plan.broken.as_ref()?.dropped.clone()))
+            .unwrap_or_default();
         let fit = planned
             .and_then(|plan| plots::preview(&stage, &plan, prepared, sim, store, &mut doors));
         return Ok(Update::WallPreview(Box::new(WallPreview {
@@ -779,6 +782,7 @@ pub(in crate::regions) fn prepare(
             refusal: fit.err(),
             doors,
             roads,
+            dropped,
         })));
     }
     let inverse = Undo::capture(&action, nav, store, revision);

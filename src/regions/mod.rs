@@ -374,6 +374,8 @@ pub struct WallPreview {
     pub doors: Vec<DoorPath>,
     /// Roads the line would cut without a gate.
     pub roads: Vec<String>,
+    /// The parts that would come down with a broken one.
+    pub dropped: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

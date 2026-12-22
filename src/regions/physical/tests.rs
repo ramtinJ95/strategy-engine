@@ -355,7 +355,9 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
         // A wing slot adds 16 bytes per model; 66832 + 16 × 15 = 67072.
         // Room for three wings adds 32 more; 67072 + 32 × 15 = 67552.
         // Each lattice keeps an 8-byte stamp; 67552 + 8 × 2 = 67568.
-        (2, 32, 67_568)
+        // Broken parts add 24 bytes per site and a part's name 16 per section;
+        // 67568 + 24 × 15 + 16 × 20 = 68248.
+        (2, 32, 68_248)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -1051,7 +1053,9 @@ fn revisits_pin_cache_and_work() {
         // A wing slot adds 16 bytes per model; 65158 + 16 × 10 = 65318.
         // Room for three wings adds 32 more; 65318 + 32 × 10 = 65638.
         // Each lattice keeps an 8-byte stamp; 65638 + 8 × 2 = 65654.
-        (12, 65_654, 527_216)
+        // Broken parts add 24 bytes per site and a part's name 16 per section;
+        // 65654 + 24 × 10 + 16 × 24 = 66278.
+        (12, 66_278, 527_216)
     );
 }
 
@@ -1802,6 +1806,74 @@ fn a_gate_on_the_streamed_cart_ramp_turns_a_delivery_up_the_stairs() {
     run(&mut s, gate("open")).unwrap();
     run(&mut s, json!({"op":"undo_layout"})).unwrap();
     run(&mut s, gate("close")).unwrap_err();
+}
+
+#[test]
+fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
+    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: serde_json::Value| {
+        let reply = s.execute(serde_json::from_value(line).unwrap())?;
+        Ok::<_, String>(serde_json::to_value(&reply).unwrap())
+    };
+    let gate = |action| json!({"op":"gate_closure","id":"wall1-gate1","action":action});
+    let wreck = |id, part| json!({"op":"break","id":id,"part":part});
+    let road = json!({"op":"road","id":"breach","points":[[136,-4],[139.5,-4],[139.5,2],[136,2]]});
+    for id in ["plot8", "plot9"] {
+        run(&mut s, json!({"op":"vacate_site","id":id})).unwrap();
+    }
+    let wall = json!({"op":"wall","id":"wall1","points":[[128,-1],[132,-1],[144,-1]],
+        "openings":[[136,-1]]});
+    run(&mut s, wall).unwrap();
+    let supply = json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":1}],
+        "stock":[{"site":"plot1","good":"grain","units":1}],
+        "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]}});
+    run(&mut s, supply).unwrap();
+    // While the wall stands its gate is the only way.
+    run(&mut s, road.clone()).unwrap_err();
+    let shut = run(&mut s, gate("close")).unwrap();
+    assert_ne!(shut["stranded"], json!([]));
+    // Only what rested on the broken part comes down, as the preview says.
+    let edit = wreck("wall1-b1", "wall");
+    let seen = run(&mut s, json!({"op":"preview_wall","edit":edit})).unwrap();
+    assert_eq!(seen["refusal"], json!(null));
+    let broken = run(&mut s, edit.clone()).unwrap();
+    assert_eq!(broken["dropped"].as_array().unwrap().len(), 2);
+    assert_eq!(seen["dropped"], broken["dropped"]);
+    run(&mut s, edit).unwrap_err();
+    run(&mut s, road.clone()).unwrap();
+    // Shut the gate on the road ahead of the grain.
+    let (mut closed, mut through, mut delivered) = (false, false, false);
+    for _ in 0..600 {
+        let t = run(&mut s, json!({"op":"step","ticks":15})).unwrap();
+        let census = run(&mut s, json!({"op":"census"})).unwrap();
+        delivered = census["supply"]["delivered"] == 1;
+        if delivered {
+            break;
+        }
+        let at = &t["agents"][0]["position"];
+        let Ok([x, _, z]) = serde_json::from_value::<[f64; 3]>(at.clone()) else {
+            continue;
+        };
+        if !closed && census["supply"]["carried"] == 1 && z < 12. {
+            let report = run(&mut s, gate("close")).unwrap();
+            assert_eq!(report["rerouted"][0]["ids"], json!([0]));
+            closed = true;
+        }
+        through |= (x - 139.5).abs() < 0.5 && (z + 1.).abs() < 1.;
+    }
+    assert!(closed && through && delivered);
+    // A gate that loses a leaf stands open for good, until that is undone.
+    run(&mut s, wreck("wall1-gate1", "leaf_a")).unwrap();
+    run(&mut s, gate("close")).unwrap_err();
+    run(&mut s, json!({"op":"undo_layout"})).unwrap();
+    run(&mut s, gate("close")).unwrap_err();
+    run(&mut s, gate("open")).unwrap();
+    for _ in ["reopened", "closed", "road", "break"] {
+        run(&mut s, json!({"op":"undo_layout"})).unwrap();
+    }
+    run(&mut s, road).unwrap_err();
+    run(&mut s, wreck("wall1-b1", "wall")).unwrap();
 }
 
 #[test]
