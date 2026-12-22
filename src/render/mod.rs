@@ -2,6 +2,9 @@
 mod atlas;
 mod buffers;
 mod camera;
+// The headless build draws captures with every effect on.
+#[cfg_attr(not(feature = "viewer"), allow(dead_code))]
+mod effects;
 mod emission;
 mod mesh;
 #[cfg(test)]
@@ -24,6 +27,9 @@ pub(crate) use buffers::Geometry;
 pub use buffers::StaticUpload;
 pub(crate) use buffers::{Page, RegionMeshes, Scene};
 pub use camera::{Camera, PickCamera};
+pub use effects::Effects;
+#[cfg(feature = "viewer")]
+pub use effects::{EFFECTS, Effect, Skips};
 pub(crate) use emission::Emission;
 use mesh::{BodyVertex, Mesh, Vertex};
 pub(crate) use mesh::{Load, Rigid, Walker, measure_vehicle};
@@ -50,7 +56,7 @@ fn submitted_bytes(n: usize) {
 // Mirrored by Projection, clip() and lighting() in settlement.wgsl.
 // Orthographic W is always one. Its redundant row carries RGB and one
 // direction component; the 192-byte frame upload adds the clock, the
-// exposure and the air.
+// exposure, the effects that are off and the air.
 // Revisit before using perspective or cascades. CPU culling stays unpacked.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -79,7 +85,8 @@ struct SceneUniform {
     origin: [f32; 2],
     seconds: f32,
     exposure: f32,
-    padding: [f32; 2],
+    effects_off: u32,
+    padding: f32,
     /// Lowest ground, mist height, mist and haze extinction per metre.
     air: [f32; 4],
     /// Linear light the air scatters toward the eye, then the clip depth
@@ -107,7 +114,8 @@ impl SceneUniform {
             origin,
             seconds: 0.,
             exposure: sun.exposure(),
-            padding: [0.; 2],
+            effects_off: 0,
+            padding: 0.,
             air: [0.; 4],
             scatter: [0.; 4],
         }
@@ -182,6 +190,9 @@ pub(crate) struct Frame {
     /// Stays zero unless flowing water can be in view, so any other
     /// view keeps its cached image.
     pub seconds: f32,
+    /// Effects the scene has switched off. Part of the frame, so a
+    /// change redraws a cached image.
+    pub effects: Effects,
     /// Whether the surface clock runs for this view.
     #[cfg(feature = "viewer")]
     pub(crate) surface_moves: bool,
@@ -198,6 +209,7 @@ impl Default for Frame {
         Self {
             light: Light::default(),
             seconds: 0.,
+            effects: Effects::default(),
             #[cfg(feature = "viewer")]
             surface_moves: false,
             #[cfg(test)]
@@ -997,6 +1009,7 @@ impl Renderer {
         let pixel = camera.span / target.output.width() as f32;
         let mut data = SceneUniform {
             seconds: frame.seconds,
+            effects_off: frame.effects.off_bits(),
             ..SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin)
         };
         let floor = geometry.height_bounds()[0];
@@ -1072,7 +1085,10 @@ impl Renderer {
             let draws = &mut self.tree_draws[usize::from(colors.is_empty())];
             #[cfg(test)]
             draws.clear();
-            if matches!(sight, visibility::View::Sun(_)) && frame.shadow_direction().is_none() {
+            if matches!(sight, visibility::View::Sun(_))
+                && (frame.shadow_direction().is_none()
+                    || !frame.effects.on(effects::Effect::Shadows))
+            {
                 continue;
             }
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
