@@ -157,9 +157,19 @@ impl Valley {
     }
 }
 
-/// The brush row: an input, radius, strength or erase, painted at the
-/// view's centre into the draft. A stroke that changes nothing is disabled.
-fn brush(ui: &mut Ui, inputs: &mut Inputs, centre: [f64; 2]) {
+/// One labelled grid row. Its control is named by the label, so `click`
+/// and `set` reach it as a player reads it.
+fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> egui::Response) {
+    let name = ui.label(label);
+    add(ui).labelled_by(name.id);
+    ui.end_row();
+}
+
+/// The Paint section: an input, radius, strength or erase, painted at the
+/// view's centre into the draft. While it is open the brush is returned, so
+/// the scene can draw its footprint. A stroke that cannot apply is disabled
+/// with the reason.
+fn brush(ui: &mut Ui, inputs: &mut Inputs, centre: [f64; 2]) -> Option<Stroke> {
     let id = ui.make_persistent_id("valley brush");
     let mut stroke = ui.data_mut(|d| {
         d.get_temp_mut_or_insert_with(id, || Stroke {
@@ -172,43 +182,62 @@ fn brush(ui: &mut Ui, inputs: &mut Inputs, centre: [f64; 2]) {
         .clone()
     });
     stroke.at = centre;
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("paint")
-            .selected_text(
-                PAINTABLE
-                    .iter()
-                    .find(|i| i.id == stroke.input)
-                    .map_or("", |i| i.label),
-            )
-            .show_ui(ui, |ui| {
-                for input in &PAINTABLE {
-                    ui.selectable_value(&mut stroke.input, input.id.into(), input.label);
-                }
+    // A toggle, not a collapsing header: its rows appear at once, without
+    // an opening animation a click would first have to wait out.
+    let open_id = id.with("open");
+    let mut open = ui.data(|d| d.get_temp(open_id).unwrap_or(false));
+    ui.toggle_value(&mut open, "Paint");
+    ui.data_mut(|d| d.insert_temp(open_id, open));
+    if open {
+        egui::Grid::new("brush").num_columns(2).show(ui, |ui| {
+            row(ui, "Brush", |ui| {
+                egui::ComboBox::from_id_salt("paint")
+                    .selected_text(
+                        PAINTABLE
+                            .iter()
+                            .find(|i| i.id == stroke.input)
+                            .map_or("", |i| i.label),
+                    )
+                    .show_ui(ui, |ui| {
+                        for input in &PAINTABLE {
+                            ui.selectable_value(&mut stroke.input, input.id.into(), input.label);
+                        }
+                    })
+                    .response
             });
-        ui.add(
-            egui::DragValue::new(&mut stroke.radius)
-                .range(1.0..=192.)
-                .suffix(" m"),
-        );
-        ui.add(
-            egui::DragValue::new(&mut stroke.strength)
-                .range(-250..=250)
-                .suffix(" %"),
-        );
+            row(ui, "Radius", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut stroke.radius)
+                        .range(1.0..=192.)
+                        .suffix(" m"),
+                )
+            });
+            row(ui, "Strength", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut stroke.strength)
+                        .range(-250..=250)
+                        .suffix(" %"),
+                )
+            });
+        });
         ui.checkbox(&mut stroke.erase, "Erase");
-    });
-    let ok = stroke.check(&inputs.hydrology, inputs.relief.side).is_ok();
-    if ui
-        .add_enabled(ok, egui::Button::new("Paint at view centre"))
-        .clicked()
-    {
-        let draft = Draft {
-            paint: Some(stroke.clone()),
-            ..Draft::default()
-        };
-        *inputs = draft.apply(*inputs).expect("checked stroke");
+        let check = stroke.check(&inputs.hydrology, inputs.relief.side);
+        if ui
+            .add_enabled(check.is_ok(), egui::Button::new("Paint at view centre"))
+            .clicked()
+        {
+            let draft = Draft {
+                paint: Some(stroke.clone()),
+                ..Draft::default()
+            };
+            *inputs = draft.apply(*inputs).expect("checked stroke");
+        }
+        if let Err(reason) = check {
+            ui.colored_label(MUTED, reason);
+        }
     }
-    ui.data_mut(|d| d.insert_temp(id, stroke));
+    ui.data_mut(|d| d.insert_temp(id, stroke.clone()));
+    open.then_some(stroke)
 }
 
 /// Where a valley edit stands, as the shared panel shows it.
@@ -234,8 +263,9 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    /// Draw the inputs and actions: a changed draft, then the action asked for.
-    pub fn show(self, ui: &mut Ui) -> (Option<Inputs>, Option<Edit>) {
+    /// Draw the inputs and actions: a changed draft, the action asked for,
+    /// and the brush while its section is open.
+    pub fn show(self, ui: &mut Ui) -> (Option<Inputs>, Option<Edit>, Option<Stroke>) {
         let mut inputs = self.draft;
         let mut command = None;
         let h = &mut inputs.hydrology;
@@ -255,64 +285,75 @@ impl Panel {
         } else {
             ui.add_enabled_ui(!self.locked, |ui| {
                 egui::Grid::new("valley").num_columns(2).show(ui, |ui| {
-                    ui.label("Land seed");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut r.seed));
-                        if ui.button("Next").clicked() {
-                            r.seed = r.seed.wrapping_add(1);
-                        }
+                    row(ui, "Land seed", |ui| {
+                        ui.horizontal(|ui| {
+                            let seed = ui.add(egui::DragValue::new(&mut r.seed));
+                            if ui.button("Next").clicked() {
+                                r.seed = r.seed.wrapping_add(1);
+                            }
+                            seed
+                        })
+                        .inner
                     });
-                    ui.end_row();
-                    ui.label("Peak");
-                    ui.add(
-                        egui::DragValue::new(&mut r.peak)
-                            .range(1.0..=16.)
-                            .speed(0.1)
-                            .suffix(" m"),
-                    );
-                    ui.end_row();
-                    ui.label("Half-pass");
-                    ui.add(
-                        egui::DragValue::new(&mut r.half_pass)
-                            .range(4..=18)
-                            .suffix(" m"),
-                    );
-                    ui.end_row();
-                    ui.label("Land age").on_hover_text(
-                        "Hillslope creep in m². Older land has rounder crests and softer ledges.",
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut r.age)
-                            .range(0.0..=16.)
-                            .speed(0.1)
-                            .suffix(" m²"),
-                    );
-                    ui.end_row();
+                    row(ui, "Peak", |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut r.peak)
+                                .range(1.0..=16.)
+                                .speed(0.1)
+                                .suffix(" m"),
+                        )
+                    });
+                    row(ui, "Half-pass", |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut r.half_pass)
+                                .range(4..=18)
+                                .suffix(" m"),
+                        )
+                    });
+                    row(ui, "Land age", |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut r.age)
+                                .range(0.0..=16.)
+                                .speed(0.1)
+                                .suffix(" m²"),
+                        )
+                        .on_hover_text(
+                            "Hillslope creep in m². Older land has rounder crests and softer ledges.",
+                        )
+                    });
                     // Direct runoff, or rain that the soil partly soaks up.
                     let mm = h.water.mm_day();
-                    egui::ComboBox::from_id_salt("water")
-                        .selected_text(water_name(h.water))
-                        .show_ui(ui, |ui| {
-                            for choice in [WaterInput::Runoff(mm), WaterInput::Rainfall(mm)] {
-                                ui.selectable_value(&mut h.water, choice, water_name(choice));
-                            }
-                        });
+                    row(ui, "Water", |ui| {
+                        egui::ComboBox::from_id_salt("water")
+                            .selected_text(water_name(h.water))
+                            .show_ui(ui, |ui| {
+                                for choice in [WaterInput::Runoff(mm), WaterInput::Rainfall(mm)] {
+                                    ui.selectable_value(&mut h.water, choice, water_name(choice));
+                                }
+                            })
+                            .response
+                    });
                     let (WaterInput::Runoff(mm) | WaterInput::Rainfall(mm)) = &mut h.water;
-                    ui.add(egui::DragValue::new(mm).range(0..=100).suffix(" mm/day"));
-                    ui.end_row();
-                    ui.label("Release");
-                    ui.add(
-                        egui::DragValue::new(&mut h.spillway.release_lps)
-                            .range(50..=8000)
-                            .speed(10.)
-                            .suffix(" L/s"),
-                    );
-                    ui.end_row();
+                    row(ui, "Water amount", |ui| {
+                        ui.add(egui::DragValue::new(mm).range(0..=100).suffix(" mm/day"))
+                    });
+                    row(ui, "Release", |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut h.spillway.release_lps)
+                                .range(50..=8000)
+                                .speed(10.)
+                                .suffix(" L/s"),
+                        )
+                    });
                 });
             });
         }
+        let mut armed = None;
         if matches!(self.phase, Phase::Idle) {
-            ui.add_enabled_ui(!self.locked, |ui| brush(ui, &mut inputs, self.centre));
+            armed = ui
+                .add_enabled_ui(!self.locked, |ui| brush(ui, &mut inputs, self.centre))
+                .inner
+                .filter(|_| !self.locked);
         }
         let current = self.current;
         match self.phase {
@@ -384,7 +425,7 @@ impl Panel {
                 });
             }
         }
-        ((inputs != self.draft).then_some(inputs), command)
+        ((inputs != self.draft).then_some(inputs), command, armed)
     }
 }
 
@@ -559,6 +600,7 @@ impl Workbench {
     }
 
     pub fn valley_controls(&mut self, ui: &mut Ui) {
+        self.brush = None;
         let Some(valley) = &self.editor.valley else {
             return;
         };
@@ -577,7 +619,8 @@ impl Workbench {
             centre: self.navigation.camera().target.map(f64::from),
         };
         let side = valley.draft.relief.side;
-        let (staged, command) = panel.show(ui);
+        let (staged, command, brush) = panel.show(ui);
+        self.brush = brush;
         if ui.button("Frame terrain").clicked() {
             self.navigation.frame_terrain(side);
         }

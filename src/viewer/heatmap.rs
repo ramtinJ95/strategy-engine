@@ -222,6 +222,51 @@ impl Land<'_> {
     }
 }
 
+impl Land<'_> {
+    /// Outline a brush on the shown ground: the ring where it fades out,
+    /// the ring it paints at full strength inside, and its centre.
+    pub(super) fn footprint(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        camera: Camera,
+        stroke: &crate::Stroke,
+    ) {
+        let Some((centre, core, radius)) = stroke.footprint() else {
+            return;
+        };
+        let size = rect.size() / egui::vec2(camera.size[0] as f32, camera.size[1] as f32);
+        let height = |p: DVec2| {
+            let p = p.round();
+            self.owner(p).map(|g| g.sample(p).0)
+        };
+        // Off the shown land a ring keeps the centre's height.
+        let floor = height(centre).unwrap_or(0.);
+        let ground = |p: DVec2| {
+            let y = height(p).unwrap_or(floor) + 0.05;
+            let at = camera.project(Vec3::new(p.x as f32, y, p.y as f32));
+            rect.min + egui::vec2(at.x, at.y) * size
+        };
+        let ring = |r: f64| -> Vec<egui::Pos2> {
+            (0..=72)
+                .map(|i| {
+                    let a = f64::from(i) / 72. * std::f64::consts::TAU;
+                    ground(centre + DVec2::new(a.cos(), a.sin()) * r)
+                })
+                .collect()
+        };
+        let sand = egui::Color32::from_rgb(240, 226, 170);
+        painter.add(egui::Shape::line(ring(radius), egui::Stroke::new(2., sand)));
+        painter.add(egui::Shape::dashed_line(
+            &ring(core),
+            egui::Stroke::new(1.5, sand),
+            6.,
+            4.,
+        ));
+        painter.circle_filled(ground(centre), 3., sand);
+    }
+}
+
 /// Slate blue through pale sand to brick, more opaque as it rises.
 fn ramp(t: f32) -> egui::Color32 {
     let t = t.clamp(0., 1.);

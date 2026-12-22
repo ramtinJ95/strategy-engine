@@ -506,6 +506,21 @@ fn painted_rain_and_soak_scale_the_river_and_survive_the_wire() {
     let world = serde_json::to_string(&session.world).unwrap();
     assert!(paint(&mut session, "wind", 50, false).is_err());
     assert_eq!(serde_json::to_string(&session.world).unwrap(), world);
+    // Direct runoff soaks nothing, so soak strokes are refused under it;
+    // erasing stale soak paint stays allowed.
+    let runoff = Hydrology {
+        water: WaterInput::Runoff(30),
+        ..soaked
+    };
+    let soak = |erase| Stroke {
+        input: "soak".into(),
+        at: [0., 0.],
+        radius: 192.,
+        strength: 50,
+        erase,
+    };
+    assert!(soak(false).check(&runoff, 384).is_err());
+    assert!(soak(false).check(&soaked, 384).is_ok() && soak(true).check(&runoff, 384).is_ok());
     // Erasing both layers is the unpainted plan again, hash included.
     paint(&mut session, "rain", 0, true).unwrap();
     paint(&mut session, "soak", 0, true).unwrap();

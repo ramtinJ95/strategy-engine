@@ -167,6 +167,8 @@ pub(super) struct Survey {
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
     panel: Option<(egui::Painter, Rect)>,
+    /// The valley brush while its Paint section is open.
+    pub(super) brush: Option<crate::Stroke>,
     relief: Option<egui::TextureHandle>,
     moving: bool,
 }
@@ -235,6 +237,7 @@ impl Survey {
             status: None,
             displayed: None,
             panel: None,
+            brush: None,
             relief: None,
             moving: false,
         }
@@ -749,6 +752,9 @@ impl Survey {
         let p = ui.painter_at(rect);
         if let (Some(id), Some(camera)) = (&self.heatmap, self.displayed) {
             self.land().paint(&p, rect, camera, id);
+        }
+        if let (Some(brush), Some(camera)) = (&self.brush, self.displayed) {
+            self.land().footprint(&p, rect, camera, brush);
         }
         let label = p.layout_no_wrap(
             text,

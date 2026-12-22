@@ -267,6 +267,8 @@ struct Workbench {
     rendered: Option<(Camera, Option<String>, u16)>,
     frame: Frame,
     last_frame: Frame,
+    /// The valley brush while its Paint section is open.
+    brush: Option<crate::Stroke>,
 }
 
 fn heading_text(title: &str) -> RichText {
@@ -917,6 +919,7 @@ fn overlay(
     ui: &Ui,
     rect: Rect,
     editor: &Editor,
+    brush: Option<&crate::Stroke>,
     camera: Camera,
     probe: &Probe,
     playback: &Playback,
@@ -924,6 +927,9 @@ fn overlay(
     let painter = ui.painter_at(rect);
     if let Some(id) = &editor.heatmap {
         editor.land().paint(&painter, rect, camera, id);
+    }
+    if let Some(brush) = brush {
+        editor.land().footprint(&painter, rect, camera, brush);
     }
     let project = |point| {
         let p = camera.project(point);
@@ -1287,6 +1293,7 @@ impl Viewer {
                 ui,
                 rect,
                 &w.editor,
+                w.brush.as_ref(),
                 w.navigation.camera(),
                 &w.probe,
                 &w.playback,
@@ -1321,6 +1328,7 @@ impl Workbench {
             rendered: None,
             frame: Frame::default(),
             last_frame: Frame::default(),
+            brush: None,
         }
     }
 

@@ -1,6 +1,6 @@
 //! Painted local inputs: one coarse grid of percent multipliers per input,
 //! laid over a 384 m map in 16 m cells. 100% leaves an input as derived.
-use super::Hydrology;
+use super::{Hydrology, WaterInput};
 use crate::terrain::relief::smooth;
 use glam::DVec2;
 use schemars::JsonSchema;
@@ -21,6 +21,8 @@ pub struct Input {
     pub range: [u8; 2],
     /// Share of a stroke's radius painted at full strength before it fades.
     pub core: f64,
+    /// Why painting this input cannot change a plan's water, if it cannot.
+    pub inert: fn(&Hydrology) -> Option<&'static str>,
 }
 
 pub const INPUTS: [Input; 2] = [
@@ -30,6 +32,7 @@ pub const INPUTS: [Input; 2] = [
         label: "Rain",
         range: [0, 250],
         core: 0.5,
+        inert: |_| None,
     },
     // What the drainage graph says the soil soaks.
     Input {
@@ -37,6 +40,10 @@ pub const INPUTS: [Input; 2] = [
         label: "Soil soak",
         range: [0, 250],
         core: 0.3,
+        inert: |plan| {
+            matches!(plan.water, WaterInput::Runoff(_))
+                .then_some("direct runoff soaks nothing; choose rainfall to paint soil soak")
+        },
     },
 ];
 pub(super) const RAIN: usize = 0;
@@ -166,16 +173,26 @@ impl Stroke {
     /// Paint the plan on a map `side` metres across. A stroke that changes
     /// no cell is refused.
     pub fn apply(&self, plan: &mut Hydrology, side: u16) -> Result<(), String> {
-        plan.paint = Paint::new(self.grid(plan.paint, side)?);
+        plan.paint = Paint::new(self.grid(plan, side)?);
         Ok(())
     }
 
     /// Whether `apply` would succeed, without keeping the grid it makes.
     pub fn check(&self, plan: &Hydrology, side: u16) -> Result<(), String> {
-        self.grid(plan.paint, side).map(drop)
+        self.grid(plan, side).map(drop)
     }
 
-    fn grid(&self, paint: Paint, side: u16) -> Result<Grid, String> {
+    /// The ground a stroke covers: its centre, the radius painted at full
+    /// strength and the radius where it fades out. None for an unknown input.
+    pub fn footprint(&self) -> Option<(DVec2, f64, f64)> {
+        let core = INPUTS[input(&self.input).ok()?].core;
+        Some((DVec2::from(self.at), self.radius * core, self.radius))
+    }
+
+    /// A stroke on an input the plan cannot feel is refused; erasing it
+    /// stays allowed, so stale paint can still be cleared.
+    fn grid(&self, plan: &Hydrology, side: u16) -> Result<Grid, String> {
+        let paint = plan.paint;
         if side != SIDE {
             return Err(format!("paint needs a {SIDE} m map; this one is {side} m"));
         }
@@ -183,7 +200,12 @@ impl Stroke {
             return Err("a stroke needs a finite centre and a 1..192 m radius".into());
         }
         let k = input(&self.input)?;
-        let Input { range, core, .. } = INPUTS[k];
+        let Input {
+            range, core, inert, ..
+        } = INPUTS[k];
+        if let Some(reason) = inert(plan).filter(|_| !self.erase) {
+            return Err(reason.into());
+        }
         let at = DVec2::from(self.at);
         let mut grid = *paint.grid();
         for (i, cell) in grid[k].iter_mut().enumerate() {

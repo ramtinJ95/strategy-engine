@@ -39,12 +39,13 @@ pub enum Action {
     GpuStatus {},
     /// Compare resident work and the walkers in the displayed scene without repainting.
     ReplayState {},
-    /// Primary click on the one control (button, toggle, selectable row or
-    /// clickable heading) named exactly this, scrolled into view if its panel
-    /// has clipped it. Read-only text never matches.
+    /// Primary click on the one control (button, toggle, dropdown,
+    /// selectable row or clickable heading) named exactly this, scrolled into
+    /// view if its panel has clipped it. A control is named by its own text,
+    /// else by the label beside it. Read-only text never matches.
     Click { label: String },
-    /// Set the one slider named exactly this, as a player typing the value
-    /// would. The slider clamps it to its current range and step.
+    /// Set the one slider or number field named exactly this, as a player
+    /// typing the value would. It clamps the value to its range and step.
     Set { label: String, value: f64 },
     /// Set the valley controls of a resident river plan or the streamed
     /// valley by value. Omitted values keep their draft; use Preview valley
@@ -174,6 +175,10 @@ struct View<'a> {
     effects_off: Vec<crate::render::Effect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     heatmap: Option<super::heatmap::Summary>,
+    /// The valley brush while its Paint section is open: where a stroke
+    /// would land, drawn on the ground as its footprint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brush: Option<&'a crate::Stroke>,
     /// The shown scene's civil minute.
     minute: u16,
     playing: bool,
@@ -566,17 +571,14 @@ impl Driver {
                 self.paint(vec![])?;
             }
             Action::Click { label } => {
-                let point = self
-                    .control(&label, |w| w.role != egui::Role::Slider)?
-                    .rect
-                    .center();
+                let point = self.control(&label, |w| !w.numeric())?.rect.center();
                 self.drag(point, point)?;
             }
             Action::Set { label, value } => {
                 if !value.is_finite() {
                     return Err("set requires a finite value".into());
                 }
-                let node = self.control(&label, |w| w.role == egui::Role::Slider)?.node;
+                let node = self.control(&label, |w| w.numeric())?.node;
                 self.input(vec![Event::AccessKitActionRequest(
                     egui::accesskit::ActionRequest {
                         action: egui::accesskit::Action::SetValue,
@@ -670,6 +672,10 @@ impl Driver {
                     .shown()
                     .heatmap()
                     .and_then(|id| v.mode.shown().land().summary(id, camera?.target)),
+                brush: match &v.mode {
+                    Mode::Edit(w) => w.brush.as_ref(),
+                    Mode::Survey(s) => s.brush.as_ref(),
+                },
                 minute: v.mode.shown().environment().minute(),
                 playing,
                 profiler: v.profiler.enabled(),
@@ -940,6 +946,11 @@ impl Widget {
     fn shown(&self) -> bool {
         self.rect.is_positive()
     }
+
+    /// A slider or number field, which `set` types a value into.
+    fn numeric(&self) -> bool {
+        matches!(self.role, egui::Role::Slider | egui::Role::SpinButton)
+    }
 }
 
 // A control is a widget the keyboard can focus and the pointer can use:
@@ -969,15 +980,20 @@ fn controls(ctx: &egui::Context, update: Option<egui::accesskit::TreeUpdate>) ->
         .nodes
         .iter()
         .filter_map(|(id, node)| {
-            // A slider is named by the text beside it.
-            let label = text(node).or_else(|| {
-                let name: Vec<&str> = node
-                    .labelled_by()
-                    .iter()
-                    .filter_map(|by| names.get(by).map(String::as_str))
-                    .collect();
-                (!name.is_empty()).then(|| name.join(" "))
-            })?;
+            // A control is named by its own label, else by the text that
+            // labels it (a slider's text, a dropdown's or number field's
+            // row), and only then by its value: a dropdown's value is its
+            // current choice, which names nothing.
+            let by: Vec<&str> = node
+                .labelled_by()
+                .iter()
+                .filter_map(|by| names.get(by).map(String::as_str))
+                .collect();
+            let label = node
+                .label()
+                .map(str::to_owned)
+                .or_else(|| (!by.is_empty()).then(|| by.join(" ")))
+                .or_else(|| node.value().map(str::to_owned))?;
             let (rect, enabled) = *laid_out.get(&id.0)?;
             Some(Widget {
                 label,
@@ -1021,6 +1037,7 @@ fn view_without_a_slot_omits_saved() {
         cutaway: None,
         effects_off: Vec::new(),
         heatmap: None,
+        brush: None,
         minute: crate::Environment::NOON,
         playing: false,
         profiler: false,
@@ -1833,6 +1850,17 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
             33 => assert_eq!(world.relief.as_ref().unwrap().plan.age, 0.),
             // The soak heatmap follows the held preview of older land.
             35 | 39 => soak.push(serde_json::to_value(&frame.view.heatmap).unwrap()),
+            // Panel rows by their labels: the heatmap dropdown, a number
+            // field, and the opened brush, armed at the view centre.
+            48 => {
+                let heatmap = serde_json::to_value(&frame.view.heatmap).unwrap();
+                assert_eq!(heatmap["field"], "slope");
+                let brush = frame.view.brush.unwrap();
+                assert_eq!((brush.input.as_str(), brush.radius), ("soak", 30.));
+                assert_eq!(brush.at, frame.view.camera.unwrap().target.map(f64::from));
+                let valley = serde_json::to_value(frame.view.valley).unwrap();
+                assert_eq!(valley["draft"]["relief"]["peak"], 12.);
+            }
             _ => {}
         }
         if frame.view.png_base64.is_some() {

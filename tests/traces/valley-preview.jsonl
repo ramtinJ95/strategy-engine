@@ -38,3 +38,12 @@
 {"op":"click","label":"Preview valley"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click","label":"Cancel"}
+{"op":"click","label":"Heatmap"}
+{"op":"click","label":"Slope"}
+{"op":"set","label":"Peak","value":12}
+{"op":"click","label":"Paint"}
+{"op":"set","label":"Radius","value":30}
+{"op":"click","label":"Brush"}
+{"op":"click","label":"Soil soak"}
+{"op":"capture"}

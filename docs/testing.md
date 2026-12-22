@@ -150,8 +150,8 @@ after its effect lands, so captions and controls match the world.
 
 | Action | Use |
 | --- | --- |
-| `{"op":"click","label":"To mill"}` | Click the one control with this exact name: a button, toggle, row or clickable heading. Read-only text never matches, and a disabled control fails. A control clipped by its panel is scrolled into view first; one in a nested scroll area that is itself off view can fail. |
-| `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider with this name. It clamps to the slider's current range, so `0` or `100` picks an end. |
+| `{"op":"click","label":"To mill"}` | Click the one control with this exact name: a button, toggle, dropdown, row or clickable heading. A control is named by its own text, else by the label beside it (a dropdown's or number field's row), never by its current value. Read-only text never matches, and a disabled control fails. A control clipped by its panel is scrolled into view first; one in a nested scroll area that is itself off view can fail. |
+| `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider or number field with this name. It clamps to the control's current range, so `0` or `100` picks an end. |
 | `{"op":"key","key":"P"}` | Tap a key. Add e.g. `"hold":30` for a sustained pan or orbit. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels: the scene, or text that isn't a control. Equal endpoints click. |
 | `{"op":"scroll","at":[680,325],"delta":180}` | Zoom over the scene or scroll the inspector. |
@@ -362,7 +362,7 @@ drainage graph's per-cell mm/day as painted, resident only), `discharge` or
 `depth`, or null for none, in either scene and while an edit is held; the
 sidebar's **Heatmap** row is the same control.
 
-The panel's brush row paints a local multiplier on one land input, **Rain**
+The panel's **Paint** section paints a local multiplier on one land input, **Rain**
 (the plan's mm/day before soil soaks any) or **Soil soak** (what the soil
 soaks of it), at the view's centre: 0–250% on a 24 × 24 grid of 16 m cells
 over a 384 m map, where 100% leaves the input as derived and **Erase**
@@ -373,7 +373,14 @@ and `{"op":"paint",…}` with those fields is one hydrology edit in a session.
 The plan exports the painted cells as `hydrology.paint` (`[column, row,
 percent]` from the northwest corner, cells at 100% omitted); they enter the
 plan fingerprint and the package identity, and an unpainted plan keeps the
-hash it had before paint existed.
+hash it had before paint existed. While the section is open, both viewers
+draw the brush on the ground (the ring where it fades out, the dashed ring
+it paints at full strength, and its centre) and the frame reports it as
+`brush`. A stroke on an input the plan cannot feel is refused with the
+input's own reason: soil soak under direct runoff, which soaks nothing.
+Erasing stays allowed. The trace ends by driving panel rows only by their
+labels: it opens the **Heatmap** dropdown and picks Slope, types a **Peak**,
+opens **Paint**, sets **Radius** and picks Soil soak as the **Brush**.
 
 ```sh
 "$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
