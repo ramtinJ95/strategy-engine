@@ -551,6 +551,11 @@ impl Canonical for Road {
                 level.feed(out);
                 points.feed(out);
             }
+            Self::Sized { width, points } => {
+                4u8.feed(out);
+                width.feed(out);
+                points.feed(out);
+            }
             Self::Native {
                 native_width,
                 cart,

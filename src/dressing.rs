@@ -99,7 +99,7 @@ impl<'a> Clearance<'a> {
                     .max(deck.as_ref().map_or(0., |d| d.half(native_width))),
                 if cart { Ribbon::Cart } else { Ribbon::Native },
             ),
-            _ => (ROAD_RADIUS, Ribbon::Graded),
+            _ => (road.radius(), Ribbon::Graded),
         };
         let line: &[DVec2] = road;
         let vehicle = VEHICLES.on(kind).filter(|_| line.len() > 1);

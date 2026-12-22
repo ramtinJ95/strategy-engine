@@ -1075,19 +1075,7 @@ impl World {
         earthwork: Option<Earthwork>,
         deck: Option<DeckPlan>,
     ) -> Result<(), String> {
-        validate_id(&id)?;
-        if self.spans.contains_key(&id) {
-            return Err("id already used by a span".into());
-        }
-        if self.sites.contains_key(&id) {
-            return Err("id already used by a site".into());
-        }
-        if points.len() < 2 || !points.iter().copied().all(in_bounds) {
-            return Err("road requires at least two points within +/-10000 m".into());
-        }
-        if points.windows(2).any(|p| p[0].distance(p[1]) < 0.01) {
-            return Err("road segments must be at least 0.01 m long".into());
-        }
+        self.check_line(&id, &points)?;
         if self.terrace.is_some_and(|t| t.blocks_road(&points)) {
             return Err("road would cross the terrace edge or stairs".into());
         }
@@ -1138,12 +1126,65 @@ impl World {
             },
             None => self.polyline(level, points),
         };
+        self.insert_road(id, road, reshape, relay)
+    }
+
+    /// Lay a road of its own width on level ground, by the same rules as
+    /// one of the common width.
+    pub(crate) fn place_sized(
+        &mut self,
+        id: String,
+        points: Vec<DVec2>,
+        width: f64,
+    ) -> Result<(), String> {
+        self.check_line(&id, &points)?;
+        if !Road::WIDTHS.contains(&width) {
+            return Err("road width must be 1.2–4 m".into());
+        }
+        if !self.spans.is_empty() || self.terrace.is_some() {
+            return Err("a road beside a span or terrace is 2 m wide".into());
+        }
+        let road = Road::level_ground(points, width);
+        if (self.grading())
+            .is_some_and(|(plan, bench)| plan.blocks_strip(&road, bench, road.radius()))
+        {
+            return Err("road would enter an ungraded relief band".into());
+        }
+        let reshape = self.roads.get(&id).is_some_and(Road::shapes_ground);
+        let relay = self.decked();
+        self.insert_road(id, road, reshape, relay)
+    }
+
+    fn check_line(&self, id: &str, points: &[DVec2]) -> Result<(), String> {
+        validate_id(id)?;
+        if self.spans.contains_key(id) {
+            return Err("id already used by a span".into());
+        }
+        if self.sites.contains_key(id) {
+            return Err("id already used by a site".into());
+        }
+        if points.len() < 2 || !points.iter().copied().all(in_bounds) {
+            return Err("road requires at least two points within +/-10000 m".into());
+        }
+        if points.windows(2).any(|p| p[0].distance(p[1]) < 0.01) {
+            return Err("road segments must be at least 0.01 m long".into());
+        }
+        Ok(())
+    }
+
+    fn insert_road(
+        &mut self,
+        id: String,
+        road: Road,
+        reshape: bool,
+        relay: bool,
+    ) -> Result<(), String> {
         // The resolved road, as placing a site judges it. An open or closed
         // gate frees a straight ground crossing; its leaves cut the routing
         // graph, never the pavement.
         if let Some(site) = self.sites.values().find(|s| s.bars(&road)) {
             if site.defence() {
-                if native.is_some() {
+                if matches!(road, Road::Native { .. }) {
                     return Err("keep native roads clear of walls and gates".into());
                 }
                 return Err("a road can cross a wall only straight through a gate".into());
@@ -1749,6 +1790,12 @@ impl Session {
                 let (decks, rest): (Vec<_>, Vec<_>) =
                     rest.into_iter().partition(|(_, r)| r.decked());
                 for (id, road) in beds.into_iter().chain(decks).chain(rest) {
+                    if let Road::Sized { width, points } = road {
+                        next.world
+                            .place_sized(id.clone(), points, width)
+                            .map_err(|e| about_road(&id, e))?;
+                        continue;
+                    }
                     let (level, points, width, earthwork, deck) = match road {
                         Road::Plain(points) => (None, points, None, None, None),
                         Road::On { level, points } => (Some(level), points, None, None, None),
@@ -1759,6 +1806,7 @@ impl Session {
                             earthwork,
                             deck,
                         } => (None, points, Some((native_width, cart)), earthwork, deck),
+                        Road::Sized { .. } => unreachable!("placed above"),
                     };
                     next.world
                         .place_bed(id.clone(), level, points, width, earthwork, deck)
