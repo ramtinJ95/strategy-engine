@@ -9,17 +9,27 @@ use crate::{
     World,
     routes::{PATH_RADIUS, ROAD_RADIUS},
     spatial::Bounds,
-    terrain::Field,
+    terrain::{Field, Mover},
 };
 use glam::DVec2;
 
 /// Ground that something painted or built on the land rests on: a line
-/// with its half width, or an area. Resident and streamed edits judge road
-/// beds against the same footings.
+/// with its half width, or an area and the races that may cut it. Resident
+/// and streamed edits judge beds and races against the same footings.
 #[derive(Clone, Copy)]
 pub(crate) enum Footing<'a> {
     Line(&'a [DVec2], f64),
-    Area(Bounds),
+    Area(Bounds, Cut<'a>),
+}
+
+/// Which races may cut an area's ground: no bed may.
+#[derive(Clone, Copy)]
+pub(crate) enum Cut<'a> {
+    None,
+    /// Only this site's own race, beside its walls.
+    Own(&'a str),
+    /// Any race.
+    Races,
 }
 
 impl<'a> Footing<'a> {
@@ -31,16 +41,28 @@ impl<'a> Footing<'a> {
         Self::Line(line, PATH_RADIUS)
     }
 
-    /// A rigid plot with its doorstep.
-    pub(crate) fn site(site: &crate::Site) -> Self {
-        Self::Area(site.parcel(2.))
+    pub(crate) fn area(area: Bounds) -> Self {
+        Self::Area(area, Cut::None)
     }
 
-    /// The road whose bed moved this footing's ground.
-    pub(crate) fn moved(self, field: &Field) -> Option<&str> {
+    /// A rigid plot with its doorstep: its own race may run beside it,
+    /// never under its walls.
+    pub(crate) fn site(id: &'a str, site: &crate::Site) -> [Self; 2] {
+        [
+            Self::Area(site.parcel(0.), Cut::None),
+            Self::Area(site.parcel(2.), Cut::Own(id)),
+        ]
+    }
+
+    /// The bed or race that moved this footing's ground.
+    pub(crate) fn moved(self, field: &Field) -> Option<&Mover> {
         match self {
             Self::Line(line, reach) => field.moved_near(line, reach),
-            Self::Area(area) => field.moved_in(area),
+            Self::Area(area, cut) => field.moved_in(area, |by| match cut {
+                Cut::None => false,
+                Cut::Own(id) => by.race_of(id),
+                Cut::Races => matches!(by, Mover::Race(_)),
+            }),
         }
     }
 }
@@ -50,14 +72,15 @@ impl World {
         self.sites.values().any(|site| site.defence())
     }
 
-    /// A road bed may move this world's ground: any edit can then dig it
-    /// into new ground, even one that leaves the bed itself unchanged.
+    /// A road bed or race may move this world's ground: any edit can then
+    /// dig it into new ground, even one that leaves the bed itself unchanged.
     fn beds(&self) -> bool {
         self.roads.values().any(crate::Road::shapes_ground)
+            || self.sites.values().any(crate::PlacedSite::shapes_ground)
     }
 
     /// Nothing the ground layer paints or builds may stand on ground a road
-    /// bed moved. The rule reads the finished candidate after every bed is
+    /// bed or race moved. The rule reads the finished candidate after every bed is
     /// dug, so whichever was placed first, the same layout is refused.
     fn check_ground(&self) -> Result<(), String> {
         let Some(field) = self.relief.as_ref().filter(|f| !f.moved.is_empty()) else {
@@ -97,19 +120,21 @@ impl World {
             let path = path.as_ref()?;
             Some((format!("the road approach to {id}"), Footing::path(path)))
         }));
-        footings.extend(
-            self.sites
-                .iter()
-                .filter(|(_, site)| site.prop.is_none())
-                .map(|(id, site)| (format!("site {id}"), Footing::site(site))),
-        );
+        for (id, site) in self.sites.iter().filter(|(_, site)| site.prop.is_none()) {
+            footings.extend(Footing::site(id, site).map(|f| (format!("site {id}"), f)));
+        }
+        // A race may cut the bench beside what stands on it, all judged
+        // above; a road bed may not regrade it.
         if let Some(bench) = self.relief.as_ref().and_then(|f| f.bench) {
-            footings.push(("the bench".into(), Footing::Area(bench.bounds())));
+            footings.push((
+                "the bench".into(),
+                Footing::Area(bench.bounds(), Cut::Races),
+            ));
         }
         for (id, span) in self.spans.iter() {
             footings.extend(
                 span.base(self.spans.links(id))
-                    .map(|area| (format!("span {id}"), Footing::Area(area))),
+                    .map(|area| (format!("span {id}"), Footing::area(area))),
             );
         }
         footings
@@ -205,6 +230,6 @@ impl World {
 }
 
 /// The one refusal for anything standing on ground a road bed moved.
-pub(crate) fn moved_under(bed: &str, what: &str) -> String {
-    format!("the bed of road {bed} would move the ground under {what}")
+pub(crate) fn moved_under(bed: &Mover, what: &str) -> String {
+    format!("{bed} would move the ground under {what}")
 }

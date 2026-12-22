@@ -170,6 +170,8 @@ struct View<'a> {
     /// Presentation effects the shown scene has switched off.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     effects_off: Vec<crate::render::Effect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    heatmap: Option<super::heatmap::Summary>,
     /// The shown scene's civil minute.
     minute: u16,
     playing: bool,
@@ -659,6 +661,11 @@ impl Driver {
                 selected: v.mode.shown().selected(),
                 cutaway: v.mode.shown().cutaway(),
                 effects_off: v.mode.effects().off().collect(),
+                heatmap: v
+                    .mode
+                    .shown()
+                    .heatmap()
+                    .and_then(|id| v.mode.shown().land().summary(id, camera?.target)),
                 minute: v.mode.shown().environment().minute(),
                 playing,
                 profiler: v.profiler.enabled(),
@@ -1009,6 +1016,7 @@ fn view_without_a_slot_omits_saved() {
         selected: None,
         cutaway: None,
         effects_off: Vec::new(),
+        heatmap: None,
         minute: crate::Environment::NOON,
         playing: false,
         profiler: false,
@@ -1774,7 +1782,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     }
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
     let (mut scenes, mut shown, mut current) = (Vec::new(), Vec::new(), Vec::new());
-    let mut sites = Vec::new();
+    let (mut sites, mut soak) = (Vec::new(), Vec::new());
     for (i, line) in include_str!("../../tests/traces/valley-preview.jsonl")
         .lines()
         .enumerate()
@@ -1819,6 +1827,8 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
             }
             31 => assert_eq!(world.relief.as_ref().unwrap().plan.age, 4.),
             33 => assert_eq!(world.relief.as_ref().unwrap().plan.age, 0.),
+            // The soak heatmap follows the held preview of older land.
+            35 | 39 => soak.push(serde_json::to_value(&frame.view.heatmap).unwrap()),
             _ => {}
         }
         if frame.view.png_base64.is_some() {
@@ -1844,6 +1854,11 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     assert_eq!(current[24], current[0]);
     // Half a second later only the water has moved.
     assert!(shown[5] != shown[4] && scenes[5] == scenes[4]);
+    assert_eq!(soak[1]["field"], "soak");
+    assert!(
+        soak[1]["max"].as_f64() > soak[0]["max"].as_f64(),
+        "{soak:?}"
+    );
 }
 
 #[test]

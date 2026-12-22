@@ -107,6 +107,19 @@ impl Stage for Survey {
     fn report(&mut self, error: Option<String>) {
         self.live.error = error;
     }
+    // Streamed regions keep their solved water, not the drainage graph.
+    fn land(&self) -> super::heatmap::Land<'_> {
+        super::heatmap::Land {
+            grids: self.live.cache.owned_grids().collect(),
+            relief: None,
+        }
+    }
+    fn heatmap(&self) -> Option<&str> {
+        self.heatmap.as_deref()
+    }
+    fn set_heatmap(&mut self, field: Option<String>) {
+        self.heatmap = field;
+    }
 }
 
 impl PlaybackTarget for Live {
@@ -147,6 +160,7 @@ pub(super) struct Survey {
     selected: Option<String>,
     cutaway: Option<String>,
     pub(super) effects: crate::render::Effects,
+    heatmap: Option<String>,
     scene_dirty: bool,
     navigation: Navigation,
     pub status: Option<Status>,
@@ -214,6 +228,7 @@ impl Survey {
             selected: None,
             cutaway: None,
             effects: Default::default(),
+            heatmap: None,
             scene_dirty: false,
             navigation,
             status: None,
@@ -493,6 +508,7 @@ impl Survey {
             control = controls::inspector(ui, self, &id);
         }
         control = controls::lower_other_roof(ui, self).or(control);
+        control = controls::heatmap_row(ui, self).or(control);
         if let Some(control) = control {
             self.control(control);
             ui.ctx().request_repaint();
@@ -725,6 +741,9 @@ impl Survey {
             return;
         };
         let p = ui.painter_at(rect);
+        if let (Some(id), Some(camera)) = (&self.heatmap, self.displayed) {
+            self.land().paint(&p, rect, camera, id);
+        }
         let label = p.layout_no_wrap(
             text,
             egui::FontId::proportional(14.),

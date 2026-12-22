@@ -136,7 +136,7 @@ pub(crate) enum Shape {
     Triangle([Vec3; 3]),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Section {
     pub part: Part,
     pub range: Range<usize>,
@@ -154,7 +154,13 @@ pub(crate) struct Rotor {
     pub dip: f32,
     /// Rim speed as a fraction of the current across the wheel.
     pub rim_ratio: f32,
+    /// Pieces that carry the rotor without turning; seated with it.
+    pub frame: Range<usize>,
+    /// Hub height as built, before any seat on a race.
+    pub rest: f32,
     pub pieces: Range<usize>,
+    /// The channel that brings water under the rotor, if it has one.
+    pub race: Option<crate::kit::Race>,
 }
 
 /// One placement of a shared kit part (assets/parts.json). Its pieces
@@ -231,7 +237,7 @@ impl Rotor {
     }
 }
 
-#[derive(Default, Debug, PartialEq)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub(crate) struct Model {
     slots: Box<[SupportSlot]>,
     pub pieces: Vec<(Shape, Paint)>,
@@ -246,7 +252,7 @@ pub(crate) struct Model {
     shell_end: usize,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TreeBounds {
     pub trunk: [DVec3; 2],
     pub crown: [DVec3; 2],
@@ -323,17 +329,40 @@ impl Model {
     // Move the pieces from `start` on, with any rotor or placement built
     // from them.
     fn shift(&mut self, start: usize, offset: Vec3) {
+        self.offset(start..self.pieces.len(), offset);
+    }
+
+    /// Set rotor `index` with its frame so that its hub stands at height
+    /// `hub`, or at the height it was built at for None. Returns whether
+    /// anything moved.
+    pub(crate) fn seat(&mut self, index: usize, hub: Option<f32>) -> bool {
+        let rotor = &self.rotors[index];
+        let (rest, rise) = (rotor.rest, hub.unwrap_or(rotor.rest) - rotor.hub.y);
+        if rise == 0. {
+            return false;
+        }
+        self.offset(rotor.frame.start..rotor.pieces.end, Vec3::Y * rise);
+        self.rotors[index].rest = rest;
+        if self.tree.is_none() {
+            self.bounds = Self::extent(self.pieces.iter().map(|&(s, _)| s));
+        }
+        true
+    }
+
+    // Move a run of pieces, with any rotor or placement built from them.
+    fn offset(&mut self, range: Range<usize>, offset: Vec3) {
         for rotor in &mut self.rotors {
-            if rotor.pieces.start >= start {
+            if range.contains(&rotor.pieces.start) {
                 rotor.hub += offset;
+                rotor.rest += offset.y;
             }
         }
         for placement in &mut self.placements {
-            if placement.pieces.start >= start {
+            if range.contains(&placement.pieces.start) {
                 placement.center += offset;
             }
         }
-        for (piece, _) in &mut self.pieces[start..] {
+        for (piece, _) in &mut self.pieces[range] {
             match piece {
                 Shape::Block { center, .. } => *center += offset,
                 Shape::Triangle(points) => {

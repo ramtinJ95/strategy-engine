@@ -32,3 +32,9 @@
 {"op":"click","label":"Commit valley"}
 {"op":"click","label":"Undo valley"}
 {"op":"settle"}
+{"op":"control","control":"heatmap","field":"soak"}
+{"op":"capture"}
+{"op":"stage_valley","age":4}
+{"op":"click","label":"Preview valley"}
+{"op":"settle"}
+{"op":"capture"}

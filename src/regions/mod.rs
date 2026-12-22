@@ -896,6 +896,16 @@ impl Cache {
         Ok((key, &resident.chunk.grid))
     }
 
+    /// Each resident region's grid with the square of metre points it
+    /// owns: its first point and side, halo excluded.
+    #[cfg(any(feature = "viewer", test))]
+    pub(crate) fn owned_grids(&self) -> impl Iterator<Item = (DVec2, usize, &Lattice)> {
+        self.window
+            .residents
+            .iter()
+            .map(|(&key, resident)| (start(self.side, key), SIDE as usize, &resident.chunk.grid))
+    }
+
     /// The river's peak discharge in litres a second over the vertices
     /// owned by resident regions, halo excluded.
     #[cfg(feature = "viewer")]
