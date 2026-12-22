@@ -21,21 +21,6 @@ pub(super) struct Lie {
 }
 
 impl Lie {
-    pub(super) fn of(site: &Site, kit: &Kit, seat: &Seat) -> Self {
-        if seat.low == 0. && seat.high == 0. && seat.corners == [0.; 4] {
-            return Self::default();
-        }
-        let ground = seat.ends(site.line_axis());
-        match kit.seating {
-            Some(Seating::Follows { .. }) => Self {
-                rake: ground,
-                ground,
-                dig: DIG - seat.low,
-            },
-            _ => Self::level(seat),
-        }
-    }
-
     /// Level courses over ground that falls away below them.
     pub(super) fn level(seat: &Seat) -> Self {
         Self {
@@ -47,15 +32,23 @@ impl Lie {
 
 impl Model {
     pub(super) fn courses(&mut self, site: &Site, kit: &Kit, seat: &Seat) {
-        let along = [Vec3::X, Vec3::Z][site.line_axis()];
-        let lie = Lie::of(site, kit, seat);
-        self.run(
-            along,
-            site.size.max_element() as f32,
-            &kit.section,
-            kit,
-            lie,
-        );
+        let axis = site.line_axis();
+        let along = [Vec3::X, Vec3::Z][axis];
+        let width = site.size.max_element() as f32;
+        if !matches!(kit.seating, Some(Seating::Follows { .. })) || seat.flat() {
+            return self.run(along, width, &kit.section, kit, Lie::level(seat));
+        }
+        let [start, end] = seat.ends(axis);
+        for (side, ends) in [(-1., [start, seat.mid]), (1., [seat.mid, end])] {
+            let from = self.pieces.len();
+            let lie = Lie {
+                rake: ends,
+                ground: ends,
+                dig: DIG - seat.low,
+            };
+            self.run(along, width * 0.5, &kit.section, kit, lie);
+            self.shift(from, along * (width * 0.25 * side));
+        }
     }
 
     // Draw layers along a straight run of `width` metres centred on the
@@ -304,11 +297,7 @@ impl Model {
         self.block(UP * 3.42, square(3.62, 6.84), field);
         // The plinth runs down to the lowest ground.
         let foot = -Lie::level(seat).dig;
-        self.block(
-            UP * ((foot + 0.96) * 0.5),
-            square(4., 0.96 - foot),
-            rubble,
-        );
+        self.block(UP * ((foot + 0.96) * 0.5), square(4., 0.96 - foot), rubble);
         self.block(UP * 1.22, square(3.9, 0.2), dress);
         self.block(UP * 4.09, square(3.82, 0.2), dress);
         self.block(UP * 6.30, square(3.77, 0.17), rubble);

@@ -1,7 +1,7 @@
 //! An opening bay. The long axis follows the line; the short axis is the
 //! road. Both leaf poses stay inside the reserved bay.
-use super::{Cast, Model, Part, Site, TIMBER, Vec3, painted};
 use super::curtain::Lie;
+use super::{Cast, Model, Part, Site, TIMBER, Vec3, painted};
 use crate::barrier::{Kit, Layer, OpeningForm, OpeningFrame, Role, seat::Seat};
 use glam::DVec3;
 use std::f32::consts::PI;
@@ -13,7 +13,12 @@ const SPRING: f32 = 3.08;
 // A kit's opening, open, on a plot whose line runs along x.
 fn open(kit: &Kit) -> Model {
     let size = [kit.opening.width, kit.opening.depth];
-    Model::gatehouse(&Site::new([0., 0.], size, None), kit, false, &Seat::level(0.))
+    Model::gatehouse(
+        &Site::new([0., 0.], size, None),
+        kit,
+        false,
+        &Seat::level(0.),
+    )
 }
 
 /// How far the open leaves of a kit's opening reach along the road from
@@ -150,14 +155,7 @@ impl Model {
         }
     }
 
-    fn gate_frame(
-        &mut self,
-        kit: &Kit,
-        t: Vec3,
-        frame: &OpeningFrame,
-        width: f32,
-        lie: Lie,
-    ) {
+    fn gate_frame(&mut self, kit: &Kit, t: Vec3, frame: &OpeningFrame, width: f32, lie: Lie) {
         let timber = kit.paint(Role::Timber);
         let post = frame.post;
         let size = |w, h| t.abs() * w + UP * h + t.cross(UP).abs() * w;

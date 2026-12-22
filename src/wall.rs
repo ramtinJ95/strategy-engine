@@ -76,10 +76,10 @@ impl Site {
         Some(crate::routes::projection(leaves))
     }
 
-    // Exactly one straight segment must cross the whole reservation, so no
-    // bend can enter the swing of the leaves. Roads that share a street
-    // here share that line. What carries the road and how level it is are
-    // the seat's rules.
+    // One straight stretch must cross the whole reservation, so no bend can
+    // enter the swing of the leaves; it may pass points of the road on the
+    // way. Roads that share a street here share that line. What carries the
+    // road and how level it is are the seat's rules.
     pub(crate) fn admits(&self, road: &crate::Road) -> bool {
         if !self.gate() || road.level() != GROUND {
             return false;
@@ -87,13 +87,24 @@ impl Site {
         let axis = self.line_axis();
         let across = 1 - axis;
         let bounds = self.parcel(crate::routes::ROAD_RADIUS);
-        let mut cuts = road.windows(2).filter(|p| bounds.cuts(p[0], p[1]));
-        let Some(p) = cuts.next() else { return false };
-        p[0][axis] == self.center[axis]
-            && p[1][axis] == self.center[axis]
-            && p[0][across].min(p[1][across]) <= bounds.min[across]
-            && p[0][across].max(p[1][across]) >= bounds.max[across]
-            && cuts.next().is_none()
+        let legs = road.array_windows().enumerate();
+        let mut cuts = legs.filter(|(_, [a, b])| bounds.cuts(*a, *b));
+        let Some((first, &[start, mut end])) = cuts.next() else {
+            return false;
+        };
+        let mut last = first;
+        for (i, &[_, b]) in cuts {
+            if i != last + 1 || (b - end).dot(end - start) <= 0. {
+                return false;
+            }
+            (last, end) = (i, b);
+        }
+        let straight = road[first..=last + 1]
+            .iter()
+            .all(|p| p[axis] == self.center[axis]);
+        straight
+            && start[across].min(end[across]) <= bounds.min[across]
+            && start[across].max(end[across]) >= bounds.max[across]
     }
 
     pub(crate) fn validate_defence(&self) -> Result<(), String> {
@@ -494,7 +505,7 @@ impl World {
                     if (near..=length - half).contains(&d)
                         && d.fract() == 0.
                         && (p[1] - p[0]).dot(axis) == 0.
-                        && (mid - p[0]).dot(mid - p[1]) < 0.
+                        && (mid - p[0]).dot(mid - p[1]) <= 0.
                     {
                         found.push(mid.as_ivec2().to_array());
                     }

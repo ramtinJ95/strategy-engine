@@ -12,8 +12,10 @@ pub(crate) struct Seat {
     pub level: f32,
     /// The ground at the plot's corners, in the order of `Bounds::corners`.
     pub corners: [f32; 4],
+    /// The ground at the middle of the line, where a raked panel bends.
+    pub mid: f32,
     /// The highest and the lowest ground under the piece, from its courses:
-    /// from the rake of a panel that follows the ground, else from `level`.
+    /// from the rakes of a panel that follows the ground, else from `level`.
     pub high: f32,
     pub low: f32,
 }
@@ -24,9 +26,14 @@ impl Seat {
         Self {
             level,
             corners: [0.; 4],
+            mid: 0.,
             high: 0.,
             low: 0.,
         }
+    }
+
+    pub(crate) fn flat(&self) -> bool {
+        self.low == 0. && self.high == 0. && self.corners == [0.; 4]
     }
 
     /// The ground at the two ends of a plot whose line runs along `axis`,
@@ -59,25 +66,29 @@ impl Seat {
         let raked = barrier.piece == Piece::Panel
             && matches!(barrier.kit.kit().seating, Some(Seating::Follows { .. }));
         let highest = ground.iter().fold(f64::NEG_INFINITY, |y, p| y.max(p.y));
-        // The rake runs straight between the joints.
+        // A raked panel runs straight from each joint to its middle.
+        let mid = height(site.center)?;
         let [lo, hi] = [
             [corners[0], [corners[3], corners[1]][axis]],
             [corners[2], [corners[1], corners[3]][axis]],
         ]
         .map(|[a, b]| (a + b) * 0.5);
         let level = if raked { (lo + hi) * 0.5 } else { highest };
-        let rise = if raked {
-            (hi - lo) / site.size[axis]
-        } else {
-            0.
-        };
         let off = |p: &DVec3| {
-            let along = DVec2::new(p.x, p.z)[axis] - site.center[axis];
-            p.y - level - rise * along
+            let along = (DVec2::new(p.x, p.z)[axis] - site.center[axis]) / site.size[axis] * 2.;
+            let base = if !raked {
+                level
+            } else if along < 0. {
+                mid + (mid - lo) * along
+            } else {
+                mid + (hi - mid) * along
+            };
+            p.y - base
         };
         Ok(Some(Self {
             level: level as f32,
             corners: corners.map(|y| (y - level) as f32),
+            mid: (mid - level) as f32,
             high: ground.iter().map(off).fold(0., f64::max) as f32,
             low: ground.iter().map(off).fold(0., f64::min) as f32,
         }))
@@ -112,7 +123,8 @@ impl Seat {
             Piece::Panel => {
                 let axis = site.line_axis();
                 let [a, b] = self.ends(axis);
-                let rake = (b - a).abs() / site.size[axis] as f32;
+                let rake =
+                    (self.mid - a).abs().max((b - self.mid).abs()) * 2. / site.size[axis] as f32;
                 if over(rake, slope) || over(self.high.max(-self.low), bow) {
                     return Err(format!(
                         "{id} is on too steep a slope for a {name} panel: the ground climbs {rake:.2} m in 1 m and leaves the panel by {:.2} m",
