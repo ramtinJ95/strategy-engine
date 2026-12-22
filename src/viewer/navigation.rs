@@ -41,6 +41,8 @@ pub(super) struct Navigation {
     zoom_anchor: Option<(Vec2, f32)>,
     /// Side of the streamed land, whose camera tilts with its span.
     land: Option<i32>,
+    /// The ground a streamed view of the present span may centre on.
+    reach: Option<[Vec2; 2]>,
 }
 
 impl Navigation {
@@ -307,7 +309,16 @@ impl Navigation {
             goal: camera,
             zoom_anchor: None,
             land: Some(live.cache.side()),
+            reach: None,
         }
+    }
+
+    /// Give up a pose that cannot be shown for the one on screen.
+    pub fn restore(&mut self, shown: Camera) {
+        let target_y = self.goal.target_y;
+        self.current = Camera { target_y, ..shown };
+        self.goal = self.current;
+        self.zoom_anchor = None;
     }
 
     /// Go to another pose. Glide there when either view shows the other's
@@ -340,9 +351,12 @@ impl Navigation {
         self.visit(((min + max) * 0.5).into(), span.clamp(30., MAX_SPAN));
     }
 
+    /// Cut to a point, or as near it as a view this wide may centre.
     pub fn jump(&mut self, target: [f32; 2]) {
-        self.focus(target, 0.);
-        self.current.target = target;
+        let at = Vec2::from(target);
+        let at = self.reach.map_or(at, |[min, max]| at.clamp(min, max));
+        self.focus(at.into(), 0.);
+        self.current.target = self.goal.target;
     }
 
     /// `shown` is the picture on screen, which a zoom holds still under the
@@ -387,9 +401,9 @@ impl Navigation {
         };
         let reach = 0.5 * side as f32 * room;
         let middle = middle * (1. - room);
-        self.goal.target = (Vec2::from(self.goal.target))
-            .clamp(middle - reach, middle + reach)
-            .into();
+        let [min, max] = [middle - reach, middle + reach];
+        self.reach = Some([min, max]);
+        self.goal.target = Vec2::from(self.goal.target).clamp(min, max).into();
         let rest = |at: [f32; 2]| cache.rest(glam::Vec2::from(at).as_dvec2());
         self.advance(dt, &rest, covered) || active
     }

@@ -419,6 +419,12 @@ impl Survey {
             covered,
             middle,
         );
+        // A pose off the land would replace the scene with an error.
+        if let Some(shown) = self.displayed
+            && !self.live.cache.holds(self.navigation.camera().target)
+        {
+            self.navigation.restore(shown);
+        }
         super::valley::aim(&mut self.brush, self.navigation.camera());
         self.scene_dirty |= self
             .live
@@ -505,8 +511,10 @@ impl Survey {
         })
     }
 
-    fn overview(&mut self, ui: &mut Ui, side: f32) {
-        let Some(s) = &self.status else { return };
+    /// The map image, which moves the camera to a clicked point. Returns the
+    /// place whose name or dot was clicked instead.
+    fn overview(&mut self, ui: &mut Ui, side: f32) -> Option<String> {
+        let s = self.status.as_ref()?;
         if self.relief.as_ref().is_none_or(|(id, _)| *id != s.cache) {
             let image = relief_map(self.live.cache.overview());
             let options = egui::TextureOptions::LINEAR;
@@ -526,6 +534,16 @@ impl Survey {
             self.navigation.jump(target.into());
         }
         self.panel = Some((ui.painter().clone(), map));
+        // The marks lie over the image where the last frame painted them.
+        let mut chosen = None;
+        for (rect, action, name) in std::mem::take(&mut self.hud.marks) {
+            let mark = ui.interact(rect, response.id.with(&action), egui::Sense::click());
+            mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &action));
+            if first && mark.clicked() {
+                chosen = Some(name);
+            }
+        }
+        chosen
     }
 
     /// Run a shared control and move this scene's camera when it asks.
@@ -652,8 +670,11 @@ impl Survey {
 
     // Input precedes streaming, but the grid and F4 must show the same
     // post-pump counts as the image and the driver reply.
-    fn paint_map(&self, s: &Status) {
-        let Some((p, map)) = &self.panel else { return };
+    fn paint_map(&self, s: &Status) -> Vec<map::Mark> {
+        let mut marks = Vec::new();
+        let Some((p, map)) = &self.panel else {
+            return marks;
+        };
         let p = p.with_clip_rect(p.clip_rect().intersect(map.expand(64.)));
 
         let cell = map.width() / s.cells as f32;
@@ -700,7 +721,7 @@ impl Survey {
         let point =
             |[x, z]: [f32; 2]| map.center() + egui::vec2(x, z) * (map.width() / s.side as f32);
         if !self.hud.debug_map {
-            self.paint_places(&p, *map, point);
+            marks = self.paint_places(&p, *map, point);
         }
         if let Some(shown) = self.displayed {
             let [w, h] = shown.size.map(|n| n as f32);
@@ -719,7 +740,7 @@ impl Survey {
             p.circle_stroke(point(s.requested), 6., egui::Stroke::new(2., GOLD));
         }
         if !self.hud.debug_map {
-            return;
+            return marks;
         }
         for (i, label) in [
             if s.pins.is_empty() {
@@ -749,11 +770,12 @@ impl Survey {
                 if i == 0 { LOADED } else { MUTED },
             );
         }
+        marks
     }
 
     pub fn overlay(&mut self, ui: &Ui, rect: Rect) {
         let Some(s) = &self.status else { return };
-        self.paint_map(s);
+        self.hud.marks = self.paint_map(s);
         let p = ui.painter_at(rect);
         if let (Some(id), Some(camera)) = (&self.heatmap, self.displayed) {
             self.land().paint(&p, rect, camera, id);

@@ -13,6 +13,8 @@ const SIDE: f32 = 320.;
 const LIST: f32 = 128.;
 const GAP: f32 = 12.;
 const ROAD: Color32 = Color32::from_rgb(232, 206, 158);
+/// A name under the pointer.
+const UNDER: Color32 = Color32::from_rgb(32, 99, 90);
 
 /// The panel's width in a scene this wide: the whole map, or as much of it
 /// as leaves the selection card its place.
@@ -20,6 +22,9 @@ pub(super) fn width(scene: f32) -> f32 {
     let room = scene - super::hud::CARD_WIDTH - 8. - 2. * super::hud::PAD;
     room.clamp(200. + GAP + LIST, SIDE + GAP + LIST)
 }
+
+/// Where a place shows on the map, what clicking it does, and its name.
+pub(super) type Mark = (Rect, String, String);
 
 /// Somewhere to go: its player name and the view that shows it.
 pub(super) struct Place {
@@ -109,7 +114,7 @@ impl Survey {
         let side = ui.available_width() - GAP - LIST;
         let mut chosen = None;
         ui.horizontal_top(|ui| {
-            self.overview(ui, side);
+            chosen = self.overview(ui, side);
             ui.add_space(4.);
             egui::ScrollArea::vertical()
                 .id_salt("places")
@@ -140,13 +145,13 @@ impl Survey {
     }
 
     /// Roads, a dot for every place, and the one-of-a-kind names, each led
-    /// from its dot to the nearest free spot.
+    /// from its dot to the nearest free spot. Returns what can be clicked.
     pub(super) fn paint_places(
         &self,
         p: &egui::Painter,
         map: Rect,
         point: impl Fn([f32; 2]) -> egui::Pos2,
-    ) {
+    ) -> Vec<Mark> {
         for road in self.live.roads.lines.values() {
             let line: Vec<_> = road.iter().map(|v| point(v.as_vec2().into())).collect();
             for (width, color) in [(3.5, INK), (2., ROAD)] {
@@ -163,6 +168,13 @@ impl Survey {
         for dot in &dots {
             p.circle(dot.center(), 2.5, ROAD, egui::Stroke::new(1., INK));
         }
+        let mut marks: Vec<_> = (places.iter().zip(&dots))
+            .map(|(place, dot)| {
+                let action = format!("{} dot on the map", place.name);
+                (dot.expand(1.), action, place.name.clone())
+            })
+            .collect();
+        let pointer = p.ctx().input(|i| i.pointer.hover_pos());
         let mut taken = Vec::new();
         for (place, dot) in places.iter().zip(&dots).filter(|(p, _)| !p.numbered()) {
             let font = egui::FontId::proportional(SMALL);
@@ -190,10 +202,14 @@ impl Survey {
             if let Some(plate) = plate {
                 let end = plate.clamp(dot.center());
                 p.line_segment([dot.center(), end], egui::Stroke::new(1., INK));
-                p.rect_filled(plate, 3., INK);
+                let under = pointer.is_some_and(|at| plate.contains(at));
+                p.rect_filled(plate, 3., if under { UNDER } else { INK });
                 p.galley(plate.min + egui::vec2(4., 1.), text, Color32::WHITE);
                 taken.push(plate);
+                let action = format!("{} on the map", place.name);
+                marks.push((plate, action, place.name.clone()));
             }
         }
+        marks
     }
 }

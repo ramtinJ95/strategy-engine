@@ -23,6 +23,8 @@ pub(super) struct Hud {
     pub(super) panels: Vec<Rect>,
     /// Index into [`CARD`] of the selection card's corner.
     pub(super) card: usize,
+    /// The names and dots on the map, as last painted.
+    pub(super) marks: Vec<super::map::Mark>,
 }
 
 /// The selection card with its frame, in points.
@@ -337,7 +339,8 @@ impl Survey {
                         ));
                     }
                     if self.hud.debug_map {
-                        self.overview(ui, 180.);
+                        // The grid names no places.
+                        let _ = self.overview(ui, 180.);
                         ui.allocate_space(egui::vec2(210., 62.));
                     }
                     if self.valley.is_some() {

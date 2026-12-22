@@ -1207,6 +1207,11 @@ impl Cache {
         &self.overview
     }
 
+    /// Whether a view can centre here.
+    pub(crate) fn holds(&self, at: [f32; 2]) -> bool {
+        super::check_point(self.side, glam::Vec2::from(at).as_dvec2()).is_ok()
+    }
+
     /// Ground height where its region is loaded.
     pub(crate) fn rest(&self, at: DVec2) -> Option<f32> {
         Some(self.grid(at).ok()?.1.height(at) as f32)

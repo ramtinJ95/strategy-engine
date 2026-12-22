@@ -119,17 +119,33 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
         s.live.cache.ground_pick(s.displayed.unwrap(), pixel)
     };
     let mut views = Vec::new();
+    let mut sent = [0.; 2];
     for line in include_str!("../../../tests/traces/live-wayfinding.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
-        let refused = line.contains("Lighthouse") || views.len() == 4;
+        let refused = line.contains("Lighthouse") || views.len() == 8;
         assert_eq!(f.view.editor_error.is_some(), refused, "{line}");
+        let s = f.view.regions.unwrap();
+        if line.contains("[-168,-184]") {
+            sent = s.requested;
+        }
         if f.view.png_base64.is_some() {
-            let s = f.view.regions.unwrap();
             assert!(s.covered && s.gpu_bytes < 32 << 20);
             views.push((f.view.camera.unwrap(), f.view.drawer));
         }
     }
-    let [start, map, whole, bridge, out, home] = views[..] else {
+    let [
+        start,
+        map,
+        whole,
+        bridge,
+        gate,
+        far,
+        inland,
+        edge,
+        out,
+        home,
+    ] = views[..]
+    else {
         panic!("{} captures", views.len())
     };
     assert_eq!(map.1, Some(crate::viewer::Drawer::Map));
@@ -152,6 +168,17 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
     let deck = decks.find(|d| !d.is_steps()).unwrap();
     let middle = deck.a.midpoint(deck.b).as_vec2();
     assert!(middle.distance(bridge.0.target.into()) < 1. && bridge.0.span < 72.);
+
+    // A name on the map goes to its place, and a click beside the valley
+    // goes straight to where the wide view rests.
+    let (_, at) = s.live.gates().next().unwrap();
+    assert!(at.as_vec2().distance(gate.0.target.into()) < 1. && gate.1.is_none());
+    assert_eq!(far.0.target, sent);
+    // At the land's edge a zoom gives up the pointer, not the land.
+    assert!(inland.0.span < whole.0.span * 0.5 && edge.0.span > start.0.span);
+    for x in [inland, edge].iter().flat_map(|v| v.0.target) {
+        assert!(x.abs() <= 192.);
+    }
 
     // A zoom keeps the ground under the pointer, on a slope too.
     let at = [300., 160.];
@@ -179,20 +206,6 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
     assert_eq!(*spans.last().unwrap(), whole.0.span);
     spans.dedup();
     assert!(spans.len() > 6, "{spans:?}");
-
-    // A zoom at the land's edge gives up the pointer, not the land.
-    for line in [
-        r#"{"op":"control","control":"home"}"#,
-        r#"{"op":"settle"}"#,
-        r#"{"op":"click_map","at":[191.9,-13]}"#,
-        r#"{"op":"click","label":"Map"}"#,
-        r#"{"op":"settle"}"#,
-        r#"{"op":"scroll","at":[1100,620],"delta":-60}"#,
-        r#"{"op":"settle"}"#,
-    ] {
-        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
-        assert!(f.view.camera.unwrap().target[0] <= 192., "{line}");
-    }
 }
 
 #[test]
