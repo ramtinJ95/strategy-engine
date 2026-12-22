@@ -118,10 +118,11 @@ impl Map<'_> {
         if relief.conflicts(site, self.bench(header)) {
             return Err("building requires graded ground".into());
         }
-        let plot = site.setback();
-        let mid = (plot.min + plot.max) * 0.5;
-        if (&mut *self).wet(mid, mid, plot.max - plot.min)? {
-            return Err("building would overlap water".into());
+        // The resident rule: water may not enter the walls' footprint; the
+        // site footings below judge its own race running beside them.
+        let (center, size) = (site.plan.center, site.plan.size);
+        if (&mut *self).wet(center, center, size)? {
+            return Err("site footprint would enter the river".into());
         }
         world.replacement(id, site.plan.clone())?;
         for (other, _, _, path) in self.nav.paths() {

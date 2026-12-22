@@ -136,6 +136,26 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
         panic!("refit refused")
     };
     assert!(fit.dry.is_some_and(|why| why.contains("no race is dug")));
+    // A baked mill keeps its race in place, as the resident world keeps it:
+    // the race beside its walls is not water under its footprint.
+    let mill = &resident.world.sites["plot2"].plan;
+    let stay = Action::MoveSite {
+        id: "plot2".into(),
+        center: mill.center.to_array(),
+    };
+    let Ok(Reply::SiteMoved { dry: None, .. }) = stream.execute(stay) else {
+        panic!("the baked mill was refused or lost its race in place")
+    };
+    let door = Action::RefitSite(crate::regions::RefitSite {
+        id: "plot2".into(),
+        size: None,
+        door: mill.door,
+        role: None,
+    });
+    let Ok(Reply::SiteRefitted(fit)) = stream.execute(door) else {
+        panic!("the baked mill was refused a refit in place")
+    };
+    assert_eq!(fit.dry, None);
     for (length, accepted) in [(12., false), (6., true)] {
         let road = json!({"op":"road","id":"spur","points":[center, center + across * length]});
         assert_eq!(
