@@ -815,6 +815,24 @@ impl Cache {
         Ok((key, &resident.chunk.grid))
     }
 
+    /// The river's peak discharge in litres a second over the vertices
+    /// owned by resident regions, halo excluded.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn river_lps(&self) -> f64 {
+        self.window
+            .residents
+            .iter()
+            .flat_map(|(&key, resident)| {
+                let origin = start(self.side, key);
+                (0..SIDE * SIDE).filter_map(move |i| {
+                    let p = origin + DVec2::new(f64::from(i % SIDE), f64::from(i / SIDE));
+                    let water = resident.chunk.grid.sample(p).1?;
+                    (water.depth > 0.).then_some(f64::from(water.discharge_lps))
+                })
+            })
+            .fold(0., f64::max)
+    }
+
     /// A line `lift` metres above the resident ground, split at every grid
     /// line and diagonal like a native ribbon's paint. A point over a page
     /// that is not resident has no height: callers draw only the runs that
