@@ -424,28 +424,28 @@ fn prepare_layout(
             t.check_retained_paths(site)?;
         }
     }
-    // The streamed ground stays as baked: say so when a wheel loses its race.
-    let dry = match &plot {
-        Plot::Edited(site) | Plot::Placed(site)
-            if store
-                .stands_dry(&header.races, &id, site)
-                .map_err(|e| e.to_string())? =>
-        {
-            Some(format!(
-                "streamed ground stays as baked, so no race is dug for {id}: its wheel \
-                 turns only where the river already runs under it; bake the recipe \
-                 with it to dig one"
-            ))
-        }
-        _ => None,
-    };
     // Only the storage owner can observe this candidate. Compile every
     // profile against it, then publish once or restore the previous plot.
     let old = store.plots.insert(id.clone(), plot);
     sim.pages.retain(|p| p.key != key);
     let mut result = prepare_edit(stage, action, prepared, sim, store);
-    if let Ok(Update::Site { dry: note, .. }) = &mut result {
-        *note = dry;
+    // The streamed ground stays as baked: say so when the edit leaves a
+    // wheel that runs on a race with no water to turn it, as built.
+    if matches!(result, Ok(Update::Site { .. })) {
+        match sim.stands_still(store, key, revision, &id) {
+            Err(e) => result = Err(e.to_string()),
+            Ok(still) => {
+                if let Ok(Update::Site { dry, .. }) = &mut result {
+                    *dry = still.then(|| {
+                        format!(
+                            "the wheel of {id} stands still: streamed ground stays as \
+                             baked, so no race is dug where it now stands; bake the \
+                             recipe with it to dig one"
+                        )
+                    });
+                }
+            }
+        }
     }
     if let Ok(Update::Edit {
         report, gate_owner, ..

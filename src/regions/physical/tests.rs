@@ -156,6 +156,19 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
         panic!("the baked mill was refused a refit in place")
     };
     assert_eq!(fit.dry, None);
+    // Where the wheel stands decides, not the building's centre: along
+    // the race it still turns; off it, the reply says the wheel stands still.
+    for (shift, still) in [([-0.5, 0.], false), ([0., 1.], true), ([0., 0.], false)] {
+        let center = (mill.center + DVec2::from(shift)).to_array();
+        let edit = Action::MoveSite {
+            id: "plot2".into(),
+            center,
+        };
+        let Ok(Reply::SiteMoved { dry, .. }) = stream.execute(edit) else {
+            panic!("move by {shift:?} refused")
+        };
+        assert_eq!(dry.is_some(), still, "{shift:?}");
+    }
     for (length, accepted) in [(12., false), (6., true)] {
         let road = json!({"op":"road","id":"spur","points":[center, center + across * length]});
         assert_eq!(

@@ -12,6 +12,9 @@ use std::{
 pub(crate) struct SiteLocation {
     pub id: String,
     pub center: [f64; 2],
+    /// Why the site's wheel stands still, if it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dry: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -19,6 +22,8 @@ pub(crate) struct Placement {
     pub id: String,
     pub center: [f64; 2],
     pub role: crate::Archetype,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dry: Option<String>,
 }
 
 #[derive(Default, Serialize)]
@@ -298,20 +303,29 @@ impl Live {
                 self.roads.last_refit = Some(fit);
                 true
             }
-            Reply::SiteMoved { id, center, .. } => {
-                self.roads.last_move = Some(SiteLocation { id, center });
+            Reply::SiteMoved { id, center, dry } => {
+                self.roads.last_move = Some(SiteLocation { id, center, dry });
                 self.roads.vacancy = None;
                 true
             }
             Reply::SiteVacated { id, center } => {
-                self.roads.vacancy = Some(SiteLocation { id, center });
+                let dry = None;
+                self.roads.vacancy = Some(SiteLocation { id, center, dry });
                 self.entrances_changed = true;
                 true
             }
             Reply::SitePlaced {
-                id, center, role, ..
+                id,
+                center,
+                role,
+                dry,
             } => {
-                self.roads.last_place = Some(Placement { id, center, role });
+                self.roads.last_place = Some(Placement {
+                    id,
+                    center,
+                    role,
+                    dry,
+                });
                 self.roads.vacancy = None;
                 self.entrances_changed = true;
                 true

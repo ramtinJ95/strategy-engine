@@ -821,23 +821,6 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Whether `site`'s wheel runs without the race its kit cuts. The
-    /// streamed ground stays as baked: only a race dug for this wheel,
-    /// where it stands, carries the river under it.
-    pub fn stands_dry(&self, races: &BTreeSet<String>, id: &str, site: &Site) -> Result<bool> {
-        if !site.rotor().is_some_and(|(rotor, _)| rotor.race.is_some()) {
-            return Ok(false);
-        }
-        if !races.contains(id) {
-            return Ok(true);
-        }
-        let sql = "SELECT plan FROM sites WHERE id=?";
-        let text: String = self.db.query_one(sql, [id], |row| row.get(0))?;
-        let baked = baked_plan(&text)?;
-        let rotor = crate::fingerprint::Section::rotor;
-        Ok(baked.center != site.center || rotor(&baked) != rotor(site))
-    }
-
     pub fn has_site(&self, id: &str) -> Result<bool> {
         Ok(self.plots.contains_key(id)
             || self
@@ -973,7 +956,7 @@ impl Store {
 /// The races a package dug. A race dug for other wheel or race parameters
 /// than today's kit gives is refused, like any other identity change.
 fn races(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
-    if !db.table_exists(None, "races")? {
+    if !dug_races(db)? {
         return Ok(Default::default());
     }
     if !db.column_exists(None, "races", "rotor")? {
@@ -994,6 +977,13 @@ fn races(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
         races.insert(id);
     }
     Ok(races)
+}
+
+/// Whether the package dug any race. Earlier bakes create the table even
+/// when they dig nothing; such a package has no races to check.
+pub(super) fn dug_races(db: &Connection) -> Result<bool> {
+    Ok(db.table_exists(None, "races")?
+        && db.query_one("SELECT EXISTS(SELECT 1 FROM races)", [], |r| r.get(0))?)
 }
 
 pub(super) fn baked_plan(text: &str) -> Result<Site> {
