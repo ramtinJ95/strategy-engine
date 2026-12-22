@@ -448,6 +448,9 @@ pub(super) struct Mesh<'a> {
     pub chunks: Vec<Chunk>,
     pub buildings: Buildings,
     pub sections: Vec<Section<'a>>,
+    /// The indices of the water surface, one run that its own chunks tile.
+    /// The camera draws it after every solid surface, in its own pass.
+    pub water: std::ops::Range<u32>,
     /// The solved water that turns rotors on instanced shells.
     pub flow: Option<&'a (dyn Fn(DVec2) -> Option<crate::terrain::Water> + Sync)>,
 }
@@ -541,6 +544,9 @@ impl<'a> Mesh<'a> {
         }
         // One vertex per referenced lattice point, even on tile seams.
         let mut corners = vec![None; field.sample_count()];
+        // Each patch's water faces, in order, after every patch's land.
+        let mut water = Vec::new();
+        let mut wet = Vec::new();
         for (bounds, triangles) in field.patches(fills) {
             let start = self.indices.len();
             for triangle in triangles {
@@ -569,17 +575,29 @@ impl<'a> Mesh<'a> {
                             .min(1.);
                         // Depth shade is per face; the solved current is
                         // per vertex. Reuse an exact position and paint.
-                        let water = tri.map(|p| {
+                        let face = tri.map(|p| {
                             let current = field.current_on(triangle, p);
                             self.corner(p, finish::water(current, deep), &mut recent, false)
                         });
-                        self.indices.extend(water);
+                        water.extend(face);
                     }
                 }
             }
             self.chunks
                 .push(Chunk::new(start, self.indices.len(), bounds));
+            if wet.last().is_none_or(|&(end, _)| end < water.len()) {
+                wet.push((water.len(), bounds));
+            }
         }
+        let start = self.indices.len();
+        let mut from = start;
+        for (end, bounds) in wet {
+            let end = start + end;
+            self.chunks.push(Chunk::new(from, end, bounds));
+            from = end;
+        }
+        self.indices.extend(water);
+        self.water = start as u32..self.indices.len() as u32;
     }
 
     pub fn bytes(&self) -> u64 {
