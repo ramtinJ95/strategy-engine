@@ -93,6 +93,9 @@ pub struct RecipeWall {
     #[serde(default, skip_serializing_if = "KitName::is_default")]
     #[schemars(with = "Option<String>")]
     pub kit: KitName,
+    /// The tower's top; the kit's when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<crate::barrier::Top>,
     pub points: [[i32; 2]; 3],
     #[serde(
         default,
@@ -538,7 +541,7 @@ impl Recipe {
         [PASS]
     }
 
-    pub(crate) fn baked_bench(self, pass: &[DVec2]) -> Option<crate::Bench> {
+    pub(crate) fn baked_bench(self, pass: &[DVec2], relief: crate::Relief) -> Option<crate::Bench> {
         // A river without a suitable bench has the original through road.
         let [a, b] = pass else { return None };
         let extent = (*a - *b).abs();
@@ -551,7 +554,7 @@ impl Recipe {
             return None;
         }
         let bench = crate::Bench::along([a.as_ivec2(), b.as_ivec2()]);
-        bench.fits(self.highland_relief()).then_some(bench)
+        bench.fits(relief).then_some(bench)
     }
 
     pub(crate) fn pass(self, session: &mut Session) -> Result<(), String> {
@@ -630,6 +633,7 @@ impl Recipe {
                 points: wall.points,
                 openings: wall.openings.to_vec(),
                 kit: wall.kit.name().into(),
+                top: wall.top,
             })?;
         }
         Ok(())

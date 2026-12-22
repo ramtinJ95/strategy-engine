@@ -13,9 +13,10 @@ mod probe;
 mod store;
 mod support;
 mod watermill;
-use crate::{Finish, Landmark, Part, Site};
-pub(crate) use gatehouse::{blocked_passage, leaf_sweep};
+use crate::{Finish, Landmark, Part, Site, kit::parts::PartId};
+pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3};
+pub(crate) use house::FLOOR;
 pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};
 use std::ops::Range;
@@ -93,6 +94,23 @@ fn pigments(id: &str, site: &Site) -> (Paint, Paint) {
     (walls[seed.unwrap_or_default() % walls.len()].paint(), tile)
 }
 
+/// The paint of a part surface: a kit role, a fixed finish, or one of the
+/// placement's two slots.
+pub(crate) fn surface_paint(
+    kit: &crate::kit::BuildingKit,
+    surface: crate::kit::parts::Surface,
+    slots: [Paint; 2],
+) -> Paint {
+    use crate::kit::parts::{Slot, Surface};
+    match surface {
+        Surface::Slot(Slot::Frame) => kit.frame.paint(),
+        Surface::Slot(Slot::Foundation) => kit.foundation.paint(),
+        Surface::Slot(Slot::Placed) => slots[0],
+        Surface::Slot(Slot::Wall) => slots[1],
+        Surface::Finish(finish) => finish.paint(),
+    }
+}
+
 pub(crate) fn ground(p: DVec2, elevation: f32) -> Vec3 {
     Vec3::new(p.x as f32, elevation, p.y as f32)
 }
@@ -143,6 +161,21 @@ pub(crate) struct Rotor {
     pub pieces: Range<usize>,
     /// The channel that brings water under the rotor, if it has one.
     pub race: Option<crate::kit::Race>,
+}
+
+/// One placement of a shared kit part (assets/parts.json). Its pieces
+/// are the part expanded in this frame, so picking, probes, shelter and
+/// support read the same record that the renderer instances.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Placement {
+    pub part: PartId,
+    pub center: Vec3,
+    /// Unit axes. Recipe anchors scale with `half` along each.
+    pub units: [Vec3; 3],
+    pub half: Vec3,
+    /// Paints for the recipe's placed and wall slots.
+    pub slots: [Paint; 2],
+    pub pieces: Range<usize>,
 }
 
 impl Rotor {
@@ -213,6 +246,8 @@ pub(crate) struct Model {
     pub tree: Option<TreeBounds>,
     pub form: Option<Box<nature::Tree>>,
     pub rotors: Vec<Rotor>,
+    /// Ordered by piece range; each lies within one section.
+    pub placements: Vec<Placement>,
     #[cfg(test)]
     shell_end: usize,
 }
@@ -229,6 +264,7 @@ impl Model {
             + self.pieces.capacity() * size_of::<(Shape,Paint)>()
             + self.sections.capacity() * size_of::<Section>()
             + self.rotors.capacity() * size_of::<Rotor>()
+            + self.placements.capacity() * size_of::<Placement>()
             + self.form.as_deref().map_or(0, size_of_val)
     }
 
@@ -239,22 +275,29 @@ impl Model {
             let kit = crate::kit::kit().expect("building kit validated at placement");
             model.house(site, plaster, tile, kit);
         } else if let Some(barrier) = &site.barrier {
-            use crate::barrier::{Piece, TowerForm};
+            use crate::barrier::{Piece, Top, TowerForm};
             let kit = barrier.kit.kit();
             match barrier.piece {
                 Piece::Opening => return Self::gatehouse(site, kit, barrier.closed, elevation),
                 Piece::Panel => model.section(Part::Wall, |m| m.courses(site, kit)),
-                Piece::Tower => match &kit.tower.form {
-                    TowerForm::Masonry => {
-                        model.section(Part::Wall, |m| m.lookout(kit));
-                        model.section(Part::Roof, |m| m.lookout_roof(kit));
+                Piece::Tower => {
+                    let roofed = barrier.top() == Top::Roofed;
+                    match &kit.tower.form {
+                        TowerForm::Masonry => {
+                            model.section(Part::Wall, |m| m.lookout(kit, roofed));
+                            if roofed {
+                                model.section(Part::Roof, |m| m.lookout_roof(kit));
+                            }
+                        }
+                        TowerForm::Frame(frame) => {
+                            let size = kit.tower.size as f32;
+                            model.section(Part::Wall, |m| m.frame_tower(kit, size, frame, roofed));
+                            if roofed {
+                                model.section(Part::Roof, |m| m.frame_roof(kit, size, frame));
+                            }
+                        }
                     }
-                    TowerForm::Frame(frame) => {
-                        let size = kit.tower.size as f32;
-                        model.section(Part::Wall, |m| m.frame_tower(kit, size, frame));
-                        model.section(Part::Roof, |m| m.frame_roof(kit, size, frame));
-                    }
-                },
+                }
             }
             model.translate(ground(site.center, 0.));
         } else if let Some(prop) = site.prop {
@@ -283,7 +326,8 @@ impl Model {
         self.shift(0, offset);
     }
 
-    // Move the pieces from `start` on, with any rotor built from them.
+    // Move the pieces from `start` on, with any rotor or placement built
+    // from them.
     fn shift(&mut self, start: usize, offset: Vec3) {
         self.offset(start..self.pieces.len(), offset);
     }
@@ -305,12 +349,17 @@ impl Model {
         true
     }
 
-    // Move a run of pieces, with any rotor built from them.
+    // Move a run of pieces, with any rotor or placement built from them.
     fn offset(&mut self, range: Range<usize>, offset: Vec3) {
         for rotor in &mut self.rotors {
             if range.contains(&rotor.pieces.start) {
                 rotor.hub += offset;
                 rotor.rest += offset.y;
+            }
+        }
+        for placement in &mut self.placements {
+            if range.contains(&placement.pieces.start) {
+                placement.center += offset;
             }
         }
         for (piece, _) in &mut self.pieces[range] {
@@ -387,6 +436,48 @@ impl Model {
         self.sections.push(Section {
             part,
             range: start..self.pieces.len(),
+        });
+    }
+
+    /// Expand one shared part into pieces and record the placement.
+    fn place(
+        &mut self,
+        kit: &crate::kit::BuildingKit,
+        part: PartId,
+        (center, units, half): (Vec3, [Vec3; 3], Vec3),
+        slots: [Paint; 2],
+    ) {
+        use crate::kit::parts::Prim;
+        let paint = |surface| surface_paint(kit, surface, slots);
+        let local = |c: crate::kit::parts::Corner| c.anchor * half + c.offset;
+        let world = |p: Vec3| center + units[0] * p.x + units[1] * p.y + units[2] * p.z;
+        let start = self.pieces.len();
+        for prim in crate::kit::parts::parts().prims(part) {
+            match *prim {
+                Prim::Box([lo, hi], surface) => {
+                    let [lo, hi] = [local(lo), local(hi)];
+                    let mid = (lo + hi) * 0.5;
+                    let extent = (hi - lo) * 0.5;
+                    self.oriented_block(
+                        world(mid),
+                        units[0] * extent.x,
+                        units[1] * extent.y,
+                        units[2] * extent.z,
+                        paint(surface),
+                    );
+                }
+                Prim::Triangle(corners, surface) => {
+                    self.triangle(corners.map(|c| world(local(c))), paint(surface));
+                }
+            }
+        }
+        self.placements.push(Placement {
+            part,
+            center,
+            units,
+            half,
+            slots,
+            pieces: start..self.pieces.len(),
         });
     }
 

@@ -1,0 +1,218 @@
+//! The valley panel on a streamed river. New land is baked off the frame
+//! thread; the session then takes it with every edit it made, or refuses.
+use super::{Survey, Ui};
+use crate::{
+    regions::{Land, view::Live},
+    viewer::{
+        Renderer,
+        valley::{Draft, Edit, Inputs, Panel, Phase, Solve},
+    },
+};
+use std::{sync::mpsc, time::Duration};
+
+enum State {
+    Idle,
+    Solving {
+        action: Solve,
+        result: mpsc::Receiver<Result<Land, String>>,
+    },
+    /// The new land is shown; the committed session waits, trial paused.
+    Preview {
+        committed: Box<Live>,
+    },
+}
+
+pub(super) struct Valley {
+    original: Inputs,
+    draft: Inputs,
+    undo: Option<Inputs>,
+    state: State,
+    /// Why the last valley edit was refused; the session is unchanged.
+    error: Option<String>,
+}
+
+impl Valley {
+    pub fn new(live: &Live) -> Option<Self> {
+        let original = Inputs::of(live.cache.editable_land()?);
+        Some(Self {
+            original,
+            draft: original,
+            undo: None,
+            state: State::Idle,
+            error: None,
+        })
+    }
+
+    pub fn solving(&self) -> bool {
+        matches!(self.state, State::Solving { .. })
+    }
+
+    /// Solving or holding a preview: no other edit may start.
+    pub fn busy(&self) -> bool {
+        !matches!(self.state, State::Idle)
+    }
+
+    pub fn previewing(&self) -> bool {
+        matches!(self.state, State::Preview { .. })
+    }
+}
+
+impl Survey {
+    /// The committed session: the preview's held one, or the shown one.
+    pub(super) fn committed(&self) -> &Live {
+        match &self.valley {
+            Some(Valley {
+                state: State::Preview { committed },
+                ..
+            }) => committed,
+            _ => &self.live,
+        }
+    }
+
+    pub fn stage_valley(&mut self, draft: Draft) -> Result<(), String> {
+        let valley = self.valley.as_ref().ok_or("Open a river valley")?;
+        self.edit_valley(Edit::Stage(draft.apply(valley.draft)))
+    }
+
+    fn edit_valley(&mut self, edit: Edit) -> Result<(), String> {
+        let current = Inputs::of(self.committed().cache.land.expect("river land"));
+        let valley = self.valley.as_mut().ok_or("Open a river valley")?;
+        match (&valley.state, edit) {
+            (State::Idle, Edit::Stage(inputs)) => valley.draft = inputs.check()?,
+            (State::Idle, Edit::Solve(action)) => {
+                if self.live.preparing() {
+                    return Err("checking routes".into());
+                }
+                let inputs = match action {
+                    Solve::Preview => valley.draft,
+                    Solve::Undo => valley.undo.ok_or("No valley edit to undo")?,
+                    Solve::Reset => valley.original,
+                };
+                let bake = self.live.cache.bake_land(inputs.relief, inputs.hydrology)?;
+                let (tx, result) = mpsc::channel();
+                std::thread::Builder::new()
+                    .name("valley".into())
+                    .spawn(move || {
+                        let _ = tx.send(bake());
+                    })
+                    .map_err(|e| format!("Cannot start valley bake: {e}"))?;
+                valley.state = State::Solving { action, result };
+            }
+            (State::Preview { .. }, Edit::Commit) => {
+                // The held session and its trial end here.
+                valley.state = State::Idle;
+                valley.undo = Some(current);
+            }
+            (State::Idle | State::Preview { .. }, Edit::Cancel) => {
+                if let State::Preview { committed } =
+                    std::mem::replace(&mut valley.state, State::Idle)
+                {
+                    self.take_live(*committed);
+                }
+                let valley = self.valley.as_mut().unwrap();
+                valley.draft = current;
+            }
+            _ => return Err("Finish the current valley edit first".into()),
+        }
+        Ok(())
+    }
+
+    /// Show another session: its doors, roads and regions replace these.
+    fn take_live(&mut self, live: Live) -> Live {
+        let previous = std::mem::replace(&mut self.live, live);
+        self.live.entrances_changed = true;
+        self.scene_dirty = true;
+        previous
+    }
+
+    /// Take finished land on the frame thread, which owns the renderer.
+    /// Frames never wait; only the driver's settle barrier does.
+    pub fn poll_valley(&mut self, renderer: &Renderer, wait: Duration) {
+        let Some(Valley {
+            state: State::Solving { action, result },
+            ..
+        }) = &self.valley
+        else {
+            return;
+        };
+        // A route check in flight belongs to the session it was asked of.
+        if self.live.preparing() {
+            return;
+        }
+        let action = *action;
+        let land = match result.recv_timeout(wait) {
+            Ok(land) => land,
+            Err(mpsc::RecvTimeoutError::Timeout) => return,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("Valley worker stopped".into()),
+        };
+        let current = Inputs::of(self.live.cache.land.expect("river land"));
+        let next = land.and_then(|land| self.live.on_land(land, Some(renderer)));
+        let valley = self.valley.as_mut().unwrap();
+        valley.state = State::Idle;
+        match next {
+            Ok(cache) => {
+                let previous = self.take_live(cache);
+                let valley = self.valley.as_mut().unwrap();
+                match action {
+                    Solve::Preview => {
+                        valley.state = State::Preview {
+                            committed: Box::new(previous),
+                        }
+                    }
+                    Solve::Undo => valley.undo = None,
+                    Solve::Reset => valley.undo = Some(current),
+                }
+                if !matches!(action, Solve::Preview) {
+                    valley.draft = Inputs::of(self.live.cache.land.expect("river land"));
+                }
+            }
+            Err(error) => self.valley.as_mut().unwrap().error = Some(error),
+        }
+    }
+
+    /// The panel's state for the offscreen driver, with the committed land.
+    pub fn valley_state(&self) -> Option<serde_json::Value> {
+        let valley = self.valley.as_ref()?;
+        let phase = match valley.state {
+            State::Idle => "idle",
+            State::Solving { .. } => "solving",
+            State::Preview { .. } => "preview",
+        };
+        Some(serde_json::json!({
+            "phase": phase,
+            "draft": valley.draft,
+            "undo": valley.undo,
+            "error": valley.error,
+            "land": Inputs::of(self.committed().cache.land?),
+        }))
+    }
+
+    pub(super) fn valley_controls(&mut self, ui: &mut Ui) {
+        let Some(valley) = &self.valley else { return };
+        let committed = self.committed();
+        let panel = Panel {
+            draft: valley.draft,
+            current: Inputs::of(committed.cache.land.expect("river land")),
+            original: valley.original,
+            undo: valley.undo.is_some(),
+            phase: match valley.state {
+                State::Idle => Phase::Idle,
+                State::Solving { .. } => Phase::Solving,
+                State::Preview { .. } => Phase::Preview(None),
+            },
+            trial: committed.cache.delivery().is_some(),
+            locked: self.live.roads.preview.is_some(),
+        };
+        let (staged, command) = panel.show(ui);
+        if let Some(error) = &valley.error {
+            ui.colored_label(super::GOLD, error);
+        }
+        for edit in staged.map(Edit::Stage).into_iter().chain(command) {
+            let result = self.edit_valley(edit);
+            self.valley.as_mut().unwrap().error = result.err();
+        }
+        if self.valley.as_ref().is_some_and(Valley::solving) {
+            ui.ctx().request_repaint();
+        }
+    }
+}

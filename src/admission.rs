@@ -5,58 +5,139 @@
 //! so a layout the engine accepts also reopens from its own exported plan.
 //! Clock and weather presets change only the environment, which the rule
 //! never reads; trials and road closures are session state.
-use crate::World;
-use crate::terrain::Mover;
+use crate::{
+    World,
+    routes::{PATH_RADIUS, ROAD_RADIUS},
+    spatial::Bounds,
+    terrain::{Field, Mover},
+};
+use glam::DVec2;
+
+/// Ground that something painted or built on the land rests on: a line
+/// with its half width, or an area and the races that may cut it. Resident
+/// and streamed edits judge beds and races against the same footings.
+#[derive(Clone, Copy)]
+pub(crate) enum Footing<'a> {
+    Line(&'a [DVec2], f64),
+    Area(Bounds, Cut<'a>),
+}
+
+/// Which races may cut an area's ground: no bed may.
+#[derive(Clone, Copy)]
+pub(crate) enum Cut<'a> {
+    None,
+    /// Only this site's own race, beside its walls.
+    Own(&'a str),
+    /// Any race.
+    Races,
+}
+
+impl<'a> Footing<'a> {
+    pub(crate) fn road(line: &'a [DVec2]) -> Self {
+        Self::Line(line, ROAD_RADIUS)
+    }
+
+    pub(crate) fn path(line: &'a [DVec2]) -> Self {
+        Self::Line(line, PATH_RADIUS)
+    }
+
+    pub(crate) fn area(area: Bounds) -> Self {
+        Self::Area(area, Cut::None)
+    }
+
+    /// A rigid plot with its doorstep: its own race may run beside it,
+    /// never under its walls.
+    pub(crate) fn site(id: &'a str, site: &crate::Site) -> [Self; 2] {
+        [
+            Self::Area(site.parcel(0.), Cut::None),
+            Self::Area(site.parcel(2.), Cut::Own(id)),
+        ]
+    }
+
+    /// The bed or race that moved this footing's ground.
+    pub(crate) fn moved(self, field: &Field) -> Option<&Mover> {
+        match self {
+            Self::Line(line, reach) => field.moved_near(line, reach),
+            Self::Area(area, cut) => field.moved_in(area, |by| match cut {
+                Cut::None => false,
+                Cut::Own(id) => by.race_of(id),
+                Cut::Races => matches!(by, Mover::Race(_)),
+            }),
+        }
+    }
+}
 
 impl World {
     pub(crate) fn defended(&self) -> bool {
         self.sites.values().any(|site| site.defence())
     }
 
-    /// Road beds have moved some of this world's ground.
-    fn dug(&self) -> bool {
-        self.relief.as_ref().is_some_and(|f| !f.moved.is_empty())
+    /// A road bed or race may move this world's ground: any edit can then
+    /// dig it into new ground, even one that leaves the bed itself unchanged.
+    fn beds(&self) -> bool {
+        self.roads.values().any(crate::Road::shapes_ground)
+            || self.sites.values().any(crate::PlacedSite::shapes_ground)
     }
 
-    /// Nothing may stand on ground a road bed or race moved: a graded
-    /// ground road, a rigid plot with its doorstep, the bench, or a
-    /// building's road approach. The rule reads the finished candidate after every bed is
+    /// Nothing the ground layer paints or builds may stand on ground a road
+    /// bed or race moved. The rule reads the finished candidate after every bed is
     /// dug, so whichever was placed first, the same layout is refused.
     fn check_ground(&self) -> Result<(), String> {
-        use crate::routes::{PATH_RADIUS, ROAD_RADIUS};
-        let Some(field) = self.relief.as_ref().filter(|_| self.dug()) else {
+        let Some(field) = self.relief.as_ref().filter(|f| !f.moved.is_empty()) else {
             return Ok(());
         };
-        let refuse = |bed: &Mover, what: String| Err(moved_under(bed, &what));
-        for (id, road) in &self.roads {
-            if !matches!(road, crate::Road::Native { .. })
-                && road.level() == crate::terrain::GROUND
-                && let Some(bed) = field.moved_near(road, ROAD_RADIUS)
-            {
-                return refuse(bed, format!("road {id}"));
-            }
-        }
-        for (id, site) in &self.sites {
-            if site.prop.is_none()
-                // A site's own race may run beside it, never under its walls.
-                && let Some(bed) = (field.moved_in(site.parcel(2.), |by| by.race_of(id)))
-                    .or_else(|| field.moved_in(site.parcel(0.), |_| false))
-            {
-                return refuse(bed, format!("site {id}"));
-            }
-        }
-        // A race may cut the bench beside what stands on it, all judged
-        // above; a road bed may not regrade it.
-        let race = |by: &Mover| matches!(by, Mover::Race(_));
-        if let Some(bed) = field.bench.and_then(|b| field.moved_in(b.bounds(), race)) {
-            return refuse(bed, "the bench".into());
-        }
-        for (id, path) in &self.snapshot().paths {
-            if let Some(bed) = path.as_ref().and_then(|p| field.moved_near(p, PATH_RADIUS)) {
-                return refuse(bed, format!("the road approach to {id}"));
+        let snapshot = self.snapshot();
+        for (what, footing) in self.footings(&snapshot) {
+            if let Some(bed) = footing.moved(field) {
+                return Err(moved_under(bed, &what));
             }
         }
         Ok(())
+    }
+
+    /// Everything the ground layer paints or builds on this land, read from
+    /// the snapshot's own lists: graded ground roads, authored or generated,
+    /// door approaches, rigid plots, the bench, and every span's footprint,
+    /// banks and landings. Native ribbons follow whatever ground is dug.
+    fn footings<'a>(&'a self, snapshot: &'a crate::Snapshot<'a>) -> Vec<(String, Footing<'a>)> {
+        let graded = |road: &crate::Road| {
+            !matches!(road, crate::Road::Native { .. }) && road.level() == crate::terrain::GROUND
+        };
+        let mut footings: Vec<_> = self
+            .roads
+            .iter()
+            .filter(|(_, road)| graded(road))
+            .map(|(id, road)| (format!("road {id}"), Footing::road(road)))
+            .collect();
+        footings.extend(
+            snapshot
+                .generated_roads
+                .iter()
+                .filter(|road| graded(road))
+                .map(|road| ("a generated street".to_owned(), Footing::road(road))),
+        );
+        footings.extend(snapshot.paths.iter().filter_map(|(id, path)| {
+            let path = path.as_ref()?;
+            Some((format!("the road approach to {id}"), Footing::path(path)))
+        }));
+        for (id, site) in self.sites.iter().filter(|(_, site)| site.prop.is_none()) {
+            footings.extend(Footing::site(id, site).map(|f| (format!("site {id}"), f)));
+        }
+        // A race may cut the bench beside what stands on it, all judged
+        // above; a road bed may not regrade it.
+        if let Some(bench) = self.relief.as_ref().and_then(|f| f.bench) {
+            footings.push((
+                "the bench".into(),
+                Footing::Area(bench.bounds(), Cut::Races),
+            ));
+        }
+        for (id, span) in self.spans.iter() {
+            footings.extend(
+                span.base(self.spans.links(id))
+                    .map(|area| (format!("span {id}"), Footing::area(area))),
+            );
+        }
+        footings
     }
 
     /// Apply an edit, staging a candidate whenever the result could be a
@@ -67,7 +148,7 @@ impl World {
         may_defend: bool,
         edit: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        if !may_defend && !self.defended() && !self.dug() {
+        if !may_defend && !self.defended() && !self.beds() {
             return edit(self);
         }
         let mut next = self.clone();

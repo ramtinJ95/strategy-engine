@@ -1020,7 +1020,6 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
         nav.roads().find(|(id, _)| *id == "bank_loop").unwrap().1,
         &road
     );
-    let layout = nav.layout();
     // A closed cart road carries nothing, here as in the resident world.
     let ribbon = |s: &Stream| {
         use crate::network::Routing;
@@ -1085,7 +1084,7 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
     let (store, header) = crate::regions::storage::Store::open(&pkg.0).unwrap();
     // The bake keeps the race it dug as a fact, and a loaded region stands
     // the wheel on that race's water, as the resident world does.
-    assert!(store.baked_races().contains("plot2"));
+    assert!(header.races.contains("plot2"));
     let mill = &r.world.sites["plot2"];
     let wheel = &mill.model.rotors[0];
     let side = i32::from(header.recipe.side);
@@ -1132,13 +1131,10 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
         assert_eq!(got, want);
     }
     assert_eq!(beds, 1);
-    // Live streamed edits judge the same final ground: the recipe's land
-    // and water with the header's beds dug, vertex for vertex.
+    // Live streamed edits judge the same final ground: the land under the
+    // package now with the header's beds dug, vertex for vertex.
     let resident = r.world.relief.as_ref().unwrap();
-    let mut world = header.recipe.build().unwrap();
-    world.roads = layout;
-    world.reshape().unwrap();
-    let dug = world.relief.unwrap();
+    let dug = header.ground().unwrap().unwrap();
     let half = side / 2;
     for x in -half..=half {
         for z in -half..=half {

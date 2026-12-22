@@ -456,7 +456,7 @@ impl Span {
     }
 
     // The ground ribbons and their round end caps also require flat land.
-    pub(super) fn base(self, links: Crossing) -> impl Iterator<Item = Bounds> {
+    pub(crate) fn base(self, links: Crossing) -> impl Iterator<Item = Bounds> {
         self.footprint()
             .chain(self.banks().map(|s| s.footprint()))
             .chain(

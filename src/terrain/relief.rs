@@ -152,6 +152,9 @@ pub(super) fn noise(seed: u32, p: DVec2, period: f64) -> f64 {
 }
 
 impl Relief {
+    /// Editable peak heights in metres. Packages read and write within it.
+    pub(crate) const PEAK: std::ops::RangeInclusive<f32> = 1.0..=16.;
+
     pub(crate) const fn default_side() -> u16 {
         96
     }
@@ -212,7 +215,7 @@ impl Relief {
     }
 
     pub(crate) fn bake(self) -> Result<Field, String> {
-        if !(1.0..=16.).contains(&self.peak) || !(4..=18).contains(&self.half_pass) {
+        if !Self::PEAK.contains(&self.peak) || !(4..=18).contains(&self.half_pass) {
             return Err("relief needs a 1..16 m peak and a 4..18 m half_pass".into());
         }
         if !(0.0..=16.).contains(&self.age) {
@@ -830,7 +833,6 @@ impl Field {
             return Err("native cart roads require a 1.2 m ribbon".into());
         }
         self.native_ribbon(points, width, |_| {})?;
-        crate::routes::check_tow(points, width, cart)?;
         if cart {
             // Use the walker's actual cuts at grid lines and diagonals.
             // Endpoint grades alone miss short ramps on either side of a crest.

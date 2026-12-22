@@ -1,9 +1,10 @@
 {
-  "window": { "width": 0.68, "sill": 1.06, "head": 2.14 },
-  "slit": { "width": 0.36, "sill": 1.32, "head": 2.08 },
-  "door": { "width": 1.0, "head": 2.24, "leaf": "oak", "handle": "brass" },
+  "window": { "width": 0.68, "sill": 1.06, "head": 2.14, "part": "arched" },
+  "slit": { "width": 0.36, "sill": 1.32, "head": 2.08, "part": "glazed" },
+  "door": { "width": 1.0, "head": 2.24, "leaf": "oak", "handle": "brass", "part": "entrance" },
   "frame": "timber",
   "foundation": "stone",
+  "chimney": "chimney",
   "floor": "plank",
   "glass": "glass",
   "gable": { "overhang": 0.25 },

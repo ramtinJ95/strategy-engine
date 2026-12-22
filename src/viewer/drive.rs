@@ -46,8 +46,9 @@ pub enum Action {
     /// Set the one slider named exactly this, as a player typing the value
     /// would. The slider clamps it to its current range and step.
     Set { label: String, value: f64 },
-    /// Set resident valley controls by value. Omitted values keep their draft;
-    /// use Preview valley and Commit valley to solve and publish as usual.
+    /// Set the valley controls of a resident river plan or the streamed
+    /// valley by value. Omitted values keep their draft; use Preview valley
+    /// and Commit valley to solve and publish as usual.
     StageValley {
         seed: Option<u32>,
         peak: Option<f32>,
@@ -172,7 +173,7 @@ struct View<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    valley: Option<&'a super::valley::Valley>,
+    valley: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     copied_text: Option<&'a str>,
     labels: &'a [(String, [f32; 2])],
@@ -488,6 +489,10 @@ impl Driver {
                 });
             }
             Action::Settle {} => {
+                // New streamed land bakes off the frame thread; take it first.
+                if let Mode::Survey(s) = &mut self.viewer.mode {
+                    s.poll_valley(&self.viewer.renderer, std::time::Duration::from_secs(120));
+                }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 loop {
                     if let Mode::Edit(w) = &mut self.viewer.mode
@@ -527,10 +532,18 @@ impl Driver {
                 runoff_mm_day,
                 release_lps,
             } => {
-                let Mode::Edit(w) = &mut self.viewer.mode else {
-                    return Err("Open a resident river plan".into());
+                let draft = super::valley::Draft {
+                    seed,
+                    peak,
+                    half_pass,
+                    age,
+                    runoff_mm_day,
+                    release_lps,
                 };
-                w.stage_valley(seed, peak, half_pass, age, runoff_mm_day, release_lps)?;
+                match &mut self.viewer.mode {
+                    Mode::Edit(w) => w.stage_valley(draft)?,
+                    Mode::Survey(s) => s.stage_valley(draft)?,
+                }
                 self.paint(vec![])?;
             }
             Action::Click { label } => {
@@ -638,7 +651,12 @@ impl Driver {
                 editor_error,
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
                 recipe: edit.and_then(|w| w.editor.recipe),
-                valley: edit.and_then(|w| w.editor.valley.as_ref()),
+                valley: match &v.mode {
+                    Mode::Edit(w) => w.editor.valley.as_ref().map(|valley| {
+                        serde_json::to_value(valley).expect("valley state serializes")
+                    }),
+                    Mode::Survey(s) => s.valley_state(),
+                },
                 copied_text: self.copied.as_deref(),
                 labels: &self.labels,
                 stats: v.stats,
@@ -1620,7 +1638,7 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
-    assert_eq!(wide.uploaded, 269_240);
+    assert_eq!(wide.uploaded, 315_704);
     // At 916 px, both fir pages (81 trees) use short lists.
     let coarse = wide.uploaded - 81 * 14;
     assert_eq!(wide.camera, coarse - 22_752);
@@ -1923,7 +1941,7 @@ fn replace_and_restore_a_town_shift() {
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
                 assert!(f.view.camera.unwrap().span > 175.);
-                assert_eq!(f.view.stats.draw_calls, 24);
+                assert_eq!(f.view.stats.draw_calls, 48);
             }
             _ => {}
         }

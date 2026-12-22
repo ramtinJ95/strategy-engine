@@ -5,7 +5,7 @@ use crate::{
     kit::{BuildingKit, PLATE},
 };
 
-pub(super) const FLOOR: f32 = 0.18;
+pub(crate) const FLOOR: f32 = 0.18;
 const THICKNESS: f32 = 0.16;
 const DOOR_FRAME: f32 = 0.25;
 // A 2 cm lap tolerates accumulated world-space rounding at 10 km.
@@ -256,13 +256,13 @@ impl Model {
                 && site.landmark.is_none()
             {
                 let height = rise + 0.85;
-                let base = back + UP * wall;
-                m.block(
-                    base + UP * height * 0.5,
-                    Vec3::new(0.62, height, 0.64),
-                    STONE,
+                let frame = (
+                    back + UP * (wall + height * 0.5),
+                    [Vec3::X, UP, Vec3::Z],
+                    Vec3::new(1., height * 0.5, 1.),
                 );
-                m.block(base + UP * height, Vec3::new(0.76, 0.16, 0.78), TIMBER);
+                let chimney = crate::kit::parts::parts().id(&kit.chimney);
+                m.place(kit, chimney, frame, [STONE, plaster]);
             }
         };
         if form != Roof::Open {
@@ -450,15 +450,15 @@ impl Model {
             } else {
                 Panel::Bay(flanks)
             };
-            let (width, bottom, top) = match panel {
-                Panel::Entrance(width) => (width, FLOOR, kit.door.head),
+            let (width, bottom, top, part) = match panel {
+                Panel::Entrance(width) => (width, FLOOR, kit.door.head, kit.door.part.as_str()),
                 Panel::Bay(kind) if kind != Bay::Solid && bay > 1. => {
                     let window = if kind == Bay::Window {
                         &kit.window
                     } else {
                         &kit.slit
                     };
-                    (window.width, window.sill, window.head)
+                    (window.width, window.sill, window.head, window.part.as_str())
                 }
                 _ => {
                     self.block(mid + UP * (wall * 0.5), size(bay, wall, THICKNESS), plaster);
@@ -468,11 +468,7 @@ impl Model {
             // Return the jambs into the opening. Coplanar plaster and
             // timber on the reveals flicker at an oblique street view.
             let rough = if fitted { width + 0.04 } else { width };
-            let reveal = if fitted && matches!(panel, Panel::Entrance(_)) {
-                DOOR_FRAME
-            } else {
-                0.24
-            };
+            let reveal = 0.24;
             let side = (bay - rough) * 0.5;
             for sign in [-1., 1.] {
                 self.block(
@@ -480,11 +476,13 @@ impl Model {
                     size(side, wall, THICKNESS),
                     plaster,
                 );
-                self.block(
-                    mid + t * (sign * (width + 0.09) * 0.5) + UP * ((top + bottom) * 0.5),
-                    size(0.09, top - bottom + 3. * lap, reveal),
-                    timber,
-                );
+                if !fitted {
+                    self.block(
+                        mid + t * (sign * (width + 0.09) * 0.5) + UP * ((top + bottom) * 0.5),
+                        size(0.09, top - bottom, reveal),
+                        timber,
+                    );
+                }
             }
             let above = if fitted { top + 0.02 } else { top };
             self.block(
@@ -492,41 +490,50 @@ impl Model {
                 size(rough + 2. * lap, wall - above, THICKNESS - lap * 0.5),
                 plaster,
             );
+            let entrance = matches!(panel, Panel::Entrance(_));
+            let below = |m: &mut Self| {
+                m.block(
+                    mid + UP * (bottom * 0.5),
+                    size(rough + 2. * lap, bottom, THICKNESS - lap * 0.5),
+                    plaster,
+                );
+            };
+            if fitted {
+                // The frame, its glazing and the entrance stop and step
+                // are one shared part fitted to the opening.
+                if !entrance {
+                    below(self);
+                }
+                let frame = (
+                    mid + UP * ((top + bottom) * 0.5),
+                    [t, UP, n],
+                    Vec3::new(width * 0.5, (top - bottom) * 0.5, 1.),
+                );
+                let id = crate::kit::parts::parts().id(part);
+                self.place(kit, id, frame, [kit.glass.paint(), plaster]);
+                continue;
+            }
             self.block(
                 mid + UP * (top + 0.05),
                 size(width + 0.18, 0.1, reveal),
                 timber,
             );
-            if matches!(panel, Panel::Entrance(_)) {
-                if fitted {
-                    // A low stop laps the foot of the boards and is
-                    // still below the 4 cm travel clearance.
-                    self.block(
-                        mid + UP * FLOOR,
-                        size(width + 0.12, 2. * LAP, reveal),
-                        timber,
-                    );
-                }
+            if entrance {
                 self.block(
                     mid + n * 0.32 + UP * (FLOOR * 0.5),
                     size(width + 0.25, FLOOR, 0.48),
                     kit.foundation.paint(),
                 );
             } else {
-                self.block(
-                    mid + UP * (bottom * 0.5),
-                    size(rough + 2. * lap, bottom, THICKNESS - lap * 0.5),
-                    plaster,
-                );
+                below(self);
                 let pane = mid + UP * ((top + bottom) * 0.5);
                 self.block(
                     pane,
-                    size(width + 2. * lap, top - bottom + 2. * lap, super::PANE_DEPTH),
+                    size(width, top - bottom, super::PANE_DEPTH),
                     kit.glass.paint(),
                 );
-                let tenons = 3. * lap;
-                self.block(pane, size(0.065, top - bottom + tenons, 0.12), timber);
-                self.block(pane, size(width + tenons, 0.07, 0.12), timber);
+                self.block(pane, size(0.065, top - bottom, 0.12), timber);
+                self.block(pane, size(width, 0.07, 0.12), timber);
                 self.block(mid + UP * bottom, size(width + 0.26, 0.11, 0.36), timber);
             }
         }

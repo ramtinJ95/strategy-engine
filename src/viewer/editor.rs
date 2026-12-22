@@ -402,6 +402,7 @@ impl Editor {
                     points,
                     openings,
                     kit,
+                    top: None,
                 });
                 if self.error.is_none() {
                     self.selected = Some(id);

@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+pub(crate) mod parts;
 pub(crate) mod vehicles;
 pub(crate) mod villagers;
 
@@ -103,6 +104,8 @@ pub(crate) struct Window {
     pub width: f32,
     pub sill: f32,
     pub head: f32,
+    /// Shared part in assets/parts.json fitted to the opening.
+    pub part: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -112,6 +115,8 @@ pub(crate) struct Door {
     pub head: f32,
     pub leaf: Finish,
     pub handle: Finish,
+    /// Shared part in assets/parts.json: the frame, stop and step.
+    pub part: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -215,6 +220,8 @@ pub(crate) struct BuildingKit {
     pub foundation: Finish,
     pub floor: Finish,
     pub glass: Finish,
+    /// Shared part in assets/parts.json for the chimney over the hearth.
+    pub chimney: String,
     pub gable: Gable,
     pub hip: Hip,
     /// Full lip from the wall; town plots must fit the old planting line.
@@ -275,6 +282,38 @@ impl BuildingKit {
                 return Err(format!(
                     "{name} needs width 0.25..0.95 m, sill 0.4..1.8 m and head at least 0.25 m above sill, up to 2.28 m"
                 ));
+            }
+        }
+        // Every part the kit places is named here and fits its opening, so
+        // assembly never meets an unknown or ill-fitting part.
+        let opening = |width: f32, sill: f32, head: f32| {
+            Some(glam::Vec3::new(width * 0.5, (head - sill) * 0.5, 1.))
+        };
+        let door = &kit.door;
+        for (name, part, half) in [
+            (
+                "window",
+                &kit.window.part,
+                opening(kit.window.width, kit.window.sill, kit.window.head),
+            ),
+            (
+                "slit",
+                &kit.slit.part,
+                opening(kit.slit.width, kit.slit.sill, kit.slit.head),
+            ),
+            (
+                "door",
+                &door.part,
+                opening(door.width, crate::geometry::FLOOR, door.head),
+            ),
+            ("chimney", &kit.chimney, None),
+        ] {
+            match parts::parts().find(part) {
+                None => return Err(format!("{name} part {part} is not in assets/parts.json")),
+                Some(id) if half.is_some_and(|half| !parts::parts().fits(id, half)) => {
+                    return Err(format!("{name} opening is too small for part {part}"));
+                }
+                Some(_) => {}
             }
         }
         for (name, overhang) in [("gable", kit.gable.overhang), ("hip", kit.hip.overhang)] {
