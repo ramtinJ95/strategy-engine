@@ -1,0 +1,74 @@
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Wall"}
+{"op":"world_pointer","at":[128,-1],"action":"click"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"world_pointer","at":[123,-3],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[123,3],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"Escape"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"select","id":"plot8"}
+{"op":"click","label":"Vacate  Delete"}
+{"op":"settle"}
+{"op":"control","control":"select","id":"plot9"}
+{"op":"click","label":"Vacate  Delete"}
+{"op":"settle"}
+{"op":"click","label":"Wall"}
+{"op":"click","label":"Gates at roads"}
+{"op":"world_pointer","at":[128,-1],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[132,-1],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[144,-1],"action":"click"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Gates at roads"}
+{"op":"world_pointer","at":[144,-1],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"world_pointer","at":[144,-1],"action":"click"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Draw road"}
+{"op":"world_pointer","at":[136,3],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[124,3],"action":"click"}
+{"op":"settle"}
+{"op":"key","key":"Enter"}
+{"op":"settle"}
+{"op":"click","label":"Gate"}
+{"op":"world_pointer","at":[119,2],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"world_pointer","at":[119,2],"action":"click"}
+{"op":"settle"}
+{"op":"click","label":"Draw road"}
+{"op":"world_pointer","at":[124,3],"action":"click"}
+{"op":"settle"}
+{"op":"world_pointer","at":[116.2,3.4],"action":"click"}
+{"op":"settle"}
+{"op":"key","key":"Enter"}
+{"op":"settle"}
+{"op":"world_pointer","id":"watch2-gate1","action":"click"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Close gate · carriers detour"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Reopen gate"}
+{"op":"settle"}
+{"op":"world_pointer","id":"wall1","action":"click"}
+{"op":"settle"}
+{"op":"click","label":"Remove wall"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"Ctrl+Z"}
+{"op":"settle"}
+{"op":"capture"}
