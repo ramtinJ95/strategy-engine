@@ -334,6 +334,38 @@ impl Light {
             ambient: self.ambient.lerp(other.ambient, t),
         }
     }
+
+    /// Linear scale applied to every lit pixel before the tone map. The eye
+    /// adapts toward an authored key illuminance (luminance on open level
+    /// ground): light at or above the key keeps the painted palette as
+    /// authored, and dimmer light is partly lifted, so dusk and moonlight
+    /// keep readable mid-tones without matching noon.
+    pub(crate) fn exposure(self) -> f32 {
+        // Just below the morning and afternoon keys.
+        const KEY: f32 = 0.9;
+        // Fraction of the illuminance ratio the eye makes up, in log terms.
+        const ADAPTATION: f32 = 0.4;
+        // Moonlight stays visibly night.
+        const MAX_EXPOSURE: f32 = 1.35;
+        let luminance = |rgb: Vec3| rgb.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let elevation = self.direction.normalize_or_zero().y.max(0.);
+        let illuminance = luminance(self.ambient) + luminance(self.direct) * elevation;
+        (KEY / illuminance).powf(ADAPTATION).clamp(1., MAX_EXPOSURE)
+    }
+}
+
+#[test]
+fn daylight_exposure_keeps_the_day_and_lifts_dusk_and_night() {
+    let exposure = |minute| Environment::new(minute).unwrap().light().exposure();
+    for minute in 600..=840 {
+        assert_eq!(exposure(minute), 1., "{minute}");
+    }
+    // Adaptation follows the fading light without a step.
+    for minute in 840..1080 {
+        let (now, next) = (exposure(minute), exposure(minute + 1));
+        assert!(now <= next && next - now < 0.02, "{minute}: {now} {next}");
+    }
+    assert_eq!(exposure(0), 1.35);
 }
 
 #[test]
