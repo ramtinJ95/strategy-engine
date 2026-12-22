@@ -457,6 +457,21 @@ surface grade, not bridge clearance or walkability.
 {"op":"calm_reach","min":[88,39],"max":[89,40]}
 ```
 
+#### Carry a cart road over the river
+
+While drafting a road, **Deck: timber** (one choice per kit in
+`assets/crossings.json`) adds `"deck":{"kit":"timber"}` to the same `road`
+command. The trace draws a line from the mill street across the calm reach.
+Without a deck, the water refuses it. With the deck it is built, and walkers
+and carts ride it at deck height.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive scenes/riverside-cart-road.jsonl < tests/traces/crossing-deck.jsonl > target/crossing-deck.jsonl
+jq -se '[.[] | select(.png_base64)] | length == 3 and
+  (.[0].editor_error | contains("crosses water")) and .[1].editor_error == null and
+  .[1].world.roads.cart1.deck.kit == "timber"' target/crossing-deck.jsonl
+```
+
 ### Stream a mountain pass and revisit a save
 
 Bake to a **new path**. Close one process before opening the same package

@@ -14,6 +14,7 @@ mod tests;
 pub(crate) mod timestamps;
 mod trees;
 mod visibility;
+mod water;
 mod wear;
 
 use crate::{
@@ -232,6 +233,9 @@ pub(crate) struct Frame {
     pub(crate) surface_moves: bool,
     #[cfg(test)]
     stale_room_sun: bool,
+    /// Leave the water out: the image is the bed it covers.
+    #[cfg(test)]
+    dry: bool,
     walkers: Vec<Walker>,
     counts: Vec<usize>,
     carts: Vec<Rigid>,
@@ -248,6 +252,8 @@ impl Default for Frame {
             surface_moves: false,
             #[cfg(test)]
             stale_room_sun: false,
+            #[cfg(test)]
+            dry: false,
             walkers: Vec::new(),
             counts: vec![0; Load::hauling(VEHICLES.len()).0],
             carts: Vec::new(),
@@ -362,6 +368,8 @@ enum Input {
     Trees,
     Walkers,
     Rigid,
+    /// Static geometry blended over the solid pass's colour and depth.
+    Water,
 }
 
 /// What each scene pass draws. The passes themselves are `ScenePass`.
@@ -440,6 +448,7 @@ pub(crate) struct Renderer {
     sun: Pass,
     sky: Pass,
     color: Pass,
+    water: Batch,
     shadow: gpu::TextureView,
     sky_map: gpu::TextureView,
     sky_still: gpu::TextureView,
@@ -597,6 +606,7 @@ fn shown(
 pub(crate) struct Target {
     color: gpu::TextureView,
     depth: gpu::TextureView,
+    bed: gpu::BindGroup,
     resolved: gpu::TextureView,
     pub output: gpu::Texture,
 }
@@ -655,7 +665,7 @@ fn pipeline(
 ) -> gpu::RenderPipeline {
     let entry = match (shadow, input) {
         (true, Input::Static) => "shadow",
-        (false, Input::Static) => "project",
+        (false, Input::Static | Input::Water) => "project",
         (true, Input::Blocks) => "block_shadow",
         (false, Input::Blocks) => "block_project",
         (true, Input::Parts) => "part_shadow",
@@ -666,7 +676,14 @@ fn pipeline(
         (false, Input::Rigid) => "rigid_project",
         (true, Input::Trees) => "tree_shadow",
         (false, Input::Trees) => "tree_project",
+        (true, Input::Water) => unreachable!("water casts no sun shadow"),
     };
+    let blended = matches!(input, Input::Water);
+    let targets = [Some(gpu::ColorTargetState {
+        format: COLOR,
+        blend: blended.then_some(water::BLEND),
+        write_mask: gpu::ColorWrites::ALL,
+    })];
     let tree_layout = trees::layouts();
     let block_layout = [Some(gpu::VertexBufferLayout {
         array_stride: size_of::<mesh::Block>() as u64,
@@ -729,7 +746,7 @@ fn pipeline(
                 ..Default::default()
             },
             buffers: match input {
-                Input::Static => &scene_layout,
+                Input::Static | Input::Water => &scene_layout,
                 Input::Blocks => &block_layout,
                 Input::Parts => &part_layout,
                 Input::Trees => &tree_layout,
@@ -740,7 +757,7 @@ fn pipeline(
         primitive: Default::default(),
         depth_stencil: Some(gpu::DepthStencilState {
             format: DEPTH,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(!blended),
             depth_compare: Some(gpu::CompareFunction::Less),
             stencil: Default::default(),
             bias: if shadow {
@@ -759,13 +776,9 @@ fn pipeline(
         },
         fragment: (!shadow).then_some(gpu::FragmentState {
             module: shader,
-            entry_point: Some("shade"),
+            entry_point: Some(if blended { "shade_water" } else { "shade" }),
             compilation_options: Default::default(),
-            targets: &[Some(gpu::ColorTargetState {
-                format: COLOR,
-                blend: None,
-                write_mask: gpu::ColorWrites::ALL,
-            })],
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,
@@ -1016,6 +1029,7 @@ impl Renderer {
         let sun = make_pass(true, &uniform, None);
         let sky = make_pass(true, &sky_frame, Some(&sun));
         let color = make_pass(false, &uniform, None);
+        let water = water::batch(&device, &uniform, &entries);
         let cube = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("shared building cube"),
             contents: bytemuck::cast_slice(&*mesh::CUBE),
@@ -1058,6 +1072,7 @@ impl Renderer {
             sun,
             sky,
             color,
+            water,
             shadow,
             sky_map,
             sky_still,
@@ -1101,19 +1116,14 @@ impl Renderer {
     }
 
     pub fn target(&self, size: [u32; 2]) -> Target {
-        let msaa = |format| {
-            texture(
-                &self.device,
-                "multisample",
-                size,
-                format,
-                SAMPLES,
-                gpu::TextureUsages::empty(),
-            )
-            .create_view(&Default::default())
+        let msaa = |format, extra| {
+            texture(&self.device, "multisample", size, format, SAMPLES, extra)
+                .create_view(&Default::default())
         };
-        let depth = msaa(DEPTH);
-        let color = msaa(COLOR);
+        // The water pass reads the solid depth under each water fragment.
+        let depth = msaa(DEPTH, gpu::TextureUsages::TEXTURE_BINDING);
+        let bed = water::bed(&self.device, &self.water.pipeline, &depth);
+        let color = msaa(COLOR, gpu::TextureUsages::empty());
         let output = texture(
             &self.device,
             "capture",
@@ -1126,6 +1136,7 @@ impl Renderer {
         Target {
             color,
             depth,
+            bed,
             resolved,
             output,
         }
@@ -1261,6 +1272,10 @@ impl Renderer {
         // solid pass keeps its samples for it and the water pass resolves.
         // Only when some water can be in view; otherwise it is culled anyway.
         let wet = geometry.pages().any(|p| {
+            #[cfg(test)]
+            if frame.dry {
+                return false;
+            }
             #[cfg(test)]
             if geometry.disable_culling() {
                 return !p.water_run.is_empty();
@@ -1447,16 +1462,12 @@ impl Renderer {
                     let first = *first_moving;
                     pass.draw_indexed(range, 0, first..first + 1);
                 };
+                // Water is each page's last run, drawn over the solid scene in
+                // its own pass. It hides neither sun nor sky from its bed:
+                // only the eye sees it absorb.
                 let water = &page.water_run;
-                if colors.is_empty() || !wet || water.is_empty() {
-                    buildings.ranges(chunks, page.count, matrix, hidden, &sight, &mut draw);
-                } else {
-                    // Water lies on ground pages, which may carry span caps
-                    // as roofs but never building shells.
-                    debug_assert!(buildings.shells.is_empty());
-                    let count = page.count;
-                    visibility::ranges_without(chunks, count, water, matrix, hidden, &mut draw);
-                }
+                let [solid, _, _] = visibility::around(chunks, water);
+                buildings.ranges(solid, water.start, matrix, hidden, &sight, &mut draw);
             }
             let mut cube_bound = false;
             let still_pages = geometry.pages().filter(|_| content.still());
@@ -1610,21 +1621,21 @@ impl Renderer {
                         store: gpu::StoreOp::Discard,
                     },
                 })],
+                // Read-only: the water pass also samples it.
                 depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: &target.depth,
                     stencil_ops: None,
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Discard,
-                    }),
+                    depth_ops: None,
                 }),
                 timestamp_writes: self.passes.writes(ScenePass::Water),
                 ..Default::default()
             });
             stats.passes += 1;
-            // The same pipeline and fragment as every solid surface: water
-            // takes the same light, shadows, haze and exposure.
-            self.color.scene.bind(&mut pass, &mut stats);
+            // Water is lit by the same code as every solid surface, then
+            // blended over the bed by how much water each view ray crosses.
+            self.water.bind(&mut pass, &mut stats);
+            pass.set_bind_group(1, &target.bed, &[]);
+            stats.bind_group_sets += 1;
             for page in geometry.pages() {
                 let buffers::Kind::Indexed {
                     first_moving,
@@ -1764,7 +1775,11 @@ fn validate_shader_without_an_adapter() {
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     };
-    for source in [include_str!("settlement.wgsl"), &wear::shader()] {
+    for source in [
+        include_str!("settlement.wgsl"),
+        &wear::shader(),
+        &water::shader(),
+    ] {
         let module =
             wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
         Validator::new(ValidationFlags::all(), Capabilities::empty())

@@ -81,7 +81,7 @@ fn riverside_faces_the_wheel_toward_moving_calm_water_without_recutting_it() {
         .build()
         .unwrap();
         let mill = &bank.sites["plot2"];
-        let wet = mill.center + 7. * mill.wheel_end().unwrap().xz().as_dvec2();
+        let wet = mill.body().center + 7. * mill.wheel_end().unwrap().xz().as_dvec2();
         assert!(bank.water(wet).current.length() > 0.);
         let at = wet.as_ivec2();
         let reach = bank

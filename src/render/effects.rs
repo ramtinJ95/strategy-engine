@@ -14,6 +14,7 @@ pub enum Effect {
     Shadows,
     Materials,
     Water,
+    WaterDepth,
     Bounce,
     Atmosphere,
     Sky,
@@ -37,7 +38,7 @@ pub struct Row {
     pub skips: Skips,
 }
 
-pub const EFFECTS: [Row; 6] = [
+pub const EFFECTS: [Row; 7] = [
     Row {
         effect: Effect::Shadows,
         label: "Sun shadows",
@@ -73,6 +74,13 @@ pub const EFFECTS: [Row; 6] = [
         label: "Sky visibility",
         flag: 32,
         skips: Skips::Passes(&[ScenePass::SkyStill, ScenePass::SkyMovers]),
+    },
+    // Off, water hides its bed at any depth, as before the water pass.
+    Row {
+        effect: Effect::WaterDepth,
+        label: "Water depth",
+        flag: 64,
+        skips: Skips::Branch(&[ScenePass::Water]),
     },
 ];
 
@@ -115,7 +123,7 @@ impl Effects {
 
 #[test]
 fn every_row_has_a_distinct_flag_and_a_shader_switch() {
-    let shader = include_str!("settlement.wgsl");
+    let shader = super::water::shader();
     let mut seen = 0;
     for row in &EFFECTS {
         assert_eq!(row.flag.count_ones(), 1, "{}", row.label);

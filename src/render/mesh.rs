@@ -453,9 +453,14 @@ pub(super) struct Mesh<'a> {
     pub chunks: Vec<Chunk>,
     pub buildings: Buildings,
     pub sections: Vec<Section<'a>>,
-    /// The indices of the water surface, one run that its own chunks tile.
-    /// The camera draws it after every solid surface, in its own pass.
+    /// The indices of every water-finished face, the last run of the page,
+    /// tiled by its own chunks (see close_water). Only the camera draws it,
+    /// after every solid surface, in its own pass.
     pub water: std::ops::Range<u32>,
+    /// Water faces set aside until the page closes, and the end of each
+    /// chunk of them with its bounds.
+    pub wet: Vec<u32>,
+    pub wet_chunks: Vec<(usize, [DVec3; 2])>,
     /// The solved water that turns rotors on instanced shells.
     pub flow: Option<&'a (dyn Fn(DVec2) -> Option<crate::terrain::Water> + Sync)>,
 }
@@ -549,9 +554,6 @@ impl<'a> Mesh<'a> {
         }
         // One vertex per referenced lattice point, even on tile seams.
         let mut corners = vec![None; field.sample_count()];
-        // Each patch's water faces, in order, after every patch's land.
-        let mut water = Vec::new();
-        let mut wet = Vec::new();
         for (bounds, triangles) in field.patches(fills) {
             let start = self.indices.len();
             for triangle in triangles {
@@ -584,24 +586,32 @@ impl<'a> Mesh<'a> {
                             let current = field.current_on(triangle, p);
                             self.corner(p, finish::water(current, deep), &mut recent, false)
                         });
-                        water.extend(face);
+                        self.wet.extend(face);
                     }
                 }
             }
             self.chunks
                 .push(Chunk::new(start, self.indices.len(), bounds));
-            if wet.last().map_or(0, |&(end, _)| end) < water.len() {
-                wet.push((water.len(), bounds));
-            }
+            self.close_wet_chunk(bounds);
         }
+    }
+
+    fn close_wet_chunk(&mut self, bounds: [DVec3; 2]) {
+        if self.wet_chunks.last().map_or(0, |&(end, _)| end) < self.wet.len() {
+            self.wet_chunks.push((self.wet.len(), bounds));
+        }
+    }
+
+    /// Append the water faces set aside, whatever drew them, as the
+    /// page's last run.
+    pub fn close_water(&mut self) {
         let start = self.indices.len();
         let mut from = start;
-        for (end, bounds) in wet {
-            let end = start + end;
-            self.chunks.push(Chunk::new(from, end, bounds));
-            from = end;
+        for (end, bounds) in self.wet_chunks.drain(..) {
+            self.chunks.push(Chunk::new(from, start + end, bounds));
+            from = start + end;
         }
-        self.indices.extend(water);
+        self.indices.append(&mut self.wet);
         self.water = start as u32..self.indices.len() as u32;
     }
 
@@ -673,6 +683,15 @@ impl<'a> Mesh<'a> {
                     .entry(level)
                     .or_default()
                     .push(([a, b], radius, y, paint));
+            }
+        }
+        // Decks belong to the ground level and wear with it.
+        if let Some(field) = &scene.world.relief {
+            self.wear = self
+                .wear
+                .map(|_| super::wear::level(scene.world, crate::terrain::GROUND).unwrap());
+            for deck in field.decks.iter() {
+                self.deck(deck);
             }
         }
         for (id, lines) in lifted {
@@ -1034,6 +1053,7 @@ impl<'a> Mesh<'a> {
                     }
                     continue;
                 }
+                let piece = self.indices.len();
                 if let Some(motion) = motion {
                     let Shape::Block {
                         center,
@@ -1080,7 +1100,9 @@ impl<'a> Mesh<'a> {
                     } => {
                         // Keep hinged quads, room tails and tagged lamp panes
                         // on their existing paths. Only static solids repeat.
-                        if instance_blocks && !(lamps.is_some() && paint == crate::geometry::GLASS)
+                        if instance_blocks
+                            && !(lamps.is_some() && paint == crate::geometry::GLASS)
+                            && paint[3] != finish::WATER
                         {
                             super::atlas::check_code(paint[3]);
                             self.blocks.poses.push(Block {
@@ -1104,6 +1126,10 @@ impl<'a> Mesh<'a> {
                         }
                     }
                 }
+                if paint[3] == finish::WATER {
+                    let face: Vec<_> = self.indices.drain(piece..).collect();
+                    self.wet.extend(face);
+                }
             }
             if part == Part::Roof && block_start < self.blocks.poses.len() {
                 self.blocks.roofs.insert(
@@ -1122,6 +1148,7 @@ impl<'a> Mesh<'a> {
                 .chunks
                 .push(Chunk::new(first, self.blocks.poses.len(), model.bounds));
         }
+        self.close_wet_chunk(model.bounds);
     }
 
     // One instance per placement. A placement on a rotor turns with it;
@@ -1372,6 +1399,52 @@ impl<'a> Mesh<'a> {
             return;
         }
         self.block_faces(center, x, y, z, paint);
+    }
+
+    // A deck from its kit: planking at the deck's own top, a stringer
+    // under each edge and a seat across each end where it meets the bank.
+    fn deck(&mut self, deck: &crate::terrain::Deck) {
+        let kit = deck.kit();
+        let thick = kit.deck_thickness as f32;
+        let half = deck.half as f32;
+        let tops: Vec<Vec3> = deck.samples().map(|p| p.as_vec3()).collect();
+        let along = (tops[tops.len() - 1] - tops[0]).with_y(0.).normalize();
+        let across = Vec3::new(-along.z, 0., along.x);
+        // Planks and stringers share the kit's deck thickness, the depth
+        // the design keeps clear of the water.
+        let [plank, stringer] = [thick * 0.3, thick * 0.7];
+        let [plank_mid, stringer_mid] = [plank * 0.5, plank + stringer * 0.5].map(|d| Vec3::Y * d);
+        for pair in tops.windows(2) {
+            let [p, q] = [pair[0], pair[1]];
+            self.beam(
+                Vec3::ZERO,
+                p - plank_mid,
+                q - plank_mid,
+                [2. * half, plank],
+                kit.deck_paint(),
+            );
+            for side in [-1., 1.] {
+                let edge = across * (side * (half - 0.15));
+                self.beam(
+                    Vec3::ZERO,
+                    p + edge - stringer_mid,
+                    q + edge - stringer_mid,
+                    [0.2, stringer],
+                    kit.beam_paint(),
+                );
+            }
+        }
+        let seat = kit.seat as f32 * 0.5;
+        for end in [tops[0], tops[tops.len() - 1]] {
+            let center = end - Vec3::Y * (thick + 0.45);
+            self.oriented_block(
+                center,
+                along * seat,
+                Vec3::Y * 0.45,
+                across * (half + 0.1),
+                kit.seat_paint(),
+            );
+        }
     }
 
     // A squared timber between two points, its width kept horizontal.
@@ -1668,6 +1741,7 @@ mod tests {
                 level: Some("ridge".into()),
                 points: vec![[0., 9.25], [0., -9.25]],
                 earthwork: None,
+                deck: None,
             })
             .unwrap();
         check_lifted_paint(&session.world, |[x, y, z]| [z, y, x]);

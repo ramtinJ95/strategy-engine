@@ -38,6 +38,9 @@ pub enum Road {
         /// Cut-and-fill bed limits. Without them the ribbon follows the ground.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         earthwork: Option<crate::Earthwork>,
+        /// Carry the road over water on a deck from a crossing kit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deck: Option<crate::DeckPlan>,
     },
 }
 
@@ -1183,7 +1186,45 @@ fn round_bends(world: &World, level: &str, points: Vec<DVec2>) -> Vec<DVec2> {
 struct Visibility {
     index: Index,
     bounds: Vec<Bounds>,
+    /// Deck footprints, oriented along their spans.
+    slabs: Vec<Slab>,
     corners: Vec<DVec2>,
+}
+
+/// A deck's footprint padded by a clearance: a box in the deck's own
+/// frame, so a diagonal deck blocks only the ground it covers.
+#[derive(Clone, Copy)]
+struct Slab {
+    at: DVec2,
+    along: DVec2,
+    local: Bounds,
+}
+
+impl Slab {
+    fn new(deck: &crate::terrain::Deck, pad: f64) -> Self {
+        let span = deck.b - deck.a;
+        Self {
+            at: deck.a,
+            along: span.normalize(),
+            local: Bounds {
+                min: DVec2::new(-pad, -deck.half - pad),
+                max: DVec2::new(span.length() + pad, deck.half + pad),
+            },
+        }
+    }
+
+    fn local(&self, p: DVec2) -> DVec2 {
+        let d = p - self.at;
+        DVec2::new(d.dot(self.along), self.along.perp_dot(d))
+    }
+
+    fn cuts(&self, a: DVec2, b: DVec2) -> bool {
+        self.local.cuts(self.local(a), self.local(b))
+    }
+
+    fn corners(&self) -> [DVec2; 4] {
+        (self.local.corners()).map(|c| self.at + self.along * c.x + self.along.perp() * c.y)
+    }
 }
 
 impl Visibility {
@@ -1219,6 +1260,14 @@ impl Visibility {
                 .corners(),
             );
         }
+        // A door approach keeps off decks: it meets a road where the road
+        // is on the ground, never on a deck's side or under it.
+        let decks = world.relief.iter().flat_map(|f| f.decks.iter());
+        let mut slabs = Vec::new();
+        for deck in decks.filter(|_| level == GROUND) {
+            slabs.push(Slab::new(deck, clearance));
+            corners.extend(Slab::new(deck, clearance + extra).corners());
+        }
         if let Some((plan, bench)) = world.grading() {
             bounds.extend(plan.ungraded(bench, clearance));
             corners.extend(
@@ -1230,14 +1279,17 @@ impl Visibility {
         Self {
             index: Index::new(&bounds),
             bounds,
+            slabs,
             corners,
         }
     }
 
     fn blocked(&self, a: DVec2, b: DVec2) -> bool {
-        self.index
-            .candidates(Bounds::segment(a, b))
-            .any(|i| self.bounds[i].cuts(a, b))
+        self.slabs.iter().any(|s| s.cuts(a, b))
+            || self
+                .index
+                .candidates(Bounds::segment(a, b))
+                .any(|i| self.bounds[i].cuts(a, b))
     }
 
     fn router(&self, roads: &[&[DVec2]]) -> impl Fn(DVec2) -> Option<(f64, Vec<DVec2>)> {

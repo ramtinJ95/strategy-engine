@@ -1,0 +1,21 @@
+{"op":"settle"}
+{"op":"control","control":"select","id":"plot3"}
+{"op":"click","label":"Focus"}
+{"op":"advance","frames":60}
+{"op":"control","control":"select","id":null}
+{"op":"advance","frames":10}
+{"op":"click","label":"Draw road"}
+{"op":"drag","from":[755,338],"to":[755,338]}
+{"op":"drag","from":[624,70],"to":[624,70]}
+{"op":"click","label":"Build road"}
+{"op":"advance","frames":4}
+{"op":"capture"}
+{"op":"click","label":"Deck: timber"}
+{"op":"click","label":"Build road"}
+{"op":"settle"}
+{"op":"advance","frames":4}
+{"op":"capture"}
+{"op":"scroll","at":[700,200],"delta":150}
+{"op":"key","key":"E","hold":20}
+{"op":"advance","frames":60}
+{"op":"capture"}

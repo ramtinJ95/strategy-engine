@@ -109,7 +109,8 @@ fn live_delivery_stops_at_a_saved_closed_door() {
 
 #[test]
 fn live_pass_edits_match_resident_admission_and_custody() {
-    let pkg = Package::new(RIVER);
+    // The west road below runs where the mill's wing stands.
+    let pkg = Package::with(RIVER, |recipe| recipe.wings = 0);
     let mut s = pkg.stream();
     let mut r = pkg.resident();
     let road = json!({"op":"road","id":"west","points":[[0,-6],[0,-3.5],[-3.4,-1.2],[-3.4,1.2],[0,3.5],[0,6]]});
@@ -227,10 +228,56 @@ fn a_refit_reserves_the_new_wheel_before_publishing_the_door() {
 fn a_store_refit_reserves_the_canopy_in_front_of_the_door() {
     let pkg = Package::new(RIVER);
     let mut s = pkg.stream();
+    s.execute(action(json!({"op":"focus","at":[5, -7]})))
+        .unwrap();
+    let plan = |s: &mut Stream| {
+        s.execute(Action::Settle {}).unwrap();
+        let Reply::Regions {
+            sites: Some(mut sites),
+            ..
+        } = s.execute(Action::Inspect {}).unwrap()
+        else {
+            unreachable!()
+        };
+        sites.remove("plot1").unwrap()
+    };
+    let walls = |s: &mut Stream| {
+        let site = plan(s);
+        let wings = site.construction.unwrap().wings;
+        (wings.iter())
+            .map(|w| crate::Side::facing(w.side().normal(site.door.unwrap())))
+            .collect::<Vec<_>>()
+    };
+    // The store's wing stands on its north wall. Turning the door keeps
+    // it there.
+    assert_eq!(walls(&mut s), [crate::Side::North]);
+    for door in ["south", "west"] {
+        let turn = json!({"op":"refit_site","id":"plot1","door":door});
+        s.execute(action(turn)).unwrap();
+        assert_eq!(walls(&mut s), [crate::Side::North], "{door}");
+    }
+    // A refit reports the body's size, which it sets: sending that back
+    // changes nothing and keeps the wing.
+    let small = json!({"op":"refit_site","id":"plot1","size":[5, 4]});
+    let Reply::SiteRefitted(fit) = s.execute(action(small)).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(fit.size, [5., 4.]);
+    let json = |site| serde_json::to_string(&site).unwrap();
+    let before = json(plan(&mut s));
+    let again = json!({"op":"refit_site","id":"plot1","size":fit.size});
+    s.execute(action(again)).unwrap();
+    assert_eq!(json(plan(&mut s)), before);
+    assert_eq!(walls(&mut s), [crate::Side::North]);
     // The bakery walls fit here, but the loading canopy would reach
-    // into the pass. Turning the door away makes room for it.
+    // into the pass. Turning the door away makes room for it. The wing
+    // no longer fits under the wider bakery's eaves and comes off, as the
+    // reply says.
     let wide = json!({"op":"refit_site","id":"plot1","role":"bakery","size":[6,5]});
-    s.execute(action(wide)).unwrap();
+    let Reply::SiteRefitted(fit) = s.execute(action(wide)).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(fit.wings_removed, [crate::Side::North]);
     let mut store = json!({"op":"refit_site","id":"plot1","role":"store"});
     assert!(s.execute(action(store.clone())).is_err());
     store["door"] = json!("north");

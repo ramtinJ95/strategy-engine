@@ -1528,7 +1528,8 @@ mod drive {
         assert_eq!(mid["profiler"], true);
         assert_eq!(mid["cutaway"], "mill");
         assert_eq!(mid["motion"]["tick"], 324);
-        assert_eq!(mid["stats"]["draw_calls"], 18);
+        // The fountain's water is drawn in the water pass, over its basin.
+        assert_eq!(mid["stats"]["draw_calls"], 19);
         assert_eq!(mid["motion"], frames[11]["motion"], "capture advanced time");
         let end = frames.last().unwrap();
         assert_eq!(end["motion"]["status"], "arrived");
@@ -1598,10 +1599,11 @@ mod drive {
         assert_eq!(replies[6]["selected"], "fountain");
         assert!(replies[6]["motion"].is_null());
         // At settlement zoom the same point should change from the
-        // fountain's water to the new road through the centre of town.
+        // fountain's teal water, blended over its stone floor, to the new
+        // road through the centre of town.
         let [before, after] = [4, 11].map(|i| decode_png(&replies[i], [1160, 740]));
         let sample = (370 * 1160 + 730) * 4;
-        assert!(before[sample + 2] > before[sample]);
+        assert!(before[sample + 1] > before[sample]);
         assert!(after[sample] > after[sample + 2]);
         let end = replies.last().unwrap();
         assert!(
@@ -1760,7 +1762,8 @@ mod drive {
         let agents = mid["traffic"]["agents"].as_array().unwrap();
         assert_eq!(agents.len(), 50);
         assert!(agents.iter().all(|a| a["position"].is_array()));
-        assert_eq!(mid["stats"]["draw_calls"], 14);
+        // The well's water is drawn in the water pass, over its shaft.
+        assert_eq!(mid["stats"]["draw_calls"], 15);
         assert_eq!(mid["stats"]["dynamic_upload_bytes"], 2 * 192 + 50 * 32);
         let end = f.last().unwrap();
         assert_eq!(end["traffic"]["arrived"], 50);

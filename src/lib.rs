@@ -52,9 +52,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, Bench, CalmReach, Crossing, Earthwork, Fill, GradeContact, Hydrology, NorthSouthBank,
-    PAINTABLE, Paint, Relief, Span, SpanOrientation, Spillway, Stroke, Support, Terrace, Water,
-    WaterInput,
+    Bank, Bench, CalmReach, Crossing, DeckPlan, Earthwork, Fill, GradeContact, Hydrology,
+    NorthSouthBank, PAINTABLE, Paint, Relief, Span, SpanOrientation, Spillway, Stroke, Support,
+    Terrace, Water, WaterInput,
 };
 use traffic::{Flow, Traffic};
 
@@ -117,6 +117,9 @@ pub enum Command {
         /// Cut and fill a bed for a native cart road within these limits.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         earthwork: Option<Earthwork>,
+        /// Carry a native road over water on a deck from a crossing kit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deck: Option<DeckPlan>,
     },
     /// Legacy straight foot road on relief. Use road with level "native" for carts.
     NativeRoad {
@@ -339,6 +342,13 @@ pub enum Side {
 }
 
 impl Side {
+    /// The side whose outward normal is the axis vector `n`.
+    pub(crate) fn facing(n: DVec2) -> Self {
+        ([Side::North, Side::East, Side::South, Side::West].into_iter())
+            .find(|s| s.normal() == n)
+            .expect("an axis normal")
+    }
+
     /// Outward unit normal on the ground plane, as (x, z).
     pub(crate) fn normal(self) -> DVec2 {
         match self {
@@ -961,6 +971,16 @@ fn in_bounds(point: DVec2) -> bool {
     point.is_finite() && point.abs().max_element() <= 10_000.0
 }
 
+// Name the road a refusal is about, once: judging every road on the
+// finished ground already names the one it refuses.
+fn about_road(id: &str, e: String) -> String {
+    if e.starts_with(&format!("road {id}: ")) {
+        e
+    } else {
+        format!("road {id}: {e}")
+    }
+}
+
 fn validate_site(site: &Site) -> Result<(), String> {
     if site.defence() {
         site.validate_defence()?;
@@ -1031,7 +1051,7 @@ impl World {
         points: Vec<DVec2>,
         native: Option<(f64, bool)>,
     ) -> Result<(), String> {
-        self.place_bed(id, level, points, native, None)
+        self.place_bed(id, level, points, native, None, None)
     }
 
     // A road with earthwork reshapes the ground, so its edits re-derive
@@ -1043,6 +1063,7 @@ impl World {
         points: Vec<DVec2>,
         native: Option<(f64, bool)>,
         earthwork: Option<Earthwork>,
+        deck: Option<DeckPlan>,
     ) -> Result<(), String> {
         validate_id(&id)?;
         if self.spans.contains_key(&id) {
@@ -1081,10 +1102,14 @@ impl World {
             }
             limits.check()?;
         }
+        if deck.is_some() && native.is_none() {
+            return Err("only a native road can be carried on a deck".into());
+        }
         let reshape = earthwork.is_some() || self.roads.get(&id).is_some_and(Road::shapes_ground);
+        let relay = deck.is_some() || self.decked();
         if let Some((width, cart)) = native {
             let field = self.relief.as_ref().ok_or("native road requires relief")?;
-            if !reshape {
+            if !reshape && !relay {
                 field.check_native(&points, width, cart)?;
             }
             if self.bank_at(points[0]).is_some() {
@@ -1099,6 +1124,7 @@ impl World {
                 native_width,
                 cart,
                 earthwork,
+                deck,
             },
             None => self.polyline(level, points),
         };
@@ -1114,15 +1140,32 @@ impl World {
             }
             return Err("road would intersect a site or its setback".into());
         }
-        // A bed reshapes the ground from the base land, so its candidate is
-        // always staged: a refusal leaves the current world untouched.
-        self.stage(reshape, |next| {
+        // A bed reshapes the ground from the base land, and a deck carries
+        // whatever rides it, so their candidates are always staged: a
+        // refusal leaves the current world untouched.
+        self.stage(reshape || relay, |next| {
             next.roads.insert(id, road);
             if reshape {
                 next.reshape()?;
+            } else if relay {
+                next.refit_decks()?;
             }
             Ok(())
         })
+    }
+
+    pub(crate) fn decked(&self) -> bool {
+        self.relief.as_ref().is_some_and(|f| !f.decks.is_empty())
+    }
+
+    // Lay every deck again for the current roads. Admission then judges
+    // every leg against them: removing or moving a deck can strand a road
+    // that rode it.
+    fn refit_decks(&mut self) -> Result<(), String> {
+        match self.relief.as_mut() {
+            Some(field) => field.lay_decks(&self.roads),
+            None => Ok(()),
+        }
     }
 
     fn reshape(&mut self) -> Result<(), String> {
@@ -1142,10 +1185,13 @@ impl World {
             return Err("unknown id".into());
         };
         let reshape = road.shapes_ground();
-        self.stage(reshape, |next| {
+        let relay = self.decked();
+        self.stage(reshape || relay, |next| {
             next.roads.remove(id);
             if reshape {
                 next.reshape()?;
+            } else if relay {
+                next.refit_decks()?;
             }
             Ok(())
         })
@@ -1674,24 +1720,29 @@ impl Session {
                 } else if plan.hydrology.is_some() {
                     return Err("hydrology requires relief".into());
                 }
-                // Beds first: every other road is then checked on the final
-                // ground, whatever order the exported layout was built in.
+                // Beds first, then decks: every other road is then checked on
+                // the final ground and decks, whatever order the exported
+                // layout was built in.
                 let (beds, rest): (Vec<_>, Vec<_>) =
                     plan.roads.into_iter().partition(|(_, r)| r.shapes_ground());
-                for (id, road) in beds.into_iter().chain(rest) {
-                    let (level, points, width, earthwork) = match road {
-                        Road::Plain(points) => (None, points, None, None),
-                        Road::On { level, points } => (Some(level), points, None, None),
+                let (decks, rest): (Vec<_>, Vec<_>) = rest
+                    .into_iter()
+                    .partition(|(_, r)| matches!(r, Road::Native { deck: Some(_), .. }));
+                for (id, road) in beds.into_iter().chain(decks).chain(rest) {
+                    let (level, points, width, earthwork, deck) = match road {
+                        Road::Plain(points) => (None, points, None, None, None),
+                        Road::On { level, points } => (Some(level), points, None, None, None),
                         Road::Native {
                             native_width,
                             cart,
                             points,
                             earthwork,
-                        } => (None, points, Some((native_width, cart)), earthwork),
+                            deck,
+                        } => (None, points, Some((native_width, cart)), earthwork, deck),
                     };
                     next.world
-                        .place_bed(id.clone(), level, points, width, earthwork)
-                        .map_err(|e| format!("road {id}: {e}"))?;
+                        .place_bed(id.clone(), level, points, width, earthwork, deck)
+                        .map_err(|e| about_road(&id, e))?;
                 }
                 let mut sites = plan.sites;
                 let cover = plan.cover.map(|mut cover| {
@@ -1774,6 +1825,7 @@ impl Session {
                 level,
                 points,
                 earthwork,
+                deck,
             } => {
                 world.place_bed(
                     id,
@@ -1781,6 +1833,7 @@ impl Session {
                     points.into_iter().map(DVec2::from).collect(),
                     None,
                     earthwork,
+                    deck,
                 )?;
             }
             Command::NativeRoad {
@@ -1795,7 +1848,7 @@ impl Session {
                         points.map(DVec2::from).to_vec(),
                         Some((native_width, false)),
                     )
-                    .map_err(|e| format!("road {id}: {e}"))?;
+                    .map_err(|e| about_road(&id, e))?;
             }
             Command::RoadClosure { id, action } => {
                 return self.road_closure(id, action).map(Reply::RoadClosure);

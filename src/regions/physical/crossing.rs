@@ -262,7 +262,7 @@ impl<'a> Reads<'a> for &mut Map<'a> {
     fn wet(&mut self, _: DVec2, _: DVec2, _: DVec2) -> Result<bool, String> {
         Ok(false)
     }
-    fn profile(&mut self, points: Vec<DVec3>, _: f64) -> Result<Vec<DVec3>, String> {
+    fn profile(&mut self, points: Vec<DVec3>, _: f64, _: DVec2) -> Result<Vec<DVec3>, String> {
         Ok(points)
     }
 

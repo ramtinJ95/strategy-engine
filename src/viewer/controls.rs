@@ -210,13 +210,25 @@ pub(super) fn inspector(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Cont
             "Centre",
             format!("{:.1}, {:.1} m", site.center.x, site.center.y),
         ),
-        ("Size", format!("{:.1} × {:.1} m", site.size.x, site.size.y)),
+        (
+            "Size",
+            format!("{:.1} × {:.1} m", site.body().size.x, site.body().size.y),
+        ),
         (
             "Door",
             site.door
                 .map_or_else(|| "None".into(), |d| format!("{d:?}")),
         ),
     ];
+    // Size is the body's, as a refit sets it; the wings add to the parcel.
+    let wings = site.construction.map(|c| c.wings).unwrap_or_default();
+    if let Some(door) = site.door.filter(|_| !wings.is_empty()) {
+        let walls: Vec<_> = (wings.iter())
+            .map(|w| format!("{:?}", crate::Side::facing(w.side().normal(door))))
+            .collect();
+        let overall = format!("{:.1} × {:.1} m overall", site.size.x, site.size.y);
+        rows.insert(3, ("Wings", format!("{}  ·  {overall}", walls.join(", "))));
+    }
     if let Some(Trial::Traffic(t)) = stage.trial()
         && let Some(board) = &t.supply
     {
