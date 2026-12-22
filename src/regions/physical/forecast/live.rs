@@ -531,8 +531,7 @@ fn prepare_layout(
             plan.set_gate_closed(matches!(action, crate::ClosureAction::Close));
             // A baked opening's pose is only an override; a laid one is its plot.
             let baked = store.plots.get(id).map_or(Some(key), Plot::baked);
-            let site = Arc::new(plan);
-            (id.clone(), key, Plot::Barrier { site, baked })
+            (id.clone(), key, Plot::barrier(id, plan, baked))
         }
         Action::PlaceSite {
             id,

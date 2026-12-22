@@ -530,6 +530,7 @@ pub(super) enum Plot {
     Barrier {
         site: std::sync::Arc<Site>,
         baked: Option<Key>,
+        cover: crate::spatial::Bounds,
     },
     Vacant,
 }
@@ -555,8 +556,18 @@ impl Plot {
     fn cover(&self) -> Option<(DVec2, crate::spatial::Bounds)> {
         match self {
             Self::Building { site, cover, .. } => Some((site.center, *cover)),
-            Self::Barrier { site, .. } => Some((site.center, site.parcel(0.))),
+            Self::Barrier { site, cover, .. } => Some((site.center, *cover)),
             Self::Vacant => None,
+        }
+    }
+
+    pub(super) fn barrier(id: &str, site: Site, baked: Option<Key>) -> Self {
+        let model = crate::geometry::Model::build(id, &site, 0., 0.);
+        let cover = crate::routes::projection(model.bounds).expanded(crate::network::EPS);
+        Self::Barrier {
+            site: std::sync::Arc::new(site),
+            baked,
+            cover,
         }
     }
 

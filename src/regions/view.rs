@@ -350,19 +350,22 @@ impl Live {
         Ok(())
     }
 
-    /// The first wall id no site, road or package id uses.
+    /// The first wall id no road, loaded site or session wall uses, even
+    /// one whose pieces stand in a region that is not loaded.
     pub fn new_wall_id(&self) -> String {
+        let laid = |id: &str| {
+            self.cache
+                .edits
+                .iter()
+                .any(|edit| matches!(edit, Action::Wall { id: wall, .. } if wall == id))
+        };
         (1..)
             .map(|i| format!("wall{i}"))
             .find(|id| {
-                self.cache.loaded_site(id).is_none()
+                !laid(id)
+                    && self.cache.loaded_site(id).is_none()
                     && !self.roads.lines.contains_key(id)
                     && !self.cache.reserved_ids.contains(id)
-                    && !self
-                        .roads
-                        .gates
-                        .keys()
-                        .any(|gate| gate.starts_with(&format!("{id}-")))
             })
             .expect("free wall name")
     }

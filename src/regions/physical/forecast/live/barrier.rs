@@ -172,10 +172,7 @@ impl Map<'_> {
                         gates.remove(name);
                     }
                     added.push(name.clone());
-                    Some(Plot::Barrier {
-                        site: Arc::new((*new).clone()),
-                        baked,
-                    })
+                    Some(Plot::barrier(name, (*new).clone(), baked))
                 }
                 (Some(_), None) => {
                     gates.remove(name);
