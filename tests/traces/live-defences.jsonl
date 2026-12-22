@@ -1,0 +1,24 @@
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"control","control":"focus","id":"watch-gate1"}
+{"op":"scroll","at":[700,370],"delta":120}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"E","hold":16}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"E","hold":16}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"E","hold":16}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"E","hold":16}
+{"op":"settle"}
+{"op":"click","label":"Gates"}
+{"op":"click","label":"Close gate 1"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Open gate 1"}
+{"op":"settle"}
+{"op":"capture"}

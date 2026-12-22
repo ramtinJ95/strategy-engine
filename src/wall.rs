@@ -144,7 +144,7 @@ pub struct Line {
 
 /// The pieces of one line in placement order: tower, then each arm's
 /// panels and openings outward from the tower.
-fn lay(
+pub(crate) fn lay(
     kit_name: &str,
     top: Option<Top>,
     id: &str,

@@ -12,6 +12,38 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    /// Grade each recipe wall line with the frontage where the survey still
+    /// reaches it at the frontage level, so that the line can stand. A line
+    /// gives up a metre at a time from its far end, then its near end.
+    pub fn walled(mut self, field: &Field, recipe: &Recipe) -> Self {
+        let Some(mut incline) = self.bench.incline else {
+            return self;
+        };
+        let [mut min, mut max] = incline.inland.map(IVec2::from);
+        for wall in recipe.walls.iter() {
+            for wall in wall.shortened() {
+                let Some([a, b]) = wall.footprint(|[x, z]| self.gate.at(x, z)) else {
+                    continue;
+                };
+                let walled = Bench::rect([min.min(a).to_array(), max.max(b).to_array()]);
+                let bench = Bench {
+                    incline: Some(Incline {
+                        inland: [walled.min, walled.max],
+                        ..incline
+                    }),
+                    ..self.bench
+                };
+                if Survey::fits(field, walled, incline.heights[1]) && bench.fits(field.plan) {
+                    [min, max] = [min.min(a), max.max(b)];
+                    break;
+                }
+            }
+        }
+        incline.inland = [min.to_array(), max.to_array()];
+        self.bench.incline = Some(incline);
+        self
+    }
+
     pub fn approach(self) -> Vec<[f64; 2]> {
         let [toe, crest] = self.bench.incline.unwrap().ends.map(IVec2::from);
         let mut points = vec![self.bank.at(0, Street::YARD)];
@@ -202,6 +234,8 @@ impl Street {
                     let Some(y) = slopes.height(&far, datum, run) else {
                         continue;
                     };
+                    // Grade the recipe's wall lines with the frontage where
+                    // the same level reaches them, so they stand on it.
                     let incline = Incline {
                         inland: [pad.min, pad.max],
                         ends: [toe.to_array(), top.to_array()],

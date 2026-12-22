@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod cover;
+mod defences;
 mod parcels;
 pub(crate) const RAMP: &str = "ramp";
 pub use cover::Cover;
@@ -98,6 +99,8 @@ pub struct Recipe {
     pub crossing: Option<RecipeBridge>,
     /// Highlands curtains, laid in order as wall commands watch, watch2, ...
     /// Coordinates follow the street: +Z towards the river, +X across it.
+    /// A straight line's single gate is flanked by a tower each side. A line
+    /// the plots or the ground refuse is shortened, or left out.
     #[serde(skip_serializing_if = "Few::is_empty", deserialize_with = "walls")]
     #[schemars(with = "Vec<RecipeWall>", length(max = 4))]
     pub walls: Few<RecipeWall, 4>,
@@ -147,6 +150,36 @@ pub struct RecipeWall {
 }
 
 impl RecipeWall {
+    // The ground the line's pieces cover and the margin a rigid plot keeps
+    // from ungraded ground, in whole metres; none for a line that cannot lay.
+    fn footprint(&self, place: impl Fn([i32; 2]) -> IVec2) -> Option<[IVec2; 2]> {
+        let at = |p: [i32; 2]| place(p).to_array();
+        let openings: Vec<_> = self.openings.iter().copied().map(at).collect();
+        let pieces = crate::wall::lay(self.kit.name(), None, "_", self.points.map(at), &openings);
+        let (mut min, mut max) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+        for (_, site) in pieces.ok()? {
+            min = min.min(site.center - site.size * 0.5);
+            max = max.max(site.center + site.size * 0.5);
+        }
+        Some([(min - 2.).floor().as_ivec2(), (max + 2.).ceil().as_ivec2()])
+    }
+
+    // The line, then the line a metre shorter at its far end at a time,
+    // then at its near end, down to the shortest arms a wall can lay.
+    fn shortened(self) -> impl Iterator<Item = Self> {
+        let tower = IVec2::from(self.points[1]);
+        let pull = move |mut wall: Self, end: usize| {
+            let p = IVec2::from(wall.points[end]);
+            ((p - tower).abs().max_element() > 4).then(|| {
+                wall.points[end] = (p - (p - tower).signum()).to_array();
+                wall
+            })
+        };
+        let far = std::iter::successors(Some(self), move |w| pull(*w, 2));
+        let near = std::iter::successors(pull(self, 0), move |w| pull(*w, 0));
+        far.chain(near)
+    }
+
     fn fits(&self, side: u16, place: impl Fn([i32; 2]) -> [i32; 2]) -> bool {
         // A tower or opening reaches half its plot past its point.
         let kit = self.kit.kit();
@@ -638,12 +671,16 @@ impl Recipe {
         let mut layout = None;
         let mut landing = None;
         if self.siting == Siting::Riverside {
-            let candidates = parcels::Layout::survey(&session.world, &self);
+            let field = session.world.relief.as_ref().unwrap();
+            let candidates: Vec<_> = (parcels::Layout::survey(&session.world, &self).into_iter())
+                .take(16)
+                .map(|c| c.walled(field, &self))
+                .collect();
             layout = candidates.first().copied();
             if let Some(bridge) = self.crossing {
                 // A failed crossing need not strand an otherwise good
                 // valley. Bound the number of expensive terrain regrades.
-                for candidate in candidates.into_iter().take(16) {
+                for candidate in candidates {
                     if let Some(p) = candidate.bank.crossing(session, bridge, candidate.bench)? {
                         layout = Some(candidate);
                         landing = Some((bridge.plot, p));
@@ -742,20 +779,7 @@ impl Recipe {
                 world.place(id, mill)?;
             }
         }
-        for (i, wall) in self.walls.iter().enumerate() {
-            let place = |[x, z]: [i32; 2]| street.at(x, z).to_array();
-            session.execute(Command::Wall {
-                id: if i == 0 {
-                    "watch".into()
-                } else {
-                    format!("watch{}", i + 1)
-                },
-                points: wall.points.map(place),
-                openings: wall.openings.iter().copied().map(place).collect(),
-                kit: wall.kit.name().into(),
-                top: wall.top,
-            })?;
-        }
+        self.defences(&mut session.world, street);
         Ok(())
     }
 
