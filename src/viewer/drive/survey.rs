@@ -150,6 +150,7 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
         back,
         bare,
         again,
+        wide,
     ] = views[..]
     else {
         panic!("{} captures", views.len())
@@ -166,13 +167,23 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
         (bare.0.target, again.0.target)
     );
     assert_eq!(
-        hidden[10..],
+        hidden[10..14],
         [(false, true), (false, true), (true, true), (false, true)]
     );
     assert!(out.0.span > whole.0.span && whole.0.span > 72. && whole.0.tilt > start.0.tilt);
     let super::Mode::Survey(s) = &driver.viewer.mode else {
         unreachable!()
     };
+    // From furthest out a pin still selects what it names and says what is
+    // closed, and no dot lies on a name.
+    assert!(wide.0.span > whole.0.span);
+    assert_eq!(s.live.roads.selected.as_deref(), Some("bridge"));
+    let closed = |(text, _): &(String, _)| text == "Watch gate · closed";
+    assert!(driver.labels.iter().any(closed));
+    for (i, pin) in s.pinned().enumerate() {
+        let dot = eframe::egui::Rect::from_center_size(pin.center(), eframe::egui::Vec2::splat(6.));
+        assert!(!s.pinned().skip(i + 1).any(|r| r.intersects(dot)));
+    }
     // The whole valley shows every building; the bridge fills its own view.
     for (id, at) in s.live.buildings() {
         let at = at.as_vec2();

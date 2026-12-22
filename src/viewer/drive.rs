@@ -799,7 +799,7 @@ impl Driver {
                     return Err("target clipped on overview map".into());
                 }
                 self.drag(point, point)?;
-                if open {
+                if open && matches!(&self.viewer.mode, Mode::Survey(s) if s.panel.is_some()) {
                     let button = self.control("Map", |_| true)?.rect.center();
                     self.drag(button, button)?;
                 }

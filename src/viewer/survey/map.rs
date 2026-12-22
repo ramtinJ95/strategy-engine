@@ -360,7 +360,7 @@ impl Survey {
         let places = self.places();
         let at: Vec<_> = places.iter().map(|place| point(place.at.into())).collect();
         // Each dot answers for the ground nearest to it and no other's.
-        let dots: Vec<_> = (at.iter().zip(apart(&at, 10.)))
+        let dots: Vec<_> = (at.iter().zip(apart(&at, 6.)))
             .map(|(at, room)| Rect::from_center_size(*at, egui::Vec2::splat(2. * room)))
             .collect();
         let pointer = p.ctx().input(|i| i.pointer.hover_pos());
