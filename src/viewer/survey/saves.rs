@@ -50,10 +50,17 @@ impl Survey {
         self.saves.outcome.as_ref()
     }
 
-    pub(super) fn save(&mut self, slot: &str) -> Result<(), String> {
-        if self.live.committing() {
-            return Err("checking routes".into());
+    /// Why this scene cannot be saved or replaced now.
+    fn slots_open(&self) -> Result<(), String> {
+        match self.live.locked {
+            Some(why) => Err(why.into()),
+            None if self.live.committing() => Err("checking routes".into()),
+            None => Ok(()),
         }
+    }
+
+    pub(super) fn save(&mut self, slot: &str) -> Result<(), String> {
+        self.slots_open()?;
         let report = self.live.cache.save_slot(slot)?;
         // The land is the plan's. Say so before the player relies on it.
         let land = if self.land_edited() {
@@ -67,9 +74,7 @@ impl Survey {
     }
 
     pub(super) fn load(&mut self, slot: &str) -> Result<(), String> {
-        if self.live.committing() {
-            return Err("checking routes".into());
-        }
+        self.slots_open()?;
         let build = self.live.cache.load_slot::<Live>(slot, true)?;
         let (tx, built) = mpsc::channel();
         std::thread::Builder::new()

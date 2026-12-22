@@ -188,12 +188,16 @@ impl Cache {
         let (recipe, scene) = &self.source;
         // The land by what it is: an edit that is undone lays the same land
         // over its recipe again, and is the same plan.
+        let bench = scene.iter().find_map(|layer| match layer {
+            crate::Command::Terrain { bench, .. } => *bench,
+            _ => None,
+        });
         let scene: Vec<_> = (scene.iter())
             .filter(|layer| !matches!(layer, crate::Command::Terrain { .. }))
             .collect();
         let mut plan = Section::new("valley/plan");
         recipe.feed(&mut plan);
-        plan.blob(&serde_json::to_vec(&(self.land, scene)).map_err(|e| e.to_string())?);
+        plan.blob(&serde_json::to_vec(&(self.land, bench, scene)).map_err(|e| e.to_string())?);
         plan.blob(&serde_json::to_vec(&self.persisted).map_err(|e| e.to_string())?);
         Ok(Plan {
             kind: KIND.into(),
