@@ -651,6 +651,14 @@ impl Store {
         Self::read(connect(path)?)
     }
 
+    /// The package's rows in a new file, without this session's layout. An
+    /// online backup also works from the shared valley's read transaction.
+    pub fn copy(&self, path: &Path) -> Result<()> {
+        let mut to = Connection::open(path)?;
+        rusqlite::backup::Backup::new(&self.db, &mut to)?.step(-1)?;
+        Ok(())
+    }
+
     fn read(db: Connection) -> Result<(Self, Header)> {
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let application: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;

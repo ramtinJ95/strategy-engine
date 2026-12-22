@@ -322,6 +322,9 @@ struct View<'a> {
     editor_error: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved: Option<&'a super::editor::Saved>,
+    /// The live valley's last save or load, and the plan it runs on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slot: Option<&'a super::survey::SlotOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -660,7 +663,9 @@ impl Driver {
             Action::Settle {} => {
                 // New streamed land bakes off the frame thread; take it first.
                 if let Mode::Survey(s) = &mut self.viewer.mode {
-                    s.poll_valley(&self.viewer.renderer, std::time::Duration::from_secs(120));
+                    let wait = std::time::Duration::from_secs(120);
+                    s.poll_valley(&self.viewer.renderer, wait);
+                    s.poll_load(&self.viewer.renderer, wait);
                 }
                 let deadline = std::time::Instant::now() + SETTLE;
                 loop {
@@ -946,6 +951,10 @@ impl Driver {
                 profiler: v.profiler.enabled(),
                 editor_error,
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
+                slot: match &v.mode {
+                    Mode::Survey(s) => s.slot_outcome(),
+                    Mode::Edit(_) => None,
+                },
                 recipe: edit.and_then(|w| w.editor.recipe),
                 valley: match &v.mode {
                     Mode::Edit(w) => w.editor.valley.as_ref().map(|valley| {
@@ -1378,6 +1387,7 @@ fn view_without_a_slot_omits_saved() {
         profiler: false,
         editor_error: None,
         saved: None,
+        slot: None,
         recipe: None,
         valley: None,
         copied_text: None,

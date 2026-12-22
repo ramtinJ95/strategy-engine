@@ -25,7 +25,7 @@ pub(super) enum Host {
 }
 
 impl Host {
-    pub fn cache_root(self) -> Result<Option<PathBuf>, String> {
+    pub fn cache_root(&self) -> Result<Option<PathBuf>, String> {
         if cfg!(test) {
             return Ok(None);
         }
@@ -40,22 +40,40 @@ impl Host {
                 })
                 .transpose();
         }
-        let path = std::env::var_os("XDG_CACHE_HOME")
-            .or_else(|| std::env::var_os("LOCALAPPDATA"))
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::home_dir().map(|home| {
-                    home.join(if cfg!(target_os = "macos") {
-                        "Library/Caches"
-                    } else {
-                        ".cache"
-                    })
-                })
-            })
-            .ok_or("no user cache directory for Riverside Valley")?;
-        Ok(Some(path.join("strategy-engine")))
+        user_dir("XDG_CACHE_HOME", ["Library/Caches", ".cache"])
+            .map(Some)
+            .ok_or_else(|| "no user cache directory for Riverside Valley".into())
     }
+
+    /// Where the valley's saves are kept. A cache may be cleared at any
+    /// time; saves may not. The driver keeps its own beside its cache.
+    pub fn save_root(&self) -> Result<Option<PathBuf>, String> {
+        if cfg!(test) || matches!(self, Self::Driver) {
+            return Ok(None);
+        }
+        let data = ["Library/Application Support", ".local/share"];
+        user_dir("XDG_DATA_HOME", data)
+            .map(|dir| Some(dir.join("saves")))
+            .ok_or_else(|| "no user data directory for saves".into())
+    }
+}
+
+/// This game's directory under a user directory: the one the variable
+/// names, or its usual place in the home, on macOS or elsewhere.
+fn user_dir(variable: &str, [mac, other]: [&str; 2]) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            let place = if cfg!(target_os = "macos") {
+                mac
+            } else {
+                other
+            };
+            std::env::home_dir().map(|home| home.join(place))
+        })
+        .map(|dir| dir.join("strategy-engine"))
 }
 
 impl Viewer {

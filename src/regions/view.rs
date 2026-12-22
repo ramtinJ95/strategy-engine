@@ -196,12 +196,31 @@ pub(crate) struct Live {
     /// Sites the last edit or undo took away.
     pub removed: Vec<String>,
     pub last_vacated: bool,
+    /// What just happened to the whole session, until the next edit.
+    pub note: Option<String>,
     pub error: Option<String>,
 }
 
 fn numbered(id: &str) -> (&str, usize) {
     let prefix = id.trim_end_matches(|c: char| c.is_ascii_digit());
     (prefix, id[prefix.len()..].len())
+}
+
+impl super::saves::Retake for Live {
+    fn over(cache: Cache) -> Self {
+        Self::new(cache)
+    }
+    fn take(&mut self, action: Action) -> Result<(), String> {
+        // A headless session also starts plain traffic and holds lanes.
+        if let Action::Traffic { .. } | Action::Convoy { .. } = action {
+            return self.cache.execute(action, None).map(drop);
+        }
+        self.execute(action)?;
+        if let Some(pending) = self.pending.take() {
+            self.finish(pending.recv().map_err(|e| e.to_string())?);
+        }
+        self.error.take().map_or(Ok(()), Err)
+    }
 }
 
 impl AsMut<Cache> for Live {
@@ -225,6 +244,7 @@ impl Live {
             entrances_changed: false,
             removed: Vec::new(),
             last_vacated: false,
+            note: None,
             roads: Roads {
                 width: 2. * crate::routes::ROAD_RADIUS,
                 ..Default::default()
@@ -239,13 +259,7 @@ impl Live {
     /// the same finish as when it was made, so the drawn roads, the routes
     /// and the menus agree on the new land.
     pub fn on_land(&self, land: super::Land, renderer: Option<&Renderer>) -> Result<Self, String> {
-        let mut next = self
-            .cache
-            .on_land(land, renderer, Self::new, |live, edit| {
-                let result = live.cache.request_live(edit)?.recv();
-                live.finish(result.map_err(|e| e.to_string())?);
-                live.error.take().map_or(Ok(()), Err)
-            })?;
+        let mut next: Self = self.cache.on_land(land, renderer)?;
         next.clear_feedback();
         Ok(next)
     }
@@ -334,6 +348,7 @@ impl Live {
     pub fn clear_feedback(&mut self) {
         self.roads.preview = None;
         self.roads.confirming = false;
+        self.note = None;
         self.error = None;
         self.roads.last_edit = None;
         self.roads.last_move = None;

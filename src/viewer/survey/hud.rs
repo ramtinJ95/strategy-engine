@@ -504,6 +504,7 @@ impl Survey {
                                 self.delivery_controls(ui)
                             });
                         }
+                        ui.add_enabled_ui(!self.busy(), |ui| self.save_controls(ui));
                         if let Some(error) = &self.live.error {
                             ui.colored_label(GOLD, error);
                         }

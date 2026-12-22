@@ -1184,7 +1184,34 @@ open a private copy with `"$bin" --viewer --slot "$root" mill grain` or
   during recovery require `"checkpoint":true`. See
   `"$bin" --scenario --schema` for the session commands.
 
-These slots don't restore a live streamed valley or an applied script.
+These slots don't restore an applied script.
+
+### Save the live valley
+
+In the default viewer, open **Scenario**, pick a slot and use **Save** or
+**Load**. The typed controls do the same under any slot name:
+
+```sh
+{
+  echo '{"op":"settle"}'
+  echo '{"op":"control","control":"save","slot":"slot1"}'
+  echo '{"op":"advance","frames":600}'
+  echo '{"op":"control","control":"load","slot":"slot1"}'
+  echo '{"op":"settle"}'
+} | "$bin" --drive | jq -c 'select(.slot) | .slot'
+```
+
+The reply names the slot, plan revision, seed and tick. A `--regions
+--navigation` session takes `save_slot` and `load_slot` with `slot`, and keeps
+its saves in `saves/` beside the package. The viewer keeps them in
+`$XDG_DATA_HOME/strategy-engine/saves`.
+
+A save holds the clock, the layout edits and the delivery with every order it
+took, each in its own versioned section. Loading plays these again on a copy of
+the package beside the running valley, so it takes longer the longer the
+delivery has run. The valley changes only after the result matches the save.
+Another seed, changed land or a save that no longer plays out the same is
+refused with the reason, and the running valley stays as it is.
 
 ## Apply a local dispatch draft
 

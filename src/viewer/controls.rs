@@ -83,6 +83,12 @@ pub enum Control {
         #[serde(default)]
         line: bool,
     },
+    /// Save the live valley under a slot name, over what the slot held:
+    /// its layout edits, delivery, stock and clock. The plan is not written.
+    Save { slot: String },
+    /// Put back a valley saved on this plan, paused. It is built beside the
+    /// running one, which stays as it is if the save cannot be taken.
+    Load { slot: String },
     /// Open or close one gate.
     Gate {
         id: String,
@@ -186,6 +192,12 @@ pub(super) trait Stage {
     fn wall(&mut self, _edit: WallEdit) -> Result<(), String> {
         Err("wall edits require the live valley".into())
     }
+    fn save(&mut self, _slot: &str) -> Result<(), String> {
+        Err("saves require the live valley".into())
+    }
+    fn load(&mut self, _slot: &str) -> Result<(), String> {
+        Err("saves require the live valley".into())
+    }
     fn site_name(&self, id: &str) -> String {
         id.to_owned()
     }
@@ -276,6 +288,8 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         })?,
         Control::FitGate { wall, at } => stage.wall(WallEdit::Fit { wall, at })?,
         Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
+        Control::Save { slot } => stage.save(&slot)?,
+        Control::Load { slot } => stage.load(&slot)?,
         Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,
     }
     Ok(None)

@@ -1283,3 +1283,117 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
 fn closure_of(id: &str, action: &str) -> Value {
     json!({"op":"road_closure","id":id,"action":action})
 }
+
+/// The clock, the layout and everything the delivery reports about itself.
+fn told(s: &mut Stream) -> Vec<String> {
+    let nav = s.navigation().unwrap();
+    let doors: Vec<_> = nav.paths.iter().map(|(id, p)| (id, p.center)).collect();
+    let mut told = vec![
+        format!("{:?} {:?}", s.cache.environment, nav.closed),
+        serde_json::to_string(&(nav.layout(), doors)).unwrap(),
+    ];
+    let ask = [
+        json!({"op":"census"}),
+        json!({"op":"custody_trace"}),
+        json!({"op":"resident","id":0}),
+        json!({"op":"resident","id":1}),
+    ];
+    for query in ask {
+        told.push(serde_json::to_string(&s.execute(action(query)).unwrap()).unwrap());
+    }
+    told
+}
+
+#[test]
+fn a_loaded_save_is_the_saved_moment_and_plays_on_to_the_same_end() {
+    let pkg = Package::with(RIVER, |recipe| recipe.wings = 0);
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, cmds: Vec<Value>| {
+        for cmd in cmds {
+            s.execute(action(cmd)).unwrap();
+        }
+    };
+    let step = |ticks: u32| json!({"op":"step","ticks":ticks});
+    let closure = |act| json!({"op":"road_closure","id":"pass","action":act});
+    run(
+        &mut s,
+        vec![
+            json!({"op":"road","id":"west","points":[[0,-6],[0,-3.5],[-3.4,-1.2],[-3.4,1.2],[0,3.5],[0,6]]}),
+            json!({"op":"refit_site","id":"plot3","turn":15}),
+            json!({"op":"set_time","minute":1100}),
+            supply(),
+            step(120),
+            // Under way: the pass shuts ahead of a carrier, and more stock.
+            closure("close"),
+            json!({"op":"restock","stock":{"site":"plot1","good":"ore","units":1}}),
+            step(100),
+        ],
+    );
+    let package = std::fs::read(&pkg.0).unwrap();
+    let saved = told(&mut s);
+    run(&mut s, vec![json!({"op":"save_slot","slot":"ford"})]);
+    assert_eq!(told(&mut s), saved);
+
+    let rest = || vec![step(400), closure("open"), step(3600)];
+    run(&mut s, rest());
+    let end = told(&mut s);
+    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+
+    // Into the session that played on, then into a new one.
+    let back = |s: &mut Stream| {
+        run(s, vec![json!({"op":"load_slot","slot":"ford"})]);
+        assert_eq!(told(s), saved);
+        run(s, rest());
+        assert_eq!(told(s), end);
+    };
+    back(&mut s);
+    drop(s);
+    let mut fresh = pkg.stream();
+    fresh.cache.saves = Some(slots.0.join("saves"));
+    back(&mut fresh);
+    assert_eq!(std::fs::read(&pkg.0).unwrap(), package);
+}
+
+#[test]
+fn a_refused_load_leaves_the_running_valley_as_it_is() {
+    let pkg = Package::new(RIVER);
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let dir = slots.0.join("saves");
+    let mut s = pkg.stream();
+    s.cache.saves = Some(dir.clone());
+    for cmd in [
+        supply(),
+        json!({"op":"step","ticks":120}),
+        json!({"op":"save_slot","slot":"ford"}),
+        json!({"op":"step","ticks":60}),
+    ] {
+        s.execute(action(cmd)).unwrap();
+    }
+    // The save plays out to the end, and then it is not what was saved.
+    let (_, manifest, payload) = crate::scenario::fetch(&dir, "ford").unwrap();
+    let mut payload: Value = serde_json::from_slice(&payload).unwrap();
+    payload["outcome"]["data"]["layout"] = json!("other");
+    let payload = serde_json::to_vec(&payload).unwrap();
+    crate::scenario::store(&dir, "late", &manifest, &payload).unwrap();
+    // The same recipe on another seed.
+    let other = Package::with(RIVER, |recipe| {
+        recipe.homes = 4;
+        recipe.seed += 1;
+    });
+    let mut o = other.stream();
+    o.cache.saves = Some(dir);
+    o.execute(action(json!({"op":"save_slot","slot":"other"})))
+        .unwrap();
+
+    let before = told(&mut s);
+    for slot in ["late", "other", "never"] {
+        let load = action(json!({"op":"load_slot","slot":slot}));
+        assert!(s.execute(load).is_err(), "{slot}");
+        assert_eq!(told(&mut s), before, "{slot}");
+    }
+    s.execute(action(json!({"op":"load_slot","slot":"ford"})))
+        .unwrap();
+    assert_eq!(s.cache.traffic().unwrap().tick, 120);
+}

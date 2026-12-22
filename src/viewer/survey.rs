@@ -8,6 +8,8 @@ mod pins;
 mod placement;
 mod preview;
 mod roads;
+mod saves;
+pub(super) use saves::Outcome as SlotOutcome;
 
 use super::{
     Camera, Frame, GOLD, INK, MUTED, Navigation, Playback, Rect, Renderer, Target, Ui,
@@ -89,7 +91,7 @@ impl Stage for Survey {
     }
     // A valley edit holds the session, as it does the resident editor.
     fn busy(&self) -> bool {
-        self.valley.as_ref().is_some_and(land::Valley::busy)
+        self.saves.loading() || self.valley.as_ref().is_some_and(land::Valley::busy)
     }
     fn site(&self, id: &str) -> Option<&crate::Site> {
         self.live.cache.loaded_site(id)
@@ -207,6 +209,12 @@ impl Stage for Survey {
             WallEdit::Closure { id, action } => Action::GateClosure { id, action },
         })
     }
+    fn save(&mut self, slot: &str) -> Result<(), String> {
+        Survey::save(self, slot)
+    }
+    fn load(&mut self, slot: &str) -> Result<(), String> {
+        Survey::load(self, slot)
+    }
     fn set_selected(&mut self, id: Option<String>) {
         self.live.roads.selected = None;
         self.refitting = false;
@@ -265,6 +273,7 @@ impl PlaybackTarget for Live {
 pub(super) struct Survey {
     pub live: Live,
     valley: Option<land::Valley>,
+    saves: saves::Saves,
     // Drop after Live has joined the region worker.
     _lease: Option<crate::regions::identity::valley::Lease>,
     pub playback: Playback,
@@ -303,8 +312,12 @@ impl Survey {
         else {
             return Err("bundled river requires a generate command".into());
         };
-        let (cache, lease) =
-            crate::regions::identity::valley::open(host.cache_root()?, recipe, renderer)?;
+        let (cache, lease) = crate::regions::identity::valley::open(
+            host.cache_root()?,
+            host.save_root()?,
+            recipe,
+            renderer,
+        )?;
         let mut survey = Self::from_cache(cache, "Riverside Valley".into());
         survey._lease = Some(lease);
         let bread = survey.bread()?;
@@ -339,6 +352,7 @@ impl Survey {
         let mut survey = Self {
             live,
             valley,
+            saves: Default::default(),
             _lease: None,
             playback: Playback::default(),
             title,
@@ -428,6 +442,7 @@ impl Survey {
     pub fn ready(&self) -> bool {
         !self.moving
             && self.status.as_ref().is_some_and(|s| s.ready)
+            && !self.saves.loading()
             && !self.valley.as_ref().is_some_and(land::Valley::solving)
     }
 
@@ -509,6 +524,7 @@ impl Survey {
             return Ok(None);
         }
         self.poll_valley(renderer, std::time::Duration::ZERO);
+        self.poll_load(renderer, std::time::Duration::ZERO);
         self.site_input(response);
         self.navigation.resize(size);
         let covered = self.status.as_ref().is_none_or(|s| s.covered);

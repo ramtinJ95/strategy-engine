@@ -4,6 +4,7 @@ mod decode;
 mod large;
 mod navigation;
 mod physical;
+mod saves;
 mod storage;
 #[cfg(feature = "viewer")]
 pub(crate) use storage::Overview;
@@ -28,6 +29,7 @@ use crate::{
 use glam::DVec2;
 pub use navigation::Navigation;
 pub use physical::{CrossingStream, Forecast, Impact, Probe, Reading, import_crossing};
+pub use saves::SlotReport;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -400,7 +402,8 @@ pub struct Carried {
     pub decks: Vec<Vec<glam::DVec3>>,
 }
 
-#[derive(Debug, JsonSchema)]
+/// Serialized by a save, which keeps no queries.
+#[derive(Clone, Debug, JsonSchema, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     /// Replace the focus and up to four independent actor pins.
@@ -426,8 +429,10 @@ pub enum Action {
     },
     Capture {},
     /// One terminal motion, without starting a trial. Requires --navigation.
+    #[serde(skip_serializing)]
     Forecast(Forecast),
     /// Prepare a complete solo walk before accepting its first tick.
+    #[serde(skip_serializing)]
     Travel(Forecast),
     /// Stage a building edit without publishing its layout or traffic.
     PreviewSite {
@@ -587,6 +592,17 @@ pub enum Action {
         relief: crate::Relief,
         hydrology: crate::Hydrology,
     },
+    /// Save this session under a name, over what the slot held: its clock,
+    /// layout edits and delivery, and the plan revision it runs on. The
+    /// package is not written. Requires --navigation.
+    SaveSlot {
+        slot: String,
+    },
+    /// Put back a session saved on this plan. It is rebuilt beside this one
+    /// first, so a refusal leaves this one as it is. Requires --navigation.
+    LoadSlot {
+        slot: String,
+    },
     /// Change the session clock without touching pages or the trial.
     SetTime {
         #[schemars(range(min = 0, max = 1439))]
@@ -598,6 +614,7 @@ pub enum Action {
         ticks: u32,
     },
     /// Headless physical read barrier. Requires --navigation.
+    #[serde(skip_serializing)]
     Probe {
         query: Probe,
     },
@@ -619,96 +636,6 @@ fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 }
 
 impl Action {
-    /// A copy of a session edit that new land must take again.
-    fn replay(&self) -> Option<Self> {
-        Some(match self {
-            Self::PlaceSite {
-                id,
-                role,
-                center,
-                door,
-                turn,
-            } => Self::PlaceSite {
-                id: id.clone(),
-                role: *role,
-                center: *center,
-                door: *door,
-                turn: *turn,
-            },
-            Self::VacateSite { id } => Self::VacateSite { id: id.clone() },
-            Self::RefitSite(edit) => Self::RefitSite(edit.clone()),
-            Self::MoveSite {
-                id,
-                center,
-                door,
-                turn,
-            } => Self::MoveSite {
-                id: id.clone(),
-                center: *center,
-                door: *door,
-                turn: *turn,
-            },
-            Self::Road {
-                id,
-                level,
-                points,
-                width,
-                deck,
-            } => Self::Road {
-                id: id.clone(),
-                level: level.clone(),
-                points: points.clone(),
-                width: *width,
-                deck: deck.clone(),
-            },
-            Self::RoadWidth { id, width } => Self::RoadWidth {
-                id: id.clone(),
-                width: *width,
-            },
-            Self::PinRoad { id, pinned } => Self::PinRoad {
-                id: id.clone(),
-                pinned: *pinned,
-            },
-            Self::ConnectSite { id, connected } => Self::ConnectSite {
-                id: id.clone(),
-                connected: *connected,
-            },
-            Self::RoadClosure { id, action } => Self::RoadClosure {
-                id: id.clone(),
-                action: *action,
-            },
-            Self::GateClosure { id, action } => Self::GateClosure {
-                id: id.clone(),
-                action: *action,
-            },
-            Self::Wall {
-                id,
-                points,
-                openings,
-                kit,
-                top,
-            } => Self::Wall {
-                id: id.clone(),
-                points: *points,
-                openings: openings.clone(),
-                kit: kit.clone(),
-                top: *top,
-            },
-            Self::FitOpening { wall, at } => Self::FitOpening {
-                wall: wall.clone(),
-                at: *at,
-            },
-            Self::RemoveBarrier { id, line } => Self::RemoveBarrier {
-                id: id.clone(),
-                line: *line,
-            },
-            Self::Save { changes } => Self::Save {
-                changes: changes.clone(),
-            },
-            _ => return None,
-        })
-    }
-
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<NavigationReply>();
@@ -730,6 +657,8 @@ pub enum NavigationReply {
 #[derive(Debug, Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply<'a> {
+    SlotSaved(SlotReport),
+    SlotLoaded(SlotReport),
     Regions {
         side: i32,
         revision: i64,
@@ -913,6 +842,7 @@ fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
 struct Baked {
     roads: Vec<crate::Road>,
     paths: Vec<Vec<DVec2>>,
+    bench: Option<crate::Bench>,
 }
 
 impl Chunk {
@@ -1018,6 +948,10 @@ pub(crate) struct Cache {
     baked: Baked,
     navigation_enabled: bool,
     prepared: Option<physical::Prepared>,
+    /// How `prepared` was played, unless it is a solo walk.
+    played: Option<saves::Played>,
+    /// Where this valley's named saves are kept.
+    pub(crate) saves: Option<std::path::PathBuf>,
     /// Session lighting. The package stays read only; reopening starts at noon.
     pub(crate) environment: crate::Environment,
     #[cfg(feature = "viewer")]
@@ -1045,7 +979,7 @@ pub(crate) struct Cache {
     pub(crate) land: Option<(crate::Relief, crate::Hydrology)>,
     /// Committed session edits in order, taken again by new land.
     edits: Vec<Action>,
-    /// The edit a live request will commit if the worker accepts it.
+    /// What a live request will commit if the worker accepts it.
     requested: Option<Action>,
     /// Overrides saved in the opened package file. New land takes them
     /// again before this session's edits.
@@ -1086,34 +1020,40 @@ impl AsMut<Cache> for Cache {
 impl Cache {
     pub(crate) fn open(path: &Path, renderer: Option<&Renderer>) -> Result<Self, String> {
         let (store, header) = storage::Store::open(path).map_err(|e| e.to_string())?;
-        Self::from_store(store, header, renderer)
+        let mut cache = Self::from_store(store, header, renderer.is_some())?;
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        cache.saves = path.parent().map(|dir| dir.join("saves"));
+        if let Some(renderer) = renderer {
+            cache.lay_base(renderer)?;
+        }
+        Ok(cache)
+    }
+
+    /// The pages every view shares, which only the renderer's owner makes.
+    pub(crate) fn lay_base(&mut self, renderer: &Renderer) -> Result<(), String> {
+        let (recipe, _) = &self.source;
+        let pages = renderer.region_base(
+            &self.baked.roads,
+            &self.baked.paths,
+            std::iter::empty(),
+            recipe.hydrology.map(|_| recipe.side),
+            self.baked.bench,
+        )?;
+        self.window.upload.terrain_bytes = pages[0].bytes();
+        self.window.upload.ribbon_bytes = pages[1].bytes();
+        self.window.fixed = pages;
+        Ok(())
     }
 
     fn from_store(
         store: storage::Store,
         header: storage::Header,
-        renderer: Option<&Renderer>,
+        render: bool,
     ) -> Result<Self, String> {
-        let mut upload = StaticUpload::default();
-        let fixed = if let Some(r) = renderer {
-            let wet_side = header.recipe.hydrology.map(|_| header.recipe.side);
-            let pages = r.region_base(
-                &header.roads,
-                &header.paths,
-                std::iter::empty(),
-                wet_side,
-                header.bench,
-            )?;
-            upload.terrain_bytes = pages[0].bytes();
-            upload.ribbon_bytes = pages[1].bytes();
-            pages
-        } else {
-            Vec::new()
-        };
         Ok(Self {
             #[cfg(feature = "viewer")]
-            overview: renderer
-                .map(|_| store.overview().map_err(|e| e.to_string()))
+            overview: render
+                .then(|| store.overview().map_err(|e| e.to_string()))
                 .transpose()?
                 .unwrap_or_default(),
             #[cfg(feature = "viewer")]
@@ -1127,14 +1067,16 @@ impl Cache {
                 .map(|h| h.spillway.at),
             navigation_enabled: false,
             prepared: None,
+            played: None,
+            saves: None,
             environment: crate::Environment::default(),
             window: Window {
                 residents: BTreeMap::new(),
-                fixed,
+                fixed: Vec::new(),
                 bounds: header.bounds,
                 side: header.recipe.side.into(),
                 plot: header.plot,
-                upload,
+                upload: StaticUpload::default(),
                 shown: None,
             },
             side: header.recipe.side.into(),
@@ -1142,6 +1084,7 @@ impl Cache {
             baked: Baked {
                 roads: header.roads.clone(),
                 paths: header.paths.clone(),
+                bench: header.bench,
             },
             source: (header.recipe, header.scene.clone()),
             land: header.land,
@@ -1149,7 +1092,7 @@ impl Cache {
             requested: None,
             persisted: store.saved().map_err(|e| e.to_string())?,
             scratch: None,
-            worker: Worker::spawn(store, renderer.is_some(), header)?,
+            worker: Worker::spawn(store, render, header)?,
             focus: None,
             pins: Vec::new(),
             wanted: Vec::new(),
@@ -1376,19 +1319,19 @@ impl Cache {
         if !self.navigation_enabled {
             return Err("live edits require --regions --navigation".into());
         }
-        let edit = action.replay();
+        let requested = action.clone();
         let pending = self
             .worker
             .live(self.revision, action, self.prepared.as_ref())?;
-        self.requested = edit;
+        self.requested = Some(requested);
         Ok(pending)
     }
 
     // Both the CLI barrier and viewer poll publish a complete snapshot.
     fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
-        let mut edit = self.requested.take();
+        let mut action = self.requested.take().expect("a live request");
         match update {
-            physical::Update::Delivery(p) => Reply::trial(&self.prepared.insert(p).trial),
+            physical::Update::Delivery(p) => self.begin(p, action),
             physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::RoadPreview {
                 points,
@@ -1415,11 +1358,9 @@ impl Cache {
                 removed,
                 remaining,
             } => {
-                self.worker.navigation = Some(navigation);
-                self.prepared = prepared;
+                self.commit(navigation, prepared, action);
                 self.retain(|key| !dirty.contains(key));
                 self.layout += 1;
-                self.edits.pop().expect("undo of a published layout");
                 Reply::LayoutUndone {
                     id,
                     removed,
@@ -1443,13 +1384,18 @@ impl Cache {
                     .map(|e| e.owner);
                 // Replay the accepted plot, not a cursor position that
                 // could snap somewhere else on different terrain.
-                if let Some(
-                    Action::PlaceSite { center, door, .. } | Action::MoveSite { center, door, .. },
-                ) = &mut edit
+                if let Action::PlaceSite {
+                    center, door, turn, ..
+                }
+                | Action::MoveSite {
+                    center, door, turn, ..
+                } = &mut action
+                    && let SiteChange::Place(_, _, stands) | SiteChange::Move(_, stands) = change
                 {
                     let entry = &navigation.paths[&id];
                     *center = entry.center.to_array();
                     *door = Some(entry.side);
+                    *turn = Some(stands);
                 }
                 let (key, reply) = match change {
                     SiteChange::Vacate => {
@@ -1510,14 +1456,12 @@ impl Cache {
                         }),
                     ),
                 };
-                self.worker.navigation = Some(navigation);
-                self.prepared = prepared;
+                self.commit(navigation, prepared, action);
                 self.retain(|k| *k != key && Some(*k) != previous);
                 // Region reach already pads for eaves; keep it conservative
                 // for attachments projecting beyond a session building.
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
-                self.edits.extend(edit);
                 reply
             }
             physical::Update::Edit {
@@ -1529,9 +1473,7 @@ impl Cache {
             } => {
                 let gate = navigation.gates.contains_key(&report.id);
                 if report.stranded.is_empty() {
-                    self.edits.extend(edit);
-                    self.worker.navigation = Some(navigation);
-                    self.prepared = prepared;
+                    self.commit(navigation, prepared, action);
                     if !dirty.is_empty() {
                         self.retain(|k| !dirty.contains(k));
                         self.layout += 1;
@@ -1555,15 +1497,44 @@ impl Cache {
                 dirty,
                 plot_reach,
             } => {
-                self.worker.navigation = Some(navigation);
-                self.prepared = prepared;
+                self.commit(navigation, prepared, action);
                 self.retain(|key| !dirty.contains(key));
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
-                self.edits.extend(edit);
                 Reply::Plots { added, removed }
             }
         }
+    }
+
+    /// Publish a layout edit, or the undo of the last one, with what it
+    /// made of the delivery.
+    fn commit(
+        &mut self,
+        navigation: std::sync::Arc<Navigation>,
+        prepared: Option<physical::Prepared>,
+        action: Action,
+    ) {
+        self.worker.navigation = Some(navigation);
+        self.prepared = prepared;
+        self.ordered(&action);
+        if let Action::UndoLayout {} = action {
+            self.edits.pop().expect("undo of a published layout");
+        } else {
+            self.edits.push(action);
+        }
+    }
+
+    /// Note a command the delivery took, on the tick it took it.
+    fn ordered(&mut self, action: &Action) {
+        match (self.trial_tick(), &mut self.played) {
+            (Some(tick), Some(played)) => played.order(tick, action.clone()),
+            _ => self.played = None,
+        }
+    }
+
+    fn begin(&mut self, prepared: physical::Prepared, start: Action) -> Reply<'_> {
+        self.played = Some(saves::Played::new(&self.edits, start));
+        Reply::trial(&self.prepared.insert(prepared).trial)
     }
 
     /// New land under the package as one session edit. The edited source is
@@ -1576,12 +1547,7 @@ impl Cache {
         renderer: Option<&Renderer>,
     ) -> Result<(), String> {
         let land = self.bake_land(relief, hydrology)?()?;
-        *self = self.on_land(
-            land,
-            renderer,
-            |cache| cache,
-            |cache, edit| cache.execute(edit, None).map(drop),
-        )?;
+        *self = self.on_land(land, renderer)?;
         Ok(())
     }
 
@@ -1646,14 +1612,12 @@ impl Cache {
     }
 
     /// This session on baked land: its view and clock kept, its trial
-    /// ended, and its edits taken again in order by `take`, the way the
-    /// session finishes any edit. Fails if any edit no longer fits.
-    pub(crate) fn on_land<S: AsMut<Self>>(
+    /// ended, and its edits taken again in order, the way the session
+    /// finishes any edit. Fails if any edit no longer fits.
+    pub(crate) fn on_land<S: saves::Retake>(
         &self,
         land: Land,
         renderer: Option<&Renderer>,
-        session: impl FnOnce(Self) -> S,
-        mut take: impl FnMut(&mut S, Action) -> Result<(), String>,
     ) -> Result<S, String> {
         let mut next = Self::open(&land.0.0.join("regions.sqlite"), renderer)?;
         next.navigation_enabled = true;
@@ -1662,6 +1626,7 @@ impl Cache {
             next.focus(at, pins, Area::around(at, [DVec2::ZERO; 2]), None)?;
         }
         next.environment = self.environment;
+        next.saves.clone_from(&self.saves);
         // What the package file saved, then what this session did.
         next.persisted = self.persisted.clone();
         for changes in self.persisted.chunks(308) {
@@ -1671,38 +1636,20 @@ impl Cache {
                 .map_err(|e| format!("a saved change no longer fits: {e}"))?;
             next.revision = revision;
         }
-        let mut next = session(next);
-        for (n, edit) in self.edits.iter().enumerate() {
-            let replay = edit.replay().expect("only replayable edits are kept");
-            take(&mut next, replay)
-                .and_then(|()| {
-                    if let Action::PlaceSite { id, center, .. }
-                    | Action::MoveSite { id, center, .. } = edit
-                        && !next
-                            .as_mut()
-                            .worker
-                            .navigation()?
-                            .paths
-                            .get(id)
-                            .is_some_and(|p| p.center.to_array() == *center)
-                    {
-                        return Err("the building would have to move".into());
-                    }
-                    // A route check that strands a building keeps no edit.
-                    (next.as_mut().edits.len() == n + 1)
-                        .then_some(())
-                        .ok_or_else(|| "it would leave a building without a road".to_owned())
-                })
-                .map_err(|e| format!("session edit {} no longer fits: {e}", n + 1))?;
-        }
+        let mut next = S::over(next);
+        saves::retake(&mut next, &self.edits)?;
         // From here saves would go to a temporary package, not the file.
         next.as_mut().scratch = Some(land.0);
         Ok(next)
     }
 
-    fn start_trial(&mut self, request: physical::Request) -> Result<Reply<'_>, String> {
+    fn start_trial(
+        &mut self,
+        start: Action,
+        request: physical::Request,
+    ) -> Result<Reply<'_>, String> {
         let prepared = self.worker.prepare(self.revision, request)?;
-        Ok(Reply::trial(&self.prepared.insert(prepared).trial))
+        Ok(self.begin(prepared, start))
     }
 
     fn traffic(&mut self) -> Result<&mut traffic::Traffic, String> {
@@ -1763,7 +1710,11 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("travel requires --regions --navigation".into());
                 }
-                return self.start_trial(physical::Request::Solo(request));
+                let prepared = self
+                    .worker
+                    .prepare(self.revision, physical::Request::Solo(request))?;
+                self.played = None;
+                return Ok(Reply::trial(&self.prepared.insert(prepared).trial));
             }
             Action::PlaceSite { .. }
             | Action::PreviewSite { .. }
@@ -1793,29 +1744,33 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("traffic requires --regions --navigation".into());
                 }
-                return self.start_trial(physical::Request::Traffic(flows));
+                let start = Action::Traffic {
+                    flows: flows.clone(),
+                };
+                return self.start_trial(start, physical::Request::Traffic(flows));
             }
             Action::Supply { plan } => {
                 if !self.navigation_enabled {
                     return Err("supply requires --regions --navigation".into());
                 }
-                return self.start_trial(physical::Request::Supply(plan));
+                let start = Action::Supply { plan: plan.clone() };
+                return self.start_trial(start, physical::Request::Supply(plan));
             }
             Action::Restock { stock } => {
                 if !self.navigation_enabled {
                     return Err("restock requires --regions --navigation".into());
                 }
-                let t = self.supply_trial()?;
-                t.restock(stock)?;
-                return Ok(Reply::Traffic(t));
+                self.supply_trial()?.restock(stock.clone())?;
+                self.ordered(&Action::Restock { stock });
+                return Ok(Reply::Traffic(self.traffic()?));
             }
             Action::Reorder { request, units } => {
                 if !self.navigation_enabled {
                     return Err("reorder requires --regions --navigation".into());
                 }
-                let t = self.supply_trial()?;
-                t.reorder(request, units)?;
-                return Ok(Reply::Traffic(t));
+                self.supply_trial()?.reorder(request, units)?;
+                self.ordered(&Action::Reorder { request, units });
+                return Ok(Reply::Traffic(self.traffic()?));
             }
             Action::SupplyPlan {} => {
                 if !self.navigation_enabled {
@@ -1849,9 +1804,9 @@ impl Cache {
                 return Ok(Reply::trial(trial));
             }
             Action::Convoy { lane, action } => {
-                let t = self.traffic()?;
-                t.control(None, lane, action)?;
-                return Ok(Reply::Traffic(t));
+                self.traffic()?.control(None, lane, action.clone())?;
+                self.ordered(&Action::Convoy { lane, action });
+                return Ok(Reply::Traffic(self.traffic()?));
             }
             Action::Census {} => return Ok(Reply::Census(self.traffic()?.census())),
             Action::Resident { id } => return self.traffic()?.resident(id).map(Reply::Resident),
@@ -1865,6 +1820,16 @@ impl Cache {
                 self.environment.set_minute(minute)?;
                 return Ok(Reply::Applied);
             }
+            Action::SaveSlot { slot } => return self.save_slot(&slot).map(Reply::SlotSaved),
+            Action::LoadSlot { slot } => {
+                let load = self.load_slot::<Self>(&slot, renderer.is_some())?;
+                let (mut next, report) = load()?;
+                if let Some(renderer) = renderer {
+                    next.lay_base(renderer)?;
+                }
+                *self = next;
+                return Ok(Reply::SlotLoaded(report));
+            }
             Action::Terrain { relief, hydrology } => {
                 self.terrain(relief, hydrology, renderer.as_deref())?;
                 return Ok(Reply::Applied);
@@ -1874,6 +1839,7 @@ impl Cache {
                     return Err("clear_motion requires --regions --navigation".into());
                 }
                 self.prepared = None;
+                self.played = None;
                 return Ok(Reply::Applied);
             }
             Action::Probe { query } => {
@@ -1922,7 +1888,7 @@ impl Cache {
             Action::Save { changes } => {
                 if self.scratch.is_some() {
                     return Err(
-                        "save writes the opened package, and this session's land is not in it"
+                        "save writes the opened package, and this session no longer runs on it"
                             .into(),
                     );
                 }
@@ -1938,7 +1904,9 @@ impl Cache {
                 // Any layout edit ends a resident trial. Here the worker refuses
                 // saves that overlap pages read by an active trial; disjoint saves
                 // let it continue. Only a successful save clears a finished trial.
-                self.prepared.take_if(|p| !p.trial.clock().1);
+                if self.prepared.take_if(|p| !p.trial.clock().1).is_some() {
+                    self.played = None;
+                }
                 self.revision = revision;
                 self.edits.push(edit);
                 self.retain(|key| !touched.contains(key));
