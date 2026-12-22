@@ -14,10 +14,42 @@ use crate::viewer::{
 
 use controls::{Control, Drawer};
 
+/// A click that would discard something, held until it is confirmed.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Ask {
+    Clear,
+    Replace,
+    Load,
+}
+
+impl Hud {
+    /// A button that asks before it acts; true once confirmed. The row keeps
+    /// its place, and a second click in the same spot cancels.
+    pub(super) fn ask(&mut self, ui: &mut Ui, ask: Ask, open: &str, why: &str, yes: &str) -> bool {
+        ui.horizontal(|ui| {
+            if self.asking != Some(ask) {
+                if ui.button(open).clicked() {
+                    self.asking = Some(ask);
+                }
+                ui.colored_label(MUTED, why);
+                return false;
+            }
+            let keep = ui.button("Keep playing").clicked();
+            let sure = ui.button(yes).on_hover_text(why).clicked();
+            if keep || sure {
+                self.asking = None;
+            }
+            sure
+        })
+        .inner
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Hud {
     pub(super) drawer: Option<Drawer>,
-    pub(super) confirm_clear: bool,
+    /// What the Scenario panel is asking the player to confirm.
+    pub(super) asking: Option<Ask>,
     pub(super) debug_map: bool,
     /// Panels already drawn over the scene in this pass.
     pub(super) panels: Vec<Rect>,

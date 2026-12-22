@@ -1,7 +1,7 @@
 //! Named saves of the live valley. A load builds the saved valley off the
 //! frame thread, from its own copy of the land; a frame then shows it in
 //! place of the running one, between two ticks, or says why it cannot.
-use super::{MUTED, Survey, Ui, controls::Control, egui};
+use super::{MUTED, Survey, Ui, controls::Control, hud::Ask};
 use crate::{
     regions::{SlotReport, view::Live},
     viewer::Renderer,
@@ -118,7 +118,7 @@ impl Survey {
                 self.refitting = false;
                 self.hovered = None;
                 self.cutaway = None;
-                self.hud.confirm_clear = false;
+                self.hud.asking = None;
                 let paused = if report.tick.is_some() {
                     " · Paused"
                 } else {
@@ -138,21 +138,35 @@ impl Survey {
         ui.separator();
         ui.horizontal(|ui| {
             for (n, slot) in SLOTS.iter().enumerate() {
-                ui.selectable_value(&mut self.saves.chosen, n, label(slot));
+                if (ui.selectable_value(&mut self.saves.chosen, n, label(slot))).changed() {
+                    self.hud.asking = None;
+                }
             }
         });
         let slot = SLOTS[self.saves.chosen];
         let used = self.live.cache.saved_in(slot);
-        let slot = || slot.to_owned();
-        ui.horizontal(|ui| {
-            let save = if used { "Replace save" } else { "Save" };
-            if ui.button(save).clicked() {
-                self.control(Control::Save { slot: slot() });
-            }
-            if ui.add_enabled(used, egui::Button::new("Load")).clicked() {
-                self.control(Control::Load { slot: slot() });
-            }
-        });
-        ui.colored_label(MUTED, "Keeps buildings, roads, walls, delivery and time");
+        let name = label(slot);
+        let save = if used {
+            let yes = format!("Replace {name}");
+            let why = "Writes over the slot";
+            self.hud.ask(ui, Ask::Replace, "Replace save…", why, &yes)
+        } else {
+            ui.horizontal(|ui| {
+                let save = ui.button("Save").clicked();
+                ui.colored_label(MUTED, "Keeps layout, delivery and time");
+                save
+            })
+            .inner
+        };
+        let load = used && {
+            let why = "Leaves the valley you are playing";
+            (self.hud).ask(ui, Ask::Load, "Load…", why, &format!("Load {name}"))
+        };
+        let slot = slot.to_owned();
+        if save {
+            self.control(Control::Save { slot });
+        } else if load {
+            self.control(Control::Load { slot });
+        }
     }
 }

@@ -93,6 +93,13 @@ impl Stage for Survey {
     fn busy(&self) -> bool {
         self.saves.loading() || self.valley.as_ref().is_some_and(land::Valley::busy)
     }
+    fn busy_with(&self) -> &'static str {
+        if self.saves.loading() {
+            "A save is loading. Try again in a moment"
+        } else {
+            "finish the current edit first"
+        }
+    }
     fn site(&self, id: &str) -> Option<&crate::Site> {
         self.live.cache.loaded_site(id)
     }
@@ -142,7 +149,7 @@ impl Stage for Survey {
             self.hud.map = None;
         }
         self.hud.drawer = panel;
-        self.hud.confirm_clear = false;
+        self.hud.asking = None;
         Ok(())
     }
     fn home(&mut self) -> Result<(), String> {
@@ -699,29 +706,16 @@ impl Survey {
                     .map_or("Building", |n| names[n].as_str())
             });
             ui.separator();
-            // Keep the row stationary: a second click in the same spot
-            // cancels, never discards a running delivery.
-            ui.horizontal(|ui| {
-                if self.hud.confirm_clear {
-                    if ui.button("Keep playing").clicked() {
-                        self.hud.confirm_clear = false;
-                    }
-                    if ui
-                        .button("End delivery")
-                        .on_hover_text("Discard this delivery and all its stock")
-                        .clicked()
-                    {
-                        self.playback.pause();
-                        self.live.clear();
-                        self.hud.confirm_clear = false;
-                    }
-                } else {
-                    if ui.button("Clear…").clicked() {
-                        self.hud.confirm_clear = true;
-                    }
-                    ui.colored_label(MUTED, "Ends delivery and discards stock");
-                }
-            });
+            if self.hud.ask(
+                ui,
+                hud::Ask::Clear,
+                "Clear…",
+                "Ends delivery and discards stock",
+                "End delivery",
+            ) {
+                self.playback.pause();
+                self.live.clear();
+            }
         } else if !self.live.preparing() && !self.live.editing_site() {
             let chain = self.entrances.len() >= 3;
             let mut site = |name: &str, selected: &mut usize| {

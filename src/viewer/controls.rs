@@ -161,6 +161,10 @@ pub(super) trait Stage {
     fn set_time(&mut self, minute: u16) -> Result<(), String>;
     /// An unfinished edit owns the clock and selection until it ends.
     fn busy(&self) -> bool;
+    /// What to tell a player whose command came while busy.
+    fn busy_with(&self) -> &'static str {
+        "finish the current edit first"
+    }
     /// A placed site, or None when it is unknown or not loaded.
     fn site(&self, id: &str) -> Option<&Site>;
     /// Height the camera should rest on for a loaded site.
@@ -228,7 +232,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
                 | Control::GoTo { .. }
         )
     {
-        return Err("finish the current edit first".into());
+        return Err(stage.busy_with().into());
     }
     match control {
         Control::Drawer { panel } => stage.set_drawer(panel)?,
