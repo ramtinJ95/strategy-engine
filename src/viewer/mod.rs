@@ -223,7 +223,7 @@ struct Viewer {
     viewport_limit: u32,
     registry: Registry,
     mode: Mode,
-    parked: Option<Mode>,
+    scenes: Option<scenes::Scenes>,
     rebase: bool,
     daylight_panel: bool,
     graphics_panel: bool,
@@ -1082,8 +1082,8 @@ impl Viewer {
         viewport_limit: u32,
         host: scenes::Host,
     ) -> Result<Self, String> {
-        let parked = matches!(source, Source::Valley)
-            .then(|| Mode::Edit(Box::new(Workbench::new(Editor::terrace()))));
+        let scenes = matches!(source, Source::Valley)
+            .then(|| scenes::Scenes::new(Mode::Edit(Box::new(Workbench::new(Editor::terrace())))));
         let mode = match source {
             Source::Valley => Mode::Survey(Box::new(Survey::valley(&renderer, host)?)),
             Source::Editor(editor) => Mode::Edit(Box::new(Workbench::new(*editor))),
@@ -1094,7 +1094,7 @@ impl Viewer {
             viewport_limit,
             registry,
             mode,
-            parked,
+            scenes,
             rebase: false,
             daylight_panel: false,
             graphics_panel: false,
@@ -1179,6 +1179,13 @@ impl Viewer {
             // every frame, drawn or reused.
             self.renderer.show_passes(self.profiler.enabled());
             self.renderer.settle_passes();
+            if self.opening_scene() {
+                if let Err(error) = self.poll_scene(std::time::Duration::ZERO) {
+                    self.mode.stage().report(Some(error));
+                }
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
+            }
             if std::mem::take(&mut self.rebase) {
                 match &mut self.mode {
                     Mode::Survey(s) => {
@@ -1213,13 +1220,13 @@ impl Viewer {
             }
         }
         if let Mode::Survey(s) = &mut self.mode {
-            if s.strips(
+            if let Some(scene) = s.strips(
                 ui,
                 &mut self.recording,
                 &mut self.profiler,
-                self.parked.is_some(),
+                self.scenes.as_ref(),
             ) {
-                self.select_scene(BuiltinScene::Terrace)?;
+                self.select_scene(scene)?;
                 ui.ctx().request_repaint();
             }
         } else {

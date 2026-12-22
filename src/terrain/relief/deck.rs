@@ -60,6 +60,39 @@ impl DeckPlan {
         }
     }
 
+    /// Every kit's name and what the kit states.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn variants() -> impl Iterator<Item = (&'static str, crate::showcase::Variant)> {
+        kits().iter().map(|(name, kit)| {
+            let loads: Vec<_> = kit.loads.iter().map(|l| l.label()).collect();
+            let steepest = |grade: f64| ("Steepest deck", format!("{:.0}%", grade * 100.));
+            let mut facts = vec![
+                ("Longest span", format!("{} m", kit.max_span)),
+                ("Carries", loads.join(" and ")),
+            ];
+            match &kit.form {
+                Form::Span(s) => facts.push(steepest(s.max_grade)),
+                Form::Arch(a) => {
+                    facts.push(steepest(a.max_grade));
+                    facts.push(("Arches", format!("up to {}", a.openings)));
+                }
+                Form::Steps(s) => {
+                    let [riser, tread] = [s.riser, s.tread].map(|m| m * 100.);
+                    facts.push(("Steps", format!("{riser:.0} cm high · {tread:.0} cm deep")));
+                    facts.push((
+                        "Built on",
+                        format!("slopes over {:.0}%", s.from_grade * 100.),
+                    ));
+                }
+            }
+            let name_of = crate::showcase::Variant {
+                name: kit.label.clone(),
+                facts,
+            };
+            (name.as_str(), name_of)
+        })
+    }
+
     /// What a player calls a kit.
     #[cfg(feature = "viewer")]
     pub(crate) fn label(name: &str) -> &str {
@@ -84,6 +117,16 @@ impl DeckPlan {
 enum Load {
     Foot,
     Cart,
+}
+
+#[cfg(feature = "viewer")]
+impl Load {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Foot => "walkers",
+            Self::Cart => "carts",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -858,6 +901,56 @@ impl Deck {
             .chain(inner)
             .chain([at(t1, s1)])
             .collect()
+    }
+}
+
+#[cfg(feature = "viewer")]
+impl Field {
+    /// Straight lines across this land over what a kit is for: water
+    /// between two dry banks, or a bank steep enough for its steps. They run
+    /// along x or z every metre and end on either side of it. A road on
+    /// one may still be refused.
+    pub(crate) fn crossing_lines(&self, name: &str) -> Result<Vec<[DVec2; 2]>, String> {
+        let kit = &kits()[kit(name)?].1;
+        // Ground this kit carries a road over.
+        let over = |p: DVec2, step: DVec2| {
+            let (height, water) = self.grid.sample(p);
+            let wet = |w: Option<super::Sample>| w.is_some_and(|w| w.depth > 0.);
+            match &kit.form {
+                Form::Span(_) | Form::Arch(_) => wet(water),
+                Form::Steps(steps) => {
+                    let (next, under) = self.grid.sample(p + step);
+                    let grade = f64::from((next - height).abs());
+                    !wet(water) && !wet(under) && grade > steps.from_grade
+                }
+            }
+        };
+        let (_, stride) = self.grid.extent();
+        let half = (stride / 2) as i32 - 8;
+        let mut lines = Vec::new();
+        for (along, across) in [(DVec2::X, DVec2::Y), (DVec2::Y, DVec2::X)] {
+            for lane in -half..=half {
+                let at = |s: i32| across * f64::from(lane) + along * f64::from(s);
+                let mut from = None;
+                for s in -half..=half {
+                    match (from, over(at(s), along)) {
+                        (None, true) => from = Some(s),
+                        (Some(a), false) => {
+                            from = None;
+                            if f64::from(s - a) <= kit.max_span {
+                                // Room for the deck to come down on the banks.
+                                let room = [2, 4, 6, 9];
+                                lines.extend(
+                                    room.map(|m| room.map(|n| [at(a - m), at(s + n)])).concat(),
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(lines)
     }
 }
 

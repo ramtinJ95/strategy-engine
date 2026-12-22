@@ -52,6 +52,9 @@ impl Survey {
     }
 
     pub(super) fn road_name(&self, id: &str) -> String {
+        if let Some(kit) = self.exhibit(id) {
+            return kit.name.clone();
+        }
         if self.live.roads.gates.contains_key(id) {
             return self.barrier_name(id);
         }
@@ -270,6 +273,10 @@ impl Survey {
             self.cancel_site();
             self.live.roads.draft = None;
             if active {
+                return;
+            }
+            if let Some(why) = self.live.locked {
+                self.live.error = Some(why.into());
                 return;
             }
             self.live.roads.tool = Some(match tool {
@@ -658,7 +665,9 @@ impl Survey {
                         subject = bounds;
                     }
                     let name = self.site_name(id);
-                    let status = if let Some(closed) = roads.gates.get(id) {
+                    let status = if self.live.locked.is_some() {
+                        "Click for details"
+                    } else if let Some(closed) = roads.gates.get(id) {
                         if *closed {
                             "Closed · Click for options"
                         } else {

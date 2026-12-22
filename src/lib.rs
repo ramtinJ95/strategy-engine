@@ -19,6 +19,8 @@ pub mod regions;
 mod render;
 mod routes;
 pub mod scenario;
+#[cfg(feature = "viewer")]
+mod showcase;
 mod spatial;
 mod terrain;
 #[cfg(test)]

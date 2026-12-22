@@ -15,6 +15,8 @@ pub enum Drawer {
     View,
     Overlays,
     Scenario,
+    /// The scenes to switch between: the valley, the Terrace and the kits.
+    Scenes,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]

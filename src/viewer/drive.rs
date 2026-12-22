@@ -131,7 +131,8 @@ impl Milestone {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    /// Switch the built-in scene without advancing either clock.
+    /// Show another built-in scene without advancing any clock. A kit
+    /// comparison is built before the reply.
     Scene { scene: BuiltinScene },
     /// Apply one view control to the shown scene through the sidebar's handler.
     /// A refusal appears as editor_error and leaves the scene unchanged.
@@ -622,6 +623,10 @@ impl Driver {
             }
             Action::Scene { scene } => {
                 self.viewer.select_scene(scene)?;
+                self.viewer.poll_scene(std::time::Duration::from_secs(60))?;
+                if self.viewer.opening_scene() {
+                    return Err("the scene was not built within 60 seconds".into());
+                }
                 self.paint(vec![])?;
             }
             Action::Control(control) => {
@@ -675,7 +680,7 @@ impl Driver {
                         // The sidebar and pointer see newly published pages
                         // on the next paint. A held tool can start a fresh
                         // preview there (e.g. after Shift-click).
-                        if self.viewer.scene() == Some(BuiltinScene::Valley) {
+                        if self.viewer.scene().is_some() {
                             self.paint(vec![])?;
                         }
                         if matches!(&self.viewer.mode, Mode::Survey(s) if s.ready()) {
