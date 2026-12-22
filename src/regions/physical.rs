@@ -348,6 +348,24 @@ impl Simulation {
         Ok(page)
     }
 
+    /// Whether the site `id` carries a wheel built to run on a race that
+    /// the water of its region, as streamed, does not turn.
+    pub(crate) fn stands_still(
+        &mut self,
+        store: &Store,
+        key: Key,
+        revision: i64,
+        id: &str,
+    ) -> Result<bool> {
+        let page = self.page(store, key, revision)?;
+        let Some((_, site)) = page.sites.iter().find(|(name, _)| name == id) else {
+            return Ok(false);
+        };
+        let mut wheels = site.model.rotors.iter().filter(|r| r.race.is_some());
+        let water = |p| page.grid.water_within(p);
+        Ok(wheels.clone().next().is_some() && wheels.all(|r| r.rate(water) == 0.))
+    }
+
     // One storage turn per page. A save can invalidate the next turn;
     // never publish the prefix of a cast.
     pub fn step(&mut self, store: &Store) -> Result<Option<Reading>> {
