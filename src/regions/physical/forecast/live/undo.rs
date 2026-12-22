@@ -30,6 +30,9 @@ impl Undo {
             | Action::VacateSite { id }
             | Action::RefitSite(RefitSite { id, .. })
             | Action::Road { id, .. }
+            | Action::RoadWidth { id, .. }
+            | Action::PinRoad { id, .. }
+            | Action::ConnectSite { id, .. }
             | Action::RoadClosure { id, .. }
             | Action::GateClosure { id, .. } => id,
             _ => return None,

@@ -136,7 +136,7 @@ fn check(
         let near = standing
             .iter()
             .any(|s| (s.center - entry.center).abs().max_element() <= NEAR);
-        if !near {
+        if !near || entry.road.is_none() {
             continue;
         }
         let loaded = crate::traffic::loaded_approach(&mut map, name)?;

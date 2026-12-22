@@ -6,12 +6,12 @@
 use super::{SIDE, owner, storage::Result};
 use crate::{
     PlacedSite, Road, Side, Site, Snapshot,
-    network::{Inputs, Network},
+    network::{EPS, Inputs, Network},
     terrain::GROUND,
 };
 use glam::DVec2;
 use rusqlite::{Connection, params};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod tests;
@@ -59,15 +59,16 @@ pub(super) struct Entrance {
 }
 
 impl Entrance {
-    pub(super) fn connected(site: &Site, road: Road, owner: super::Key) -> Self {
+    /// A building's door as its plot has it, with its path if it has one.
+    pub(super) fn fitted(site: &Site, road: Option<Road>, owner: super::Key) -> Self {
         Self {
             #[cfg(feature = "viewer")]
             role: site
                 .construction
                 .map_or(crate::Archetype::House, |kit| kit.archetype),
             side: site.door.expect("building"),
-            disconnected: false,
-            road: Some(road),
+            disconnected: site.disconnected,
+            road,
             approach: None,
             line: site.entrance().expect("building"),
             center: site.center,
@@ -84,6 +85,8 @@ pub struct Navigation {
     pub(super) closed: Option<String>,
     pub(super) gates: BTreeMap<String, std::sync::Arc<Site>>,
     pub(super) paths: BTreeMap<String, Entrance>,
+    /// Roads that keep their line whatever is built beside them.
+    pub(super) pinned: BTreeSet<String>,
 }
 
 impl crate::network::Routing<'static> for Navigation {
@@ -135,12 +138,26 @@ impl Navigation {
             let Some(old) = &entry.road else { continue };
             let old = landing(old);
             // A vacancy removes its own door, never a neighbour's path.
-            let Some(next) = paths.get(id) else { continue };
+            let Some(next) = paths.get(id).filter(|next| !next.disconnected) else {
+                continue;
+            };
             let new = next.road.as_ref().map(landing);
             // During a closure the old landing itself may be off the
             // open graph. We also check the full graph before closing.
             if new.is_some_and(|p| p.at == old.at || graph.shortest(old, p).is_some())
                 || (self.closed.is_some() && graph.shortest(old, old).is_none())
+            {
+                continue;
+            }
+            // The road bent away from the old landing. It keeps its ends, so
+            // they stand for the component the door belonged to.
+            if graph.shortest(old, old).is_none()
+                && let Some(p) = new
+                && let Some((_, road)) = (self.roads())
+                    .find(|(_, r)| crate::routes::closest(old.at, r).distance(old.at) <= EPS)
+                && graph
+                    .shortest(crate::RoutePoint { at: road[0], ..old }, p)
+                    .is_some()
             {
                 continue;
             }
@@ -192,10 +209,7 @@ impl Navigation {
                     line.windows(2).any(|s| b.cuts(s[0], s[1]))
                 })
             };
-            if roads
-                .values()
-                .any(|r| blocks(r, crate::routes::ROAD_RADIUS))
-            {
+            if roads.values().any(|r| blocks(r, r.radius())) {
                 return Err("door steps overlap the road".into());
             }
             if let Some((other, _)) = paths.iter().find(|(other, e)| {
@@ -233,15 +247,32 @@ impl Navigation {
         } else {
             full
         };
+        let mut pinned = self.pinned.clone();
+        pinned.retain(|id| road_ids.binary_search(id).is_ok());
         Ok(Self {
             graph,
             inputs,
             road_ids,
+            pinned,
             bench: self.bench,
             paths,
             closed,
             gates,
         })
+    }
+
+    /// Whether later edits may move this road.
+    pub(super) fn movable(&self, id: &str, road: &Road) -> bool {
+        !self.pinned.contains(id) && !matches!(road, Road::Native { .. }) && road.level() == GROUND
+    }
+
+    /// How many other buildings a carrier can walk to from this one's door.
+    pub(super) fn reaches(&self, id: &str) -> usize {
+        use crate::network::Routing;
+        self.paths
+            .keys()
+            .filter(|other| *other != id && self.route(id, other).is_ok())
+            .count()
     }
 
     pub(super) fn layout(&self) -> BTreeMap<String, Road> {
@@ -278,6 +309,9 @@ pub(super) fn write(db: &Connection, map: &Snapshot) -> Result<()> {
         CREATE TABLE nav_cover(id TEXT PRIMARY KEY REFERENCES sites(id), revision INTEGER,
             x0 INTEGER, z0 INTEGER, x1 INTEGER, z1 INTEGER);")?;
     let roads = &map.world.roads;
+    if roads.values().any(|r| matches!(r, Road::Sized { .. })) {
+        return Err("baked navigation requires 2 m roads".into());
+    }
     let points = map
         .roads()
         .chain(map.paths.values().flatten())
@@ -618,6 +652,7 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
     Ok(Some(Navigation {
         bench,
         inputs,
+        pinned: road_ids.iter().cloned().collect(),
         road_ids,
         paths: entrances,
         closed: None,

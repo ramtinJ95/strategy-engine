@@ -22,9 +22,6 @@
 {"op":"click","label":"4 × 4"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Shell"}
-{"op":"click","label":"Fit store"}
-{"op":"settle"}
 {"op":"key","key":"Enter"}
 {"op":"settle"}
 {"op":"capture"}

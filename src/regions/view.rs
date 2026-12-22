@@ -9,7 +9,7 @@ use crate::{
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::mpsc::{Receiver, TryRecvError},
 };
 
@@ -74,6 +74,33 @@ pub(crate) struct RoadAim {
     pub refusal: Option<String>,
 }
 
+/// A standing road as the width being chosen would pave it.
+#[derive(Serialize)]
+pub(crate) struct WidthAim {
+    pub id: String,
+    pub width: f64,
+    pub refusal: Option<String>,
+}
+
+/// The latest accepted change to one road or one door's path.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LinkChange {
+    Width {
+        id: String,
+        width: f64,
+    },
+    Pinned {
+        id: String,
+        pinned: bool,
+    },
+    Connected {
+        id: String,
+        connected: bool,
+        reaches: usize,
+    },
+}
+
 #[derive(Serialize)]
 pub(crate) struct WallChange {
     pub added: Vec<String>,
@@ -85,6 +112,14 @@ pub(crate) struct Roads {
     pub preview: Option<Box<super::SitePreview>>,
     pub lines: BTreeMap<String, Road>,
     pub draft: Option<Vec<[f64; 2]>>,
+    /// The width the Draw road tool paves.
+    pub width: f64,
+    pub width_preview: Option<WidthAim>,
+    /// Roads that later edits leave as they are.
+    pub pinned: BTreeSet<String>,
+    /// Buildings a carrier can walk to from each door.
+    pub reaches: BTreeMap<String, usize>,
+    pub last_link: Option<LinkChange>,
     pub closed_road: Option<String>,
     pub selected: Option<String>,
     pub hovered: Option<String>,
@@ -167,20 +202,7 @@ impl AsMut<Cache> for Live {
 impl Live {
     pub fn new(mut cache: Cache) -> Self {
         cache.navigation_enabled = cache.worker.navigation.is_some();
-        let gates = cache
-            .worker
-            .navigation
-            .iter()
-            .flat_map(|nav| nav.gates.iter())
-            .map(|(id, gate)| (id.clone(), gate.gate_closed()))
-            .collect();
-        let lines = cache
-            .worker
-            .navigation
-            .as_ref()
-            .map(|n| n.layout())
-            .unwrap_or_default();
-        Self {
+        let mut live = Self {
             cache,
             pending: None,
             last_point_accepted: false,
@@ -193,12 +215,13 @@ impl Live {
             removed: Vec::new(),
             last_vacated: false,
             roads: Roads {
-                lines,
-                gates,
+                width: 2. * crate::routes::ROAD_RADIUS,
                 ..Default::default()
             },
             error: None,
-        }
+        };
+        live.refresh_layout();
+        live
     }
 
     /// This session on baked land. Each session edit is taken again through
@@ -239,7 +262,7 @@ impl Live {
             .navigation
             .iter()
             .flat_map(|nav| nav.paths())
-            .filter(|(_, _, _, road)| road.is_some())
+            .filter(|(_, _, disconnected, road)| *disconnected || road.is_some())
             .map(|(id, ..)| id)
             .collect();
         // Generated ids are numbered: plot10 must not displace plot2
@@ -288,6 +311,8 @@ impl Live {
         self.roads.last_place = None;
         self.roads.last_refit = None;
         self.roads.road_preview = None;
+        self.roads.width_preview = None;
+        self.roads.last_link = None;
         self.roads.last_wall = None;
         self.roads.wall_preview = None;
         self.roads.undone = None;
@@ -301,7 +326,9 @@ impl Live {
     }
 
     pub fn editing_site(&self) -> bool {
-        self.roads.tool.is_some() || self.roads.preview.is_some()
+        self.roads.tool.is_some()
+            || self.roads.preview.is_some()
+            || self.roads.width_preview.is_some()
     }
 
     pub fn committing(&self) -> bool {
@@ -348,6 +375,11 @@ impl Live {
             SiteEdit::RefitSite(fit) => {
                 let mut site = existing(&fit.id)?;
                 preview.wings_removed = fit.apply(&mut site, seed)?;
+                site
+            }
+            SiteEdit::ConnectSite { id, connected } => {
+                let mut site = existing(id)?;
+                site.disconnected = !connected;
                 site
             }
         };
@@ -565,6 +597,12 @@ impl Live {
             Action::PreviewRoad {
                 id: self.new_road_id(),
                 points: p.points.clone(),
+                width: Some(self.roads.width),
+            }
+        } else if let Some(p) = &self.roads.width_preview {
+            Action::PreviewRoadWidth {
+                id: p.id.clone(),
+                width: p.width,
             }
         } else if let Some(p) = &self.roads.wall_preview {
             Action::PreviewWall {
@@ -598,9 +636,37 @@ impl Live {
             .expect("free wall name")
     }
 
-    /// Gate poses as the published layout holds them.
-    fn refresh_gates(&mut self) {
+    /// Choose another width for the road being drawn, or preview it on a
+    /// standing road.
+    pub fn aim_width(&mut self, id: Option<String>, width: f64) -> Result<(), String> {
+        let Some(id) = id else {
+            self.roads.width = width;
+            self.roads.road_preview = None;
+            return Ok(());
+        };
+        if self.roads.lines.get(&id).ok_or("unknown road")?.width() == width {
+            self.clear_feedback();
+            return Ok(());
+        }
+        self.clear_feedback();
+        self.roads.width_preview = Some(WidthAim {
+            id,
+            width,
+            refusal: None,
+        });
+        self.check_aim()
+    }
+
+    /// Roads, gates and routes as the published layout holds them. Any
+    /// building edit can bend a road, so every edit reads them again.
+    fn refresh_layout(&mut self) {
         if let Ok(nav) = self.cache.worker.navigation() {
+            self.roads.lines = nav.layout();
+            self.roads.pinned.clone_from(&nav.pinned);
+            self.roads.closed_road.clone_from(&nav.closed);
+            self.roads.reaches = (nav.paths.keys())
+                .map(|id| (id.clone(), nav.reaches(id)))
+                .collect();
             self.roads.gates = nav
                 .gates
                 .iter()
@@ -609,7 +675,7 @@ impl Live {
         }
     }
 
-    fn new_road_id(&self) -> String {
+    pub fn new_road_id(&self) -> String {
         (1..)
             .map(|i| format!("road{i}"))
             .find(|id| !self.roads.lines.contains_key(id) && !self.cache.reserved_ids.contains(id))
@@ -707,6 +773,7 @@ impl Live {
             id: self.new_road_id(),
             level: None,
             points,
+            width: Some(self.roads.width),
         })
     }
 
@@ -725,6 +792,15 @@ impl Live {
 
     /// A fast click/drop pins this exact edit, never a later hover.
     pub fn confirm(&mut self) -> Result<(), String> {
+        if let Some(p) = &self.roads.width_preview {
+            if self.roads.checking {
+                self.roads.confirming = true;
+            } else if p.refusal.is_none() {
+                let (id, width) = (p.id.clone(), p.width);
+                self.execute(Action::RoadWidth { id, width })?;
+            }
+            return Ok(());
+        }
         let Some(p) = &self.roads.preview else {
             return Ok(());
         };
@@ -762,6 +838,9 @@ impl Live {
             | Action::MoveSite { .. }
             | Action::UndoLayout {}
             | Action::Road { .. }
+            | Action::RoadWidth { .. }
+            | Action::PinRoad { .. }
+            | Action::ConnectSite { .. }
             | Action::RoadClosure { .. }
             | Action::GateClosure { .. }
             | Action::Wall { .. }
@@ -893,12 +972,28 @@ impl Live {
                 }
                 return;
             }
-            Reply::RoadPreview { points, refusal } => {
+            Reply::RoadWidthPreview { id, width, refusal } => {
+                let aim = self.roads.width_preview.as_mut();
+                let Some(aim) = aim.filter(|p| p.id == id && p.width == width) else {
+                    self.error = self.check_aim().err();
+                    return;
+                };
+                aim.refusal = refusal;
+                if std::mem::take(&mut self.roads.confirming) {
+                    self.error = self.confirm().err();
+                }
+                return;
+            }
+            Reply::RoadPreview {
+                points,
+                width,
+                refusal,
+            } => {
                 if self
                     .roads
                     .road_preview
                     .as_ref()
-                    .is_none_or(|p| p.points != points)
+                    .is_none_or(|p| p.points != points || width != Some(self.roads.width))
                 {
                     self.error = self.check_aim().err();
                     return;
@@ -926,10 +1021,7 @@ impl Live {
                 removed,
                 remaining,
             } => {
-                let nav = self.cache.worker.navigation().expect("live layout");
-                self.roads.lines = nav.layout();
-                self.roads.closed_road.clone_from(&nav.closed);
-                self.refresh_gates();
+                self.refresh_layout();
                 if self
                     .roads
                     .selected
@@ -948,6 +1040,26 @@ impl Live {
             Reply::SiteRefitted(fit) => {
                 self.roads.last_refit = Some(fit);
                 true
+            }
+            Reply::SiteConnected {
+                id,
+                connected,
+                reaches,
+            } => {
+                self.roads.last_link = Some(LinkChange::Connected {
+                    id,
+                    connected,
+                    reaches,
+                });
+                true
+            }
+            Reply::RoadWidth { id, width } => {
+                self.roads.last_link = Some(LinkChange::Width { id, width });
+                true
+            }
+            Reply::RoadPinned { id, pinned } => {
+                self.roads.last_link = Some(LinkChange::Pinned { id, pinned });
+                false
             }
             Reply::SiteMoved { id, center, dry } => {
                 self.roads.last_move = Some(SiteLocation { id, center, dry });
@@ -986,34 +1098,25 @@ impl Live {
                 true
             }
             Reply::GateClosure(report) => {
-                self.roads.gates.insert(report.id.clone(), report.closed);
                 self.roads.last_edit = Some(report);
                 false
             }
             Reply::Plots { added, removed } => {
-                self.refresh_gates();
                 self.removed.clone_from(&removed);
                 self.roads.last_wall = Some(WallChange { added, removed });
                 false
             }
             Reply::Road(report) | Reply::RoadClosure(report) => {
-                let nav = self
-                    .cache
-                    .worker
-                    .navigation
-                    .as_ref()
-                    .expect("live navigation");
                 if added && report.stranded.is_empty() {
-                    self.roads.lines = nav.layout();
                     self.roads.draft = None;
                 }
-                self.roads.closed_road.clone_from(&nav.closed);
                 self.roads.added = added && report.stranded.is_empty();
                 self.roads.last_edit = Some(report);
                 self.roads.added
             }
             _ => return,
         };
+        self.refresh_layout();
         if self.roads.undone.is_none()
             && self
                 .roads

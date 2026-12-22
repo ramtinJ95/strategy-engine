@@ -17,6 +17,7 @@ use glam::DVec2;
 use std::{collections::BTreeMap, sync::Arc};
 
 mod barrier;
+mod bend;
 mod plots;
 mod undo;
 use plots::Plots;
@@ -25,7 +26,9 @@ pub(in crate::regions) use undo::Undo;
 const MAX_PARCEL: f64 = 6.;
 const ROAD_PAD: f64 = crate::MAX_BAKED_PARCEL * 0.5
     + crate::Site::LOADING_REACH.max(crate::Site::WHEEL_REACH)
-    + routes::ROAD_RADIUS;
+    + *crate::Road::WIDTHS.end() * 0.5;
+/// The longest door path, from the middle of its building.
+const APPROACH: f64 = 16.;
 
 pub(in crate::regions) enum SiteChange {
     Refit {
@@ -38,6 +41,14 @@ pub(in crate::regions) enum SiteChange {
     Move([f64; 2]),
     Place(crate::Archetype, [f64; 2]),
     Vacate,
+    Connect(bool),
+}
+
+pub(in crate::regions) enum RoadChange {
+    Closure,
+    Added,
+    Width(f64),
+    Pinned(bool),
 }
 
 pub(in crate::regions) enum Update {
@@ -45,6 +56,12 @@ pub(in crate::regions) enum Update {
     Preview(Box<SitePreview>),
     RoadPreview {
         points: Vec<[f64; 2]>,
+        width: Option<f64>,
+        refusal: Option<String>,
+    },
+    WidthPreview {
+        id: String,
+        width: f64,
         refusal: Option<String>,
     },
     WallPreview(Box<WallPreview>),
@@ -69,7 +86,7 @@ pub(in crate::regions) enum Update {
         navigation: Arc<Navigation>,
         prepared: Option<Prepared>,
         report: RoadClosure,
-        added: bool,
+        change: RoadChange,
         gate_owner: Option<crate::regions::Key>,
     },
     /// One edit over several plots, published together.
@@ -122,7 +139,6 @@ impl Map<'_> {
         snap: bool,
         mut preview: Option<&mut SitePreview>,
     ) -> Result<Navigation, String> {
-        use crate::network::Routing;
         let relief = header.relief();
         let side = self.sim.side;
         let mut world = self.edit_world();
@@ -153,9 +169,26 @@ impl Map<'_> {
         if !natural && (&mut *self).wet(center, center, plan.size)? {
             return Err("site footprint would enter the river".into());
         }
+        let bends = {
+            let mut world = world.clone();
+            world.graded = Some((relief, bench));
+            let placed = world.assemble(id, plan.clone());
+            world.sites.insert(id.into(), placed);
+            self.bends(header, &world, id)?
+        };
+        world
+            .roads
+            .extend(bends.iter().map(|(id, b)| (id.clone(), b.road.clone())));
+        if let Some(p) = preview.as_deref_mut() {
+            p.bent = (bends.iter())
+                .map(|(id, b)| (id.clone(), b.road.to_vec()))
+                .collect();
+        }
         let placed = world.replacement(id, plan.clone())?;
         world.sites.insert(id.into(), placed);
-        for (other, _, _, path) in self.nav.paths() {
+        let mut paths = self.reconnect(header, &world, &bends, id)?;
+        for (other, entry) in &paths {
+            let path = entry.road.as_deref();
             if other != id && path.is_some_and(|p| plan.obstructs(p, routes::PATH_RADIUS)) {
                 return Err(format!("building would block the approach to {other}"));
             }
@@ -188,15 +221,24 @@ impl Map<'_> {
             }
         }
         let straight = foundation.as_ref().map_or(0., |f| f.landing(f.steps));
-        let path = routes::connect_with_landing(&world, &[], |name| name == id, straight)
-            .remove(id)
-            .flatten()
-            .ok_or("no road approach for this building")?;
-        if let Some(p) = preview {
+        let path = (!plan.disconnected)
+            .then(|| {
+                routes::connect_with_landing(&world, &[], |name| name == id, straight)
+                    .remove(id)
+                    .flatten()
+                    .ok_or("no road approach for this building")
+            })
+            .transpose()?;
+        if let Some(p) = preview.as_deref_mut() {
             p.foundation = foundation.clone();
-            p.path = path.to_vec();
+            // What a disconnected door gives up, so the player sees it go.
+            let shown = path
+                .as_ref()
+                .or_else(|| self.nav.paths.get(id)?.road.as_ref())
+                .filter(|p| plan.entrance().is_some_and(|(door, _)| p[0] == door));
+            p.path = shown.map(|p| p.to_vec()).unwrap_or_default();
         }
-        if path.iter().any(|p| p.distance(center) > 16.) {
+        if (path.iter().flat_map(|p| p.iter())).any(|p| p.distance(center) > APPROACH) {
             return Err("building needs a nearby road".into());
         }
         for footing in Footing::site(id, plan)
@@ -205,33 +247,44 @@ impl Map<'_> {
         {
             self.on_dug(header, &format!("site {id}"), footing)?;
         }
-        self.on_dug(
-            header,
-            &format!("the road approach to {id}"),
-            Footing::path(&path),
-        )?;
+        if let Some(path) = &path {
+            let what = format!("the road approach to {id}");
+            self.on_dug(header, &what, Footing::path(path))?;
+        }
         let approach = foundation
-            .map(|base| self.approach(base, &path).map(Arc::new))
+            .map(|base| match &path {
+                Some(path) => self.approach(base, path).map(Arc::new),
+                // The steps stand without a path at their foot.
+                None => {
+                    let (door, outside) = line;
+                    let walk = base.walk(door, (outside - door).normalize());
+                    Ok(Arc::new(crate::regions::navigation::Approach {
+                        landing: walk.len() - 1,
+                        walk: walk.into(),
+                        paint: Box::new([]),
+                        base,
+                    }))
+                }
+            })
             .transpose()?;
-        let mut entry = crate::regions::navigation::Entrance::connected(plan, path, key);
+        let mut entry = crate::regions::navigation::Entrance::fitted(plan, path, key);
         entry.approach = approach;
-        let mut paths = self.nav.paths.clone();
         paths.insert(id.into(), entry);
         let next = self
             .nav
             .rebuild(world.roads, paths, self.nav.closed.clone())?;
         self.nav.check_refits(&next.graph, &next.paths)?;
-        if !next
-            .paths
-            .keys()
-            .any(|other| other != id && next.route(id, other).is_ok())
-        {
+        let reaches = next.reaches(id);
+        if let Some(p) = preview {
+            p.reaches = reaches;
+        }
+        if reaches == 0 && !plan.disconnected {
             return Err(format!("{id} would have no route to another building"));
         }
         Ok(next)
     }
 
-    fn road_ground(&mut self, header: &Header, id: &str, line: &[DVec2]) -> Result<(), String> {
+    fn road_ground(&mut self, header: &Header, id: &str, road: &crate::Road) -> Result<(), String> {
         crate::validate_id(id)?;
         if self.nav.roads().any(|(name, _)| name == id) {
             return Err(format!("road {id} already exists"));
@@ -242,42 +295,78 @@ impl Map<'_> {
         if self.nav.roads().count() >= 16 {
             return Err("at most 16 streamed roads".into());
         }
-        for &p in line {
+        for &p in road.iter() {
             check_point(self.sim.side, p)?;
         }
+        self.road_bed(header, id, road)
+    }
+
+    /// Ground that can carry a level road as wide as this one.
+    fn road_bed(&mut self, header: &Header, id: &str, road: &crate::Road) -> Result<(), String> {
         let relief = header.relief();
-        if relief.blocks_road(line, self.nav.bench) {
+        if relief.blocks_strip(road, self.nav.bench, road.radius()) {
             return Err("road would enter an ungraded relief band".into());
         }
-        self.on_dug(header, &format!("road {id}"), Footing::road(line))?;
-        for pair in line.windows(2) {
-            if (&mut *self).wet(pair[0], pair[1], DVec2::splat(2. * routes::ROAD_RADIUS))? {
+        self.on_dug(header, &format!("road {id}"), Footing::road(road))?;
+        for pair in road.windows(2) {
+            if (&mut *self).wet(pair[0], pair[1], DVec2::splat(road.width()))? {
                 return Err("road would cross water".into());
             }
         }
         Ok(())
     }
 
-    fn road_start(&mut self, header: &Header, id: &str, at: DVec2) -> Result<(), String> {
-        // A zero-length footprint checks the first cap without inventing
-        // a direction or adding a degenerate edge to the network.
-        let cap = crate::Road::Plain(vec![at, at]);
-        self.road_ground(header, id, &cap)?;
-        let lo = owner(self.sim.side, at - ROAD_PAD);
-        let hi = owner(self.sim.side, at + ROAD_PAD);
-        for x in lo[0]..=hi[0] {
-            for z in lo[1]..=hi[1] {
-                if let Some((name, _)) = self
-                    .page([x, z])?
-                    .sites
-                    .iter()
-                    .find(|(_, site)| site.bars(&cap))
-                {
-                    return Err(format!("road would cross site {name}"));
+    /// No site stands on the road, and any gate over it is wide enough.
+    fn road_clear(&mut self, road: &crate::Road) -> Result<(), String> {
+        let side = self.sim.side;
+        let lo = road.iter().copied().reduce(DVec2::min).expect("a line");
+        let hi = road.iter().copied().reduce(DVec2::max).expect("a line");
+        let [x0, z0] = owner(side, lo - ROAD_PAD);
+        let [x1, z1] = owner(side, hi + ROAD_PAD);
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                let page = self.page([x, z])?;
+                if let Some((name, site)) = page.sites.iter().find(|(_, s)| s.bars(road)) {
+                    return Err(if site.gate() && !road.supports_gate() {
+                        format!("gate {name} passes a road up to 2 m wide")
+                    } else {
+                        format!("road would cross site {name}")
+                    });
                 }
             }
         }
         Ok(())
+    }
+
+    fn road_start(
+        &mut self,
+        header: &Header,
+        id: &str,
+        at: DVec2,
+        width: Option<f64>,
+    ) -> Result<(), String> {
+        // A zero-length footprint checks the first cap without inventing
+        // a direction or adding a degenerate edge to the network.
+        let cap = crate::Road::level_ground(vec![at, at], check_width(width)?);
+        self.road_ground(header, id, &cap)?;
+        self.road_clear(&cap)
+    }
+
+    /// Lay a standing road again at another width. Its line, and so every
+    /// door path and junction on it, stays.
+    fn widen_road(&mut self, header: &Header, id: &str, width: f64) -> Result<Navigation, String> {
+        let mut roads = self.nav.layout();
+        let road = roads.get_mut(id).ok_or("unknown road")?;
+        if matches!(road, crate::Road::Native { .. }) || road.level() != crate::terrain::GROUND {
+            return Err("a road fitted to the land keeps its width".into());
+        }
+        *road = crate::Road::level_ground(road.to_vec(), check_width(Some(width))?);
+        let road = road.clone();
+        // A gate it no longer fits is a plainer reason than the ground.
+        self.road_clear(&road)?;
+        self.road_bed(header, id, &road)?;
+        self.nav
+            .rebuild(roads, self.nav.paths.clone(), self.nav.closed.clone())
     }
 
     fn add_road(
@@ -286,14 +375,17 @@ impl Map<'_> {
         id: &str,
         level: Option<String>,
         points: Vec<[f64; 2]>,
+        width: Option<f64>,
     ) -> Result<Navigation, String> {
+        let width = check_width(width)?;
         if !(2..=32).contains(&points.len()) {
             return Err("a streamed road needs 2..32 points".into());
         }
         let relief = header.relief();
         let line: Vec<DVec2> = points.iter().copied().map(DVec2::from).collect();
         let side = self.sim.side;
-        self.road_ground(header, id, &line)?;
+        let road = crate::Road::level_ground(line.clone(), width);
+        self.road_ground(header, id, &road)?;
         let mut edit = Session {
             world: self.edit_world(),
             ..Default::default()
@@ -328,7 +420,7 @@ impl Map<'_> {
         for x in x0..=x1 {
             for z in z0..=z1 {
                 for (name, site) in &self.page([x, z])?.sites {
-                    if site.blocks(&line)
+                    if site.obstructs(&line, road.radius())
                         || affected.values().any(|&(start, reach)| {
                             (site.center - start).abs().max_element() <= reach + pad
                         })
@@ -338,13 +430,20 @@ impl Map<'_> {
                 }
             }
         }
-        edit.execute(Command::Road {
-            id: id.into(),
-            level,
-            points,
-            earthwork: None,
-            deck: None,
-        })?;
+        if matches!(road, crate::Road::Sized { .. }) {
+            if level.is_some_and(|level| level != crate::terrain::GROUND) {
+                return Err("only a road on the ground has its own width".into());
+            }
+            edit.world.place_sized(id.into(), line, width)?;
+        } else {
+            edit.execute(Command::Road {
+                id: id.into(),
+                level,
+                points,
+                earthwork: None,
+                deck: None,
+            })?;
+        }
         let mut paths = self.nav.paths.clone();
         if !affected.is_empty() {
             for (name, path) in
@@ -381,11 +480,19 @@ pub(in crate::regions) fn prepare(
     if matches!(action, Action::UndoLayout {}) {
         return Undo::apply(store, sim, nav, revision, prepared);
     }
-    if let Action::PreviewRoad { id, points } = action {
+    if let Action::PreviewRoadWidth { id, width } = action {
+        let edit = Action::RoadWidth {
+            id: id.clone(),
+            width,
+        };
+        let refusal = prepare_layout(&mut stage, edit, prepared, sim, store).err();
+        return Ok(Update::WidthPreview { id, width, refusal });
+    }
+    if let Action::PreviewRoad { id, points, width } = action {
         let fit = if let [point] = points.as_slice() {
             stage
                 .map(sim, store)
-                .road_start(header, &id, DVec2::from(*point))
+                .road_start(header, &id, DVec2::from(*point), width)
         } else {
             // Validate every prefix exactly like a finished stroke, including
             // door paths and active loads. Never publish its tentative routes.
@@ -393,6 +500,7 @@ pub(in crate::regions) fn prepare(
                 id,
                 points: points.clone(),
                 level: None,
+                width,
             };
             prepare_layout(&mut stage, stroke, prepared, sim, store).and_then(|result| {
                 let Update::Edit { report, .. } = result else {
@@ -407,6 +515,7 @@ pub(in crate::regions) fn prepare(
         };
         return Ok(Update::RoadPreview {
             points,
+            width,
             refusal: fit.err(),
         });
     }
@@ -579,19 +688,29 @@ fn prepare_layout(
         }
         Action::MoveSite { id, .. }
         | Action::VacateSite { id }
+        | Action::ConnectSite { id, .. }
         | Action::RefitSite(RefitSite { id, .. }) => {
             let key = nav
                 .paths
                 .get(id)
                 .ok_or("choose a building with a door")?
                 .owner;
-            let plot = if matches!(action, Action::VacateSite { .. }) {
-                if matches!(trial, Some(Trial::Traffic(t)) if t.site_in_use(id)) {
+            // The delivery was planned for what these edits take away.
+            if match &action {
+                Action::VacateSite { .. } => true,
+                Action::ConnectSite { connected, .. } => !connected,
+                Action::RefitSite(edit) => edit.role.is_some(),
+                _ => false,
+            } && let Some(Trial::Traffic(t)) = trial
+            {
+                if t.site_in_use(id) {
                     return Err(format!("{id} is occupied by a delivery or production job"));
                 }
-                if matches!(trial, Some(Trial::Traffic(t)) if t.references_site(id)) {
+                if t.references_site(id) {
                     return Err(format!("{id} is still part of the current trial"));
                 }
+            }
+            let plot = if matches!(action, Action::VacateSite { .. }) {
                 if nav.paths.len() <= 1 {
                     return Err("keep one building to connect future deliveries".into());
                 }
@@ -612,6 +731,16 @@ fn prepare_layout(
                     wings_removed = plan.relocate(*center, *door, recipe.seed)?;
                 } else if let Action::RefitSite(edit) = &action {
                     wings_removed = edit.apply(&mut plan, recipe.seed)?;
+                } else if let Action::ConnectSite { connected, .. } = action {
+                    if plan.disconnected != connected {
+                        let state = if connected {
+                            "connected"
+                        } else {
+                            "disconnected"
+                        };
+                        return Err(format!("{id} is already {state}"));
+                    }
+                    plan.disconnected = !connected;
                 }
                 let baked = match store.plots.get(id) {
                     Some(Plot::Building { baked, .. }) => *baked,
@@ -722,6 +851,8 @@ impl SitePreview {
             loaded: None,
             refusal: None,
             wings_removed: Vec::new(),
+            bent: BTreeMap::new(),
+            reaches: 0,
         }
     }
 
@@ -847,6 +978,16 @@ impl Navigation {
     }
 }
 
+/// The width asked for, or the common 2 m, as the paving rules allow it.
+fn check_width(width: Option<f64>) -> Result<f64, String> {
+    let width = width.unwrap_or(2. * routes::ROAD_RADIUS);
+    if crate::Road::WIDTHS.contains(&width) {
+        Ok(width)
+    } else {
+        Err("road width must be 1.2–4 m".into())
+    }
+}
+
 fn migrate(
     map: &mut Map<'_>,
     prepared: &mut Option<Prepared>,
@@ -931,30 +1072,63 @@ fn prepare_edit(
             })
         }
         Action::VacateSite { .. } => Some(SiteChange::Vacate),
+        Action::ConnectSite { connected, .. } => Some(SiteChange::Connect(*connected)),
         _ => None,
     };
-    let (navigation, mut report, added) = match action {
+    let (navigation, mut report, change) = match action {
         Action::VacateSite { id } => {
             let mut paths = nav.paths.clone();
             paths.remove(&id);
             (
                 nav.rebuild(nav.layout(), paths, nav.closed.clone())?,
                 RoadClosure::new(id, false),
-                false,
+                RoadChange::Closure,
             )
         }
         Action::RefitSite(RefitSite { id, .. })
         | Action::MoveSite { id, .. }
+        | Action::ConnectSite { id, .. }
         | Action::PlaceSite { id, .. } => (
             stage.fitted.take().expect("fitted plot"),
             RoadClosure::new(id, false),
-            false,
+            RoadChange::Closure,
         ),
-        Action::Road { id, level, points } => (
-            map.add_road(header, &id, level, points)?,
+        Action::Road {
+            id,
+            level,
+            points,
+            width,
+        } => (
+            map.add_road(header, &id, level, points, width)?,
             RoadClosure::new(id, false),
-            true,
+            RoadChange::Added,
         ),
+        Action::RoadWidth { id, width } => {
+            let closed = nav.closed.as_ref() == Some(&id);
+            (
+                map.widen_road(header, &id, width)?,
+                RoadClosure::new(id, closed),
+                RoadChange::Width(width),
+            )
+        }
+        Action::PinRoad { id, pinned } => {
+            let (_, road) = (nav.roads().find(|(name, _)| *name == id)).ok_or("unknown road")?;
+            if matches!(road, crate::Road::Native { .. }) {
+                return Err("a road fitted to the land always keeps its line".into());
+            }
+            let mut next = nav.rebuild(nav.layout(), nav.paths.clone(), nav.closed.clone())?;
+            if pinned {
+                next.pinned.insert(id.clone());
+            } else {
+                next.pinned.remove(&id);
+            }
+            let closed = nav.closed.as_ref() == Some(&id);
+            (
+                next,
+                RoadClosure::new(id, closed),
+                RoadChange::Pinned(pinned),
+            )
+        }
         Action::GateClosure { id, action } => {
             let Plot::Barrier { site: gate, .. } = &store.plots[&id] else {
                 unreachable!("staged gate")
@@ -965,7 +1139,7 @@ fn prepare_edit(
             (
                 nav.rebuild_with_gates(nav.layout(), nav.paths.clone(), nav.closed.clone(), gates)?,
                 report,
-                false,
+                RoadChange::Closure,
             )
         }
         Action::RoadClosure { id, action } => {
@@ -975,7 +1149,7 @@ fn prepare_edit(
             (
                 nav.rebuild(nav.layout(), nav.paths.clone(), closed)?,
                 report,
-                false,
+                RoadChange::Closure,
             )
         }
         _ => return Err("not a layout edit".into()),
@@ -983,8 +1157,14 @@ fn prepare_edit(
     map.nav = &navigation;
     if matches!(
         site_change,
-        Some(SiteChange::Move(_) | SiteChange::Place(..) | SiteChange::Refit { .. })
-    ) {
+        Some(
+            SiteChange::Move(_)
+                | SiteChange::Place(..)
+                | SiteChange::Refit { .. }
+                | SiteChange::Connect(true)
+        )
+    ) && navigation.paths[&report.id].road.is_some()
+    {
         let loaded = crate::traffic::loaded_approach(&mut map, &report.id)?;
         let blocked = match &loaded.status {
             crate::MotionStatus::Blocked { hit } => Some(format!(
@@ -1006,9 +1186,20 @@ fn prepare_edit(
             return Err(format!("cannot edit {}: {}", report.id, no.error));
         }
         let plot_reach = match &store.plots[&report.id] {
-            Plot::Building { site, cover, .. } => (cover.max - site.center)
-                .max(site.center - cover.min)
-                .max_element() as f32,
+            Plot::Building { site, cover, .. } => {
+                // A road that bent round the plot leaves nobody walking its
+                // old line through the walls.
+                if let Some(Prepared {
+                    trial: Trial::Traffic(t),
+                    ..
+                }) = &prepared
+                {
+                    t.check_retained_paths(site.padded(0.))?;
+                }
+                (cover.max - site.center)
+                    .max(site.center - cover.min)
+                    .max_element() as f32
+            }
             _ => 0.,
         };
         return Ok(Update::Site {
@@ -1020,14 +1211,19 @@ fn prepare_edit(
             dry: None,
         });
     }
-    if added && report.stranded.is_empty() {
+    if matches!(change, RoadChange::Width(_) | RoadChange::Pinned(_))
+        && let Some(no) = report.stranded.first()
+    {
+        return Err(format!("cannot edit {}: {}", report.id, no.error));
+    }
+    if matches!(change, RoadChange::Added) && report.stranded.is_empty() {
         nav.check_refits(&navigation.graph, &navigation.paths)?;
     }
     Ok(Update::Edit {
         navigation: Arc::new(navigation),
         prepared,
         report,
-        added,
+        change,
         gate_owner: None,
     })
 }

@@ -34,6 +34,19 @@ pub enum Control {
     Select { id: Option<String> },
     /// Select a road in the streamed landscape.
     SelectRoad { id: String },
+    /// Draw a road under the next free road id, 1.2 to 4 m wide.
+    LayRoad {
+        points: Vec<[f64; 2]>,
+        width: Option<f64>,
+    },
+    /// Pave a drawn road wider or narrower along the same line.
+    RoadWidth { id: String, width: f64 },
+    /// Keep a road's line, or let it bend round what is built on it.
+    PinRoad { id: String, pinned: bool },
+    /// Lay or take up a building's path to the road.
+    ConnectSite { id: String, connected: bool },
+    /// Fit a building for another use.
+    SetRole { id: String, role: crate::Archetype },
     /// Lift one roof (or reveal one tunnel), or lower it again with null.
     Cutaway { id: Option<String> },
     /// Centre the shown scene's camera on one loaded site.
@@ -88,6 +101,30 @@ pub(super) enum WallEdit {
     },
 }
 
+/// A road or building edit as the scene's own typed command receives it.
+pub(super) enum LayoutEdit {
+    Road {
+        points: Vec<[f64; 2]>,
+        width: Option<f64>,
+    },
+    Width {
+        id: String,
+        width: f64,
+    },
+    Pin {
+        id: String,
+        pinned: bool,
+    },
+    Connect {
+        id: String,
+        connected: bool,
+    },
+    Role {
+        id: String,
+        role: crate::Archetype,
+    },
+}
+
 /// A camera move a control asks of the scene that shows it. Each scene
 /// owns its camera, so the caller applies it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,6 +159,9 @@ pub(super) trait Stage {
     }
     fn select_road(&mut self, _id: String) -> Result<(), String> {
         Err("road selection requires the live valley".into())
+    }
+    fn layout(&mut self, _edit: LayoutEdit) -> Result<(), String> {
+        Err("layout edits require the live valley".into())
     }
     fn wall(&mut self, _edit: WallEdit) -> Result<(), String> {
         Err("wall edits require the live valley".into())
@@ -161,6 +201,13 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Home {} => stage.home()?,
         Control::SetTime { minute } => stage.set_time(minute)?,
         Control::SelectRoad { id } => stage.select_road(id)?,
+        Control::LayRoad { points, width } => stage.layout(LayoutEdit::Road { points, width })?,
+        Control::RoadWidth { id, width } => stage.layout(LayoutEdit::Width { id, width })?,
+        Control::PinRoad { id, pinned } => stage.layout(LayoutEdit::Pin { id, pinned })?,
+        Control::ConnectSite { id, connected } => {
+            stage.layout(LayoutEdit::Connect { id, connected })?
+        }
+        Control::SetRole { id, role } => stage.layout(LayoutEdit::Role { id, role })?,
         Control::Select { id } => {
             if let Some(id) = &id
                 && stage.site(id).is_none()

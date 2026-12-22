@@ -161,14 +161,32 @@ enum Operation {
         door: Option<crate::Side>,
     },
     UndoLayout {},
+    ConnectSite {
+        id: String,
+        connected: bool,
+    },
+    RoadWidth {
+        id: String,
+        width: f64,
+    },
+    PreviewRoadWidth {
+        id: String,
+        width: f64,
+    },
+    PinRoad {
+        id: String,
+        pinned: bool,
+    },
     PreviewRoad {
         id: String,
         points: Vec<[f64; 2]>,
+        width: Option<f64>,
     },
     Road {
         id: String,
         level: Option<String>,
         points: Vec<[f64; 2]>,
+        width: Option<f64>,
     },
     RoadClosure {
         id: String,
@@ -304,8 +322,22 @@ impl<'de> Deserialize<'de> for Action {
             Operation::RefitSite(edit) => Self::RefitSite(edit),
             Operation::MoveSite { id, center, door } => Self::MoveSite { id, center, door },
             Operation::UndoLayout {} => Self::UndoLayout {},
-            Operation::PreviewRoad { id, points } => Self::PreviewRoad { id, points },
-            Operation::Road { id, level, points } => Self::Road { id, level, points },
+            Operation::ConnectSite { id, connected } => Self::ConnectSite { id, connected },
+            Operation::RoadWidth { id, width } => Self::RoadWidth { id, width },
+            Operation::PreviewRoadWidth { id, width } => Self::PreviewRoadWidth { id, width },
+            Operation::PinRoad { id, pinned } => Self::PinRoad { id, pinned },
+            Operation::PreviewRoad { id, points, width } => Self::PreviewRoad { id, points, width },
+            Operation::Road {
+                id,
+                level,
+                points,
+                width,
+            } => Self::Road {
+                id,
+                level,
+                points,
+                width,
+            },
             Operation::RoadClosure { id, action } => Self::RoadClosure { id, action },
             Operation::GateClosure { id, action } => Self::GateClosure { id, action },
             Operation::Wall {

@@ -135,6 +135,26 @@ impl Stage for Survey {
         self.live.roads.selected = Some(id);
         Ok(())
     }
+    fn layout(&mut self, edit: controls::LayoutEdit) -> Result<(), String> {
+        use controls::LayoutEdit;
+        self.live.execute(match edit {
+            LayoutEdit::Road { points, width } => Action::Road {
+                id: self.live.new_road_id(),
+                level: None,
+                points,
+                width,
+            },
+            LayoutEdit::Width { id, width } => Action::RoadWidth { id, width },
+            LayoutEdit::Pin { id, pinned } => Action::PinRoad { id, pinned },
+            LayoutEdit::Connect { id, connected } => Action::ConnectSite { id, connected },
+            LayoutEdit::Role { id, role } => Action::RefitSite(crate::regions::RefitSite {
+                id,
+                door: None,
+                size: None,
+                role: Some(role),
+            }),
+        })
+    }
     fn wall(&mut self, edit: controls::WallEdit) -> Result<(), String> {
         use controls::WallEdit;
         self.live.execute(match edit {
