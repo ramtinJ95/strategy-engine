@@ -5,7 +5,45 @@
 //! so a layout the engine accepts also reopens from its own exported plan.
 //! Clock and weather presets change only the environment, which the rule
 //! never reads; trials and road closures are session state.
-use crate::World;
+use crate::{
+    World,
+    routes::{PATH_RADIUS, ROAD_RADIUS},
+    spatial::Bounds,
+    terrain::Field,
+};
+use glam::DVec2;
+
+/// Ground that something painted or built on the land rests on: a line
+/// with its half width, or an area. Resident and streamed edits judge road
+/// beds against the same footings.
+#[derive(Clone, Copy)]
+pub(crate) enum Footing<'a> {
+    Line(&'a [DVec2], f64),
+    Area(Bounds),
+}
+
+impl<'a> Footing<'a> {
+    pub(crate) fn road(line: &'a [DVec2]) -> Self {
+        Self::Line(line, ROAD_RADIUS)
+    }
+
+    pub(crate) fn path(line: &'a [DVec2]) -> Self {
+        Self::Line(line, PATH_RADIUS)
+    }
+
+    /// A rigid plot with its doorstep.
+    pub(crate) fn site(site: &crate::Site) -> Self {
+        Self::Area(site.parcel(2.))
+    }
+
+    /// The road whose bed moved this footing's ground.
+    pub(crate) fn moved(self, field: &Field) -> Option<&str> {
+        match self {
+            Self::Line(line, reach) => field.moved_near(line, reach),
+            Self::Area(area) => field.moved_in(area),
+        }
+    }
+}
 
 impl World {
     pub(crate) fn defended(&self) -> bool {
@@ -18,40 +56,63 @@ impl World {
         self.roads.values().any(crate::Road::shapes_ground)
     }
 
-    /// Nothing may stand on ground a road bed moved: a graded ground road,
-    /// a rigid plot with its doorstep, the bench, or a building's road
-    /// approach. The rule reads the finished candidate after every bed is
+    /// Nothing the ground layer paints or builds may stand on ground a road
+    /// bed moved. The rule reads the finished candidate after every bed is
     /// dug, so whichever was placed first, the same layout is refused.
     fn check_ground(&self) -> Result<(), String> {
-        use crate::routes::{PATH_RADIUS, ROAD_RADIUS};
         let Some(field) = self.relief.as_ref().filter(|f| !f.moved.is_empty()) else {
             return Ok(());
         };
-        let refuse = |bed: &str, what: String| Err(moved_under(bed, &what));
-        for (id, road) in &self.roads {
-            if !matches!(road, crate::Road::Native { .. })
-                && road.level() == crate::terrain::GROUND
-                && let Some(bed) = field.moved_near(road, ROAD_RADIUS)
-            {
-                return refuse(bed, format!("road {id}"));
-            }
-        }
-        for (id, site) in &self.sites {
-            if site.prop.is_none()
-                && let Some(bed) = field.moved_in(site.parcel(2.))
-            {
-                return refuse(bed, format!("site {id}"));
-            }
-        }
-        if let Some(bed) = field.bench.and_then(|b| field.moved_in(b.bounds())) {
-            return refuse(bed, "the bench".into());
-        }
-        for (id, path) in &self.snapshot().paths {
-            if let Some(bed) = path.as_ref().and_then(|p| field.moved_near(p, PATH_RADIUS)) {
-                return refuse(bed, format!("the road approach to {id}"));
+        let snapshot = self.snapshot();
+        for (what, footing) in self.footings(&snapshot) {
+            if let Some(bed) = footing.moved(field) {
+                return Err(moved_under(bed, &what));
             }
         }
         Ok(())
+    }
+
+    /// Everything the ground layer paints or builds on this land, read from
+    /// the snapshot's own lists: graded ground roads, authored or generated,
+    /// door approaches, rigid plots, the bench, and every span's footprint,
+    /// banks and landings. Native ribbons follow whatever ground is dug.
+    fn footings<'a>(&'a self, snapshot: &'a crate::Snapshot<'a>) -> Vec<(String, Footing<'a>)> {
+        let graded = |road: &crate::Road| {
+            !matches!(road, crate::Road::Native { .. }) && road.level() == crate::terrain::GROUND
+        };
+        let mut footings: Vec<_> = self
+            .roads
+            .iter()
+            .filter(|(_, road)| graded(road))
+            .map(|(id, road)| (format!("road {id}"), Footing::road(road)))
+            .collect();
+        footings.extend(
+            snapshot
+                .generated_roads
+                .iter()
+                .filter(|road| graded(road))
+                .map(|road| ("a generated street".to_owned(), Footing::road(road))),
+        );
+        footings.extend(snapshot.paths.iter().filter_map(|(id, path)| {
+            let path = path.as_ref()?;
+            Some((format!("the road approach to {id}"), Footing::path(path)))
+        }));
+        footings.extend(
+            self.sites
+                .iter()
+                .filter(|(_, site)| site.prop.is_none())
+                .map(|(id, site)| (format!("site {id}"), Footing::site(site))),
+        );
+        if let Some(bench) = self.relief.as_ref().and_then(|f| f.bench) {
+            footings.push(("the bench".into(), Footing::Area(bench.bounds())));
+        }
+        for (id, span) in self.spans.iter() {
+            footings.extend(
+                span.base(self.spans.links(id))
+                    .map(|area| (format!("span {id}"), Footing::Area(area))),
+            );
+        }
+        footings
     }
 
     /// Apply an edit, staging a candidate whenever the result could be a

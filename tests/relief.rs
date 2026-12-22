@@ -161,6 +161,30 @@ fn a_bed_is_refused_under_what_needs_its_ground_whichever_came_first() {
         error.contains("the bed of road deep would move the ground under road lane"),
         "{error}"
     );
+    // A generated street and a span's ground landing are painted on the
+    // land like the lane, so a bed may not move theirs either.
+    let land = |peak: u8| json!({"seed":73,"side":96,"peak":peak,"half_pass":10});
+    let door = |z: f64| json!({"center":[4.75,z],"size":[4,4],"door":"east"});
+    let street = json!({"relief":land(10),"auto_roads":true,"roads":{"stub":[[9,-20],[9,-14]]},
+        "sites":{"south":door(-20.),"north":door(20.)}});
+    let span = json!({"relief":land(5),"sites":{},"spans":{"arch":{"center":[5,4],"size":[16,6],
+        "height":5,"clear_height":4.5,"opening_width":4,"orientation":"north_south"}}});
+    for (plan, earthwork, what) in [
+        (street, json!({"cut_slope":2}), "a generated street"),
+        (span, json!({}), "span arch"),
+    ] {
+        let mut s = Session::default();
+        send(&mut s, json!({"op":"map","plan":plan}));
+        let error = s
+            .execute(serde_json::from_value(bed("deep", 11, earthwork)).unwrap())
+            .unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "the bed of road deep would move the ground under {what}"
+            )),
+            "{error}"
+        );
+    }
 }
 
 #[test]

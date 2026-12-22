@@ -3,6 +3,7 @@
 use super::{Cost, Map, Navigation, Owners, Prepared, Profiles, Request, Simulation, Store};
 use crate::{
     Command, RoadClosure, Session, Trial,
+    admission::Footing,
     motion::Reads,
     regions::{
         Action, RefitSite, SitePreview, check_point, owner,
@@ -57,17 +58,12 @@ impl Map<'_> {
         Ok(ground)
     }
 
-    // Refuse a streamed edit standing on ground a road bed moved.
-    fn on_dug(
-        &mut self,
-        header: &Header,
-        what: &str,
-        line: &[DVec2],
-        reach: f64,
-    ) -> Result<(), String> {
+    // Refuse a streamed edit standing on ground a road bed moved, by the
+    // same footing the resident rule reads.
+    fn on_dug(&mut self, header: &Header, what: &str, footing: Footing) -> Result<(), String> {
         match self
             .dug(header)?
-            .and_then(|f| f.moved_near(line, reach).map(str::to_owned))
+            .and_then(|f| footing.moved(&f).map(str::to_owned))
         {
             Some(bed) => Err(crate::admission::moved_under(&bed, what)),
             None => Ok(()),
@@ -144,18 +140,11 @@ impl Map<'_> {
         if path.iter().any(|p| p.distance(center) > 16.) {
             return Err("building needs a nearby road".into());
         }
-        let parcel = site.parcel(2.);
-        if let Some(bed) = self
-            .dug(header)?
-            .and_then(|f| f.moved_in(parcel).map(str::to_owned))
-        {
-            return Err(crate::admission::moved_under(&bed, &format!("site {id}")));
-        }
+        self.on_dug(header, &format!("site {id}"), Footing::site(site))?;
         self.on_dug(
             header,
             &format!("the road approach to {id}"),
-            &path,
-            routes::PATH_RADIUS,
+            Footing::path(&path),
         )?;
         let mut paths = self.nav.paths.clone();
         paths.insert(
@@ -204,7 +193,7 @@ impl Map<'_> {
         if relief.blocks_road(&line, self.bench(header)) {
             return Err("road would enter an ungraded relief band".into());
         }
-        self.on_dug(header, &format!("road {id}"), &line, routes::ROAD_RADIUS)?;
+        self.on_dug(header, &format!("road {id}"), Footing::road(&line))?;
         let mut edit = Session::default();
         edit.world.roads = self.nav.layout();
         edit.world.on_graded_plan(relief, self.bench(header));
@@ -262,7 +251,7 @@ impl Map<'_> {
             {
                 if let Some(path) = &path {
                     let what = format!("the road approach to {name}");
-                    self.on_dug(header, &what, path, routes::PATH_RADIUS)?;
+                    self.on_dug(header, &what, Footing::path(path))?;
                 }
                 paths.get_mut(name).expect("known entrance").road = path;
             }
