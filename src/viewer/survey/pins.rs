@@ -1,0 +1,259 @@
+//! Name pins over a wide view of the valley: one per building, gate and
+//! crossing, from the same list the Map panel shows, and one for whatever
+//! the engine reports as stopped. The selected thing keeps an arrow at the
+//! edge while it is out of view.
+use super::{
+    GOLD, INK, Rect, Survey, Ui,
+    controls::{Control, Stage},
+    egui,
+    map::{Place, Sign, Thing, apart},
+};
+use crate::viewer::hud::{ACCENT, MARGIN, SMALL};
+use egui::{Align2, Color32, Pos2, Stroke, Vec2};
+
+/// Metres across the view beyond which names help.
+const NEAR: f32 = 40.;
+/// How far a name stands above what it names, in points, nearest first.
+const STEMS: [f32; 3] = [12., 30., 48.];
+const PADDING: Vec2 = Vec2::new(7., 3.);
+/// Room for the state glyph before the name.
+const GLYPH: f32 = 16.;
+const DOT: f32 = 3.;
+
+/// A notched arrowhead, `size` points from its middle to its tip.
+pub(super) fn arrowhead(p: &egui::Painter, at: Pos2, way: Vec2, size: f32, color: Color32) {
+    let v = |along: f32, across: f32| at + (way * along + way.rot90() * across) * size;
+    // Two halves, as the notch makes it concave.
+    for side in [-0.62, 0.62] {
+        p.add(egui::Shape::convex_polygon(
+            vec![v(1., 0.), v(-0.65, side), v(-0.3, 0.)],
+            color,
+            Stroke::NONE,
+        ));
+    }
+}
+
+fn glyph(p: &egui::Painter, at: Pos2, sign: &Sign) {
+    let line = Stroke::new(2., INK);
+    p.circle_filled(at, 6.5, GOLD);
+    if matches!(sign, Sign::Short(_)) {
+        p.line_segment([at - Vec2::new(0., 3.5), at + Vec2::new(0., 0.8)], line);
+        p.circle_filled(at + Vec2::new(0., 3.4), 1.2, INK);
+    } else {
+        for d in [Vec2::new(2.6, 2.6), Vec2::new(2.6, -2.6)] {
+            p.line_segment([at - d, at + d], line);
+        }
+    }
+}
+
+/// Where the line from the middle of `safe` to a point outside it leaves
+/// it, or further in where a panel covers that.
+fn edge(safe: Rect, to: Pos2, panels: &[Rect]) -> Pos2 {
+    let from = safe.center();
+    let way = to - from;
+    let half = 0.5 * safe.size();
+    let reach = (half.x / way.x.abs().max(1e-3)).min(half.y / way.y.abs().max(1e-3));
+    let spot = |t: f32| Rect::from_center_size(from + way * reach * t, Vec2::splat(2. * MARGIN));
+    let steps = (0..=20).map(|i| spot(1. - 0.04 * i as f32));
+    let clear = steps
+        .clone()
+        .find(|r| !panels.iter().any(|p| p.intersects(*r)));
+    clear.unwrap_or(spot(1.)).center()
+}
+
+impl Survey {
+    /// What a click on a place's pin does: select what is loaded and can be
+    /// selected, otherwise go there.
+    fn pick(&self, place: &Place) -> Control {
+        match &place.thing {
+            Thing::Site(id) if self.site(id).is_some() => Control::Select {
+                id: Some(id.clone()),
+            },
+            Thing::Road(id) => Control::SelectRoad { id: id.clone() },
+            _ => Control::GoTo {
+                place: place.name.clone(),
+            },
+        }
+    }
+
+    /// Paint the pins and run the one a click chose. `subject` is what the
+    /// scene outlines as selected.
+    pub(super) fn pins(&mut self, ui: &Ui, rect: Rect, subject: Rect) {
+        self.hud.pins.clear();
+        let Some(camera) = self.displayed else { return };
+        let roads = &self.live.roads;
+        if roads.tool.is_some() || roads.draft.is_some() || roads.preview.is_some() {
+            return;
+        }
+        let scale = rect.size() / Vec2::from(camera.size.map(|n| n as f32));
+        let pixel = |at: glam::Vec2, y: f32| {
+            let at = camera.project(glam::vec3(at.x, y, at.y));
+            rect.min + Vec2::new(at.x, at.y) * scale
+        };
+        // Names stand on the roof, not in the doorway.
+        let point = |place: &Place| {
+            let model = match &place.thing {
+                Thing::Site(id) => self.live.cache.visible_model(id),
+                _ => None,
+            };
+            let ground = || self.live.cache.rest(place.at.as_dvec2());
+            let top = model
+                .map(|m| m.bounds[1].y as f32)
+                .or_else(ground)
+                .unwrap_or(camera.target_y);
+            pixel(place.at, top)
+        };
+        // Any stretch of a road in view is the road in view.
+        let road_seen = roads.selected.as_ref().is_some_and(|id| {
+            let edges = roads
+                .lines
+                .get(id)
+                .into_iter()
+                .flat_map(|line| line.windows(2));
+            edges.into_iter().any(|e| {
+                (0..=16).any(|i| {
+                    let at = e[0].lerp(e[1], f64::from(i) / 16.).as_vec2();
+                    rect.contains(pixel(at, camera.target_y))
+                })
+            })
+        });
+        let seen = road_seen || subject.intersects(rect);
+        let mut spots: Vec<_> = (self.spots().into_iter())
+            .map(|place| {
+                let selected = match &place.thing {
+                    Thing::Site(id) => self.selected.as_ref() == Some(id),
+                    Thing::Road(id) => roads.selected.as_ref() == Some(id),
+                    Thing::Ground => false,
+                };
+                (point(&place), selected, place)
+            })
+            .collect();
+        // Who keeps a name where there is no room for all.
+        spots.sort_by_key(|(_, selected, place)| {
+            (!selected, place.sign.is_none(), place.numbered())
+        });
+        let p = ui.painter_at(rect);
+        let safe = rect.shrink(MARGIN);
+        let first = ui.ctx().current_pass_index() == 0;
+        let enabled = first && !self.busy() && !self.live.committing();
+        let hover = ui.input(|i| i.pointer.hover_pos());
+        let mut chosen = None;
+        let mut taken = self.hud.panels.clone();
+
+        if let Some((at, _, place)) = spots
+            .first()
+            .filter(|(at, on, _)| *on && !seen && !rect.contains(*at))
+        {
+            let c = edge(safe.shrink(MARGIN), *at, &taken);
+            let hit = Rect::from_center_size(c, Vec2::splat(2. * MARGIN));
+            let arrow = ui.interact(hit, ui.scope_id().with("edge arrow"), egui::Sense::click());
+            let action = format!("{} arrow", place.name);
+            arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &action));
+            let way = (*at - c).normalized();
+            p.circle_filled(c, MARGIN, INK);
+            p.circle_stroke(c, MARGIN - 1., Stroke::new(1.5, ACCENT));
+            arrowhead(&p, c, way, 11., ACCENT);
+            if enabled && arrow.clicked() {
+                chosen = Some(Control::GoTo {
+                    place: place.name.clone(),
+                });
+            }
+            arrow
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("Go to {}", place.name));
+            taken.push(hit);
+            self.hud.pins.push(hit);
+        }
+
+        spots.retain(|(at, ..)| camera.span > NEAR && rect.contains(*at));
+        let room = apart(&spots.iter().map(|s| s.0).collect::<Vec<_>>(), 9.);
+        for ((at, selected, place), room) in spots.into_iter().zip(room) {
+            let dot = Rect::from_center_size(at, Vec2::splat(2. * room));
+            let font = egui::FontId::proportional(SMALL);
+            let text = p.layout_no_wrap(place.label(), font, Color32::WHITE);
+            let lead = if place.sign.is_some() { GLYPH } else { 0. };
+            let size = text.size() + 2. * PADDING + Vec2::new(lead, 0.);
+            let plate = |stem: f32| {
+                let r = Align2::CENTER_BOTTOM.anchor_size(at - Vec2::new(0., stem), size);
+                let in_x = r
+                    .center()
+                    .x
+                    .clamp(safe.left() + 0.5 * size.x, safe.right() - 0.5 * size.x);
+                let in_y = r
+                    .center()
+                    .y
+                    .clamp(safe.top() + 0.5 * size.y, safe.bottom() - 0.5 * size.y);
+                Rect::from_center_size(egui::pos2(in_x, in_y), size)
+            };
+            let free = |r: &Rect| !taken.iter().any(|t| t.intersects(r.expand(1.)));
+            // A long stem crosses its neighbours, so only few take one.
+            let few = selected || place.sign.is_some() || !place.numbered();
+            let stems = &STEMS[..if few { STEMS.len() } else { 1 }];
+            let mut spot = stems.iter().map(|&stem| plate(stem)).find(free);
+            // Without room for its name a place is a dot that gives it up
+            // under the pointer.
+            if spot.is_none() && hover.is_some_and(|at| dot.contains(at)) {
+                spot = Some(plate(STEMS[0]));
+            }
+            let hit = spot.unwrap_or(dot);
+            let action = format!("{} pin", place.name);
+            let pin = ui.interact(hit, ui.scope_id().with(&action), egui::Sense::click());
+            pin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &action));
+            if let Some(plate) = spot {
+                let foot = plate.clamp(at);
+                p.line_segment([at, foot], Stroke::new(1.5, INK));
+                p.circle_filled(at, 2., INK);
+                let under = pin.hovered();
+                p.rect_filled(plate, 4., if under { super::map::UNDER } else { INK });
+                if selected {
+                    p.rect_stroke(
+                        plate,
+                        4.,
+                        Stroke::new(1.5, ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if let Some(sign) = &place.sign {
+                    let at = plate.left_center() + Vec2::new(PADDING.x + 5., 0.);
+                    glyph(&p, at, sign);
+                }
+                p.galley(
+                    plate.min + PADDING + Vec2::new(lead, 0.),
+                    text,
+                    Color32::WHITE,
+                );
+                taken.push(plate);
+            } else {
+                p.circle(at, DOT, super::map::ROAD, Stroke::new(1., INK));
+            }
+            if enabled && pin.clicked() {
+                chosen = Some(self.pick(&place));
+            }
+            pin.on_hover_cursor(egui::CursorIcon::PointingHand);
+            self.hud.pins.push(hit);
+        }
+        if let Some(control) = chosen {
+            self.navigation.drop_wheel();
+            self.control(control);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_arrow_points_from_the_edge_and_clears_the_panels() {
+        let safe = Rect::from_min_size(egui::pos2(0., 0.), Vec2::new(1000., 600.));
+        let at = edge(safe, egui::pos2(3000., 300.), &[]);
+        assert!(at.distance(egui::pos2(1000., 300.)) < 0.1, "{at:?}");
+        let card = Rect::from_min_max(egui::pos2(700., 200.), egui::pos2(1000., 400.));
+        let at = edge(safe, egui::pos2(3000., 300.), &[card]);
+        assert!(
+            safe.contains(at) && !card.expand(MARGIN - 1.).contains(at),
+            "{at:?}"
+        );
+    }
+}

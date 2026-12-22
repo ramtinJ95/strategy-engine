@@ -36,7 +36,7 @@ impl Survey {
             .map(|(id, _)| id.clone())
     }
 
-    fn road_name(&self, id: &str) -> String {
+    pub(super) fn road_name(&self, id: &str) -> String {
         if self.live.roads.gates.contains_key(id) {
             return self.barrier_name(id);
         }
@@ -275,7 +275,8 @@ impl Survey {
         }
         let mut undo = false;
         let id = egui::Id::unique("layout outcome");
-        super::hud::notice(ui, id, rect, &self.hud.panels).show(ui.ctx(), |ui| {
+        let area = super::hud::notice(ui, id, rect, &self.hud.panels);
+        let shown = area.show(ui.ctx(), |ui| {
             hud::style(ui);
             ui.set_opacity((left * 3.).min(1.) as f32);
             egui::Frame::NONE
@@ -311,6 +312,7 @@ impl Survey {
                     });
                 });
         });
+        self.hud.panels.push(shown.response.rect);
         if undo {
             self.undo_action();
         }

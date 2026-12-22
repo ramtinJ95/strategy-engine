@@ -1364,7 +1364,9 @@ impl Viewer {
             sample.draws = self.stats;
             sample.gpu = Some(self.renderer.gpu_passes());
             sample.msaa = Some(self.renderer.msaa);
-            self.profiler.paint(ui, rect, sample);
+            if !matches!(&self.mode, Mode::Survey(s) if s.interface_hidden()) {
+                self.profiler.paint(ui, rect, sample);
+            }
         }
         Ok(rect)
     }

@@ -373,6 +373,15 @@ impl Survey {
         });
         self.hovered = None;
         self.live.roads.hovered = None;
+        if self.hud.hidden {
+            // An edit nobody can see must not start or land.
+            if cancel {
+                self.control(Control::Interface { shown: true });
+            } else if response.clicked() {
+                self.hud.hint_start = None;
+            }
+            return;
+        }
         if cancel || response.secondary_clicked() {
             if self.hud.drawer.is_some() {
                 self.control(Control::Drawer { panel: None });
@@ -507,6 +516,9 @@ impl Survey {
             }) else {
                 return;
             };
+            if self.hud.pins.iter().any(|pin| pin.contains(pos)) {
+                return;
+            }
             let at = pixel(pos);
             let id = self
                 .live

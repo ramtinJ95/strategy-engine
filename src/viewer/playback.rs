@@ -572,7 +572,6 @@ impl Playback {
         let clock = target.trial().map(Trial::clock);
         let enabled =
             ui.is_enabled() && ui.input(|i| i.focused) && clock.is_some_and(|(_, moving)| moving);
-        let keys = ui.memory(|m| m.focused().is_none());
         let verb = if self.playing() { "Pause" } else { "Play" };
         let toggle = ui
             .add_enabled(
@@ -590,14 +589,26 @@ impl Playback {
             )
             .on_hover_text(STEP.label("Pause and advance one step"))
             .clicked();
-        self.playback_input(
-            ui,
-            target,
-            recording,
-            clock.filter(|_| enabled),
-            next || keys && ui.input(|i| STEP.hit(i)),
-            toggle || keys && ui.input(|i| PLAY.hit(i)),
-        );
+        if next || toggle {
+            self.playback_input(ui, target, recording, clock, next, toggle);
+        } else if enabled {
+            self.clock_keys(ui, target, recording);
+        }
+    }
+
+    /// The play and step keys, with or without their buttons on screen.
+    pub fn clock_keys(
+        &mut self,
+        ui: &Ui,
+        target: &mut impl PlaybackTarget,
+        recording: &mut Recorder,
+    ) {
+        use super::hud::{PLAY, STEP};
+        let clock = target.trial().map(Trial::clock);
+        if ui.memory(|m| m.focused().is_none()) {
+            let (step, play) = ui.input(|i| (STEP.hit(i), PLAY.hit(i)));
+            self.playback_input(ui, target, recording, clock, step, play);
+        }
     }
 
     fn playback_input(

@@ -43,6 +43,15 @@ pub(super) struct Navigation {
     land: Option<i32>,
     /// The ground a streamed view of the present span may centre on.
     reach: Option<[Vec2; 2]>,
+    wheel: Wheel,
+}
+
+/// Who a turn of the wheel belongs to: whatever it began over, until it
+/// stops. What is left of one never spills into the scene.
+#[derive(Default)]
+struct Wheel {
+    turning: bool,
+    ours: bool,
 }
 
 impl Navigation {
@@ -310,7 +319,13 @@ impl Navigation {
             zoom_anchor: None,
             land: Some(live.cache.side()),
             reach: None,
+            wheel: Wheel::default(),
         }
+    }
+
+    /// Ignore the rest of a wheel turn that began before a click.
+    pub fn drop_wheel(&mut self) {
+        self.wheel.ours = false;
     }
 
     /// Give up a pose that cannot be shown for the one on screen.
@@ -324,6 +339,7 @@ impl Navigation {
     /// Go to another pose. Glide there when either view shows the other's
     /// centre; cut to it otherwise, as nothing in between is loaded.
     pub fn travel(&mut self, to: Camera) {
+        self.drop_wheel();
         let size = self.current.size;
         self.goal = Camera { size, ..to };
         // Turn the short way, and end on the exact heading asked for.
@@ -372,6 +388,16 @@ impl Navigation {
         let [w, h] = self.current.size.map(|n| n as f32);
         let scale = Vec2::new(w / response.rect.width(), h / response.rect.height());
         let (dt, zoom, active) = self.controls(response, scale);
+        let turning = response.ctx.input(egui::InputState::is_scrolling);
+        if turning && !self.wheel.turning {
+            self.wheel.ours = response.hovered();
+        }
+        self.wheel.turning = turning;
+        let zoom = if turning && !self.wheel.ours {
+            1.
+        } else {
+            zoom
+        };
         // Keep both axes of a near view within 72 m, even in a tall window.
         let near = SURVEY_NEAR_SPAN * (w / h).min(1.);
         let side = cache.side();
