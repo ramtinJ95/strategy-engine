@@ -207,11 +207,18 @@ impl Bed<'_> {
     }
 }
 
+fn bounds(points: &[DVec2]) -> (DVec2, DVec2) {
+    let lo = points.iter().copied().reduce(DVec2::min).unwrap();
+    let hi = points.iter().copied().reduce(DVec2::max).unwrap();
+    (lo, hi)
+}
+
 impl Field {
     /// Cut every road bed into the current land and water. Callers pass
     /// freshly derived ground; beds never read an earlier bed's profile.
     pub(crate) fn dig(&mut self, roads: &BTreeMap<String, Road>) -> Result<(), String> {
         let mut beds = Vec::new();
+        let edge = f64::from(self.plan.half()) - 1.;
         for (id, road) in roads {
             if let Road::Native {
                 native_width,
@@ -220,9 +227,14 @@ impl Field {
                 ..
             } = road
             {
-                let bed = limits
-                    .design(self, points, *native_width)
-                    .map_err(|e| format!("road {id}: earthwork {e}"))?;
+                let fail = |e: String| format!("road {id}: earthwork {e}");
+                // The level bed must lie on the map before anything walks it.
+                let half = DVec2::splat(limits.level(*native_width));
+                let (lo, hi) = bounds(points);
+                if (lo - half).min_element() < -edge || (hi + half).max_element() > edge {
+                    return Err(fail("would reach the map edge".into()));
+                }
+                let bed = limits.design(self, points, *native_width).map_err(fail)?;
                 beds.push((id, bed));
             }
         }
@@ -235,15 +247,13 @@ impl Field {
         // never share a vertex, so neither names nor order change the result.
         let mut claimed = BTreeMap::new();
         let mut formations = Vec::new();
-        let edge = f64::from(self.plan.half()) - 1.;
         for (id, bed) in beds {
             let fail = |e: String| format!("road {id}: earthwork {e}");
             // Start from every vertex of the level bed and follow each face
             // outward, vertex by vertex, until it meets the ground. No scan
             // window ends a face early, and no limit decides where it runs.
-            let half = DVec2::splat(bed.half);
-            let lo = bed.points.iter().copied().reduce(DVec2::min).unwrap() - half;
-            let hi = bed.points.iter().copied().reduce(DVec2::max).unwrap() + half;
+            let (lo, hi) = bounds(bed.points);
+            let (lo, hi) = (lo - bed.half, hi + bed.half);
             let mut queue: VecDeque<[i32; 2]> = (lo.y.ceil() as i32..=hi.y.floor() as i32)
                 .flat_map(|z| (lo.x.ceil() as i32..=hi.x.floor() as i32).map(move |x| [x, z]))
                 .filter(|&[x, z]| bed.formation(DVec2::new(x.into(), z.into())).is_some())

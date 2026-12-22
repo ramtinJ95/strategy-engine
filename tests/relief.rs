@@ -147,6 +147,17 @@ fn a_bed_is_refused_under_what_needs_its_ground_whichever_came_first() {
             assert!(error.contains(refusal), "{error}");
         }
     }
+    // A bed drawn far off the map is refused before its ground is walked.
+    let far: Vec<[i32; 2]> = (0..32).map(|k| [-512 + 33 * k; 2]).collect();
+    let error = fresh()
+        .execute(
+            serde_json::from_value(
+                json!({"op":"road","id":"far","level":"native","points":far,"earthwork":{}}),
+            )
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert!(error.contains("would reach the map edge"), "{error}");
     // On a wider pass the same bed moves nothing. New land then digs it
     // under the lane, so that edit is judged like any other.
     let relief = |half_pass: u8| json!({"op":"relief","plan":{"seed":73,"side":96,"peak":5,"half_pass":half_pass}});
