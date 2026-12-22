@@ -1,11 +1,12 @@
 //! Migrate a private traffic clone, then publish it with the admission policy.
 //! Never splice the roster: lane priority, work, tickets and release clocks
 //! belong to the same residents before and after the fork.
-use super::{Agent, Lane, Leg, MotionStatus, State, Traffic, priority};
+use super::{Agent, Lane, Leg, MotionStatus, State, Traffic, TrafficStatus, priority};
 use crate::{
     RoadClosure, Snapshot,
     closure::{Carriers, Stranded},
 };
+use glam::DVec3;
 use std::sync::Arc;
 
 // At least one resident per cohort. Reopening while another cohort is
@@ -91,6 +92,80 @@ impl Lane {
             next = solve(&self.leg, Some(&detour.avoid), self.returning)?;
         }
         Ok(std::mem::replace(&mut self.leg, next))
+    }
+
+    /// Everyone out on the road waits for someone of the same crew. Only a
+    /// road that turns back on itself does this, and no waiting ends it.
+    fn jammed(&self, old: &Leg, people: &[Agent]) -> bool {
+        let out: Vec<_> = (people.iter())
+            .filter_map(|a| Some((a, a.position?)))
+            .collect();
+        out.len() > 1
+            && out.iter().enumerate().all(|(i, (a, _))| {
+                let leg = a.path(old, &self.tails);
+                let next = leg.sample(a.elapsed + 1).0;
+                let room = super::gap(leg.forecast.size);
+                let turning = i > 0 && {
+                    let (ahead, _) = out[i - 1];
+                    (ahead.path(old, &self.tails).turn_space(ahead))
+                        .is_some_and(|(lo, hi)| next.cmpgt(lo).all() && next.cmplt(hi).all())
+                };
+                turning
+                    || (out.iter().enumerate())
+                        .any(|(j, (_, at))| j != i && (*at - next).abs().cmplt(room).all())
+            })
+    }
+
+    /// Take a jammed crew back, in file, to where its old way and the new one
+    /// part, so that all of it can take the new one. Whoever finds no room
+    /// there waits at the door it set out from, with its load.
+    fn step_back(&mut self, old: &Leg, people: &mut [Agent], others: &[DVec3]) {
+        let room = super::gap(old.forecast.size);
+        let mut limit = (people.iter().filter(|a| a.position.is_some()))
+            .filter_map(|a| {
+                let leg = a.path(old, &self.tails);
+                leg.divergence(&self.leg.forecast, true)
+            })
+            .fold(f64::INFINITY, f64::min);
+        if limit.is_infinite() {
+            return;
+        }
+        for a in people.iter_mut().filter(|a| a.position.is_some()) {
+            let leg = a.path(old, &self.tails);
+            let mut place = leg.forecast.goal(a.elapsed).min(limit);
+            let taken = |place: f64| {
+                let at = self.leg.point(place).0;
+                (others.iter()).any(|p| (*p - at).abs().cmplt(room).all())
+            };
+            while place >= 0. && taken(place) {
+                place -= room.x;
+            }
+            // Bodies keep apart on each axis, also round a corner.
+            limit = place - 2. * room.x;
+            if let Some(i) = a.tail.take() {
+                self.tails[i].remaining -= 1;
+                self.tails[i].count -= 1;
+            }
+            if place < 0. {
+                a.elapsed = 0;
+                a.next = 1;
+                a.position = None;
+                a.state = State::Queued;
+                if !self.returning
+                    && let Some(load) = &mut self.manifest
+                {
+                    load.carried -= 1;
+                    load.at_source += 1;
+                }
+                continue;
+            }
+            a.elapsed = (place / self.leg.forecast.goal(1)) as u64;
+            let (at, next, _) = self.leg.sample(a.elapsed);
+            (a.position, a.next) = (Some(at), next);
+            if let Some(level) = self.leg.forecast.level_at(next, at) {
+                a.level = Some(level.to_owned());
+            }
+        }
     }
 
     fn migrate_group(
@@ -234,7 +309,8 @@ impl Traffic {
         let mut first = 0;
         for (index, lane) in self.lanes.iter_mut().enumerate() {
             let end = first + usize::from(lane.flow.count);
-            let people = &mut self.agents[first..end];
+            let (earlier, rest) = self.agents.split_at_mut(first);
+            let (people, later) = rest.split_at_mut(end - first);
             let traversal = self.distance.as_ref().map(|l| l.current(index, lane));
             let result = if people.iter().any(|a| a.state == State::Blocked) {
                 Err((
@@ -245,7 +321,15 @@ impl Traffic {
                 lane.replan(&mut resolve)
             };
             match result {
-                Ok(old) => lane.migrate_group(old, people, first, traversal, reply),
+                Ok(old) => {
+                    if lane.jammed(&old, people) {
+                        let others: Vec<_> = (earlier.iter().chain(&*later))
+                            .filter_map(|a| a.position)
+                            .collect();
+                        lane.step_back(&old, people, &others);
+                    }
+                    lane.migrate_group(old, people, first, traversal, reply);
+                }
                 Err((returning, error)) => reply.stranded.push(Stranded {
                     lane: Some(index),
                     request: lane.delivery.as_ref().map(|d| d.request),
@@ -325,6 +409,10 @@ impl Traffic {
         }
         self.reserve_names();
         self.districts.partition(&self.lanes);
+        // The next tick judges again whether anyone can move.
+        if self.status == TrafficStatus::Stalled {
+            self.status = TrafficStatus::Running;
+        }
     }
 
     // Called after the parallel movement barrier, on the arrival tick itself.

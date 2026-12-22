@@ -226,6 +226,21 @@ pub enum SiteEdit {
         door: Option<crate::Side>,
     },
     RefitSite(RefitSite),
+    ConnectSite {
+        id: String,
+        connected: bool,
+    },
+}
+
+impl SiteEdit {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::PlaceSite { id, .. }
+            | Self::MoveSite { id, .. }
+            | Self::ConnectSite { id, .. }
+            | Self::RefitSite(RefitSite { id, .. }) => id,
+        }
+    }
 }
 
 impl From<SiteEdit> for Action {
@@ -244,6 +259,7 @@ impl From<SiteEdit> for Action {
             },
             SiteEdit::MoveSite { id, center, door } => Self::MoveSite { id, center, door },
             SiteEdit::RefitSite(change) => Self::RefitSite(change),
+            SiteEdit::ConnectSite { id, connected } => Self::ConnectSite { id, connected },
         }
     }
 }
@@ -260,6 +276,10 @@ pub struct SitePreview {
     pub refusal: Option<String>,
     /// The walls whose wings a refit would take off.
     pub wings_removed: Vec<crate::Side>,
+    /// Unpinned roads that would bend round the plot, as they would lie.
+    pub bent: BTreeMap<String, Vec<DVec2>>,
+    /// Other buildings a carrier could walk to from the door.
+    pub reaches: usize,
 }
 
 /// A wall or gate a tool is aiming, judged as the finished edit would be.
@@ -411,6 +431,12 @@ pub enum Action {
         center: [f64; 2],
         door: Option<crate::Side>,
     },
+    /// Take up a building's path to the road, or lay it again. The building
+    /// stays; nothing can be delivered to a disconnected door.
+    ConnectSite {
+        id: String,
+        connected: bool,
+    },
     /// Revert the latest accepted layout edit without rewinding the delivery.
     UndoLayout {},
     /// Check the first road point or a proposed polyline without publishing it.
@@ -418,6 +444,7 @@ pub enum Action {
         id: String,
         #[schemars(length(min = 1, max = 32))]
         points: Vec<[f64; 2]>,
+        width: Option<f64>,
         deck: Option<Crossing>,
     },
     /// Add a session road to the graded ground. With a deck, one that meets
@@ -427,7 +454,26 @@ pub enum Action {
         level: Option<String>,
         #[schemars(length(min = 2, max = 32))]
         points: Vec<[f64; 2]>,
+        /// Paved width in metres, 1.2 to 4; defaults to 2. A road carried
+        /// over water is a cart road and takes the cart's width instead.
+        width: Option<f64>,
         deck: Option<Crossing>,
+    },
+    /// Pave a session road wider or narrower along the same line.
+    RoadWidth {
+        id: String,
+        width: f64,
+    },
+    /// Check a width without publishing it.
+    PreviewRoadWidth {
+        id: String,
+        width: f64,
+    },
+    /// A pinned road keeps its line. An unpinned one bends round a building
+    /// placed on it, and only the door paths it served are laid again.
+    PinRoad {
+        id: String,
+        pinned: bool,
     },
     /// Change admission without removing the pavement or moving the door paths.
     RoadClosure {
@@ -575,12 +621,26 @@ impl Action {
                 id,
                 level,
                 points,
+                width,
                 deck,
             } => Self::Road {
                 id: id.clone(),
                 level: level.clone(),
                 points: points.clone(),
+                width: *width,
                 deck: deck.clone(),
+            },
+            Self::RoadWidth { id, width } => Self::RoadWidth {
+                id: id.clone(),
+                width: *width,
+            },
+            Self::PinRoad { id, pinned } => Self::PinRoad {
+                id: id.clone(),
+                pinned: *pinned,
+            },
+            Self::ConnectSite { id, connected } => Self::ConnectSite {
+                id: id.clone(),
+                connected: *connected,
             },
             Self::RoadClosure { id, action } => Self::RoadClosure {
                 id: id.clone(),
@@ -707,14 +767,34 @@ pub enum Reply<'a> {
         removed: Vec<String>,
         remaining: usize,
     },
+    /// `reaches` counts the other buildings a carrier can walk to from it.
+    SiteConnected {
+        id: String,
+        connected: bool,
+        reaches: usize,
+    },
     RoadPreview {
         points: Vec<[f64; 2]>,
+        width: Option<f64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deck: Option<Crossing>,
         /// What would carry it over water, and where.
         #[serde(skip_serializing_if = "Option::is_none")]
         crossing: Option<Carried>,
         refusal: Option<String>,
+    },
+    RoadWidthPreview {
+        id: String,
+        width: f64,
+        refusal: Option<String>,
+    },
+    RoadWidth {
+        id: String,
+        width: f64,
+    },
+    RoadPinned {
+        id: String,
+        pinned: bool,
     },
     WallPreview(Box<WallPreview>),
     Road(crate::RoadClosure),
@@ -1260,15 +1340,20 @@ impl Cache {
             physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::RoadPreview {
                 points,
+                width,
                 deck,
                 crossing,
                 refusal,
             } => Reply::RoadPreview {
                 points,
+                width,
                 deck,
                 crossing,
                 refusal,
             },
+            physical::Update::WidthPreview { id, width, refusal } => {
+                Reply::RoadWidthPreview { id, width, refusal }
+            }
             physical::Update::WallPreview(p) => Reply::WallPreview(p),
             physical::Update::Undone {
                 id,
@@ -1335,6 +1420,14 @@ impl Cache {
                             dry,
                         },
                     ),
+                    SiteChange::Connect(connected) => (
+                        navigation.paths[&id].owner,
+                        Reply::SiteConnected {
+                            reaches: navigation.reaches(&id),
+                            id,
+                            connected,
+                        },
+                    ),
                     SiteChange::Move(center) => (
                         navigation.paths[&id].owner,
                         Reply::SiteMoved { id, center, dry },
@@ -1371,7 +1464,7 @@ impl Cache {
                 navigation,
                 prepared,
                 report,
-                added,
+                change,
                 dirty,
             } => {
                 let gate = navigation.gates.contains_key(&report.id);
@@ -1384,12 +1477,14 @@ impl Cache {
                         self.layout += 1;
                     }
                 }
-                if added {
-                    Reply::Road(report)
-                } else if gate {
-                    Reply::GateClosure(report)
-                } else {
-                    Reply::RoadClosure(report)
+                use physical::RoadChange;
+                let id = report.id.clone();
+                match change {
+                    RoadChange::Added => Reply::Road(report),
+                    RoadChange::Width(width) => Reply::RoadWidth { id, width },
+                    RoadChange::Pinned(pinned) => Reply::RoadPinned { id, pinned },
+                    RoadChange::Closure if gate => Reply::GateClosure(report),
+                    RoadChange::Closure => Reply::RoadClosure(report),
                 }
             }
             physical::Update::Plots {
@@ -1619,6 +1714,10 @@ impl Cache {
             | Action::VacateSite { .. }
             | Action::MoveSite { .. }
             | Action::Road { .. }
+            | Action::RoadWidth { .. }
+            | Action::PreviewRoadWidth { .. }
+            | Action::PinRoad { .. }
+            | Action::ConnectSite { .. }
             | Action::RoadClosure { .. }
             | Action::GateClosure { .. }
             | Action::Wall { .. }

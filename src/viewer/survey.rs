@@ -16,7 +16,7 @@ use super::{
     recording::Recorder,
 };
 use crate::{
-    DrawStats, Trial,
+    Archetype, DrawStats, Trial,
     regions::{
         Action, Cache,
         view::{Live, Status},
@@ -34,6 +34,14 @@ pub(super) fn package_name(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
+
+/// The stops of the bread plan in the drawer's order, each with the roles
+/// that can do its work.
+const BREAD: [(&str, &[Archetype]); 3] = [
+    ("store", &[Archetype::Store]),
+    ("mill", &[Archetype::Mill, Archetype::Watermill]),
+    ("bakery", &[Archetype::Bakery]),
+];
 
 // Bind only site identities. The resident street supplies the crews, goods,
 // batch timings and fuel shortfall; the package supplies every physical leg.
@@ -139,6 +147,27 @@ impl Stage for Survey {
         self.set_selected(None);
         self.live.roads.selected = Some(id);
         Ok(())
+    }
+    fn layout(&mut self, edit: controls::LayoutEdit) -> Result<(), String> {
+        use controls::LayoutEdit;
+        self.live.execute(match edit {
+            LayoutEdit::Road { points, width } => Action::Road {
+                id: self.live.new_road_id(),
+                level: None,
+                points,
+                width,
+                deck: Some(self.live.roads.crossing.clone()),
+            },
+            LayoutEdit::Width { id, width } => Action::RoadWidth { id, width },
+            LayoutEdit::Pin { id, pinned } => Action::PinRoad { id, pinned },
+            LayoutEdit::Connect { id, connected } => Action::ConnectSite { id, connected },
+            LayoutEdit::Role { id, role } => Action::RefitSite(crate::regions::RefitSite {
+                id,
+                door: None,
+                size: None,
+                role: Some(role),
+            }),
+        })
     }
     fn wall(&mut self, edit: controls::WallEdit) -> Result<(), String> {
         use controls::WallEdit;
@@ -259,9 +288,8 @@ impl Survey {
             crate::regions::identity::valley::open(host.cache_root()?, recipe, renderer)?;
         let mut survey = Self::from_cache(cache, "Riverside Valley".into());
         survey._lease = Some(lease);
-        survey
-            .live
-            .execute(bread_delivery("plot1", "plot2", "plot3")?)?;
+        let bread = survey.bread()?;
+        survey.live.execute(bread)?;
         survey.stage(std::time::Instant::now() + std::time::Duration::from_secs(10))?;
         if let Some(error) = survey.live.error.take() {
             return Err(error);
@@ -289,7 +317,7 @@ impl Survey {
         {
             navigation.jump(at.map(|v| v as f32));
         }
-        Self {
+        let mut survey = Self {
             live,
             valley,
             _lease: None,
@@ -317,7 +345,45 @@ impl Survey {
             brush: None,
             relief: None,
             moving: false,
+        };
+        survey.choose_stops();
+        survey
+    }
+
+    fn does(&self, stop: usize, i: usize) -> bool {
+        let role = self.entrances.get(i).and_then(|id| self.live.role(id));
+        role.is_some_and(|role| BREAD[stop].1.contains(&role))
+    }
+
+    /// Give each stop of the bread plan a building that does its work, if
+    /// the chosen one does not and another does.
+    fn choose_stops(&mut self) {
+        let mut stops = [self.from, self.to, self.bakery];
+        for (stop, chosen) in stops.iter_mut().enumerate() {
+            if !self.does(stop, *chosen)
+                && let Some(i) = (0..self.entrances.len()).find(|&i| self.does(stop, i))
+            {
+                *chosen = i;
+            }
         }
+        [self.from, self.to, self.bakery] = stops;
+    }
+
+    /// The bread plan over the chosen stops, by what each building is now.
+    fn bread(&self) -> Result<Action, String> {
+        let stops = [self.from, self.to, self.bakery];
+        for (stop, &chosen) in stops.iter().enumerate() {
+            let work = BREAD[stop].0;
+            if (0..self.entrances.len()).all(|i| !self.does(stop, i)) {
+                return Err(format!("No {work} here · Build one or change a Role"));
+            }
+            if !self.does(stop, chosen) {
+                let name = ["Source", "First stop", "Second stop"][stop];
+                return Err(format!("{name} must be a {work}"));
+            }
+        }
+        let [store, mill, bakery] = stops.map(|i| self.entrances[i].as_str());
+        bread_delivery(store, mill, bakery)
     }
 
     pub fn drawer(&self) -> Option<controls::Drawer> {
@@ -377,6 +443,7 @@ impl Survey {
             }
             [self.from, self.to, self.bakery] = selected.map(|i| i.unwrap_or(next.len()));
             self.entrances = next;
+            self.choose_stops();
         }
     }
 
@@ -647,22 +714,19 @@ impl Survey {
                 ui.ctx().request_repaint();
             }
             if chain {
-                let distinct =
-                    self.from != self.to && self.bakery != self.from && self.bakery != self.to;
-                if ui
-                    .add_enabled(distinct, egui::Button::new("Make bread"))
-                    .on_hover_text("Six carriers · Grain to mill, flour to bakery, bread to store")
-                    .on_disabled_hover_text("Choose three different buildings")
-                    .clicked()
-                {
-                    self.live.error = bread_delivery(
-                        &self.entrances[self.from],
-                        &self.entrances[self.to],
-                        &self.entrances[self.bakery],
-                    )
-                    .and_then(|action| self.live.execute(action))
-                    .err();
-                    ui.ctx().request_repaint();
+                let bread = self.bread();
+                let make = ui
+                    .add_enabled(bread.is_ok(), egui::Button::new("Make bread"))
+                    .on_hover_text("Six carriers · Grain to mill, flour to bakery, bread to store");
+                match bread {
+                    Ok(action) if make.clicked() => {
+                        self.live.error = self.live.execute(action).err();
+                        ui.ctx().request_repaint();
+                    }
+                    Ok(_) => {}
+                    Err(reason) => {
+                        ui.colored_label(GOLD, reason);
+                    }
                 }
             }
         }

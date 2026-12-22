@@ -634,7 +634,7 @@ impl<'a> Mesh<'a> {
         // Like the built-in upper link, paint over a removable cap must
         // disappear with it. Keep one contiguous exclusion per span.
         let mut lifted = std::collections::BTreeMap::<_, Vec<_>>::new();
-        let roads = scene.roads().map(|r| (r, ROAD_RADIUS, 0.02, ROAD));
+        let roads = scene.roads().map(|r| (r, r.radius(), 0.02, ROAD));
         let paths = scene
             .paths
             .values()
@@ -786,13 +786,13 @@ impl<'a> Mesh<'a> {
 
     pub fn ribbons_at<'r>(
         mut self,
-        roads: impl Iterator<Item = &'r [DVec2]>,
+        roads: impl Iterator<Item = &'r crate::Road>,
         paths: impl Iterator<Item = &'r [DVec2]>,
         fitted: impl Iterator<Item = [Vec3; 3]>,
         elevation: impl Fn(DVec2) -> f32,
     ) -> Self {
         for road in roads {
-            self.ribbon(road, ROAD_RADIUS as f32, elevation(road[0]) + 0.02, ROAD);
+            self.ribbon(road, road.radius() as f32, elevation(road[0]) + 0.02, ROAD);
         }
         for path in paths {
             self.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);

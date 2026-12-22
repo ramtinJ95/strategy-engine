@@ -874,7 +874,7 @@ impl Field {
             {
                 self.check_native(road, *native_width, *cart, road.decked())
                     .map_err(|e| format!("road {id}: {e}"))?;
-            } else if self.blocks_road(road) {
+            } else if self.blocks_road(road, road.radius()) {
                 return Err("relief would intersect a road".into());
             }
         }

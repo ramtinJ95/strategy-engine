@@ -25,7 +25,9 @@ pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
 
 impl crate::Road {
     pub(crate) fn supports_gate(&self) -> bool {
-        self.level() == crate::terrain::GROUND && !matches!(self, Self::Native { .. })
+        self.level() == crate::terrain::GROUND
+            && !matches!(self, Self::Native { .. })
+            && self.radius() <= crate::routes::ROAD_RADIUS
     }
 }
 
@@ -36,7 +38,7 @@ impl Site {
 
     /// A road over this plot that no opening of it admits.
     pub(crate) fn crosses(&self, road: &crate::Road) -> bool {
-        self.blocks(road) && !self.admits(road)
+        self.obstructs(road, road.radius()) && !self.admits(road)
     }
 
     /// The axis (0 for x, 1 for z) a barrier piece's line runs along: the
