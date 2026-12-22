@@ -477,7 +477,7 @@ impl Survey {
     pub(super) fn blocker(&self, reason: &str) -> String {
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
         let reason = named.map_or(reason, |(_, why)| why);
-        if let Some(words) = super::barriers::refusal(reason, |id| self.site_name(id)) {
+        if let Some(words) = super::barriers::refusal(reason, &|id| self.site_name(id)) {
             return words;
         }
         if let Some(id) = reason.strip_prefix("road would cross site ") {

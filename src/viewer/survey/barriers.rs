@@ -557,14 +557,14 @@ fn gate(id: &str) -> bool {
 
 /// Refusals of the wall rules in the player's words, or None for a rule
 /// that is not about walls.
-pub(super) fn refusal(reason: &str, name: impl Fn(&str) -> String) -> Option<String> {
+pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<String> {
     let has = |text: &str| reason.contains(text);
     if let Some((id, why)) = (reason.strip_prefix("cannot break "))
         .or_else(|| reason.strip_prefix("cannot edit "))
         .and_then(|rest| rest.split_once(": "))
     {
         let name = name(id);
-        let why = refusal(why, |_| name.clone())?;
+        let why = refusal(why, &|_| name.clone())?;
         return Some(format!("{name} unchanged · {why}"));
     }
     if let Some(id) = reason
