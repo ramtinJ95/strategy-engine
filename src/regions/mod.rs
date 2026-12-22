@@ -545,6 +545,7 @@ impl Resident {
 fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
     let mut clear = Clearance::default();
     if let Ok(nav) = worker.navigation() {
+        clear.junctions(&nav.graph);
         for (_, road) in nav.roads() {
             clear.road(road);
         }
@@ -555,6 +556,14 @@ fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
             }
         }
     } else {
+        let inputs = crate::network::Inputs {
+            roads: baked.roads.clone(),
+            terrace: None,
+            spans: Vec::new(),
+        };
+        if let Ok(network) = crate::network::Network::build(&inputs, |id| id) {
+            clear.junctions(&network);
+        }
         for road in &baked.roads {
             clear.road(road);
         }
@@ -589,6 +598,12 @@ impl Chunk {
             let floor = self.grid.height(site.center) as f32;
             yard(id, site, floor, &clear, &mut props);
         }
+        // This region's own commons: those whose junction it holds.
+        let (origin, stride) = self.grid.extent();
+        let middle = origin + (stride - 1) as f64 * 0.5;
+        let holds = |at| crate::dressing::region(at).contains(middle);
+        let floor = |c| self.grid.height(c) as f32;
+        crate::dressing::commons(&clear, Some(&self.grid), holds, floor, &mut props);
         props
     }
 }

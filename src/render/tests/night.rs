@@ -193,24 +193,24 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
     let target = r.target(c.size);
     let floor = s.world.height_bounds()[0];
     let mut frame = Frame::default();
-    // Total draws with the caster pass, including the 32 eye draws.
+    // Total draws with the caster pass, including the 33 eye draws.
     for (minute, full_draws) in [
-        (299, 66),
-        (300, 66),
-        (330, 64),
-        (360, 70),
-        (361, 70),
-        (1079, 58),
-        (1080, 58),
-        (1110, 65),
-        (1140, 66),
-        (1141, 66),
+        (299, 68),
+        (300, 68),
+        (330, 66),
+        (360, 72),
+        (361, 72),
+        (1079, 60),
+        (1080, 60),
+        (1110, 67),
+        (1140, 68),
+        (1141, 68),
     ] {
         s.execute(crate::Command::SetTime { minute }).unwrap();
         s.prepare_frame(&mut frame, c, floor);
         let stats = r.draw(&g, c, &target, None, &frame);
         let check_eye_only = |stats: &DrawStats| {
-            assert_eq!(stats.draw_calls, 32, "{minute}");
+            assert_eq!(stats.draw_calls, 33, "{minute}");
             assert_eq!(stats.last_static.shadow, 0, "{minute}");
         };
         if matches!(minute, 299 | 361 | 1079 | 1141) {

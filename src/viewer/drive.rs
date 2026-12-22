@@ -1664,8 +1664,9 @@ fn daylight_progression_redraws_only_the_changed_light_between_departures() {
 #[test]
 #[ignore = "release performance probe; requires a wgpu adapter"]
 fn benchmark_highroad() {
-    benchmark_walk("scenes/highroad.json", None, 1440, 1..=1, 14);
-    benchmark_walk("scenes/highroad.json", Some("Send 50"), 1440, 50..=50, 14);
+    // Site water draws in the water pass since #317.
+    benchmark_walk("scenes/highroad.json", None, 1440, 1..=1, 15);
+    benchmark_walk("scenes/highroad.json", Some("Send 50"), 1440, 50..=50, 15);
 }
 
 #[test]
@@ -1755,8 +1756,9 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
-    // Includes 61_760 triangles of yard prop instances on the ribbon page.
-    assert_eq!(wide.uploaded, 377_464);
+    // Includes 62_464 triangles of yard prop and common instances on the
+    // ribbon page.
+    assert_eq!(wide.uploaded, 378_168);
     // At 916 px, both fir pages (81 trees) use short lists.
     let coarse = wide.uploaded - 81 * 14;
     assert_eq!(wide.camera, coarse - 22_752);
@@ -2093,7 +2095,7 @@ fn replace_and_restore_a_town_shift() {
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
                 assert!(f.view.camera.unwrap().span > 175.);
-                assert_eq!(f.view.stats.draw_calls, 60);
+                assert_eq!(f.view.stats.draw_calls, 62);
             }
             _ => {}
         }
