@@ -1083,8 +1083,16 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
     // and together they lay exactly the resident ribbon: on natural ground
     // and on a cut-and-fill bed.
     let (store, header) = crate::regions::storage::Store::open(&pkg.0).unwrap();
-    let bits = |f: [DVec3; 3]| f.map(|p| p.to_array().map(f64::to_bits));
+    // The bake keeps the race it dug as a fact, and a loaded region stands
+    // the wheel on that race's water, as the resident world does.
+    assert!(store.baked_races());
+    let mill = &r.world.sites["plot2"];
+    let wheel = &mill.model.rotors[0];
     let side = i32::from(header.recipe.side);
+    let chunk = store.load(owner(side, mill.center)).unwrap();
+    let hub = chunk.sites["plot2"].model.rotors[0].hub;
+    assert!(wheel.hub.y < wheel.rest - 0.5 && (hub - wheel.hub).abs().max_element() < 1e-4);
+    let bits = |f: [DVec3; 3]| f.map(|p| p.to_array().map(f64::to_bits));
     let mut beds = 0;
     for road in r.world.roads.values() {
         let crate::Road::Native { native_width, .. } = *road else {

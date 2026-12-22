@@ -1324,6 +1324,31 @@ fn races_carry_the_river_under_their_rotors_and_go_with_them() {
     assert!(rotor.rate(|p| Some(world.water(p))).abs() > 0.05);
     let (bottom, bed) = (rotor.bottom(), world.surface(rotor.bottom()).0);
 
+    // An exported plan reopens on the same dug ground with the same wheel,
+    // and the mill can be placed again beside its own race. Without a door
+    // its walls are unknown: refused, not a panic.
+    let mut reopened = crate::Session::default();
+    let plan = serde_json::from_value(serde_json::to_value(world).unwrap()).unwrap();
+    reopened.execute(crate::Command::Map { plan }).unwrap();
+    let again = &reopened.world;
+    assert_eq!(again.sites["plot2"].model.rotors[0].hub, rotor.hub);
+    assert_eq!(again.surface(bottom).0, bed);
+    let site = world.sites["plot2"].plan.clone();
+    let id = "plot2".to_owned();
+    reopened
+        .execute(crate::Command::Site {
+            id,
+            site: site.clone(),
+        })
+        .unwrap();
+    let doorless = crate::Site { door: None, ..site };
+    let id = "mill2".to_owned();
+    assert!(
+        reopened
+            .execute(crate::Command::Site { id, site: doorless })
+            .is_err()
+    );
+
     // The race is derived from the base land: without the mill the ground
     // and the river are as they were before it.
     session

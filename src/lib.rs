@@ -604,14 +604,20 @@ impl PlacedSite {
         }
     }
 
+    /// Build a site on `grid`, its rotors standing on the water there:
+    /// every consumer that loads a site sees the same seat.
     fn assemble(id: &str, plan: Site, elevation: f32, grid: Option<&terrain::Lattice>) -> Self {
         let rise = grid.map_or(0., |g| g.crown_rise(&plan, elevation));
         let model = Arc::new(geometry::Model::build(id, &plan, elevation, rise));
-        Self {
+        let mut site = Self {
             plan,
             model,
             support: None,
+        };
+        if let Some(grid) = grid {
+            site.seat(grid);
         }
+        site
     }
 
     fn owner(&self) -> &str {
@@ -1310,10 +1316,15 @@ impl World {
         if self.relief.as_ref().is_some_and(|f| f.conflicts(site)) {
             return Err("rigid plots require level ground outside the relief bands".into());
         }
-        if self
-            .relief
-            .as_ref()
-            .is_some_and(|f| f.grid.wet_footprint(site.center, site.center, site.size))
+        // A site that cuts a race stands beside water it let in itself;
+        // its replacement reshapes, and the reshape judges the footprint
+        // on the ground the candidate digs.
+        let reshapes = self.sites.get(id).is_some_and(PlacedSite::shapes_ground);
+        if !reshapes
+            && self
+                .relief
+                .as_ref()
+                .is_some_and(|f| f.grid.wet_footprint(site.center, site.center, site.size))
         {
             return Err("site footprint would enter the river".into());
         }
@@ -1641,6 +1652,13 @@ impl Session {
                         .prepare_site(&id, site)
                         .map_err(|e| format!("site {id}: {e}"))?;
                     next.world.sites.insert(id, placed);
+                }
+                // Races are cut once every site stands, as a live edit cuts
+                // them; the reshape then checks each site on the dug ground.
+                if next.world.relief.is_some()
+                    && next.world.sites.values().any(PlacedSite::shapes_ground)
+                {
+                    next.world.reshape()?;
                 }
                 if let Some(cover) = cover {
                     cover.check(&next.world)?;

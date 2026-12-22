@@ -288,6 +288,15 @@ impl Bake {
                 id.as_str().feed(&mut sites);
             }
         }
+        // Dug races; packages without them keep their identity.
+        let races = table_rows(db, "races", "SELECT id, '' FROM races")?;
+        if !races.is_empty() {
+            "races.v1".feed(&mut sites);
+            races.len().feed(&mut sites);
+            for (id, _) in &races {
+                id.as_str().feed(&mut sites);
+            }
+        }
 
         let mut terrain = Section::new("bake/terrain");
         let mut water = Section::new("bake/water");

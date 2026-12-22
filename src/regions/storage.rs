@@ -260,6 +260,7 @@ fn write_package(
             CREATE INDEX owners ON sites(x,z);
             CREATE TABLE saves(id TEXT PRIMARY KEY REFERENCES sites(id), change TEXT NOT NULL);
             CREATE TABLE openings(id TEXT PRIMARY KEY REFERENCES sites(id));
+            CREATE TABLE races(id TEXT PRIMARY KEY REFERENCES sites(id));
             CREATE TABLE clock(revision INTEGER NOT NULL);
             INSERT INTO clock VALUES(0);",
         )?;
@@ -328,6 +329,19 @@ fn write_package(
                 super::navigation::cover(&tx, side, id, site)?;
             }
         }
+        // The sites whose race the bake dug, read from the dug ground.
+        let races: std::collections::BTreeSet<_> = world
+            .relief
+            .iter()
+            .flat_map(|f| f.moved.values())
+            .filter_map(|by| match by {
+                crate::terrain::Mover::Race(id) => Some(id),
+                crate::terrain::Mover::Road(_) => None,
+            })
+            .collect();
+        for id in races {
+            tx.execute("INSERT INTO races VALUES(?)", [id])?;
+        }
         if !recipe.walls.is_empty()
             && tx
                 .prepare("SELECT 1 FROM sites GROUP BY x,z HAVING count(*) > 308")?
@@ -367,6 +381,8 @@ pub(super) struct Store {
     halo: i32,
     legacy: bool,
     openings: bool,
+    /// The bake dug at least one race; older packages dug none.
+    races: bool,
     pub(super) wet: bool,
     floor: f32,
 }
@@ -392,6 +408,8 @@ impl Store {
             [],
             |row| row.get::<_, i64>(0).map(|n| n == 1),
         )?;
+        let races =
+            db.table_exists(None, "races")? && db.prepare("SELECT 1 FROM races")?.exists([])?;
         if !openings && !recipe.walls.is_empty() {
             return Err("this package predates baked openings; bake the recipe again".into());
         }
@@ -473,6 +491,7 @@ impl Store {
                 halo: halo(recipe),
                 legacy,
                 openings,
+                races,
                 wet,
                 floor,
             },
@@ -663,18 +682,10 @@ impl Store {
                 .exists([id])?)
     }
 
-    /// Whether a baked site carries a rotor that runs on a race, so the
-    /// baked ground was dug for it.
-    pub(crate) fn baked_races(&self) -> Result<bool> {
-        let mut query = self.db.prepare_cached("SELECT plan FROM sites")?;
-        let mut rows = query.query([])?;
-        while let Some(row) = rows.next()? {
-            let plan = baked_plan(row.get_ref(0)?.as_str()?)?;
-            if plan.rotor().is_some_and(|(rotor, _)| rotor.race.is_some()) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    /// Whether the bake dug a race: a typed baked fact, never inferred
+    /// from plan text.
+    pub(crate) fn baked_races(&self) -> bool {
+        self.races
     }
 
     pub fn visit_sites(

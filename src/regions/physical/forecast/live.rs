@@ -50,9 +50,12 @@ impl Map<'_> {
             return Ok(ground.clone());
         }
         let roads = self.nav.layout();
-        let races = self.store.baked_races().map_err(|e| e.to_string())?;
-        // Beds and races are derived again from the base land.
-        let ground = if races || roads.values().any(crate::Road::shapes_ground) {
+        // Beds and races are derived again from the base land, which only
+        // a resident-supported side can build.
+        let ground = if self.store.baked_races() || roads.values().any(crate::Road::shapes_ground) {
+            if Recipe::bake_only(recipe.side) {
+                return Err("dug ground needs a resident-supported side".into());
+            }
             let mut world = recipe.build()?;
             world.roads = roads;
             world.reshape()?;
