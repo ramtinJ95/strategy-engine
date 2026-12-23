@@ -145,8 +145,8 @@ pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui
 
 impl Survey {
     /// Running deliveries need no extra HUD. One that is done, short or
-    /// stuck, or an order whose carriers are all off the job, should say
-    /// why, even when the camera is nowhere near.
+    /// stuck, an order whose carriers are all off the job, or someone left
+    /// off it by a script that no longer runs, should say why, even when the camera is nowhere near.
     pub(super) fn delivery_notice(&mut self, ui: &Ui, rect: Rect) {
         use crate::traffic::TrafficStatus;
         if self.hud.drawer.is_some() {
@@ -172,6 +172,14 @@ impl Survey {
                     let site = self.site_name(&job.process.site);
                     missing.push((format!("{site} waits for"), self.carrier_name(seat), who));
                 }
+            }
+        }
+        for (script, who) in self.left_behind() {
+            if !missing.iter().any(|m| m.2 == who)
+                && let Some(seat) = t.seat(&who)
+            {
+                let why = format!("{script} no longer runs · Still off the job");
+                missing.push((why, self.carrier_name(seat), who));
             }
         }
         let held_up = t.holds_up().is_some();

@@ -26,6 +26,7 @@ use std::{
 
 pub(in crate::regions) mod live;
 mod open;
+pub(in crate::regions) use open::Closed;
 pub(in crate::regions) mod stands;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]

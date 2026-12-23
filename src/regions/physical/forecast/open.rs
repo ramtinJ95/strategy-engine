@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Motion,
     kit::villagers::Gait,
-    network::{EPS, Routing},
+    network::{EPS, Routing, Stations},
     routes::Ribbon,
     terrain::GROUND,
     traffic,
@@ -17,7 +17,8 @@ use crate::{
 use glam::{DVec2, IVec2};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BinaryHeap},
+    collections::{BTreeMap, BinaryHeap, HashSet},
+    sync::Arc,
 };
 
 /// How far apart along a road someone may leave it.
@@ -56,7 +57,7 @@ type Id = u32;
 struct Known {
     side: i32,
     roads: Vec<(f64, Id)>,
-    cells: BTreeMap<super::Key, Box<[(f64, Id)]>>,
+    cells: Vec<Option<Box<[(f64, Id)]>>>,
 }
 
 const UNKNOWN: (f64, Id) = (f64::INFINITY, Id::MAX);
@@ -81,12 +82,151 @@ impl Known {
         };
         let (key, at) = super::super::ground::place(c);
         let row = super::super::ground::ROW;
-        let known = || vec![UNKNOWN; row * row].into();
-        &mut self.cells.entry(key).or_insert_with(known)[at]
+        let page = (key[1] * (self.row() / row as i32) + key[0]) as usize;
+        if self.cells.len() <= page {
+            self.cells.resize_with(page + 1, || None);
+        }
+        &mut self.cells[page].get_or_insert_with(|| vec![UNKNOWN; row * row].into())[at]
+    }
+
+    /// All that was come to so near to one of these people that they may
+    /// have barred the next step.
+    fn beside(&mut self, others: &[DVec2], roads: &[DVec2]) -> Vec<Id> {
+        const REACH: f64 = traffic::walk::PAST + 2. * super::super::ground::CELL;
+        let side = self.side;
+        let mut ids: Vec<Id> = (roads.iter().enumerate())
+            .filter(|(_, at)| (others.iter()).any(|p| (*at - p).abs().max_element() <= REACH))
+            .map(|(i, _)| i as Id)
+            .chain([roads.len() as Id])
+            .collect();
+        for &p in others {
+            let [lo, hi] = [-REACH, REACH].map(|d| cell(side, p + d));
+            let row = IVec2::splat(self.row() - 1);
+            let (lo, hi) = (lo.max(IVec2::ZERO), hi.min(row));
+            ids.extend(
+                (lo.y..=hi.y)
+                    .flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z)))
+                    .map(|c| self.id(c)),
+            );
+        }
+        ids.retain(|&id| self.at(id).0 < f64::INFINITY);
+        ids
+    }
+}
+
+/// What searches in one layout found closed. A step works both ways, so all
+/// that a search without a way reached is closed off from the rest, and stays
+/// so until the layout changes. Only the first question about it is dear.
+pub(in crate::regions) struct Closed {
+    nav: Arc<super::Navigation>,
+    revision: i64,
+    /// Whose gait, and all they reach with nobody in the way.
+    parts: Vec<(&'static Gait, Part)>,
+}
+
+impl Closed {
+    /// How many closed parts are kept. Each is a byte per cell.
+    const PARTS: usize = 8;
+
+    /// What is known of this layout, or nothing yet.
+    pub fn keep(of: &mut Option<Self>, nav: &Arc<super::Navigation>, revision: i64) {
+        of.take_if(|c| !Arc::ptr_eq(&c.nav, nav) || c.revision != revision);
+        of.get_or_insert_with(|| Self {
+            nav: nav.clone(),
+            revision,
+            parts: Vec::new(),
+        });
+    }
+
+    fn push(&mut self, gait: &'static Gait, part: Part) {
+        if self.parts.len() == Self::PARTS {
+            self.parts.remove(0);
+        }
+        self.parts.push((gait, part));
+    }
+}
+
+/// The stations and cells that one search reached.
+struct Part {
+    roads: HashSet<[u64; 2]>,
+    cells: Vec<Option<Box<[bool]>>>,
+    side: i32,
+}
+
+impl Part {
+    fn of(known: &Known, roads: &Stations) -> Self {
+        let met = |k: &(f64, Id)| k.0 < f64::INFINITY;
+        let on = roads.at.iter().zip(&known.roads).filter(|(_, k)| met(k));
+        Self {
+            roads: on.map(|(p, _)| p.to_array().map(f64::to_bits)).collect(),
+            cells: (known.cells.iter())
+                .map(|page| Some(page.as_ref()?.iter().map(met).collect()))
+                .collect(),
+            side: known.side,
+        }
+    }
+
+    fn road(&self, p: DVec2) -> bool {
+        self.roads.contains(&p.to_array().map(f64::to_bits))
+    }
+
+    fn cell(&self, c: IVec2) -> bool {
+        let n = self.side / crate::regions::SIDE;
+        let (key, at) = super::super::ground::place(c);
+        let inside = key.iter().all(|k| (0..n).contains(k));
+        let page = inside.then(|| (key[1] * n + key[0]) as usize);
+        let page = page.and_then(|page| self.cells.get(page)?.as_ref());
+        page.is_some_and(|cells| cells[at])
     }
 }
 
 impl<'a> Map<'a> {
+    /// Whether what is found closed here is kept.
+    fn keeps_closed(&self) -> bool {
+        let closed = self.sim.closed.as_ref();
+        closed.is_some_and(|c| std::ptr::eq(&*c.nav, self.nav) && c.revision == self.revision)
+    }
+
+    /// Whether an earlier search shows that there is no way. The start has
+    /// to be in what that one reached, and the goal nowhere near it.
+    fn closed(
+        &mut self,
+        roads: &Stations,
+        [(start, from), (goal, to)]: [(Spot, &[usize]); 2],
+        gait: &Gait,
+        others: &[DVec2],
+    ) -> Result<bool, String> {
+        if !self.keeps_closed() {
+            return Ok(false);
+        }
+        let side = self.sim.side;
+        // The stations one step from an end, and where cells are.
+        let near = |spot: Spot, on: &[usize]| {
+            let next = on.iter().flat_map(|&i| &roads.next[i]);
+            let next: Vec<_> = next.map(|n| roads.at[n.0]).collect();
+            let stops: Vec<_> = on.iter().map(|&i| roads.at[i]).chain(spot.open).collect();
+            (next, stops)
+        };
+        let ((leave, stops), (come, ends)) = (near(start, from), near(goal, to));
+        let out = self.ask(gait, |land, sim| {
+            land.pass(others);
+            let mut cells = vec![];
+            for p in stops {
+                cells.extend(land.round(sim, p)?.into_iter().flatten());
+            }
+            Ok(cells)
+        })?;
+        let into = |&p: &DVec2| super::super::ground::between(side, p);
+        let closed = self.sim.closed.as_ref().expect("kept");
+        Ok(closed.parts.iter().any(|(of, part)| {
+            std::ptr::eq(*of, gait)
+                && leave.iter().all(|&p| part.road(p))
+                && out.iter().all(|&c| part.cell(c))
+                && !come.iter().chain(&ends).any(|&p| part.road(p))
+                && !ends.iter().flat_map(into).any(|c| part.cell(c))
+        }))
+    }
+
     /// Ask about the ground under someone of this gait.
     pub(super) fn ask<T>(
         &mut self,
@@ -121,7 +261,7 @@ impl<'a> Map<'a> {
         &mut self,
         start: Spot,
         goal: Spot,
-        gait: &Gait,
+        gait: &'static Gait,
         others: &[DVec2],
     ) -> Result<Result<Vec<Turn>, Lost>, String> {
         let ends: Vec<DVec2> = [start.road, goal.road].into_iter().flatten().collect();
@@ -130,6 +270,9 @@ impl<'a> Map<'a> {
         let on = |spot: Spot, i: usize| spot.road.map_or(&[][..], |_| &roads.on[i][..]);
         let from = on(start, 0);
         let to = on(goal, usize::from(start.road.is_some()));
+        if self.closed(&roads, [(start, from), (goal, to)], gait, others)? {
+            return Ok(Err(Lost::NoWay));
+        }
         let n = roads.at.len();
         let (first, last) = (n as Id, n as Id + 1);
         let aim = (goal.open.or(goal.road)).ok_or("a way needs an end")?;
@@ -138,10 +281,12 @@ impl<'a> Map<'a> {
         let mut known = Known {
             side,
             roads: vec![UNKNOWN; n + 2],
-            cells: BTreeMap::new(),
+            cells: Vec::new(),
         };
         let mut looked = 0;
         let mut lost = Lost::NoWay;
+        let keeps = self.keeps_closed();
+        let mut shut = false;
         let trail = self.ask(gait, |land, sim| {
             land.pass(others);
             let open = gait.open.unwrap_or(f64::INFINITY);
@@ -172,12 +317,31 @@ impl<'a> Map<'a> {
                 }
             };
             reach(&mut known, &mut queue, Id::MAX, first, source, 0.);
-            while let Some(Reverse((_, id, cost))) = queue.pop() {
+            // Whether they go on past the others, to see what is closed.
+            let mut past = false;
+            loop {
+                let Some(Reverse((_, id, cost))) = queue.pop() else {
+                    if !keeps || past || others.is_empty() {
+                        shut = keeps;
+                        return Ok(None);
+                    }
+                    past = true;
+                    land.pass(&[]);
+                    for id in known.beside(others, &roads.at) {
+                        let cost = known.at(id).0.to_bits();
+                        queue.push(Reverse((cost, id, cost)));
+                    }
+                    continue;
+                };
                 let cost = f64::from_bits(cost);
                 if cost > known.at(id).0 {
                     continue;
                 }
                 if id == last {
+                    // Only those who stand about are in the way.
+                    if past {
+                        return Ok(None);
+                    }
                     let mut trail = vec![];
                     let mut at = id;
                     while at != Id::MAX {
@@ -188,7 +352,9 @@ impl<'a> Map<'a> {
                     return Ok(Some(trail));
                 }
                 if looked == LIMIT {
-                    lost = Lost::TooFar;
+                    if !past {
+                        lost = Lost::TooFar;
+                    }
                     return Ok(None);
                 }
                 looked += 1;
@@ -258,14 +424,19 @@ impl<'a> Map<'a> {
                     reach(&mut known, &mut queue, id, to, at, cost);
                 }
             }
-            Ok(None)
         })?;
         let found = match trail {
             Some(trail) => {
                 let way = self.straighten(&trail, &known, &roads, [source, aim], gait, others)?;
                 Ok(way)
             }
-            None => Err(lost),
+            None => {
+                if shut {
+                    let part = Part::of(&known, &roads);
+                    self.sim.closed.as_mut().expect("kept").push(gait, part);
+                }
+                Err(lost)
+            }
         };
         Ok(found)
     }
@@ -276,7 +447,7 @@ impl<'a> Map<'a> {
         &mut self,
         trail: &[Id],
         known: &Known,
-        roads: &crate::network::Stations,
+        roads: &Stations,
         [source, aim]: [DVec2; 2],
         gait: &Gait,
         others: &[DVec2],

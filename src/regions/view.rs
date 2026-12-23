@@ -416,7 +416,7 @@ impl Live {
             Ok(false) => return,
             Err(e) => self.error = Some(e),
         }
-        while !self.preparing() || self.seeking() {
+        while self.idle() && !self.hearing() {
             let Some(action) = self.after_hearing.pop_front() else {
                 return;
             };
@@ -1005,8 +1005,6 @@ impl Live {
         }
         if self.hearing() {
             match action {
-                // The clock stands until the rule is through.
-                Action::Step { .. } => return Ok(()),
                 Action::PreviewSite { .. } | Action::PreviewSend { .. } => {}
                 Action::ClearMotion {} => self.after_hearing.clear(),
                 action => {

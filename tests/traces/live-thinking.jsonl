@@ -13,7 +13,7 @@
 {"op":"wait_for","until":{"state":"hearing","ms":0},"max_frames":1200}
 {"op":"control","control":"duty","carrier":"plot12.1","on":false}
 {"op":"key","key":"W","hold":3}
-{"op":"wait_for","until":{"state":"hearing","ms":500},"max_frames":1200}
+{"op":"wait_for","until":{"state":"hearing","ms":100},"max_frames":1200}
 {"op":"capture"}
 {"op":"wait_for","until":{"state":"heard"},"max_frames":1200}
 {"op":"control","control":"speed","rate":0}

@@ -915,10 +915,11 @@ pub(in crate::regions) fn hear(
     people: &crate::people::People,
     sim: &mut Simulation,
     store: &Store,
-    nav: &Navigation,
+    nav: &std::sync::Arc<Navigation>,
     header: &Header,
     revision: i64,
 ) -> Result<Heard, String> {
+    super::Closed::keep(&mut sim.closed, nav, revision);
     let stage = Stage {
         nav,
         header,

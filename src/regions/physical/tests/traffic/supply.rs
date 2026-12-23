@@ -1897,6 +1897,44 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     assert!(metres(&mut s).is_some());
 }
 
+/// What a rule was told once of a shut gate it is told again, and no longer
+/// once the gate is open.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_finds_a_way_again_once_a_gate_opens() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    bread_without(&mut s, [5]);
+    // A gate is the only way onto a tongue of land in a bend of the river.
+    let points = [[107, -80], [107, -74], [107, -58]];
+    s.execute(action(json!({"op":"wall","id":"wall1","kit":"palisade",
+        "points":points,"openings":[[107,-70]]})))
+        .unwrap();
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(
+        "return { version = 1, every = 60, tick = function(event, ask, order)
+            local asked, lost = 0, 0
+            for _, one in ask.people() do
+                if asked < 5 then
+                    asked += 1
+                    if ask.way(one.id, 98, -68).refusal then lost += 1 end
+                end
+            end
+            order.reorder(0, lost + 1)
+        end }",
+    ));
+    for (act, lost) in [("close", 5), ("open", 0), ("close", 5)] {
+        let act = json!({"op":"gate_closure","id":"wall1-gate1","action":act});
+        s.execute(action(act)).unwrap();
+        assert_eq!(on_foot(&mut s, 5, [98., -68.]).is_none(), lost > 0);
+        s.execute(Action::Step { ticks: 120 }).unwrap();
+        let orders = s.cache.orders().rev().filter(|o| o.by.is_some()).take(2);
+        for told in orders {
+            let units = lost + 1;
+            assert_eq!(told.order, &Action::Reorder { request: 0, units });
+        }
+    }
+}
+
 #[test]
 fn a_carrier_taken_off_at_any_point_of_a_trip_brings_back_only_what_they_hold() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});

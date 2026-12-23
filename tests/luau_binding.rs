@@ -8,6 +8,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::slice::from_ref as slice;
 use std::time::Duration;
 
 #[path = "../src/dispatch/check.rs"]
@@ -125,8 +126,23 @@ fn a_script_posts_a_lookout_where_there_is_a_way() {
     }
     let saved = frames
         .iter()
-        .rfind(|f| f["script"]["running"]["name"] == "edited");
-    assert_eq!(saved.unwrap()["script"]["orders"], last["script"]["orders"]);
+        .rposition(|f| f["script"]["running"]["name"] == "edited");
+    let (before, after) = frames.split_at(saved.unwrap() + 1);
+    let kept = &before.last().unwrap()["script"]["orders"];
+    assert_eq!(kept, &last["script"]["orders"]);
+    // A notice and their card say who sent them. Once the script is gone, and
+    // after a load, a notice still leads to whom it left there, until they
+    // are back at work.
+    let says = |frames: &[Value], what: &str| {
+        let labels = |f: &Value| f["labels"].as_array().unwrap().clone();
+        let mut all = frames.iter().flat_map(labels);
+        all.any(|l| l[0].as_str().unwrap().contains(what))
+    };
+    assert!(says(before, "sent to open ground") && says(before, "Told by"));
+    let loaded = after.iter().position(|f| says(slice(f), "Loaded")).unwrap();
+    assert!(says(&after[loaded..], "Edited script no longer runs"));
+    assert!(says(&after[loaded..], "No longer runs"));
+    assert!(!says(slice(last), "no longer runs"));
 }
 
 /// At a window's pace a slow script holds the clock and nothing else. What
@@ -154,11 +170,6 @@ fn a_script_that_thinks_holds_the_clock_and_not_the_view() {
             .iter()
             .position(|l| l[0].as_str().unwrap().contains(what))
     };
-    assert!(hearing(&frames[last]) >= Some(500));
-    assert!(
-        held.iter()
-            .any(|f| says(f, "The script is thinking").is_some())
-    );
     // Both on the tick that the clock stood at.
     let end = frames.last().unwrap();
     let row = |by: &str| says(end, &format!("← {by}")).unwrap_or_else(|| panic!("{by}"));

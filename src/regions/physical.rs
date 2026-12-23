@@ -303,6 +303,8 @@ pub(super) struct Simulation {
     ground: Option<Option<Arc<crate::terrain::Field>>>,
     /// Where people can stand, as far as anyone has asked.
     tracts: Option<ground::Tracts>,
+    /// Where there is no way in the published layout, as far as a rule asked.
+    closed: Option<forecast::Closed>,
     /// What the published layout's regions paint.
     pub(super) laid: Arc<Laid>,
 }
@@ -317,6 +319,7 @@ impl Simulation {
             stats: Stats::default(),
             ground: None,
             tracts: None,
+            closed: None,
             laid: Arc::new(Laid {
                 roads: header.roads.clone(),
                 ..Laid::default()

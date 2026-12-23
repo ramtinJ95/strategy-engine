@@ -26,6 +26,11 @@
 {"op":"pointer","at":[20,300],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"control","control":"select_carrier","id":"plot4.3"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"select","id":null}
+{"op":"settle"}
 {"op":"key","key":"F4"}
 {"op":"key","key":"F7"}
 {"op":"settle"}
@@ -78,5 +83,14 @@
 {"op":"control","control":"save","slot":"slot1"}
 {"op":"settle"}
 {"op":"control","control":"load","slot":"slot1"}
+{"op":"settle"}
+{"op":"advance","frames":28}
+{"op":"capture"}
+{"op":"click","label":"Carrier Fenna"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Back to work"}
+{"op":"settle"}
+{"op":"control","control":"select","id":null}
 {"op":"settle"}
 {"op":"capture"}
