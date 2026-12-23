@@ -2589,7 +2589,7 @@ fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
 
 #[test]
 fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
-    use crate::traffic::Batch;
+    use crate::{people::At, traffic::Batch};
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
@@ -2614,19 +2614,23 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     assert_eq!(person.work.as_deref(), Some("plot2"));
     assert_ne!(person.home, person.work);
     let duty = |on| json!({"op":"duty","resident":id,"on":on});
-    // Until they set out they are at home, however often they are called.
-    let at_home = crate::people::At::Site(person.home.clone().unwrap());
-    assert_eq!(person.at, at_home);
+    // Until they set out they are at home. Called off and back there, they
+    // have the way to work before them all the same.
+    assert_eq!(person.at, At::Site(person.home.clone().unwrap()));
     run(&mut s, duty(false));
     run(&mut s, duty(true));
-    assert_eq!(s.cache.person(&id).unwrap().at, at_home);
+    let At::Ground(at) = s.cache.person(&id).unwrap().at else {
+        panic!("they step out to stand by their house")
+    };
+    let house = s.navigation().unwrap().paths[person.home.as_ref().unwrap()].center;
+    assert!(house.distance(at.into()) < 6., "{at:?} is not by {house}");
     // Taken off half way they stay out there, in sight.
     step_until(&mut s, |t| t.agents[seat].at().is_some());
     run(&mut s, json!({"op":"step","ticks":120}));
     run(&mut s, duty(false));
     step_until(&mut s, |t| stands(t, seat));
     let at = s.cache.person(&id).unwrap().at;
-    assert!(matches!(at, crate::people::At::Ground(_)), "{at:?}");
+    assert!(matches!(at, At::Ground(_)), "{at:?}");
     run(&mut s, duty(true));
     step_until(&mut s, |t| {
         t.supply.as_ref().unwrap().production[0].batch.is_some()
