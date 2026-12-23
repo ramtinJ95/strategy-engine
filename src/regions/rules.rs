@@ -30,7 +30,9 @@ impl Cache {
                 let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
                     unreachable!("an order does not end a delivery")
                 };
-                if let Some((orders, by)) = self.slot.hear(t, &news, n == 0)? {
+                let nav = self.worker.navigation()?;
+                let stands = |id: &str| nav.stands(id);
+                if let Some((orders, by)) = self.slot.hear(t, &news, n == 0, &stands)? {
                     self.take(orders, by);
                 }
             }
@@ -62,6 +64,7 @@ impl Cache {
                 o.order,
                 Action::Restock { .. }
                     | Action::Reorder { .. }
+                    | Action::SetNeed { .. }
                     | Action::Convoy { .. }
                     | Action::Duty { .. }
                     | Action::Send { .. }

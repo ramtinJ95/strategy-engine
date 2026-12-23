@@ -809,7 +809,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
             4 => assert_eq!((board.production[1].finished, cargo.carried), (1, 2)),
             5 => {
                 assert_eq!(t.status, TrafficStatus::Shortage);
-                assert_eq!(board.bins(2).1.units, 2);
+                assert_eq!(board.requests[2].delivered, 2);
             }
             6 => {
                 // Only the refuelled bakery can be keeping this region loaded.
@@ -834,13 +834,14 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
                 assert!(frame.view.stats.dynamic_upload_bytes > 0);
             }
             9 => {
-                let store = board.bins(2).1;
+                let bread = &board.requests[2];
                 assert_eq!(
-                    (store.site.as_str(), store.good.as_str(), store.units),
-                    ("plot1", "bread", 4)
+                    (bread.demand.to.as_str(), bread.demand.good.as_str()),
+                    ("plot1", "bread")
                 );
-                assert_eq!(t.status, TrafficStatus::Complete);
-                assert!(s.pins.is_empty() && !frame.view.playing);
+                assert_eq!((t.status, bread.delivered), (TrafficStatus::Complete, 4));
+                // The work is done, and a house still eats.
+                assert!(s.pins.is_empty() && frame.view.playing);
             }
             _ => unreachable!(),
         }
@@ -908,7 +909,7 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
         }
         shot += 1;
         assert!(s.covered && s.ready && s.pins.iter().all(|k| s.resident.contains(k)));
-        let store = board.bins(2).1;
+        let bread = &board.requests[2];
         match shot {
             1 => {
                 assert!(!away && f.view.playing && !s.pins.is_empty());
@@ -916,16 +917,19 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
                 assert!(f.view.roads.unwrap().gates.values().any(|closed| !closed));
             }
             2 => assert!(away && s.evicted > 0 && t.status == Running),
-            3 => assert_eq!((away, t.status, store.units), (true, Shortage, 2)),
+            3 => assert_eq!((away, t.status, bread.delivered), (true, Shortage, 2)),
             4 => {
                 assert!(away && bakery_pinned && bread_crossed);
                 assert_eq!(
-                    (store.site.as_str(), store.good.as_str()),
+                    (bread.demand.to.as_str(), bread.demand.good.as_str()),
                     ("plot1", "bread")
                 );
-                assert_eq!((t.status, store.units), (Complete, 4));
+                assert_eq!((t.status, bread.delivered), (Complete, 4));
             }
-            5 => assert_eq!((s.requested, t.status, store.units), (launch, Complete, 4)),
+            5 => assert_eq!(
+                (s.requested, t.status, bread.delivered),
+                (launch, Complete, 4)
+            ),
             _ => unreachable!(),
         }
     }
@@ -1470,11 +1474,11 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
                 assert!(picked["following"] == true && off() < 0.5, "{}", off());
             }
             4 => assert!(picked["following"] == false && off() > 1., "{}", off()),
-            // The bread is home, as at any other speed.
+            // The bread came to the store and on to the house, as at any
+            // other speed.
             5 => {
-                let supply = t.supply.as_ref().unwrap();
-                let bread = |b: &&crate::traffic::Stock| b.site == "plot1" && b.good == "bread";
-                assert_eq!(supply.stock.iter().find(bread).unwrap().units, 2);
+                let requests = &t.supply.as_ref().unwrap().requests;
+                assert_eq!((requests[2].delivered, requests[3].delivered), (2, 2));
                 assert!(f.view.speed == 4 && says("At Store · Nothing left to carry"));
             }
             // Taken off on the way, they bring back what they carry.
@@ -1704,7 +1708,7 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
             // The bakery is a house now; the house made a bakery bakes.
             14 => {
                 let board = f.traffic.unwrap().supply.as_ref().unwrap();
-                assert_eq!(board.production[1].process.site, "plot4");
+                assert_eq!(board.production[1].process.site, "plot5");
             }
             15 => {
                 let reason = |(s, _): &(String, _)| s.starts_with("No bakery here");
@@ -1842,7 +1846,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
             6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             7 => {
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
-                assert_eq!(t.supply.as_ref().unwrap().bins(2).1.units, 4);
+                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
             }
             _ => unreachable!(),
         }
@@ -1988,7 +1992,7 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
             6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             7 => {
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
-                assert_eq!(t.supply.as_ref().unwrap().bins(2).1.units, 4);
+                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
             }
             _ => unreachable!(),
         }
@@ -2139,7 +2143,7 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
             7 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             8 => {
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
-                assert_eq!(t.supply.as_ref().unwrap().bins(2).1.units, 4);
+                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
             }
             _ => unreachable!(),
         }

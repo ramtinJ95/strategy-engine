@@ -4,8 +4,10 @@ mod barriers;
 mod carriers;
 mod hud;
 pub(super) use hud::waiting;
+pub(super) use needs::Unmet;
 mod land;
 mod map;
+pub(super) mod needs;
 mod pins;
 mod placement;
 mod preview;
@@ -57,21 +59,28 @@ const BREAD: [(&str, &[Archetype]); 3] = [
     ("bakery", &[Archetype::Bakery]),
 ];
 
-// Bind only site identities. The resident street supplies the crews, goods,
-// batch timings and fuel shortfall; the package supplies every physical leg.
-fn bread_delivery(store: &str, mill: &str, bakery: &str) -> Result<Action, String> {
-    let source = include_str!("../../scenes/production.jsonl");
-    let Action::Supply { mut plan } =
-        serde_json::from_str(source.lines().last().expect("production scene"))
-            .map_err(|e| format!("production plan: {e}"))?
-    else {
-        return Err("production scene must end with a supply plan".into());
-    };
+// Bind only site identities. The plan's file supplies the crews, goods, batch
+// timings, fuel shortfall and what the house uses up; the package supplies
+// every physical leg. Without a house nothing goes to one.
+fn bread_delivery(
+    store: &str,
+    mill: &str,
+    bakery: &str,
+    house: Option<&str>,
+) -> Result<Action, String> {
+    let mut plan: SupplyPlan = serde_json::from_str(include_str!("../../scenes/valley-bread.json"))
+        .map_err(|e| format!("bread plan: {e}"))?;
+    if house.is_none() {
+        plan.stock.retain(|s| s.site != "house");
+        plan.requests.retain(|r| r.to != "house");
+        plan.needs.retain(|n| n.site != "house");
+    }
     let bind = |site: &mut String| -> Result<(), String> {
         *site = match site.as_str() {
             "store" => store,
             "mill" => mill,
             "bakery" => bakery,
+            "house" if let Some(house) = house => house,
             _ => return Err(format!("unknown production site: {site}")),
         }
         .into();
@@ -89,6 +98,9 @@ fn bread_delivery(store: &str, mill: &str, bakery: &str) -> Result<Action, Strin
     }
     for job in &mut plan.production {
         bind(&mut job.site)?;
+    }
+    for need in &mut plan.needs {
+        bind(&mut need.site)?;
     }
     Ok(Action::Supply { plan })
 }
@@ -276,6 +288,21 @@ impl Stage for Survey {
             self.stop_sending();
         }
         self.live.execute(Action::Duty { resident, on })
+    }
+    fn set_need(
+        &mut self,
+        site: String,
+        good: String,
+        schedule: Option<crate::traffic::Schedule>,
+    ) -> Result<(), String> {
+        self.live.execute(Action::SetNeed {
+            site,
+            good,
+            schedule,
+        })
+    }
+    fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
+        self.live.execute(Action::Reorder { request, units })
     }
     fn send(&mut self, resident: PersonId, to: crate::traffic::walk::Place) -> Result<(), String> {
         self.live.after_preview(Action::Send { resident, to })?;
@@ -553,7 +580,9 @@ impl Survey {
             }
         }
         let [store, mill, bakery] = stops.map(|i| self.entrances[i].as_str());
-        bread_delivery(store, mill, bakery)
+        let mut homes = self.entrances.iter();
+        let house = homes.find(|id| self.live.role(id) == Some(Archetype::House));
+        bread_delivery(store, mill, bakery, house.map(String::as_str))
     }
 
     pub fn interface_hidden(&self) -> bool {
@@ -843,12 +872,18 @@ impl Survey {
                     .position(|e| e == id)
                     .map_or("Building", |n| names[n].as_str())
             });
+            if let Some(why) = self.shortfall() {
+                ui.colored_label(GOLD, why);
+            }
+            if let Some(why) = self.time_runs_on() {
+                ui.colored_label(MUTED, why);
+            }
             ui.separator();
             if self.hud.ask(
                 ui,
                 hud::Ask::Clear,
                 "Clear…",
-                "Ends delivery and discards stock",
+                "Discards stock, needs and counts",
                 "End delivery",
             ) {
                 self.playback.pause();
@@ -899,6 +934,7 @@ impl Survey {
                         units: 2,
                     }],
                     production: vec![],
+                    needs: vec![],
                 };
                 self.live.error = self.live.execute(Action::Supply { plan }).err();
                 ui.ctx().request_repaint();
@@ -907,7 +943,9 @@ impl Survey {
                 let bread = self.bread();
                 let make = ui
                     .add_enabled(bread.is_ok(), egui::Button::new("Make bread"))
-                    .on_hover_text("Six carriers · Grain to mill, flour to bakery, bread to store");
+                    .on_hover_text(
+                        "Six carriers · Grain to mill, flour to bakery, bread to store and a house",
+                    );
                 match bread {
                     Ok(action) if make.clicked() => {
                         self.live.error = self.live.execute(action).err();

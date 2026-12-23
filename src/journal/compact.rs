@@ -7,6 +7,7 @@ use crate::{
 };
 
 const COMPACT: u32 = 2;
+pub(super) const NEEDS: &str = "checkpoint does not support needs";
 // Leave room for the longest worker finish time, which also dominates
 // preparation, release spacing and the maximum station duration.
 pub(super) const LAST_TICK: u64 = u64::MAX - u32::MAX as u64 * u16::MAX as u64;
@@ -75,7 +76,10 @@ impl History {
     pub(super) fn start(&mut self, t: &Traffic, plan: &str) {
         self.folds = Folds::new(t);
         self.retired = false;
-        self.unsupported = (self.layout != plan).then_some("journal plan mismatch");
+        let needs = t.supply.as_ref().is_some_and(|b| !b.needs.is_empty());
+        self.unsupported = (self.layout != plan)
+            .then_some("journal plan mismatch")
+            .or(needs.then_some(NEEDS));
     }
 
     pub(super) fn restore(

@@ -130,6 +130,15 @@ pub enum Control {
     Follow { carrier: Option<PersonId> },
     /// Take a carrier off the job, wherever they are, or put them back.
     Duty { carrier: PersonId, on: bool },
+    /// Let a building use up a good on a schedule from now on, or no longer
+    /// with null.
+    SetNeed {
+        site: String,
+        good: String,
+        schedule: Option<crate::traffic::Schedule>,
+    },
+    /// Add units to a request of the delivery, by its place in the plan.
+    Reorder { request: usize, units: u32 },
     /// Send a carrier who is off the job to a building or a point of the
     /// ground, on a road or off it.
     Send {
@@ -279,6 +288,17 @@ pub(super) trait Stage {
     fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
         Err("taking a carrier off the job requires the live valley".into())
     }
+    fn set_need(
+        &mut self,
+        _site: String,
+        _good: String,
+        _schedule: Option<crate::traffic::Schedule>,
+    ) -> Result<(), String> {
+        Err("setting what a building uses up requires the live valley".into())
+    }
+    fn reorder(&mut self, _request: usize, _units: u32) -> Result<(), String> {
+        Err("adding to a request requires the live valley".into())
+    }
     fn send(&mut self, _carrier: PersonId, _to: crate::traffic::walk::Place) -> Result<(), String> {
         Err("taking a carrier off the job requires the live valley".into())
     }
@@ -396,6 +416,12 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::SelectCarrier { id } => stage.select_carrier(id)?,
         Control::Follow { carrier } => stage.follow(carrier)?,
         Control::Duty { carrier, on } => stage.duty(carrier, on)?,
+        Control::SetNeed {
+            site,
+            good,
+            schedule,
+        } => stage.set_need(site, good, schedule)?,
+        Control::Reorder { request, units } => stage.reorder(request, units)?,
         Control::Send { carrier, to } => stage.send(carrier, to)?,
         Control::AimSend { carrier, to } => stage.aim_send(carrier, to)?,
         // The viewer owns the sound, whatever scene it shows.

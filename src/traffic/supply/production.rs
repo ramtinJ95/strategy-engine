@@ -1,6 +1,6 @@
 //! Finite production jobs, independent of the carrier roster. Change the
 //! ledger only at tick boundaries, never as a side effect of reading it.
-use super::{Candidate, Stock, SupplyMap, bin};
+use super::{Candidate, Stock, SupplyMap, Use, bin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -109,7 +109,7 @@ impl Station {
 }
 
 impl Candidate {
-    pub(super) fn produce(&mut self, tick: u64, stations: &[Station]) {
+    pub(super) fn produce(&mut self, tick: u64, stations: &[Station], needs: &[Use]) {
         // Publish all completions before any machine claims a new batch:
         // same-tick transfer never depends on which producer was listed first.
         for (station, (finished, due)) in stations.iter().zip(&mut self.batches) {
@@ -122,6 +122,7 @@ impl Candidate {
                 *due = None;
             }
         }
+        self.use_up(tick, needs);
         for (station, (finished, due)) in stations.iter().zip(&mut self.batches) {
             if *finished == station.process.batches {
                 continue;

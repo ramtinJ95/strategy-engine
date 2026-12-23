@@ -1374,6 +1374,9 @@ fn keeps_use(trial: &Trial, id: &str) -> Result<(), String> {
     if t.site_in_use(id) {
         return Err(format!("{id} is occupied by a delivery or production job"));
     }
+    if let Some(good) = t.held_by_need(id) {
+        return Err(format!("{id} still uses up {good}"));
+    }
     if t.references_site(id) {
         return Err(format!("{id} is still part of the current trial"));
     }
