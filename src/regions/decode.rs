@@ -249,6 +249,15 @@ enum Operation {
         #[serde(deserialize_with = "crate::environment::read_minute")]
         minute: u16,
     },
+    SetDayLength {
+        #[serde(default, deserialize_with = "crate::environment::read_day")]
+        minutes: Option<u16>,
+    },
+    Hold {
+        quantity: crate::Quantity,
+        #[serde(default, deserialize_with = "crate::environment::read_share")]
+        value: Option<u16>,
+    },
     ApplyScript {
         script: crate::Script,
     },
@@ -407,6 +416,8 @@ impl<'de> Deserialize<'de> for Action {
             Operation::ClearMotion {} => Self::ClearMotion {},
             Operation::Terrain { relief, hydrology } => Self::Terrain { relief, hydrology },
             Operation::SetTime { minute } => Self::SetTime { minute },
+            Operation::SetDayLength { minutes } => Self::SetDayLength { minutes },
+            Operation::Hold { quantity, value } => Self::Hold { quantity, value },
             Operation::ApplyScript { script } => Self::ApplyScript { script },
             Operation::SaveSlot { slot } => Self::SaveSlot { slot },
             Operation::LoadSlot { slot } => Self::LoadSlot { slot },

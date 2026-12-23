@@ -344,7 +344,27 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     let cancel = r#"{"op":"control","control":"cancel_wait"}"#;
     for line in [
         r#"{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":800}"#,
-        r#"{"op":"control","control":"save","slot":"slot1"}"#,
+        r#"{"op":"control","control":"hold","quantity":"mist","value":150}"#,
+    ] {
+        driver.frame(act(line)).unwrap();
+    }
+    // The save has no place for a script, and keeps the clock without one.
+    let save = r#"{"op":"control","control":"save","slot":"slot1"}"#;
+    let built_in = r#"{"op":"control","control":"apply_script","script":"built_in"}"#;
+    if let crate::viewer::Mode::Survey(s) = &mut driver.viewer.mode {
+        let script = crate::dispatch::Draft::shipped("one_carrier");
+        s.live.cache.apply_rule(script);
+    }
+    assert!(driver.frame(act(save)).is_err());
+    driver.frame(act(built_in)).unwrap();
+    driver.frame(act(save)).unwrap();
+    let clock = |driver: &Driver| driver.viewer.mode.shown().environment();
+    let saved = clock(&driver);
+    assert!(saved.progresses());
+    for line in [
+        r#"{"op":"control","control":"set_time","minute":1320}"#,
+        r#"{"op":"control","control":"set_day_length","minutes":null}"#,
+        r#"{"op":"control","control":"hold","quantity":"mist","value":null}"#,
         turn,
         r#"{"op":"settle"}"#,
         r#"{"op":"key","key":"F4"}"#,
@@ -360,11 +380,16 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     // Accepting it is the last thing the valley does.
     driver.frame(act(load)).unwrap();
     let held = state(&mut driver);
+    let night = clock(&driver);
     assert_eq!(held.1, 1);
     for line in [
         turn,
         r#"{"op":"control","control":"break","id":"watch-gate1","part":"leaf_a"}"#,
         r#"{"op":"control","control":"save","slot":"slot2"}"#,
+        r#"{"op":"control","control":"set_time","minute":600}"#,
+        r#"{"op":"control","control":"set_day_length","minutes":60}"#,
+        r#"{"op":"control","control":"hold","quantity":"haze","value":300}"#,
+        built_in,
         r#"{"op":"stage_valley","rainfall_mm_day":10}"#,
         r#"{"op":"click","label":"Preview valley"}"#,
         r#"{"op":"scene","scene":"terrace"}"#,
@@ -375,6 +400,7 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     driver.frame(act(r#"{"op":"advance","frames":3}"#)).unwrap();
     assert!(driver.viewer.gate().is_err(), "loaded too soon to tell");
     assert_eq!(state(&mut driver), held);
+    assert_eq!(clock(&driver), night);
 
     // Cancelled, the valley goes on from there and takes edits again.
     driver.frame(act(cancel)).unwrap();
@@ -393,6 +419,7 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     assert!(!f.view.playing && f.view.editor_error.is_none());
     let landed = state(&mut driver);
     assert!(landed.0 < held.0 && landed.1 == 0, "{landed:?}");
+    assert_eq!(clock(&driver), saved);
 }
 
 #[test]
@@ -452,6 +479,7 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let mut shots = Vec::new();
     let mut focused = std::collections::HashMap::new();
+    let mut environment = None;
     for line in include_str!("../../../tests/traces/live-controls.jsonl").lines() {
         let action = serde_json::from_str(line).unwrap();
         let focus = match &action {
@@ -467,6 +495,7 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
             continue;
         }
         let tick = f.traffic.map(|t| t.tick);
+        environment = Some(serde_json::to_value(&f.view.environment).unwrap());
         let view = (
             f.view.scene,
             f.view.minute,
@@ -490,6 +519,12 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
         let pixels = still(&mut driver);
         shots.push((view, tick, pixels));
     }
+    // The clock ran on with the delivery and took all but the mist along.
+    let (view, tick, _) = shots.pop().unwrap();
+    assert!(view.1 > 1000 && tick > shots.last().unwrap().1, "{view:?}");
+    let now = &environment.unwrap()["quantities"];
+    assert_eq!(now["mist"], serde_json::json!({"value":150,"held":true}));
+    assert!(now["sun"]["value"].as_u64().unwrap() < 80 && now["sun"]["held"] == false);
     let lifted = Some("plot3".to_owned());
     let views: Vec<_> = shots.iter().map(|(view, ..)| view.clone()).collect();
     assert_eq!(
@@ -923,6 +958,9 @@ fn check_scene(
         unreachable!()
     };
     poses.seconds = s.surface_seconds();
+    // The valley's clock runs; the resident copy stands at the same moment.
+    let now = s.live.cache.environment.sample();
+    (poses.light, poses.exposure, poses.air) = (now.light, now.exposure, now.air);
     let actual = v
         .renderer
         .png_base64(&v.surface.as_ref().unwrap().0.output)
@@ -1870,8 +1908,9 @@ fn daylight_sets_the_clock_of_a_package_without_navigation() {
     // Opening the panel alone does not redraw the held scene.
     assert_eq!((f.view.minute, f.view.stats.draw_calls), (720, 0));
     let f = driver
-        .frame(Action::Click {
-            label: "10:00".into(),
+        .frame(Action::Set {
+            label: "Time".into(),
+            value: 600.,
         })
         .unwrap();
     assert!(f.view.editor_error.is_none());

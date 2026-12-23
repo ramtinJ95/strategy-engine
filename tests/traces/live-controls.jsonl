@@ -4,7 +4,8 @@
 {"op":"click","label":"Details"}
 {"op":"key","key":"L"}
 {"op":"key","key":"F6"}
-{"op":"click","label":"Dusk"}
+{"op":"control","control":"set_day_length","minutes":null}
+{"op":"set","label":"Time","value":1020}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"View  F8"}
@@ -16,7 +17,7 @@
 {"op":"advance","frames":20}
 {"op":"key","key":"L"}
 {"op":"key","key":"F6"}
-{"op":"click","label":"Night"}
+{"op":"set","label":"Time","value":1320}
 {"op":"capture"}
 {"op":"click","label":"Scenes  F9"}
 {"op":"click","label":"Live valley"}
@@ -24,4 +25,11 @@
 {"op":"key","key":"L"}
 {"op":"capture"}
 {"op":"control","control":"set_time","minute":720}
+{"op":"capture"}
+{"op":"control","control":"set_day_length","minutes":4}
+{"op":"key","key":"F6"}
+{"op":"set","label":"Mist","value":150}
+{"op":"control","control":"set_time","minute":1000}
+{"op":"advance","frames":40}
+{"op":"settle"}
 {"op":"capture"}

@@ -7,10 +7,13 @@ use super::{
     controls::{self, Stage},
     egui,
 };
-use crate::viewer::{
-    hud::{self, ACCENT, CANCEL, CLOCK, HOME, INTERFACE, MARGIN, SCENES, VIEW},
-    recording::Recorder,
-    scenes::{BuiltinScene, Scenes},
+use crate::{
+    environment::hour,
+    viewer::{
+        hud::{self, ACCENT, CANCEL, CLOCK, HOME, INTERFACE, MARGIN, SCENES, VIEW},
+        recording::Recorder,
+        scenes::{BuiltinScene, Scenes},
+    },
 };
 
 use controls::{Control, Drawer};
@@ -56,6 +59,8 @@ pub(super) struct Hud {
     pub(super) panels: Vec<Rect>,
     /// Index into [`CARD`] of the selection card's corner.
     pub(super) card: usize,
+    /// Where the selection card was last drawn.
+    pub(super) selection: Option<Rect>,
     /// The names and dots on the map, as last painted.
     pub(super) marks: Vec<super::map::Mark>,
     /// Middle and side of the land the map shows once the player moved it.
@@ -78,6 +83,13 @@ pub(super) const CARD: [egui::Align2; 4] = [
     egui::Align2::LEFT_TOP,
     egui::Align2::RIGHT_BOTTOM,
     egui::Align2::RIGHT_TOP,
+];
+
+/// Spots of the time and air panel, in order of preference.
+const CLOCK_SPOTS: [egui::Align2; 3] = [
+    egui::Align2::CENTER_TOP,
+    egui::Align2::RIGHT_TOP,
+    egui::Align2::LEFT_TOP,
 ];
 
 /// Notice spots, in order of preference.
@@ -243,14 +255,14 @@ fn strip(panel: egui::Panel, ui: &mut Ui, height: f32, draw: impl FnOnce(&mut Ui
 
 fn clock(minute: u16) -> String {
     let light = match minute {
-        360..480 => "Dawn",
-        480..720 => "Morning",
-        720..780 => "Noon",
-        780..1020 => "Afternoon",
-        1020..1200 => "Dusk",
+        330..480 => "Dawn",
+        480..690 => "Morning",
+        690..750 => "Noon",
+        750..960 => "Afternoon",
+        960..1110 => "Dusk",
         _ => "Night",
     };
-    format!("{:02}:{:02} · {light}", minute / 60, minute % 60)
+    format!("{} · {light}", hour(minute))
 }
 
 impl Survey {
@@ -355,13 +367,28 @@ impl Survey {
             ui.scope_builder(egui::UiBuilder::new().max_rect(stock), |ui| self.stock(ui));
             let center = Rect::from_center_size(r.center(), egui::vec2(392., r.height()));
             ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
-                let label = CLOCK.label(&clock(self.environment().minute()));
+                let now = self.environment();
+                let mut label = egui::text::LayoutJob::default();
+                let line =
+                    |size, color| egui::TextFormat::simple(egui::FontId::proportional(size), color);
+                let text = ui.visuals().text_color();
+                let hour = CLOCK.label(&clock(now.minute()));
+                label.append(&hour, 0., line(hud::BODY, text));
+                // What a player set aside from the running clock, so a dark
+                // noon explains itself with the panel closed.
+                let aside = now.aside(self.advances());
+                if let Some(aside) = &aside {
+                    label.append(&format!("\n{aside}"), 0., line(hud::SMALL, ACCENT));
+                }
+                label.halign = egui::Align::Center;
+                let height = if aside.is_some() { 44. } else { 34. };
+                let button = egui::Button::new(label);
                 if ui
                     .add_sized(
-                        [152., 34.],
-                        egui::Button::new(label).selected(self.hud.drawer == Some(Drawer::Clock)),
+                        [152., height],
+                        button.selected(self.hud.drawer == Some(Drawer::Clock)),
                     )
-                    .on_hover_text(CLOCK.label("Set time of day"))
+                    .on_hover_text(CLOCK.label("Time, light and air"))
                     .clicked()
                 {
                     self.toggle(Drawer::Clock);
@@ -452,13 +479,20 @@ impl Survey {
         }
         let mut switch = None;
         if let Some(drawer) = self.hud.drawer {
-            let (at, pivot) = match drawer {
-                Drawer::Clock => (rect.center_top(), egui::Align2::CENTER_TOP),
-                Drawer::Map => (rect.right_top(), egui::Align2::RIGHT_TOP),
-                _ => (rect.right_bottom(), egui::Align2::RIGHT_BOTTOM),
+            use egui::Align2;
+            let spots: &[Align2] = match drawer {
+                Drawer::Clock => &CLOCK_SPOTS,
+                Drawer::Map => &[Align2::RIGHT_TOP],
+                _ => &[Align2::RIGHT_BOTTOM],
             };
+            let mut avoid = self.hud.panels.clone();
+            avoid.extend(self.hud.selection);
+            let place = |size| spots[clear_spot(rect, size, spots, 0, &avoid)];
+            let last = ui.ctx().memory(|m| m.area_rect(popup_id(drawer)));
+            let pivot = place(last.map_or(egui::Vec2::ZERO, |r| r.size()));
             let width = match drawer {
                 Drawer::Map => super::map::width(rect.width()),
+                Drawer::Clock => 370.,
                 // The longest line of a script that comes with the game.
                 Drawer::Script => 470.,
                 _ => 288.,
@@ -466,13 +500,13 @@ impl Survey {
             let panel = popup(
                 ui,
                 drawer,
-                at,
+                pivot.pos_in_rect(&rect),
                 pivot,
                 width,
                 rect.height(),
                 |ui| match drawer {
                     Drawer::Clock => {
-                        let _refresh = controls::daylight(ui, self);
+                        let _refresh = controls::environment(ui, self);
                     }
                     Drawer::Map => {
                         if let Some(place) = self.map_panel(ui) {
@@ -572,6 +606,9 @@ impl Survey {
                     }
                 },
             );
+            if place(panel.size()) != pivot {
+                ui.ctx().request_discard("drawer opens clear of the card");
+            }
             self.hud.panels.push(panel);
         }
         switch
@@ -609,6 +646,10 @@ pub(in crate::viewer) fn waiting<T>(
     out
 }
 
+fn popup_id(id: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    egui::Id::unique(("live drawer", id))
+}
+
 fn popup(
     ui: &Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -618,7 +659,7 @@ fn popup(
     height: f32,
     draw: impl FnOnce(&mut Ui),
 ) -> Rect {
-    egui::Area::new(egui::Id::unique(("live drawer", id)))
+    egui::Area::new(popup_id(id))
         .fixed_pos(at)
         .pivot(pivot)
         .movable(false)
@@ -644,7 +685,7 @@ fn popup(
 
 #[cfg(test)]
 mod tests {
-    use super::{CARD, Rect, clear_spot, egui};
+    use super::{CARD, CLOCK_SPOTS, Rect, clear_spot, egui};
 
     #[test]
     fn card_moves_only_when_the_selection_is_under_it() {
@@ -660,5 +701,14 @@ mod tests {
         let drawer = Rect::from_min_size(scene.left_top(), egui::vec2(340., 200.));
         let spot = clear_spot(scene, card, &CARD, 0, &[bakery, drawer]);
         assert!(CARD[spot].x() == egui::Align::Max, "{:?}", CARD[spot]);
+        // In the smallest window the time panel goes beside a card.
+        let scene = Rect::from_min_size(egui::pos2(16., 82.), egui::vec2(758., 420.));
+        let panel = egui::vec2(398., 284.);
+        for corner in [egui::Align2::LEFT_BOTTOM, egui::Align2::RIGHT_BOTTOM] {
+            let card = corner.align_size_within_rect(card, scene);
+            let spot = CLOCK_SPOTS[clear_spot(scene, panel, &CLOCK_SPOTS, 0, &[card])];
+            let panel = spot.align_size_within_rect(panel, scene);
+            assert!(!panel.intersects(card), "{spot:?}");
+        }
     }
 }

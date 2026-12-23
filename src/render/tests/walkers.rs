@@ -451,7 +451,7 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     // off screen still draws it: culling uses the vehicle's measured reach.
     let mut s = load_lines(scene);
     s.execute(Command::Step { ticks: 300 }).unwrap();
-    send(&mut s, json!({"op":"set_time","minute":330}));
+    send(&mut s, json!({"op":"hold","quantity":"sun","value":0}));
     let camera = Camera {
         target: [9.49, 8.],
         target_y: s.traffic().unwrap().agents[0].position.unwrap().y as f32,
