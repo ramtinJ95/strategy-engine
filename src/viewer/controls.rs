@@ -137,6 +137,8 @@ pub enum Control {
         good: String,
         schedule: Option<crate::traffic::Schedule>,
     },
+    /// Add units to a request of the delivery, by its place in the plan.
+    Reorder { request: usize, units: u32 },
     /// Send a carrier who is off the job to a building or a point of a road.
     Send {
         carrier: usize,
@@ -288,6 +290,9 @@ pub(super) trait Stage {
     ) -> Result<(), String> {
         Err("setting what a building uses up requires the live valley".into())
     }
+    fn reorder(&mut self, _request: usize, _units: u32) -> Result<(), String> {
+        Err("adding to a request requires the live valley".into())
+    }
     fn send(&mut self, _carrier: usize, _to: crate::traffic::walk::Place) -> Result<(), String> {
         Err("taking a carrier off the job requires the live valley".into())
     }
@@ -403,6 +408,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             good,
             schedule,
         } => stage.set_need(site, good, schedule)?,
+        Control::Reorder { request, units } => stage.reorder(request, units)?,
         Control::Send { carrier, to } => stage.send(carrier, to)?,
         // The viewer owns the sound, whatever scene it shows.
         Control::Sound { .. } | Control::Volume { .. } => {

@@ -299,6 +299,9 @@ impl Stage for Survey {
             schedule,
         })
     }
+    fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
+        self.live.execute(Action::Reorder { request, units })
+    }
     fn send(&mut self, carrier: usize, to: crate::traffic::walk::Place) -> Result<(), String> {
         self.sending = None;
         let resident = carrier;
@@ -870,7 +873,7 @@ impl Survey {
                 ui,
                 hud::Ask::Clear,
                 "Clear…",
-                "Ends delivery and discards stock",
+                "Discards stock, needs and counts",
                 "End delivery",
             ) {
                 self.playback.pause();

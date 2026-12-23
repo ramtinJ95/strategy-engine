@@ -1475,14 +1475,16 @@ puts them back. Then `feed_the_short` orders the next loaf.
   went short the empty pip has a gold ring and the name says what it needs,
   until enough of it is there again.
 - **On the card:** the schedule, with **Less**, **More**, **How often** and
-  **Stop**, and **Use up…** for another good of the delivery.
+  **Stop**, and **Use up…** for another good of the delivery. A short site
+  names the request that feeds it, with **Order +1** to add a unit there.
 - **In the custody list:** each lack with its tick, site and good, the request
   that should have brought it, the request where the goods stood still, and why.
   A delivery keeps the latest 256 and says how many came before them. A site
   can use up several goods, at most 256 needs in a delivery.
 
 As a control: `{"op":"control","control":"set_need","site":"plot4","good":"bread","schedule":{"units":1,"ticks":3600}}`,
-with a null `schedule` to end it. A `--regions --navigation` session takes
+with a null `schedule` to end it, and `{"op":"control","control":"reorder","request":3,"units":1}`
+for **Order +1**. A `--regions --navigation` session takes
 `set_need` with the same fields, and a script `order.set_need(site, good, units, ticks)`,
 where 0 units end it. A supply plan lists its own under `needs`.
 

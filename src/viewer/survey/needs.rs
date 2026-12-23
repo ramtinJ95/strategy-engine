@@ -127,7 +127,8 @@ impl Survey {
         Some(format!("{site} is short of {}{why}", need.good))
     }
 
-    /// Why time runs on when the work does not.
+    /// Why time runs on when the work does not, or would if it were not
+    /// paused.
     pub(super) fn time_runs_on(&self) -> Option<String> {
         use crate::traffic::TrafficStatus;
         let t = self.live.cache.delivery()?;
@@ -137,9 +138,13 @@ impl Survey {
         let mut needs = self.board()?.needs.iter().filter(|n| n.schedule.is_some());
         let first = needs.next()?;
         let site = self.site_name(&first.site);
+        let clock = match self.playback.playing() {
+            true => "Time runs on",
+            false => "Paused",
+        };
         Some(match needs.count() {
-            0 => format!("Time runs on · {site} uses up {}", first.good),
-            n => format!("Time runs on · {site} and {n} more use up goods"),
+            0 => format!("{clock} · {site} uses up {}", first.good),
+            n => format!("{clock} · {site} and {n} more use up goods"),
         })
     }
 
@@ -148,6 +153,7 @@ impl Survey {
         let t = self.live.cache.delivery()?;
         let board = t.supply.as_deref()?;
         let mut chosen = None;
+        let mut order = None;
         let mut set = |good: &str, schedule: Option<Schedule>| {
             chosen = Some(Control::SetNeed {
                 site: id.into(),
@@ -175,14 +181,22 @@ impl Survey {
                 let last = (rows.iter().rev()).find(|m| m.site == id && m.good == *good);
                 if let Some(miss) = last {
                     let why = cause(miss, |id| self.site_name(id));
-                    let order = miss.order.map_or("no order brings it".into(), |i| {
+                    let from = miss.order.map_or("no order brings it".into(), |i| {
                         let d = &board.requests[i].demand;
                         format!("request {i} from {}", self.site_name(&d.from))
                     });
                     ui.colored_label(
                         GOLD,
-                        format!("Short of {good} at tick {} · {order} · {why}", miss.tick),
+                        format!("Short of {good} at tick {} · {from} · {why}", miss.tick),
                     );
+                    if let Some(request) = miss.order
+                        && ui
+                            .button(format!("Order +1 {good}"))
+                            .on_hover_text(format!("Add one unit to {from}"))
+                            .clicked()
+                    {
+                        order = Some(Control::Reorder { request, units: 1 });
+                    }
                 }
             }
             ui.colored_label(MUTED, format!("{count} · next in {next}"));
@@ -251,6 +265,6 @@ impl Survey {
             .response
             .on_hover_text("Let this building use up a good from now on");
         }
-        chosen
+        order.or(chosen)
     }
 }
