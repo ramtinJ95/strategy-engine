@@ -182,8 +182,9 @@ impl Survey {
                 if let Some(miss) = last {
                     let why = cause(miss, |id| self.site_name(id));
                     let from = miss.order.map_or("no order brings it".into(), |i| {
-                        let d = &board.requests[i].demand;
-                        format!("request {i} from {}", self.site_name(&d.from))
+                        let r = &board.requests[i];
+                        let from = self.site_name(&r.demand.from);
+                        format!("request {i} from {from}, {} to come", r.coming())
                     });
                     ui.colored_label(
                         GOLD,
@@ -192,7 +193,7 @@ impl Survey {
                     if let Some(request) = miss.order
                         && ui
                             .button(format!("Order +1 {good}"))
-                            .on_hover_text(format!("Add one unit to {from}"))
+                            .on_hover_text(format!("Add one unit to request {request}"))
                             .clicked()
                     {
                         order = Some(Control::Reorder { request, units: 1 });

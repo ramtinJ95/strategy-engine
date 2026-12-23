@@ -123,7 +123,7 @@ impl Use {
 
 impl Request {
     /// Units ordered and not yet there.
-    fn coming(&self) -> u32 {
+    pub(crate) fn coming(&self) -> u32 {
         self.demand.units - self.delivered
     }
 }

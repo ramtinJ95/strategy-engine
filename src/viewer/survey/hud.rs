@@ -206,7 +206,9 @@ impl Survey {
                 .corner_radius(6)
                 .inner_margin(10)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    // Beside a selection card as tall as the scene.
+                    ui.set_max_width(rect.width() - CARD_WIDTH - 3. * MARGIN - 20.);
+                    ui.horizontal_wrapped(|ui| {
                         ui.colored_label(color, text);
                         if ui.button("Orders").clicked() {
                             self.toggle(Drawer::Scenario);
