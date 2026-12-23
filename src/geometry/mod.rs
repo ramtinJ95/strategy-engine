@@ -13,7 +13,6 @@ pub(crate) mod nature;
 mod probe;
 mod rubble;
 mod store;
-mod support;
 mod watermill;
 use crate::{
     Finish, Landmark, Part, Site,
@@ -29,7 +28,6 @@ pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};
 pub(crate) use rubble::drawn_parts;
 use std::ops::Range;
-pub use support::{SupportGroup, SupportSlot, SupportState};
 
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
 pub(crate) type Paint = [u8; 4];
@@ -260,7 +258,6 @@ impl Rotor {
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub(crate) struct Model {
-    slots: Box<[SupportSlot]>,
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,
     /// In order, each within one section and none within another.

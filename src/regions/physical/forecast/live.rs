@@ -961,7 +961,7 @@ fn prepare_layout(
                 if !plan.broken.is_empty()
                     && matches!(action, Action::MoveSite { .. } | Action::RefitSite(_))
                 {
-                    return Err(format!("{id} is broken and cannot be built anew"));
+                    return Err(crate::regions::built_anew(id));
                 }
                 if let Action::MoveSite {
                     center, door, turn, ..

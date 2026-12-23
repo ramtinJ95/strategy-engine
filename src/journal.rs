@@ -190,6 +190,7 @@ pub(crate) fn effect(cmd: &Command) -> Effect {
         | NativeRoad { .. }
         | Wall { .. }
         | FitOpening { .. }
+        | Break { .. }
         | Site { .. }
         | Remove { .. }
         | Reset {}
@@ -197,7 +198,6 @@ pub(crate) fn effect(cmd: &Command) -> Effect {
         | ClearMotion {} => Effect::Replace,
         // Observations.
         Inspect {}
-        | Support { .. }
         | Route { .. }
         | CandidateRoute { .. }
         | CandidateImpact { .. }

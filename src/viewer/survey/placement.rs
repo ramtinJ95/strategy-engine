@@ -155,8 +155,16 @@ impl Survey {
                 .is_some_and(|t| t.site_in_use(id))
     }
 
+    /// Whether every part of a building stands, so it can be built anew.
+    fn whole(&self, id: &str) -> bool {
+        (self.live.cache.loaded_site(id)).is_none_or(|site| site.broken.is_empty())
+    }
+
     fn begin_move(&mut self, id: String, offset: glam::DVec2) {
-        if self.can_move(&id) {
+        if self.can_move(&id) && !self.whole(&id) {
+            self.live.clear_feedback();
+            self.live.error = Some(crate::regions::built_anew(&id));
+        } else if self.can_move(&id) {
             self.live.clear_feedback();
             self.live.roads.tool = Some(SiteTool::Move {
                 id,
@@ -397,7 +405,7 @@ impl Survey {
         if self.entrances.iter().any(|name| name == id) {
             let enabled = self.can_move(id);
             let connected = !site.disconnected;
-            let whole = site.broken.is_empty();
+            let whole = self.whole(id);
             if let Some(state) = super::barriers::state(site) {
                 ui.colored_label(GOLD, state);
             }
@@ -775,7 +783,9 @@ impl Survey {
                     .is_some_and(|id| self.is_barrier(id) || self.exhibit(id).is_some())
                 {
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                } else if self.hovered.as_ref().is_some_and(|id| self.can_move(id)) {
+                } else if (self.hovered.as_ref())
+                    .is_some_and(|id| self.can_move(id) && self.whole(id))
+                {
                     response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
                 }
                 return;
@@ -903,7 +913,8 @@ impl Survey {
     }
 
     fn rotate_selection(&mut self, rotate: Rotate) {
-        let Some(id) = self.selected.as_ref().filter(|id| self.can_move(id)) else {
+        let movable = |id: &&String| self.can_move(id) && self.whole(id);
+        let Some(id) = self.selected.as_ref().filter(movable) else {
             return;
         };
         let staged = self
