@@ -34,6 +34,10 @@ pub(super) struct Played {
     layout: Vec<Action>,
     start: Action,
     orders: Vec<(u64, Action)>,
+    /// Whether a script ever decided a load. A save has no place for one
+    /// yet, and playing it back on the built-in rule would go another way.
+    #[serde(skip)]
+    pub scripted: bool,
 }
 
 impl Played {
@@ -42,6 +46,7 @@ impl Played {
             layout: layout.to_vec(),
             start,
             orders: Vec::new(),
+            scripted: false,
         }
     }
 
@@ -255,7 +260,13 @@ impl Cache {
                 "This session has written changes into its package; open it again to save".into(),
             );
         }
+        if !self.rule.built_in() {
+            return Err("Saves do not keep a script yet; apply the built-in rule first".into());
+        }
         let delivery = match (&self.prepared, &self.played) {
+            (Some(_), Some(played)) if played.scripted => {
+                return Err("This delivery ran a script, which saves do not keep yet".into());
+            }
             (None, _) => None,
             (Some(p), Some(played)) => Some(Delivery {
                 tick: p.trial.clock().0,

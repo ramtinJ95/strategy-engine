@@ -15,6 +15,8 @@ pub enum Drawer {
     View,
     Overlays,
     Scenario,
+    /// The rule the crews load by, and the editor of its script.
+    Script,
     /// The scenes to switch between: the valley, the Terrace and the kits.
     Scenes,
 }
@@ -91,6 +93,10 @@ pub enum Control {
     /// Put back a valley saved on this plan, paused. It is built beside the
     /// running one, which stays as it is if the save cannot be taken.
     Load { slot: String },
+    /// Let another rule decide how many units each crew loads, from the next
+    /// tick on. A script is checked while play goes on; a refusal keeps the
+    /// rule in force.
+    ApplyScript { script: crate::Script },
     /// Stop waiting for the save being loaded or the scene being opened,
     /// and stay in the shown one. The only control taken while either is.
     CancelWait {},
@@ -203,6 +209,9 @@ pub(super) trait Stage {
     fn load(&mut self, _slot: &str) -> Result<(), String> {
         Err("saves require the live valley".into())
     }
+    fn apply_script(&mut self, _script: crate::Script) -> Result<(), String> {
+        Err("scripts during play require the live valley".into())
+    }
     fn site_name(&self, id: &str) -> String {
         id.to_owned()
     }
@@ -295,6 +304,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
         Control::Save { slot } => stage.save(&slot)?,
         Control::Load { slot } => stage.load(&slot)?,
+        Control::ApplyScript { script } => stage.apply_script(script)?,
         // The viewer takes it while there is a wait, before any stage.
         Control::CancelWait {} => return Err("nothing is loading or opening".into()),
         Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,
@@ -313,7 +323,8 @@ pub(super) fn run(stage: &mut dyn Stage, control: Control) -> Option<Look> {
 
 /// View-control keys, read once per frame for whichever stage is shown.
 pub(super) fn keys(ui: &Ui, stage: &mut dyn Stage) {
-    if ui.input(|i| super::hud::ROOF.hit(i)) && !stage.busy() {
+    let typing = ui.ctx().text_edit_focused();
+    if !typing && ui.input(|i| super::hud::ROOF.hit(i)) && !stage.busy() {
         let toggle = toggle_roof(stage);
         run(stage, toggle);
         ui.ctx().request_repaint();

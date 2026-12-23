@@ -746,7 +746,7 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
     assert_eq!(
         s.cache
             .worker
-            .prepare(0, Request::Supply(plan))
+            .prepare(0, Request::Supply(plan, Default::default()))
             .unwrap_err(),
         "stale physical read"
     );
@@ -1410,4 +1410,80 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
     s.execute(Action::Terrain { relief, hydrology }).unwrap();
     s.execute(load()).unwrap();
     assert_eq!(s.cache.traffic().unwrap().tick, 120);
+}
+
+/// The strict checker is a program of its own, so scripts that come with
+/// the game stand in here for checked ones.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
+    let pkg = Package::new(RIVER);
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    // A crew of two, with a load for each.
+    let start = || {
+        let mut start = supply();
+        start["plan"]["crews"][0]["count"] = json!(2);
+        start["plan"]["stock"][0]["units"] = json!(2);
+        start["plan"]["requests"][0]["units"] = json!(2);
+        start
+    };
+    let begin = || {
+        let mut s = pkg.stream();
+        s.cache.saves = Some(slots.0.clone());
+        for cmd in [start(), json!({"op":"step","ticks":120})] {
+            s.execute(action(cmd)).unwrap();
+        }
+        s
+    };
+    let ruled = |s: &mut Stream, name: &str| {
+        s.cache
+            .apply_rule(crate::dispatch::Draft::shipped(name))
+            .tick
+    };
+    // Ticks to the end, the stock then, and the most units under way.
+    let play = |s: &mut Stream| {
+        let mut most = 0;
+        loop {
+            s.execute(action(json!({"op":"step","ticks":30}))).unwrap();
+            let t = s.cache.traffic().unwrap();
+            most = most.max(t.census().supply.unwrap().carried);
+            if t.status != TrafficStatus::Running {
+                let stock = serde_json::to_value(&t.supply.as_ref().unwrap().stock).unwrap();
+                return (t.tick, stock, most);
+            }
+        }
+    };
+    let built_in = play(&mut begin());
+
+    let mut s = begin();
+    assert_eq!(ruled(&mut s, "full_loads"), Some(120));
+    let before = told(&mut s);
+    for script in [
+        json!({"source":"--!strict\nwhile true do end\n"}),
+        json!({"named":"nobody"}),
+    ] {
+        let apply = action(json!({"op":"apply_script","script":script}));
+        assert!(s.execute(apply).is_err(), "{script}");
+    }
+    assert_eq!(
+        (told(&mut s), &*s.cache.rule().name),
+        (before, "full_loads")
+    );
+    assert_eq!(play(&mut s), built_in);
+    drop(s);
+
+    // Applied before a delivery, it already loads the first crews.
+    let mut s = begin();
+    assert_eq!(ruled(&mut s, "one_carrier"), Some(120));
+    s.execute(action(start())).unwrap();
+    assert_eq!(s.cache.rule().tick, None);
+    let one = play(&mut s);
+    assert_eq!(one.1, built_in.1, "the same goods end in the same places");
+    assert!(one.0 > built_in.0 && one.2 < built_in.2, "{one:?}");
+    // A save has no place for the script, so it refuses, also afterwards.
+    let save = || action(json!({"op":"save_slot","slot":"ford"}));
+    assert!(s.execute(save()).is_err());
+    let back = json!({"op":"apply_script","script":"built_in"});
+    s.execute(action(back)).unwrap();
+    assert!(s.execute(save()).is_err());
 }

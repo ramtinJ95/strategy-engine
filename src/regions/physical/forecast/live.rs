@@ -1,7 +1,7 @@
 //! Stage one edit against a held tick on the exclusive storage owner.
 //! Neither camera eviction nor a refused route can publish half a layout.
 mod ground;
-use super::{Cost, Map, Navigation, Owners, Prepared, Profiles, Request, Simulation, Store};
+use super::{Cost, Map, Navigation, Owners, Prepared, Profiles, Simulation, Store};
 use crate::{
     Command, RoadClosure, Session, Trial,
     admission::Footing,
@@ -861,11 +861,6 @@ fn prepare_layout(
         ..
     } = *stage;
     let recipe = header.recipe;
-    if let Action::Supply { plan } = action {
-        return Request::Supply(plan)
-            .run(sim, store, nav, revision)
-            .map(Update::Delivery);
-    }
     if sim.revision != revision {
         return Err("stale layout edit".into());
     }

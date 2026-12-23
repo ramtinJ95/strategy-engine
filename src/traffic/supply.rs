@@ -99,8 +99,8 @@ struct DispatchRow {
     last_eligible: bool,
 }
 
-/// A draft lives on the authoring session, never in cloneable traffic,
-/// a save, or the worker pool. Only the serial decision loop borrows it.
+/// A rule lives on its session, never in cloneable traffic, a save, or the
+/// worker pool. Only the serial decision loop borrows it.
 #[derive(Default)]
 pub(crate) enum Dispatcher {
     #[default]
@@ -347,7 +347,7 @@ impl SupplyMap for crate::Snapshot<'_> {
 
 impl Traffic {
     pub(crate) fn supply(session: &mut crate::Session, plan: SupplyPlan) -> Result<Self, String> {
-        Self::supply_on_using(
+        Self::supply_on(
             plan,
             || session.world.snapshot_with(session.closed_road.as_deref()),
             &mut session.dispatcher,
@@ -355,13 +355,6 @@ impl Traffic {
     }
 
     pub(crate) fn supply_on<M: SupplyMap>(
-        plan: SupplyPlan,
-        map: impl FnOnce() -> M,
-    ) -> Result<Self, String> {
-        Self::supply_on_using(plan, map, &mut Dispatcher::Native)
-    }
-
-    fn supply_on_using<M: SupplyMap>(
         plan: SupplyPlan,
         map: impl FnOnce() -> M,
         rule: &mut Dispatcher,
@@ -494,6 +487,17 @@ impl Traffic {
         board.wake = true;
         self.status = TrafficStatus::Running;
         Ok(())
+    }
+
+    /// Another rule decides from the next tick on. A crew the last one left
+    /// idle is asked again.
+    pub(crate) fn rule_changed(&mut self) {
+        if let Some(board) = &mut self.supply {
+            board.wake = true;
+            if self.status == TrafficStatus::Shortage {
+                self.status = TrafficStatus::Running;
+            }
+        }
     }
 
     pub(crate) fn reassign(

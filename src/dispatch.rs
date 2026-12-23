@@ -1,4 +1,5 @@
-//! Local draft only. Published revisions and journals have no script identity yet.
+//! Checked Luau rules. Published revisions, journals and saves have no
+//! script identity yet.
 use crate::{Session, scenario::read_regular, traffic::Dispatcher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,6 +11,7 @@ mod vm;
 pub(crate) const CALLS_PER_TICK: u32 = 1024;
 const STEPS_PER_CALL: u32 = 32;
 const CAP: usize = 1 << 20;
+const MAX_SOURCE: usize = 4096;
 const HEADER: &str = "--!strict
 local d: DispatchV1 = function(crew: number, capacity: number, request: number, source: number, target: number, free: number, unclaimed: number, delivered: number, last_eligible: boolean): number
 ";
@@ -68,8 +70,26 @@ fn module(text: &str) -> Result<String, &'static str> {
     Err("missing final return")
 }
 
+/// The strict checker: a program of its own, named by the environment or
+/// found beside this one.
+pub(crate) fn checker() -> Result<PathBuf, &'static str> {
+    if let Some(named) = std::env::var_os("STRATEGY_DISPATCH_CHECK") {
+        let named = PathBuf::from(named);
+        return (named.is_absolute().then_some(named))
+            .ok_or("STRATEGY_DISPATCH_CHECK must be an absolute path");
+    }
+    let name = format!("dispatch-check{}", std::env::consts::EXE_SUFFIX);
+    std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name(name))
+        .filter(|beside| beside.is_file())
+        .ok_or("checker unavailable")
+}
+
 pub(crate) struct Draft {
-    path: PathBuf,
+    /// The file a draft session rereads.
+    path: Option<PathBuf>,
+    source: String,
     module: String,
     vm: vm::Vm,
     pub(crate) rejected: Option<String>,
@@ -78,26 +98,40 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
-    fn stage(path: &Path, text: &str) -> Result<Self, &'static str> {
+    /// A rule from this text, or why it is none.
+    pub(crate) fn admit(source: String) -> Result<Self, &'static str> {
+        if source.len() > MAX_SOURCE {
+            return Err("longer than 4096 bytes");
+        }
         if vm::version() != Some("0.748") {
             return Err("VM version mismatch");
         }
-        let module = module(text)?;
-        let helper = std::env::var_os("STRATEGY_DISPATCH_CHECK").ok_or("checker unavailable")?;
-        if !Path::new(&helper).is_absolute() {
-            return Err("STRATEGY_DISPATCH_CHECK must be an absolute path");
-        }
+        let module = module(&source)?;
+        let helper = checker()?;
         check::check(&mut Command::new(helper), &module, Duration::from_secs(10))?;
-        Self::prepare(path, module)
+        Self::prepare(source, module)
     }
 
-    fn prepare(path: &Path, module: String) -> Result<Self, &'static str> {
+    fn stage(path: &Path, text: &str) -> Result<Self, &'static str> {
+        Ok(Self {
+            path: Some(path.to_owned()),
+            ..Self::admit(text.to_owned())?
+        })
+    }
+
+    /// The same checked module in a VM of its own.
+    pub(crate) fn again(&self) -> Result<Self, &'static str> {
+        Self::prepare(self.source.clone(), self.module.clone())
+    }
+
+    fn prepare(source: String, module: String) -> Result<Self, &'static str> {
         let mut vm = vm::Vm::load(CAP, &module)?;
         // Prewarm before publishing. Only numeric loads and branches are
         // admitted, so the stack size cannot depend on the taken path.
         vm.call([0.; 8], false, STEPS_PER_CALL)?;
         Ok(Self {
-            path: path.to_owned(),
+            path: None,
+            source,
             module,
             vm,
             rejected: None,
@@ -110,9 +144,22 @@ impl Draft {
     #[cfg(test)]
     pub(crate) fn fixture(body: &str) -> Dispatcher {
         let module = format!("{HEADER}{body}\nend\nreturn d\n");
+        Dispatcher::Luau(Box::new(Self::prepare(body.into(), module).unwrap()))
+    }
+
+    /// A script that comes with the game, without the checker's pass.
+    #[cfg(test)]
+    pub(crate) fn shipped(name: &str) -> Dispatcher {
+        let (_, text) = *(crate::script::LIBRARY.iter())
+            .find(|s| s.0 == name)
+            .unwrap();
         Dispatcher::Luau(Box::new(
-            Self::prepare(Path::new("fixture.luau"), module).unwrap(),
+            Self::prepare(text.into(), module(text).unwrap()).unwrap(),
         ))
+    }
+
+    pub(crate) fn source(&self) -> &str {
+        &self.source
     }
 
     pub(crate) fn identity(&self) -> &str {
@@ -154,7 +201,7 @@ impl Session {
         if path.extension().is_none_or(|s| s != "luau") {
             return Err("select a .luau draft beside its .jsonl scene".into());
         }
-        let source = read_regular(path, "dispatch script", 4096)?;
+        let source = read_regular(path, "dispatch script", MAX_SOURCE as u64)?;
         let draft = Draft::stage(path, &source).map_err(|why| rejected(path, why, &source))?;
         Ok(Self {
             dispatcher: Dispatcher::Luau(Box::new(draft)),
@@ -167,15 +214,16 @@ impl Session {
         let Dispatcher::Luau(current) = &mut self.dispatcher else {
             return Err("no dispatch draft".into());
         };
+        let path = current.path.clone().ok_or("no dispatch draft")?;
         current.rejected = None;
-        let source = read_regular(&current.path, "dispatch script", 4096)?;
-        match Draft::stage(&current.path, &source) {
+        let source = read_regular(&path, "dispatch script", MAX_SOURCE as u64)?;
+        match Draft::stage(&path, &source) {
             Ok(next) => {
                 **current = next;
                 Ok(())
             }
             Err(why) => {
-                let error = rejected(&current.path, why, &source);
+                let error = rejected(&path, why, &source);
                 current.rejected = Some(source);
                 Err(error)
             }
@@ -197,7 +245,7 @@ fn dispatch_cap_and_zero_row_step_boundary_are_fixed() {
     let warm = |count| {
         let guards = "if delivered == 1 then return 2 end\n".repeat(count);
         let source = format!("--!strict\n{guards}return 1\n");
-        Draft::prepare(Path::new("guards.luau"), module(&source).unwrap()).map(|_| ())
+        Draft::prepare(source.clone(), module(&source).unwrap()).map(|_| ())
     };
     // This boundary fails at O0. O2 is step-equivalent for the admitted
     // cases tested; the step count alone cannot pin the bytecode.

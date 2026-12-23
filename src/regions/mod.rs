@@ -601,6 +601,12 @@ pub enum Action {
         relief: crate::Relief,
         hydrology: crate::Hydrology,
     },
+    /// Let another rule decide how many units each crew loads, from the next
+    /// tick on. A script is checked first; a refusal keeps the rule in
+    /// force. Requires --navigation.
+    ApplyScript {
+        script: crate::Script,
+    },
     /// Save this session under a name, over what the slot held: its clock,
     /// layout edits and delivery, and the plan revision it runs on. The
     /// package is not written. Requires --navigation.
@@ -668,6 +674,7 @@ pub enum NavigationReply {
 pub enum Reply<'a> {
     SlotSaved(SlotReport),
     SlotLoaded(SlotReport),
+    ScriptApplied(crate::Rule),
     Regions {
         side: i32,
         revision: i64,
@@ -991,6 +998,11 @@ pub(crate) struct Cache {
     prepared: Option<physical::Prepared>,
     /// How `prepared` was played, unless it is a solo walk.
     played: Option<saves::Played>,
+    /// Decides what every crew loads. Not part of the delivery itself, so
+    /// it changes between two ticks and outlives a delivery.
+    rule: traffic::Dispatcher,
+    /// The delivery's tick when `rule` was applied.
+    ruled: Option<u64>,
     /// Where this valley's named saves are kept.
     pub(crate) saves: Option<std::path::PathBuf>,
     /// Session lighting. The package stays read only; reopening starts at noon.
@@ -1109,6 +1121,8 @@ impl Cache {
             navigation_enabled: false,
             prepared: None,
             played: None,
+            rule: Default::default(),
+            ruled: None,
             saves: None,
             environment: crate::Environment::default(),
             window: Window {
@@ -1361,9 +1375,13 @@ impl Cache {
             return Err("live edits require --regions --navigation".into());
         }
         let requested = action.clone();
-        let pending = self
-            .worker
-            .live(self.revision, action, self.prepared.as_ref())?;
+        let pending = match action {
+            Action::Supply { plan } => {
+                let request = physical::Request::Supply(plan, self.rule.again()?);
+                self.worker.start(self.revision, request)
+            }
+            edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
+        }?;
         self.requested = Some(requested);
         Ok(pending)
     }
@@ -1575,7 +1593,35 @@ impl Cache {
 
     fn begin(&mut self, prepared: physical::Prepared, start: Action) -> Reply<'_> {
         self.played = Some(saves::Played::new(&self.edits, start));
+        self.ruled = None;
+        self.scripted();
         Reply::trial(&self.prepared.insert(prepared).trial)
+    }
+
+    /// Load by another rule from the next tick on, or from the start of the
+    /// next delivery. The one way a session's rule changes.
+    pub(crate) fn apply_rule(&mut self, rule: traffic::Dispatcher) -> crate::Rule {
+        self.scripted();
+        self.rule = rule;
+        self.scripted();
+        self.ruled = self.trial_tick();
+        if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
+            t.rule_changed();
+        }
+        self.rule()
+    }
+
+    /// The rule in force, with the text it was applied from.
+    pub(crate) fn rule(&self) -> crate::Rule {
+        self.rule
+            .rule(self.ruled.filter(|_| self.prepared.is_some()))
+    }
+
+    /// Note on the delivery that a script decides its loads.
+    fn scripted(&mut self) {
+        if let Some(played) = &mut self.played {
+            played.scripted |= !self.rule.built_in();
+        }
     }
 
     /// New land under the package as one session edit. The edited source is
@@ -1664,6 +1710,7 @@ impl Cache {
         }
         next.environment = self.environment;
         next.saves.clone_from(&self.saves);
+        next.rule = self.rule.again()?;
         // What the package file saved, then what this session did.
         next.persisted = self.persisted.clone();
         for changes in self.persisted.chunks(308) {
@@ -1791,7 +1838,8 @@ impl Cache {
                     return Err("supply requires --regions --navigation".into());
                 }
                 let start = Action::Supply { plan: plan.clone() };
-                return self.start_trial(start, physical::Request::Supply(plan));
+                let rule = self.rule.again()?;
+                return self.start_trial(start, physical::Request::Supply(plan, rule));
             }
             Action::Restock { stock } => {
                 if !self.navigation_enabled {
@@ -1833,7 +1881,11 @@ impl Cache {
                 let trial = &mut crate::step_trial(self.prepared.as_mut(), ticks)?.trial;
                 // Same rule as a resident session: only accepted ticks move the clock.
                 let before = trial.clock().0;
-                let result = trial.advance(ticks, matches!(action, Action::StepCensus { .. }));
+                let result = trial.advance(
+                    ticks,
+                    matches!(action, Action::StepCensus { .. }),
+                    &mut self.rule,
+                );
                 self.environment.advance((trial.clock().0 - before) as u32);
                 if let Some(census) = result? {
                     return Ok(Reply::Census(census));
@@ -1856,6 +1908,13 @@ impl Cache {
             Action::SetTime { minute } => {
                 self.environment.set_minute(minute)?;
                 return Ok(Reply::Applied);
+            }
+            Action::ApplyScript { script } => {
+                if !self.navigation_enabled {
+                    return Err("apply_script requires --regions --navigation".into());
+                }
+                let rule = script.admit()?;
+                return Ok(Reply::ScriptApplied(self.apply_rule(rule)));
             }
             Action::SaveSlot { slot } => return self.save_slot(&slot).map(Reply::SlotSaved),
             Action::LoadSlot { slot } => {

@@ -245,6 +245,9 @@ enum Operation {
         #[serde(deserialize_with = "crate::environment::read_minute")]
         minute: u16,
     },
+    ApplyScript {
+        script: crate::Script,
+    },
     SaveSlot {
         slot: String,
     },
@@ -399,6 +402,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::ClearMotion {} => Self::ClearMotion {},
             Operation::Terrain { relief, hydrology } => Self::Terrain { relief, hydrology },
             Operation::SetTime { minute } => Self::SetTime { minute },
+            Operation::ApplyScript { script } => Self::ApplyScript { script },
             Operation::SaveSlot { slot } => Self::SaveSlot { slot },
             Operation::LoadSlot { slot } => Self::LoadSlot { slot },
             Operation::Supply { plan } => Self::Supply { plan },
