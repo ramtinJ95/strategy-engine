@@ -32,7 +32,7 @@ const SHEET: f32 = 0.08;
 /// What falls this far or farther onto something broad stays lying on it.
 const DROP: f32 = 0.3;
 /// How narrow such a thing may be, and how far in from its edge a fragment's
-/// middle lies on it.
+/// middle lies on it: this far, or an eighth of what is narrow.
 const LEDGE: f64 = 0.25;
 const RIM: f64 = 0.08;
 
@@ -366,8 +366,9 @@ impl<'a> Lot<'a> {
         let ground = (self.ground)(at);
         let under = (still.iter())
             .filter(|(b, [_, top])| {
-                let broad = (b.max - b.min).min_element() >= LEDGE;
-                broad && top + DROP <= base && b.expanded(-RIM).contains(at.as_dvec2())
+                let wide = (b.max - b.min).min_element();
+                let on = b.expanded(-RIM.min(wide / 8.)).contains(at.as_dvec2());
+                wide >= LEDGE && top + DROP <= base && on
             })
             .fold(ground, |y, (_, [_, top])| y.max(*top));
         let top = if under > ground {
@@ -727,11 +728,11 @@ impl Model {
                     let turn = (f32::from(n) * 0.618).fract();
                     (free.get((turn * free.len() as f32) as usize)).copied()
                 });
-                // With no ground left at all it lies on whatever is there.
+                // With no ground left at all it lies on whatever stands there.
                 found = found.or_else(|| {
                     let at = (area[0] + area[1]) * 0.5;
-                    let over = |b: &Bounds| b.contains(at.as_dvec2());
-                    let tops = still.iter().filter(|(b, _)| over(b)).map(|(_, y)| y[1]);
+                    let over = |(b, [low, _]): &&Standing| down(*low) && b.contains(at.as_dvec2());
+                    let tops = still.iter().filter(over).map(|(_, y)| y[1]);
                     let center = at.extend(tops.fold(ground(at), f32::max) + high * 0.5);
                     let half = (area[1] - area[0]).min(Vec2::new(long, deep)) * 0.5;
                     let axes = [Vec3::X * half.x, Vec3::Y * high * 0.5, Vec3::Z * half.y];
@@ -1101,6 +1102,13 @@ fn every_part_of_a_prop_comes_to_lie_in_its_room_and_in_nothing_that_stands() {
                     let middle = (lo + hi) * 0.5;
                     let within = |[a, b]: &[DVec3; 2]| (middle.cmpgt(*a) & middle.cmplt(*b)).all();
                     assert!(!stands.iter().any(within), "{name}: {part} in what stands");
+                    let perched = |[a, b]: &[DVec3; 2]| {
+                        let top = b.y;
+                        let narrow = (b.xz() - a.xz()).min_element() < LEDGE;
+                        let [m, a, b] = [middle, *a, *b].map(|p| p.xz());
+                        narrow && (lo.y - top).abs() < 0.1 && (m.cmpgt(a) & m.cmplt(b)).all()
+                    };
+                    assert!(!stands.iter().any(perched), "{name}: {part} on a post");
                 }
             }
         }
