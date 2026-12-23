@@ -162,6 +162,9 @@ pub struct Resident<'a> {
     pub held: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub yield_to: Option<usize>,
+    /// Someone walking alone whom their crew lets by first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yield_walker: Option<usize>,
     pub carrying: bool,
     pub from: &'a str,
     pub to: &'a str,

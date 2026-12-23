@@ -49,7 +49,7 @@ fn fingerprint_tracks_each_delivery_field() {
             task ["work"] => *v = Some(Assignment::new(0)),
             off ["residents"] => *v = true,
             recall ["residents"] => *v = Some(crate::traffic::recall::Recall::new(crate::traffic::recall::Phase::Home)),
-            ; skip tail
+            ; skip tail, walk
         }),
     );
     p.check(
@@ -70,7 +70,7 @@ fn fingerprint_tracks_each_delivery_field() {
             started_at ["lanes"] => *v += 1,
             arrived ["lanes"] => *v += 1,
             ready_at ["lanes"] => *v += 1,
-            ; skip tails
+            ; skip tails, yield_walker
         }),
     );
     // A supply crew's initial identity is its home and roster, not the

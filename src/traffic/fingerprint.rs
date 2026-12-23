@@ -4,10 +4,12 @@ use super::{
     State, Stock, Traffic, TrafficStatus, Work,
     control::Detour,
     recall::{Phase as Leaving, Recall},
+    walk::Walk,
 };
 use crate::{
     Fingerprint, World,
     fingerprint::{Canonical, Section, record, tags},
+    motion::End,
 };
 
 tags!(State { Idle = 0, Queued = 1, Walking = 2, Waiting = 3, Blocked = 4, Arrived = 5 });
@@ -28,12 +30,88 @@ record!(Manifest: at_source, carried, delivered);
 record!(Detour: avoid, original);
 // level_names is scratch capacity; Agent.level holds the current name.
 record!(Lane: flow, leg, reverse, active, delivery, yield_to, held, detour, manifest, trip,
-    returning, started_at, arrived, ready_at; skip level_names, tails);
+    returning, started_at, arrived, ready_at; skip level_names, tails, yield_walker);
 record!(super::migration::Tail: leg, remaining, count, distance_um, traversal);
+
+impl Canonical for End {
+    fn feed(&self, out: &mut Section) {
+        match self {
+            Self::Door(id) => {
+                0u8.feed(out);
+                id.feed(out);
+            }
+            Self::Beside { road, side } => {
+                1u8.feed(out);
+                road.feed(out);
+                side.feed(out);
+            }
+            Self::Here(at) => {
+                2u8.feed(out);
+                at.feed(out);
+            }
+        }
+    }
+}
+
+// The way follows from the ends, the land and what is walked of it; the leg
+// itself tells of an older layout.
+impl Canonical for &Walk {
+    fn feed(&self, out: &mut Section) {
+        let Walk {
+            phase,
+            to: _,
+            position,
+            from,
+            goal,
+            way,
+            elapsed,
+            next,
+            until,
+            aside,
+            waits_for,
+            asked,
+            then,
+            stuck,
+            former,
+        } = self;
+        (*phase as u8).feed(out);
+        position.feed(out);
+        for end in [
+            Some(from),
+            Some(goal),
+            then.as_ref().map(|_| self.last_goal()),
+        ] {
+            end.is_some().feed(out);
+            if let Some(end) = end {
+                end.feed(out);
+            }
+        }
+        way.leg.feed(out);
+        elapsed.feed(out);
+        next.feed(out);
+        until.feed(out);
+        for part in aside.iter() {
+            part.side.feed(out);
+            part.stepped.feed(out);
+            part.back.feed(out);
+        }
+        waits_for.feed(out);
+        asked.feed(out);
+        stuck.feed(out);
+        for old in former.iter() {
+            old.at.feed(out);
+        }
+    }
+}
 
 impl Canonical for &Recall {
     fn feed(&self, out: &mut Section) {
-        let Recall { phase, order, from } = self;
+        let Recall {
+            phase,
+            order,
+            from,
+            trailed: _, // Looked up again before every tick.
+        } = self;
         match phase {
             Leaving::On { turn, side } => {
                 0u8.feed(out);
@@ -135,6 +213,7 @@ impl Traffic {
             tail: _,
             off: _,
             recall: _,
+            walk: _,
         } in agents
         {
             lane.feed(&mut residents);
@@ -155,6 +234,17 @@ impl Traffic {
             for agent in agents {
                 agent.off.feed(&mut residents);
                 agent.recall.as_deref().feed(&mut residents);
+            }
+        }
+
+        // Nobody walks alone.
+        if agents.iter().any(|a| a.walk.is_some()) {
+            "walk.v1".feed(&mut residents);
+            for agent in agents {
+                agent.walk.as_deref().feed(&mut residents);
+            }
+            for lane in lanes {
+                lane.yield_walker.feed(&mut residents);
             }
         }
 

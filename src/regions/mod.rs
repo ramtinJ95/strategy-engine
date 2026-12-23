@@ -608,6 +608,12 @@ pub enum Action {
         resident: usize,
         on: bool,
     },
+    /// Send a carrier who is off the job to a place, where they wait beside
+    /// the road until they are sent on or put back to work.
+    Send {
+        resident: usize,
+        to: traffic::walk::Place,
+    },
     /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
     /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
@@ -839,6 +845,7 @@ pub enum Reply<'a> {
     },
     Broken(Broken),
     Duty(traffic::recall::Duty),
+    Send(traffic::walk::Sent),
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -1449,6 +1456,11 @@ impl Cache {
                 self.ordered(&action);
                 Reply::Duty(duty)
             }
+            physical::Update::Send(p, sent) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                Reply::Send(sent)
+            }
             physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::RoadPreview {
                 points,
@@ -1895,7 +1907,8 @@ impl Cache {
             | Action::FitOpening { .. }
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
-            | Action::Duty { .. } => {
+            | Action::Duty { .. }
+            | Action::Send { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()
