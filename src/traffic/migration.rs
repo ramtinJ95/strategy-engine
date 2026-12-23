@@ -300,6 +300,24 @@ impl Traffic {
         Ok(())
     }
 
+    /// Refuse to bring anything down on a carrier or what it tows.
+    pub(crate) fn check_fall(&self, area: crate::spatial::Bounds) -> Result<(), String> {
+        use glam::Vec3Swizzles;
+        let under = area.expanded(crate::routes::PATH_RADIUS);
+        for (i, member, a) in self.members() {
+            let Some((at, p, trail)) =
+                (a.position).and_then(|sim| self.lanes[a.lane].stands(a, member, sim))
+            else {
+                continue;
+            };
+            let rear = trail.and_then(|t| t.rear(member, at, p)).unwrap_or(p);
+            if under.contains(p.xz()) || under.cuts(rear.xz(), p.xz()) {
+                return Err(format!("wait for carrier {i} to pass"));
+            }
+        }
+        Ok(())
+    }
+
     /// Refuse a deck laid or taken up under a carrier still on its old route.
     pub(crate) fn check_decks<'d>(
         &self,

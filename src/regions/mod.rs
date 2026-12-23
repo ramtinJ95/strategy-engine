@@ -312,6 +312,17 @@ pub struct SitePreview {
     pub reaches: usize,
 }
 
+/// A part broken out of a standing site.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Broken {
+    pub id: String,
+    pub part: String,
+    /// The parts that rested on it, now rubble too.
+    pub dropped: Vec<String>,
+    /// The carriers that took another way at once.
+    pub rerouted: Vec<crate::closure::Carriers>,
+}
+
 /// A wall or gate a tool is aiming, judged as the finished edit would be.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -332,6 +343,10 @@ pub enum WallEdit {
     FitOpening {
         wall: String,
         at: [i32; 2],
+    },
+    Break {
+        id: String,
+        part: String,
     },
 }
 
@@ -356,6 +371,10 @@ impl WallEdit {
             Self::FitOpening { wall, at } => Action::FitOpening {
                 wall: wall.clone(),
                 at: *at,
+            },
+            Self::Break { id, part } => Action::Break {
+                id: id.clone(),
+                part: part.clone(),
             },
         })
     }
@@ -385,6 +404,8 @@ pub struct WallPreview {
     pub doors: Vec<DoorPath>,
     /// Roads the line would cut without a gate.
     pub roads: Vec<String>,
+    /// The parts that would come down with a broken one.
+    pub dropped: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -551,6 +572,12 @@ pub enum Action {
         id: String,
         #[serde(default)]
         line: bool,
+    },
+    /// Break one standing part of a site by the name its kit gives it. All
+    /// that rested on it comes down with it, and the routes follow at once.
+    Break {
+        id: String,
+        part: String,
     },
     /// Compile every lane before replacing the current trial. Requires --navigation.
     Traffic {
@@ -792,6 +819,7 @@ pub enum Reply<'a> {
         added: Vec<String>,
         removed: Vec<String>,
     },
+    Broken(Broken),
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -1525,7 +1553,7 @@ impl Cache {
                 change,
                 dirty,
             } => {
-                let gate = navigation.gates.contains_key(&report.id);
+                let gate = navigation.passages.contains_key(&report.id);
                 if report.stranded.is_empty() {
                     self.commit(navigation, prepared, action);
                     if !dirty.is_empty() {
@@ -1548,6 +1576,8 @@ impl Cache {
                 prepared,
                 added,
                 removed,
+                broken,
+                report,
                 dirty,
                 plot_reach,
             } => {
@@ -1555,7 +1585,15 @@ impl Cache {
                 self.retain(|key| !dirty.contains(key));
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
-                Reply::Plots { added, removed }
+                match broken {
+                    Some(physical::Broken { part, dropped }) => Reply::Broken(Broken {
+                        id: report.id,
+                        part,
+                        dropped,
+                        rerouted: report.rerouted,
+                    }),
+                    None => Reply::Plots { added, removed },
+                }
             }
         }
     }
@@ -1783,7 +1821,8 @@ impl Cache {
             | Action::GateClosure { .. }
             | Action::Wall { .. }
             | Action::FitOpening { .. }
-            | Action::RemoveBarrier { .. } => {
+            | Action::RemoveBarrier { .. }
+            | Action::Break { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()

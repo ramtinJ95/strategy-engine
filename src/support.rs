@@ -1,0 +1,131 @@
+//! What holds a part up, as data. A part stands while it is whole and
+//! enough of the parts it rests on stand; everything it carried comes down
+//! with it, by these links alone and never by nearness.
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+/// Parts of one piece at most: one bit each.
+const MAX_PARTS: usize = u32::BITS as usize;
+
+/// One part's place in the support graph, by the bits of its parents.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Link {
+    /// Founded in the ground, whatever else it touches.
+    pub root: bool,
+    pub on: u32,
+    /// How many of those must stand.
+    pub needs: u32,
+}
+
+/// The parts that stand once those in `gone` are lost: grown from the
+/// ground up, so parts that only hold up each other do not stand.
+pub(crate) fn standing(links: &[Link], gone: u32) -> u32 {
+    let mut up = 0u32;
+    loop {
+        let next = (links.iter().enumerate())
+            .filter(|(i, link)| {
+                gone & (1 << i) == 0 && (link.root || (up & link.on).count_ones() >= link.needs)
+            })
+            .fold(0, |mask, (i, _)| mask | 1 << i);
+        if next == up {
+            return up;
+        }
+        up = next;
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Part {
+    /// What it rests on. A part on nothing is founded in the ground.
+    #[serde(default)]
+    on: Vec<String>,
+    /// How many of them must stand; one unless given.
+    needs: Option<u8>,
+    /// The kit's rubble it comes down as.
+    falls: String,
+    /// What a player calls it.
+    name: String,
+    /// Which end of the piece it is at, where both have one.
+    #[serde(default)]
+    end: Option<End>,
+}
+
+/// An end of a piece along its line, in the direction of its axis.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum End {
+    First,
+    Last,
+}
+
+/// The named parts of one piece of a kit. A part's name is its lasting
+/// identity within the site that carries the piece.
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Parts(BTreeMap<String, Part>);
+
+impl Parts {
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    pub(crate) fn falls(&self, name: &str) -> &str {
+        &self.0[name].falls
+    }
+
+    /// Whether it stands on the ground by itself.
+    pub(crate) fn founded(&self, name: &str) -> bool {
+        self.0[name].on.is_empty()
+    }
+
+    /// What a player calls a part, and the end it is at.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn called(&self, name: &str) -> Option<(&str, Option<End>)> {
+        self.0.get(name).map(|part| (part.name.as_str(), part.end))
+    }
+
+    fn bit(&self, name: &str) -> Option<u32> {
+        let i = self.0.keys().position(|n| n == name)?;
+        Some(1 << i)
+    }
+
+    fn links(&self) -> Vec<Link> {
+        (self.0.values())
+            .map(|part| Link {
+                root: part.on.is_empty(),
+                on: (part.on.iter()).fold(0, |mask, on| mask | self.bit(on).unwrap_or(0)),
+                needs: part.needs.unwrap_or(1).into(),
+            })
+            .collect()
+    }
+
+    /// Whether `name` still stands once the `broken` parts are gone.
+    pub(crate) fn stands(&self, name: &str, broken: &[String]) -> bool {
+        let gone = broken.iter().filter_map(|n| self.bit(n)).sum();
+        let up = standing(&self.links(), gone);
+        self.bit(name).is_some_and(|bit| up & bit != 0)
+    }
+
+    /// Check the links against the parts the geometry `draws`.
+    pub(crate) fn check(&self, draws: &[&str]) -> Result<(), String> {
+        if self.0.len() > MAX_PARTS {
+            return Err(format!("at most {MAX_PARTS} parts in one piece"));
+        }
+        for (name, part) in &self.0 {
+            if !draws.contains(&name.as_str()) {
+                return Err(format!("part {name} is never drawn"));
+            }
+            if let Some(on) = part.on.iter().find(|on| !self.0.contains_key(*on)) {
+                return Err(format!("part {name} rests on unknown part {on}"));
+            }
+            if !self.stands(name, &[]) {
+                return Err(format!("part {name} does not stand even when whole"));
+            }
+        }
+        match draws.iter().find(|name| !self.0.contains_key(**name)) {
+            Some(name) => Err(format!("drawn part {name} names no support")),
+            None => Ok(()),
+        }
+    }
+}

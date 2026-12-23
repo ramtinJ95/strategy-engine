@@ -2,7 +2,7 @@
 //! immutable, not the clock, stock, custody ledger or the routes in flight.
 use super::{
     Action, Cost, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure,
-    Simulation, Store, Trial, Update, keeps_use, migrate, owner,
+    Simulation, Store, Trial, Update, keeps_use, migrate, owner, plots::keeps_clear,
 };
 use crate::regions::Key;
 use std::sync::Arc;
@@ -115,7 +115,7 @@ impl Undo {
         dirty.extend(target.laid.repainted(&current.laid, sim.side));
         for (piece, _) in &edit.plots {
             for nav in [current, &target] {
-                if let Some(gate) = nav.gates.get(piece) {
+                if let Some(gate) = nav.passages.get(piece) {
                     dirty.push(owner(sim.side, gate.center));
                 }
             }
@@ -133,7 +133,7 @@ impl Undo {
             {
                 keeps_use(&p.trial, &id)?;
             }
-            let closed = target.gates.get(&id).map_or_else(
+            let closed = target.passages.get(&id).map_or_else(
                 || target.closed.as_ref() == Some(&id),
                 |gate| gate.gate_closed(),
             );
@@ -150,7 +150,7 @@ impl Undo {
             };
             migrate(&mut map, &mut prepared, &mut report, current);
             if let Some(no) = report.stranded.first() {
-                return Err(format!("Undo would strand a delivery: {}", no.error));
+                return Err(format!("cannot undo: {}", no.error));
             }
             if let Some(Prepared {
                 trial: Trial::Traffic(t),
@@ -159,29 +159,31 @@ impl Undo {
             {
                 t.check_decks(target.laid.changed(&current.laid))?;
             }
-            if let Some(entrance) = target.paths.get(&id)
-                && let Some(Prepared {
-                    trial: Trial::Traffic(t),
-                    ..
-                }) = &prepared
+            // Whatever comes back answers to the rule for putting it up.
+            if let Some(Prepared {
+                trial: Trial::Traffic(t),
+                ..
+            }) = &prepared
             {
-                let (_, building) = map
-                    .page(entrance.owner)?
-                    .sites
-                    .iter()
-                    .find(|(name, _)| name == &id)
-                    .ok_or("Missing restored building")?;
-                t.check_retained_paths(building.padded(0.))?;
-                if let Some((
-                    _,
-                    Some(Plot::Building {
+                for ((piece, plot), (_, was)) in restored.iter().zip(&previous) {
+                    let blocked = |e| format!("cannot undo: {e}");
+                    let Some(key) = store.site_owner(piece).map_err(|e| e.to_string())? else {
+                        continue;
+                    };
+                    let page = map.page(key)?;
+                    let (_, site) = (page.sites.iter())
+                        .find(|(name, _)| name == piece)
+                        .ok_or("Missing restored site")?;
+                    let was = was.as_ref().and_then(Plot::site);
+                    keeps_clear(prepared.as_ref(), &site.plan, was).map_err(blocked)?;
+                    if let Some(Plot::Building {
                         foundation: Some(base),
                         ..
-                    }),
-                )) = restored.iter().find(|(piece, _)| *piece == id)
-                {
-                    for pad in base.footprints(building.entrance().expect("building")) {
-                        t.check_retained_paths(pad)?;
+                    }) = plot
+                    {
+                        for pad in base.footprints(site.entrance().expect("building")) {
+                            t.check_retained_paths(pad).map_err(blocked)?;
+                        }
                     }
                 }
             }

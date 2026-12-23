@@ -183,7 +183,7 @@ impl Cast {
                 // Most blocks rotate around one world axis: Y for hinges and
                 // walls, X or Z for upright sails and braces. Then the common
                 // axis makes edge crosses redundant. The sloping parts of a
-                // building that stands turned share none.
+                // building that stands turned share none, nor does rubble.
                 let shared = upright
                     && [x, y, z]
                         .iter()

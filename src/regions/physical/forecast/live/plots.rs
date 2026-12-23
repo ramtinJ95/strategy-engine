@@ -16,10 +16,11 @@ pub(in crate::regions) type Plots = Vec<(String, Option<Plot>)>;
 pub(super) struct Planned {
     pub id: String,
     pub plots: Plots,
-    /// Every opening after the edit, by id.
-    pub gates: BTreeMap<String, Arc<crate::Site>>,
+    /// Every piece that can bar a road after the edit, by id.
+    pub passages: BTreeMap<String, Arc<crate::Site>>,
     pub added: Vec<String>,
     pub removed: Vec<String>,
+    pub broken: Option<super::Broken>,
 }
 
 impl Planned {
@@ -30,13 +31,14 @@ impl Planned {
     }
 
     /// An edit that is not whole yet and lays nothing.
-    pub(super) fn nothing(id: &str, gates: &BTreeMap<String, Arc<crate::Site>>) -> Self {
+    pub(super) fn nothing(id: &str, passages: &BTreeMap<String, Arc<crate::Site>>) -> Self {
         Self {
             id: id.into(),
             plots: Vec::new(),
-            gates: gates.clone(),
+            passages: passages.clone(),
             added: Vec::new(),
             removed: Vec::new(),
+            broken: None,
         }
     }
 }
@@ -93,34 +95,56 @@ impl Store {
     }
 }
 
+/// Whether a site that an edit or its undo puts up is clear of a delivery
+/// already migrated to it: of the whole way of every carrier that keeps an
+/// old route, and of whoever is there while its damage changes. An open gate
+/// admits the road they are on, and damage stops them only where something
+/// still stands or lies.
+pub(super) fn keeps_clear(
+    prepared: Option<&Prepared>,
+    site: &crate::Site,
+    was: Option<&crate::Site>,
+) -> Result<(), String> {
+    let Some(Prepared {
+        trial: Trial::Traffic(t),
+        ..
+    }) = prepared
+    else {
+        return Ok(());
+    };
+    let blocked = match site.wreckage() {
+        Some(left) => left.into_iter().map(Into::into).collect(),
+        None if site.gate() && !site.gate_closed() => Vec::new(),
+        None => vec![site.padded(0.)],
+    };
+    for area in blocked {
+        t.check_retained_paths(area)?;
+    }
+    if was.map_or(&[][..], |was| &was.broken) != site.broken {
+        t.check_fall(site.parcel(0.).bounds())?;
+    }
+    Ok(())
+}
+
 /// Compile the delivery and the nearby doors against the staged plots.
 /// Every door looked at is reported, also when it is the one that refuses.
 fn check(
     stage: &Stage<'_>,
     planned: &Planned,
+    previous: &Plots,
     prepared: &mut Option<Prepared>,
     sim: &mut Simulation,
     store: &Store,
     doors: &mut Vec<DoorPath>,
-) -> Result<Navigation, String> {
+) -> Result<(Navigation, RoadClosure), String> {
     let nav = stage.nav;
-    let next = nav.rebuild_with_gates(
+    let next = nav.rebuild_with(
         nav.layout(),
         nav.paths.clone(),
         nav.closed.clone(),
-        planned.gates.clone(),
+        planned.passages.clone(),
     )?;
     let standing: Vec<&crate::Site> = planned.standing().collect();
-    if let Some(Prepared {
-        trial: Trial::Traffic(t),
-        ..
-    }) = &prepared
-    {
-        // An open gate admits the road its carriers are on.
-        for site in standing.iter().filter(|s| !s.gate() || s.gate_closed()) {
-            t.check_retained_paths(site.padded(0.))?;
-        }
-    }
     let mut map = Map {
         sim,
         store,
@@ -161,7 +185,13 @@ fn check(
     if let Some(no) = report.stranded.first() {
         return Err(format!("cannot edit {}: {}", planned.id, no.error));
     }
-    Ok(next)
+    for ((_, plot), (_, was)) in planned.plots.iter().zip(previous) {
+        if let Some(site) = plot.as_ref().and_then(Plot::site) {
+            keeps_clear(prepared.as_ref(), site, was.as_ref().and_then(Plot::site))
+                .map_err(|e| format!("cannot edit {}: {e}", planned.id))?;
+        }
+    }
+    Ok((next, report))
 }
 
 /// Stage and check a planned edit exactly as publishing it would, then
@@ -175,7 +205,15 @@ pub(super) fn preview(
     doors: &mut Vec<DoorPath>,
 ) -> Result<(), String> {
     let staged = Staged::put(&planned.plots, sim, store)?;
-    let result = check(stage, planned, &mut prepared, sim, store, doors);
+    let result = check(
+        stage,
+        planned,
+        &staged.previous,
+        &mut prepared,
+        sim,
+        store,
+        doors,
+    );
     staged.restore(sim, store);
     result.map(drop)
 }
@@ -191,9 +229,17 @@ pub(super) fn publish(
     store: &mut Store,
 ) -> Result<(Update, Undo), String> {
     let staged = Staged::put(&planned.plots, sim, store)?;
-    let result = check(stage, &planned, &mut prepared, sim, store, &mut Vec::new());
-    let navigation = match result {
-        Ok(next) => Arc::new(next),
+    let result = check(
+        stage,
+        &planned,
+        &staged.previous,
+        &mut prepared,
+        sim,
+        store,
+        &mut Vec::new(),
+    );
+    let (navigation, report) = match result {
+        Ok((next, report)) => (Arc::new(next), report),
         Err(error) => {
             staged.restore(sim, store);
             return Err(error);
@@ -205,7 +251,11 @@ pub(super) fn publish(
         .fold(0., f32::max);
     let Staged { previous, dirty } = staged;
     let Planned {
-        id, added, removed, ..
+        id,
+        added,
+        removed,
+        broken,
+        ..
     } = planned;
     let undo = Undo::plots(id, before, previous, dirty.clone(), stage.revision);
     Ok((
@@ -214,6 +264,8 @@ pub(super) fn publish(
             prepared,
             added,
             removed,
+            broken,
+            report,
             dirty,
             plot_reach: reach,
         },
