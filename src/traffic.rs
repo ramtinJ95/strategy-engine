@@ -13,6 +13,7 @@ mod fingerprint;
 pub mod impact;
 mod migration;
 mod priority;
+pub(crate) mod recall;
 mod space;
 mod supply;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
@@ -246,6 +247,8 @@ impl Lane {
             elapsed: 0,
             next: 1,
             tail: None,
+            off: false,
+            recall: None,
         }
     }
 
@@ -288,8 +291,19 @@ impl Lane {
         self.started_at = tick;
         self.arrived = 0;
         self.ready_at = 0;
+        let mut set_off = 0;
         for (i, a) in agents.iter_mut().enumerate() {
-            let mut next = self.agent(a.lane, i);
+            // Whoever is off the job stays home and holds nobody up.
+            let place = if keep_roster {
+                i
+            } else if a.off {
+                usize::from(self.active)
+            } else {
+                set_off += 1;
+                set_off - 1
+            };
+            let mut next = self.agent(a.lane, place);
+            next.off = a.off;
             if keep_roster {
                 next.state = if a.state == State::Arrived {
                     State::Queued
@@ -791,6 +805,12 @@ pub struct Agent {
     next: usize,
     #[serde(skip)]
     tail: Option<usize>,
+    /// Taken off the job: they load nothing until put back to work.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// On the way back with their load.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recall: Option<Box<recall::Recall>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -1006,7 +1026,11 @@ impl Traffic {
             tick: self.tick,
             id,
             from: if idle { &flow.from } else { from },
-            to: if idle { &flow.from } else { to },
+            to: if idle || agent.withdrawn() {
+                &flow.from
+            } else {
+                to
+            },
             request: lane.delivery.as_ref().filter(|_| !idle).map(|d| d.request),
             trip: lane.trip,
             trips: flow.trips,
@@ -1276,6 +1300,9 @@ impl Traffic {
         if arrived != 0 {
             self.release_drained();
         }
+        if self.supply.is_some() {
+            self.take_back();
+        }
         if let Some(board) = &mut self.supply {
             self.workers_last_tick = mask.count_ones();
             self.status = board.settle(&mut self.lanes, arrived, progress);
@@ -1357,7 +1384,8 @@ impl Traffic {
 
     /// Every agent with its index and its place in its crew. Each lane's
     /// agents are contiguous. A crew counts in departure order: a release
-    /// only ever removes members yet to set off.
+    /// only ever removes members yet to set off, and whoever turned back
+    /// keeps their number until the crew's next trip.
     fn members(&self) -> impl Iterator<Item = (usize, usize, &Agent)> {
         let mut member = (usize::MAX, 0);
         self.agents.iter().enumerate().map(move |(id, a)| {
@@ -1365,7 +1393,7 @@ impl Traffic {
                 member = (a.lane, 0);
             }
             let i = member.1;
-            member.1 += usize::from(a.state != State::Idle);
+            member.1 += usize::from(a.state != State::Idle || a.recall.is_some());
             (id, i, a)
         })
     }
@@ -1417,6 +1445,16 @@ impl Traffic {
             let Some((at, p, trail)) = lane.stands(a, i, sim) else {
                 continue;
             };
+            if a.withdrawn() {
+                // On foot, whatever the crew tows, with the load in hand.
+                if visible(p, 0.)
+                    && let Some(ground) = footing(p)
+                {
+                    let facing = a.facing(leg);
+                    output.push(Walker::pose(id, p, BODY, facing, leg.pose(ground, a)), load);
+                }
+                continue;
+            }
             let heading = trip.heading_at(if at == travelled {
                 a.next
             } else {
@@ -1483,9 +1521,16 @@ fn move_agents(
         let size = lane.leg.forecast.size;
         let mut ahead: Option<(DVec3, DVec3)> = None;
         let mut queued = false;
+        let last = Agent::last_coming(group.agents);
         for (local, a) in group.agents.iter_mut().enumerate() {
             let i = offset + local;
             if matches!(a.state, State::Idle | State::Arrived | State::Blocked) {
+                continue;
+            }
+            if a.withdrawn() {
+                let leg = a.path(&lane.leg, &lane.tails);
+                progress |= a.withdraw(leg, last, |p| grid.occupied(i, p, size));
+                grid.set(i, a.position, size);
                 continue;
             }
             if lane.held || lane.yield_to.is_some() {
@@ -1557,6 +1602,7 @@ fn move_agents(
                         id.clone_into(name);
                     }
                     a.position = Some(point);
+                    a.step_out();
                 }
             }
             a.wait_ticks = tick - a.release - a.elapsed;

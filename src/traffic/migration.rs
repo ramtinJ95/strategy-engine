@@ -79,7 +79,7 @@ impl Lane {
         let leg = self.leg_for(a);
         let trip = &leg.forecast;
         let travelled = trip.goal(a.elapsed).min(trip.distance);
-        if self.flow.cargo.is_none() {
+        if self.flow.cargo.is_none() || a.withdrawn() {
             return Some((travelled, sim, None));
         }
         let at = leg.drawn(member, travelled);
@@ -128,6 +128,7 @@ impl Lane {
     /// road that turns back on itself does this, and no waiting ends it.
     fn jammed(&self, old: &Leg, people: &[Agent]) -> bool {
         let out: Vec<_> = (people.iter())
+            .filter(|a| !a.withdrawn())
             .filter_map(|a| Some((a, a.position?)))
             .collect();
         out.len() > 1
@@ -151,7 +152,8 @@ impl Lane {
     /// there waits at the door it set out from, with its load.
     fn step_back(&mut self, old: &Leg, people: &mut [Agent], others: &[DVec3]) {
         let room = super::gap(old.forecast.size);
-        let mut limit = (people.iter().filter(|a| a.position.is_some()))
+        let filed = |a: &Agent| a.position.is_some() && !a.withdrawn();
+        let mut limit = (people.iter().filter(|a| filed(a)))
             .filter_map(|a| {
                 let leg = a.path(old, &self.tails);
                 leg.divergence(&self.leg.forecast, true)
@@ -160,7 +162,7 @@ impl Lane {
         if limit.is_infinite() {
             return;
         }
-        for a in people.iter_mut().filter(|a| a.position.is_some()) {
+        for a in people.iter_mut().filter(|a| filed(a)) {
             let leg = a.path(old, &self.tails);
             let mut place = leg.forecast.goal(a.elapsed).min(limit);
             let taken = |place: f64| {
@@ -264,11 +266,28 @@ impl Traffic {
     fn retained_carrier(&self, meets: impl Fn(glam::DVec2, glam::DVec2) -> bool) -> Option<usize> {
         use glam::Vec3Swizzles;
         for (i, member, a) in self.members() {
-            let (Some(_), Some(sim)) = (a.tail, a.position) else {
-                continue;
-            };
+            let Some(sim) = a.position else { continue };
             let lane = &self.lanes[a.lane];
             let leg = lane.leg_for(a);
+            // Beside the road, or yet to go there, is on no route.
+            if let Some(side) = a.recall.as_ref().and_then(|r| r.side())
+                && meets(side.xz(), leg.sample(a.elapsed).0.xz())
+            {
+                return Some(i);
+            }
+            if a.tail.is_none() {
+                continue;
+            }
+            if a.withdrawn() {
+                let mut start = leg.sample(a.elapsed).0.xz();
+                for end in leg.forecast.points[..a.next].iter().rev() {
+                    if meets(start, end.xz()) {
+                        return Some(i);
+                    }
+                    start = end.xz();
+                }
+                continue;
+            }
             // Behind its door it has all of the way before it.
             let (at, p, trail) =
                 (lane.stands(a, member, sim)).unwrap_or_else(|| (0., leg.forecast.points[0], None));
@@ -368,10 +387,18 @@ impl Traffic {
             let (earlier, rest) = self.agents.split_at_mut(first);
             let (people, later) = rest.split_at_mut(end - first);
             let traversal = self.distance.as_ref().map(|l| l.current(index, lane));
+            // The spot to turn back at was found along the old way.
+            let turning = (people.iter())
+                .position(|a| a.position.is_some() && a.recall.is_some() && !a.withdrawn());
             let result = if people.iter().any(|a| a.state == State::Blocked) {
                 Err((
                     lane.returning,
                     "cannot migrate a physically blocked crew".into(),
+                ))
+            } else if let Some(i) = turning {
+                Err((
+                    lane.returning,
+                    format!("wait for carrier {} to turn back", first + i),
                 ))
             } else {
                 lane.replan(&mut resolve)

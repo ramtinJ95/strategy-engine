@@ -597,6 +597,12 @@ pub enum Action {
         request: usize,
         units: u32,
     },
+    /// Take a carrier off the job at any point of a trip, or put them back
+    /// to work. They bring a load they carry back to where it came from.
+    Duty {
+        resident: usize,
+        on: bool,
+    },
     /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
     /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
@@ -827,6 +833,7 @@ pub enum Reply<'a> {
         removed: Vec<String>,
     },
     Broken(Broken),
+    Duty(traffic::recall::Duty),
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -1429,6 +1436,11 @@ impl Cache {
         let mut action = self.requested.take().expect("a live request");
         match update {
             physical::Update::Delivery(p) => self.begin(p, action),
+            physical::Update::Duty(p, duty) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                Reply::Duty(duty)
+            }
             physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::RoadPreview {
                 points,
@@ -1874,7 +1886,8 @@ impl Cache {
             | Action::Wall { .. }
             | Action::FitOpening { .. }
             | Action::RemoveBarrier { .. }
-            | Action::Break { .. } => {
+            | Action::Break { .. }
+            | Action::Duty { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()
