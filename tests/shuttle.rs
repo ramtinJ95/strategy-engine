@@ -78,8 +78,8 @@ fn the_same_four_carriers_deliver_twelve_and_never_haul_on_the_way_home() {
         s.execute(Command::Step { ticks: 1 }).unwrap();
     }
     let mut batch = load(RUN);
-    for _ in 0..2 {
-        batch.execute(Command::StepCensus { ticks: 3600 }).unwrap();
+    for ticks in [3600, 6738 - 3600] {
+        batch.execute(Command::StepCensus { ticks }).unwrap();
     }
     assert_eq!(
         serde_json::to_value(s.traffic()).unwrap(),

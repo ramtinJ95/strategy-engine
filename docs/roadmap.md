@@ -161,7 +161,7 @@ These items change the picture or the editor, and no decision of the siege day w
 - [ ] **Seasonal planting and patches:** Preview four seasons, plant or prune individual trees and change their condition. Draw and restyle vegetation areas with visible boundaries, density and soft edges. Preserve road clearance, authored choices and tree identity across edits and streaming.
   - *Not started.*
 - [ ] **Time and weather panel:** Scrub the clock, set day length and tune sun/moon, sky, lamps, mist, clouds, rain, wind and sound independently. Toggle birds/bats and insects/particles without stopping weather.
-  - *Partly.* Default valley: the clock runs with the delivery at a day length the player sets, and F6 scrubs it and holds sun and moon, sky light, lamps, exposure, mist, haze, cloud, rain, wet ground, the wind or the river's sound while the rest follow. Missing: rain sound, and the bird and insect switches.
+  - *Partly.* Default valley: once played, the clock runs until the player pauses, with or without a delivery, at a day length the player sets, and F6 scrubs it and holds sun and moon, sky light, lamps, exposure, mist, haze, cloud, rain, wet ground, the wind or the river's sound while the rest follow. Missing: rain sound, and the bird and insect switches.
 - [ ] **Environmental audio:** Add river proximity sound and shelter-aware rain sound (muffled/dry under a roof, open outdoors) driven by the same environment state.
   - *Partly.* Default valley: the river is heard from its own solved water, louder where it falls and runs fast, and follows the camera; F6 switches it, sets the volume and holds its level. Missing: rain sound, muffled under cover.
 

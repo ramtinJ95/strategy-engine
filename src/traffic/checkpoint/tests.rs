@@ -115,7 +115,7 @@ fn supply_checkpoint_reuses_routes_and_buffers_through_reassignment() {
     let mut live = start.clone();
     let mut resumed = restore(&start, &live);
     while live.lanes[0].flow.to == start.lanes[0].flow.to {
-        assert!(live.moving() && live.tick < 6000);
+        assert!(live.tick < 6000);
         if live.tick == 160 {
             live.assert_same_state(&resumed);
             resumed = restore(&start, &live);
@@ -242,7 +242,7 @@ fn restored_walk_keeps_the_queue_and_allocates_nothing_through_stairs() {
     let mut restored = restore(&start, &live);
     let mut crossed = false;
     for _ in 0..3600 {
-        if !live.moving() {
+        if live.status != TrafficStatus::Running {
             break;
         }
         live.advance(1).unwrap();

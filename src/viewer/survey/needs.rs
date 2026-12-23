@@ -148,27 +148,6 @@ impl Survey {
         Some(format!("{site} is {}", self.lack(need)?.0))
     }
 
-    /// Why time runs on when the work does not, or would if it were not
-    /// paused.
-    pub(super) fn time_runs_on(&self) -> Option<String> {
-        use crate::traffic::TrafficStatus;
-        let t = self.live.cache.delivery()?;
-        if t.status == TrafficStatus::Running {
-            return None;
-        }
-        let mut needs = self.board()?.needs.iter().filter(|n| n.schedule.is_some());
-        let first = needs.next()?;
-        let site = self.site_name(&first.site);
-        let clock = match self.playback.playing() {
-            true => "Time runs on",
-            false => "Paused",
-        };
-        Some(match needs.count() {
-            0 => format!("{clock} · {site} uses up {}", first.good),
-            n => format!("{clock} · {site} and {n} more use up goods"),
-        })
-    }
-
     /// What a building uses up, with the controls to change it.
     pub(super) fn needs_card(&self, ui: &mut Ui, id: &str) -> Option<Control> {
         let t = self.live.cache.delivery()?;

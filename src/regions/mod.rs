@@ -699,7 +699,8 @@ pub enum Action {
         #[serde(default, deserialize_with = "crate::environment::read_share")]
         value: Option<u16>,
     },
-    /// Advance the prepared trial, without reading any region pages.
+    /// Let time pass, without reading any region pages: the time of day, and
+    /// the prepared trial if there is one.
     Step {
         ticks: u32,
     },
@@ -2148,13 +2149,16 @@ impl Cache {
                 return self.custody(since, limit).map(Reply::CustodyTrace);
             }
             Action::Step { ticks } | Action::StepCensus { ticks } => {
-                if !self.navigation_enabled {
-                    return Err("step requires --regions --navigation".into());
-                }
-                let trial = &mut crate::step_trial(self.prepared.as_mut(), ticks)?.trial;
-                // Same rule as a resident session: only accepted ticks move the clock.
-                let before = trial.clock().0;
+                crate::check_step_ticks(ticks)?;
                 let compact = matches!(action, Action::StepCensus { .. });
+                let Some(trial) = self.prepared.as_mut().map(|p| &mut p.trial) else {
+                    if compact {
+                        return Err("start a traffic trial first".into());
+                    }
+                    self.environment.advance(ticks);
+                    return Ok(Reply::Applied);
+                };
+                let before = trial.tick();
                 let result = match trial {
                     Trial::Traffic(_) => self.play(ticks),
                     _ => {
@@ -2162,7 +2166,8 @@ impl Cache {
                     }
                 };
                 let trial = &self.prepared.as_ref().expect("the trial played").trial;
-                self.environment.advance((trial.clock().0 - before) as u32);
+                let passed = trial.passed(before, ticks, result.is_err());
+                self.environment.advance(passed);
                 result?;
                 return Ok(match trial {
                     Trial::Traffic(t) if compact => Reply::Census {
@@ -2300,13 +2305,13 @@ impl Cache {
                 let active = self
                     .prepared
                     .as_ref()
-                    .filter(|p| p.trial.clock().1)
+                    .filter(|p| p.trial.busy())
                     .map(|p| p.owners.clone());
                 let (revision, touched) = self.worker.save(changes, active)?;
                 // Any layout edit ends a resident trial. Here the worker refuses
                 // saves that overlap pages read by an active trial; disjoint saves
                 // let it continue. Only a successful save clears a finished trial.
-                if self.prepared.take_if(|p| !p.trial.clock().1).is_some() {
+                if self.prepared.take_if(|p| !p.trial.busy()).is_some() {
                     self.played = None;
                 }
                 self.revision = revision;

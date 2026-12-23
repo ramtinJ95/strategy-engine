@@ -12,8 +12,8 @@ fn replay_clone(lines: &str, expected: TrafficStatus) -> Traffic {
     }
     let mut copy = session.traffic().unwrap().clone();
     assert_eq!(copy.census().worker_limit, 1);
-    assert!(copy.moving());
-    while copy.moving() && copy.tick < 6000 {
+    assert_eq!(copy.status, TrafficStatus::Running);
+    while copy.status == TrafficStatus::Running && copy.tick < 6000 {
         ALLOCATIONS.set(0);
         copy.advance(1).unwrap();
         assert_eq!(

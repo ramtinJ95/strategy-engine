@@ -1219,14 +1219,10 @@ impl Viewer {
             if std::mem::take(&mut self.rebase) {
                 match &mut self.mode {
                     Mode::Survey(s) => {
-                        if let Some(t) = s.live.cache.delivery() {
-                            s.playback.hold(ui, t.tick);
-                        }
+                        s.playback.hold(ui);
                     }
                     Mode::Edit(w) => {
-                        if let Some(trial) = &w.editor.session.trial {
-                            w.playback.hold(ui, trial.clock().0);
-                        }
+                        w.playback.hold(ui);
                     }
                 }
             }

@@ -74,7 +74,10 @@ fn fingerprint_detects_invisible_movement_credit_and_dispatch_changes() {
     for _ in 0..3 {
         step(&mut s, 3600);
     }
-    assert_eq!(s.traffic().unwrap().tick, 9840);
+    assert_eq!(
+        s.traffic().unwrap().status,
+        super::super::TrafficStatus::Shortage
+    );
     s.execute(Command::Restock {
         stock: Stock {
             site: "bakery".into(),
