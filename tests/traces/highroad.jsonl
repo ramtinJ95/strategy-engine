@@ -8,3 +8,5 @@
 {"op":"advance","frames":1200}
 {"op":"advance","frames":1200}
 {"op":"capture"}
+{"op":"scroll","at":[580,370],"delta":10}
+{"op":"advance","frames":1}

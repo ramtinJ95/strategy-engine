@@ -946,6 +946,11 @@ fn probes_are_read_only_and_invalid_queries_do_not_poison_the_stream() {
 mod drive {
     use super::*;
 
+    /// Draw calls of the reply's last image; a reply must count them.
+    fn draws(frame: &Value) -> u64 {
+        frame["stats"]["draw_calls"].as_u64().unwrap()
+    }
+
     fn drive(map: &str) -> Child {
         viewer(&[map])
     }
@@ -1523,7 +1528,7 @@ mod drive {
         assert_eq!(mid["cutaway"], "mill");
         assert_eq!(mid["motion"]["tick"], 324);
         // The fountain's water is drawn in the water pass, over its basin.
-        assert!(mid["stats"]["draw_calls"].as_u64() <= Some(22));
+        assert!(draws(mid) <= 22);
         assert_eq!(mid["motion"], frames[11]["motion"], "capture advanced time");
         let end = frames.last().unwrap();
         assert_eq!(end["motion"]["status"], "arrived");
@@ -1757,9 +1762,13 @@ mod drive {
         assert_eq!(agents.len(), 50);
         assert!(agents.iter().all(|a| a["position"].is_array()));
         // The well's water is drawn in the water pass, over its shaft.
-        assert!(mid["stats"]["draw_calls"].as_u64() <= Some(18));
+        assert!(draws(mid) <= 18);
+        // Everyone has arrived and is gone, and a nudge of the zoom draws the
+        // view again: a colour and a shadow draw were all the walkers cost.
+        let [end, empty] = [&f[9], f.last().unwrap()];
+        assert!((1..=draws(mid)).contains(&draws(empty)));
+        assert!(draws(mid) - draws(empty) <= 2);
         assert_eq!(mid["stats"]["dynamic_upload_bytes"], 2 * 192 + 50 * 32);
-        let end = f.last().unwrap();
         assert_eq!(end["traffic"]["arrived"], 50);
         assert_eq!(end["traffic"]["status"], "complete");
         assert_eq!(end["playing"], false);
@@ -2055,7 +2064,7 @@ mod drive {
             manifest(1),
             &json!({"at_source":11,"carried":1,"delivered":0})
         );
-        assert!(f[4]["stats"]["draw_calls"].as_u64() <= Some(19));
+        assert!(draws(&f[4]) <= 19);
         assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 2 * 192 + 12 * 32);
         let crossing = decode_png(&f[4], [1160, 740]);
         let red = (321..431)
@@ -2259,7 +2268,7 @@ mod drive {
         assert_ne!(f[10]["world"]["sites"]["mill"], initial["sites"]["mill"]);
         assert_eq!(f[11]["world"], *initial);
         assert_eq!(f[11]["recipe"], f[0]["recipe"]);
-        assert!(f[18]["stats"]["draw_calls"].as_u64() <= Some(19));
+        assert!(draws(&f[18]) <= 19);
         assert_eq!(f[18]["traffic"]["tick"], 865);
         assert_eq!(f[20]["traffic"]["arrived"], 50);
         assert_eq!(f[20]["traffic"]["tick"], 3057);
