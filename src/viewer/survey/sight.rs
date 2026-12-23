@@ -10,7 +10,7 @@ use crate::{
     regions::sight::{Answer, Question, Viewer},
     sight::{Look, View},
 };
-use glam::{DVec2, Vec3};
+use glam::{DVec2, Vec2, Vec3};
 use serde::Serialize;
 use std::{
     sync::mpsc::{Receiver, RecvTimeoutError},
@@ -241,10 +241,15 @@ impl Survey {
         else {
             return;
         };
-        let size = rect.size() / egui::vec2(camera.size[0] as f32, camera.size[1] as f32);
+        // The camera is orthographic: one frame of axes places every corner.
+        let size = Vec2::from(<[f32; 2]>::from(rect.size()));
+        let size = size / Vec2::from(camera.size.map(|n| n as f32));
+        let place = |at| Vec2::from(<[f32; 2]>::from(rect.min)) + camera.project(at) * size;
+        let start = place(Vec3::ZERO);
+        let [x, y, z] = Vec3::AXES.map(|axis| place(axis) - start);
         let on = |at: Vec3| {
-            let at = camera.project(at);
-            rect.min + egui::vec2(at.x, at.y) * size
+            let at: Vec2 = start + x * at.x + y * at.y + z * at.z;
+            Pos2::from(at.to_array())
         };
         p.add(ground(view, rect, on));
         for (edge, color) in edges(view, on) {
