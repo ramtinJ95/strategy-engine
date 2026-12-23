@@ -117,7 +117,7 @@ impl Cast {
 
     /// The box as `site` meets it: square to the plot, however it stands.
     /// A door is then as wide to a carrier at any angle as it is upright.
-    fn square_to(mut self, site: &crate::Site) -> Self {
+    pub(crate) fn square_to(mut self, site: &crate::Site) -> Self {
         self.along = site.frame().turn(DVec2::X);
         self
     }

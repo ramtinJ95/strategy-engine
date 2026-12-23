@@ -238,6 +238,12 @@ impl Survey {
                 p.circle_filled(at, 2., INK);
             }
         }
+        // The name of whoever the next click sends is not in its way.
+        let sent = self.sending().and_then(|seat| self.person(seat)).cloned();
+        let takes = |place: &Place| match &place.thing {
+            Thing::Carrier(id) => sent.as_ref() != Some(id),
+            _ => true,
+        };
         for (larder, plate) in larders {
             larder.paint(&p, plate);
         }
@@ -251,7 +257,9 @@ impl Survey {
             if over(dot) && !named {
                 asked = Some(i);
             }
-            pins.push((dot, format!("{} pin", place.name), self.pick(place)));
+            if takes(place) {
+                pins.push((dot, format!("{} pin", place.name), self.pick(place)));
+            }
         }
         let paint = |i: usize, plate: Rect, lit: bool| {
             let (_, selected, place) = &spots[i];
@@ -276,7 +284,9 @@ impl Survey {
             if let Some(plate) = plate {
                 paint(i, *plate, over(*plate));
                 let place = &spots[i].2;
-                pins.push((*plate, format!("{} pin", place.name), self.pick(place)));
+                if takes(place) {
+                    pins.push((*plate, format!("{} pin", place.name), self.pick(place)));
+                }
             }
         }
         // A dot gives up its name under the pointer, beside the names that

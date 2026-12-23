@@ -576,7 +576,7 @@ fn write_package(
 
 // Session overlay. A refitted baked door still takes its angle from saves;
 // a new plot has no database row, and a vacancy masks an existing row.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Plot {
     Building {
         site: Box<Site>,
@@ -612,6 +612,14 @@ impl Plot {
             Self::Building { baked, .. } | Self::Barrier { baked, .. } => *baked,
             Self::Vacant => None,
         }
+    }
+
+    /// Whether this is about what stands in a region, or no longer does.
+    fn concerns(&self, side: i32, key: Key) -> bool {
+        self.baked() == Some(key)
+            || self
+                .site()
+                .is_none_or(|site| owner(side, site.center) == key)
     }
 
     /// Ground the plot reaches beyond its centre owner.
@@ -1025,6 +1033,14 @@ impl Store {
             return Err("physical region exceeds sample budget".into());
         }
         Ok(count as usize)
+    }
+
+    /// Every plot of this session that decides what stands in a region.
+    pub(super) fn plots_of(&self, key: Key) -> Vec<(String, Plot)> {
+        (self.plots.iter())
+            .filter(|(_, plot)| plot.concerns(self.side, key))
+            .map(|(id, plot)| (id.clone(), plot.clone()))
+            .collect()
     }
 
     // The single storage owner visits the validated side owners in place.

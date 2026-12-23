@@ -286,6 +286,9 @@ impl Stage for Survey {
         self.follow_carrier(carrier)
     }
     fn duty(&mut self, resident: PersonId, on: bool) -> Result<(), String> {
+        if on && self.sending.as_ref() == Some(&resident) {
+            self.stop_sending();
+        }
         self.live.execute(Action::Duty { resident, on })
     }
     fn set_need(
@@ -304,15 +307,23 @@ impl Stage for Survey {
         self.live.execute(Action::Reorder { request, units })
     }
     fn send(&mut self, resident: PersonId, to: crate::traffic::walk::Place) -> Result<(), String> {
-        self.sending = None;
-        self.live.execute(Action::Send { resident, to })
+        self.live.after_preview(Action::Send { resident, to })?;
+        self.ordered = true;
+        Ok(())
+    }
+    fn aim_send(
+        &mut self,
+        resident: PersonId,
+        to: crate::traffic::walk::Place,
+    ) -> Result<(), String> {
+        self.live.execute(Action::PreviewSend { resident, to })
     }
     fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
         Survey::apply_script(self, script)
     }
     fn set_selected(&mut self, id: Option<String>) {
         self.carrier = None;
-        self.sending = None;
+        self.stop_sending();
         self.navigation.release();
         self.live.roads.selected = None;
         self.refitting = false;
@@ -398,8 +409,8 @@ pub(super) struct Survey {
     carrier: Option<PersonId>,
     /// Whom the next click on the map sends somewhere, while still picked.
     sending: Option<PersonId>,
-    /// The pointer is where nobody can be sent.
-    nowhere: bool,
+    /// Their order is on its way. A refusal leaves the tool in hand.
+    ordered: bool,
     refitting: bool,
     pub(super) hovered: Option<String>,
     hovered_carrier: Option<usize>,
@@ -519,7 +530,7 @@ impl Survey {
             selected: None,
             carrier: None,
             sending: None,
-            nowhere: false,
+            ordered: false,
             refitting: false,
             hovered: None,
             hovered_carrier: None,
@@ -628,6 +639,7 @@ impl Survey {
                 .request_repaint_after(std::time::Duration::from_millis(8));
         }
         self.check_carrier();
+        self.check_order();
         self.poll_script(std::time::Duration::ZERO);
         self.tell_trouble();
         if self.checking_script() {
@@ -1122,8 +1134,8 @@ impl Survey {
         }
         self.outcome_toast(ui, rect);
         self.pins(ui, rect, subject);
-        if let Some((at, text)) = hint {
-            preview::caption(&p, rect, card, at, text, Color32::WHITE);
+        if let Some((at, text, color)) = hint {
+            preview::caption(&p, rect, card, at, text, color);
         }
     }
 }

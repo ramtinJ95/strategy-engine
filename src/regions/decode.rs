@@ -290,6 +290,10 @@ enum Operation {
         resident: crate::people::PersonId,
         to: traffic::walk::Place,
     },
+    PreviewSend {
+        resident: crate::people::PersonId,
+        to: traffic::walk::Place,
+    },
     SupplyPlan {},
     CustodyTrace {
         since: Option<u64>,
@@ -448,6 +452,7 @@ impl<'de> Deserialize<'de> for Action {
             },
             Operation::Duty { resident, on } => Self::Duty { resident, on },
             Operation::Send { resident, to } => Self::Send { resident, to },
+            Operation::PreviewSend { resident, to } => Self::PreviewSend { resident, to },
             Operation::SupplyPlan {} => Self::SupplyPlan {},
             Operation::CustodyTrace { since, limit } => Self::CustodyTrace { since, limit },
             Operation::Probe { query } => Self::Probe { query },

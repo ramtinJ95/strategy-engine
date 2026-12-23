@@ -1,7 +1,10 @@
 //! The ground someone sees, laid over the valley. It is worked out beside
 //! the frames and shown as it comes: the last answer stays until the next.
 use super::egui::{self, Color32, Pos2, Rect, Shape, Stroke};
-use super::{Survey, controls::Stage};
+use super::{
+    Survey, Ui,
+    controls::{Control, Stage},
+};
 use crate::{
     Camera,
     regions::sight::{Answer, Question, Viewer},
@@ -87,9 +90,43 @@ impl Survey {
         })
     }
 
-    /// Whose view is laid on the ground.
-    pub(super) fn sighted(&self) -> Option<&Viewer> {
+    fn sighted(&self) -> Option<&Viewer> {
         self.sight.0.as_ref().map(|w| &w.viewer)
+    }
+
+    /// Lay what this one sees on the ground, or take it off again.
+    pub(super) fn sight_button(&self, ui: &mut Ui, viewer: Viewer) -> Option<Control> {
+        let on = self.sighted() == Some(&viewer);
+        let button = egui::Button::new("Show what they see").selected(on);
+        let button = ui.add(button);
+        let clicked = button
+            .on_hover_text("Lit ground is seen · Shaded is hidden · Blue is too dark")
+            .clicked();
+        clicked.then(|| Control::Sight {
+            viewer: (!on).then_some(viewer),
+        })
+    }
+
+    /// The Overlays drawer's way to it: whoever is picked, or shown.
+    pub(super) fn sight_row(&self, ui: &mut Ui) -> Option<Control> {
+        let tower = |id: &String| {
+            let site = self.live.cache.loaded_site(id)?;
+            site.tower().then(|| Viewer::Tower(id.clone()))
+        };
+        let person = || Some(Viewer::Person(self.person(self.carrier()?)?.clone()));
+        let picked = self.selected.as_ref().and_then(tower).or_else(person);
+        let Some(viewer) = picked.or_else(|| self.sighted().cloned()) else {
+            let row = egui::Button::selectable(false, "Sight");
+            ui.add_enabled(false, row)
+                .on_disabled_hover_text("Pick a person or a tower first");
+            return None;
+        };
+        let on = self.sighted() == Some(&viewer);
+        let label = format!("What {} sees", self.sight_name(&viewer));
+        let clicked = ui.selectable_label(on, label).clicked();
+        clicked.then(|| Control::Sight {
+            viewer: (!on).then_some(viewer),
+        })
     }
 
     pub fn sight_state(&self) -> Option<Shown<'_>> {
@@ -264,7 +301,9 @@ fn ground(view: &View, rect: Rect, on: impl Fn(Vec3) -> Pos2) -> egui::Mesh {
                     [[x, z], [end, z], [x, z + 1], [end, z + 1]].map(|c| on(view.corner(c)));
                 if rect.intersects(Rect::from_points(&corners)) {
                     let first = mesh.vertices.len() as u32;
-                    corners.map(|at| mesh.colored_vertex(at, color));
+                    for at in corners {
+                        mesh.colored_vertex(at, color);
+                    }
                     mesh.add_triangle(first, first + 1, first + 3);
                     mesh.add_triangle(first, first + 3, first + 2);
                 }

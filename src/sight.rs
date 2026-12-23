@@ -84,14 +84,7 @@ pub(crate) struct Tile {
 }
 
 fn extent(shape: &Shape) -> [DVec3; 2] {
-    let [lo, hi] = match *shape {
-        Shape::Block { center, axes } => {
-            let half = axes.iter().fold(glam::Vec3::ZERO, |h, a| h + a.abs());
-            [center - half, center + half]
-        }
-        Shape::Triangle([a, b, c]) => [a.min(b).min(c), a.max(b).max(c)],
-    };
-    [lo.as_dvec3(), hi.as_dvec3()]
+    crate::geometry::Model::extent(std::iter::once(*shape))
 }
 
 pub(crate) struct Builder {
