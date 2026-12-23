@@ -127,6 +127,9 @@ impl Survey {
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));
         let off = r.agent.off;
+        let stuck = (t.status == TrafficStatus::Stalled)
+            .then(|| t.held_up_by(id))
+            .flatten();
         if let Some(walk) = r.agent.walk.as_deref()
             && walk.phase != walk::Phase::Pending
         {
@@ -135,6 +138,9 @@ impl Survey {
             let still = walk.phase == walk::Phase::Stands;
             let now = match walk.waits_for {
                 _ if still => format!("Waits by {to}"),
+                _ if let Some(who) = stuck => {
+                    format!("Held up by {} · Send them elsewhere", name(who))
+                }
                 _ if !self.playback.playing() => format!("Walks to {to} · Press Play"),
                 Some(who) => format!("Lets {} by", name(who)),
                 None => format!("Walks to {to}"),
@@ -178,6 +184,9 @@ impl Survey {
             State::Queued => "About to set out".into(),
             State::Walking if r.returning => format!("Walks home to {}", site(r.to)),
             State::Walking => format!("Walks to {}", site(r.to)),
+            State::Waiting if let Some(who) = stuck => {
+                format!("Held up by {} · Send them elsewhere", name(who))
+            }
             State::Waiting => "Waits for the one ahead".into(),
             State::Blocked => "Stopped · The way is blocked".into(),
             State::Arrived if r.returning => "Home · Waits for the rest of the crew".into(),

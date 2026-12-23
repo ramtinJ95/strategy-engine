@@ -176,7 +176,13 @@ impl Survey {
                     })
                 })
                 .unwrap_or_else(|| "Delivery short of supplies".into()),
-            TrafficStatus::Stalled => "Delivery blocked".into(),
+            TrafficStatus::Stalled => match t.holds_up() {
+                Some(id) => format!(
+                    "{} is held up · Send them elsewhere",
+                    super::carriers::name(id)
+                ),
+                None => "Delivery blocked".into(),
+            },
             TrafficStatus::Complete => "Delivery complete".into(),
         };
         let color = if t.status == TrafficStatus::Complete {
