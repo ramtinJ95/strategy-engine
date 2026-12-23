@@ -78,6 +78,9 @@ impl Cache {
             return Err("start a supply trial first".into());
         };
         let mut trace = t.custody_trace(since, limit)?;
+        for row in trace.active.iter_mut().chain(&mut trace.events) {
+            row.name = row.person.and_then(|id| self.name(id));
+        }
         trace.orders = (self.orders().rev()).take(limit.unwrap_or(64)).collect();
         trace.orders.reverse();
         Ok(trace)

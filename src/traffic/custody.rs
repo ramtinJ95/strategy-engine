@@ -397,6 +397,9 @@ pub struct Row<'a> {
     /// Who has that seat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub person: Option<&'a crate::people::PersonId>,
+    /// What they are called. The valley that has them fills it in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<&'a str>,
     /// Null only for active tickets whose last transition predates the ring.
     pub sequence: Option<u64>,
     pub source: &'a str,
@@ -445,6 +448,7 @@ impl Traffic {
             Row {
                 event,
                 person: self.agents[event.resident].person.as_ref(),
+                name: None,
                 sequence,
                 source: &r.demand.from,
                 source_bin: r.source,

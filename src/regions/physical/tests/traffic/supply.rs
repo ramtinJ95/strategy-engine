@@ -2512,6 +2512,37 @@ fn a_load_after_an_undo_can_still_undo_every_home() {
 }
 
 #[test]
+fn a_load_calls_everyone_what_the_save_does_whatever_the_list_holds() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    // More hands than the houses hold, so some are registered as they are
+    // hired, which a load does again.
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{
+            "crews":[{"home":"plot1","count":40}],
+            "stock":[{"site":"plot1","good":"grain","units":40}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":40}],
+        }}),
+    );
+    // Names that no list has.
+    let ids = s.cache.people.names().into_keys().cloned();
+    let names = ids.enumerate().map(|(n, id)| (id, format!("Stranger {n}")));
+    let names = names.collect();
+    s.cache.people.restore_names(names, 0);
+    let saved = s.cache.listing().unwrap();
+    assert!(saved.iter().any(|p| p.home.is_none()));
+    assert!(saved.iter().all(|p| p.name.starts_with("Stranger ")));
+    run(&mut s, json!({"op":"save_slot","slot":"home"}));
+    run(&mut s, json!({"op":"step","ticks":300}));
+    run(&mut s, json!({"op":"load_slot","slot":"home"}));
+    assert_eq!(s.cache.listing().unwrap(), saved);
+}
+
+#[test]
 fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let slots = crate::regions::storage::Temporary::new().unwrap();

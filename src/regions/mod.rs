@@ -862,11 +862,13 @@ pub enum Reply<'a> {
     Broken(Broken),
     Duty {
         resident: PersonId,
+        name: String,
         #[serde(flatten)]
         duty: traffic::recall::Duty,
     },
     Send {
         resident: PersonId,
+        name: String,
         #[serde(flatten)]
         sent: traffic::walk::Sent,
     },
@@ -1239,7 +1241,8 @@ impl Cache {
         let Some(nav) = self.worker.navigation.as_deref() else {
             return Ok(());
         };
-        self.people.settle(&Self::housing(nav, self.source.0.seed)?);
+        let seed = self.source.0.seed;
+        self.people.settle(&Self::housing(nav, seed)?, seed);
         Ok(())
     }
 
@@ -1262,10 +1265,12 @@ impl Cache {
     fn hire(&mut self, t: &mut traffic::Traffic) {
         use crate::network::Routing;
         let nav = self.worker.navigation.as_deref().expect("a live layout");
-        let seats = self.people.hire(&t.crews(), |from, to| {
-            let way = nav.route(from, to).ok()?;
-            Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
-        });
+        let seats = self
+            .people
+            .hire(&t.crews(), self.source.0.seed, |from, to| {
+                let way = nav.route(from, to).ok()?;
+                Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
+            });
         self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
         t.staff(seats);
     }
@@ -1275,13 +1280,14 @@ impl Cache {
         person: &Person,
         seat: Option<(&traffic::Traffic, usize)>,
     ) -> Result<Listed, String> {
-        let Person { home, work } = person.clone();
+        let Person { name, home, work } = person.clone();
         let at = match seat {
             Some((t, seat)) => t.whereabouts(seat)?,
             None => At::Site((home.clone().or(work.clone())).expect("someone who is here")),
         };
         Ok(Listed {
             id: id.clone(),
+            name,
             home,
             work,
             at,
@@ -1304,6 +1310,16 @@ impl Cache {
             Trial::Traffic(t) => Some(t),
             Trial::Solo(_) => None,
         }
+    }
+
+    /// What to call a person wherever a player reads of them.
+    pub(crate) fn name(&self, id: &PersonId) -> Option<&str> {
+        self.people.name(id)
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn names(&self) -> impl Iterator<Item = (String, String)> {
+        (self.people.names().into_iter()).map(|(id, name)| (id.to_string(), name.into()))
     }
 
     pub(crate) fn person(&self, id: &PersonId) -> Result<Listed, String> {
@@ -1549,7 +1565,11 @@ impl Cache {
                 let Action::Duty { resident, .. } = action else {
                     unreachable!("the answer to a duty order")
                 };
-                Reply::Duty { resident, duty }
+                Reply::Duty {
+                    name: self.name(&resident).expect("a carrier").into(),
+                    resident,
+                    duty,
+                }
             }
             physical::Update::Send(p, sent) => {
                 self.prepared = Some(p);
@@ -1557,7 +1577,11 @@ impl Cache {
                 let Action::Send { resident, .. } = action else {
                     unreachable!("the answer to a send order")
                 };
-                Reply::Send { resident, sent }
+                Reply::Send {
+                    name: self.name(&resident).expect("a carrier").into(),
+                    resident,
+                    sent,
+                }
             }
             physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::RoadPreview {
@@ -1751,15 +1775,15 @@ impl Cache {
         prepared: Option<physical::Prepared>,
         action: Action,
     ) {
-        let housing =
-            Self::housing(&navigation, self.source.0.seed).expect("the kit this valley opened on");
+        let seed = self.source.0.seed;
+        let housing = Self::housing(&navigation, seed).expect("the kit this valley opened on");
         self.prepared = prepared;
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
             let (_, moved) = self.edits.pop().expect("undo of a published layout");
-            self.people.undo(moved, &housing);
+            self.people.undo(moved, &housing, seed);
         } else {
-            self.edits.push((action, self.people.edit(&housing)));
+            self.edits.push((action, self.people.edit(&housing, seed)));
         }
         self.worker.navigation = Some(navigation);
     }

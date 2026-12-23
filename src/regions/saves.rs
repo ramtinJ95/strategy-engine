@@ -13,7 +13,7 @@ use super::{Action, Area, Cache, storage};
 use crate::{
     Environment, Trial,
     fingerprint::{Canonical, Section},
-    people::{Moved, People},
+    people::{Moved, People, PersonId},
     scenario,
     script::Giver,
     traffic::custody::Ordered,
@@ -328,6 +328,7 @@ impl Cache {
         let people = delivery.as_ref().map_or(&self.people, |d| &d.played.people);
         let sections = serde_json::json!({
             "people": section(people)?,
+            "names": section(self.people.names())?,
             "clock": section(self.environment)?,
             "layout": section(layout)?,
             "delivery": section(&delivery)?,
@@ -376,10 +377,14 @@ impl Cache {
             serde_json::from_slice(&payload).map_err(|e| format!("This save is damaged: {e}"))?;
         let clock: Environment = read(&mut sections, "clock")?;
         let outcome: BTreeMap<String, String> = read(&mut sections, "outcome")?;
-        // A save from before people had names registers them as it loads.
+        // A save from before there was a register makes one as it loads.
         let people: Option<People> = (sections.contains_key("people"))
             .then(|| read(&mut sections, "people"))
             .transpose()?;
+        let names: BTreeMap<PersonId, String> = (sections.contains_key("names"))
+            .then(|| read(&mut sections, "names"))
+            .transpose()?
+            .unwrap_or_default();
         let named = people.is_some();
         let layout = if named {
             read(&mut sections, "layout")?
@@ -415,6 +420,7 @@ impl Cache {
             play(&mut next, layout, people, delivery)
                 .map_err(|e| format!("This save no longer plays out here: {e}"))?;
             let cache = next.as_mut();
+            cache.people.restore_names(names, cache.source.0.seed);
             cache.environment = clock;
             let mut now = cache.outcome(&here.plan)?;
             if !named {

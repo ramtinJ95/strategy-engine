@@ -493,6 +493,8 @@ impl Survey {
         if let Some(why) = reason.strip_prefix("cannot undo: ") {
             return format!("Not undone · {}", self.blocker(why));
         }
+        let reason = self.with_names(reason);
+        let reason = reason.as_str();
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
         let reason = named.map_or(reason, |(_, why)| why);
         if let Some(words) = super::barriers::refusal(reason, &|id| self.site_name(id)) {
