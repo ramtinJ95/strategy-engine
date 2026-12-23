@@ -268,6 +268,11 @@ impl Parts {
         &self.lights[usize::from(id.0)]
     }
 
+    /// Every light a part carries, once each.
+    pub(crate) fn kinds_of_light(&self) -> impl Iterator<Item = &Light> {
+        self.lights.iter().flatten()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.prims.len()
     }

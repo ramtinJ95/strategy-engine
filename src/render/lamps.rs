@@ -6,14 +6,15 @@
 //! to the sun and the sky in `shade`, shadowed by the sky pass's heights.
 use super::{gpu, mesh::Lit};
 use crate::environment::Lamps;
-use glam::{Mat4, Vec2, Vec3, Vec3Swizzles};
+use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, Vec4Swizzles};
 use serde::Serialize;
 
 /// Cells along a side of the grid, which covers the sky pass's square.
 /// Mirrored by LAMP_GRID in settlement.wgsl.
 const GRID: usize = 40;
-/// Lights one cell can hold: the strongest there.
-const CELL: usize = 16;
+/// Lights one cell can hold: the strongest there. Mirrored by LAMP_CELL in
+/// settlement.wgsl.
+const CELL: usize = 32;
 /// Lights drawn at once: the nearest to the middle of the view. An index
 /// fits a byte, and the last value marks an empty place.
 const MOST: usize = 255;
@@ -36,6 +37,11 @@ struct Record {
     /// The side it shines to, or zero for all around.
     out: [f32; 3],
     pad: f32,
+    /// Middle and half size of the room that holds it, or zero.
+    room: [f32; 4],
+    /// The direction of the room's first side.
+    along: [f32; 2],
+    pad2: [f32; 2],
 }
 
 /// Mirrors Lamps in settlement.wgsl.
@@ -58,6 +64,8 @@ pub struct LampStats {
     /// Those drawn, at most the budget.
     pub drawn: u32,
     pub budget: u32,
+    /// Lights that reach the busiest spot, of which at most 32 are drawn.
+    pub crowd: u32,
 }
 
 pub(super) struct Lamplight {
@@ -88,9 +96,16 @@ pub(super) fn burning<'a>(
         let key = |lit: &Lit| lit.at.to_array().map(f32::to_bits);
         a.0.total_cmp(&b.0).then_with(|| key(a.1).cmp(&key(b.1)))
     });
+    // Past the budget the outermost lights fade towards the first one left
+    // out, so none goes out at once as the view moves.
+    let edge = found.get(MOST).map_or(f32::INFINITY, |f| f.0.sqrt());
+    let fade = |d2: f32| ((edge - d2.sqrt()) / (edge * 0.15)).clamp(0., 1.);
     found
         .into_iter()
-        .map(|(_, lit, level)| (lit, level))
+        .map(|(d2, lit, level)| match edge.is_finite() {
+            true => (lit, level * fade(d2)),
+            false => (lit, level),
+        })
         .collect()
 }
 
@@ -114,10 +129,11 @@ impl Lamplight {
         origin: [f32; 2],
         mapped: bool,
     ) -> (LampStats, u64) {
-        let stats = LampStats {
+        let mut stats = LampStats {
             burning: found.len() as u32,
             drawn: found.len().min(MOST) as u32,
             budget: MOST as u32,
+            crowd: 0,
         };
         if found.is_empty() && !self.lit {
             return (stats, 0);
@@ -129,6 +145,7 @@ impl Lamplight {
         let origin = Vec3::new(origin[0], 0., origin[1]);
         for (record, (lit, level)) in data.lights.iter_mut().zip(found) {
             let light = lit.light;
+            let ([x, z], half, along) = lit.room.unwrap_or_default();
             *record = Record {
                 at: (lit.at - origin).to_array(),
                 reach: light.reach,
@@ -136,25 +153,29 @@ impl Lamplight {
                 own: *level,
                 out: lit.out.to_array(),
                 pad: 0.,
+                room: [x - origin.x, z - origin.z, half[0], half[1]],
+                along,
+                pad2: [0.; 2],
             };
         }
         let Buffer { lights, cells, .. } = &mut data;
-        fill(&lights[..stats.drawn as usize], sky, cells);
+        stats.crowd = fill(&lights[..stats.drawn as usize], sky, cells) as u32;
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&data));
         (stats, size_of::<Buffer>() as u64)
     }
 }
 
 /// List in each cell the lights that reach it, the strongest there first.
-fn fill(lights: &[Record], sky: Mat4, cells: &mut [[u8; CELL]; GRID * GRID]) {
+/// Returns how many reach the busiest one.
+fn fill(lights: &[Record], sky: Mat4, cells: &mut [[u8; CELL]; GRID * GRID]) -> usize {
     let half = 1. / sky.x_axis.x;
     let side = 2. * half / GRID as f32;
     let mut lists = vec![Vec::new(); GRID * GRID];
     for (i, light) in lights.iter().enumerate() {
-        // Cells run the way the map's rows do, which is with +Z.
-        let [x, y, z] = light.at;
-        let at = sky * glam::Vec4::new(x, y, z, 1.);
-        let at = (Vec2::new(at.x, -at.y) + 1.) * half;
+        // Cells run the way the map's rows do, which is against +Z.
+        let on_map = |v: glam::Vec4| (sky * v).xy() * Vec2::new(half, -half);
+        let at = on_map(Vec3::from(light.at).extend(1.)) + half;
+        let out = on_map(Vec3::from(light.out).extend(0.));
         let span = |c: f32| {
             let cell = |v: f32| (v / side).floor().clamp(0., GRID as f32) as usize;
             cell(c - light.reach)..(cell(c + light.reach) + 1).min(GRID)
@@ -164,7 +185,6 @@ fn fill(lights: &[Record], sky: Mat4, cells: &mut [[u8; CELL]; GRID * GRID]) {
                 let low = Vec2::new(column as f32, row as f32) * side;
                 let gap = (at - at.clamp(low, low + side)).length();
                 // The furthest the cell gets to the side it shines to.
-                let out = Vec3::from(light.out).xz();
                 let ahead = ((low - at) * out)
                     .max((low + side - at) * out)
                     .element_sum();
@@ -175,6 +195,7 @@ fn fill(lights: &[Record], sky: Mat4, cells: &mut [[u8; CELL]; GRID * GRID]) {
             }
         }
     }
+    let crowd = lists.iter().map(Vec::len).max().unwrap_or(0);
     for (cell, list) in cells.iter_mut().zip(&mut lists) {
         list.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         *cell = [NONE; CELL];
@@ -182,6 +203,7 @@ fn fill(lights: &[Record], sky: Mat4, cells: &mut [[u8; CELL]; GRID * GRID]) {
             *place = *i;
         }
     }
+    crowd
 }
 
 #[test]
@@ -196,6 +218,7 @@ fn a_view_draws_its_nearest_burning_lamps_within_the_budget() {
             at: Vec3::new((i % 90 * 4) as f32 + 5000., 3., (i / 90 * 4) as f32),
             out: Vec3::ZERO,
             lead: (i % 7) as f32 / 7.,
+            room: None,
             light,
         })
         .collect();
@@ -218,22 +241,30 @@ fn a_view_draws_its_nearest_burning_lamps_within_the_budget() {
     );
     let far = |(lit, _): &(&Lit, f32)| (lit.at.xz() - Vec2::from(origin)).length();
     assert!(far(&found[0]) < far(&found[MOST]));
+    // The outermost are all but out, so none pops as the view moves.
+    assert!(found[0].1 == 1. && found[MOST - 1].1 < 0.1);
     // Each light is listed where it shines, unless stronger ones fill the cell.
+    let sides = [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z];
     let records: Vec<_> = found[..MOST]
         .iter()
-        .map(|(lit, level)| Record {
+        .zip(sides.iter().cycle())
+        .map(|((lit, level), out)| Record {
             at: (lit.at - Vec3::new(origin[0], 0., origin[1])).to_array(),
-            reach: light.reach,
+            reach: 4.5,
             light: [*level; 3],
             own: *level,
-            out: [0.; 3],
+            out: out.to_array(),
             pad: 0.,
+            room: [0.; 4],
+            along: [0.; 2],
+            pad2: [0.; 2],
         })
         .collect();
     let mut cells = [[NONE; CELL]; GRID * GRID];
     fill(&records, sky, &mut cells);
     for (i, record) in records.iter().enumerate() {
-        let clip = sky.project_point3(record.at.into());
+        let ahead = Vec3::from(record.at) + Vec3::from(record.out) * 3.;
+        let clip = sky.project_point3(ahead);
         let [x, y] = [clip.x, -clip.y].map(|c| (c + 1.) * 0.5 * GRID as f32);
         if x.min(y) < 0. || x.max(y) >= GRID as f32 {
             continue;

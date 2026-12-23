@@ -36,6 +36,8 @@ struct Scene {
 // Mirror render::lamps: the lights that burn in this view, and a grid over
 // the sky pass's square whose cells list those that reach them.
 const LAMP_GRID = 40u;
+// Lights a cell can list, a byte each.
+const LAMP_CELL = 32u;
 struct Lamp {
     at: vec3f,
     reach: f32,
@@ -46,13 +48,18 @@ struct Lamp {
     // The side it shines to, or zero for all around.
     out: vec3f,
     pad: f32,
+    // The middle and half size of the room that holds it, and the direction
+    // of its first side. No size, no room.
+    room: vec4f,
+    along: vec2f,
+    pad2: vec2f,
 }
 struct Lamps {
     count: u32,
     mapped: u32,
     pad: vec2u,
     lights: array<Lamp, 255>,
-    cells: array<vec4u, LAMP_GRID * LAMP_GRID>,
+    cells: array<array<vec4u, LAMP_CELL / 16u>, LAMP_GRID * LAMP_GRID>,
 }
 @group(0) @binding(9) var<storage, read> lamps: Lamps;
 
@@ -772,10 +779,16 @@ fn through_air(p: vec3f, lit: vec3f) -> vec3f {
 }
 
 // The share of a lamp's light that reaches `p`, by the sky pass's heights
-// along the way. The map can't see under a roof, so what covers either end
-// of the ray hides nothing while it is no deeper than an eave.
+// along the way. The map sees roofs, not what is under them, so the last
+// metre or so under an eave at either end hides nothing. Beyond that a ray
+// is the darker the deeper it runs inside what covers it, which gives every
+// shadow a soft edge: a wide one far behind what casts it.
 fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     const EAVE = 1.1;
+    // How wide the light itself is, for the soft edges.
+    const SIZE = 1.;
+    // Metres between samples: less than a barrel is wide.
+    const STEP = 0.35;
     let way = at - p;
     let run = length(way.xz);
     if lamps.mapped == 0u || run < 0.3 {
@@ -785,8 +798,6 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     let size = vec2f(textureDimensions(sky_map));
     let range = -1. / rows[2].y;
     let top = rows[2].w * range;
-    let steps = clamp(ceil(run / 0.55), 3., 16.);
-    let pace = run / steps;
     // The map is orthographic, so equal steps on the ground are equal there.
     // A lamp off the map shines unshadowed.
     let from_uv = clip(sky.light, p).xy * vec2f(0.5, -0.5) + 0.5;
@@ -794,31 +805,63 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     if any(at_uv < vec2f(0.)) || any(at_uv >= vec2f(1.)) {
         return 1.;
     }
-    var open = false;
-    var covered = 0.;
-    var hidden = 0.;
-    for (var i = 0.; i < steps; i += 1.) {
-        let part = (i + 0.5) / steps;
-        let texel = vec2i(mix(from_uv, at_uv, part) * size);
-        let over = top - textureLoad(sky_map, texel, 0) * range - (p.y + way.y * part);
-        if over > 0.08 {
-            covered += pace;
-            hidden = max(hidden, smoothstep(0.08, 0.3, over));
-        } else {
-            if (open && covered > 0.) || covered > EAVE {
-                if hidden > 0.9 {
-                    return 0.;
-                }
+    // One metre across the ray, on the map.
+    let across = vec2f(-way.z, -way.x) * (0.5 * rows[0].x / run);
+    // Whether the sky is open above the start of the run being crossed.
+    var open = top - textureLoad(sky_map, vec2i(from_uv * size), 0) * range - p.y <= 0.08;
+    var dark = 0.;
+    // The run of cover being crossed: how dark it is if the sky opens again
+    // before the lamp, and if the lamp hangs under it.
+    var between = 0.;
+    var over_lamp = 0.;
+    // Samples sit at set distances from the lamp, so what a ray hits depends
+    // on its direction alone and a narrow thing's shadow keeps a clean edge.
+    for (var i = min(floor(run / STEP + 0.5), 32.); i > 0.; i -= 1.) {
+        let part = 1. - (i - 0.5) * STEP / run;
+        let uv = mix(from_uv, at_uv, part);
+        let y = p.y + way.y * part;
+        let over = top - textureLoad(sky_map, vec2i(uv * size), 0) * range - y;
+        if over <= 0.08 {
+            dark = max(dark, between);
+            if dark > 0.98 {
+                return 0.;
             }
             open = true;
-            covered = 0.;
-            hidden = 0.;
+            between = 0.;
+            over_lamp = 0.;
+            continue;
         }
+        // How far the ray is from open sky on its nearer side.
+        var deep = EAVE;
+        for (var s = -1.; s < 2.; s += 2.) {
+            var near = 0.;
+            var far = deep;
+            if top - textureLoad(sky_map, vec2i((uv + across * (s * far)) * size), 0) * range - y > 0.08 {
+                continue;
+            }
+            for (var k = 0; k < 4; k++) {
+                let mid = (near + far) * 0.5;
+                if top - textureLoad(sky_map, vec2i((uv + across * (s * mid)) * size), 0) * range - y > 0.08 {
+                    near = mid;
+                } else {
+                    far = mid;
+                }
+            }
+            deep = far;
+        }
+        let solid = smoothstep(0.08, 0.3, over);
+        let under = solid * smoothstep(0.5, 1., deep / EAVE);
+        var here = solid * min(1., deep / (SIZE * part));
+        var last = under * smoothstep(EAVE, EAVE + 0.6, (1. - part) * run);
+        if !open {
+            let first = smoothstep(EAVE, EAVE + 0.6, part * run);
+            here = under * first;
+            last *= first;
+        }
+        between = max(between, here);
+        over_lamp = max(over_lamp, last);
     }
-    if open && covered > EAVE {
-        return 0.;
-    }
-    return 1.;
+    return 1. - max(dark, over_lamp);
 }
 
 struct Lamplight {
@@ -839,14 +882,14 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
         return sum;
     }
     let cell = vec2u(uv * f32(LAMP_GRID));
-    let list = lamps.cells[cell.y * LAMP_GRID + cell.x];
+    let place = cell.y * LAMP_GRID + cell.x;
     let depth_row = transpose(scene.view.columns)[2].xyz;
     let eye = -normalize(depth_row);
     let mist = scene.air.z * exp(-max(0., p.y - scene.air.x) / max(scene.air.y, 1e-3));
     // Start clear of the face's own texel in the height map.
     let from_face = p + n * 0.12;
-    for (var i = 0u; i < 16u; i++) {
-        let index = (list[i / 4u] >> (8u * (i % 4u))) & 255u;
+    for (var i = 0u; i < LAMP_CELL; i++) {
+        let index = (lamps.cells[place][i / 16u][i / 4u % 4u] >> (8u * (i % 4u))) & 255u;
         if index == 255u {
             break;
         }
@@ -858,6 +901,14 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
         // A pane or a flame shows the light it stands by.
         if glows && d2 < 1. {
             sum.own = max(sum.own, lamp.light / strongest * lamp.own * smoothstep(1., 0.6, d2));
+        }
+        // The walls round a room keep its light in, however it is turned.
+        if lamp.room.z > 0. {
+            let q = p.xz - lamp.room.xy;
+            let inside = abs(vec2f(dot(q, lamp.along), dot(q, vec2f(-lamp.along.y, lamp.along.x))));
+            if any(inside > lamp.room.zw) {
+                continue;
+            }
         }
         // A window shines out of its wall, and neither lights nor shows in
         // the mist behind it.
@@ -890,10 +941,8 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
         if seen <= 0. {
             continue;
         }
-        // A window lights the few metres before its own wall, and that wall
-        // stops the rest. Only a lamp in the open looks for what hides it.
         var open = 1.;
-        if all(lamp.out == vec3f(0.)) {
+        if lamp.room.z == 0. {
             open = lamp_shadow(from_face, lamp.at);
         }
         sum.lit += lamp.light * (seen * open);

@@ -362,6 +362,8 @@ fn live_lamps_light_the_town_and_the_bridge_by_night_only() {
     }
     for ((lit, on), (_, off), least) in [(town, dark, 30), (bridge, dark_bridge, 2)] {
         assert!((least..=lit.budget).contains(&lit.drawn), "{lit:?}");
+        // No spot drops a light, which would show as a straight edge.
+        assert!(lit.crowd <= 32, "{lit:?}");
         // Pools of light with the night left between them.
         let pools = on.iter().zip(&off).filter(|(a, b)| **a > **b + 20).count();
         let share = pools as f32 / on.len() as f32;

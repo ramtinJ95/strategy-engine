@@ -77,7 +77,7 @@ const QUANTITIES: [Row; 6] = [
     Row {
         quantity: Quantity::Lamps,
         name: "Lamps",
-        hint: "Windows, hearths and lanterns, each lit through its own hours",
+        hint: "How many kinds of light burn: lanterns by night, windows until bedtime, hearths by day too",
         range: [0, 200],
     },
     Row {
@@ -454,8 +454,6 @@ impl Environment {
     /// A day of this many minutes at normal speed, unless a player picks
     /// another.
     pub(crate) const DAY_LENGTH: u16 = 24;
-    /// Hours of a lamp that burns the night through.
-    pub(crate) const LAMPLIT: [u16; 2] = [1030, 400];
     /// Shortest and longest day, in minutes at normal speed.
     const DAY_LENGTHS: [u16; 2] = [4, 240];
 
@@ -684,9 +682,15 @@ impl Environment {
             let share = match row.quantity {
                 Quantity::Sun => luminance(light.direct) / luminance(Light::NOON.direct),
                 Quantity::Sky => luminance(light.ambient) / luminance(Light::NOON.ambient),
+                // How many kinds of light burn, as each keeps its hours.
                 Quantity::Lamps => {
-                    let time = self.time();
-                    Lamps { time, held: None }.level(Self::LAMPLIT, 0.5)
+                    let now = Lamps {
+                        time: self.time(),
+                        held: None,
+                    };
+                    let kinds = || crate::kit::parts::parts().kinds_of_light();
+                    let burn: f32 = kinds().map(|l| now.level(l.hours, 0.5)).sum();
+                    burn / kinds().count().max(1) as f32
                 }
                 Quantity::Exposure => light.exposure(),
                 Quantity::Mist => light.mist(),
