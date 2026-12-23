@@ -1240,8 +1240,10 @@ compare a calm with a strong wind from the west:
 {"op":"control","control":"hold","quantity":"wind_from","value":270}
 ```
 
-In `assets/parts.json` an element with `hangs` swings below that height, and a
-`smoke` item lets out smoke while the light of the part it names burns. A
+In `assets/parts.json` an element with `hangs` is cloth that flutters below that
+height, and one with `swings` a stiff piece that turns as a whole about a hinge
+there. A `smoke` item lets out smoke while the fire it names, a part with a light,
+stands on the same site and burns by its hours, however the lamps are held. A
 villager's block with `hangs` is loose cloth.
 
 `"course":"afternoon shower"` names a day in `assets/weather.json`, whose clouds

@@ -134,9 +134,9 @@ pub(super) struct PartVertex {
     pub(super) anchor: [f32; 3],
     pub(super) offset: [f32; 3],
     paint: Paint,
-    /// The height it hangs from, a fraction and metres like the others.
-    /// What stands is never below it.
-    hangs: [f32; 2],
+    /// The height it hangs from, a fraction and metres like the others, and
+    /// 1 if it is stiff. What stands is never below it.
+    hangs: [f32; 3],
 }
 
 pub(super) const PLACED_SLOT: u8 = 255;
@@ -152,7 +152,7 @@ pub(super) struct PartMeshes {
 
 impl PartMeshes {
     pub(super) fn build() -> Self {
-        use crate::kit::parts::{Corner, PartId, Prim, parts};
+        use crate::kit::parts::{Corner, Hang, PartId, Prim, parts};
         let kit = crate::kit::kit().expect("building kit");
         let slots = [[255, 255, 255, PLACED_SLOT], [255, 255, 255, WALL_SLOT]];
         let mut meshes = Self::default();
@@ -161,12 +161,17 @@ impl PartMeshes {
             let id = PartId(id as u16);
             for (prim, hangs) in parts().prims(id).iter().zip(parts().hangs(id)) {
                 let base = meshes.vertices.len() as u32;
+                let hangs = match *hangs {
+                    None => [0., -1000., 0.],
+                    Some(Hang::Cloth([share, metres])) => [share, metres, 0.],
+                    Some(Hang::Stiff([share, metres])) => [share, metres, 1.],
+                };
                 let mut push = |c: Corner, paint| {
                     meshes.vertices.push(PartVertex {
                         anchor: c.anchor.to_array(),
                         offset: c.offset.to_array(),
                         paint,
-                        hangs: hangs.unwrap_or([0., -1000.]),
+                        hangs,
                     })
                 };
                 match *prim {
@@ -763,7 +768,13 @@ impl<'a> Mesh<'a> {
                 .as_dvec3();
             let center = p.center.as_dvec3();
             let bounds = [center - extent, center + extent];
-            self.shine("", p.part, p.center, p.units, p.half, &Default::default());
+            self.shine(
+                "",
+                p.part,
+                (p.center, p.units, p.half),
+                &[],
+                &Default::default(),
+            );
             self.push_placed(p.part, pose, [0; 4], Motion::default(), bounds);
         }
         self.group_placements();
@@ -1199,14 +1210,9 @@ impl<'a> Mesh<'a> {
         } else {
             std::sync::Arc::default()
         };
-        self.shine(
-            id,
-            placement.part,
-            placement.center,
-            placement.units,
-            half,
-            &walls,
-        );
+        let frame = (placement.center, placement.units, half);
+        let beside = &site.model.placements;
+        self.shine(id, placement.part, frame, beside, &walls);
         self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
     }
 
@@ -1216,9 +1222,8 @@ impl<'a> Mesh<'a> {
         &mut self,
         site: &str,
         part: crate::kit::parts::PartId,
-        center: Vec3,
-        units: [Vec3; 3],
-        half: Vec3,
+        (center, units, half): (Vec3, [Vec3; 3], Vec3),
+        beside: &[crate::geometry::Placement],
         walls: &std::sync::Arc<[RoomWall]>,
     ) {
         let turn = |v: Vec3| units[0] * v.x + units[1] * v.y + units[2] * v.z;
@@ -1228,7 +1233,7 @@ impl<'a> Mesh<'a> {
             let lead = (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.);
             (at, lead)
         };
-        for smoke in crate::kit::parts::parts().smokes(part) {
+        for smoke in crate::kit::parts::parts().smokes(part, beside) {
             let (at, lead) = place(smoke.corner());
             let site = site.into();
             self.blocks.flues.push(super::smoke::Flue {

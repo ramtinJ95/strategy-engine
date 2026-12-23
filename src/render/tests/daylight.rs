@@ -358,6 +358,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
         // Sun shadows only: the sky dims the ground at every wall foot.
         let mut frame = Frame::default().open_sky();
+        frame.effects.set(effects::Effect::Wind, false);
         frame.prepare(world.environment.sample());
         let [empty, actual] = [&bare, &buildings].map(|g| {
             r.draw(g, cam, &target, None, &frame);

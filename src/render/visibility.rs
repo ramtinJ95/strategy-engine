@@ -35,12 +35,6 @@ impl Chunk {
         (point - self.center).abs().cmple(self.half).all()
     }
 
-    /// The same, for what can move this far from where it stands.
-    pub(super) fn loose(mut self, metres: f32) -> Self {
-        self.half += metres;
-        self
-    }
-
     pub(super) fn outside(&self, m: Mat4) -> bool {
         // Orthographic: w=1. Project the box's three half-axes onto
         // each clip axis. WebGPU depth is [0,1], unlike x/y in [-1,1].
@@ -51,6 +45,15 @@ impl Chunk {
         (center - radius).cmpgt(Vec3::ONE).any()
             || (center + radius).cmplt(Vec3::new(-1., -1., 0.)).any()
     }
+}
+
+/// A view that also takes in what stands up to this many metres outside it.
+pub(super) fn widened(view: Mat4, metres: f32) -> Mat4 {
+    let [x, y, z] = [0, 1, 2].map(|i| metres * view.row(i).truncate().length());
+    let deep = 1. / (1. + 2. * z);
+    Mat4::from_translation(Vec3::new(0., 0., z * deep))
+        * Mat4::from_scale(Vec3::new(1. / (1. + x), 1. / (1. + y), deep))
+        * view
 }
 
 fn without_roof(range: Range<u32>, hidden: Option<&Range<u32>>, emit: &mut impl FnMut(Range<u32>)) {

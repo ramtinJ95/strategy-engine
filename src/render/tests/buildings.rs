@@ -42,10 +42,12 @@ fn compare_at<S: Scene>(
     cut: Option<&str>,
     light: Light,
 ) -> [DrawStats; 2] {
-    let input = Frame {
+    let mut input = Frame {
         light,
         ..Default::default()
     };
+    // Smoke is no page's geometry.
+    input.effects.set(effects::Effect::Wind, false);
     compare_frame(r, pages, target, camera, cut, &input)
 }
 

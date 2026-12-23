@@ -718,9 +718,11 @@ impl Lamps {
     /// Strength of a lamp lit from one civil minute until another, where 1
     /// is full. Its `lead` in 0..1 places it among those of the same hours.
     pub fn level(self, [from, until]: [u16; 2], lead: f32) -> f32 {
-        if let Some(held) = self.held {
-            return held;
-        }
+        self.held.unwrap_or_else(|| self.burns([from, until], lead))
+    }
+
+    /// The same by its hours alone, however bright the lamps are held.
+    pub fn burns(self, [from, until]: [u16; 2], lead: f32) -> f32 {
         let day = |minutes: f32| minutes.rem_euclid(1440.);
         let since = day(self.time - f32::from(from) - lead * Self::SPREAD);
         let left = day(f32::from(until) - f32::from(from)) - since;

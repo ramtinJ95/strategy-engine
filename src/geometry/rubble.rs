@@ -829,7 +829,7 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
         let smokes = |site: &Site| {
             let placed = Model::build("", site, 0., 0.).placements;
             let parts = crate::kit::parts::parts();
-            placed.iter().any(|p| !parts.smokes(p.part).is_empty())
+            (placed.iter()).any(|p| parts.smokes(p.part, &placed).next().is_some())
         };
         for &part in &up {
             let mut hit = site.clone();

@@ -78,7 +78,9 @@ fn effects_change_the_picture_but_not_the_street() {
             eprintln!("timed passes: {passes:?}");
             if let Some(passes) = passes {
                 assert_eq!(passes.first(), Some(&ScenePass::Shadow));
-                assert_eq!(passes.last(), Some(&ScenePass::Camera));
+                assert!(passes.contains(&ScenePass::Camera));
+                // The smoke of its hearths comes last.
+                assert_eq!(passes.last(), Some(&ScenePass::Water));
             }
             let on = save(&d, "all-on");
             for row in &EFFECTS {

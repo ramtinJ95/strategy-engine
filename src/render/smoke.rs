@@ -34,7 +34,7 @@ impl Flue {
         if at.x.abs() > 1. + reach || at.y.abs() > 1. + tall {
             return 0.;
         }
-        lamps.level(self.smoke.hours, self.lead)
+        lamps.burns(self.smoke.hours, self.lead)
     }
 }
 

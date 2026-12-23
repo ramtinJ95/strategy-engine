@@ -1724,6 +1724,12 @@ fn the_wings_slider_regenerates_through_the_generate_command() {
 #[ignore = "paused daylight controls; requires a wgpu adapter"]
 fn daylight_changes_the_paused_image_once() {
     let mut driver = Driver::new(Some(Path::new("scenes/walk.jsonl"))).unwrap();
+    // Smoking chimneys are never idle.
+    let still = r#"{"op":"control","control":"effect","effect":"wind","on":false}"#;
+    driver
+        .execute(serde_json::from_str(still).unwrap())
+        .unwrap();
+    driver.execute(Action::Advance { frames: 1 }).unwrap();
     let scene = |d: &Driver| {
         let v = &d.viewer;
         v.renderer
@@ -1985,6 +1991,10 @@ fn daylight_progression_follows_accepted_ticks_not_paints() {
     };
     for hz in [30, 144] {
         let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), hz).unwrap();
+        // Smoking chimneys are never idle.
+        let still = r#"{"op":"control","control":"effect","effect":"wind","on":false}"#;
+        d.execute(serde_json::from_str(still).unwrap()).unwrap();
+        d.execute(Action::Advance { frames: 1 }).unwrap();
         let initial = d.frame(Action::Observe {}).unwrap();
         let start = initial.world.unwrap().environment;
         let upload = serde_json::to_value(initial.view.stats.last_upload).unwrap();

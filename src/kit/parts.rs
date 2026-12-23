@@ -168,8 +168,11 @@ pub(crate) struct Smoke {
     at: [Coordinate; 3],
     /// Metres across the flue.
     pub width: f32,
-    /// The part whose light is that fire.
+    /// The part whose light is that fire. Once it is broken on its site,
+    /// there is no smoke.
     of: String,
+    #[serde(skip)]
+    fire: PartId,
     /// When that burns.
     #[serde(skip)]
     pub hours: [u16; 2],
@@ -218,10 +221,30 @@ struct Element {
     #[serde(flatten)]
     shape: Shape,
     finish: Surface,
-    /// The height it hangs from, if it hangs: what is below swings and
-    /// flutters in the wind, the more the lower.
+    /// The height cloth hangs from: what is below flutters in the wind, the
+    /// more the lower.
     #[serde(default)]
     hangs: Option<Coordinate>,
+    /// The height of the hinge a stiff piece swings from as a whole: a line
+    /// along x through the middle of the part.
+    #[serde(default)]
+    swings: Option<Coordinate>,
+}
+
+/// How an element moves in the wind, and the height it does so from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Hang {
+    Cloth(Coordinate),
+    Stiff(Coordinate),
+}
+
+impl Element {
+    fn hang(&self) -> Result<Option<Hang>, String> {
+        match (self.hangs, self.swings) {
+            (Some(_), Some(_)) => Err("an element hangs as cloth or swings, not both".into()),
+            (cloth, stiff) => Ok(cloth.map(Hang::Cloth).or(stiff.map(Hang::Stiff))),
+        }
+    }
 }
 
 /// Solid boxes stay boxes for collision; curved work becomes triangles.
@@ -231,14 +254,14 @@ pub(crate) enum Prim {
     Triangle([Corner; 3], Surface),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct PartId(pub u16);
 
 pub(crate) struct Parts {
     names: Vec<String>,
     prims: Vec<Vec<Prim>>,
-    /// For each of those, the height it hangs from.
-    hangs: Vec<Vec<Option<Coordinate>>>,
+    /// For each of those, how it hangs, if it does.
+    hangs: Vec<Vec<Option<Hang>>>,
     lights: Vec<Vec<Light>>,
     smokes: Vec<Vec<Smoke>>,
 }
@@ -274,11 +297,11 @@ impl Parts {
                         Ok(())
                     }
                     Item::Smoke { .. } => Err("smoke needs a flue with a width".into()),
-                    Item::Element(e) => {
+                    Item::Element(e) => e.hang().and_then(|hang| {
                         let made = e.shape.emit(e.finish, &mut prims);
-                        hangs.resize(prims.len(), e.hangs);
+                        hangs.resize(prims.len(), hang);
                         made
-                    }
+                    }),
                 }
                 .map_err(|m| format!("{name}: {m}"))?;
             }
@@ -314,10 +337,10 @@ impl Parts {
         }
         for smoke in parts.smokes.iter_mut().flatten() {
             let fire = parts.names.iter().position(|n| *n == smoke.of);
-            let Some(light) = fire.and_then(|i| parts.lights[i].first()) else {
+            let Some((fire, light)) = fire.and_then(|i| Some((i, parts.lights[i].first()?))) else {
                 return Err(format!("smoke of {}, which is no light", smoke.of));
             };
-            smoke.hours = light.hours;
+            (smoke.fire, smoke.hours) = (PartId(fire as u16), light.hours);
         }
         if parts.find("block").is_none() {
             return Err("block, the unit box rotors and blocks instance, is missing".into());
@@ -339,8 +362,8 @@ impl Parts {
         &self.prims[usize::from(id.0)]
     }
 
-    /// The height each of its prims hangs from, if it hangs.
-    pub(crate) fn hangs(&self, id: PartId) -> &[Option<[f32; 2]>] {
+    /// How each of its prims hangs, if it does.
+    pub(crate) fn hangs(&self, id: PartId) -> &[Option<Hang>] {
         &self.hangs[usize::from(id.0)]
     }
 
@@ -348,8 +371,14 @@ impl Parts {
         &self.lights[usize::from(id.0)]
     }
 
-    pub(crate) fn smokes(&self, id: PartId) -> &[Smoke] {
-        &self.smokes[usize::from(id.0)]
+    /// The smoke of a part placed beside these, as far as its fires stand.
+    pub(crate) fn smokes<'a>(
+        &'a self,
+        id: PartId,
+        beside: &[crate::geometry::Placement],
+    ) -> impl Iterator<Item = &'a Smoke> {
+        let stands = move |fire| fire == id || beside.iter().any(|p| p.part == fire);
+        (self.smokes[usize::from(id.0)].iter()).filter(move |s| stands(s.fire))
     }
 
     /// Every light a part carries, once each.

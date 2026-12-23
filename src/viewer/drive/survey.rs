@@ -475,12 +475,13 @@ fn live_wind_moves_the_picture_and_a_calm_leaves_only_the_smoke_of_lit_hearths()
         act(line);
     }
     // The share of the picture that differs between two moments.
-    let mut moved = |wind: u32, lamps: u32| {
-        for (quantity, value) in [("wind", wind), ("lamps", lamps)] {
-            act(&format!(
-                r#"{{"op":"control","control":"hold","quantity":"{quantity}","value":{value}}}"#
-            ));
-        }
+    let mut moved = |wind: u32, minute: u32| {
+        act(&format!(
+            r#"{{"op":"control","control":"hold","quantity":"wind","value":{wind}}}"#
+        ));
+        act(&format!(
+            r#"{{"op":"control","control":"set_time","minute":{minute}}}"#
+        ));
         act(r#"{"op":"settle"}"#);
         let [a, b] = [0, 1].map(|_| {
             act(r#"{"op":"advance","frames":6}"#);
@@ -490,7 +491,7 @@ fn live_wind_moves_the_picture_and_a_calm_leaves_only_the_smoke_of_lit_hearths()
         let changed = pairs.filter(|(a, b)| a[1].abs_diff(b[1]) > 2).count();
         changed as f32 / (a.len() / 4) as f32
     };
-    let [calm, smoke, wind] = [moved(0, 0), moved(0, 100), moved(100, 0)];
+    let [calm, smoke, wind] = [moved(0, 120), moved(0, 720), moved(100, 720)];
     println!("calm {calm}, smoke {smoke}, wind {wind}");
     assert!(calm < 0.002, "{calm}");
     assert!((0.002..0.1).contains(&smoke), "{smoke}");

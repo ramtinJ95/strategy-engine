@@ -474,8 +474,8 @@ struct PartCorner {
     @location(8) anchor: vec3f,
     @location(9) offset: vec3f,
     @location(10) paint: vec4f,
-    // The height it hangs from, in the same measure.
-    @location(11) hangs: vec2f,
+    // The height it hangs from, in the same measure, and 1 if it is stiff.
+    @location(11) hangs: vec3f,
 }
 
 // Rotate v about the unit axis a by the angle with cosine c and sine s.
@@ -497,10 +497,31 @@ fn turned(t: Placed) -> Block {
                  about(t.x, a, c, s), about(t.y, a, c, s), about(t.z, a, c, s));
 }
 
+// A stiff piece turns as one about its hinge, `drop` metres above the point
+// along the part's x: every corner by the wind at the part's middle.
+fn swung(b: Block, p: vec3f, drop: f32) -> vec3f {
+    if !windy() {
+        return p;
+    }
+    let along = normalize(b.x);
+    let up = normalize(b.y);
+    let out = normalize(b.z);
+    let blow = wind_at(b.center.xz);
+    let own = hash(b.center.xz * 0.37);
+    let beat = sin(6.2831853 * (fract(610. * scene.seconds / 1024.) + own));
+    // Across the board it leans and swings; from the side it only rocks.
+    let turn = clamp(dot(blow, out.xz) * (0.05 + 0.03 * beat) + length(blow) * 0.008 * beat, -0.9, 0.9);
+    let hinge = p + up * drop - out * dot(p - b.center, out);
+    return hinge + about(p - hinge, along, cos(turn), -sin(turn));
+}
+
 fn part_corner(b: Block, v: PartCorner) -> vec3f {
     let p = b.center + b.x * v.anchor.x + b.y * v.anchor.y + b.z * v.anchor.z
         + normalize(b.x) * v.offset.x + normalize(b.y) * v.offset.y + normalize(b.z) * v.offset.z;
     let drop = length(b.y) * (v.hangs.x - v.anchor.y) + v.hangs.y - v.offset.y;
+    if v.hangs.z > 0. {
+        return relative(swung(b, p, drop));
+    }
     return relative(hung(p, drop));
 }
 

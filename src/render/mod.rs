@@ -773,7 +773,7 @@ fn pipeline(
         Some(gpu::VertexBufferLayout {
             array_stride: size_of::<mesh::PartVertex>() as u64,
             step_mode: gpu::VertexStepMode::Vertex,
-            attributes: &gpu::vertex_attr_array![8=>Float32x3,9=>Float32x3,10=>Unorm8x4,11=>Float32x2],
+            attributes: &gpu::vertex_attr_array![8=>Float32x3,9=>Float32x3,10=>Unorm8x4,11=>Float32x3],
         }),
     ];
     let scene_layout = [Some(gpu::VertexBufferLayout {
@@ -1675,6 +1675,9 @@ impl Renderer {
                 );
             }
             let mut active = None;
+            // As far as the strongest gust bends a crown (`sway` in
+            // settlement.wgsl).
+            let bend = 0.15 * wind.velocity.length() * (1. + wind.gusts);
             for page in geometry.pages().filter(|_| content.still()) {
                 let buffers::Kind::Trees { fir, max_radius } = page.kind else {
                     continue;
@@ -1692,7 +1695,7 @@ impl Renderer {
                 visibility::ranges(
                     chunks,
                     page.count,
-                    matrix,
+                    visibility::widened(matrix, bend),
                     None,
                     template.near,
                     |instances| {
