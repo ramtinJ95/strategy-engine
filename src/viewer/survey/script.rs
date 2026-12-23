@@ -31,7 +31,7 @@ pub(in crate::viewer) struct State<'a> {
     refused: Option<&'a Refused>,
     /// Why no script can be applied here at all.
     #[serde(skip_serializing_if = "Option::is_none")]
-    unavailable: Option<&'static str>,
+    unavailable: Option<String>,
 }
 
 type Admitted = Result<Dispatcher, String>;
