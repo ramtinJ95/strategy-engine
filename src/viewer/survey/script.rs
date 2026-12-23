@@ -60,6 +60,8 @@ pub(super) struct Scripts {
     refused: Option<Refused>,
     /// The failure the player was last told of.
     told: Option<script::Failure>,
+    /// Why orders were refused, as the player was last told.
+    told_refusal: Option<String>,
 }
 
 impl Default for Scripts {
@@ -69,6 +71,7 @@ impl Default for Scripts {
             checking: None,
             refused: None,
             told: None,
+            told_refusal: None,
         }
     }
 }
@@ -177,8 +180,18 @@ impl Survey {
         }
     }
 
-    /// Tell the player once when a script failed and another rule went on.
-    pub(super) fn tell_failure(&mut self) {
+    /// Tell the player once when a script failed and another rule went on,
+    /// or when the engine refuses its orders, once for each reason in turn.
+    pub(super) fn tell_trouble(&mut self) {
+        let refused = self.live.cache.order_refused();
+        let why = refused.map(|r| &r.reason);
+        if why != self.scripts.told_refusal.as_ref() {
+            self.scripts.told_refusal = why.cloned();
+            if let Some(why) = &self.scripts.told_refusal {
+                let name = self.live.cache.rule().name;
+                self.note(format!("{} · Order refused · {why}", label(&name)));
+            }
+        }
         let failed = self.live.cache.rule_failed();
         if failed == self.scripts.told.as_ref() {
             return;
@@ -240,6 +253,10 @@ impl Survey {
             });
         if let Some(api) = script::api() {
             ui.collapsing("What a script can use", |ui| {
+                ui.colored_label(
+                    MUTED,
+                    "No library: no math, string, table, os, print or error",
+                );
                 egui::ScrollArea::vertical()
                     .id_salt("script api")
                     .max_height(EDITOR)

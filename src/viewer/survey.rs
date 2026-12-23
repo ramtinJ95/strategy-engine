@@ -590,7 +590,7 @@ impl Survey {
         self.live.poll();
         self.check_carrier();
         self.poll_script(std::time::Duration::ZERO);
-        self.tell_failure();
+        self.tell_trouble();
         if self.checking_script() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
