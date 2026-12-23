@@ -311,7 +311,7 @@ without recompiling the engine. Keep mechanisms in Rust and all gameplay
 rules in strict Luau controllers, with the same typed, versioned API for
 agents and the viewer.
 
-[Prove hot reload on a delivery](roadmap.md#a5-live-valley-savereload--luau-scripting) first.
+[Prove hot reload on a delivery](roadmap.md#a5-rules-in-luau-and-saves-that-survive-them) first.
 Run decisions, not movement steps, in a deterministic sandbox with
 per-tick instruction limits and a heap memory cap. Check replacements
 against the API types at load and keep the running controller on failure.
