@@ -616,7 +616,6 @@ impl Survey {
         self.hovered = None;
         self.hovered_carrier = None;
         self.live.roads.hovered = None;
-        self.nowhere = false;
         if self.hud.hidden {
             // An edit nobody can see must not start or land.
             if cancel {
@@ -627,6 +626,7 @@ impl Survey {
             return;
         }
         if (cancel || response.secondary_clicked()) && self.sending.take().is_some() {
+            self.live.roads.send_preview = None;
             response.ctx.request_repaint();
             return;
         }
@@ -780,16 +780,21 @@ impl Survey {
             let at = pixel(pos);
             if let Some(carrier) = self.sending() {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-                match self.place_at(camera, at.as_dvec2()) {
-                    Some(to) if clicked => {
+                let to = self.place_at(camera, at.as_dvec2());
+                match &to {
+                    Some(Place::Site(id)) => self.hovered = Some(id.clone()),
+                    Some(Place::Ground(at)) => {
+                        self.live.roads.hovered = self.road_under((*at).into());
+                    }
+                    None => self.live.roads.send_preview = None,
+                }
+                if let Some(to) = to {
+                    if clicked {
                         self.control(Control::Send { carrier, to });
                         response.ctx.request_repaint();
+                    } else {
+                        self.control(Control::AimSend { carrier, to });
                     }
-                    Some(Place::Site(id)) => self.hovered = Some(id),
-                    Some(Place::Road(at)) => {
-                        self.live.roads.hovered = self.road_under(at.into());
-                    }
-                    None => self.nowhere = true,
                 }
                 return;
             }

@@ -49,6 +49,10 @@ impl Canonical for End {
                 2u8.feed(out);
                 at.feed(out);
             }
+            Self::At(at) => {
+                3u8.feed(out);
+                at.feed(out);
+            }
         }
     }
 }
@@ -73,6 +77,7 @@ impl Canonical for &Walk {
             then,
             stuck,
             former,
+            barred,
         } = self;
         (*phase as u8).feed(out);
         position.feed(out);
@@ -101,6 +106,7 @@ impl Canonical for &Walk {
         for old in former.iter() {
             old.at.feed(out);
         }
+        barred.feed(out);
     }
 }
 

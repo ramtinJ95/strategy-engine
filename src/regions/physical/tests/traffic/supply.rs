@@ -2009,7 +2009,7 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
     let places = [
         Place::Site("plot3".into()),
         Place::Site("plot2".into()),
-        Place::Road([136., -20.]),
+        Place::Ground([136., -20.]),
     ];
     let mut sent = Vec::new();
     loop {
@@ -2105,7 +2105,7 @@ fn everyone_sent_at_once_gets_there_about_as_fast_as_alone() {
         there
     };
     let all: Vec<_> = (0..count).collect();
-    let street = |_| Place::Road([136., -5.]);
+    let street = |_| Place::Ground([136., -5.]);
     let across = |id: usize| Place::Site(["plot2", "plot3", "plot1"][id / 2].into());
     for to in [&street as &dyn Fn(usize) -> Place, &across] {
         let together = go(&all, to);
@@ -2165,7 +2165,7 @@ fn people_called_to_one_place_from_all_sides_all_get_there() {
     let home = s.cache.prepared.clone();
     let mut call = |places: &[[f64; 2]]| {
         for (resident, &at) in places.iter().enumerate() {
-            let to = Place::Road(at);
+            let to = Place::Ground(at);
             s.execute(Action::Send { resident, to }).unwrap();
         }
         let start = s.cache.traffic().unwrap().tick;
@@ -2220,7 +2220,7 @@ fn people_sent_against_a_working_crew_never_block_it() {
     let mut sent = Vec::new();
     for from in [[136., -44.], [127., -52.]] {
         s.cache.prepared = start.clone();
-        for (resident, to) in pair.into_iter().zip([Place::Road(from), store.clone()]) {
+        for (resident, to) in pair.into_iter().zip([Place::Ground(from), store.clone()]) {
             s.execute(Action::Send { resident, to }).unwrap();
         }
         step_until(&mut s, |t| pair.iter().all(|&id| stands(t, id)));
@@ -2411,7 +2411,7 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
     s.execute(duty(crew, false)).unwrap();
     // Their far end, as seen from the bridge.
     let top = stairs.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-    let top = Place::Road([top.x, top.y]);
+    let top = Place::Ground([top.x, top.y]);
     s.execute(send(alone, &top)).unwrap();
     s.execute(Action::Step { ticks: 100 }).unwrap();
     s.execute(send(crew, &top)).unwrap();
@@ -2420,7 +2420,7 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
     // Someone alone behind the first cart of flour, with all the crews out.
     s.cache.prepared = begin;
     let foot = [127., -54.];
-    s.execute(send(alone, &Place::Road(foot))).unwrap();
+    s.execute(send(alone, &Place::Ground(foot))).unwrap();
     let past = |t: &Traffic, id: usize| {
         loaded(t, id) && t.agents[id].at().is_some_and(|p| p.z < foot[1] - 1.)
     };

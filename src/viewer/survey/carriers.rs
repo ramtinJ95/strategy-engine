@@ -35,7 +35,7 @@ impl Survey {
         self.sending.filter(|&id| self.carrier() == Some(id))
     }
 
-    /// The place a click there names: a building, or a point of a road.
+    /// The place a click there names: a building, or a point of the ground.
     pub(super) fn place_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<Place> {
         let cache = &self.live.cache;
         let site = cache.pick_site(camera, pixel, self.cutaway.as_deref());
@@ -43,8 +43,9 @@ impl Survey {
             return Some(Place::Site(id));
         }
         let ground = cache.ground_pick(camera, pixel)?;
-        self.road_under(glam::dvec2(ground.x, ground.z))?;
-        Some(Place::Road([ground.x, ground.z]))
+        // One place for a hand that is not quite still.
+        let near = |x: f64| (x * 4.).round() / 4.;
+        Some(Place::Ground([near(ground.x), near(ground.z)]))
     }
 
     pub fn picked(&self) -> Option<Picked<'_>> {
@@ -103,6 +104,21 @@ impl Survey {
         }
     }
 
+    /// What there is to say of the way someone would take.
+    pub(super) fn send_text(&self, aim: &crate::regions::view::SendAim) -> String {
+        let who = name(aim.way.resident);
+        if !aim.found {
+            return format!("{who}\nLooking for a way…");
+        }
+        if let Some(no) = &aim.way.refusal {
+            return format!("{who} cannot go here\n{}", self.blocker(no));
+        }
+        let far: f64 = (aim.way.points.windows(2))
+            .map(|w| w[0].distance(w[1]))
+            .sum();
+        format!("Click to send {who} here\n{far:.0} m on foot")
+    }
+
     /// Nobody stays picked once their delivery is gone.
     pub(super) fn check_carrier(&mut self) {
         if self.carrier.is_some() && self.carrier().is_none() {
@@ -119,10 +135,11 @@ impl Survey {
         // A building may be gone since. Its road is not.
         let place = |to: &Place| match to {
             Place::Site(id) if self.entrances.contains(id) => site(id),
-            Place::Road(at) if let Some(road) = self.road_under((*at).into()) => {
+            Place::Ground(at) if let Some(road) = self.road_under((*at).into()) => {
                 self.road_name(&road)
             }
-            _ => "the road".into(),
+            Place::Ground(_) => "open ground".into(),
+            Place::Site(_) => "the road".into(),
         };
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));
@@ -137,6 +154,8 @@ impl Survey {
             let to = walk.to.as_ref().map_or_else(home, place);
             let still = walk.phase == walk::Phase::Stands;
             let now = match walk.waits_for {
+                _ if walk.barred && still => format!("Stopped · No way to {to}"),
+                _ if walk.barred => format!("Steps aside · No way to {to}"),
                 _ if still => format!("Waits by {to}"),
                 _ if let Some(who) = stuck => {
                     format!("Held up by {} · Send them elsewhere", name(who))
@@ -146,6 +165,7 @@ impl Survey {
                 None => format!("Walks to {to}"),
             };
             let then = match (off, walk.waits_for) {
+                _ if walk.barred => "Goes on once a way opens".into(),
                 (_, Some(_)) => format!("Walks to {to}"),
                 (true, _) => "Off the job".into(),
                 (false, _) => "Back to work".into(),
@@ -274,7 +294,7 @@ impl Survey {
             if off
                 && ui
                     .add(egui::Button::new("Send").selected(sending))
-                    .on_hover_text("Then click a building or a road · They wait there")
+                    .on_hover_text("Then click a building or the ground · They wait there")
                     .clicked()
             {
                 self.sending = (!sending).then_some(id);

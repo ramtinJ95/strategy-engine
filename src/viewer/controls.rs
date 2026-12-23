@@ -130,8 +130,14 @@ pub enum Control {
     Follow { carrier: Option<usize> },
     /// Take a carrier off the job, wherever they are, or put them back.
     Duty { carrier: usize, on: bool },
-    /// Send a carrier who is off the job to a building or a point of a road.
+    /// Send a carrier who is off the job to a building or a point of the
+    /// ground, on a road or off it.
     Send {
+        carrier: usize,
+        to: crate::traffic::walk::Place,
+    },
+    /// Show the way they would take there, or why they would not go.
+    AimSend {
         carrier: usize,
         to: crate::traffic::walk::Place,
     },
@@ -276,6 +282,13 @@ pub(super) trait Stage {
     fn send(&mut self, _carrier: usize, _to: crate::traffic::walk::Place) -> Result<(), String> {
         Err("taking a carrier off the job requires the live valley".into())
     }
+    fn aim_send(
+        &mut self,
+        _carrier: usize,
+        _to: crate::traffic::walk::Place,
+    ) -> Result<(), String> {
+        Err("taking a carrier off the job requires the live valley".into())
+    }
     fn apply_script(&mut self, _script: crate::Script) -> Result<(), String> {
         Err("scripts during play require the live valley".into())
     }
@@ -384,6 +397,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Follow { carrier } => stage.follow(carrier)?,
         Control::Duty { carrier, on } => stage.duty(carrier, on)?,
         Control::Send { carrier, to } => stage.send(carrier, to)?,
+        Control::AimSend { carrier, to } => stage.aim_send(carrier, to)?,
         // The viewer owns the sound, whatever scene it shows.
         Control::Sound { .. } | Control::Volume { .. } => {
             return Err("sound is set on the viewer".into());

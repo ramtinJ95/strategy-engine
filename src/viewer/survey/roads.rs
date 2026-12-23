@@ -763,13 +763,6 @@ impl Survey {
                     };
                     hint = Some((at, text));
                 }
-                if self.nowhere
-                    && send.is_some()
-                    && let Some(pos) = p.ctx().pointer_hover_pos()
-                {
-                    let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
-                    hint = Some((at, "No road here\nClick a building or a road".into()));
-                }
                 if let Some(id) = self.hovered_carrier
                     && let Some(pos) = p.ctx().pointer_hover_pos()
                 {
@@ -818,6 +811,52 @@ impl Survey {
                     let bounds =
                         Rect::from_center_size(center, egui::Vec2::splat(paved(aim.width)));
                     let text = format!("{text}\n{} cancel", CANCEL.name());
+                    super::preview::caption(p, rect, card, bounds, text, color);
+                }
+            }
+            let profile = |way: &[glam::DVec3]| -> Vec<_> {
+                let raised = |p: &glam::DVec3| (glam::dvec2(p.x, p.z), Some(p.y + 0.1));
+                way.iter().map(raised).collect()
+            };
+            // The rest of the way of whoever is picked and out alone.
+            if roads.send_preview.is_none()
+                && let Some(id) = self.carrier()
+                && let Some(t) = self.live.cache.delivery()
+            {
+                let line = profile(&t.line_ahead(id));
+                let color = super::preview::CLEAR.gamma_multiply(0.6);
+                stroke(&line, egui::Stroke::new(3., color));
+            }
+            if let Some(aim) = &roads.send_preview {
+                let refused = aim.way.refusal.is_some();
+                let color = match (refused, aim.found) {
+                    (true, _) => super::preview::BLOCKED,
+                    (_, false) => GOLD,
+                    _ => super::preview::CLEAR,
+                };
+                // The way as it lies on the ground, then where it ends.
+                let line = profile(&aim.way.points);
+                if !refused {
+                    stroke(&line, egui::Stroke::new(7., INK));
+                    stroke(&line, egui::Stroke::new(4., color));
+                }
+                let there = match &aim.way.to {
+                    crate::traffic::walk::Place::Ground(p) => {
+                        self.live.cache.ground_line(&[(*p).into()], 0.).pop()
+                    }
+                    crate::traffic::walk::Place::Site(id) => (self.live.cache.loaded_site(id))
+                        .and_then(|s| self.live.cache.ground_line(&[s.center], 0.).pop()),
+                };
+                let end = line.last().copied().filter(|_| !refused && aim.found);
+                if let Some(center) = end.or(there).and_then(&at) {
+                    if refused {
+                        super::preview::cross(p, center);
+                    } else {
+                        p.circle_stroke(center, 9., egui::Stroke::new(6., INK));
+                        p.circle_stroke(center, 9., egui::Stroke::new(3., color));
+                    }
+                    let bounds = Rect::from_center_size(center, egui::Vec2::splat(24.));
+                    let text = self.send_text(aim);
                     super::preview::caption(p, rect, card, bounds, text, color);
                 }
             }

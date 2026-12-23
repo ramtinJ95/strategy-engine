@@ -278,7 +278,11 @@ impl Stage for Survey {
     fn send(&mut self, carrier: usize, to: crate::traffic::walk::Place) -> Result<(), String> {
         self.sending = None;
         let resident = carrier;
-        self.live.execute(Action::Send { resident, to })
+        self.live.after_preview(Action::Send { resident, to })
+    }
+    fn aim_send(&mut self, carrier: usize, to: crate::traffic::walk::Place) -> Result<(), String> {
+        let resident = carrier;
+        self.live.execute(Action::PreviewSend { resident, to })
     }
     fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
         Survey::apply_script(self, script)
@@ -286,6 +290,7 @@ impl Stage for Survey {
     fn set_selected(&mut self, id: Option<String>) {
         self.carrier = None;
         self.sending = None;
+        self.live.roads.send_preview = None;
         self.navigation.release();
         self.live.roads.selected = None;
         self.refitting = false;
@@ -369,7 +374,6 @@ pub(super) struct Survey {
     /// Whom the next click on the map sends somewhere, while still picked.
     sending: Option<usize>,
     /// The pointer is where nobody can be sent.
-    nowhere: bool,
     refitting: bool,
     pub(super) hovered: Option<String>,
     hovered_carrier: Option<usize>,
@@ -488,7 +492,6 @@ impl Survey {
             selected: None,
             carrier: None,
             sending: None,
-            nowhere: false,
             refitting: false,
             hovered: None,
             hovered_carrier: None,

@@ -21,7 +21,7 @@ const CLEAR: u16 = HANDOVER + (SIDESTEP / SPEED * crate::TICK_HZ as f64) as u16 
 /// How far apart the spots tried along the road are, in ticks of walking.
 const TRY: usize = 15;
 /// The most the ground may rise or fall on the way out of the file.
-const STEP: f64 = 0.3;
+pub(crate) const STEP: f64 = 0.3;
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]

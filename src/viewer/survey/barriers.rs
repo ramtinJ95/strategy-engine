@@ -639,7 +639,6 @@ fn carrier_refusal(reason: &str) -> Option<String> {
         "to clear the crossing" | "to clear the gate" => "is in the way · Try again soon",
         "stands there" => "waits there · Send them on first",
         "is to stand there" => "is on the way there · Send them elsewhere first",
-        "would have no way" => "needs this way",
         "is still on the old route there" => "is still on the way through · Try again soon",
         _ => return None,
     };

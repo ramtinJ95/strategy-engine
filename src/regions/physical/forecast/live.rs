@@ -61,6 +61,8 @@ pub(in crate::regions) enum Update {
     Duty(Prepared, crate::traffic::recall::Duty),
     /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, crate::traffic::walk::Sent),
+    /// The way someone would take, or why they would not.
+    SendPreview(Box<crate::traffic::walk::Outlook>),
     Preview(Box<SitePreview>),
     RoadPreview {
         points: Vec<[f64; 2]>,
@@ -695,6 +697,38 @@ pub(in crate::regions) fn prepare(
     };
     if matches!(action, Action::UndoLayout {}) {
         return Undo::apply(store, sim, nav, revision, prepared);
+    }
+    if let Action::PreviewSend { resident, to } = action {
+        let place = to.clone();
+        let sent = prepare(
+            Action::Send { resident, to },
+            prepared,
+            sim,
+            store,
+            nav,
+            header,
+            revision,
+        );
+        let sent = sent.map(|update| match update {
+            Update::Send(prepared, _) => prepared.trial,
+            _ => unreachable!("sent"),
+        });
+        let way = sent.map(|trial| match trial {
+            Trial::Traffic(t) => t.line_ahead(resident),
+            _ => unreachable!("a delivery"),
+        });
+        let (points, refusal) = match way {
+            Ok(points) => (points, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        return Ok(Update::SendPreview(Box::new(
+            crate::traffic::walk::Outlook {
+                resident,
+                to: place,
+                points,
+                refusal,
+            },
+        )));
     }
     if matches!(action, Action::Duty { .. } | Action::Send { .. }) {
         if sim.revision != revision {

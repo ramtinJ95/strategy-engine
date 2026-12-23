@@ -86,6 +86,14 @@ pub(crate) struct WidthAim {
     pub refusal: Option<String>,
 }
 
+/// Where someone would be sent, and the way there once it is found.
+#[derive(Serialize)]
+pub(crate) struct SendAim {
+    pub way: crate::traffic::walk::Outlook,
+    /// Whether the way is to this place, not the last one asked about.
+    pub found: bool,
+}
+
 /// The latest accepted change to one road or one door's path.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,6 +127,7 @@ pub(crate) struct Roads {
     /// The width the Draw road tool paves.
     pub width: f64,
     pub width_preview: Option<WidthAim>,
+    pub send_preview: Option<SendAim>,
     /// Roads that later edits leave as they are.
     pub pinned: BTreeSet<String>,
     /// Buildings a carrier can walk to from each door.
@@ -360,6 +369,7 @@ impl Live {
         self.roads.last_refit = None;
         self.roads.road_preview = None;
         self.roads.width_preview = None;
+        self.roads.send_preview = None;
         self.roads.last_link = None;
         self.roads.last_wall = None;
         self.roads.last_break = None;
@@ -666,12 +676,43 @@ impl Live {
             Action::PreviewWall {
                 edit: p.preview.edit.clone(),
             }
+        } else if let Some(p) = &self.roads.send_preview {
+            Action::PreviewSend {
+                resident: p.way.resident,
+                to: p.way.to.clone(),
+            }
         } else {
             return Ok(());
         };
         self.pending = Some(self.cache.request_live(action)?);
         self.roads.checking = true;
         Ok(())
+    }
+
+    /// Look for the way someone would take to a place. The last one stays in
+    /// view until it is found.
+    pub fn aim_send(
+        &mut self,
+        resident: usize,
+        to: crate::traffic::walk::Place,
+    ) -> Result<(), String> {
+        if (self.roads.send_preview.as_ref())
+            .is_some_and(|p| p.way.resident == resident && p.way.to == to)
+        {
+            return Ok(());
+        }
+        let old = self.roads.send_preview.take();
+        let points = old.map_or_else(Vec::new, |p| p.way.points);
+        self.roads.send_preview = Some(SendAim {
+            way: crate::traffic::walk::Outlook {
+                resident,
+                to,
+                points,
+                refusal: None,
+            },
+            found: false,
+        });
+        self.check_aim()
     }
 
     /// The first wall id no road, loaded site or session wall uses, even
@@ -890,13 +931,17 @@ impl Live {
             && !(self.roads.checking
                 && matches!(
                     action,
-                    Action::PreviewSite { .. } | Action::Step { .. } | Action::ClearMotion {}
+                    Action::PreviewSite { .. }
+                        | Action::PreviewSend { .. }
+                        | Action::Step { .. }
+                        | Action::ClearMotion {}
                 ))
         {
             return Err("checking routes".into());
         }
         match action {
             Action::PreviewSite { edit } => return self.preview(edit),
+            Action::PreviewSend { resident, to } => return self.aim_send(resident, to),
             Action::Supply { .. }
             | Action::PlaceSite { .. }
             | Action::RefitSite(_)
@@ -1039,6 +1084,14 @@ impl Live {
                 self.roads.preview = Some(preview);
                 if std::mem::take(&mut self.roads.confirming) {
                     self.error = self.confirm().err();
+                }
+                return;
+            }
+            Reply::SendPreview(way) => {
+                let aim = self.roads.send_preview.as_mut();
+                match aim.filter(|p| p.way.resident == way.resident && p.way.to == way.to) {
+                    Some(aim) => (aim.way, aim.found) = (*way, true),
+                    None => self.error = self.check_aim().err(),
                 }
                 return;
             }
