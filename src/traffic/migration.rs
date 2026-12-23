@@ -453,7 +453,7 @@ impl Traffic {
                     }
                     first = end;
                 }
-                priority::admit(&mut self.lanes, &mut self.agents, None);
+                priority::admit(&mut self.lanes, &self.agents, None);
             }
         }
         if !reply.stranded.is_empty() {
@@ -498,7 +498,7 @@ impl Traffic {
         if changed {
             self.districts.partition(&self.lanes);
             if self.supply.as_ref().is_some_and(|b| b.right_of_way) {
-                priority::admit(&mut self.lanes, &mut self.agents, None);
+                priority::admit(&mut self.lanes, &self.agents, None);
             }
         }
     }

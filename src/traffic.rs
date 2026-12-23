@@ -1043,6 +1043,7 @@ impl Traffic {
             returning: !idle && lane.returning,
             held: !idle && lane.held,
             yield_to: if idle { None } else { lane.yield_to },
+            yield_walker: if idle { None } else { lane.yield_walker },
             carrying: lane.carrying(agent),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),

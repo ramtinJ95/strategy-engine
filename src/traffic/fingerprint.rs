@@ -66,6 +66,9 @@ impl Canonical for &Walk {
             way,
             elapsed,
             next,
+            until,
+            aside,
+            waits_for,
             asked,
             then,
         } = self;
@@ -80,6 +83,13 @@ impl Canonical for &Walk {
         way.leg.feed(out);
         elapsed.feed(out);
         next.feed(out);
+        until.feed(out);
+        for part in aside.iter() {
+            part.side.feed(out);
+            part.stepped.feed(out);
+            part.back.feed(out);
+        }
+        waits_for.feed(out);
         asked.feed(out);
     }
 }

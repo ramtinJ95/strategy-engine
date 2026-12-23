@@ -244,7 +244,7 @@ impl Leg {
     /// next one closed up behind, and back in past another closed up on the
     /// way home. On a slanted road or a bend one of the two sides leads
     /// towards them along the map's axes, and both would wait for good.
-    fn lets_out(&self, at: f64, side: DVec2) -> bool {
+    pub(super) fn lets_out(&self, at: f64, side: DVec2) -> bool {
         const STEPS: usize = 10;
         let room = gap(self.forecast.size).x;
         let road = self.point(at).0.xz();
@@ -432,7 +432,13 @@ impl Traffic {
             } else {
                 self.past_the_last(id).and_then(|from| {
                     if behind {
-                        self.spot(id, from, |road, side| ways.roadside(road, side))
+                        let taken: Vec<_> = self.claimed(id).collect();
+                        let free = |side: DVec2| {
+                            (taken.iter()).all(|p| (*p - side).abs().max_element() >= SIDESTEP)
+                        };
+                        self.spot(id, from, |road, side| {
+                            ways.roadside(road, side).filter(|_| free(side))
+                        })
                     } else {
                         Some((from, self.lanes[a.lane].leg_for(a).sample(from).0))
                     }
@@ -531,7 +537,7 @@ impl Traffic {
             self.districts.partition(&self.lanes);
         }
         if self.supply.as_ref().is_some_and(|b| b.right_of_way) {
-            priority::admit(&mut self.lanes, &mut self.agents, None);
+            priority::admit(&mut self.lanes, &self.agents, None);
         }
     }
 }

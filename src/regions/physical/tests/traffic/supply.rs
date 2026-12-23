@@ -1825,8 +1825,7 @@ fn someone_off_the_job_walks_where_they_are_sent_waits_there_and_comes_back() {
     let mill = json!({"op":"send","resident":2,"to":{"site":"plot2"}});
     assert!(s.execute(action(mill.clone())).is_err(), "still at work");
     order(&mut s, json!({"op":"duty","resident":2,"on":false}));
-    // The crew has the road first, and all of its trip: then they go.
-    assert_eq!(order(&mut s, mill.clone()), "waits_for_road");
+    order(&mut s, mill.clone());
     until(&mut s, &|s| matches!(phase(s), Some((Phase::Walks, _))));
     until(&mut s, &|s| matches!(phase(s), Some((Phase::Stands, _))));
     let at = phase(&mut s).unwrap().1.unwrap();
@@ -1875,7 +1874,7 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
     ];
     let mut sent = Vec::new();
     loop {
-        s.execute(Action::Step { ticks: 1500 }).unwrap();
+        s.execute(Action::Step { ticks: 2500 }).unwrap();
         let before = s.cache.prepared.clone();
         let t = s.cache.traffic().unwrap();
         if !t.moving() {
@@ -1923,4 +1922,67 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
         })
         .collect();
     assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
+}
+
+#[test]
+fn everyone_sent_at_once_gets_there_about_as_fast_as_alone() {
+    use crate::traffic::walk::{Phase, Place};
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let bread = include_str!("../../../../../scenes/production.jsonl");
+    let bread = (bread.lines().last().unwrap())
+        .replace("\"store\"", "\"plot1\"")
+        .replace("\"mill\"", "\"plot2\"")
+        .replace("\"bakery\"", "\"plot3\"");
+    s.execute(serde_json::from_str(&bread).unwrap()).unwrap();
+    let count = s.cache.traffic().unwrap().agents.len();
+    for resident in 0..count {
+        let on = false;
+        s.execute(Action::Duty { resident, on }).unwrap();
+    }
+    // Whoever was out already brings their load home first.
+    while (s.cache.traffic().unwrap().agents.iter()).any(|a| a.at().is_some()) {
+        s.execute(Action::Step { ticks: 60 }).unwrap();
+    }
+    let home = s.cache.prepared.clone();
+    // When each of them stands still, and how long each was kept waiting.
+    let mut go = |who: &[usize], to: &dyn Fn(usize) -> Place| {
+        s.cache.prepared = home.clone();
+        for &resident in who {
+            let to = to(resident);
+            s.execute(Action::Send { resident, to }).unwrap();
+        }
+        let mut t = s.cache.traffic().unwrap().clone();
+        let start = t.tick;
+        let mut there = vec![(0, 0); count];
+        while who.iter().any(|&id| there[id].0 == 0) && t.tick < start + 20_000 {
+            t.advance(1).unwrap();
+            for &id in who {
+                let walk = t.agents[id].walk.as_ref().unwrap();
+                there[id].1 += u64::from(walk.waits_for.is_some());
+                if walk.phase == Phase::Stands && there[id].0 == 0 {
+                    there[id].0 = t.tick - start;
+                }
+            }
+        }
+        there
+    };
+    let all: Vec<_> = (0..count).collect();
+    let street = |_| Place::Road([136., -5.]);
+    let across = |id: usize| Place::Site(["plot2", "plot3", "plot1"][id / 2].into());
+    for to in [&street as &dyn Fn(usize) -> Place, &across] {
+        let together = go(&all, to);
+        for &id in &all {
+            let (alone, waited) = go(&[id], to)[id];
+            assert!(alone > 0, "{id} never gets there");
+            assert_eq!(waited, 0, "{id} waits for nobody");
+            // A few steps for each of the others, and one meeting at the bridge.
+            let late = 120 * count as u64 + 1200;
+            let (tick, _) = together[id];
+            assert!(
+                tick > 0 && tick <= alone + late,
+                "{id}: {tick}, alone {alone}"
+            );
+        }
+    }
 }

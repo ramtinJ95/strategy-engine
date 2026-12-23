@@ -629,7 +629,7 @@ impl Traffic {
                 self.districts.partition(&self.lanes);
             }
             if board.right_of_way {
-                super::priority::reassign(&mut self.lanes, &mut self.agents, crew);
+                super::priority::reassign(&mut self.lanes, &self.agents, crew);
             }
             Some(custody.reserve_one(self.tick, resident, id))
         } else {
@@ -641,7 +641,7 @@ impl Traffic {
                 self.districts.partition(&self.lanes);
             }
             if board.right_of_way {
-                super::priority::admit(&mut self.lanes, &mut self.agents, None);
+                super::priority::admit(&mut self.lanes, &self.agents, None);
             }
             None
         };
@@ -809,7 +809,7 @@ impl Traffic {
             self.districts.partition(&self.lanes);
         }
         if changed && board.right_of_way {
-            super::priority::admit(&mut self.lanes, &mut self.agents, Some(tick));
+            super::priority::admit(&mut self.lanes, &self.agents, Some(tick));
         }
         // A refused load must not consume the pending dispatch wake.
         board.wake = false;

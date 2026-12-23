@@ -53,6 +53,23 @@ impl Navigation {
     }
 }
 
+impl Map<'_> {
+    /// Where someone in the middle of a road can stand on this side of it,
+    /// off everything that has to stay free.
+    fn spot(&mut self, road: DVec2, out: DVec2) -> Option<(DVec2, DVec3)> {
+        let (on, _) = self.nav.road_at(road, EPS)?;
+        let on_line = routes::closest(road, on).distance(road) <= 1e-6;
+        let side = road + out * (on.width() * 0.5 + CLEAR).max(SIDESTEP);
+        if !on_line || !self.nav.keeps_free(side) {
+            return None;
+        }
+        let (_, lift) =
+            Motion::body(traffic::SPEED, traffic::LOADED_WIDTH, traffic::HEIGHT).ok()?;
+        let at = DVec3::new(road.x, self.height(road).ok()? + lift, road.y);
+        Some((side, self.roadside(at, side)?))
+    }
+}
+
 impl Ways for Map<'_> {
     fn way(&mut self, from: &End, to: &End) -> Result<Way, String> {
         let [start, end] = [from, to].map(|end| self.nav.onto_road(end));
@@ -71,7 +88,7 @@ impl Ways for Map<'_> {
             to: to.clone(),
         };
         let leg = traffic::Leg::walk(&mut *self, route, Between::Solved(path))?;
-        Way::new(leg, ends)
+        Way::new(leg, ends, |road, out| self.spot(road, out).map(|s| s.1))
     }
 
     fn stop(&mut self, place: &Place, taken: &[DVec2]) -> Result<End, String> {
@@ -119,18 +136,9 @@ impl Ways for Map<'_> {
     }
 
     fn beside(&mut self, road: DVec2, out: DVec2, taken: &[DVec2]) -> Option<End> {
-        let (on, _) = self.nav.road_at(road, EPS)?;
-        let on_line = routes::closest(road, on).distance(road) <= 1e-6;
-        let side = road + out * (on.width() * 0.5 + CLEAR).max(SIDESTEP);
+        let (side, _) = self.spot(road, out)?;
         let apart = |p: &DVec2| (*p - side).abs().max_element() >= 2. * CLEAR;
-        if !on_line || !self.nav.keeps_free(side) || !taken.iter().all(apart) {
-            return None;
-        }
-        let (_, lift) =
-            Motion::body(traffic::SPEED, traffic::LOADED_WIDTH, traffic::HEIGHT).ok()?;
-        let at = DVec3::new(road.x, self.height(road).ok()? + lift, road.y);
-        self.roadside(at, side)?;
-        Some(End::Beside { road, side })
+        (taken.iter().all(apart)).then_some(End::Beside { road, side })
     }
 
     fn roadside(&mut self, road: DVec3, side: DVec2) -> Option<DVec3> {

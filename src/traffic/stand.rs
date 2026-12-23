@@ -113,6 +113,14 @@ impl Stand {
         }
     }
 
+    /// Someone on foot with empty hands who steps off the road or back.
+    pub fn aside(at: DVec3, facing: DVec3, walked: f64, walking: Option<u64>) -> Self {
+        Self {
+            line: Line::Straight,
+            ..Self::alone(at, facing, walked, walking)
+        }
+    }
+
     /// The far end of the vehicle at this place, if there is one.
     pub fn rear(&self) -> Option<DVec3> {
         let cart = self.cart.as_ref()?;
