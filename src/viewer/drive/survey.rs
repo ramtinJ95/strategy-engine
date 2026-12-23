@@ -1500,7 +1500,15 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
                 assert!(t.agents[0].recall.is_some());
             }
             8 => assert!(says("At Store · Off the job")),
-            9 => assert!(says("3 grain at Store waits for a carrier")),
+            // Both are named, each with the way to their card.
+            9 => {
+                assert!(says("3 grain at Store waits for a carrier"));
+                assert!(
+                    ["Carrier plot12.1", "Carrier plot12.2"]
+                        .iter()
+                        .all(|who| says(who))
+                );
+            }
             _ => unreachable!(),
         }
     }

@@ -315,10 +315,10 @@ pub(crate) fn roadside<'a>(
 }
 
 impl Traffic {
-    /// An order with stock to load that nobody at work takes from there, and
-    /// how much of it waits.
+    /// An order with stock to load that nobody at work takes from there, how
+    /// much of it waits, and by seat whoever would take it but is off the job.
     #[cfg(feature = "viewer")]
-    pub(crate) fn unstaffed(&self) -> Option<(&super::Demand, u32)> {
+    pub(crate) fn unstaffed(&self) -> Option<(&super::Demand, u32, Vec<usize>)> {
         let board = self.supply.as_ref()?;
         let mut people = self.agents.as_slice();
         let crews: Vec<_> = (self.lanes.iter())
@@ -328,7 +328,11 @@ impl Traffic {
             let units = r.unclaimed.min(board.stock[r.source].units);
             let served =
                 || (board.choices.iter().zip(&crews)).any(|(c, &n)| n > 0 && c.contains(&id));
-            (units > 0 && !served()).then_some((&r.demand, units))
+            (units > 0 && !served()).then(|| {
+                let takes = |lane: usize| board.choices.get(lane).is_some_and(|c| c.contains(&id));
+                let off = (self.agents.iter().enumerate()).filter(|(_, a)| a.off && takes(a.lane));
+                (&r.demand, units, off.map(|(seat, _)| seat).collect())
+            })
         })
     }
 

@@ -155,12 +155,17 @@ impl Survey {
         let Some(t) = self.live.cache.delivery() else {
             return;
         };
-        let waits = t.unstaffed().map(|(order, units)| {
-            let from = self.site_name(&order.from);
-            format!("{units} {} at {from} waits for a carrier", order.good)
-        });
         // Not whoever is only on the way there.
         let mut missing = Vec::new();
+        let waits = t.unstaffed().map(|(order, units, off)| {
+            let from = self.site_name(&order.from);
+            for seat in off {
+                if let Some(who) = t.agents[seat].person.clone() {
+                    missing.push((format!("{from} waits for"), self.carrier_name(seat), who));
+                }
+            }
+            format!("{units} {} at {from} waits for a carrier", order.good)
+        });
         for job in t.supply.iter().flat_map(|b| &b.production) {
             for seat in t.waits_for(job) {
                 if let Some(who) = t.agents[seat].person.clone().filter(|_| t.agents[seat].off) {
