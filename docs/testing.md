@@ -657,6 +657,14 @@ only receives can be vacated, disconnected or given another role during a
 delivery, once nobody is on the way to it: its orders and needs end, and what
 lies there goes with it. A new role in `assets/roles.json` needs no Rust: name
 its shape, goods and process, and it is in the build bar and the **Role** menu.
+The workshop is such a role. The [roles trace](../tests/traces/live-roles.jsonl)
+places it and a second mill, starts work again, and shows both staffed and at
+work:
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-roles.jsonl > target/roles.jsonl
+jq -c '[.traffic.tick, [.traffic.supply.production[]? | [.site, .finished]], .editor_error]' target/roles.jsonl | uniq
+```
 
 Open **F4** and press **F7** to see who has each load. At a shortage click
 **Orders → Add 1 fuel**.

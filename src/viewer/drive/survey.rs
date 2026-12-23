@@ -1792,6 +1792,43 @@ fn live_mill_waits_for_its_miller_and_goes_on_with_them() {
     assert_eq!(shot, 3);
 }
 
+/// Two buildings placed by hand: a second mill, and a workshop that only
+/// assets/roles.json knows. Both are supplied, staffed and at work.
+#[test]
+#[ignore = "a second mill and a workshop from data in the default valley; requires a wgpu adapter"]
+fn live_roles_put_a_second_mill_and_a_workshop_to_work() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-roles.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        let supply = f.traffic.unwrap().supply.as_ref().unwrap();
+        let work = |id: &str| supply.production.iter().find(|p| p.process.site == id);
+        let named = |makes: &str| {
+            let house = f.view.household.as_ref().unwrap();
+            let mut works = house.works.iter();
+            works.any(|p| p.makes.as_deref() == Some(makes) && says(&p.name))
+        };
+        match shot {
+            // Placed while the valley works, it says that it has no part in it.
+            1 => assert!(work("site1").is_none() && says("Not part of the work under way")),
+            2 => assert!(work("site2").unwrap().due().is_some() && named("flour")),
+            3 => assert!(work("site1").unwrap().due().is_some() && named("planks")),
+            4 => {
+                // The first mill has its share of the grain too.
+                assert!(supply.production.iter().all(|p| p.finished > 0));
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 4);
+}
+
 #[test]
 #[ignore = "wall and gate tools by their dock labels; requires a wgpu adapter"]
 fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {
