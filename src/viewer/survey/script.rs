@@ -217,7 +217,7 @@ impl Survey {
             let site = self.site_name(&r.demand.to);
             return format!("{units} more {} to {site}", r.demand.good);
         }
-        facts(order)
+        facts(order, &self.names())
     }
 
     pub(super) fn script_panel(&mut self, ui: &mut Ui) {

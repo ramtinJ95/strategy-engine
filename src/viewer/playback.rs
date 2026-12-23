@@ -498,7 +498,7 @@ impl Playback {
             return;
         }
         self.transport(ui, editor, recording);
-        self.supply_controls(ui, editor, enabled);
+        self.supply_controls(ui, editor, enabled, &Default::default());
         if !self.playing() && enabled {
             self.carrier_controls(ui, editor);
         }
@@ -841,6 +841,7 @@ impl Playback {
         ui: &mut Ui,
         player: &mut impl PlaybackTarget,
         enabled: bool,
+        names: &custody::Names,
     ) {
         let Some(Trial::Traffic(t)) = player.trial() else {
             return;
@@ -852,14 +853,14 @@ impl Playback {
         let mut restock = None;
         let mut reorder = false;
         ui.add_enabled_ui(enabled, |ui| {
-            custody::heading(ui, t, &player.orders());
+            custody::heading(ui, t, &player.orders(), names);
             let label = |i: usize| {
                 let r = &board.requests[i];
                 format!(
                     "{} · {} to {} · {}/{}",
                     i + 1,
                     r.demand.good,
-                    r.demand.to,
+                    names.of(&r.demand.to),
                     r.delivered,
                     r.demand.units
                 )
@@ -880,7 +881,11 @@ impl Playback {
             let (source, target) = board.bins(self.request);
             ui.label(format!(
                 "{} stock · {} {} · {} {}",
-                source.good, source.site, source.units, target.site, target.units
+                source.good,
+                names.of(&source.site),
+                source.units,
+                names.of(&target.site),
+                target.units
             ));
             (restock, reorder) = order_buttons(ui, source);
             if !board.production.is_empty() {
@@ -890,7 +895,8 @@ impl Playback {
                         let process = &job.process;
                         let site = &process.site;
                         let missing = job.missing(&board.stock);
-                        ui.label(format!("{site} · {}", station_state(job, board)))
+                        let name = names.of(site);
+                        ui.label(format!("{name} · {}", station_state(job, board)))
                             .on_hover_text(format!(
                                 "{} ticks per batch · {} {} produced per batch",
                                 process.ticks, process.output.units, process.output.good
@@ -898,7 +904,7 @@ impl Playback {
                         if let Some(item) = missing
                             && t.status == TrafficStatus::Shortage
                             && ui
-                                .button(format!("Add 1 {} at {site}", item.good))
+                                .button(format!("Add 1 {} at {name}", item.good))
                                 .clicked()
                         {
                             restock = Some(Stock {

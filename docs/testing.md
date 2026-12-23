@@ -187,7 +187,9 @@ before opening the PR. A click on a label alone doesn't prove it worked.
 Send one action per line. Start with `{"op":"observe"}` to find visible
 `labels`, then check `selected`, `editor_error` and the relevant world or
 trial fields in the replies. Each input action replies with the frame
-after its effect lands, so captions and controls match the world.
+after its effect lands, so captions and controls match the world. In the
+live valley a refused action also has `refusal`: what the player reads, with
+names where `editor_error` has ids.
 
 | Action | Use |
 | --- | --- |
@@ -926,7 +928,12 @@ jq -c '.roads.send_preview.way | select(.) | {to, refusal}' target/open-ground.j
 ### Find who lives and works in the streamed valley
 
 Everyone has an id for good, such as `plot4.2`: the second person registered
-under plot4. It never says where they live or work now. A house holds as many
+under plot4. It never says where they live or work now. Commands, saves and
+traces use the id; the player reads a name, and replies hold both. A person
+gets their name when they are registered, from the list in `assets/names.json`:
+the valley's seed and their id say where in it to look for one that nobody has.
+When every name is given, the list goes round again as "Alda 2". A save keeps
+everyone's name, so another list changes nobody in it. A house holds as many
 people as `household` in `assets/buildings.json` allows, by one roll on the
 valley's seed. A delivery fills its crews with the free people who live
 nearest by road; hands who find no house are registered under their workplace.

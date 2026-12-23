@@ -21,11 +21,12 @@ fn action(cmd: Value) -> Action {
 }
 
 fn anonymous(mut reply: String) -> String {
-    const PERSON: &str = ",\"person\":\"";
-    while let Some(from) = reply.find(PERSON) {
-        let id = from + PERSON.len();
-        let to = id + reply[id..].find('"').expect("a closed string") + 1;
-        reply.replace_range(from..to, "");
+    for key in [",\"person\":\"", ",\"name\":\""] {
+        while let Some(from) = reply.find(key) {
+            let text = from + key.len();
+            let to = text + reply[text..].find('"').expect("a closed string") + 1;
+            reply.replace_range(from..to, "");
+        }
     }
     reply
 }

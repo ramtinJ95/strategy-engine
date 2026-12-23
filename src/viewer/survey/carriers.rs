@@ -11,6 +11,7 @@ use crate::traffic::{
     recall::Phase,
     walk::{self, Place},
 };
+use crate::viewer::playback::custody::Names;
 use crate::{At, Listed, PersonId};
 use glam::Vec2;
 use serde::Serialize;
@@ -45,8 +46,29 @@ impl Survey {
     }
 
     pub(super) fn carrier_name(&self, seat: usize) -> String {
-        let agent = (self.live.cache.delivery()).and_then(|t| t.agents.get(seat));
-        agent.map_or("Carrier".into(), |a| format!("Carrier {}", a.who(seat)))
+        let person = self.person(seat);
+        person.map_or("Carrier".into(), |id| self.carrier_called(id))
+    }
+
+    fn carrier_called(&self, id: &PersonId) -> String {
+        let name = self.live.cache.name(id);
+        name.map_or("Carrier".into(), |name| format!("Carrier {name}"))
+    }
+
+    /// What the player calls each building and person here, by id.
+    pub(super) fn names(&self) -> Names {
+        let sites = (self.entrances.iter()).map(|id| (id.clone(), self.site_name(id)));
+        let people = self.live.cache.names();
+        Names(Some(sites.chain(people).collect()))
+    }
+
+    /// An engine text about people, with their names for their ids.
+    pub(super) fn with_names(&self, text: &str) -> String {
+        let named = text.split(' ').map(|word| {
+            let id = word.parse().ok();
+            id.and_then(|id| self.live.cache.name(&id)).unwrap_or(word)
+        });
+        named.collect::<Vec<_>>().join(" ")
     }
 
     pub fn household(&self) -> Option<Household> {
@@ -93,7 +115,7 @@ impl Survey {
                     }
                     At::Ground(_) => "Out on open ground".into(),
                 };
-                let line = format!("{} · {tie} · {at}", person.id);
+                let line = format!("{} · {tie} · {at}", person.name);
                 if delivery.is_some_and(|t| t.seat(&person.id).is_some()) {
                     if ui.link(line).on_hover_text("Click for details").clicked() {
                         control = Some(Control::SelectCarrier { id: person.id });
@@ -192,7 +214,7 @@ impl Survey {
     /// What there is to say of the way someone would take.
     pub(super) fn send_text(&self, aim: &crate::regions::view::SendAim) -> String {
         use super::controls::Stage;
-        let who = format!("Carrier {}", aim.way.resident);
+        let who = self.carrier_called(&aim.way.resident);
         if !aim.found {
             return format!("{who}\nLooking for a way…");
         }
