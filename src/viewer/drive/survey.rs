@@ -345,10 +345,19 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     for line in [
         r#"{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":800}"#,
         r#"{"op":"control","control":"hold","quantity":"mist","value":150}"#,
-        r#"{"op":"control","control":"save","slot":"slot1"}"#,
     ] {
         driver.frame(act(line)).unwrap();
     }
+    // The save has no place for a script, and keeps the clock without one.
+    let save = r#"{"op":"control","control":"save","slot":"slot1"}"#;
+    let built_in = r#"{"op":"control","control":"apply_script","script":"built_in"}"#;
+    if let crate::viewer::Mode::Survey(s) = &mut driver.viewer.mode {
+        let script = crate::dispatch::Draft::shipped("one_carrier");
+        s.live.cache.apply_rule(script);
+    }
+    assert!(driver.frame(act(save)).is_err());
+    driver.frame(act(built_in)).unwrap();
+    driver.frame(act(save)).unwrap();
     let clock = |driver: &Driver| driver.viewer.mode.shown().environment();
     let saved = clock(&driver);
     assert!(saved.progresses());
@@ -380,6 +389,7 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
         r#"{"op":"control","control":"set_time","minute":600}"#,
         r#"{"op":"control","control":"set_day_length","minutes":60}"#,
         r#"{"op":"control","control":"hold","quantity":"haze","value":300}"#,
+        built_in,
         r#"{"op":"stage_valley","rainfall_mm_day":10}"#,
         r#"{"op":"click","label":"Preview valley"}"#,
         r#"{"op":"scene","scene":"terrace"}"#,
