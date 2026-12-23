@@ -94,7 +94,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 - [ ] **Structural damage & breaches:** Use real hinges and support links for props, buildings, walls and gates. Distinguish a cutaway from an opening or breach. Removing a support drops only dependent parts, updates collision, light, shelter and sightlines, and changes affected routes. Retire `--support-fixture`.
   - *Partly.* Default valley: breaking any part of a wall, tower or gate drops what rested on it as rubble; a breached panel takes a road, a gate off its hinges stays open, deliveries reroute live and undo mends it. Missing: buildings and props (roofs, piers, shelter), and retiring `--support-fixture`.
 - [ ] **Player-facing work & muster controls:** Expose pause/speed, clicking a worker/building to inspect stock/orders, and issuing a simple reassign/muster order in the default viewer.
-  - *Partly.* Default valley: pause, step, click a building for stock, the custody list (F7), Restock and Order. Missing: speed, clicking a worker, and any reassign or muster order.
+  - *Partly.* Default valley: pause, step and play at 1, 2 or 4 times the pace; click a building for stock, or a carrier for what they carry, for which order and what they wait for, and follow them; the custody list (F7), Restock and Order. Missing: any reassign or muster order.
 
 **Exit check:** Follow a grain carrier on the working street; pull them off the job mid-delivery in the viewer, verify stock and cargo ownership remain accurate, breach a wall/gate or roof support and confirm dependent parts drop and routes update live.
 

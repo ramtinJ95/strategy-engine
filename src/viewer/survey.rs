@@ -1,6 +1,7 @@
 //! A live moving lens over a baked map. The scene uses the viewer's
 //! existing device and texture; the grid shows residency, not a second map.
 mod barriers;
+mod carriers;
 mod hud;
 pub(super) use hud::waiting;
 mod land;
@@ -11,6 +12,7 @@ mod preview;
 mod roads;
 mod saves;
 mod script;
+pub(super) use carriers::Picked;
 pub(super) use saves::Outcome as SlotOutcome;
 pub(super) use script::State as ScriptState;
 
@@ -245,10 +247,27 @@ impl Stage for Survey {
     fn load(&mut self, slot: &str) -> Result<(), String> {
         Survey::load(self, slot)
     }
+    fn set_speed(&mut self, rate: u32) -> Result<(), String> {
+        if let Some(why) = self.live.locked {
+            return Err(why.into());
+        }
+        let clock = self.live.cache.trial().map(Trial::clock);
+        self.playback.set_rate(rate, clock)?;
+        self.autoplay = false;
+        Ok(())
+    }
+    fn select_carrier(&mut self, id: usize) -> Result<(), String> {
+        self.pick_carrier(id)
+    }
+    fn follow(&mut self, carrier: Option<usize>) -> Result<(), String> {
+        self.follow_carrier(carrier)
+    }
     fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
         Survey::apply_script(self, script)
     }
     fn set_selected(&mut self, id: Option<String>) {
+        self.carrier = None;
+        self.navigation.release();
         self.live.roads.selected = None;
         self.refitting = false;
         if self.selected != id && self.live.roads.tool.is_none() && self.live.editing_site() {
@@ -322,8 +341,12 @@ pub(super) struct Survey {
     frame: Frame,
     last_frame: Frame,
     selected: Option<String>,
+    /// The picked carrier, by their delivery and their number in it. Never
+    /// beside a selected site or road. Read it through `carrier()`.
+    carrier: Option<(u64, usize)>,
     refitting: bool,
     pub(super) hovered: Option<String>,
+    hovered_carrier: Option<usize>,
     /// The parts of a site that the menu entry under the pointer would drop.
     pub(super) falling: Option<(String, Vec<String>)>,
     cutaway: Option<String>,
@@ -434,8 +457,10 @@ impl Survey {
             frame: Frame::default(),
             last_frame: Frame::default(),
             selected: None,
+            carrier: None,
             refitting: false,
             hovered: None,
+            hovered_carrier: None,
             falling: None,
             cutaway: None,
             effects: Default::default(),
@@ -532,6 +557,7 @@ impl Survey {
             self.playback.begin_frame(ui, &mut self.live, recording);
         }
         self.live.poll();
+        self.check_carrier();
         self.poll_script(std::time::Duration::ZERO);
         self.tell_failure();
         if self.checking_script() {
@@ -607,6 +633,7 @@ impl Survey {
         let covered = self.status.as_ref().is_none_or(|s| s.covered);
         let [min, max] = self.extent();
         let middle = (min + max) * 0.5;
+        self.lead_view();
         self.moving = self.navigation.survey_input(
             response,
             &self.live.cache,

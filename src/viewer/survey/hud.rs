@@ -363,9 +363,9 @@ impl Survey {
         }
         strip(egui::Panel::top("status"), ui, 66., |ui| {
             let r = ui.max_rect();
-            let stock = Rect::from_min_max(r.left_top(), r.center_bottom() - egui::vec2(178., 0.));
+            let stock = Rect::from_min_max(r.left_top(), r.center_bottom() - egui::vec2(203., 0.));
             ui.scope_builder(egui::UiBuilder::new().max_rect(stock), |ui| self.stock(ui));
-            let center = Rect::from_center_size(r.center(), egui::vec2(342., r.height()));
+            let center = Rect::from_center_size(r.center(), egui::vec2(392., r.height()));
             ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
                 let now = self.environment();
                 let mut label = egui::text::LayoutJob::default();
@@ -395,6 +395,9 @@ impl Survey {
                 }
                 ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
                     self.playback.clock_controls(ui, &mut self.live, recording);
+                    if let Some(rate) = self.playback.rate_button(ui) {
+                        self.control(Control::Speed { rate });
+                    }
                 });
             });
             let right = Rect::from_min_max(r.right_top() - egui::vec2(166., 0.), r.right_bottom());

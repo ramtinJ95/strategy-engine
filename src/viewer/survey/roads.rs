@@ -750,6 +750,13 @@ impl Survey {
                     let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
                     hint = Some((at, format!("{} · {state}", self.road_name(id))));
                 }
+                if let Some(id) = self.hovered_carrier
+                    && let Some(pos) = p.ctx().pointer_hover_pos()
+                {
+                    let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
+                    let name = super::carriers::name(id);
+                    hint = Some((at, format!("{name}\nClick for details")));
+                }
             }
             // A road as wide as it is paved, seen from this camera.
             let paved = |width: f64| width as f32 * rect.width() / camera.span;
