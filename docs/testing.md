@@ -80,8 +80,9 @@ is built. Edits there are refused, and the valley keeps its tick meanwhile.
 
 Picked from the menu, a comparison takes a moment to build. Until it shows, the
 reply names it in `opening`, the scene being left is already parked, and only
-the Scenes menu and Cancel (Esc) answer; `control` is an error. `settle` waits
-for it. `{"op":"control","control":"drawer","panel":"scenes"}` opens the menu in
+the Scenes menu and Cancel (Esc) answer; `control` is an error, except
+`cancel_wait`, which is what Cancel and Esc send. `settle` waits for it. A
+loading save holds the valley the same way. `{"op":"control","control":"drawer","panel":"scenes"}` opens the menu in
 every built-in scene, the Terrace included.
 
 ### Change the light and lift a roof in either scene
@@ -197,6 +198,7 @@ after its effect lands, so captions and controls match the world.
 | `{"op":"world_pointer","id":"plot3","action":"click"}` | On a survey, project a loaded site (or the latest vacancy) into the viewport. Optional `at` is an X,Z offset in metres, or an absolute ground point without `id`. Uses the same events as `pointer`, so a covered site can still be missed. |
 | `{"op":"control","control":"drawer","panel":"scenario"}` | Open a streamed panel (`clock`, `map`, `scenario`, `overlays` or `view`). Pass null to close it. Check `drawer` in the reply. |
 | `{"op":"control","control":"interface","shown":false}` | Hide every strip, panel and marker over the live valley, as **H** does; pass true to bring them back. Check `interface_hidden` in the reply. |
+| `{"op":"control","control":"cancel_wait"}` | Stop waiting for a loading save or an opening scene and stay in the shown one, as **Esc** does. An error in the reply's `editor_error` when nothing is waited for. |
 | `{"op":"control","control":"home"}` | Return to the starting view and close the open drawer. |
 | `{"op":"click_map","at":[-150,-150]}` | Click the survey overview at a world location in metres. If hidden, the driver clicks **Map** before and after the jump. It zooms the map out first when the point is outside its view. |
 | `{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}` | Run ordinary display frames until the carrier reaches a loaded door. Also accepts `carrying` or `returning` (units), `working` (site id), `walking` or `on_deck` (agent), `hauling_on` (agent and road), `across_seam` or `together` (two agents), `returning_on` (agents and road), `shortage`, or `complete`. Fails if paused or the deadline (1–3,600 frames) expires. |
@@ -1205,7 +1207,34 @@ open a private copy with `"$bin" --viewer --slot "$root" mill grain` or
   during recovery require `"checkpoint":true`. See
   `"$bin" --scenario --schema` for the session commands.
 
-These slots don't restore a live streamed valley or an applied script.
+These slots don't restore an applied script.
+
+### Save the live valley
+
+In the default viewer, open **Scenario**, pick a slot and use **Save** or
+**Load**. The typed controls do the same under any slot name:
+
+```sh
+{
+  echo '{"op":"settle"}'
+  echo '{"op":"control","control":"save","slot":"slot1"}'
+  echo '{"op":"advance","frames":600}'
+  echo '{"op":"control","control":"load","slot":"slot1"}'
+  echo '{"op":"settle"}'
+} | "$bin" --drive | jq -c 'select(.slot) | .slot'
+```
+
+The reply names the slot, plan revision, seed and tick. A `--regions
+--navigation` session takes `save_slot` and `load_slot` with `slot`, and keeps
+its saves in `saves/` beside the package. The viewer keeps them in
+`$XDG_DATA_HOME/strategy-engine/saves`.
+
+A save holds the clock, the layout edits and the delivery with every order it
+took, each in its own versioned section. Loading plays these again on a copy of
+the package beside the running valley, so it takes longer the longer the
+delivery has run. The valley changes only after the result matches the save.
+Another seed, changed land or a save that no longer plays out the same is
+refused with the reason, and the running valley stays as it is.
 
 ## Apply a local dispatch draft
 

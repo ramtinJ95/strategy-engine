@@ -109,7 +109,7 @@ pub(super) enum Host {
 }
 
 impl Host {
-    pub fn cache_root(self) -> Result<Option<PathBuf>, String> {
+    pub fn cache_root(&self) -> Result<Option<PathBuf>, String> {
         if cfg!(test) {
             return Ok(None);
         }
@@ -124,22 +124,40 @@ impl Host {
                 })
                 .transpose();
         }
-        let path = std::env::var_os("XDG_CACHE_HOME")
-            .or_else(|| std::env::var_os("LOCALAPPDATA"))
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::home_dir().map(|home| {
-                    home.join(if cfg!(target_os = "macos") {
-                        "Library/Caches"
-                    } else {
-                        ".cache"
-                    })
-                })
-            })
-            .ok_or("no user cache directory for Riverside Valley")?;
-        Ok(Some(path.join("strategy-engine")))
+        user_dir("XDG_CACHE_HOME", ["Library/Caches", ".cache"])
+            .map(Some)
+            .ok_or_else(|| "no user cache directory for Riverside Valley".into())
     }
+
+    /// Where the valley's saves are kept. A cache may be cleared at any
+    /// time; saves may not. The driver keeps its own beside its cache.
+    pub fn save_root(&self) -> Result<Option<PathBuf>, String> {
+        if cfg!(test) || matches!(self, Self::Driver) {
+            return Ok(None);
+        }
+        let data = ["Library/Application Support", ".local/share"];
+        user_dir("XDG_DATA_HOME", data)
+            .map(|dir| Some(dir.join("saves")))
+            .ok_or_else(|| "no user data directory for saves".into())
+    }
+}
+
+/// This game's directory under a user directory: the one the variable
+/// names, or its usual place in the home, on macOS or elsewhere.
+fn user_dir(variable: &str, [mac, other]: [&str; 2]) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            let place = if cfg!(target_os = "macos") {
+                mac
+            } else {
+                other
+            };
+            std::env::home_dir().map(|home| home.join(place))
+        })
+        .map(|dir| dir.join("strategy-engine"))
 }
 
 impl Viewer {
@@ -152,14 +170,60 @@ impl Viewer {
         self.scenes.as_ref()?.opening.as_ref().map(|o| o.0)
     }
 
-    pub(super) fn opening_scene(&self) -> bool {
-        self.opening().is_some()
+    /// The save being loaded, as the player knows it.
+    fn loading(&self) -> Option<String> {
+        match &self.mode {
+            Mode::Survey(s) => s.loading(),
+            Mode::Edit(_) => None,
+        }
+    }
+
+    /// The one gate of a scene about to be left, for another scene or for a
+    /// save of its own: until that one is shown, fails or is cancelled, the
+    /// scene gets no frame, no input and no command.
+    pub(super) fn gate(&self) -> Result<(), String> {
+        if self.opening().is_some() {
+            return Err("wait for the scene to open, or cancel it".into());
+        }
+        if self.loading().is_some() {
+            return Err("a save is loading: wait for it, or cancel it".into());
+        }
+        Ok(())
+    }
+
+    /// Show what the scene is held for when it is ready, waiting for it up
+    /// to `wait`.
+    pub(super) fn poll(&mut self, wait: Duration) -> Result<(), String> {
+        if let Mode::Survey(s) = &mut self.mode
+            && s.loading().is_some()
+        {
+            if s.poll_load(&self.renderer, wait) {
+                self.resume();
+            }
+            return Ok(());
+        }
+        self.poll_scene(wait)
+    }
+
+    /// Stay in the held scene, which goes on from where it was.
+    fn stay(&mut self) {
+        if let Mode::Survey(s) = &mut self.mode {
+            s.cancel_load();
+        }
+        if let Some(scenes) = &mut self.scenes {
+            scenes.opening = None;
+        }
+        self.resume();
     }
 
     /// Run a control from outside the scene's own interface.
     pub(super) fn control(&mut self, control: Control) -> Result<(), String> {
-        if self.opening_scene() {
-            return Err("wait for the scene to open, or cancel it".into());
+        if let Err(held) = self.gate() {
+            if control != (Control::CancelWait {}) {
+                return Err(held);
+            }
+            self.stay();
+            return Ok(());
         }
         let menu = Some(Drawer::Scenes);
         if self.scenes.is_none() && matches!(&control, Control::Drawer { panel } if *panel == menu)
@@ -186,14 +250,18 @@ impl Viewer {
     /// Show another scene; the menu, its key and `--drive` all come here.
     /// A comparison not built yet follows from [`Self::poll_scene`].
     pub(super) fn select_scene(&mut self, scene: BuiltinScene) -> Result<(), String> {
+        // While a scene opens, another pick replaces it.
+        if self.opening().is_none() {
+            self.gate()?;
+        }
         let ready = self.can_switch();
         let scenes = self
             .scenes
             .as_mut()
             .ok_or("scene switch requires the built-in valley")?;
         if scenes.shown == scene {
-            if scenes.opening.take().is_some() {
-                self.resume();
+            if scenes.opening.is_some() {
+                return self.control(Control::CancelWait {});
             }
             return Ok(());
         }
@@ -224,7 +292,7 @@ impl Viewer {
 
     /// Show the comparison being built when it is ready, waiting for it up
     /// to `wait`.
-    pub(super) fn poll_scene(&mut self, wait: Duration) -> Result<(), String> {
+    fn poll_scene(&mut self, wait: Duration) -> Result<(), String> {
         let Some((scene, rx)) = self.scenes.as_ref().and_then(|s| s.opening.as_ref()) else {
             return Ok(());
         };
@@ -299,10 +367,11 @@ impl Viewer {
         }
     }
 
-    /// While a scene opens: the last picture, the Scenes menu and Cancel.
-    /// Nothing else reads input. `None` once a scene is shown.
-    pub(super) fn show_opening(&mut self, ui: &mut egui::Ui) -> Result<Option<Rect>, String> {
-        if !self.opening_scene() {
+    /// While the scene is held: its last picture, what it waits for and
+    /// Cancel, with the Scenes menu while one opens. Nothing else reads
+    /// input. `None` once a scene is shown.
+    pub(super) fn show_waiting(&mut self, ui: &mut egui::Ui) -> Result<Option<Rect>, String> {
+        if self.gate().is_ok() {
             return Ok(None);
         }
         if ui.ctx().current_pass_index() == 0 {
@@ -311,22 +380,34 @@ impl Viewer {
             let pressed = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
             if ui.input(|i| hud::CANCEL.hit(i)) {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                self.select_scene(self.scene().expect("built-in scenes"))?;
-            } else if !pressed && let Err(error) = self.poll_scene(Duration::ZERO) {
+                self.control(Control::CancelWait {})?;
+            } else if !pressed && let Err(error) = self.poll(Duration::ZERO) {
                 self.mode.stage().report(Some(error));
             }
         }
-        let Some(scenes) = self.scenes.as_ref().filter(|s| s.opening.is_some()) else {
+        if self.gate().is_ok() {
             return Ok(None);
-        };
-        let menu = |ui: &mut egui::Ui| {
-            let picked = scenes.menu(ui, true);
-            ui.separator();
-            let cancel = ui.button(hud::CANCEL.label("Cancel")).clicked();
-            picked.or(cancel.then_some(scenes.shown))
+        }
+        let opening = self.opening();
+        let loading = self.loading();
+        let mut cancel = false;
+        let mut menu = |ui: &mut egui::Ui| {
+            let picked = opening.and_then(|_| {
+                let picked = self.scenes.as_ref()?.menu(ui, true);
+                ui.separator();
+                picked
+            });
+            cancel = ui.button(hud::CANCEL.label("Cancel")).clicked();
+            picked
         };
         let picked = match &self.mode {
-            Mode::Survey(_) => super::survey::waiting(ui, menu).flatten(),
+            Mode::Survey(_) => {
+                let drawer = match opening {
+                    Some(_) => Drawer::Scenes,
+                    None => Drawer::Scenario,
+                };
+                super::survey::waiting(ui, drawer, menu).flatten()
+            }
             Mode::Edit(_) => {
                 super::sidebar_panel()
                     .show(ui, |ui| {
@@ -337,37 +418,40 @@ impl Viewer {
             }
         };
         let rect = ui.available_rect_before_wrap();
-        let opening = scenes.opening.as_ref().map(|o| o.0);
-        self.paint_picture(ui, rect, Some(opening));
-        if let Some(scene) = picked {
+        let text = match loading {
+            Some(slot) => format!("Loading {slot}…"),
+            None => opening_text(opening),
+        };
+        self.paint_picture(ui, rect, Some(text));
+        if cancel {
+            self.control(Control::CancelWait {})?;
+        } else if let Some(scene) = picked {
             self.select_scene(scene)?;
         }
         ui.ctx().request_repaint_after(Duration::from_millis(50));
         Ok(Some(rect))
     }
 
-    /// The last picture drawn, and over it the scene it still waits for.
-    pub(super) fn paint_picture(
-        &self,
-        ui: &egui::Ui,
-        rect: Rect,
-        waiting: Option<Option<BuiltinScene>>,
-    ) {
+    /// The last picture drawn, and over it what it still waits for.
+    pub(super) fn paint_picture(&self, ui: &egui::Ui, rect: Rect, waiting: Option<String>) {
         if let Some((_, id)) = &self.surface {
             let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
             ui.painter().image(*id, rect, whole, egui::Color32::WHITE);
         }
-        let Some(scene) = waiting else { return };
-        let text = match scene {
-            Some(scene) => format!("Opening {}…", scene.label()),
-            None => "Opening…".into(),
-        };
+        let Some(text) = waiting else { return };
         let font = egui::FontId::proportional(hud::BODY);
         let text = ui.painter().layout_no_wrap(text, font, super::GOLD);
         let plate = Rect::from_center_size(rect.center(), text.size() + egui::vec2(24., 16.));
         ui.painter().rect_filled(plate, 6., super::INK);
         let at = plate.min + egui::vec2(12., 8.);
         ui.painter().galley(at, text, super::GOLD);
+    }
+}
+
+pub(super) fn opening_text(scene: Option<BuiltinScene>) -> String {
+    match scene {
+        Some(scene) => format!("Opening {}…", scene.label()),
+        None => "Opening…".into(),
     }
 }
 

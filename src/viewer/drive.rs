@@ -326,6 +326,9 @@ struct View<'a> {
     editor_error: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved: Option<&'a super::editor::Saved>,
+    /// The live valley's last save or load, and the plan it runs on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slot: Option<&'a super::survey::SlotOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -579,13 +582,11 @@ impl Driver {
         Ok(driver)
     }
 
-    /// Wait for a comparison being built, if there is one.
-    fn finish_opening(&mut self) -> Result<(), String> {
-        self.viewer.poll_scene(std::time::Duration::from_secs(60))?;
-        if self.viewer.opening_scene() {
-            return Err("the scene was not built within 60 seconds".into());
-        }
-        Ok(())
+    /// Wait for a comparison being built or a save being loaded, if any.
+    fn finish_waiting(&mut self) -> Result<(), String> {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+        self.viewer.poll(WAIT)?;
+        (self.viewer.gate()).map_err(|_| format!("still not ready after {} s", WAIT.as_secs()))
     }
 
     #[cfg(test)]
@@ -642,7 +643,7 @@ impl Driver {
             }
             Action::Scene { scene } => {
                 self.viewer.select_scene(scene)?;
-                self.finish_opening()?;
+                self.finish_waiting()?;
                 self.paint(vec![])?;
             }
             Action::Control(control) => {
@@ -672,10 +673,11 @@ impl Driver {
                 });
             }
             Action::Settle {} => {
-                self.finish_opening()?;
+                self.finish_waiting()?;
                 // New streamed land bakes off the frame thread; take it first.
                 if let Mode::Survey(s) = &mut self.viewer.mode {
-                    s.poll_valley(&self.viewer.renderer, std::time::Duration::from_secs(120));
+                    let wait = std::time::Duration::from_secs(120);
+                    s.poll_valley(&self.viewer.renderer, wait);
                 }
                 let deadline = std::time::Instant::now() + SETTLE;
                 loop {
@@ -736,9 +738,7 @@ impl Driver {
                     release_lps,
                     paint,
                 };
-                if self.viewer.opening_scene() {
-                    return Err("wait for the scene to open, or cancel it".into());
-                }
+                self.viewer.gate()?;
                 match &mut self.viewer.mode {
                     Mode::Edit(w) => w.stage_valley(draft)?,
                     Mode::Survey(s) => s.stage_valley(draft)?,
@@ -962,6 +962,10 @@ impl Driver {
                 profiler: v.profiler.enabled(),
                 editor_error,
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
+                slot: match &v.mode {
+                    Mode::Survey(s) => s.slot_outcome(),
+                    Mode::Edit(_) => None,
+                },
                 recipe: edit.and_then(|w| w.editor.recipe),
                 valley: match &v.mode {
                     Mode::Edit(w) => w.editor.valley.as_ref().map(|valley| {
@@ -1395,6 +1399,7 @@ fn view_without_a_slot_omits_saved() {
         profiler: false,
         editor_error: None,
         saved: None,
+        slot: None,
         recipe: None,
         valley: None,
         copied_text: None,
