@@ -763,8 +763,13 @@ pub(in crate::regions) fn prepare(
             // The first one on the ground, with nothing else going on.
             (None, Action::PutPerson { .. }) => {
                 let nobody = crate::traffic::SupplyPlan::nobody();
-                super::Request::Supply(nobody, Default::default(), Vec::new())
-                    .run(sim, store, nav, revision)?
+                let request =
+                    super::Request::Supply(nobody, Default::default(), Default::default(), 0);
+                Prepared {
+                    // Who is here stays as it is.
+                    hired: None,
+                    ..request.run(sim, store, nav, revision)?
+                }
             }
             (None, _) => return Err("start a supply trial first".into()),
         };
@@ -775,7 +780,7 @@ pub(in crate::regions) fn prepare(
         map.owners = (*prepared.owners).clone();
         let seat = |t: &crate::traffic::Traffic, id| {
             t.seat(id)
-                .ok_or_else(|| format!("{id} carries nothing in this delivery"))
+                .ok_or_else(|| format!("{id} has no work in this delivery"))
         };
         // Each says what became of it once the trial is whole again.
         let done: Box<dyn FnOnce(Prepared) -> Update> = match action {
@@ -1436,6 +1441,7 @@ fn migrate(
     if let Some(Prepared {
         trial: Trial::Traffic(t),
         owners,
+        ..
     }) = prepared
     {
         let mut profiles = Profiles::new(map);
@@ -1444,6 +1450,9 @@ fn migrate(
                 return Err("per-crew road avoidance is unavailable".into());
             }
             let (from, to, width) = leg.endpoints();
+            if from == to {
+                return profiles.doorstep(from);
+            }
             profiles.leg(from, to, width)
         });
         if report.closed

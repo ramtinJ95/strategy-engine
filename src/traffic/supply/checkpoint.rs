@@ -14,7 +14,7 @@ pub(in crate::traffic) struct Freight {
     #[serde(deserialize_with = "bounded::<_, _, MAX_FLOWS>")]
     requests: Vec<(u32, u32)>, // unclaimed, delivered
     #[serde(deserialize_with = "bounded::<_, _, MAX_FLOWS>")]
-    jobs: Vec<(u32, Option<u64>)>,
+    jobs: Vec<(u32, Option<u64>)>, // finished, due
     #[serde(deserialize_with = "bounded::<_, _, MAX_FLOWS>")]
     crews: Vec<Trip>,
     total: u32,
@@ -77,10 +77,23 @@ impl Freight {
                 .iter()
                 .map(|r| (r.unclaimed, r.delivered))
                 .collect(),
-            jobs: b.production.iter().map(|p| (p.finished, p.due)).collect(),
+            jobs: b
+                .production
+                .iter()
+                .map(|p| {
+                    let due = p.batch.map(|batch| match batch {
+                        Batch::Runs { due } => due,
+                        Batch::Waits { .. } => {
+                            unreachable!("nobody leaves their work in a resident session")
+                        }
+                    });
+                    (p.finished, due)
+                })
+                .collect(),
             crews: t
                 .lanes
                 .iter()
+                .take(b.choices.len())
                 .enumerate()
                 .map(|(i, l)| Trip {
                     route: route(i, l),
@@ -115,7 +128,7 @@ impl Freight {
             }
         }
         let b = t.supply.as_mut().unwrap();
-        let n = t.lanes.len();
+        let n = b.choices.len();
         if self.crews.len() != n
             || self.free.len() != b.stock.len()
             || self.jobs.len() != b.production.len()
@@ -148,7 +161,7 @@ impl Freight {
                 return Err("invalid checkpoint station timer".into());
             }
             p.finished = finished;
-            p.due = due;
+            p.batch = due.map(|due| Batch::Runs { due });
             if let Some(d) = due {
                 b.next_due = Some(b.next_due.map_or(d, |old| old.min(d)));
             }

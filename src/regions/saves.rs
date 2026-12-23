@@ -25,8 +25,11 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 const KIND: &str = "streamed_valley";
-/// One version for each named section, raised when its data changes.
-const VERSION: u32 = 1;
+/// One version for each named section, raised when its data changes. The
+/// first held a person's work as a site alone, and is still read.
+const VERSION: u32 = 2;
+/// Why a delivery from before the last change does not come back.
+const OLDER: &str = "This save's delivery is from an older version of the game";
 
 /// A delivery as it was played: how it began, and each command it took
 /// with the tick it was accepted on.
@@ -72,9 +75,6 @@ impl Played {
         })
     }
 }
-
-/// What a player reads when a delivery cannot be played again as it was.
-const OLDER: &str = "This save's delivery is from an older version of the game";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -209,7 +209,7 @@ fn read<T: DeserializeOwned>(sections: &mut Map<String, Value>, name: &str) -> R
         .ok_or_else(|| format!("This save has no {name}"))?;
     let bad = |e| format!("This save's {name} cannot be read: {e}");
     let found: Versioned = serde_json::from_value(value).map_err(bad)?;
-    if found.version != VERSION {
+    if !(1..=VERSION).contains(&found.version) {
         return Err(format!(
             "This save's {name} is from another version of the game"
         ));
@@ -380,6 +380,7 @@ impl Cache {
             serde_json::from_slice(&payload).map_err(|e| format!("This save is damaged: {e}"))?;
         let clock: Environment = read(&mut sections, "clock")?;
         let outcome: BTreeMap<String, String> = read(&mut sections, "outcome")?;
+        let older = (sections.get("people")).is_none_or(|p| p["version"] != VERSION);
         // A save from before there was a register makes one as it loads.
         let people: Option<People> = (sections.contains_key("people"))
             .then(|| read(&mut sections, "people"))
@@ -395,13 +396,11 @@ impl Cache {
             let edits: Vec<Action> = read(&mut sections, "layout")?;
             edits.into_iter().map(|e| (e, Moved::default())).collect()
         };
-        let delivery: Option<Delivery> = read(&mut sections, "delivery").map_err(|e| {
-            if named {
-                return e;
-            }
-            // It ordered carriers by number, and those are nobody now.
-            OLDER.into()
-        })?;
+        // Before there was a register, orders went to carriers by number, and
+        // those are nobody now.
+        let delivery: Option<Delivery> =
+            (read(&mut sections, "delivery")).map_err(|e| if older { OLDER.into() } else { e })?;
+        let older = older && delivery.is_some();
         if let Some(name) = sections.keys().next() {
             return Err(format!(
                 "This save holds {name}, which this version of the game cannot restore"
@@ -420,14 +419,22 @@ impl Cache {
             cache.navigation_enabled = true;
             cache.saves = Some(dir);
             let mut next = S::over(cache);
-            play(&mut next, layout, people, delivery)
-                .map_err(|e| format!("This save no longer plays out here: {e}"))?;
+            play(&mut next, layout, people, delivery).map_err(|e| {
+                if older {
+                    OLDER.into()
+                } else {
+                    format!("This save no longer plays out here: {e}")
+                }
+            })?;
             let cache = next.as_mut();
             cache.people.restore_names(names, cache.source.0.seed);
             cache.environment = clock;
             let mut now = cache.outcome(&here.plan)?;
             if !named {
                 now.retain(|part, _| part != "people" && part != "delivery people");
+            }
+            if now != outcome && older {
+                return Err(OLDER.into());
             }
             if now != outcome {
                 let part = (outcome.iter().chain(&now))

@@ -132,6 +132,9 @@ impl Stage for Survey {
     fn trial(&self) -> Option<&Trial> {
         self.live.cache.trial()
     }
+    fn called(&self, id: &PersonId) -> String {
+        self.person_name(id)
+    }
     fn advances(&self) -> bool {
         self.live.has_clock()
     }
@@ -889,12 +892,12 @@ impl Survey {
         let names: Vec<_> = self.entrances.iter().map(|id| self.site_name(id)).collect();
         if self.live.cache.hauling().is_some() {
             let entrances = &self.entrances;
-            self.playback.orders(ui, &mut self.live, |id| {
-                entrances
-                    .iter()
-                    .position(|e| e == id)
-                    .map_or("Building", |n| names[n].as_str())
-            });
+            let people = self.names();
+            let site = |id: &str| {
+                (entrances.iter().position(|e| e == id)).map_or("Building", |n| names[n].as_str())
+            };
+            let who = |id: &PersonId| people.of(&id.to_string()).to_owned();
+            self.playback.orders(ui, &mut self.live, site, who);
             if let Some(why) = self.shortfall() {
                 ui.colored_label(GOLD, why);
             }
@@ -963,7 +966,7 @@ impl Survey {
                 let make = ui
                     .add_enabled(bread.is_ok(), egui::Button::new("Make bread"))
                     .on_hover_text(
-                        "Six carriers · Grain to mill, flour to bakery, bread to store and a house",
+                        "Six carriers, a miller and a baker · Grain to mill, flour to bakery, bread to store and a house",
                     );
                 match bread {
                     Ok(action) if make.clicked() => {

@@ -90,6 +90,11 @@ impl Kind {
         self.entry().can.carry
     }
 
+    /// Whether they make things at a building.
+    pub(crate) fn works(self) -> bool {
+        self.entry().can.work
+    }
+
     /// Whether they have a home in a house with room.
     pub(crate) fn lives_in_houses(self) -> bool {
         self.entry().can.home

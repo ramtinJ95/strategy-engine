@@ -60,6 +60,8 @@ pub enum Phase {
 pub enum Outcome {
     /// They had no load. On the way home from a delivery they walk on.
     Unladen,
+    /// Their work at a building waits for them.
+    LeavesWork,
     /// The load set aside for them is free for another carrier.
     Unreserved,
     /// They bring the load back to where it came from.
@@ -313,9 +315,9 @@ pub(crate) fn roadside<'a>(
 }
 
 impl Traffic {
-    /// An order with stock to load that nobody at work takes from there, and
-    /// how much of it waits.
-    pub(crate) fn unstaffed(&self) -> Option<(&super::Demand, u32)> {
+    /// An order with stock to load that nobody at work takes from there, how
+    /// much of it waits, and by seat whoever would take it but is off the job.
+    pub(crate) fn unstaffed(&self) -> Option<(&super::Demand, u32, Vec<usize>)> {
         let board = self.supply.as_ref()?;
         let mut people = self.agents.as_slice();
         let crews: Vec<_> = (self.lanes.iter())
@@ -325,8 +327,40 @@ impl Traffic {
             let units = r.unclaimed.min(board.stock[r.source].units);
             let served =
                 || (board.choices.iter().zip(&crews)).any(|(c, &n)| n > 0 && c.contains(&id));
-            (units > 0 && !served()).then_some((&r.demand, units))
+            (units > 0 && !served()).then(|| {
+                let takes = |lane: usize| board.choices.get(lane).is_some_and(|c| c.contains(&id));
+                let off = (self.agents.iter().enumerate())
+                    .filter(|(_, a)| a.off && a.lane.is_some_and(takes));
+                (&r.demand, units, off.map(|(seat, _)| seat).collect())
+            })
         })
+    }
+
+    /// Everyone a process waits for, by their seat. Those on the way to it
+    /// count once all it needs is there, or somebody is off the job.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn waits_for(&self, job: &super::Station) -> Vec<usize> {
+        let (Some(crew), Some(board)) = (job.crew, &self.supply) else {
+            return Vec::new();
+        };
+        let away: Vec<_> = (self.agents.iter().enumerate())
+            .filter(|(_, a)| a.lane == Some(crew) && a.away())
+            .map(|(seat, _)| seat)
+            .collect();
+        let short = job.missing(&board.stock).is_some();
+        if job.finished == job.process.batches
+            || short && !away.iter().any(|&seat| self.agents[seat].off)
+        {
+            return Vec::new();
+        }
+        away
+    }
+
+    /// The process someone has their work at, if they do not carry.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn works_on(&self, id: usize) -> Option<&super::Station> {
+        let lane = self.agents.get(id)?.lane?;
+        (self.supply.as_ref()?.production.iter()).find(|job| job.crew == Some(lane))
     }
 
     /// The earliest `id` can turn back. Someone about to take the vehicle
@@ -402,7 +436,7 @@ impl Traffic {
         let custody = self.custody.as_ref().ok_or("start a supply trial first")?;
         let a = (self.agents.get(id)).ok_or_else(|| format!("unknown resident {id}"))?;
         let lane = (a.lane).ok_or_else(|| {
-            if a.kind.carries() {
+            if a.kind.carries() || a.kind.works() {
                 format!("{} has no work here", a.who(id))
             } else {
                 format!("{} carries nothing", a.who(id))
@@ -410,14 +444,14 @@ impl Traffic {
         })?;
         if a.off != on {
             return Err(if on {
-                "This carrier is at work already"
+                "They are at work already"
             } else {
-                "This carrier is off the job already"
+                "They are off the job already"
             }
             .into());
         }
         if self.distance.is_some() {
-            return Err("a carrier cannot turn back while distance is tracked".into());
+            return Err("nobody can turn back while distance is tracked".into());
         }
         let ticket = custody.tickets(id..id + 1).pop();
         if on && self.call_home(id, ways)? {
@@ -433,6 +467,8 @@ impl Traffic {
         let a = &self.agents[id];
         let (outcome, recall) = if on {
             (Outcome::BackToWork, None)
+        } else if a.lane.is_some_and(|lane| self.lanes[lane].stays()) {
+            (Outcome::LeavesWork, None)
         } else if ticket.is_none() {
             (Outcome::Unladen, None)
         } else if let Some(at) = a.position {
@@ -478,6 +514,9 @@ impl Traffic {
         }
         self.supply.as_mut().expect("custody").wake = true;
         self.status = TrafficStatus::Running;
+        if matches!(outcome, Outcome::LeavesWork) {
+            self.stop_short(id, ways);
+        }
         Ok(Duty {
             tick: self.tick,
             on,

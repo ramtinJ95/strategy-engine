@@ -10,7 +10,7 @@ use crate::{
     geometry::contact_order,
     motion::Reads,
     network::Routing,
-    people::{Out, PersonId},
+    people::People,
     regions::Navigation,
     spatial::Bounds,
     terrain::{Deck, Decks, GROUND, Ground},
@@ -94,13 +94,9 @@ impl Forecast {
 pub(in crate::regions) enum Request {
     Solo(Forecast),
     Traffic(Vec<Flow>),
-    /// With the rule that loads the first crews, and everyone out on the
-    /// ground, who stays there.
-    Supply(
-        SupplyPlan,
-        Box<crate::script::Slot>,
-        Vec<(PersonId, crate::Kind, Out)>,
-    ),
+    /// With the rule that loads the first crews, everyone it can hire and the
+    /// valley's seed, for the names of those who come from outside.
+    Supply(SupplyPlan, Box<crate::script::Slot>, People, u32),
 }
 
 impl Request {
@@ -146,24 +142,28 @@ impl Request {
     }
 
     pub(in crate::regions) fn run(
-        mut self,
+        self,
         sim: &mut Simulation,
         store: &Store,
         nav: &Navigation,
         revision: i64,
     ) -> Result<Prepared, String> {
         let mut map = Map::new(sim, store, nav, revision, Owners([0; 64]));
-        let out = match &mut self {
-            Self::Supply(.., out) => std::mem::take(out),
-            _ => Vec::new(),
-        };
-        let mut answer = self.compile(&mut map);
-        if let Ok(Trial::Traffic(t)) = &mut answer {
+        let mut hired = None;
+        let mut answer = self.compile(&mut map, |map, t, mut people, seed| {
+            // With no crews, everyone keeps the work they had.
+            if !t.crews().is_empty() {
+                hire(map, t, &mut people, seed)?;
+            }
+            hired = Some(Box::new(people));
+            Ok(())
+        });
+        if let (Ok(Trial::Traffic(t)), Some(people)) = (&mut answer, &hired) {
             // Each has the budget of one order.
-            let brought = out.into_iter().try_for_each(|(person, kind, out)| {
+            let brought = people.out().try_for_each(|(person, kind, out)| {
                 map.cost.visits = 0;
-                let who = person.to_string();
-                (t.bring(person, kind, out, &mut map)).map_err(|e| format!("{who}: {e}"))
+                (t.bring(person.clone(), kind, out.clone(), &mut map))
+                    .map_err(|e| format!("{person}: {e}"))
             });
             if let Err(e) = brought {
                 answer = Err(e);
@@ -173,10 +173,16 @@ impl Request {
         answer.map(|trial| Prepared {
             trial,
             owners: map.owners.into(),
+            hired,
         })
     }
 
-    pub(super) fn compile<'a, M: Setup>(self, map: &mut M) -> Result<Trial, String>
+    /// `staff` gives a delivery its people before its first tick.
+    pub(super) fn compile<'a, M: Setup>(
+        self,
+        map: &mut M,
+        staff: impl FnOnce(&mut M, &mut Traffic, People, u32) -> Result<(), String>,
+    ) -> Result<Trial, String>
     where
         for<'m> &'m mut M: Reads<'a>,
     {
@@ -207,13 +213,34 @@ impl Request {
                 Traffic::start_on(flows, |from, to, width| profiles.leg(from, to, width))
                     .map(Trial::Traffic)
             }
-            Self::Supply(plan, mut slot, _) => {
+            Self::Supply(plan, mut slot, people, seed) => {
                 let mut traffic = Traffic::supply_on(plan, || Profiles::new(map))?;
+                staff(map, &mut traffic, people, seed)?;
                 slot.open(&mut traffic)?;
                 Ok(Trial::Traffic(traffic))
             }
         }
     }
+}
+
+/// Give a delivery its people. Whoever lives nearest by road is asked first,
+/// and those whose work is at a building set out for it.
+fn hire(map: &mut Map, t: &mut Traffic, people: &mut People, seed: u32) -> Result<(), String> {
+    use crate::network::Routing;
+    let nav = map.nav;
+    let mut ways = BTreeMap::new();
+    let seats = people.hire(&t.crews(), seed, |from, to| {
+        *(ways.entry((from.to_owned(), to.to_owned()))).or_insert_with(|| {
+            let way = nav.route(from, to).ok()?;
+            Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
+        })
+    });
+    t.staff(seats);
+    t.come_to_work(|who| people.get(who)?.home.clone(), map)?;
+    if map.cost.visits == VISITS {
+        return Err("forecast exceeds page budget".into());
+    }
+    Ok(())
 }
 
 pub(super) trait Setup {
@@ -257,6 +284,10 @@ where
         self.legs.insert(key, leg.clone());
         self.map.cost().profiles = self.legs.len();
         Ok(leg)
+    }
+
+    fn doorstep(&mut self, id: &str) -> Result<Arc<Leg>, String> {
+        Leg::doorstep(&mut *self.map, id)
     }
 
     fn building(&mut self, id: &str) -> Result<bool, String> {

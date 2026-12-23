@@ -1306,21 +1306,15 @@ impl Cache {
             .collect())
     }
 
-    /// Everyone out on the ground, as far as they have come.
-    fn out(&self) -> Vec<(PersonId, crate::Kind, Out)> {
-        (self.people.out())
-            .map(|(id, kind, was)| {
-                let now = self.walked().and_then(|t| t.out(id));
-                (id.clone(), kind, now.unwrap_or_else(|| was.clone()))
-            })
-            .collect()
-    }
-
-    /// Before the trial that knows better is gone.
-    fn note_out(&mut self) {
-        for (id, _, out) in self.out() {
-            self.people.note(&id, out);
+    /// Everyone, with those out on the ground as far as they have come.
+    fn everyone(&self) -> People {
+        let mut people = self.people.clone();
+        for (id, ..) in self.people.out() {
+            if let Some(now) = self.walked().and_then(|t| t.out(id)) {
+                people.note(id, now);
+            }
         }
+        people
     }
 
     /// What goes on when a delivery ends: a trial with no crews, for as long
@@ -1328,20 +1322,6 @@ impl Cache {
     pub(crate) fn after_delivery(&self) -> Option<Action> {
         let plan = traffic::SupplyPlan::nobody();
         (self.people.out().next()).map(|_| Action::Supply { plan })
-    }
-
-    /// Give the delivery about to start its people.
-    fn hire(&mut self, t: &mut traffic::Traffic) {
-        use crate::network::Routing;
-        let nav = self.worker.navigation.as_deref().expect("a live layout");
-        let seats = self
-            .people
-            .hire(&t.crews(), self.source.0.seed, |from, to| {
-                let way = nav.route(from, to).ok()?;
-                Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
-            });
-        self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
-        t.staff(seats);
     }
 
     fn listed(
@@ -1356,6 +1336,7 @@ impl Cache {
             work,
             out,
         } = person.clone();
+        let (work, makes) = work.map(|job| (job.site, job.makes)).unzip();
         let at = match seat {
             Some((t, seat)) => t.whereabouts(seat)?,
             None => match (home.clone().or(work.clone()), out) {
@@ -1369,6 +1350,7 @@ impl Cache {
             name,
             home,
             work,
+            makes: makes.flatten(),
             at,
         })
     }
@@ -1633,8 +1615,12 @@ impl Cache {
         let requested = action.clone();
         let pending = match action {
             Action::Supply { plan } => {
-                let request =
-                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.out());
+                let request = physical::Request::Supply(
+                    plan,
+                    Box::new(self.slot.again()?),
+                    self.everyone(),
+                    self.source.0.seed,
+                );
                 self.worker.start(self.revision, request)
             }
             edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
@@ -1895,13 +1881,22 @@ impl Cache {
     ) {
         let seed = self.source.0.seed;
         let housing = Self::housing(&navigation, seed).expect("the kit this valley opened on");
+        let before = self.worker.navigation.as_deref();
+        let refitted: Vec<_> = (navigation.paths.iter())
+            .filter(|(id, now)| {
+                let was = before.and_then(|nav| nav.paths.get(*id));
+                was.is_some_and(|was| was.role != now.role)
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
         self.prepared = prepared;
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
             let (_, moved) = self.edits.pop().expect("undo of a published layout");
-            self.people.undo(moved, &housing, seed);
+            self.people.undo(moved, &housing, &refitted, seed);
         } else {
-            self.edits.push((action, self.people.edit(&housing, seed)));
+            let moved = self.people.edit(&housing, &refitted, seed);
+            self.edits.push((action, moved));
         }
         self.worker.navigation = Some(navigation);
     }
@@ -1915,12 +1910,19 @@ impl Cache {
     }
 
     fn begin(&mut self, mut prepared: physical::Prepared, start: Action) -> Reply<'_> {
-        self.note_out();
+        match &prepared.hired {
+            // They went on since it was asked for, and it has them back there.
+            Some(people) => self.people.note_as_in(people),
+            None => self.people = self.everyone(),
+        }
         self.played = Some(saves::Played::new(&self.edits, &self.people, start));
-        if let Trial::Traffic(t) = &mut prepared.trial {
+        if let Some(people) = prepared.hired.take() {
+            self.people = *people;
+        }
+        if let Trial::Traffic(t) = &prepared.trial {
             // With no crews, everyone keeps the work they had.
             if t.supply.is_some() && !t.crews().is_empty() {
-                self.hire(t);
+                self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
             }
             self.slot.opened(t);
         }
@@ -2068,10 +2070,7 @@ impl Cache {
         // The same valley on other ground keeps its people.
         let cache = next.as_mut();
         if cache.source.0.seed == self.source.0.seed {
-            cache.populate(self.people.clone(), self.edits.clone())?;
-            for (id, _, out) in self.out() {
-                cache.people.note(&id, out);
-            }
+            cache.populate(self.everyone(), self.edits.clone())?;
             if let Some(rest) = cache.after_delivery() {
                 next.take(rest)?;
             }
@@ -2153,7 +2152,7 @@ impl Cache {
                 let prepared = self
                     .worker
                     .prepare(self.revision, physical::Request::Solo(request))?;
-                self.note_out();
+                self.people = self.everyone();
                 self.played = None;
                 return Ok(Reply::trial(&self.prepared.insert(prepared).trial));
             }
@@ -2202,7 +2201,12 @@ impl Cache {
                 }
                 let start = Action::Supply { plan: plan.clone() };
                 let slot = self.slot.again()?;
-                let request = physical::Request::Supply(plan, Box::new(slot), self.out());
+                let request = physical::Request::Supply(
+                    plan,
+                    Box::new(slot),
+                    self.everyone(),
+                    self.source.0.seed,
+                );
                 return self.start_trial(start, request);
             }
             Action::RemovePerson { resident } => {

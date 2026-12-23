@@ -248,6 +248,10 @@ pub(super) trait Stage {
     }
     /// The scene's delivery or walk, when one is loaded.
     fn trial(&self) -> Option<&Trial>;
+    /// What a text calls a person. Without a register it is the id.
+    fn called(&self, id: &PersonId) -> String {
+        id.to_string()
+    }
     /// Whether playing would move the scene's clock on.
     fn advances(&self) -> bool {
         self.trial().is_some()
@@ -287,13 +291,13 @@ pub(super) trait Stage {
         Err("play speed requires the live valley".into())
     }
     fn select_carrier(&mut self, _id: PersonId) -> Result<(), String> {
-        Err("carrier selection requires the live valley".into())
+        Err("picking a person requires the live valley".into())
     }
     fn follow(&mut self, _carrier: Option<PersonId>) -> Result<(), String> {
-        Err("following a carrier requires the live valley".into())
+        Err("following a person requires the live valley".into())
     }
     fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
-        Err("taking a carrier off the job requires the live valley".into())
+        Err("taking someone off the job requires the live valley".into())
     }
     fn put_person(&mut self, _kind: crate::Kind, _at: [f64; 2]) -> Result<(), String> {
         Err("putting people on the ground requires the live valley".into())
@@ -316,7 +320,7 @@ pub(super) trait Stage {
         Err("adding to a request requires the live valley".into())
     }
     fn send(&mut self, _carrier: PersonId, _to: crate::traffic::walk::Place) -> Result<(), String> {
-        Err("taking a carrier off the job requires the live valley".into())
+        Err("taking someone off the job requires the live valley".into())
     }
     fn aim_send(
         &mut self,
@@ -591,7 +595,8 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
             rows.push(("Stock", stock.join(" · ")));
         }
         for job in board.production.iter().filter(|j| j.process.site == id) {
-            rows.push(("Makes", super::playback::station_state(job, board)));
+            let state = super::playback::station_state(job, board, t, |id| stage.called(id));
+            rows.push(("Makes", state));
         }
     }
     egui::Grid::new("inspector")

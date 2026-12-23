@@ -66,6 +66,8 @@ pub enum Cause {
     OnTheWay,
     /// It is being made there.
     Making,
+    /// Everything to make it is there but whoever does it.
+    NoWorker,
 }
 
 /// Units that a need did not get. Sites and goods go by their bin.
@@ -95,6 +97,7 @@ impl crate::fingerprint::Canonical for Cause {
             Self::NoCarrier => 1,
             Self::OnTheWay => 2,
             Self::Making => 3,
+            Self::NoWorker => 4,
         };
         tag.feed(out);
     }
@@ -277,8 +280,12 @@ impl Supply {
                 continue;
             }
             let mut makers = self.production.iter().filter(|p| p.output == miss.at);
-            if makers.clone().any(|p| p.due.is_some()) {
+            if makers.clone().any(|p| p.due().is_some()) {
                 miss.cause = Cause::Making;
+                return miss;
+            }
+            if makers.clone().any(|p| p.unstaffed(&self.stock)) {
+                miss.cause = Cause::NoWorker;
                 return miss;
             }
             match makers.find_map(|p| p.lacks(&self.stock)) {
@@ -319,11 +326,20 @@ impl Supply {
 impl Station {
     /// The bin that the next batch waits for.
     fn lacks(&self, stock: &[Stock]) -> Option<usize> {
-        if self.due.is_some() || self.finished == self.process.batches {
+        if self.batch.is_some() || self.finished == self.process.batches {
             return None;
         }
         (self.process.inputs.iter().zip(&self.inputs))
             .find_map(|(a, &i)| (stock[i].units < a.units).then_some(i))
+    }
+
+    /// Whether only the people it takes are missing. With them there, a
+    /// batch is under way as soon as its inputs are.
+    fn unstaffed(&self, stock: &[Stock]) -> bool {
+        self.process.workers != 0
+            && self.due().is_none()
+            && self.finished != self.process.batches
+            && self.lacks(stock).is_none()
     }
 }
 
