@@ -165,7 +165,11 @@ impl Survey {
                 format!("{} is held up · Send them elsewhere", self.carrier_name(id))
             }
             _ if let Some(waits) = waits => waits,
-            TrafficStatus::Running => return,
+            TrafficStatus::Running => match self.shortfall() {
+                Some(short) => short,
+                None => return,
+            },
+            TrafficStatus::Complete if let Some(short) = self.shortfall() => short,
             TrafficStatus::Shortage => t
                 .supply
                 .as_ref()
@@ -183,7 +187,8 @@ impl Survey {
             TrafficStatus::Stalled => "Delivery blocked".into(),
             TrafficStatus::Complete => "Delivery complete".into(),
         };
-        let color = if t.status == TrafficStatus::Complete {
+        let runs_on = self.time_runs_on();
+        let color = if t.status == TrafficStatus::Complete && self.shortfall().is_none() {
             ACCENT
         } else {
             GOLD
@@ -201,12 +206,17 @@ impl Survey {
                 .corner_radius(6)
                 .inner_margin(10)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    // Beside a selection card as tall as the scene.
+                    ui.set_max_width(rect.width() - CARD_WIDTH - 3. * MARGIN - 20.);
+                    ui.horizontal_wrapped(|ui| {
                         ui.colored_label(color, text);
                         if ui.button("Orders").clicked() {
                             self.toggle(Drawer::Scenario);
                         }
                     });
+                    if let Some(why) = runs_on {
+                        ui.colored_label(MUTED, why);
+                    }
                 });
         });
         self.hud.panels.push(shown.response.rect);

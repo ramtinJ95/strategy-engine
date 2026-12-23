@@ -912,6 +912,10 @@ fn repeated_dispatch_and_production_do_not_allocate_or_read_pages() {
         order["plan"]["stock"][slot]["units"] = json!(3);
     }
     order["plan"]["production"][0]["batches"] = json!(3);
+    // Nothing brings this, so the record of it wraps too.
+    order["plan"]["needs"] = json!([
+        {"site":"plot4","good":"bread","schedule":{"units":1,"ticks":5}}
+    ]);
     s.execute(action(order)).unwrap();
     let before = s.cache.worker.stats.reads;
     assert!(before > 0);
@@ -929,6 +933,90 @@ fn repeated_dispatch_and_production_do_not_allocate_or_read_pages() {
     assert_eq!(s.cache.worker.requests, 0);
     let stock = s.cache.traffic().unwrap().census().supply.unwrap();
     assert!(stock.delivered >= 3 && stock.produced >= 2);
+    let trace = s
+        .cache
+        .traffic()
+        .unwrap()
+        .custody_trace(None, None)
+        .unwrap();
+    assert_eq!(trace.unmet.len() as u64 + trace.unmet_dropped, 3000 / 5);
+    assert!(trace.unmet_dropped != 0);
+}
+
+#[test]
+fn a_lack_names_the_order_that_failed_and_a_save_keeps_it() {
+    let pkg = Package::with(RIVER, |recipe| recipe.wings = 0);
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let ask =
+        |s: &mut Stream, cmd: Value| serde_json::to_value(s.execute(action(cmd)).unwrap()).unwrap();
+    let duty = |s: &mut Stream, on: bool| {
+        for seat in 0..2 {
+            let order = json!({"op":"duty","resident":who(s, seat),"on":on});
+            ask(s, order);
+        }
+    };
+    let every = |ticks: u32| json!({"op":"set_need","site":"plot2","good":"bread","schedule":{"units":1,"ticks":ticks}});
+    ask(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":2}],
+            "stock":[{"site":"plot1","good":"bread","units":2},{"site":"plot2","good":"bread","units":1}],
+            "requests":[{"from":"plot1","to":"plot2","good":"bread","units":2}],
+            "needs":[{"site":"plot2","good":"bread","schedule":{"units":1,"ticks":600}}]}}),
+    );
+    // One loaf is there; the carriers who should bring more are off the job.
+    duty(&mut s, false);
+    ask(&mut s, json!({"op":"step","ticks":1200}));
+    let trace = ask(&mut s, json!({"op":"custody_trace"}));
+    let unmet = trace["unmet"].as_array().unwrap();
+    assert_eq!(unmet.len(), 1);
+    let miss = &unmet[0];
+    assert_eq!(
+        (&miss["tick"], &miss["site"], &miss["good"], &miss["order"]),
+        (&json!(1200), &json!("plot2"), &json!("bread"), &json!(0))
+    );
+    assert_eq!(
+        (&miss["cause"], &miss["cause_site"]),
+        (&json!("no_carrier"), &json!("plot1"))
+    );
+    // A change counts on from the last time, and a need holds its building
+    // only until it ends.
+    ask(&mut s, json!({"op":"step","ticks":300}));
+    ask(&mut s, every(500));
+    let mut other = every(500);
+    other["site"] = json!("plot3");
+    ask(&mut s, other.clone());
+    let mut t = s.cache.traffic().unwrap();
+    assert_eq!(t.supply.as_ref().unwrap().needs[0].due, 1700);
+    assert_eq!(t.held_by_need("plot3"), Some("bread"));
+    other["schedule"] = Value::Null;
+    ask(&mut s, other);
+    t = s.cache.traffic().unwrap();
+    assert!(!t.references_site("plot3") && t.references_site("plot2"));
+    let saved = told(&mut s);
+    ask(&mut s, json!({"op":"save_slot","slot":"hungry"}));
+
+    // Back at work the loaves come, and time runs on until the need ends.
+    let rest = |s: &mut Stream| {
+        duty(s, true);
+        ask(s, json!({"op":"step","ticks":3000}));
+        told(s)
+    };
+    let end = rest(&mut s);
+    let used = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        (t.tick, t.supply.as_ref().unwrap().needs[0].used)
+    };
+    assert_eq!(used(&mut s), (4500, 3));
+    ask(&mut s, json!({"op":"load_slot","slot":"hungry"}));
+    assert_eq!(told(&mut s), saved);
+    assert_eq!(rest(&mut s), end);
+    let mut stop = every(500);
+    stop["schedule"] = Value::Null;
+    ask(&mut s, stop);
+    ask(&mut s, json!({"op":"step","ticks":600}));
+    assert_eq!(used(&mut s), (4500, 3));
 }
 
 #[test]
@@ -1708,6 +1796,13 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     // stays. One that never ends is out, and what it had ordered with it.
     let mut s = play(Some("order.reorder(event.request, 1) order.reorder(99, 1)"));
     assert_eq!(delivered(&mut s), alone);
+    drop(s);
+    // Only the land knows that no building stands there.
+    let mut s = play(Some(
+        "order.reorder(event.request, 1) order.set_need('plot99', 'ore', 1, 60)",
+    ));
+    assert_eq!(delivered(&mut s), alone);
+    assert_eq!(givers(&mut s), serde_json::Value::Null);
     assert!(s.cache.slot.refused().is_some() && s.cache.slot.failed().is_none());
     s.execute(action(supply())).unwrap();
     assert!(s.cache.slot.refused().is_none());

@@ -232,14 +232,20 @@ impl Draft {
     /// Tell the handler for this news, if there is one. Its orders are tried
     /// in turn on a copy of the board and none is taken here. An error is
     /// the script's own: it stopped, or ran over its budget. The `first` news
-    /// of a tick starts that tick's budget.
-    pub(crate) fn hear(&mut self, t: &Traffic, news: &News, first: bool) -> Result<Orders, String> {
+    /// of a tick starts that tick's budget, whether or not it wants to hear it.
+    pub(crate) fn hear(
+        &mut self,
+        t: &Traffic,
+        news: &News,
+        first: bool,
+        stands: &dyn Fn(&str) -> bool,
+    ) -> Result<Orders, String> {
+        if first {
+            self.news = full();
+        }
         let (handler, facts) = api::told(news);
         if !self.handlers.contains(&handler) {
             return Ok(Ok(Vec::new()));
-        }
-        if first {
-            self.news = full();
         }
         let questions: Vec<_> = api::QUESTIONS.iter().map(|h| h.name).collect();
         let orders: Vec<_> = api::ORDERS.iter().map(|h| h.name).collect();
@@ -258,7 +264,7 @@ impl Draft {
             let supply = t.supply.as_ref().ok_or("no supply to order for")?;
             let board = board.get_or_insert_with(|| supply.clone());
             if let Ok(orders) = &mut given {
-                match (api::ORDERS[order].run)(board, args) {
+                match (api::ORDERS[order].run)(board, t.tick, stands, args) {
                     Ok(action) => orders.push(action),
                     Err(why) => given = Err(why),
                 }

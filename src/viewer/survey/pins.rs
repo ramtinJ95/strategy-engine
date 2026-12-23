@@ -158,6 +158,8 @@ impl Survey {
         let hover = ui.input(|i| i.pointer.hover_pos());
         let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
+        // What a site has of the goods it uses up stands on its roof.
+        let mut larders = Vec::new();
 
         if let Some((at, _, place)) = spots
             .first()
@@ -181,6 +183,18 @@ impl Survey {
             let picked = *selected && matches!(place.thing, Thing::Carrier(_));
             (camera.span > NEAR || picked) && rect.contains(*at)
         });
+        for (at, _, place) in &spots {
+            if let Thing::Site(id) = &place.thing
+                && let Some(larder) = self.larder(id)
+            {
+                let up = Vec2::new(0., 0.5 * larder.size().y + 2. * DOT);
+                let plate = Rect::from_center_size(*at - up, larder.size());
+                if !self.hud.panels.iter().any(|r| r.intersects(plate)) {
+                    taken.push(plate);
+                    larders.push((larder, plate));
+                }
+            }
+        }
         let room = apart(&spots.iter().map(|s| s.0).collect::<Vec<_>>(), 9.);
         let names: Vec<_> = (spots.iter())
             .map(|(at, _, place)| {
@@ -202,7 +216,9 @@ impl Survey {
         let plates: Vec<_> = (spots.iter().zip(&names))
             .map(|((at, selected, place), name)| {
                 // A long stem crosses its neighbours, so only few take one.
-                let few = *selected || place.sign.is_some() || !place.minor();
+                let mut few = *selected || place.sign.is_some() || !place.minor();
+                // A name stands clear of its own pips.
+                few |= matches!(&place.thing, Thing::Site(id) if self.larder(id).is_some());
                 let lengths = &STEMS[..if few { STEMS.len() } else { 1 }];
                 let above = lengths
                     .iter()
@@ -221,6 +237,9 @@ impl Survey {
                 p.line_segment([at, plate.clamp(at)], Stroke::new(1.5, INK));
                 p.circle_filled(at, 2., INK);
             }
+        }
+        for (larder, plate) in larders {
+            larder.paint(&p, plate);
         }
         for (i, (at, _, place)) in spots.iter().enumerate() {
             let shown = Rect::from_center_size(*at, Vec2::splat(2. * DOT + 1.));

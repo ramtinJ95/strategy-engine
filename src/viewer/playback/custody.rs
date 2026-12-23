@@ -2,6 +2,7 @@ use super::{GOLD, Ui, egui};
 use crate::traffic::{
     Traffic,
     custody::{Holder, Ordered, Row, Stage},
+    needs::MissRow,
 };
 use crate::viewer::hud::CUSTODY;
 
@@ -51,6 +52,10 @@ pub(super) fn heading(ui: &mut Ui, traffic: &Traffic, orders: &[Ordered<'_>], na
                 ui.label(format!("History truncated · oldest retained #{}", trace.oldest));
             }
             rows(ui, "Recent events", &trace.events, true, names);
+            if !trace.unmet.is_empty() {
+                ui.separator();
+                unmet(ui, &trace.unmet, trace.unmet_dropped, names);
+            }
             if !orders.is_empty() {
                 ui.separator();
                 ui.colored_label(GOLD, format!("Orders · {}", orders.len()));
@@ -65,6 +70,46 @@ pub(super) fn heading(ui: &mut Ui, traffic: &Traffic, orders: &[Ordered<'_>], na
                             line(ui, order_label(order, names));
                         }
                     });
+            }
+        });
+}
+
+/// Each lack with the order that should have brought it, by its place in a
+/// ticket, and what the goods waited for.
+fn unmet(ui: &mut Ui, rows: &[MissRow<'_>], dropped: u64, names: &Names) {
+    ui.colored_label(GOLD, format!("Unmet needs · {}", rows.len()));
+    if dropped != 0 {
+        ui.label(format!("{dropped} older ones are not shown"));
+    }
+    let height = ui.text_style_height(&egui::TextStyle::Monospace);
+    egui::ScrollArea::both()
+        .id_salt("unmet")
+        .max_height(6. * height)
+        .stick_to_bottom(true)
+        .auto_shrink([false, true])
+        .show_rows(ui, height, rows.len(), |ui, visible| {
+            for m in &rows[visible] {
+                let order = match (m.order, m.stopped) {
+                    (None, _) => "no request".into(),
+                    (Some(order), Some(at)) if at != order => {
+                        format!("request {order}, stopped at request {at}")
+                    }
+                    (Some(order), None) if m.site == m.cause_site => {
+                        format!("request {order} is filled")
+                    }
+                    (Some(order), _) => format!("request {order}"),
+                };
+                let why = crate::viewer::survey::needs::cause(m, |id| names.of(id).to_owned());
+                line(
+                    ui,
+                    format!(
+                        "t{} · {} lacked {} {} · {order} · {why}",
+                        m.tick,
+                        names.of(m.site),
+                        m.units,
+                        m.good
+                    ),
+                );
             }
         });
 }

@@ -202,6 +202,11 @@ impl crate::network::Routing<'static> for Navigation {
 }
 
 impl Navigation {
+    /// Whether a building stands at a site.
+    pub(super) fn stands(&self, id: &str) -> bool {
+        self.paths.contains_key(id)
+    }
+
     // A stroke may stand alone, but it may not steal a door from the
     // component it served. Compare landings, not pairs of houses: even
     // refitting every house to the same island would break the old link.
