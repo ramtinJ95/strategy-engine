@@ -19,6 +19,7 @@ pub mod regions;
 mod render;
 mod routes;
 pub mod scenario;
+mod script;
 #[cfg(feature = "viewer")]
 mod showcase;
 mod spatial;
@@ -54,6 +55,7 @@ pub use render::{
 };
 pub use routes::Road;
 use schemars::JsonSchema;
+pub use script::{Rule, Script};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
@@ -845,11 +847,7 @@ impl Trial {
         }
     }
 
-    fn advance(&mut self, ticks: u32, compact: bool) -> Result<Option<traffic::Census>, String> {
-        self.advance_using(ticks, compact, &mut traffic::Dispatcher::Native)
-    }
-
-    fn advance_using(
+    fn advance(
         &mut self,
         ticks: u32,
         compact: bool,
@@ -1700,7 +1698,7 @@ impl Session {
         // Count the accepted prefix even if production refuses the next
         // tick. Traffic commits its tick only after dispatch succeeds.
         let before = trial.clock().0;
-        let result = trial.advance_using(ticks, compact, &mut self.dispatcher);
+        let result = trial.advance(ticks, compact, &mut self.dispatcher);
         let accepted = (trial.clock().0 - before) as u32;
         self.world.environment.advance(accepted);
         Ok(match result? {

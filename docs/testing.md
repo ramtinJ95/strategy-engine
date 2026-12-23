@@ -194,6 +194,7 @@ after its effect lands, so captions and controls match the world.
 | --- | --- |
 | `{"op":"click","label":"To mill"}` | Click the one control with this exact name: a button, toggle, dropdown, row or clickable heading. A control is named by its own text; without one, by the label beside it (a dropdown's or number field's row) and also by the value it shows (a dropdown's current choice). A slider's label names the slider, not its number field. Read-only text never matches, and a disabled control fails. A control clipped by its panel is scrolled into view first; one in a nested scroll area that is itself off view can fail. |
 | `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider or number field with this name. It clamps to the control's current range, so `0` or `100` picks an end. |
+| `{"op":"type","text":"return 1"}` | Type into the text field that was clicked last. `{"op":"key","key":"Cmd+A"}` first selects what it holds. |
 | `{"op":"key","key":"P"}` | Tap a key. Add e.g. `"hold":30` for a sustained pan or orbit. |
 | `{"op":"world_pointer","id":"plot3","action":"click"}` | On a survey, project a loaded site (or the latest vacancy) into the viewport. Optional `at` is an X,Z offset in metres, or an absolute ground point without `id`. Uses the same events as `pointer`, so a covered site can still be missed. |
 | `{"op":"control","control":"drawer","panel":"scenario"}` | Open a streamed panel (`clock`, `map`, `scenario`, `overlays` or `view`). Pass null to close it. Check `drawer` in the reply. |
@@ -1286,15 +1287,51 @@ delivery has run. The valley changes only after the result matches the save.
 Another seed, changed land or a save that no longer plays out the same is
 refused with the reason, and the running valley stays as it is.
 
+## Apply a script during live play
+
+A script can decide how many units each crew loads. The default build holds
+the VM; the strict type checker is a program of its own that needs clang to
+build, looked for beside the engine. Without it the valley plays by the
+built-in rule and the panel says what is missing.
+
+```sh
+cargo build --locked --release
+cargo build --locked --release --manifest-path tools/dispatch-check/Cargo.toml --target-dir target/checker
+cp target/checker/release/dispatch-check target/release/
+STRATEGY_DRIVE_HZ=4 target/release/strategy-engine --drive < tests/traces/live-script.jsonl > target/live-script.jsonl
+jq -c '[.traffic.tick, .playing, .script.running.name, .script.refused.reason, .editor_error]' target/live-script.jsonl | uniq
+STRATEGY_DISPATCH_CHECK="$PWD/target/release/dispatch-check" cargo test --locked --test luau_binding -- --ignored
+```
+
+The trace applies `one_carrier` mid-delivery, then a script that returns a
+test instead of a number: it is refused and the carriers walk on. In the
+viewer: **Scenario**, **Crew script…**. As a command:
+`{"op":"control","control":"apply_script","script":{"named":"one_carrier"}}`,
+with `{"source":"…"}` for any other text or `"built_in"` for the engine's own
+rule. A `--regions --navigation` session takes `apply_script` with the same
+`script`. The reply's `script.running` holds the exact text applied, its
+identity and the tick it took over at.
+
+Before it is applied, a script is asked once for every crew on the jobs on
+offer, so `return 0` or `return 5` is refused there. One that fails later, at
+a decision of the delivery, hands that same decision to the last rule that
+decided, and play goes on. The viewer says so once, the panel keeps the reason
+until the next Apply, and `script.failed` holds the name, tick, crew and
+reason.
+
+Saves refuse while a script is applied, and once one has loaded a crew in the
+delivery: they have no place for it yet. A script that never loaded a crew
+leaves the delivery as it was, so it can be saved on the built-in rule.
+
 ## Apply a local dispatch draft
 
-Ordinary sessions use Rust. For local drafts build the optional VM and
+A resident scene can also follow a script file. For local drafts build
 a separate trusted type checker (C++17 with exceptions; clang++ or clang-cl
 for the checker). Give the helper's absolute path. Use a copy so edits
 don't change the [reference rule](../tests/dispatch/working-street.luau).
 
 ```sh
-cargo build --locked --features luau-dispatch --target-dir target/draft
+cargo build --locked --target-dir target/draft
 cargo build --locked --manifest-path tools/dispatch-check/Cargo.toml --target-dir target/checker
 export STRATEGY_DISPATCH_CHECK="$PWD/target/checker/debug/dispatch-check"
 draft=$(mktemp -d)

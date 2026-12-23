@@ -490,6 +490,8 @@ impl Survey {
             let width = match drawer {
                 Drawer::Map => super::map::width(rect.width()),
                 Drawer::Clock => 370.,
+                // The longest line of a script that comes with the game.
+                Drawer::Script => 470.,
                 _ => 288.,
             };
             let panel = popup(
@@ -574,6 +576,7 @@ impl Survey {
                             }
                         }
                     }
+                    Drawer::Script => self.script_panel(ui),
                     Drawer::Scenario => {
                         // Hold the same space through dispatch, work and shortages.
                         ui.set_min_height(216.);
@@ -582,6 +585,16 @@ impl Survey {
                             ui.add_enabled_ui(!self.busy() && !self.live.preparing(), |ui| {
                                 self.delivery_controls(ui)
                             });
+                        }
+                        if ui
+                            .button("Crew script…")
+                            .on_hover_text("The rule that decides what crews carry")
+                            .clicked()
+                        {
+                            self.toggle(Drawer::Script);
+                            // This drawer is drawn already; show the next.
+                            ui.ctx()
+                                .request_discard("the script replaces the scenario drawer");
                         }
                         ui.add_enabled_ui(!self.busy(), |ui| self.save_controls(ui));
                         if let Some(error) = &self.live.error {

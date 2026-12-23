@@ -81,6 +81,9 @@ impl Survey {
         if self.live.preparing() {
             return Err("checking routes".into());
         }
+        if self.checking_script() {
+            return Err("a script is being checked".into());
+        }
         let build = self.live.cache.load_slot::<Live>(slot, true)?;
         let (tx, built) = mpsc::channel();
         std::thread::Builder::new()
@@ -99,7 +102,7 @@ impl Survey {
         self.saves.loading = None;
     }
 
-    fn note(&mut self, note: String) {
+    pub(super) fn note(&mut self, note: String) {
         self.live.note = Some(note);
         self.live.roads.toast_start = None;
     }
@@ -124,6 +127,11 @@ impl Survey {
         });
         match ready {
             Ok((live, report)) => {
+                let rule = if self.live.cache.rule().source.is_some() {
+                    " · Crews follow the built-in rule"
+                } else {
+                    ""
+                };
                 self.show_live(live);
                 self.playback.pause();
                 self.autoplay = false;
@@ -137,7 +145,7 @@ impl Survey {
                 } else {
                     ""
                 };
-                self.note(format!("Loaded {}{paused}", label(&report.slot)));
+                self.note(format!("Loaded {}{paused}{rule}", label(&report.slot)));
                 self.saves.outcome = Some(Outcome::Loaded(report));
             }
             Err(error) => {
