@@ -71,6 +71,7 @@ impl Canonical for &Walk {
             waits_for,
             asked,
             then,
+            stuck,
         } = self;
         (*phase as u8).feed(out);
         position.feed(out);
@@ -91,6 +92,7 @@ impl Canonical for &Walk {
         }
         waits_for.feed(out);
         asked.feed(out);
+        stuck.feed(out);
     }
 }
 

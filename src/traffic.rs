@@ -1316,6 +1316,14 @@ impl Traffic {
         if let Some(board) = &mut self.supply {
             self.workers_last_tick = mask.count_ones();
             self.status = board.settle(&mut self.lanes, arrived, progress);
+            // Nobody moves, yet someone has not got where they were sent.
+            if self.status != TrafficStatus::Running && self.agents.iter().any(Agent::under_way) {
+                self.status = if self.agents.iter().any(Agent::hesitates) {
+                    TrafficStatus::Running
+                } else {
+                    TrafficStatus::Stalled
+                };
+            }
             self.custody
                 .as_mut()
                 .expect("supply trial")

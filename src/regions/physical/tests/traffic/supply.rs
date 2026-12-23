@@ -1986,3 +1986,150 @@ fn everyone_sent_at_once_gets_there_about_as_fast_as_alone() {
         }
     }
 }
+
+/// The bread delivery of the default valley, with these off the job.
+fn bread_without(s: &mut Stream, off: impl IntoIterator<Item = usize>) {
+    let bread = include_str!("../../../../../scenes/production.jsonl");
+    let bread = (bread.lines().last().unwrap())
+        .replace("\"store\"", "\"plot1\"")
+        .replace("\"mill\"", "\"plot2\"")
+        .replace("\"bakery\"", "\"plot3\"");
+    s.execute(serde_json::from_str(&bread).unwrap()).unwrap();
+    for resident in off {
+        let on = false;
+        s.execute(Action::Duty { resident, on }).unwrap();
+    }
+}
+
+fn stands(t: &crate::traffic::Traffic, id: usize) -> bool {
+    use crate::traffic::walk::Phase;
+    (t.agents[id].walk.as_ref()).is_some_and(|w| w.phase == Phase::Stands)
+}
+
+#[test]
+fn people_called_to_one_place_from_all_sides_all_get_there() {
+    use crate::traffic::walk::Place;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    bread_without(&mut s, 0..6);
+    // Whoever was out already brings their load home first.
+    while (s.cache.traffic().unwrap().agents.iter()).any(|a| a.at().is_some()) {
+        s.execute(Action::Step { ticks: 60 }).unwrap();
+    }
+    let home = s.cache.prepared.clone();
+    let mut call = |places: &[[f64; 2]]| {
+        for (resident, &at) in places.iter().enumerate() {
+            let to = Place::Road(at);
+            s.execute(Action::Send { resident, to }).unwrap();
+        }
+        let start = s.cache.traffic().unwrap().tick;
+        while s.cache.traffic().unwrap().moving() {
+            s.execute(Action::Step { ticks: 60 }).unwrap();
+        }
+        let t = s.cache.traffic().unwrap();
+        let there = (0..places.len()).all(|id| stands(t, id));
+        assert!(there, "{places:?} {:?}", t.status);
+        t.tick - start
+    };
+    // Along a street from both ends, and from the three roads of a junction.
+    let street = |z: f64| [136., z];
+    let to = street(-5.);
+    for from in [
+        vec![street(-8.), street(-2.)],
+        vec![street(-10.), street(0.), street(-14.)],
+    ] {
+        call(&from);
+        let took = call(&vec![to; from.len()]);
+        assert!(took < 1200, "{from:?}: {took} ticks");
+    }
+    call(&[street(-20.), [142., -32.], street(-41.)]);
+    let took = call(&[street(-27.); 3]);
+    assert!(took < 2400, "the junction: {took} ticks");
+    // Two who stand on either side of a road both step onto it.
+    call(&[to, to]);
+    call(&[street(10.), street(-15.)]);
+    s.cache.prepared = home;
+}
+
+#[test]
+fn people_sent_against_a_working_crew_never_block_it() {
+    use crate::traffic::walk::Place;
+    use rayon::prelude::*;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let pair = [1, 3];
+    bread_without(&mut s, pair);
+    let mut rest = s.cache.traffic().unwrap().clone();
+    let stock = |t: &crate::traffic::Traffic| -> Vec<u32> {
+        (t.supply.as_ref().unwrap().stock.iter())
+            .map(|b| b.units)
+            .collect()
+    };
+    while rest.moving() {
+        rest.advance(1).unwrap();
+    }
+    let start = s.cache.prepared.clone();
+    // One stands beside the crews' way and one by the Store. As a crew comes
+    // up, both are sent past each other, a little later every time.
+    let store = Place::Site("plot1".into());
+    let bakery = Place::Site("plot3".into());
+    let mut sent = Vec::new();
+    for from in [[136., -44.], [127., -52.]] {
+        s.cache.prepared = start.clone();
+        for (resident, to) in pair.into_iter().zip([Place::Road(from), store.clone()]) {
+            s.execute(Action::Send { resident, to }).unwrap();
+        }
+        while !pair
+            .iter()
+            .all(|&id| stands(s.cache.traffic().unwrap(), id))
+        {
+            s.execute(Action::Step { ticks: 60 }).unwrap();
+        }
+        // When a crew at work comes close, on the way there or back.
+        let mut t = s.cache.traffic().unwrap().clone();
+        let mut close = Vec::new();
+        let mut was = false;
+        while t.moving() && close.len() < 3 {
+            let is = (t.agents.iter().filter(|a| !a.off))
+                .filter_map(|a| a.position)
+                .any(|p| p.xz().distance(from.into()) < 8.);
+            if is && !was {
+                close.push(t.tick);
+            }
+            was = is;
+            t.advance(1).unwrap();
+        }
+        for at in close {
+            for _ in 0..6 {
+                let next = s.cache.traffic().unwrap().tick + 35;
+                while let now = s.cache.traffic().unwrap().tick
+                    && now < next.max(at)
+                {
+                    let ticks = (next.max(at) - now).min(3000) as u32;
+                    s.execute(Action::Step { ticks }).unwrap();
+                }
+                let before = s.cache.prepared.clone();
+                for (resident, to) in pair.into_iter().zip([&store, &bakery]) {
+                    let to = to.clone();
+                    s.execute(Action::Send { resident, to }).unwrap();
+                }
+                sent.push(s.cache.traffic().unwrap().clone());
+                s.cache.prepared = before;
+            }
+        }
+    }
+    assert_eq!(sent.len(), 36, "meetings");
+    let bad: Vec<_> = (sent.into_par_iter())
+        .filter_map(|mut t| {
+            let start = t.tick;
+            while t.moving() && t.tick < rest.tick + 20_000 {
+                t.advance(1).unwrap();
+            }
+            let there = pair.iter().all(|&id| stands(&t, id));
+            let same = t.status == rest.status && stock(&t) == stock(&rest);
+            let at = pair.map(|id| t.agents[id].at());
+            (!there || !same).then(|| format!("{start}: {:?} at {} {at:?}", t.status, t.tick))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
+}

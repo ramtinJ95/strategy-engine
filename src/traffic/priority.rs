@@ -39,8 +39,8 @@ fn overlap(origin: DVec3, unit: DVec3, length: f64, start: DVec3, end: DVec3) ->
 // Legs in progress keep their grant. Waiting groups are ordered by the
 // tick they first requested passage, then by crew ID. A later departure
 // cannot keep joining a stream and starve an older opposing request.
-// Someone walking alone makes way for a crew, unless they are on a bridge or
-// the like already: then the crew sets out once they are over it.
+// Someone walking alone makes way for a crew. One they would meet on the
+// stretch they are on, up to the next place with room, sets out after it.
 pub(super) fn admit(lanes: &mut [Lane], agents: &[Agent], started_now: Option<u64>) {
     arbitrate(lanes, agents, |_, l| Some(l.started_at) == started_now);
 }

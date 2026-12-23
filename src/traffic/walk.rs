@@ -25,8 +25,11 @@ const OUT: u16 = (SIDESTEP / super::SPEED * crate::TICK_HZ as f64) as u16 + 1;
 const MARGIN: f64 = 2.;
 /// How far behind someone else to come onto a road.
 const BEHIND: f64 = 1.;
-/// A stretch this long has no room beside it on the way.
-const NARROW: f64 = 3.;
+/// Two people closer than this on both axes are in each other's way.
+const ABREAST: f64 = 1.;
+/// How many ticks someone stands before a person in their way until they go
+/// back to where there is room.
+const PATIENCE: u16 = 60;
 
 /// A place as the player names it.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -76,6 +79,8 @@ pub(super) struct Next {
     to: Option<Place>,
     pub(super) goal: End,
     way: Way,
+    /// Where on the way before this one it starts, by the tick.
+    at: u64,
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -112,6 +117,9 @@ pub struct Walk {
     /// Sent elsewhere on the way: where they go from the end of the stretch.
     #[serde(skip)]
     pub(super) then: Option<Box<Next>>,
+    /// How many ticks someone has stood in their way.
+    #[serde(skip)]
+    pub(super) stuck: u16,
 }
 
 /// What someone does first about an order to go somewhere.
@@ -183,6 +191,12 @@ impl Way {
     }
 }
 
+impl End {
+    fn off_road(&self) -> bool {
+        !matches!(self, End::Here(_))
+    }
+}
+
 impl Walk {
     fn travelled(&self) -> f64 {
         let trip = &self.way.leg.forecast;
@@ -222,9 +236,10 @@ impl Walk {
             let road = self.way.leg.sample(self.elapsed).0;
             let at = road + (aside.side - road) * (f64::from(next) / f64::from(OUT));
             if occupied(at) {
+                self.stuck = (self.stuck + 1).min(PATIENCE + 1);
                 return false;
             }
-            (aside.stepped, self.position) = (next, Some(at));
+            (aside.stepped, self.position, self.stuck) = (next, Some(at), 0);
             if next == 0 {
                 self.aside = None;
             } else if next == OUT {
@@ -232,13 +247,34 @@ impl Walk {
             }
             return true;
         }
-        let elapsed = self.elapsed + u64::from(self.position.is_some());
+        let elapsed = if self.backs() {
+            self.elapsed - 1
+        } else {
+            self.elapsed + u64::from(self.position.is_some())
+        };
+        if elapsed > self.until && !self.backs() {
+            return false;
+        }
         let (at, next, _) = self.way.leg.sample(elapsed);
-        if elapsed > self.until || occupied(at) {
+        if occupied(at) {
+            self.stuck = (self.stuck + 1).min(PATIENCE + 1);
             return false;
         }
         (self.elapsed, self.next, self.position) = (elapsed, next, Some(at));
+        self.stuck = 0;
         true
+    }
+
+    /// Whether they go back to where there is room.
+    fn backs(&self) -> bool {
+        self.until < self.elapsed
+    }
+
+    /// The last place behind them with room to step aside, or where they set
+    /// out from if that is off the road.
+    fn room_behind(&self) -> Option<u64> {
+        let room = self.way.room.iter().rev().find(|r| r.0 < self.elapsed);
+        room.map(|r| r.0).or(self.from.off_road().then_some(0))
     }
 
     /// Where the stretch they have taken ends.
@@ -259,17 +295,52 @@ impl Walk {
                 && (on..=off).contains(&self.travelled())
     }
 
-    /// Whether they come at a crew through a narrow part of its way.
-    pub(super) fn blocks(&self, lane: &Lane) -> bool {
-        let leg = &self.way.leg;
+    /// What they walk from where they are to this tick of their way, onwards
+    /// or back.
+    fn stretch(&self, until: u64) -> Stretch<'_> {
+        let leg = &*self.way.leg;
         let from = self.travelled();
-        let to = leg.forecast.goal(self.until).min(leg.forecast.distance);
-        self.phase == Phase::Walks
-            && to - from > NARROW
-            && lane.active_legs().any(|l| {
-                let at = |d| l.locate(leg.point(d).0);
-                at(from).zip(at(to)).is_some_and(|(a, b)| a > b)
+        let length = leg.forecast.goal(until).min(leg.forecast.distance) - from;
+        let back = length < 0.;
+        let step = if self.aside.is_some() { SIDESTEP } else { 0. };
+        let parts = (length.abs() * 4.).ceil().max(1.);
+        let points: Vec<_> = (0..=parts as usize)
+            .map(|i| length * i as f64 / parts)
+            .map(|d| {
+                let (p, next) = leg.point(from + d);
+                let facing = leg.forecast.heading_at(next);
+                (step + d.abs(), p, if back { -facing } else { facing })
             })
+            .collect();
+        let at = points[0].1;
+        let grow = |(lo, hi): (DVec3, DVec3), p: DVec3| (lo.min(p), hi.max(p));
+        Stretch {
+            leg,
+            back,
+            bounds: points.iter().map(|p| p.1).fold((at, at), grow),
+            points,
+            enters: self.phase == Phase::Waits,
+        }
+    }
+
+    /// Whether a crew that sets out now would meet them before they are
+    /// through with the stretch they are on.
+    pub(super) fn blocks(&self, lane: &Lane) -> bool {
+        if self.phase != Phase::Walks {
+            return false;
+        }
+        let stretch = self.stretch(self.until);
+        lane.active_legs().any(|leg| {
+            let crew = Other {
+                who: 0,
+                leg,
+                at: 0.,
+                back: false,
+                rear: 0.,
+                alone: None,
+            };
+            crew.meets(&stretch)
+        })
     }
 
     fn there(&self) -> bool {
@@ -311,6 +382,22 @@ impl Walk {
 }
 
 impl Agent {
+    /// The walk they are out on alone. None while they are still with their
+    /// crew, on the way home before a walk too.
+    pub(super) fn alone(&self) -> Option<&Walk> {
+        self.walk.as_deref().filter(|w| w.position.is_some())
+    }
+
+    /// Whether they are out alone and not there yet.
+    pub(super) fn under_way(&self) -> bool {
+        (self.walk.as_ref()).is_some_and(|w| matches!(w.phase, Phase::Waits | Phase::Walks))
+    }
+
+    /// Whether they stand before someone and have not made way for them yet.
+    pub(super) fn hesitates(&self) -> bool {
+        (self.walk.as_ref()).is_some_and(|w| w.phase == Phase::Walks && w.stuck <= PATIENCE)
+    }
+
     /// Whether their crew has to do without them.
     pub(super) fn away(&self) -> bool {
         self.off || self.walk.is_some()
@@ -337,50 +424,139 @@ struct Other<'a> {
     alone: Option<(f64, bool)>,
 }
 
+/// A stretch someone wants to take: points of it, each with how far it is for
+/// them and where they face there.
+struct Stretch<'a> {
+    leg: &'a Leg,
+    back: bool,
+    points: Vec<(f64, DVec3, DVec3)>,
+    bounds: (DVec3, DVec3),
+    /// If they are not on the road yet.
+    enters: bool,
+}
+
+/// A straight piece of a leg: how far along it starts, its ends, and which way
+/// it goes on the map. A riser goes nowhere.
+type Piece = (f64, DVec3, DVec3, DVec3);
+
 impl Leg {
+    fn pieces(&self) -> impl Iterator<Item = Piece> {
+        (self.forecast.points.windows(2).zip(&self.offsets)).map(|(s, &start)| {
+            let line = s[1] - s[0];
+            let facing = DVec3::new(line.x, 0., line.z).normalize_or_zero();
+            (start, s[0], s[1], facing)
+        })
+    }
+
     /// How far along this leg a point of a road is, if it is on it.
     fn locate(&self, p: DVec3) -> Option<f64> {
+        self.on_line(p, |_| true)
+    }
+
+    /// Whether this leg goes through here the way they face: whoever walks
+    /// it is in one file with them.
+    fn in_file(&self, p: DVec3, facing: DVec3, back: bool) -> bool {
+        let facing = if back { -facing } else { facing };
+        self.on_line(p, |f| f.dot(facing) > 0.99).is_some()
+    }
+
+    fn on_line(&self, p: DVec3, faces: impl Fn(DVec3) -> bool) -> Option<f64> {
         const NEAR: f64 = 0.3;
         let (lo, hi) = self.bounds;
         if (p - lo).cmplt(DVec3::splat(-1.)).any() || (p - hi).cmpgt(DVec3::splat(1.)).any() {
             return None;
         }
-        (self.forecast.points.windows(2).zip(&self.offsets)).find_map(|(s, start)| {
-            let line = s[1] - s[0];
-            let t = ((p - s[0]).dot(line) / line.length_squared()).clamp(0., 1.);
-            let gap = p - (s[0] + line * t);
-            (gap.xz().length() < NEAR && gap.y.abs() < 1.).then(|| start + line.length() * t)
+        self.pieces().find_map(|(start, a, b, facing)| {
+            let t = ((p - a).dot(b - a) / a.distance_squared(b)).clamp(0., 1.);
+            let gap = p - a.lerp(b, t);
+            (gap.xz().length() < NEAR && gap.y.abs() < 1. && faces(facing))
+                .then(|| start + a.distance(b) * t)
         })
     }
 }
 
 impl Other<'_> {
-    /// Whether they are in the way of someone who takes these points, each
-    /// with how far it is for them. `enters` if they are not on the road yet.
-    fn meets(&self, stretch: &[(f64, DVec3)], enters: bool) -> bool {
+    /// Whether they are in the way of someone who takes this stretch. No two
+    /// people are let into a place where neither could get past the other:
+    /// anywhere their ways touch, be it a road one comes down as the other
+    /// goes up, a junction or the turn to where they wait. One file is fine.
+    fn meets(&self, mine: &Stretch) -> bool {
         let total = self.leg.forecast.distance;
         let along = |d: f64| if self.back { total - d } else { d };
-        let mut on =
-            (stretch.iter()).filter_map(|&(far, p)| Some((far, along(self.leg.locate(p)?))));
-        let Some(first) = on.next() else {
+        let at = along(self.at);
+        let tail = at - self.rear - BEHIND;
+        let (Some(&(start, here, facing)), Some(&(end, ..))) =
+            (mine.points.first(), mine.points.last())
+        else {
             return false;
         };
-        let last = on.next_back().unwrap_or(first);
-        let at = along(self.at);
-        if first.1 > last.1 + 0.1 {
-            // They come the other way, and have not passed yet.
-            let ahead = at - self.rear < first.1 + BEHIND;
-            let near = last.1 - at < last.0 + SIDESTEP + MARGIN;
-            return ahead
-                && match self.alone {
-                    Some((until, goes_first)) => {
-                        along(until) > last.1 - BEHIND || goes_first && near
-                    }
-                    None => near,
-                };
+        // Whoever comes onto a road leaves those who are on it their place.
+        if mine.enters
+            && let Some((far, d)) = (mine.points.iter())
+                .find_map(|&(far, p, _)| Some((far, along(self.leg.locate(p)?))))
+            && tail < d
+            && d - at < far + MARGIN
+        {
+            return true;
         }
-        // The same way or across: whoever is on the road goes on.
-        enters && at - self.rear < first.1 + BEHIND && first.1 - at < first.0 + MARGIN
+        // How far they get before I am through, if they go first at all.
+        let reach = end - start + SIDESTEP + MARGIN;
+        let last = match self.alone {
+            Some((until, false)) => along(until) + BEHIND,
+            Some((until, true)) => (along(until) + BEHIND).max(at + reach),
+            None => at + reach,
+        };
+        let close = |a: DVec3, b: DVec3| {
+            let (lo, hi) = (a.min(b) - ABREAST, a.max(b) + ABREAST);
+            mine.bounds.0.cmple(hi).all() && lo.cmple(mine.bounds.1).all()
+        };
+        let mut pieces = (self.leg.pieces())
+            .filter(|&(first, a, b, _)| {
+                let ends = (along(first), along(first + a.distance(b)));
+                ends.0.max(ends.1) >= tail && ends.0.min(ends.1) <= last && close(a, b)
+            })
+            .peekable();
+        if pieces.peek().is_none() {
+            return false;
+        }
+        let there = self.leg.point(self.at.max(0.));
+        let ahead = self.leg.forecast.heading_at(there.1);
+        let ahead = if self.back { -ahead } else { ahead };
+        // Two who are in one file part without getting in each other's way,
+        // unless one turns round on the other.
+        let file = self.leg.in_file(here, facing, self.back)
+            || mine.leg.in_file(there.0, ahead, mine.back);
+        // How far it is for me until I am through, and for them to get there.
+        let mut touch: Option<(f64, f64)> = None;
+        for (first, a, b, facing) in pieces {
+            let length = a.distance(b);
+            let facing = if self.back { -facing } else { facing };
+            for &(far, p, heading) in &mine.points {
+                let t = ((p - a).dot(b - a) / (length * length)).clamp(0., 1.);
+                let q = a.lerp(b, t);
+                let d = along(first + length * t);
+                let gap = (p - q).abs();
+                let apart = gap.x.max(gap.z) >= ABREAST || gap.y >= 1.;
+                if apart
+                    || !(tail..=last).contains(&d)
+                    || file && heading.dot(facing) > -0.1
+                    || touch.is_some_and(|t| far <= t.0 && d >= t.1)
+                    || self.leg.in_file(p, heading, self.back)
+                    || mine.leg.in_file(q, facing, mine.back)
+                {
+                    continue;
+                }
+                let (through, until) = touch.unwrap_or((far, d));
+                touch = Some((through.max(far), until.min(d)));
+            }
+        }
+        touch.is_some_and(|(through, d)| {
+            let near = d - at < through + SIDESTEP + MARGIN;
+            match self.alone {
+                Some((until, goes_first)) => along(until) > d - BEHIND || goes_first && near,
+                None => near,
+            }
+        })
     }
 }
 
@@ -491,6 +667,7 @@ impl Traffic {
                     // Whoever waits already keeps their turn.
                     asked: (old.filter(|w| w.phase == Phase::Waits)).map_or(self.tick, |w| w.asked),
                     then: None,
+                    stuck: 0,
                 }
             }
         };
@@ -540,6 +717,7 @@ impl Traffic {
             way: ways.way(&old.stretch_end(), &goal)?,
             to: to.clone(),
             goal,
+            at: old.until,
         };
         Ok(Walk {
             to,
@@ -560,7 +738,7 @@ impl Traffic {
                         who,
                         leg: &walk.way.leg,
                         at: walk.travelled(),
-                        back: false,
+                        back: walk.backs(),
                         rear: 0.,
                         alone: Some((
                             walk.way.leg.forecast.goal(walk.until),
@@ -569,7 +747,10 @@ impl Traffic {
                     });
                 }
                 let lane = &self.lanes[a.lane];
-                if matches!(a.state, State::Idle | State::Arrived) || lane.waits() {
+                // A crew that lets another through is not on its way yet. One
+                // that only waits for someone alone is next.
+                let stays = lane.yield_to.is_some() || lane.held && a.position.is_none();
+                if matches!(a.state, State::Idle | State::Arrived) || stays {
                     return None;
                 }
                 let back = a.withdrawn();
@@ -597,19 +778,10 @@ impl Traffic {
     /// Who is in someone's way on the stretch from where they are to this
     /// tick of their way, if anyone is: the nearest.
     fn in_the_way(&self, id: usize, walk: &Walk, until: u64) -> Option<usize> {
-        let leg = &walk.way.leg;
-        let from = walk.travelled();
-        let length = leg.forecast.goal(until).min(leg.forecast.distance) - from;
-        let enters = walk.phase == Phase::Waits;
-        let step = if walk.aside.is_some() { SIDESTEP } else { 0. };
-        let parts = length.ceil().max(1.);
-        let stretch: Vec<_> = (0..=parts as usize)
-            .map(|i| length * i as f64 / parts)
-            .map(|d| (step + d, leg.point(from + d).0))
-            .collect();
-        let here = walk.position.unwrap_or(stretch[0].1);
+        let stretch = walk.stretch(until);
+        let here = walk.position.unwrap_or(stretch.points[0].1);
         (self.others(id, walk.asked))
-            .filter(|other| other.meets(&stretch, enters))
+            .filter(|other| other.meets(&stretch))
             .min_by(|a, b| {
                 let far = |o: &Other| o.leg.point(o.at.max(0.)).0.distance(here);
                 far(a).total_cmp(&far(b))
@@ -662,19 +834,33 @@ impl Traffic {
     pub(super) fn set_out(&mut self) {
         let mut any = false;
         let mut looks: Vec<(u64, usize)> = Vec::new();
+        let mut blocked = Vec::new();
         for (id, a) in self.agents.iter_mut().enumerate() {
             let Some(walk) = &mut a.walk else { continue };
             if walk.phase == Phase::Pending && a.state == State::Idle {
                 (walk.phase, any) = (Phase::Waits, true);
             }
             let at_end =
-                walk.phase == Phase::Walks && walk.aside.is_none() && walk.elapsed >= walk.until;
-            if walk.phase == Phase::Waits || at_end {
+                walk.phase == Phase::Walks && walk.aside.is_none() && walk.elapsed == walk.until;
+            let stuck = walk.stuck > PATIENCE && walk.aside.is_none() && !walk.backs();
+            if stuck {
+                blocked.push(id);
+            } else if walk.phase == Phase::Waits || at_end {
                 looks.push((walk.asked, id));
             }
         }
         if any {
             self.settle_roads();
+        }
+        // The rule lets no two people come at each other. Should they stand
+        // face to face all the same, whoever is off the job makes way.
+        for id in blocked {
+            let mut walk = self.agents[id].walk.take().expect("on the way");
+            let other = self.in_the_way(id, &walk, walk.until);
+            if let Some((who, until)) = other.zip(walk.room_behind()) {
+                (walk.waits_for, walk.until, walk.stuck) = (Some(who), until, 0);
+            }
+            self.agents[id].walk = Some(walk);
         }
         looks.sort_unstable();
         for (_, id) in looks {
@@ -691,13 +877,24 @@ impl Traffic {
         let room = walk.way.room.iter().find(|r| r.0 == walk.elapsed);
         let side = room.map(|r| r.1);
         if walk.phase == Phase::Walks
-            && let Some(next) = walk.then.take()
+            && let Some(next) = walk.then.take_if(|n| n.at == walk.elapsed)
         {
             walk.from = walk.stretch_end();
             (walk.to, walk.goal, walk.way) = (next.to, next.goal, next.way);
             (walk.elapsed, walk.next) = (0, 1);
         }
-        let until = self.next_room(id, walk);
+        if walk.phase == Phase::Walks && walk.elapsed == 0 && side.is_none() && walk.from.off_road()
+        {
+            // Back where they set out from.
+            walk.phase = Phase::Waits;
+            if matches!(walk.from, End::Door(_)) {
+                walk.position = None;
+            }
+        }
+        let mut until = self.next_room(id, walk);
+        if let Some(next) = &walk.then {
+            until = until.min(next.at);
+        }
         walk.waits_for = self.in_the_way(id, walk, until);
         if walk.waits_for.is_none() {
             (walk.until, walk.phase) = (until, Phase::Walks);
@@ -816,9 +1013,30 @@ impl Traffic {
         }
         let end = walk.stretch_end();
         if let Some(next) = &mut walk.then {
+            next.at = walk.until;
             next.way = ways.way(&end, &next.goal).map_err(lost)?;
         }
         Ok(walk)
+    }
+
+    /// Who stands before someone, when nobody can move.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn held_up_by(&self, id: usize) -> Option<usize> {
+        const NEAR: f64 = 2.;
+        let at = self.agents[id].at()?;
+        let far = |a: &Agent| a.at().map(|p| p.distance(at)).filter(|&d| d < NEAR);
+        (self.agents.iter().enumerate())
+            .filter(|&(who, a)| who != id && (a.under_way() || self.agents[id].under_way()))
+            .filter_map(|(who, a)| Some((who, far(a)?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(who, _)| who)
+    }
+
+    /// Someone off the job who holds others up, when nobody can move.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn holds_up(&self) -> Option<usize> {
+        (self.status == TrafficStatus::Stalled)
+            .then(|| self.agents.iter().position(Agent::under_way))?
     }
 
     /// Whoever walks alone or waits somewhere: who, and where they are.
