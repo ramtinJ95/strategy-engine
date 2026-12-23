@@ -17,6 +17,28 @@ pub(crate) const PLASTER: u8 = 12;
 /// is out. Past the atlas's 128 codes; mirrored by GLOW in settlement.wgsl.
 pub(crate) const GLOW: u8 = 131;
 
+/// What a finish does to sight that meets it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Veil {
+    Solid,
+    /// Sight goes on through, thinned by this optical depth a metre.
+    Thin(f64),
+}
+
+/// How sight fares in each surface. A pane or a flame lets it through whole,
+/// leaves thin it out, anything else ends it.
+pub(crate) fn veil(code: u8) -> Veil {
+    match code {
+        GLOW => Veil::Thin(0.),
+        FOLIAGE => Veil::Thin(LEAVES),
+        _ => Veil::Solid,
+    }
+}
+
+/// Optical depth of a metre of leaves. A placeholder: about five metres of
+/// crown hide a person.
+const LEAVES: f64 = 0.6;
+
 /// Metres per second per paint step. Mirrored by CURRENT_STEP in
 /// settlement.wgsl current(); one byte spans about ±5 m/s around 128.
 pub(crate) const CURRENT_STEP: f32 = 0.04;

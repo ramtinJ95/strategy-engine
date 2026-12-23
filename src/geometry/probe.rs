@@ -212,6 +212,54 @@ impl Cast {
     }
 }
 
+impl Cast {
+    /// The stretch a point travels between first and last meeting one closed
+    /// body, in the cast's own time and past both its ends.
+    pub(crate) fn through(self, body: &[Shape]) -> Option<[f64; 2]> {
+        let mut span = [f64::INFINITY, f64::NEG_INFINITY];
+        for shape in body {
+            let [enter, leave] = match *shape {
+                Shape::Block { center, axes } => {
+                    let mut span = [f64::NEG_INFINITY, f64::INFINITY];
+                    let offset = center.as_dvec3() - self.start;
+                    for axis in axes.map(|a| a.as_dvec3()) {
+                        let (mid, half) = (axis.dot(offset), axis.length_squared());
+                        let speed = axis.dot(self.delta);
+                        if speed == 0. {
+                            if mid.abs() > half {
+                                span = [f64::INFINITY, f64::NEG_INFINITY];
+                            }
+                            continue;
+                        }
+                        let [a, b] = [(mid - half) / speed, (mid + half) / speed];
+                        span = [span[0].max(a.min(b)), span[1].min(a.max(b))];
+                    }
+                    span
+                }
+                Shape::Triangle(points) => {
+                    let [a, b, c] = points.map(|p| p.as_dvec3());
+                    let (u, v) = (b - a, c - a);
+                    let across = self.delta.cross(v);
+                    let det = u.dot(across);
+                    let from = self.start - a;
+                    let s = from.dot(across) / det;
+                    let turn = from.cross(u);
+                    let t = self.delta.dot(turn) / det;
+                    // Edge on, `det` is 0 and no comparison holds.
+                    if !(s >= 0. && t >= 0. && s + t <= 1.) {
+                        continue;
+                    }
+                    [v.dot(turn) / det; 2]
+                }
+            };
+            if enter <= leave {
+                span = [span[0].min(enter), span[1].max(leave)];
+            }
+        }
+        (span[0] < span[1]).then_some(span)
+    }
+}
+
 type Contact<'a> = (f64, &'a str, Part, &'a str);
 
 // Terrain first, then site IDs in plan order. Equal contacts within

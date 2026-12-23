@@ -52,7 +52,7 @@ impl Survey {
         person.map_or("Carrier".into(), |id| self.carrier_called(id))
     }
 
-    fn carrier_called(&self, id: &PersonId) -> String {
+    pub(super) fn carrier_called(&self, id: &PersonId) -> String {
         let seat = (self.live.cache.delivery()).and_then(|t| Some((t, t.seat(id)?)));
         let Some((t, seat)) = seat else {
             return self.person_name(id);
@@ -450,6 +450,10 @@ impl Survey {
                     ui.end_row();
                 }
             });
+        let sight = self.sight_button(ui, crate::regions::Viewer::Person(person.clone()));
+        if let Some(control) = sight {
+            self.control(control);
+        }
         let following = self.navigation.leading();
         let off = (self.live.cache.delivery())
             .and_then(|t| t.resident(id).ok())

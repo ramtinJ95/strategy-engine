@@ -20,6 +20,7 @@ use crate::{
     kit::parts::PartId,
     spatial::{Frame, Rect},
 };
+pub(crate) use finish::Veil;
 pub(crate) use foundation::Foundation;
 pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
@@ -197,6 +198,27 @@ pub(crate) struct Placement {
     /// Paints for the recipe's placed and wall slots.
     pub slots: [Paint; 2],
     pub pieces: Range<usize>,
+}
+
+pub(crate) fn in_units(units: [Vec3; 3], v: Vec3) -> Vec3 {
+    units[0] * v.x + units[1] * v.y + units[2] * v.z
+}
+
+/// A placement's centre, unit axes and half size.
+pub(crate) type PartFrame = (Vec3, [Vec3; 3], Vec3);
+
+/// A spot of a part in the world, and what sets it apart from the like of it
+/// on other parts, in 0..1.
+pub(crate) fn socket(
+    (center, units, half): PartFrame,
+    c: crate::kit::parts::Corner,
+) -> (Vec3, f32) {
+    let at = center + in_units(units, c.anchor * half + c.offset);
+    // Any even spread over the lamps of a street will do.
+    (
+        at,
+        (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.),
+    )
 }
 
 impl Rotor {
@@ -527,6 +549,30 @@ impl Model {
                 .flat_map(|t| t.foliage());
             (part, pieces.iter().copied().chain(wood).chain(leaves))
         })
+    }
+
+    /// The same shapes as [`Model::parts`], grouped by what they do to sight.
+    /// Those it thins in come as closed bodies: a block alone, a layer of a
+    /// crown together.
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = (Part, Veil, Vec<Shape>)> {
+        let crowns = self.form.iter().flat_map(|t| t.crown_layers());
+        let crowns = crowns.map(|(shapes, code)| (Part::Foliage, finish::veil(code), shapes));
+        let rest = self.parts().filter(|(part, _)| {
+            // Drawn from the tree's own form above.
+            self.form.is_none() || *part != Part::Foliage
+        });
+        let rest = rest.flat_map(|(part, pieces)| {
+            let mut bodies: Vec<(Part, Veil, Vec<Shape>)> = Vec::new();
+            for (shape, paint) in pieces {
+                let veil = finish::veil(paint[3]);
+                match bodies.last_mut() {
+                    Some((_, of, body)) if *of == veil && veil == Veil::Solid => body.push(shape),
+                    _ => bodies.push((part, veil, vec![shape])),
+                }
+            }
+            bodies
+        });
+        rest.chain(crowns)
     }
 
     /// The extent of every piece that reaches out of the plan `skin`, in

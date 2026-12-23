@@ -750,6 +750,39 @@ pub(crate) struct Snapshot {
     pub wind: Wind,
 }
 
+/// What of an instant lengthens or shortens sight. The air's own numbers are
+/// the renderer's, so what is lost in mist on the picture is lost here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Seeing {
+    /// Of the sky and the sun or moon together, on open ground.
+    pub light: f64,
+    /// Extinction per metre, and that of the mist at the lowest ground.
+    haze: f64,
+    mist: f64,
+    /// The level the mist lies on.
+    pub lowest: f64,
+    pub lamps: Lamps,
+}
+
+impl Seeing {
+    /// Optical depth of the air between two points.
+    pub fn depth(&self, a: glam::DVec3, b: glam::DVec3) -> f64 {
+        // Mist thins evenly to nothing at twice its scale height, which holds
+        // as much as the renderer's exponential and needs no `exp`.
+        let end = 2. * f64::from(Air::VALLEY.mist_height);
+        let under = |y: f64| {
+            let h = (y - self.lowest).min(end);
+            h - h.max(0.) * h.max(0.) / (2. * end)
+        };
+        let share = if (b.y - a.y).abs() < 1e-3 {
+            (1. - (a.y - self.lowest).max(0.) / end).max(0.)
+        } else {
+            (under(b.y) - under(a.y)) / (b.y - a.y)
+        };
+        a.distance(b) * (self.haze + self.mist * share)
+    }
+}
+
 /// What the weather does now, each from 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Sky {
@@ -1129,6 +1162,21 @@ impl Environment {
                 lean: Vec2::from_array(lean.map(|v| f32::from(v) / 1000.)),
             },
             wind,
+        }
+    }
+
+    /// What sight takes from this instant, in whole hundredths as the dials
+    /// show them. `lowest` is the level its mist lies on.
+    pub(crate) fn seeing(self, lowest: f64) -> Seeing {
+        let now = self.sample();
+        let share = |of: f32, full: f32| f64::from((of / full * 100.).round()) / 100.;
+        let light = luminance(now.light.ambient) + luminance(now.light.direct);
+        Seeing {
+            light: share(light, 1.),
+            haze: share(now.air.haze, Air::VALLEY.haze) * f64::from(Air::VALLEY.haze),
+            mist: share(now.air.mist, Air::VALLEY.mist) * f64::from(Air::VALLEY.mist),
+            lowest,
+            lamps: now.lamps,
         }
     }
 

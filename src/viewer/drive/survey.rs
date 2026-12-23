@@ -1642,6 +1642,44 @@ fn live_open_ground_is_crossed_round_walls_and_through_what_opens() {
 }
 
 #[test]
+#[ignore = "what a carrier and a tower see, laid on the valley; requires a wgpu adapter"]
+fn live_sight_follows_a_walk_a_breach_the_night_and_a_load() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut views, mut points, mut undo) = (Vec::new(), Vec::new(), false);
+    for line in include_str!("../../../tests/traces/live-sight.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        // The drawer's None took the view off before the load.
+        assert!(!line.contains(r#""load""#) || f.view.sight.is_none());
+        if let Some(sees) = &f.view.sees {
+            points.push(sees["point"]["look"].as_str().unwrap().to_owned());
+        } else if f.view.png_base64.is_some() {
+            let view = serde_json::to_value(&f.view.sight).unwrap();
+            views.push(["seen_m2", "dark_m2"].map(|k| view[k].as_u64().unwrap_or(0)));
+            undo = f.view.labels.iter().any(|l| l.0.starts_with("Undo"));
+        }
+    }
+    // Past the gate, from the tower near and far, and through the breach until
+    // it is mended.
+    let looks = [
+        "hidden", "seen", "seen", "far", "hidden", "seen", "hidden", "hidden",
+    ];
+    assert_eq!(points, looks);
+    assert_eq!(views.len(), 15);
+    let seen = |shot: usize| views[shot - 1][0];
+    let [street, gate, night, storm, rain, tower] = [2, 3, 4, 5, 6, 9].map(seen);
+    assert!(seen(1) == 0 && gate > 3 * street && tower > gate);
+    assert!(night < gate / 2 && storm < night && rain < gate);
+    assert!(views[3][1] > 1000 && views[6][1] == 0);
+    // Nothing the camera does, and nothing undone or loaded, leaves a trace.
+    assert_eq!(views[7], views[6]);
+    assert!(seen(11) > seen(10) + 50);
+    assert!([12, 13, 14].map(seen) == [seen(10); 3]);
+    // A tower taken down takes its view along, and its notice keeps the undo.
+    assert!(seen(15) == 0 && undo);
+}
+
+#[test]
 #[ignore = "one person through jobs, a save and a load; requires a wgpu adapter"]
 fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

@@ -23,7 +23,7 @@ mod forecast;
 mod ground;
 pub use forecast::Forecast;
 pub(super) use forecast::live::{Broken, RoadChange, SiteChange, Undo, Update, prepare};
-pub(super) use forecast::{Request, probe_props};
+pub(super) use forecast::{Request, probe_props, stands::tile};
 #[cfg(test)]
 mod tests;
 
@@ -385,6 +385,23 @@ impl Simulation {
             self.pages.back().unwrap()
         };
         Ok(page)
+    }
+
+    /// Where a wall's tower stands, and its plan. None if it does not.
+    pub(super) fn tower(
+        &mut self,
+        store: &Store,
+        id: &str,
+        revision: i64,
+    ) -> std::result::Result<Option<(DVec2, DVec2)>, String> {
+        let owner = store.site_owner(id).map_err(|e| e.to_string())?;
+        let Some(key) = owner else { return Ok(None) };
+        let page = self.page(store, key, revision);
+        let page = page.map_err(|e| e.to_string())?;
+        let site = page.sites.iter().find(|(name, _)| name == id);
+        let tower = site
+            .filter(|(_, s)| (s.barrier.as_ref()).is_some_and(|b| b.piece == crate::Piece::Tower));
+        Ok(tower.map(|(_, s)| (s.center, s.size)))
     }
 
     /// Whether the site `id` carries a wheel built to run on a race that

@@ -83,6 +83,11 @@ pub enum Control {
     /// Lay one land field on the ground as a colour ramp, or none with
     /// null. Presentation only, so it is allowed while an edit is held.
     Heatmap { field: Option<String> },
+    /// Lay on the ground what a person or a tower's lookout sees, and keep
+    /// it on them, or take it off with null. Presentation only.
+    Sight {
+        viewer: Option<crate::regions::Viewer>,
+    },
     /// Lay a wall line under the next free wall id: end, tower centre, end,
     /// with cardinal arms of 4–82 m and gates at whole-metre openings.
     LayWall {
@@ -330,6 +335,9 @@ pub(super) trait Stage {
     fn land(&self) -> super::heatmap::Land<'_>;
     fn heatmap(&self) -> Option<&str>;
     fn set_heatmap(&mut self, field: Option<String>);
+    fn set_sight(&mut self, _viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
+        Err("sight requires the live valley".into())
+    }
 }
 
 /// The single handler. A refusal leaves the stage unchanged.
@@ -341,6 +349,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             control,
             Control::Effect { .. }
                 | Control::Heatmap { .. }
+                | Control::Sight { .. }
                 | Control::Drawer { .. }
                 | Control::Interface { .. }
                 | Control::Home {}
@@ -399,6 +408,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             }
             stage.set_heatmap(field);
         }
+        Control::Sight { viewer } => stage.set_sight(viewer)?,
         Control::LayWall {
             points,
             openings,

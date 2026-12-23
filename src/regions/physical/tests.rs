@@ -4,7 +4,8 @@ mod walk;
 use super::*;
 use crate::{
     Command, Recipe, Session, World,
-    regions::{Action, Change, Reply, Stream},
+    regions::{Action, Change, Reply, Stream, sight::Viewer},
+    sight::Look,
 };
 use serde_json::json;
 use std::{
@@ -2267,4 +2268,60 @@ fn the_river_is_heard_less_from_afar_and_more_where_it_runs_faster() {
             assert!((2.0..12.).contains(&(full - low)), "{seed}: {low} {full}");
         }
     }
+}
+
+/// How someone standing at `from` sees a body at `to`, by the clock and the
+/// weather as they are.
+fn look(s: &mut Stream, from: [f64; 2], to: [f64; 2]) -> (Look, Option<String>) {
+    let anyone = Viewer::Tower("watch".into());
+    let mut question = (s.cache)
+        .sight_question(&anyone, Some((to.into(), None)))
+        .unwrap()
+        .unwrap();
+    question.viewer = Viewer::Person("plot1.1".parse().unwrap());
+    question.feet = Some(from.into());
+    let answer = s.cache.ask_sight(question).unwrap().recv().unwrap();
+    let point = answer.unwrap().unwrap().point.unwrap();
+    (point.look, point.behind.map(|b| b.id))
+}
+
+#[test]
+fn a_palisade_hides_the_ground_behind_it_until_it_is_breached() {
+    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line| {
+        s.execute(serde_json::from_value(line).unwrap()).unwrap();
+    };
+    let hidden = (Look::Hidden, Some("watch2-b3".to_string()));
+    // Along the seam at z = 0, and past the slits between the stakes.
+    for z in [-0.5, 0., 0.5] {
+        assert_eq!(look(&mut s, [112., 0.], [125., z]), hidden);
+    }
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    );
+    assert_eq!(look(&mut s, [112., 0.], [125., 0.]).0, Look::Seen);
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert_eq!(look(&mut s, [112., 0.], [125., 0.]), hidden);
+}
+
+#[test]
+fn a_bridge_is_seen_at_night_by_its_lamps() {
+    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let mut at = |minute, lamps| {
+        for line in [
+            json!({"op":"set_time","minute":minute}),
+            json!({"op":"hold","quantity":"cloud","value":60}),
+            json!({"op":"hold","quantity":"lamps","value":lamps}),
+        ] {
+            s.execute(serde_json::from_value(line).unwrap()).unwrap();
+        }
+        look(&mut s, [136., -12.], [133., -48.]).0
+    };
+    let noon = at(720, json!(0));
+    assert_eq!(noon, Look::Seen);
+    assert_eq!(at(1320, json!(0)), Look::Dark);
+    assert_eq!(at(1320, json!(null)), Look::Seen);
 }
