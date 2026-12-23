@@ -247,7 +247,7 @@ impl<'a> Reads<'a> for &mut Map<'a> {
             .collect())
     }
     fn between(
-        &self,
+        &mut self,
         from: &str,
         to: &str,
         width: f64,

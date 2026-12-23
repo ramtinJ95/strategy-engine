@@ -200,7 +200,7 @@ fn placed(
 
 /// Everything a prop must keep clear of besides its own building: the
 /// ground that is painted, built or driven on.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Clearance<'a> {
     /// Centre lines and the half-width each keeps clear.
     pub ribbons: Vec<(Cow<'a, [DVec2]>, f64)>,
@@ -215,6 +215,20 @@ pub(crate) struct Clearance<'a> {
 }
 
 impl<'a> Clearance<'a> {
+    /// The same clearance of a layout, before any region adds its sites, to
+    /// keep beyond it.
+    pub(crate) fn kept(&self) -> Clearance<'static> {
+        debug_assert!(self.sites.is_empty());
+        let ribbons = self.ribbons.iter();
+        Clearance {
+            ribbons: (ribbons.map(|(line, r)| (Cow::Owned(line.to_vec()), *r))).collect(),
+            reserved: self.reserved.clone(),
+            sites: Vec::new(),
+            junctions: self.junctions.clone(),
+            lamps: self.lamps.clone(),
+        }
+    }
+
     /// A road's painted ribbon. Where its kind takes a vehicle, also that
     /// vehicle's width along every segment, run on straight past both of
     /// its ends by the vehicle's ground reach: a trip may join the road at

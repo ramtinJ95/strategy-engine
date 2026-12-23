@@ -73,6 +73,9 @@ impl Played {
     }
 }
 
+/// What a player reads when a delivery cannot be played again as it was.
+const OLDER: &str = "This save's delivery is from an older version of the game";
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Delivery {
@@ -397,7 +400,7 @@ impl Cache {
                 return e;
             }
             // It ordered carriers by number, and those are nobody now.
-            "This save's delivery is from an older version of the game".into()
+            OLDER.into()
         })?;
         if let Some(name) = sections.keys().next() {
             return Err(format!(
@@ -430,6 +433,10 @@ impl Cache {
                 let part = (outcome.iter().chain(&now))
                     .find(|(name, _)| outcome.get(*name) != now.get(*name))
                     .map_or("outcome", |(name, _)| name);
+                // Its orders are read, but people or goods move otherwise now.
+                if part.starts_with("delivery") {
+                    return Err(OLDER.into());
+                }
                 return Err(format!(
                     "This save plays out differently in this version of the game: its {part}"
                 ));

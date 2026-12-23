@@ -643,7 +643,6 @@ fn carrier_refusal(reason: &str) -> Option<String> {
             "is on the way there · Send them elsewhere first",
         ),
         (" stands there", "waits there · Send them on first"),
-        (" would have no way", "needs this way"),
         (
             " is still on the old route there",
             "is still on the way through · Try again soon",
