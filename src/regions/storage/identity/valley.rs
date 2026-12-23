@@ -58,7 +58,10 @@ fn load(
     if recipe_id(header.recipe)? != recipe_id(recipe)? {
         return Err("wrong river recipe".into());
     }
-    let cache = Cache::from_store(store, header, renderer)?;
+    let mut cache = Cache::from_store(store, header, renderer.is_some())?;
+    if let Some(renderer) = renderer {
+        cache.lay_base(renderer)?;
+    }
     cache.worker.navigation()?;
     Ok(cache)
 }
@@ -164,6 +167,7 @@ fn package(
 
 pub(crate) fn open(
     root: Option<PathBuf>,
+    saves: Option<PathBuf>,
     recipe: Recipe,
     renderer: &crate::render::Renderer,
 ) -> std::result::Result<(Cache, Lease), String> {
@@ -175,8 +179,9 @@ pub(crate) fn open(
     let root = root
         .as_deref()
         .unwrap_or_else(|| &temporary.as_ref().unwrap().0);
-    let (cache, reader) = package(root, recipe, env!("VALLEY_BUILD"), Some(renderer))
+    let (mut cache, reader) = package(root, recipe, env!("VALLEY_BUILD"), Some(renderer))
         .map_err(|e| format!("River cache {}: {e}", root.display()))?;
+    cache.saves = Some(saves.unwrap_or_else(|| root.join("saves")));
     Ok((
         cache,
         Lease {
