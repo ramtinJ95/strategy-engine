@@ -1260,8 +1260,18 @@ viewer: **Scenario**, **Crew script…**. As a command:
 with `{"source":"…"}` for any other text or `"built_in"` for the engine's own
 rule. A `--regions --navigation` session takes `apply_script` with the same
 `script`. The reply's `script.running` holds the exact text applied, its
-identity and the tick it took over at. Saves refuse while a script runs, or
-after one ran in the delivery: they have no place for it yet.
+identity and the tick it took over at.
+
+Before it is applied, a script is asked once for every crew on the jobs on
+offer, so `return 0` or `return 5` is refused there. One that fails later, at
+a decision of the delivery, hands that same decision to the last rule that
+decided, and play goes on. The viewer says so once, the panel keeps the reason
+until the next Apply, and `script.failed` holds the name, tick, crew and
+reason.
+
+Saves refuse while a script is applied, and once one has loaded a crew in the
+delivery: they have no place for it yet. A script that never loaded a crew
+leaves the delivery as it was, so it can be saved on the built-in rule.
 
 ## Apply a local dispatch draft
 
