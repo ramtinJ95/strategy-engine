@@ -36,7 +36,8 @@ struct Record {
     own: f32,
     /// The side it shines to, or zero for all around.
     out: [f32; 3],
-    pad: f32,
+    /// Not zero where the room that holds it is broken.
+    holed: f32,
     /// Middle and half size of the room that holds it, or zero.
     room: [f32; 4],
     /// The direction of the room's first side.
@@ -154,7 +155,7 @@ impl Lamplight {
                 light: (light.color() * light.strength * *level).to_array(),
                 own: *level,
                 out: lit.out.to_array(),
-                pad: 0.,
+                holed: f32::from(u8::from(lit.holed)),
                 room: [x - origin.x, z - origin.z, half[0], half[1]],
                 along,
                 pad2: [0.; 2],
@@ -227,6 +228,7 @@ fn a_view_draws_its_nearest_burning_lamps_within_the_budget() {
             out: Vec3::ZERO,
             lead: (i % 7) as f32 / 7.,
             room: None,
+            holed: false,
             light,
         })
         .collect();
@@ -262,7 +264,7 @@ fn a_view_draws_its_nearest_burning_lamps_within_the_budget() {
             light: [*level; 3],
             own: *level,
             out: out.to_array(),
-            pad: 0.,
+            holed: 0.,
             room: [0.; 4],
             along: [0.; 2],
             pad2: [0.; 2],

@@ -99,7 +99,8 @@ impl Store {
 /// already migrated to it: of the whole way of every carrier that keeps an
 /// old route, and of whoever is there while its damage changes. An open gate
 /// admits the road they are on, and damage stops them only where something
-/// still stands or lies.
+/// still stands or lies. What falls in a building stays on its plot and off
+/// the way to its door.
 pub(super) fn keeps_clear(
     prepared: Option<&Prepared>,
     site: &crate::Site,
@@ -112,7 +113,9 @@ pub(super) fn keeps_clear(
     else {
         return Ok(());
     };
+    let damaged = was.map_or(&[][..], |was| &was.broken) != site.broken;
     let blocked = match site.wreckage() {
+        None if damaged && !site.defence() => Vec::new(),
         Some(left) => left.into_iter().map(Into::into).collect(),
         None if site.gate() && !site.gate_closed() => Vec::new(),
         None => vec![site.padded(0.)],
@@ -120,7 +123,7 @@ pub(super) fn keeps_clear(
     for area in blocked {
         t.check_retained_paths(area)?;
     }
-    if was.map_or(&[][..], |was| &was.broken) != site.broken {
+    if damaged {
         t.check_fall(site.parcel(0.).bounds())?;
     }
     Ok(())
@@ -257,7 +260,8 @@ pub(super) fn publish(
         broken,
         ..
     } = planned;
-    let undo = Undo::plots(id, before, previous, dirty.clone(), stage.revision);
+    let mut undo = Undo::plots(id, before, previous, dirty.clone(), stage.revision);
+    undo.damage = broken.is_some();
     Ok((
         Update::Plots {
             navigation,

@@ -952,6 +952,12 @@ fn prepare_layout(
                     .1
                     .plan
                     .clone();
+                // Its parts are named by the side its door is on.
+                if !plan.broken.is_empty()
+                    && matches!(action, Action::MoveSite { .. } | Action::RefitSite(_))
+                {
+                    return Err(crate::regions::built_anew(id));
+                }
                 if let Action::MoveSite {
                     center, door, turn, ..
                 } = &action

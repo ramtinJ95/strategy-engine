@@ -2,7 +2,7 @@
 mod yard;
 use super::{
     Model, Paint, STONE, Site, TIMBER, finish,
-    house::{RoofFrame, bays, clear},
+    house::{ROOFS, RoofFrame, bays, clear, on_side},
 };
 use glam::Vec3;
 use std::f32::consts::PI;
@@ -253,7 +253,8 @@ impl Model {
         });
     }
 
-    pub(super) fn mill_roof(&mut self, frame: &RoofFrame, tile: Paint) {
+    /// What the mill adds to its roof, each part named by what it stands on.
+    pub(super) fn mill_roof(&mut self, frame: &RoofFrame, door: Vec3, tile: Paint) {
         let RoofFrame {
             axis,
             eaves,
@@ -270,8 +271,11 @@ impl Model {
         let run = depth * 0.5;
         let half = width * 0.5;
         // Tiled coping and exposed rake beams, including both end trusses.
-        self.block(peak, size(width + 2. * lip + 0.1, 0.18, 0.27), tile);
+        self.span("ridge", |m| {
+            m.block(peak, size(width + 2. * lip + 0.1, 0.18, 0.27), tile);
+        });
         for sign in [-1., 1.] {
+            let start = self.pieces.len();
             let n = axis * sign;
             let base = eaves + n * half;
             self.block(base - UP * 0.08, size(0.19, 0.18, depth), OAK);
@@ -311,8 +315,10 @@ impl Model {
                     + UP * (0.09 - (rise - 0.09) * lip / run);
                 self.brace(top, toe, n, 0.165, OAK);
             }
+            self.mark(on_side(ROOFS, door, n), start);
         }
         // Stepped flue over the shared hearth.
+        let start = self.pieces.len();
         let flue = eaves - front * (run - 0.55);
         self.block(flue + UP * (rise * 0.5), size(0.68, rise, 0.66), STONE);
         self.block(flue + UP * (rise - 0.16), size(0.82, 0.16, 0.8), ASHLAR);
@@ -323,14 +329,33 @@ impl Model {
         );
         self.block(flue + UP * (rise + 0.38), size(0.65, 0.12, 0.65), TIMBER);
         self.block(flue + UP * (rise + 0.45), size(0.4, 0.04, 0.4), IRON);
+        self.mark("chimney", start);
 
-        // A projecting hoist loft straddles the front slope. Its walls
-        // start at the plate; the intact main roof seals the room below.
+        // A projecting hoist loft straddles the front slope. Its cheeks
+        // start at the tiles, so that nothing of it hangs into the room.
+        let start = self.pieces.len();
         let face = eaves + front * (run + lip);
         let h = rise * 0.78;
         let reach = run + lip;
-        let mid = face - front * (reach * 0.5);
-        self.block(mid + UP * (h * 0.5), size(1.74, h, reach), plaster);
+        self.block(
+            face - front * 0.04 + UP * (h * 0.5),
+            size(1.74, h, 0.08),
+            plaster,
+        );
+        // Where the slope, a little under its tiles, rises to the plate.
+        let slope = |y: f32| front * (run * (1. - y / rise));
+        for sign in [-1., 1.] {
+            let cheek = eaves + axis * (sign * 0.87);
+            let toe = -rise * lip / run - 0.05;
+            self.triangle(
+                [
+                    cheek + slope(h + 0.05) + UP * h,
+                    cheek + front * reach + UP * h,
+                    cheek + front * reach + UP * toe,
+                ],
+                plaster,
+            );
+        }
         self.block(face, size(2.04, 0.23, 0.39), TIMBER);
         self.block(
             face + UP * (h * 0.5),
@@ -388,5 +413,6 @@ impl Model {
         self.block(tackle, size(0.11, 0.33, 0.12), IRON);
         self.block(tackle - UP * 0.68, size(0.045, 1.14, 0.045), END);
         self.block(tackle - UP * 1.25, size(0.15, 0.22, 0.1), IRON);
+        self.mark("loft", start);
     }
 }

@@ -30,7 +30,7 @@ const BED: f32 = 0.09;
 /// and rise.
 pub(super) struct WingFrame {
     center: Vec3,
-    out: Vec3,
+    pub(super) out: Vec3,
     along: Vec3,
     width: f32,
     depth: f32,
@@ -328,7 +328,7 @@ impl Model {
         tile: Paint,
     ) {
         if f.plan != Plan::Round {
-            return self.roof(&f.roof(plaster), kit, None, tile);
+            return self.roof(&f.roof(plaster), kit, None, tile, None);
         }
         let (radius, _, center) = f.round();
         let timber = kit.frame.paint();
@@ -369,7 +369,7 @@ pub(crate) fn wing_clears(site: &Site, kit: &BuildingKit) -> bool {
     let (front, _) = body.jamb();
     let roof = |frame: &RoofFrame, landmark| {
         let mut m = Model::default();
-        m.roof(frame, kit, landmark, TIMBER);
+        m.roof(frame, kit, landmark, TIMBER, None);
         m
     };
     let over = roof(

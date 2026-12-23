@@ -47,7 +47,8 @@ struct Lamp {
     own: f32,
     // The side it shines to, or zero for all around.
     out: vec3f,
-    pad: f32,
+    // Not zero where the room that holds it is broken.
+    holed: f32,
     // The middle and half size of the room that holds it, and the direction
     // of its first side. No size, no room.
     room: vec4f,
@@ -911,10 +912,13 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
             sum.own = max(sum.own, lamp.light / strongest * lamp.own * smoothstep(1., 0.6, d2));
         }
         // The walls round a room keep its light in, however it is turned.
+        // Out of a broken one it shines past what still stands.
+        var within = false;
         if lamp.room.z > 0. {
             let q = p.xz - lamp.room.xy;
             let inside = abs(vec2f(dot(q, lamp.along), dot(q, vec2f(-lamp.along.y, lamp.along.x))));
-            if any(inside > lamp.room.zw) {
+            within = all(inside <= lamp.room.zw);
+            if !within && lamp.holed == 0. {
                 continue;
             }
         }
@@ -950,7 +954,7 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
             continue;
         }
         var open = 1.;
-        if lamp.room.z == 0. {
+        if !within {
             open = lamp_shadow(from_face, lamp.at);
         }
         sum.lit += lamp.light * (seen * open);

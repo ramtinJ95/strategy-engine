@@ -15,6 +15,7 @@
 //! Commons (a well) stand on open ground at street junctions, one per
 //! junction, by a second rule that reads only the streets, the sites
 //! and the water of the region holding the junction. See [`commons`].
+use crate::geometry::Model;
 use crate::kit::dressing::{DRESSING, Prop};
 use crate::kit::parts::PartId;
 use crate::kit::vehicles::VEHICLES;
@@ -35,6 +36,8 @@ const MARGIN: f64 = 0.05;
 /// How far a group shifts along the wall between tries.
 const STEP: f64 = 0.25;
 const SLOT: u32 = 0x5941_5244;
+/// Rubble that comes to lie on a prop this high up buries it.
+const BURIED: f32 = 0.3;
 /// Flat ground paint (worn aprons, flagstones) lies below this lift.
 const LIFT: f64 = 0.03;
 /// An outward leaf is at most 1.6 * 0.68 m wide, hinged at one jamb, so at
@@ -217,7 +220,14 @@ fn low_parts(site: &PlacedSite, floor: f32) -> Vec<(Bounds, f64)> {
             .values()
             .map(|i| f64::from(i.size[1]))
             .fold(0., f64::max);
-    (site.model)
+    // A yard is laid out once, for the whole building: what breaks later
+    // moves nothing beside it.
+    let model = if site.broken.is_empty() {
+        site.model.clone()
+    } else {
+        Model::build("", &site.mended(), floor as f32, 0.).into()
+    };
+    model
         .outside(site.parcel(GAP), &[crate::Part::Door])
         .filter(|[lo, hi]| lo.y < top && hi.y > floor + LIFT)
         .map(|[lo, hi]| {
@@ -227,6 +237,18 @@ fn low_parts(site: &PlacedSite, floor: f32) -> Vec<(Bounds, f64)> {
             };
             (plan, lo.y - floor)
         })
+        .collect()
+}
+
+/// Where a broken building's rubble lies high enough to bury a prop.
+fn heaps(site: &PlacedSite, floor: f32) -> Vec<DVec2> {
+    let model = &site.model;
+    let heaps = (model.sections.iter()).filter(|s| s.part == crate::Part::Rubble);
+    heaps
+        .flat_map(|s| &model.pieces[s.range.clone()])
+        .map(|&(shape, _)| Model::extent(std::iter::once(shape)))
+        .filter(|[_, hi]| hi.y > f64::from(floor + BURIED))
+        .map(|[lo, hi]| (lo.xz() + hi.xz()) * 0.5)
         .collect()
 }
 
@@ -251,6 +273,7 @@ pub(crate) fn yard(
     let band = site.setback().local;
     let own = site.padded(0.).local;
     let parts = low_parts(site, floor);
+    let heaps = heaps(site, floor);
     // Clockwise from the door: front, the two flanks, then the back.
     let mut sides = [Side::North, Side::East, Side::South, Side::West];
     while sides[0] != door {
@@ -313,6 +336,11 @@ pub(crate) fn yard(
                 Vec3::new(v.x as f32, 0., v.y as f32)
             });
             for (item, (centre, rect)) in items.iter().zip(rects) {
+                taken.push(rect);
+                let lies = Rect { frame, local: rect };
+                if heaps.iter().any(|at| lies.contains(*at)) {
+                    continue;
+                }
                 let centre = frame.world(centre);
                 let half = Vec3::from(item.size) * 0.5;
                 out.push(Placed {
@@ -322,7 +350,6 @@ pub(crate) fn yard(
                     half,
                     placed: item.placed,
                 });
-                taken.push(rect);
             }
             break;
         }
@@ -468,16 +495,17 @@ fn floor(world: &crate::World, site: &PlacedSite) -> Option<f32> {
 }
 
 /// What one building's yard reads besides the plots and ribbons around
-/// it: its archetype, its seed and the low parts it builds outside its
-/// walls. A cache keyed on this and the plots re-dresses exactly when
+/// it: its archetype, its seed, the low parts it builds outside its walls
+/// and what of it broke. A cache keyed on this and the plots re-dresses exactly when
 /// the yard could move, and not on a tree edit or a repaint.
-pub(crate) type YardKey = (Archetype, u32, Vec<(Bounds, f64)>);
+pub(crate) type YardKey = (Archetype, u32, Vec<(Bounds, f64)>, Vec<String>);
 
 pub(crate) fn yard_key(world: &crate::World, id: &str, site: &PlacedSite) -> Option<YardKey> {
     site.door?;
     let floor = floor(world, site)?;
     let archetype = site.role();
-    Some((archetype, seed(id, site), low_parts(site, floor)))
+    let parts = low_parts(site, floor);
+    Some((archetype, seed(id, site), parts, site.broken.clone()))
 }
 
 /// A yard's seed: the asset's, or one from its ID for an unseeded site.

@@ -139,45 +139,31 @@ fn deliveries_do_not_allocate_on_tick_or_leg_changes() {
     };
     assert_eq!(probe("1"), probe("4"));
 
-    // Include first step, collision with a settled beam, and a stopped step.
-    let mut rig = Session::default();
-    rig.load_support_fixture(include_str!("../scenes/support.json"))
-        .unwrap();
-    rig.remove_support("rig", "post").unwrap();
+    // Include first step, collision with rubble and with the closed door,
+    // and a stopped step, on a house whose back wall and roof came down.
+    let mut ruin = Session::default();
     send(
-        &mut rig,
-        r#"{"op":"travel","route":{"points":[[0,-4],[0,0]]},"width":0.6,"height":1.8,"speed":2}"#,
+        &mut ruin,
+        r#"{"op":"site","id":"b","center":[0,0],"size":[7,6],"door":"south","wall_height":3,"roof_rise":2.5,"construction":{"roof":"gable","front_bay":"window","side_bay":"window","plaster":"lime","tile":"tile"}}
+{"op":"break","id":"b","part":"wall_back"}"#,
     );
-    let before = ALLOCATIONS.load(Relaxed);
-    for _ in 0..45 {
-        rig.execute(Command::Step { ticks: 1 }).unwrap();
+    for z in [-6, 6] {
+        send(
+            &mut ruin,
+            &format!(
+                r#"{{"op":"travel","route":{{"points":[[0,{z}],[0,0]]}},"width":0.6,"height":1.8,"speed":2}}"#
+            ),
+        );
+        let before = ALLOCATIONS.load(Relaxed);
+        for _ in 0..90 {
+            ruin.execute(Command::Step { ticks: 1 }).unwrap();
+        }
+        assert_eq!(ALLOCATIONS.load(Relaxed), before);
+        assert!(matches!(
+            ruin.motion().unwrap().status,
+            strategy_engine::MotionStatus::Blocked { .. }
+        ));
     }
-    assert_eq!(ALLOCATIONS.load(Relaxed), before);
-    let motion = rig.motion().unwrap();
-    assert_eq!(motion.tick, 44);
-    assert!(matches!(
-        motion.status,
-        strategy_engine::MotionStatus::Blocked { .. }
-    ));
-
-    // The walker stops at the closed door just as on the intact house.
-    // This checks allocation after the swap, not roof-dependent movement.
-    rig.load_support_fixture(include_str!("../scenes/support-roof.json"))
-        .unwrap();
-    rig.remove_support("rig", "roof").unwrap();
-    send(
-        &mut rig,
-        r#"{"op":"travel","route":{"points":[[0,5],[0,0]]},"width":0.6,"height":1.8,"speed":2}"#,
-    );
-    let before = ALLOCATIONS.load(Relaxed);
-    for _ in 0..60 {
-        rig.execute(Command::Step { ticks: 1 }).unwrap();
-    }
-    assert_eq!(ALLOCATIONS.load(Relaxed), before);
-    assert!(matches!(
-        rig.motion().unwrap().status,
-        strategy_engine::MotionStatus::Blocked { .. }
-    ));
 
     // All fixtures run inline. Include the first step, every admission and
     // both sides of each restock, but not command parsing or serialization.

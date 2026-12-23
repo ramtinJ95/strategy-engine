@@ -158,8 +158,16 @@ impl Survey {
                 .is_some_and(|t| t.site_in_use(id))
     }
 
+    /// Whether every part of a building stands, so it can be built anew.
+    fn whole(&self, id: &str) -> bool {
+        (self.live.cache.loaded_site(id)).is_none_or(|site| site.broken.is_empty())
+    }
+
     fn begin_move(&mut self, id: String, offset: glam::DVec2) {
-        if self.can_move(&id) {
+        if self.can_move(&id) && !self.whole(&id) {
+            self.live.clear_feedback();
+            self.live.error = Some(crate::regions::built_anew(&id));
+        } else if self.can_move(&id) {
             self.live.clear_feedback();
             self.live.roads.tool = Some(SiteTool::Move {
                 id,
@@ -395,6 +403,7 @@ impl Survey {
         let role = self.live.role(id);
         let mut action = None;
         let mut control = None;
+        let mut falling = None;
         let mut moving = false;
         let mut cancel = false;
         let mut rotate = None;
@@ -402,6 +411,10 @@ impl Survey {
         if self.entrances.iter().any(|name| name == id) {
             let enabled = self.can_move(id);
             let connected = !site.disconnected;
+            let whole = self.whole(id);
+            if let Some(state) = super::barriers::state(site) {
+                ui.colored_label(GOLD, state);
+            }
             ui.colored_label(
                 if connected { MUTED } else { GOLD },
                 match self.live.roads.reaches.get(id) {
@@ -429,14 +442,14 @@ impl Survey {
                 ui.horizontal_wrapped(|ui| {
                     moving = ui
                         .add_enabled(
-                            enabled,
+                            enabled && whole,
                             egui::Button::new(MOVE.label("Move"))
                                 .fill(egui::Color32::from_rgb(32, 99, 90)),
                         )
                         .on_hover_text(format!("Press {} or drag this building", MOVE.name()))
                         .clicked();
                     if ui
-                        .add_enabled(enabled, egui::Button::new("Refit"))
+                        .add_enabled(enabled && whole, egui::Button::new("Refit"))
                         .on_hover_text(format!(
                             "Door side, angle or size · {} rotates the door",
                             ROTATE.name()
@@ -477,6 +490,7 @@ impl Survey {
                             },
                         });
                     }
+                    (control, falling) = super::barriers::break_menu(ui, id, site);
                 });
                 if let Some(reason) = reason {
                     ui.colored_label(
@@ -552,13 +566,14 @@ impl Survey {
             ui.collapsing("Details", |ui| {
                 controls::details(ui, self, id, site);
                 ui.horizontal(|ui| {
-                    control = controls::roof_button(ui, self, id);
+                    control = controls::roof_button(ui, self, id).or(control.take());
                     if ui.button("Focus").clicked() {
                         control = Some(Control::Focus { id: id.into() });
                     }
                 });
             });
         }
+        self.aim_break(ui, falling);
         if cancel {
             self.cancel_site();
         } else if let Some(rotate) = rotate {
@@ -802,7 +817,9 @@ impl Survey {
                     .is_some_and(|id| self.is_barrier(id) || self.exhibit(id).is_some())
                 {
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                } else if self.hovered.as_ref().is_some_and(|id| self.can_move(id)) {
+                } else if (self.hovered.as_ref())
+                    .is_some_and(|id| self.can_move(id) && self.whole(id))
+                {
                     response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
                 }
                 return;
@@ -819,6 +836,10 @@ impl Survey {
             };
             let offset = site.center - glam::dvec2(grab.x, grab.z);
             self.begin_move(id, offset);
+        }
+        // A start that was refused leaves nothing in hand to aim.
+        if self.live.roads.tool.is_none() {
+            return;
         }
         let pos = response
             .hover_pos()
@@ -883,21 +904,22 @@ impl Survey {
             }) => turn = self.live.cache.restood(id, center.into()),
             _ => {}
         }
-        let mut edit = match roads.tool.as_ref().expect("active placement") {
-            SiteTool::Place { id, role, .. } => SiteEdit::PlaceSite {
+        let mut edit = match roads.tool.as_ref() {
+            Some(SiteTool::Place { id, role, .. }) => SiteEdit::PlaceSite {
                 id: id.clone(),
                 role: *role,
                 center,
                 door,
                 turn,
             },
-            SiteTool::Move { id, .. } => SiteEdit::MoveSite {
+            Some(SiteTool::Move { id, .. }) => SiteEdit::MoveSite {
                 id: id.clone(),
                 center,
                 door,
                 turn,
             },
-            SiteTool::Wall { .. } | SiteTool::Gate { .. } => unreachable!("not a building"),
+            // No building in hand.
+            Some(SiteTool::Wall { .. } | SiteTool::Gate { .. }) | None => return Ok(()),
         };
         self.live
             .execute(Action::PreviewSite { edit: edit.clone() })?;
@@ -930,7 +952,8 @@ impl Survey {
     }
 
     fn rotate_selection(&mut self, rotate: Rotate) {
-        let Some(id) = self.selected.as_ref().filter(|id| self.can_move(id)) else {
+        let movable = |id: &&String| self.can_move(id) && self.whole(id);
+        let Some(id) = self.selected.as_ref().filter(movable) else {
             return;
         };
         let staged = self

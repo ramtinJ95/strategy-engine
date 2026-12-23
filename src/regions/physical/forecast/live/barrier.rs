@@ -99,23 +99,23 @@ fn same_piece(a: &crate::Site, b: &crate::Site) -> bool {
 }
 
 impl Map<'_> {
-    /// Where a standing site is now, from its region page.
+    /// Any site as it is now, from its region page.
+    fn site(&mut self, id: &str) -> Result<Option<crate::Site>, String> {
+        let Some(key) = self.store.site_owner(id).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let sites = &self.page(key)?.sites;
+        let found = sites.iter().find(|(name, _)| name == id);
+        Ok(found.map(|(_, site)| site.plan.clone()))
+    }
+
+    /// A standing piece of a line.
     fn standing(&mut self, id: &str) -> Result<crate::Site, String> {
-        let key = self
-            .store
-            .site_owner(id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("no wall piece {id}"))?;
-        let (_, site) = self
-            .page(key)?
-            .sites
-            .iter()
-            .find(|(name, _)| name == id)
-            .ok_or_else(|| format!("no wall piece {id}"))?;
+        let site = (self.site(id)?).ok_or_else(|| format!("no wall piece {id}"))?;
         if !site.defence() {
             return Err(format!("{id} is not a wall piece or gate"));
         }
-        Ok(site.plan.clone())
+        Ok(site)
     }
 
     /// The resident layout around a box: live roads, the graded plan and
@@ -267,17 +267,27 @@ impl Map<'_> {
         })
     }
 
-    /// Take one part out of a standing piece. The plot stays; what rested
-    /// on the part comes down with it.
+    /// Take one part out of a wall piece or a building. The plot stays;
+    /// what rested on the part comes down with it.
     fn plan_break(&mut self, id: &str, part: &str) -> Result<Planned, String> {
-        let mut site = self.standing(id)?;
+        let mut site = (self.site(id)?).ok_or_else(|| format!("no building or wall piece {id}"))?;
         let dropped = site.break_part(part)?;
         let baked = self.store.baked_owner(id).map_err(|e| e.to_string())?;
         let mut passages = self.nav.passages.clone();
         passages.insert(id.into(), Arc::new(site.clone()));
+        let plot = if site.defence() {
+            Plot::barrier(id, site, baked)
+        } else {
+            // It keeps the foundation it stands on.
+            let base = match self.store.plots.get(id) {
+                Some(Plot::Building { foundation, .. }) => foundation.clone(),
+                _ => None,
+            };
+            Plot::building(id, site, baked, base)
+        };
         Ok(Planned {
             id: id.into(),
-            plots: vec![(id.into(), Some(Plot::barrier(id, site, baked)))],
+            plots: vec![(id.into(), Some(plot))],
             passages,
             added: Vec::new(),
             removed: Vec::new(),

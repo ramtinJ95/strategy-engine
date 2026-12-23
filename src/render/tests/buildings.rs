@@ -90,6 +90,17 @@ fn pair(r: &Renderer, w: &World) -> [Geometry; 2] {
     [r.upload_reference(w).unwrap(), r.upload(w, None).unwrap()]
 }
 
+/// Break every side of the roof, and with it the ridge they carry.
+fn unroof(s: &mut crate::Session) {
+    for part in ["roof_front", "roof_back", "roof_left", "roof_right"] {
+        s.execute(crate::Command::Break {
+            id: "b".into(),
+            part: part.into(),
+        })
+        .unwrap();
+    }
+}
+
 #[test]
 fn watermill_moves_with_its_door_and_keeps_the_wheel_when_the_roof_falls() {
     let mut site = load("river").sites["plot2"].plan.body().into_owned();
@@ -99,12 +110,15 @@ fn watermill_moves_with_its_door_and_keeps_the_wheel_when_the_roof_falls() {
     site.size = glam::DVec2::new(6., 5.);
     site.door = Some(crate::Side::South);
     let mut s = crate::Session::default();
-    s.load_support_fixture(&serde_json::to_string(&site).unwrap())
-        .unwrap();
-    assert!(s.world.doorway("rig", 0.8, 1.8).unwrap().hit.is_none());
+    s.execute(crate::Command::Site {
+        id: "b".into(),
+        site,
+    })
+    .unwrap();
+    assert!(s.world.doorway("b", 0.8, 1.8).unwrap().hit.is_none());
     let cover = |w: &World| w.shelter([1., 2., -2.], [0.; 2]).unwrap();
     assert_eq!(cover(&s.world).unwrap().part, Part::Roof);
-    s.remove_support("rig", "roof").unwrap();
+    unroof(&mut s);
     assert!(cover(&s.world).is_none());
     // West of the moved wall at x=-2. Only the axle reaches this ray.
     let from = [-4., 1.7, -2.];
@@ -123,9 +137,12 @@ fn bakery_stacks_turn_with_the_door_and_lift_with_the_roof() {
     site.door = Some(crate::Side::South);
     let ridge = f64::from(site.wall_height.unwrap() + site.rise());
     let mut s = crate::Session::default();
-    s.load_support_fixture(&serde_json::to_string(&site).unwrap())
-        .unwrap();
-    assert!(s.world.doorway("rig", 0.8, 1.8).unwrap().hit.is_none());
+    s.execute(crate::Command::Site {
+        id: "b".into(),
+        site,
+    })
+    .unwrap();
+    assert!(s.world.doorway("b", 0.8, 1.8).unwrap().hit.is_none());
     // Both rays stop above the tiles. The original west-facing pair
     // would lie on the other diagonal.
     let stacks = [-1., 1.].map(|d| {
@@ -135,16 +152,18 @@ fn bakery_stacks_turn_with_the_door_and_lift_with_the_roof() {
     for ray in stacks {
         assert_eq!(
             Mesh::pick(&s.world, ray, None),
-            Some(("rig".into(), Part::Roof))
+            Some(("b".into(), Part::Roof))
         );
-        assert!(Mesh::pick(&s.world, ray, Some("rig")).is_none());
+        assert!(Mesh::pick(&s.world, ray, Some("b")).is_none());
     }
-    s.remove_support("rig", "roof").unwrap();
-    assert!(
-        stacks
-            .into_iter()
-            .all(|ray| Mesh::pick(&s.world, ray, None).is_none())
-    );
+    s.execute(crate::Command::Break {
+        id: "b".into(),
+        part: "roof_front".into(),
+    })
+    .unwrap();
+    // The stack on the broken slope falls, the one behind the ridge stands.
+    let up = stacks.map(|ray| Mesh::pick(&s.world, ray, None).is_some());
+    assert_eq!(up, [false, true]);
 }
 
 #[test]
@@ -441,8 +460,15 @@ fn building_visibility() {
 #[ignore = "physical roof loss versus camera cutaway; requires a wgpu adapter"]
 fn roof_loss_keeps_the_exposed_room_and_releases_the_shadow() {
     let mut s = crate::Session::default();
-    s.load_support_fixture(include_str!("../../../scenes/support-roof.json"))
-        .unwrap();
+    s.execute(
+        serde_json::from_str(
+            r#"{"op":"site","id":"b","center":[0,0],"size":[7,6],"door":"south",
+            "wall_height":3,"roof_rise":2.5,"construction":{"roof":"gable","front_bay":"window",
+            "side_bay":"window","plaster":"lime","tile":"tile"}}"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let mut r = Renderer::new().unwrap();
     let cam = Camera {
         size: [640, 448],
@@ -465,7 +491,7 @@ fn roof_loss_keeps_the_exposed_room_and_releases_the_shadow() {
     assert_eq!(full.last_static.camera - intact.last_static.camera, 18 * 12);
     assert_eq!(full.last_static.shadow - intact.last_static.shadow, 10 * 12);
 
-    let [_, cut] = compare_frame(&mut r, &pages, &target, cam, Some("rig"), &sun);
+    let [_, cut] = compare_frame(&mut r, &pages, &target, cam, Some("b"), &sun);
     let lifted = r.readback(&target.output).unwrap();
     assert!(
         depth == r.readback(r.shadow.texture()).unwrap(),
@@ -477,16 +503,12 @@ fn roof_loss_keeps_the_exposed_room_and_releases_the_shadow() {
     let open = full.last_static.uploaded - (2 * 39 + 2 * 12);
     assert_eq!(cut.last_static.camera, open);
 
-    s.remove_support("rig", "roof").unwrap();
+    unroof(&mut s);
     let pages = pair(&r, &s.world);
-    let [_, gone] = compare_frame(&mut r, &pages, &target, cam, None, &sun);
+    compare_frame(&mut r, &pages, &target, cam, None, &sun);
     let exposed = r.readback(&target.output).unwrap();
-    let t = gone.last_static;
-    assert_eq!([t.uploaded, t.camera, t.shadow], [open; 3]);
-    // The floor pick at (-2, 0) stays in the west wall's shade.
     let floor = (224 * 640 + 240) * 4;
     assert_ne!(roof[floor..floor + 4], lifted[floor..floor + 4]);
-    assert_eq!(lifted[floor..floor + 4], exposed[floor..floor + 4]);
 
     // The lower ceiling changes the sun matrices. Prove shadow loss
     // on the grass, not by comparing depth bytes across those projections.

@@ -100,24 +100,6 @@ fn scenario_request(line: &str, op: &str) -> Result<ScenarioCommand, String> {
     serde_json::from_str(line).map_err(|e| e.to_string())
 }
 
-// Keep this fixture-only action out of the resident command enum:
-// journals embed Command, and its variant list is also a wire diagnostic.
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum SupportEdit {
-    RemoveSupport { site: String, slot: String },
-}
-
-fn resident_command(line: &str) -> Result<Command, String> {
-    serde_json::from_str(line).map_err(|e| {
-        if serde_json::from_str::<Operation>(line).is_ok_and(|tag| tag.op == "remove_support") {
-            "remove_support requires an unrecorded support fixture".into()
-        } else {
-            e.to_string()
-        }
-    })
-}
-
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum ScenarioCommand {
@@ -533,7 +515,7 @@ fn main() -> io::Result<ExitCode> {
                         | "flush_recovery"
                 )
             }) else {
-                let command = resident_command(line)?;
+                let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
                 let reply = match &mut active {
                     Candidate::Resident(s) => s.execute(command)?,
                     Candidate::Playing(play) => play.execute(command)?,
@@ -681,34 +663,6 @@ fn main() -> io::Result<ExitCode> {
     }
     let mut session = Session::default();
     if let [flag, file] = args.as_slice()
-        && flag == "--support-fixture"
-        && !file.starts_with('-')
-    {
-        session
-            .load_support_fixture_file(file.as_ref())
-            .map_err(io::Error::other)?;
-        return lines(|line, out| {
-            let reply = if serde_json::from_str::<Operation>(line)
-                .is_ok_and(|tag| tag.op == "remove_support")
-            {
-                let SupportEdit::RemoveSupport { site, slot } =
-                    serde_json::from_str(line).map_err(|e| e.to_string())?;
-                session.remove_support(&site, &slot)?
-            } else {
-                match resident_command(line) {
-                    Ok(cmd) => session.execute(cmd)?,
-                    Err(error) => {
-                        let (at, raining) = rain_query(line, rain, error)?;
-                        return Ok(serde_json::to_writer(
-                            out,
-                            &session.rain_sample(at, raining)?,
-                        ));
-                    }
-                }
-            };
-            Ok(serde_json::to_writer(out, &reply))
-        });
-    } else if let [flag, file] = args.as_slice()
         && flag == "--wear-fixture"
         && !file.starts_with('-')
     {
@@ -731,7 +685,6 @@ fn main() -> io::Result<ExitCode> {
         eprintln!(
             "       strategy-engine --apply-dispatch FILE.luau (runs adjacent FILE.jsonl, then stdin)"
         );
-        eprintln!("       strategy-engine --support-fixture FILE.json");
         eprintln!("       strategy-engine --rain-fixture 0|1");
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
@@ -750,7 +703,7 @@ fn main() -> io::Result<ExitCode> {
     }
 
     lines(|line, out| {
-        let cmd = match resident_command(line) {
+        let cmd = match serde_json::from_str(line).map_err(|e| e.to_string()) {
             Ok(cmd) => cmd,
             Err(error) => {
                 let (at, raining) = rain_query(line, rain, error)?;
@@ -949,7 +902,7 @@ fn journal() -> io::Result<ExitCode> {
                 "export_journal" | "replay_journal" | "restore_journal"
             )
         }) {
-            let command = resident_command(line)?;
+            let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
             return Ok(serde_json::to_writer(out, &session.execute(command)?));
         }
         let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;

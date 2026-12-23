@@ -142,7 +142,7 @@ pub(crate) struct Kit {
 /// What a fallen part leaves on the ground, in metres. Its volume heaps up
 /// over the piece's plot, against whatever still stands there, and a few
 /// chunks roll up to `spread` metres off it.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rubble {
     /// Length, height and depth of a common chunk.
@@ -489,6 +489,23 @@ pub(crate) enum Width {
     Share(f32),
 }
 
+/// Check that every part falls as rubble the kit describes.
+pub(crate) fn check_rubble(parts: &Parts, rubble: &BTreeMap<String, Rubble>) -> Result<(), String> {
+    if let Some(name) = parts.names().find(|n| !rubble.contains_key(parts.falls(n))) {
+        return Err(format!("part {name} falls as unknown rubble"));
+    }
+    for (name, r) in rubble {
+        let sizes = r.chunk.iter().all(|m| (0.05..=2.).contains(m));
+        let room = [r.bulk, r.height, r.way, r.spread, r.ragged]
+            .iter()
+            .all(|m| (0. ..=10.).contains(m));
+        if !sizes || !room || r.most > 160 {
+            return Err(format!("rubble {name} is out of range"));
+        }
+    }
+    Ok(())
+}
+
 impl Kit {
     /// The parts of one of its pieces, with what holds each up.
     pub(crate) fn parts(&self, piece: Piece) -> &Parts {
@@ -620,21 +637,7 @@ impl Kit {
         for (piece, draws) in crate::geometry::drawn_parts(self) {
             let parts = self.parts(piece);
             parts.check(&draws).map_err(|e| format!("{piece:?}: {e}"))?;
-            if let Some(name) = parts
-                .names()
-                .find(|n| !self.rubble.contains_key(parts.falls(n)))
-            {
-                return Err(format!("{piece:?}: part {name} falls as unknown rubble"));
-            }
-        }
-        for (name, r) in &self.rubble {
-            let sizes = r.chunk.iter().all(|m| (0.05..=2.).contains(m));
-            let room = [r.bulk, r.height, r.way, r.spread, r.ragged]
-                .iter()
-                .all(|m| (0. ..=10.).contains(m));
-            if !sizes || !room || r.most > 160 {
-                return Err(format!("rubble {name} is out of range"));
-            }
+            check_rubble(parts, &self.rubble).map_err(|e| format!("{piece:?}: {e}"))?;
         }
         if let Some(part) = crate::geometry::blocked_passage(self) {
             return Err(format!(

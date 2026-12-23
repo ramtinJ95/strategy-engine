@@ -1,26 +1,27 @@
 //! What holds a part up, as data. A part stands while it is whole and
 //! enough of the parts it rests on stand; everything it carried comes down
 //! with it, by these links alone and never by nearness.
+use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
 /// Parts of one piece at most: one bit each.
-const MAX_PARTS: usize = u32::BITS as usize;
+const MAX_PARTS: usize = u64::BITS as usize;
 
 /// One part's place in the support graph, by the bits of its parents.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Link {
     /// Founded in the ground, whatever else it touches.
     pub root: bool,
-    pub on: u32,
+    pub on: u64,
     /// How many of those must stand.
     pub needs: u32,
 }
 
 /// The parts that stand once those in `gone` are lost: grown from the
 /// ground up, so parts that only hold up each other do not stand.
-pub(crate) fn standing(links: &[Link], gone: u32) -> u32 {
-    let mut up = 0u32;
+pub(crate) fn standing(links: &[Link], gone: u64) -> u64 {
+    let mut up = 0u64;
     loop {
         let next = (links.iter().enumerate())
             .filter(|(i, link)| {
@@ -34,7 +35,7 @@ pub(crate) fn standing(links: &[Link], gone: u32) -> u32 {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Part {
     /// What it rests on. A part on nothing is founded in the ground.
@@ -52,7 +53,7 @@ struct Part {
 }
 
 /// An end of a piece along its line, in the direction of its axis.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum End {
     First,
@@ -61,7 +62,7 @@ pub(crate) enum End {
 
 /// The named parts of one piece of a kit. A part's name is its lasting
 /// identity within the site that carries the piece.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub(crate) struct Parts(BTreeMap<String, Part>);
 
@@ -79,13 +80,19 @@ impl Parts {
         self.0[name].on.is_empty()
     }
 
+    /// The parts it rests on.
+    #[cfg(test)]
+    pub(crate) fn on(&self, name: &str) -> &[String] {
+        &self.0[name].on
+    }
+
     /// What a player calls a part, and the end it is at.
     #[cfg(feature = "viewer")]
     pub(crate) fn called(&self, name: &str) -> Option<(&str, Option<End>)> {
         self.0.get(name).map(|part| (part.name.as_str(), part.end))
     }
 
-    fn bit(&self, name: &str) -> Option<u32> {
+    fn bit(&self, name: &str) -> Option<u64> {
         let i = self.0.keys().position(|n| n == name)?;
         Some(1 << i)
     }

@@ -58,6 +58,8 @@ pub(super) struct Lit {
     /// The room whose walls keep it in: its middle, half its size and the
     /// direction of its first side, on the ground.
     pub room: Option<([f32; 2], [f32; 2], [f32; 2])>,
+    /// Whether that room is broken, so light gets out where nothing stands.
+    pub holed: bool,
     pub light: &'static crate::kit::parts::Light,
 }
 
@@ -775,7 +777,7 @@ impl<'a> Mesh<'a> {
                 .as_dvec3();
             let center = p.center.as_dvec3();
             let bounds = [center - extent, center + extent];
-            self.shine(p.part, p.center, p.units, p.half, None);
+            self.shine(p.part, p.center, p.units, p.half, None, false);
             self.push_placed(p.part, pose, [0; 4], Motion::default(), bounds);
         }
         self.group_placements();
@@ -1221,6 +1223,7 @@ impl<'a> Mesh<'a> {
             placement.units,
             half,
             room,
+            !site.broken.is_empty(),
         );
         self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
     }
@@ -1233,6 +1236,7 @@ impl<'a> Mesh<'a> {
         units: [Vec3; 3],
         half: Vec3,
         room: Option<([f32; 2], [f32; 2], [f32; 2])>,
+        holed: bool,
     ) {
         let turn = |v: Vec3| units[0] * v.x + units[1] * v.y + units[2] * v.z;
         for light in crate::kit::parts::parts().lights(part) {
@@ -1245,6 +1249,7 @@ impl<'a> Mesh<'a> {
                 out: light.out.map_or(Vec3::ZERO, |o| turn(o.into())),
                 lead,
                 room,
+                holed,
                 light,
             });
         }

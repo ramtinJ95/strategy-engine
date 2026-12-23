@@ -44,7 +44,7 @@ pub use fingerprint::Fingerprint;
 pub use generate::{
     Cover, Few, Landscape, Recipe, RecipeBridge, RecipeTerrace, RecipeWall, Siting,
 };
-pub use geometry::{Doorway, Hit, SupportGroup, SupportSlot, SupportState};
+pub use geometry::{Doorway, Hit};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
@@ -188,6 +188,12 @@ pub enum Command {
         wall: String,
         at: [i32; 2],
     },
+    /// Break one standing part of a building or wall piece, by the name its
+    /// kit gives it. All that rested on it comes down with it.
+    Break {
+        id: String,
+        part: String,
+    },
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
     Site {
         id: String,
@@ -200,11 +206,6 @@ pub enum Command {
     Reset {},
     /// Return all authored geometry and derived paths.
     Inspect {},
-    /// Read authored support. Omit one slot hypothetically, never physically.
-    Support {
-        site: String,
-        without: Option<String>,
-    },
     /// Return the door-to-door road itinerary as [x,z] waypoints with
     /// explicit levels, ready for a travel or forecast via route.
     Route {
@@ -735,7 +736,12 @@ impl PlacedSite {
         let seat = grid.and_then(|g| g.seat(&plan, elevation));
         let model = Arc::new(match (&plan.barrier, seat) {
             (Some(barrier), Some(seat)) => geometry::Model::barrier(&plan, barrier, &seat),
-            _ => geometry::Model::build(id, &plan, elevation, rise),
+            _ => {
+                let holds = |g: &&terrain::Lattice| g.holds(plan.parcel(2.).bounds());
+                let land = grid.filter(holds);
+                let height = |p| land.map_or(elevation, |g| g.height(p) as f32);
+                geometry::Model::on_land(id, &plan, elevation, rise, &height)
+            }
         });
         let mut site = Self {
             plan,
@@ -908,8 +914,6 @@ pub struct Snapshot<'a> {
     pub crossings: BTreeMap<&'a str, Crossing>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub site_supports: BTreeMap<&'a str, &'a SiteSupport>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub damaged_rig: Option<&'a [SupportSlot]>,
 }
 
 impl Snapshot<'_> {
@@ -941,19 +945,11 @@ pub enum Reply<'a> {
     Water(Water),
     CalmReach(CalmReach),
     Snapshot(Snapshot<'a>),
-    /// In topological order, roots or groups with any attached parent stay.
-    /// Only newly unsupported dependants are listed, not the omitted group.
-    Support {
-        site: &'a str,
-        groups: &'a [SupportSlot],
-        unsupported: Vec<&'a str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        digest: Option<String>,
-    },
-    SupportRemoved {
-        site: &'a str,
-        slot: &'a str,
-        settled: Option<&'a SupportSlot>,
+    /// The part that broke, and those that rested on it.
+    Broken {
+        id: String,
+        part: String,
+        dropped: Vec<String>,
     },
     Route {
         via: Vec<RoutePoint<'a>>,
@@ -1604,7 +1600,6 @@ impl World {
             avoid_road: None,
             closed_road,
             world: self,
-            damaged_rig: self.damaged_rig(),
             stair_link: self.terrace.map(Terrace::landings),
             crossings: self
                 .spans
@@ -1649,7 +1644,7 @@ impl Settle {
                 false,
                 race(id) || site.rotor().is_some_and(|(r, _)| r.race.is_some()),
             ),
-            Command::Vary { id, .. } => (false, race(id)),
+            Command::Vary { id, .. } | Command::Break { id, .. } => (false, race(id)),
             // Races follow the river they are cut from.
             Command::Hydrology { .. } => {
                 (false, world.sites.values().any(PlacedSite::shapes_ground))
@@ -1662,6 +1657,14 @@ impl Settle {
         };
         Some(Self { closure, wear })
     }
+}
+
+/// What a committed edit tells: the id of a piece it named for itself, or
+/// what broke and what came down with it.
+enum Made {
+    Edit,
+    Opening(String),
+    Break(String, String, Vec<String>),
 }
 
 impl Session {
@@ -1748,17 +1751,19 @@ impl Session {
         self.settle(settle);
         Ok(match made {
             _ if generated => Reply::Generated { plan: &self.world },
-            Some(id) => Reply::Opening { id },
-            None => Reply::Applied,
+            Made::Edit => Reply::Applied,
+            Made::Opening(id) => Reply::Opening { id },
+            Made::Break(id, part, dropped) => Reply::Broken { id, part, dropped },
         })
     }
 
     /// Commit an edit to the world alone, or refuse it with the world as it
-    /// was. Returns the id of a piece the edit named for itself.
-    fn build(&mut self, command: Command) -> Result<Option<String>, String> {
+    /// was. Returns what the edit has to tell beyond that.
+    fn build(&mut self, command: Command) -> Result<Made, String> {
         let made = |reply: Reply| match reply {
-            Reply::Opening { id } => Some(id),
-            _ => None,
+            Reply::Opening { id } => Made::Opening(id),
+            Reply::Broken { id, part, dropped } => Made::Break(id, part, dropped),
+            _ => Made::Edit,
         };
         let named = match &command {
             Command::Site { id, .. } | Command::Vary { id, .. } | Command::Remove { id } => {
@@ -1772,6 +1777,7 @@ impl Session {
             | Command::Road { .. }
             | Command::NativeRoad { .. }
             | Command::Wall { .. }
+            | Command::Break { .. }
             | Command::FitOpening { .. } => None,
             _ => return self.apply_edit(command).map(made),
         };
@@ -2040,12 +2046,15 @@ impl Session {
                 }
                 world.place(id, site)?;
             }
+            Command::Break { id, part } => {
+                let mut site = world.sites.get(&id).ok_or("unknown site")?.plan.clone();
+                let dropped = site.break_part(&part)?;
+                world.place(id.clone(), site)?;
+                return Ok(Reply::Broken { id, part, dropped });
+            }
             Command::Remove { id } => world.remove(&id)?,
             Command::Reset {} => world.commit(World::default())?,
             Command::Inspect {} => return Ok(Reply::Snapshot(self.snapshot())),
-            Command::Support { site, without } => {
-                return self.world.support(&site, without.as_deref());
-            }
             Command::Route { from, to } => {
                 use network::Routing;
                 let via = self.snapshot().route(&from, &to)?;
@@ -2192,15 +2201,6 @@ impl Session {
                 };
             }
             Command::Fingerprint {} => {
-                if self.trial.is_none()
-                    && let Some(support) = world.support_section()
-                {
-                    return Ok(Reply::Fingerprint(Fingerprint::new(
-                        0,
-                        fingerprint::Section::plan(world).finish(),
-                        [support],
-                    )));
-                }
                 let Some(Trial::Traffic(t)) = &self.trial else {
                     return Err("fingerprint unsupported without resident traffic or supply".into());
                 };
