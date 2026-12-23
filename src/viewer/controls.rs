@@ -3,7 +3,7 @@
 //! `--drive` all reach it here, so a new control lands in every scene.
 use super::{GOLD, MUTED, Ui, egui};
 use crate::render::{EFFECTS, Effect, Effects, Skips};
-use crate::{Environment, Piece, Prop, Site, Trial};
+use crate::{Environment, Piece, Prop, Quantity, Site, Trial, environment::Key};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -40,6 +40,19 @@ pub enum Control {
         #[schemars(range(min = 0, max = 1439))]
         #[serde(deserialize_with = "crate::environment::read_minute")]
         minute: u16,
+    },
+    /// Let a day last this many minutes at normal speed, or stop the shown
+    /// scene's clock with null. Deliveries never notice.
+    SetDayLength {
+        #[serde(default, deserialize_with = "crate::environment::read_day")]
+        minutes: Option<u16>,
+    },
+    /// Hold one part of the shown scene's light or air at a value in
+    /// percent, or let it follow the clock again with null.
+    Hold {
+        quantity: Quantity,
+        #[serde(default, deserialize_with = "crate::environment::read_share")]
+        value: Option<u16>,
     },
     /// Select a site by ID, or clear the selection with null.
     Select { id: Option<String> },
@@ -162,6 +175,9 @@ pub(super) enum LayoutEdit {
     },
 }
 
+/// Only the clock's length can be cleared.
+pub(super) const NO_TIME: &str = "set a minute";
+
 /// A camera move a control asks of the scene that shows it. Each scene
 /// owns its camera, so the caller applies it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -174,8 +190,8 @@ pub(super) struct Look {
 /// streamed valley each implement it over their own session.
 pub(super) trait Stage {
     fn environment(&self) -> Environment;
-    /// Run the scene's own typed clock command.
-    fn set_time(&mut self, minute: u16) -> Result<(), String>;
+    /// Run the scene's own typed command for one dial of its environment.
+    fn dial(&mut self, key: Key, value: Option<u16>) -> Result<(), String>;
     /// An unfinished edit owns the clock and selection until it ends.
     fn busy(&self) -> bool;
     /// A placed site, or None when it is unknown or not loaded.
@@ -184,6 +200,10 @@ pub(super) trait Stage {
     fn elevation(&self, id: &str) -> f32;
     /// The scene's delivery or walk, when one is loaded.
     fn trial(&self) -> Option<&Trial>;
+    /// Whether playing would move the scene's clock on.
+    fn advances(&self) -> bool {
+        self.trial().is_some_and(|t| t.clock().1)
+    }
     fn tunnel(&self, _id: &str) -> bool {
         false
     }
@@ -255,7 +275,9 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Interface { shown } => stage.set_interface(shown)?,
         Control::Home {} => stage.home()?,
         Control::GoTo { place } => stage.go_to(&place)?,
-        Control::SetTime { minute } => stage.set_time(minute)?,
+        Control::SetTime { minute } => stage.dial(Key::Time, Some(minute))?,
+        Control::SetDayLength { minutes } => stage.dial(Key::DayLength, minutes)?,
+        Control::Hold { quantity, value } => stage.dial(Key::Quantity(quantity), value)?,
         Control::SelectRoad { id } => stage.select_road(id)?,
         Control::LayRoad { points, width } => stage.layout(LayoutEdit::Road { points, width })?,
         Control::RoadWidth { id, width } => stage.layout(LayoutEdit::Width { id, width })?,
@@ -513,27 +535,6 @@ pub(super) fn kind(site: &Site) -> &'static str {
     }
 }
 
-// A single step is handled below the clock. Refresh just its text in
-// place, preserving label order without replaying input or drawing twice.
-fn clock_heading(ui: &mut Ui, current: u16) -> impl FnOnce(&Ui, u16) + use<> {
-    let title = |m: u16| super::heading_text(&format!("TIME   {:02}:{:02}", m / 60, m % 60));
-    let slot = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
-    let label = ui.label(title(current));
-    ui.add_space(6.);
-    move |ui, minute| {
-        if minute != current && ui.is_rect_visible(label.rect) {
-            let text = egui::WidgetText::from(title(minute)).into_galley(
-                ui,
-                None,
-                ui.available_width(),
-                egui::FontSelection::Default,
-            );
-            ui.painter()
-                .set(slot, egui::Shape::galley(label.rect.min, text, GOLD));
-        }
-    }
-}
-
 /// The F8 graphics panel, identical in every scene: one switch per effect.
 pub(super) fn graphics(ui: &mut Ui, stage: &mut dyn Stage) {
     ui.label(super::heading_text("GRAPHICS"));
@@ -567,47 +568,186 @@ pub(super) fn graphics(ui: &mut Ui, stage: &mut dyn Stage) {
     }
 }
 
-/// The F6 clock panel, identical in every scene.
-pub(super) fn daylight(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui, u16) + use<> {
-    let current = stage.environment().minute();
-    let mut minute = current;
-    let refresh = clock_heading(ui, current);
-    ui.add_enabled_ui(!stage.busy(), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (label, time) in [
-                ("Dawn", 420),
-                ("10:00", 600),
-                ("Noon", Environment::NOON),
-                ("14:00", 840),
-                ("Dusk", 1020),
-                ("Night", 1320),
-            ] {
-                if ui.selectable_label(current == time, label).clicked() {
-                    minute = time;
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(current > Environment::FIRST, egui::Button::new("-1m"))
-                .clicked()
-            {
-                minute -= 1;
-            }
-            ui.add(
-                egui::Slider::new(&mut minute, Environment::FIRST..=Environment::LAST)
-                    .show_value(false),
-            );
-            if ui
-                .add_enabled(current < Environment::LAST, egui::Button::new("+1m"))
-                .clicked()
-            {
-                minute += 1;
-            }
-        });
-    });
-    if minute != current {
-        run(stage, Control::SetTime { minute });
+fn set(key: Key, value: Option<u16>) -> Control {
+    match (key, value) {
+        (Key::Time, minute) => Control::SetTime {
+            minute: minute.expect("the time has no switch"),
+        },
+        (Key::DayLength, minutes) => Control::SetDayLength { minutes },
+        (Key::Quantity(quantity), value) => Control::Hold { quantity, value },
     }
-    refresh
+}
+
+/// The F6 time and light panel, identical in every scene: one row for each
+/// dial the environment describes, whatever it is.
+pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui, u16) + use<> {
+    let state = stage.environment();
+    let advances = stage.advances();
+    let mut change = None;
+    let mut unread = None;
+    let mut clock = None;
+    ui.add_enabled_ui(!stage.busy(), |ui| {
+        // One line for each row, or two in a narrow sidebar.
+        let width = ui.available_width();
+        let gap = ui.spacing().item_spacing.x;
+        let [reading, switch] = [66., 48.];
+        let rest = width - reading - switch - 2. * gap;
+        let wide = rest > 200.;
+        let cell = |ui: &mut Ui, width: f32, layout, draw: &mut dyn FnMut(&mut Ui)| {
+            ui.allocate_ui_with_layout(egui::vec2(width, 24.), layout, |ui| {
+                ui.set_min_width(width);
+                draw(ui);
+            });
+        };
+        let left = egui::Layout::left_to_right(egui::Align::Center);
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        for dial in state.dials() {
+            let mut value = dial.value;
+            let mut dragged = None;
+            let mut typed = None;
+            let mut moved = false;
+            let mut name = None;
+            let mut slide = |ui: &mut Ui, name: Option<egui::Id>, width: f32| {
+                ui.spacing_mut().slider_width = width;
+                let [least, most] = dial.range;
+                let slider = egui::Slider::new(&mut value, least..=most).show_value(false);
+                moved = ui
+                    .add(slider)
+                    .labelled_by(name.expect("drawn first"))
+                    .changed();
+            };
+            ui.horizontal(|ui| {
+                let label = if wide { 98. } else { rest };
+                cell(ui, label, left, &mut |ui| {
+                    name = Some(ui.label(dial.name).on_hover_text(dial.hint).id);
+                });
+                if wide {
+                    slide(ui, name, rest - label - gap);
+                }
+                cell(ui, reading, right, &mut |ui| {
+                    let [least, most] = dial.range;
+                    // The field drops its draft when the value behind it
+                    // changes, as every value does while the clock runs. So
+                    // it keeps the one it was opened on until it is left.
+                    let opened = ui.next_auto_id().with("opened");
+                    let pass = ui.ctx().cumulative_pass_nr();
+                    let mut value = ui
+                        .data(|d| d.get_temp::<(u16, u64)>(opened))
+                        .filter(|(_, last)| last + 1 == pass)
+                        .map_or(dial.value, |(value, _)| value);
+                    let shown = crate::environment::Dial { value, ..dial };
+                    // What was typed goes to the command as it is, which
+                    // refuses in its own words what it can't take. The field
+                    // would clamp it.
+                    let draft = std::cell::Cell::new(None);
+                    let field = egui::DragValue::new(&mut value)
+                        .range(least..=most)
+                        // A saved value out of range stays as it is.
+                        .clamp_existing_to_range(false)
+                        // Half a typed time is no time to jump to.
+                        .update_while_editing(false)
+                        .custom_formatter(|_, _| shown.text())
+                        .custom_parser(|text| {
+                            draft.set(Some(shown.read(text)));
+                            None
+                        });
+                    let field = ui
+                        .add(field)
+                        .on_hover_text("Click to type a value, or drag");
+                    if field.changed() {
+                        value = dial.snap(value);
+                        dragged = Some(value);
+                    }
+                    // Leaving a draft as it was changes nothing, unless Enter
+                    // asks for the value it shows.
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    typed = draft.take().filter(|v| enter || *v != Ok(shown.value));
+                    if field.has_focus() && typed.is_none() {
+                        ui.data_mut(|d| d.insert_temp(opened, (value, pass)));
+                    }
+                    let label = format!("{} value", dial.name);
+                    field.widget_info(|| {
+                        let mut info = egui::WidgetInfo::drag_value(ui.is_enabled(), 0.);
+                        info.value = Some(dial.value.into());
+                        info.label = Some(label.clone());
+                        info
+                    });
+                    if dial.key == Key::Time && !field.has_focus() {
+                        let slots = [(); 2].map(|_| ui.painter().add(egui::Shape::Noop));
+                        clock = Some((slots, field.rect));
+                    }
+                });
+                let Some(word) = dial.hold else { return };
+                // The day can't run by itself, so its switch promises nothing
+                // where no delivery or walk moves it.
+                let stands = dial.key == Key::DayLength && !advances;
+                let held = dial.held || stands;
+                let button = egui::Button::selectable(held, word).min_size([switch, 24.].into());
+                let button = ui.add_enabled(!stands, button).on_disabled_hover_text(
+                    "Time passes with a delivery or a walk; none is under way",
+                );
+                let label = format!("{word} {}", dial.name);
+                button.widget_info(|| {
+                    let role = egui::Role::Button;
+                    egui::WidgetInfo::selected(role, button.enabled(), held, &label)
+                });
+                if button.clicked() {
+                    change = Some((dial.key, dial.switched()));
+                }
+            });
+            if !wide {
+                slide(ui, name, width);
+            }
+            if !dial.marks.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().button_padding.x = 5.;
+                    for &(name, mark) in dial.marks {
+                        let button = egui::Button::selectable(dial.value == mark, name);
+                        let button = ui.add(button);
+                        let hover = crate::environment::Dial {
+                            value: mark,
+                            ..dial
+                        }
+                        .text();
+                        if button.on_hover_text(hover).clicked() {
+                            change = Some((dial.key, Some(mark)));
+                        }
+                    }
+                });
+            }
+            let picked = [moved.then(|| dial.snap(value)), dragged];
+            let picked = picked.into_iter().flatten();
+            let typed = typed.transpose().unwrap_or_else(|words| {
+                unread = Some(words);
+                None
+            });
+            if let Some(value) = picked.chain(typed).rfind(|v| *v != dial.value) {
+                change = Some((dial.key, Some(value)));
+            }
+        }
+    });
+    if let Some((key, value)) = change {
+        run(stage, set(key, value));
+    } else if unread.is_some() {
+        stage.report(unread);
+    }
+    // A single step is handled below the panel. Refresh just the clock's
+    // text in place, without replaying input or drawing twice.
+    move |ui, minute| {
+        if let Some(([under, over], rect)) = clock
+            && minute != state.minute()
+            && ui.is_rect_visible(rect)
+        {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let color = ui.visuals().text_color();
+            let text = ui
+                .painter()
+                .layout_no_wrap(crate::environment::hour(minute), font, color);
+            let fill = ui.visuals().widgets.inactive.weak_bg_fill;
+            let at = rect.center() - text.size() / 2.;
+            let cover = egui::Shape::rect_filled(rect, 2., fill);
+            ui.painter().set(under, cover);
+            ui.painter().set(over, egui::Shape::galley(at, text, color));
+        }
+    }
 }

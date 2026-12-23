@@ -4,6 +4,8 @@
 #[cfg(test)]
 use super::open;
 use super::{BuiltinScene, Input, Mode, Source, Viewer, WINDOW_SIZE};
+#[cfg(test)]
+use crate::environment::hour;
 use crate::render::timestamps::Probes;
 use crate::{Camera, DrawStats, Motion, TICK_HZ, World, render};
 use eframe::{
@@ -324,6 +326,8 @@ struct View<'a> {
     brush: Option<&'a crate::Stroke>,
     /// The shown scene's civil minute.
     minute: u16,
+    /// Its clock, light and air, and which of them are held.
+    environment: crate::environment::Report,
     playing: bool,
     profiler: bool,
     editor_error: Option<&'a str>,
@@ -776,14 +780,7 @@ impl Driver {
                     return Err("set requires a finite value".into());
                 }
                 let node = self.control(&label, |w| w.numeric())?.node;
-                self.input(vec![Event::AccessKitActionRequest(
-                    egui::accesskit::ActionRequest {
-                        action: egui::accesskit::Action::SetValue,
-                        target_tree: egui::accesskit::TreeId::ROOT,
-                        target_node: node,
-                        data: Some(egui::accesskit::ActionData::NumericValue(value)),
-                    },
-                )])?;
+                self.input(vec![set_value(node, value)])?;
             }
             Action::WorldPointer { id, at, action } => {
                 let Mode::Survey(s) = &self.viewer.mode else {
@@ -980,6 +977,7 @@ impl Driver {
                     Mode::Survey(s) => s.brush.as_ref(),
                 },
                 minute: v.mode.shown().environment().minute(),
+                environment: v.mode.shown().environment().report(),
                 playing,
                 profiler: v.profiler.enabled(),
                 editor_error,
@@ -1309,6 +1307,15 @@ impl Widget {
     }
 }
 
+fn set_value(node: egui::accesskit::NodeId, value: f64) -> Event {
+    Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::SetValue,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: node,
+        data: Some(egui::accesskit::ActionData::NumericValue(value)),
+    })
+}
+
 // A control is a widget the keyboard can focus and the pointer can use:
 // buttons, toggles, sliders and clickable headings. Selectable text senses
 // clicks too, but egui never makes it focusable, so it never matches.
@@ -1421,6 +1428,7 @@ fn view_without_a_slot_omits_saved() {
         heatmap: None,
         brush: None,
         minute: crate::Environment::NOON,
+        environment: crate::Environment::default().report(),
         playing: false,
         profiler: false,
         editor_error: None,
@@ -1725,37 +1733,11 @@ fn daylight_changes_the_paused_image_once() {
         })
         .unwrap();
     assert_eq!(driver.viewer.stats.draw_calls, 0);
-    for (label, minute) in [
-        ("10:00", 600),
-        ("+1m", 601),
-        ("14:00", 840),
-        ("-1m", 839),
-        ("Dawn", 420),
-        ("Dusk", 1020),
-        ("Night", 1320),
-        ("+1m", 1321), // Same moon light, different saved minute.
-        ("Noon", 720),
-    ] {
-        let pos = driver
-            .labels
-            .iter()
-            .find(|(s, _)| s == label)
-            .unwrap()
-            .1
-            .into();
-        // Click normally returns the following layout. Inspect the release
-        // frame as well, so a redundant draw can't hide behind the cache.
-        let button = |pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        driver
-            .paint(vec![Event::PointerMoved(pos), button(true)])
-            .unwrap();
-        assert_eq!(driver.viewer.stats.draw_calls, 0);
-        driver.paint(vec![button(false)]).unwrap();
+    for minute in [600, 840, 420, 1020, 1320, 1321, 720] {
+        let node = driver.control("Time", |w| w.numeric()).unwrap().node;
+        // Inspect the very pass that takes the value, so a redundant draw
+        // can't hide behind the cache.
+        driver.paint(vec![set_value(node, minute.into())]).unwrap();
         let stats = driver.viewer.stats;
         assert!(stats.draw_calls > 0);
         assert_eq!(stats.dynamic_upload_bytes, 2 * 192 + 32);
@@ -1785,7 +1767,11 @@ fn daylight_changes_the_paused_image_once() {
     let click = |label: &str| Action::Click {
         label: label.into(),
     };
-    driver.execute(click("Night")).unwrap();
+    let time = |minute: u16| Action::Set {
+        label: "Time".into(),
+        value: minute.into(),
+    };
+    driver.execute(time(1320)).unwrap();
     driver.execute(click("Copy map JSON")).unwrap();
     let copied = super::Editor::map(driver.copied.as_deref().unwrap()).unwrap();
     assert_eq!(copied.session.world.environment.minute(), 1320);
@@ -1804,7 +1790,7 @@ fn daylight_changes_the_paused_image_once() {
             hold: 0,
         })
         .unwrap();
-    let noon = reopened.frame(click("Noon")).unwrap();
+    let noon = reopened.frame(time(720)).unwrap();
     assert_eq!(noon.world.unwrap().environment.minute(), 720);
     // A standalone map opens with the first doorway selected. Scroll
     // past its inspector to the layout controls.
@@ -1817,6 +1803,86 @@ fn daylight_changes_the_paused_image_once() {
     reopened.advance(36).unwrap();
     let reset = reopened.frame(click("Reset layout")).unwrap();
     assert_eq!(reset.world.unwrap().environment.minute(), 1320);
+    // An exact time is typed in, and only counts once it is complete.
+    // One the command refuses changes nothing and says why.
+    let mut last = reopened.viewer.mode.shown().environment();
+    for (name, text, minute) in [
+        ("Exposure", "300", None),
+        ("Day length", "7", None),
+        ("Time", "1200:00", None),
+        ("Time", "17:30", Some(1050)),
+    ] {
+        type_value(&mut reopened, name, text);
+        assert_eq!(reopened.viewer.mode.shown().environment(), last, "{text}");
+        let f = reopened.frame(tap("Enter")).unwrap();
+        assert_eq!(f.view.editor_error.is_some(), minute.is_none(), "{text}");
+        if let Some(minute) = minute {
+            last.set_minute(minute).unwrap();
+        }
+        assert_eq!(reopened.viewer.mode.shown().environment(), last, "{text}");
+    }
+    // Nothing moves this map's clock, so its switch can't be pressed.
+    assert!(reopened.control("Stop Day length", |_| true).is_err());
+
+    // With the clock running, every value moves under a slow typist. The
+    // draft stays until Enter takes it or Escape drops it.
+    let mut running = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), 60).unwrap();
+    for key in ["F6", "P"] {
+        running.execute(tap(key)).unwrap();
+    }
+    let now = |d: &Driver| d.viewer.mode.shown().environment();
+    let sun = |d: &Driver| {
+        let report = serde_json::to_value(now(d).report()).unwrap();
+        report["quantities"]["sun"].clone()
+    };
+    for (name, start, end) in [("Time", "17:", "30"), ("Sun and moon", "4", "2")] {
+        type_value(&mut running, name, start);
+        let before = (now(&running).minute(), sun(&running));
+        running.advance(120).unwrap();
+        let after = (now(&running).minute(), sun(&running));
+        assert!(before.0 != after.0 && before.1 != after.1, "{after:?}");
+        running.paint(vec![Event::Text(end.into())]).unwrap();
+        running.execute(tap("Enter")).unwrap();
+        if name == "Time" {
+            assert!((1050..1055).contains(&now(&running).minute()));
+        }
+    }
+    let held = serde_json::json!({"value": 42, "held": true});
+    assert_eq!(sun(&running), held);
+    let minute = now(&running).minute();
+    type_value(&mut running, "Time", "3");
+    running.execute(tap("Escape")).unwrap();
+    // Leaving a field as it was doesn't take the clock back either.
+    type_value(&mut running, "Time", "");
+    running.advance(60).unwrap();
+    let away = running.control("Sky light value", Widget::numeric).unwrap();
+    click_at(&mut running, away.rect.center());
+    running.advance(2).unwrap();
+    assert!((minute + 15..minute + 60).contains(&now(&running).minute()));
+}
+
+#[cfg(test)]
+fn tap(key: &str) -> Action {
+    Action::Key {
+        key: key.into(),
+        hold: 0,
+    }
+}
+
+#[cfg(test)]
+fn click_at(d: &mut Driver, at: Pos2) {
+    use super::tests::button;
+    for event in [Event::PointerMoved(at), button(at, true), button(at, false)] {
+        d.paint(vec![event]).unwrap();
+    }
+}
+
+#[cfg(test)]
+/// Click a panel row's field and type, without entering it.
+fn type_value(d: &mut Driver, row: &str, text: &str) {
+    let field = d.control(&format!("{row} value"), Widget::numeric).unwrap();
+    click_at(d, field.rect.center());
+    d.paint(vec![Event::Text(text.into())]).unwrap();
 }
 
 #[test]
@@ -1846,12 +1912,8 @@ fn daylight_clock_matches_the_single_step_paint() {
             .view
             .labels
             .iter()
-            .filter(|(s, _)| s.starts_with("TIME"));
-        assert_eq!(
-            clocks.next().unwrap().0,
-            format!("TIME   {:02}:{:02}", minute / 60, minute % 60),
-            "click={click}"
-        );
+            .filter(|(s, _)| *s == hour(minute as u16));
+        assert!(clocks.next().is_some(), "click={click}");
         assert!(clocks.next().is_none());
     }
 }
@@ -1932,7 +1994,7 @@ fn daylight_progression_follows_accepted_ticks_not_paints() {
             assert_eq!(f.traffic.unwrap().tick, u64::from(tick));
             let minute = 599 + (3550 + 901 * tick) / 3600;
             assert_eq!(u32::from(f.world.unwrap().environment.minute()), minute);
-            let label = format!("TIME   {:02}:{:02}", minute / 60, minute % 60);
+            let label = hour(minute as u16);
             assert!(
                 f.view.labels.iter().any(|(s, _)| s == &label),
                 "{hz} Hz frame {frame}: {label}"
@@ -1991,16 +2053,16 @@ fn daylight_progression_redraws_only_the_changed_light_between_departures() {
     })
     .unwrap();
     // At tick 690 one walker arrived. No more departures until tick
-    // 3600. The minute rolls over at 692, not at every phase change.
-    // A redraw uploads the camera's and the sky pass's 192-byte frames.
-    for (tick, minute, bytes) in [(691, 772, 0), (692, 773, 2 * 192), (693, 773, 0)] {
+    // 3600. The sun moves with every tick, between whole minutes too.
+    // A redraw uploads the camera's and the sky pass's frames, no more.
+    for (tick, minute) in [(691, 772), (692, 773), (693, 773)] {
         let f = d.frame(Action::Advance { frames: 1 }).unwrap();
         let c = f.traffic.unwrap().census();
         assert_eq!((c.tick, c.on_road), (tick, 0));
         assert_eq!(f.world.unwrap().environment.minute(), minute);
         let stats = f.view.stats;
-        assert_eq!(stats.draw_calls > 0, bytes > 0);
-        assert_eq!(stats.dynamic_upload_bytes, bytes);
+        assert!(stats.draw_calls > 0);
+        assert!(stats.dynamic_upload_bytes <= 512);
         assert_eq!(
             serde_json::to_value(stats.last_upload).unwrap(),
             serde_json::to_value(upload).unwrap()

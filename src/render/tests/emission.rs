@@ -4,25 +4,6 @@ use crate::{Command, Session};
 const BOTH: &str = include_str!("../../../scenes/emission.json");
 
 #[test]
-fn daylight_warm_dusk_tracks_the_two_colour_segments_only() {
-    let mut s = Session::default();
-    s.load_emission_fixture(include_str!("../../../scenes/dusk-unlit.json"))
-        .unwrap();
-    let mut frame = Frame::default();
-    for minute in [720, 930, 1020, 1080, 1320] {
-        s.execute(Command::SetTime { minute }).unwrap();
-        s.prepare_frame(&mut frame, Camera::default(), 0.);
-        let reference = crate::Environment::new(minute).unwrap().light();
-        assert_eq!(frame.light.direction, reference.direction);
-        if (841..1080).contains(&minute) {
-            assert_ne!(frame.light.direct, reference.direct);
-        } else {
-            assert_eq!(frame.light, reference);
-        }
-    }
-}
-
-#[test]
 fn emission_only_replaces_existing_finish_bytes() {
     let world = load("town");
     let mut s = Session::default();

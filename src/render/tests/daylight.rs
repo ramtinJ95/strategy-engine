@@ -189,7 +189,7 @@ fn daylight_lit_walls_follow_the_authored_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
         // The eave hides some sky; this follows the direct rays alone.
         let mut frame = Frame::default().open_sky();
-        frame.prepare(world.environment.sample(false));
+        frame.prepare(world.environment.sample());
         r.draw(&g, cam, &target, None, &frame);
         let pixels = r.readback(&target.output).unwrap();
         for n in [Vec3::NEG_X, Vec3::Z] {
@@ -358,7 +358,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
         // Sun shadows only: the sky dims the ground at every wall foot.
         let mut frame = Frame::default().open_sky();
-        frame.prepare(world.environment.sample(false));
+        frame.prepare(world.environment.sample());
         let [empty, actual] = [&bare, &buildings].map(|g| {
             r.draw(g, cam, &target, None, &frame);
             r.readback(&target.output).unwrap()
@@ -490,7 +490,7 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
                 world.environment = crate::Environment::new(minute).unwrap();
                 let bands = contacts(&world, camera);
                 let mut frame = Frame::default();
-                frame.prepare(world.environment.sample(false));
+                frame.prepare(world.environment.sample());
                 let image = |renderer: &mut Renderer| {
                     renderer.draw(&geometry, camera, &target, None, &frame);
                     renderer.readback(&target.output).unwrap()
@@ -677,11 +677,20 @@ fn daylight_low_sun_contacts() {
             .iter()
             .any(|(shape, _)| ray.contact(*shape).is_some())
     };
-    // Both ends of the clamped hour have the same direction. Sample
-    // at maximum key on each plateau; azimuth labels rounded to degrees.
-    let clamped = [(420, -30), (1020, -82)]
-        .map(|(m, az)| (15, az, crate::Environment::new(m).unwrap().light()));
-    for (el, az, light) in low_suns().chain(clamped) {
+    // Two more headings at 15 degrees, about those of mid-morning and
+    // mid-afternoon; labels rounded to degrees.
+    let sides = [
+        (-30, Vec3::new(-1.880472, 1., 3.223666)),
+        (-82, Vec3::new(-3.693186, 1., 0.537191)),
+    ]
+    .map(|(az, direction)| {
+        let light = Light {
+            direction,
+            ..Light::NOON
+        };
+        (15, az, light)
+    });
+    for (el, az, light) in low_suns().chain(sides) {
         let sun = light.direction;
         let mut blocked: [Vec<Vec3>; 3] = Default::default();
         let mut lit_foot = Vec::new();
@@ -820,7 +829,7 @@ fn check_eave(
         for (mut c, limit) in stops().into_iter().zip([4, 6, 12]) {
             c.target = [0.; 2];
             let mut frame = Frame::default();
-            frame.prepare(world.environment.sample(false));
+            frame.prepare(world.environment.sample());
             r.draw(&geometry, c, &target, None, &frame);
             let depth = r.readback(r.shadow.texture()).unwrap();
             let matrix = c.matrices(world.height_bounds(), sun)[1];
@@ -927,7 +936,7 @@ fn materials_keep_their_identity_through_sun_shade_and_mist() {
                 }
                 let g = r.upload(&world, None).unwrap();
                 let mut frame = Frame::default();
-                frame.prepare(world.environment.sample(false));
+                frame.prepare(world.environment.sample());
                 r.draw(&g, cam, &target, None, &frame);
                 let pixels = r.readback(&target.output).unwrap();
                 // Below the windows, clear of trim and the eave shadow.
@@ -992,7 +1001,7 @@ fn painted_surfaces_hold_still_under_sub_pixel_pan_and_zoom() {
     let mut r = Renderer::new().unwrap();
     let g = r.upload(&world, None).unwrap();
     let mut frame = Frame::default();
-    frame.prepare(world.environment.sample(false));
+    frame.prepare(world.environment.sample());
     let mut failures = Vec::new();
     // From settlement zoom out past the grass grain fade, in metres per
     // pixel 0.034 to 0.55.
@@ -1058,7 +1067,7 @@ fn edges_crawl_within_budget_under_film_speed_motion() {
     let size = [512, 328];
     let fine = size.map(|n| 4 * n);
     let mut frame = Frame::default();
-    frame.prepare(world.environment.sample(false));
+    frame.prepare(world.environment.sample());
     for effect in [Effect::Shadows, Effect::Sky, Effect::Materials] {
         frame.effects.set(effect, false);
     }

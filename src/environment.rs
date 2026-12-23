@@ -3,7 +3,7 @@ use crate::fingerprint::{Canonical, Section};
 use glam::Vec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
-use std::num::NonZeroU16;
+use std::{collections::BTreeMap, f32::consts::TAU, num::NonZeroU16};
 
 #[cfg(test)]
 mod progression;
@@ -25,6 +25,230 @@ pub struct Environment {
     )]
     #[schemars(with = "Weather")]
     pub(crate) weather: Option<Weather>,
+    /// Quantities held at a value, by name. The rest follow the clock.
+    #[serde(skip_serializing_if = "Held::is_empty")]
+    held: Held,
+}
+
+/// One part of the light or the air that follows the clock until it is
+/// held. Every value is a percentage; 100 is noon's own light, and the
+/// authored haze and mist.
+#[derive(Clone, Copy, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quantity {
+    Sun,
+    Sky,
+    Exposure,
+    Mist,
+    Haze,
+}
+
+impl Quantity {
+    /// The name in commands and saved plans.
+    fn id(self) -> String {
+        let id = serde_json::to_value(self).expect("a plain name");
+        id.as_str().expect("a plain name").to_owned()
+    }
+}
+
+struct Row {
+    quantity: Quantity,
+    name: &'static str,
+    hint: &'static str,
+    range: [u16; 2],
+}
+
+/// Every quantity, in the order of `Quantity`. A row here is all the panel,
+/// the commands and the saved plan need to know about a new one.
+const QUANTITIES: [Row; 5] = [
+    Row {
+        quantity: Quantity::Sun,
+        name: "Sun and moon",
+        hint: "Direct light, and the shadows it casts",
+        range: [0, 150],
+    },
+    Row {
+        quantity: Quantity::Sky,
+        name: "Sky light",
+        hint: "Light from the whole sky, which fills the shadows",
+        range: [0, 150],
+    },
+    Row {
+        quantity: Quantity::Exposure,
+        name: "Exposure",
+        hint: "How far the picture is brightened",
+        range: [50, 250],
+    },
+    Row {
+        quantity: Quantity::Mist,
+        name: "Mist",
+        hint: "Mist over the lowest ground, by the river first",
+        range: [0, 600],
+    },
+    Row {
+        quantity: Quantity::Haze,
+        name: "Haze",
+        hint: "Haze that thickens with distance; the wider the view, the more it hides",
+        range: [0, 2000],
+    },
+];
+
+impl<'de> Deserialize<'de> for Quantity {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(input)?;
+        let known = QUANTITIES.map(|row| (row.quantity, row.quantity.id()));
+        let found = known.iter().find(|(_, id)| *id == name);
+        found.map(|(quantity, _)| *quantity).ok_or_else(|| {
+            let ids = known.map(|(_, id)| id).join(", ");
+            D::Error::custom(format!("there is no {name:?} to hold; choose from {ids}"))
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Held([Option<u16>; QUANTITIES.len()]);
+
+impl Held {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn named(self) -> impl Iterator<Item = (Quantity, u16)> {
+        let rows = QUANTITIES.iter().zip(self.0);
+        rows.filter_map(|(row, value)| Some((row.quantity, value?)))
+    }
+
+    fn set(&mut self, quantity: Quantity, value: Option<u16>) -> Result<(), String> {
+        let Row { name, range, .. } = &QUANTITIES[quantity as usize];
+        if value.is_some_and(|v| !(range[0]..=range[1]).contains(&v)) {
+            return Err(takes(name, *range));
+        }
+        self.0[quantity as usize] = value;
+        Ok(())
+    }
+}
+
+impl Serialize for Held {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.collect_map(self.named())
+    }
+}
+
+impl<'de> Deserialize<'de> for Held {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let mut held = Self::default();
+        for (quantity, value) in BTreeMap::deserialize(input)? {
+            held.set(quantity, Some(value)).map_err(D::Error::custom)?;
+        }
+        Ok(held)
+    }
+}
+
+impl JsonSchema for Held {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Held".into()
+    }
+    fn json_schema(out: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        BTreeMap::<Quantity, u16>::json_schema(out)
+    }
+}
+
+fn takes(name: &str, [least, most]: [u16; 2]) -> String {
+    format!("{name} takes {least} to {most} %")
+}
+
+/// A civil minute as a clock shows it.
+pub(crate) fn hour(minute: u16) -> String {
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+/// What a dial sets.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum Key {
+    Time,
+    DayLength,
+    Quantity(Quantity),
+}
+
+/// One adjustable part of the environment as the player reads it. The panel
+/// draws a list of these and knows nothing else about them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Dial {
+    pub key: Key,
+    pub name: &'static str,
+    pub hint: &'static str,
+    pub unit: &'static str,
+    pub range: [u16; 2],
+    pub value: u16,
+    /// Whether it is held rather than following the clock.
+    pub held: bool,
+    /// The word on the switch that holds it, if it has one.
+    pub hold: Option<&'static str>,
+    /// Named values to go straight to.
+    pub marks: &'static [(&'static str, u16)],
+}
+
+impl Dial {
+    /// The nearest value this dial can take.
+    pub fn snap(&self, value: u16) -> u16 {
+        match self.key {
+            Key::DayLength => Environment::nearest_day(value),
+            _ => value.clamp(self.range[0], self.range[1]),
+        }
+    }
+
+    /// The setting that holds it where it stands, or lets it go again. A
+    /// stopped clock is a held one, and runs again at the length it had.
+    pub fn switched(&self) -> Option<u16> {
+        let running = self.key == Key::DayLength;
+        (self.held == running).then_some(self.value)
+    }
+
+    /// The value as the player reads it.
+    pub fn text(&self) -> String {
+        match self.key {
+            Key::Time => hour(self.value),
+            _ => format!("{} {}", self.value, self.unit),
+        }
+    }
+
+    /// The value a player typed, with or without the unit. Whether the dial
+    /// takes it is for its command to say.
+    pub fn read(&self, text: &str) -> Result<u16, String> {
+        let text = text.trim().trim_end_matches(self.unit).trim();
+        let value = if self.key == Key::Time {
+            // A bare number is an hour.
+            let (hour, minute) = text.split_once(':').unwrap_or((text, "0"));
+            let part = |text: &str, end: u16| text.parse::<u16>().ok().filter(|n| *n < end);
+            part(hour, 24)
+                .zip(part(minute, 60))
+                .map(|(hour, minute)| 60 * hour + minute)
+        } else {
+            text.parse().ok()
+        };
+        value.ok_or_else(|| match self.key {
+            Key::Time => RANGE_ERROR.to_owned(),
+            Key::DayLength => Environment::day_lengths(),
+            Key::Quantity(_) => takes(self.name, self.range),
+        })
+    }
+}
+
+/// The clock, and each quantity's value now, for a reply.
+#[cfg(feature = "viewer")]
+#[derive(Serialize)]
+pub(crate) struct Report {
+    minute: u16,
+    /// Minutes a day lasts at normal speed; null while the clock stands.
+    day_length: Option<u16>,
+    quantities: BTreeMap<Quantity, Now>,
+}
+
+#[cfg(feature = "viewer")]
+#[derive(Serialize)]
+struct Now {
+    value: u16,
+    held: bool,
 }
 
 /// Saved resident inputs only. No clock or visual effects.
@@ -107,6 +331,9 @@ struct Progression {
     #[serde(default, deserialize_with = "read_remainder")]
     #[schemars(range(min = 0, max = 3599))]
     remainder: u16,
+    /// Stands still, and keeps its rate for when it runs again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stopped: bool,
 }
 
 fn read_remainder<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
@@ -123,11 +350,24 @@ impl Canonical for Environment {
             minute,
             progression,
             weather: _, // Framed separately at the end of Section::plan_with_sites.
+            held,
         } = self;
-        if let Some(Progression { rate, remainder }) = progression {
+        if !held.is_empty() {
+            // Another impossible minute, then each quantity or a gap.
+            (u16::MAX - 1).feed(out);
+            for value in held.0 {
+                value.unwrap_or(u16::MAX).feed(out);
+            }
+        }
+        if let Some(Progression {
+            rate,
+            remainder,
+            stopped,
+        }) = progression
+        {
             // An impossible minute tags the extension. Fixed plans still
             // feed just the original two bytes, including at midnight.
-            u16::MAX.feed(out);
+            (u16::MAX - 2 * u16::from(*stopped)).feed(out);
             rate.get().feed(out);
             remainder.feed(out);
         }
@@ -142,6 +382,9 @@ const RAIN_FALL_CM_S: f64 = 800.;
 #[derive(Clone, Copy)]
 pub(crate) struct Snapshot {
     pub light: Light,
+    /// Linear scale of the whole picture.
+    pub exposure: f32,
+    pub air: Air,
     /// East and south travel in metres per metre of fall.
     rain_drift: [f64; 2],
 }
@@ -159,7 +402,7 @@ pub struct RainSample {
 impl crate::Session {
     /// Fixture input belongs to this read, never to the saved plan or trial.
     pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<RainSample, String> {
-        let drift = self.world.environment.sample(false).rain_drift;
+        let drift = self.world.environment.sample().rain_drift;
         let cover = self.world.shelter(at, drift)?;
         Ok(RainSample {
             at,
@@ -174,6 +417,21 @@ impl Environment {
     pub const FIRST: u16 = 0;
     pub const NOON: u16 = 720;
     pub const LAST: u16 = 1439;
+    /// A day of this many minutes at normal speed, unless a player picks
+    /// another.
+    pub(crate) const DAY_LENGTH: u16 = 24;
+    /// Shortest and longest day, in minutes at normal speed.
+    const DAY_LENGTHS: [u16; 2] = [4, 240];
+
+    /// The hours worth going straight to.
+    const HOURS: [(&str, u16); 6] = [
+        ("Dawn", 400),
+        ("Morning", 540),
+        ("Noon", Self::NOON),
+        ("Afternoon", 930),
+        ("Dusk", 1050),
+        ("Night", 1320),
+    ];
 
     pub fn new(minute: u16) -> Result<Self, &'static str> {
         let mut environment = Self::default();
@@ -189,8 +447,152 @@ impl Environment {
         Ok(())
     }
 
+    /// Whole minutes a day may last, so the clock runs a whole number of
+    /// civil seconds each second and never drifts.
+    fn even_day(minutes: u16) -> bool {
+        let [shortest, longest] = Self::DAY_LENGTHS;
+        (shortest..=longest).contains(&minutes) && 1440 % minutes == 0
+    }
+
+    /// The lengths a player can pick, in words.
+    fn day_lengths() -> String {
+        let [shortest, longest] = Self::DAY_LENGTHS;
+        format!("a day lasts {shortest} to {longest} minutes that divide 1440 evenly")
+    }
+
+    /// The day length nearest to `minutes` that the clock can keep.
+    pub(crate) fn nearest_day(minutes: u16) -> u16 {
+        let lengths = (0..=Self::DAY_LENGTHS[1]).filter(|&m| Self::even_day(m));
+        lengths.min_by_key(|m| m.abs_diff(minutes)).expect("24")
+    }
+
+    /// Minutes a day lasts at normal speed, now or once the clock runs again.
+    /// A saved rate need not fit whole minutes, so this rounds.
+    fn day_length(self) -> u16 {
+        let length = |p: Progression| (1440 + p.rate.get() / 2) / p.rate;
+        self.progression.map_or(Self::DAY_LENGTH, length)
+    }
+
+    pub(crate) fn set_day_length(&mut self, minutes: Option<u16>) -> Result<(), String> {
+        let Some(m) = minutes else {
+            if let Some(p) = &mut self.progression {
+                p.stopped = true;
+            }
+            return Ok(());
+        };
+        // Running on keeps the exact rate, which a saved plan may have
+        // outside the lengths a player can pick.
+        let length = self.day_length();
+        if let Some(p) = self.progression.as_mut().filter(|_| m == length) {
+            p.stopped = false;
+            return Ok(());
+        }
+        if !Self::even_day(m) {
+            return Err(format!(
+                "{}; the nearest to {m} is {}",
+                Self::day_lengths(),
+                Self::nearest_day(m)
+            ));
+        }
+        self.progression = Some(Progression {
+            rate: NonZeroU16::new(1440 / m).expect("at least 6"),
+            remainder: self.progression.map_or(0, |p| p.remainder),
+            stopped: false,
+        });
+        Ok(())
+    }
+
+    /// Hold one quantity at a value, or let it follow the clock again.
+    pub(crate) fn hold(&mut self, quantity: Quantity, value: Option<u16>) -> Result<(), String> {
+        self.held.set(quantity, value)
+    }
+
+    /// Everything a player can adjust, with its value now.
+    pub(crate) fn dials(self) -> impl Iterator<Item = Dial> {
+        let clock = [
+            Dial {
+                key: Key::Time,
+                name: "Time",
+                hint: "Drag to any time of day",
+                unit: "",
+                range: [Self::FIRST, Self::LAST],
+                value: self.minute,
+                held: !self.progresses(),
+                hold: None,
+                marks: &Self::HOURS,
+            },
+            Dial {
+                key: Key::DayLength,
+                name: "Day length",
+                hint: "Minutes from one noon to the next, at normal speed",
+                unit: "min",
+                range: Self::DAY_LENGTHS,
+                value: self.day_length(),
+                held: !self.progresses(),
+                hold: Some("Stop"),
+                marks: &[],
+            },
+        ];
+        let clock_values = self.follow();
+        let rows = QUANTITIES.iter().zip(self.held.0).zip(clock_values);
+        clock
+            .into_iter()
+            .chain(rows.map(|((row, held), follows)| Dial {
+                key: Key::Quantity(row.quantity),
+                name: row.name,
+                hint: row.hint,
+                unit: "%",
+                range: row.range,
+                value: held.unwrap_or(follows),
+                held: held.is_some(),
+                hold: Some("Hold"),
+                marks: &[],
+            }))
+    }
+
+    /// What no longer follows a running clock, in a few words. The clock also
+    /// stands where nothing `advances` it.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn aside(self, advances: bool) -> Option<String> {
+        let held: Vec<_> = QUANTITIES
+            .iter()
+            .zip(self.held.0)
+            .filter_map(|(row, held)| held.map(|_| row.name))
+            .collect();
+        let held = match held[..] {
+            [] => None,
+            [one] => Some(format!("{one} held")),
+            _ => Some(format!("{} held", held.len())),
+        };
+        let stopped = (!(advances && self.progresses())).then(|| "Clock stopped".to_owned());
+        match (stopped, held) {
+            (Some(stopped), Some(held)) => Some(format!("{stopped} · {held}")),
+            (stopped, held) => stopped.or(held),
+        }
+    }
+
+    /// The state for a reply: the clock, and each quantity's value now.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn report(self) -> Report {
+        let quantities = self.dials().filter_map(|dial| match dial.key {
+            Key::Quantity(q) => Some((
+                q,
+                Now {
+                    value: dial.value,
+                    held: dial.held,
+                },
+            )),
+            _ => None,
+        });
+        Report {
+            minute: self.minute,
+            day_length: self.progresses().then(|| self.day_length()),
+            quantities: quantities.collect(),
+        }
+    }
+
     pub(crate) fn advance(&mut self, accepted: u32) {
-        let Some(p) = &mut self.progression else {
+        let Some(p) = self.progression.as_mut().filter(|p| !p.stopped) else {
             return;
         };
         let phase = u64::from(p.remainder) + u64::from(accepted) * u64::from(p.rate.get());
@@ -199,7 +601,7 @@ impl Environment {
     }
 
     pub(crate) fn progresses(self) -> bool {
-        self.progression.is_some()
+        self.progression.is_some_and(|p| !p.stopped)
     }
 
     pub fn minute(self) -> u16 {
@@ -210,66 +612,94 @@ impl Environment {
         self.progression.is_some()
     }
 
-    pub(crate) fn sample(self, warm_dusk: bool) -> Snapshot {
+    pub(crate) fn sample(self) -> Snapshot {
         let wind = self.weather.map_or([0; 2], |w| w.wind_cm_s);
+        let clock = self.scheduled_light();
+        // Each held quantity replaces its own part. What the others follow
+        // is the clock's light, never the light that is left.
+        let share = |q: Quantity| self.held.0[q as usize].map(|v| f32::from(v) / 100.);
+        let mut light = clock;
+        if let Some(sun) = share(Quantity::Sun) {
+            light.direct *= luminance(Light::NOON.direct) * sun / luminance(clock.direct);
+        }
+        if let Some(sky) = share(Quantity::Sky) {
+            light.ambient *= luminance(Light::NOON.ambient) * sky / luminance(clock.ambient);
+        }
         Snapshot {
-            light: self.scheduled_light(warm_dusk),
+            light,
+            exposure: share(Quantity::Exposure).unwrap_or_else(|| clock.exposure()),
+            air: Air {
+                haze: Air::VALLEY.haze * share(Quantity::Haze).unwrap_or(1.),
+                mist: Air::VALLEY.mist * share(Quantity::Mist).unwrap_or_else(|| clock.mist()),
+                ..Air::VALLEY
+            },
             rain_drift: wind.map(|v| f64::from(v) / RAIN_FALL_CM_S),
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn light(self) -> Light {
-        self.sample(false).light
+    /// What each quantity stands at by the clock alone, in table order.
+    fn follow(self) -> [u16; QUANTITIES.len()] {
+        let light = self.scheduled_light();
+        QUANTITIES.map(|row| {
+            let share = match row.quantity {
+                Quantity::Sun => luminance(light.direct) / luminance(Light::NOON.direct),
+                Quantity::Sky => luminance(light.ambient) / luminance(Light::NOON.ambient),
+                Quantity::Exposure => light.exposure(),
+                Quantity::Mist => light.mist(),
+                Quantity::Haze => 1.,
+            };
+            (share * 100.).round() as u16
+        })
     }
 
-    /// Provisional schedule: civil minutes, linear RGB and horizontal metres
-    /// per metre of rise. Hold the sun at 15° for the last hour of its fade.
-    /// Turn between sun and moon ONLY in the two ambient-only intervals.
-    fn scheduled_light(self, warm_dusk: bool) -> Light {
-        let dark = |direction| Light {
-            direction,
-            direct: Vec3::ZERO,
-            ambient: Light::MOON.ambient,
+    /// The clock in minutes, with the part of the running minute.
+    fn time(self) -> f32 {
+        let part = self.progression.map_or(0, |p| p.remainder);
+        f32::from(self.minute) + f32::from(part) / MINUTE as f32
+    }
+
+    #[cfg(test)]
+    pub(crate) fn light(self) -> Light {
+        self.sample().light
+    }
+
+    /// The light by the clock alone, one continuous day. Between 10:00 and
+    /// 14:00 it runs through the authored keys. Outside them `FADE` dims it
+    /// into the night and back, while its source goes on round the land at a
+    /// steady pace: the sun until it is low, then the moon from there.
+    fn scheduled_light(self) -> Light {
+        const DAY: f32 = 1440.;
+        let time = self.time();
+        let from_noon = (time - f32::from(Self::NOON)).abs();
+        let half = if time < f32::from(Self::NOON) {
+            Light::MORNING
+        } else {
+            Light::AFTERNOON
         };
-        let dawn = dark(Vec3::new(-1.880472, 1., 3.223666));
-        let dusk = dark(Vec3::new(-3.693186, 1., 0.537191));
-        let moon_off = dark(Light::MOON.direction);
-        let ramp = |a: u16, b: u16, from: Light, to| {
-            let t = f32::from(self.minute.abs_diff(a)) / f32::from(b.abs_diff(a));
-            from.mix(to, t)
+        if from_noon <= Light::ARC {
+            return Light::NOON.mix(half, from_noon / Light::ARC);
+        }
+        let heading = |light: Light| light.direction.x.atan2(light.direction.z);
+        let [start, end] = [heading(Light::AFTERNOON), heading(Light::MORNING)];
+        let since = (time - f32::from(Self::NOON) - Light::ARC).rem_euclid(DAY);
+        let turned = since / (DAY - 2. * Light::ARC);
+        let bearing = start + (end - TAU - start) * turned;
+        let edge = Fade {
+            from_noon: Light::ARC,
+            direct: half.direct,
+            ambient: half.ambient,
+            elevation: half.direction.normalize().y.asin().to_degrees(),
         };
-        let low = |floor: Light, day| Light {
-            direction: floor.direction,
-            ..floor.mix(day, 0.25)
-        };
-        // Capture comparison only. Change the 17:00 colours, not the
-        // sun path, the ambient-only interval or the moon.
-        let evening = || {
-            if warm_dusk {
-                Light {
-                    direction: dusk.direction,
-                    direct: Vec3::new(0.225, 0.11, 0.04),
-                    ambient: Vec3::new(0.19, 0.16, 0.24),
-                }
-            } else {
-                low(dusk, Light::AFTERNOON)
-            }
-        };
-        match self.minute {
-            241..=300 => ramp(240, 300, Light::MOON, moon_off),
-            301..=360 => ramp(300, 360, moon_off, dawn),
-            361..=420 => ramp(360, 420, dawn, low(dawn, Light::MORNING)),
-            421..=599 => ramp(420, 600, low(dawn, Light::MORNING), Light::MORNING),
-            // Preserve the original noon-out arithmetic bit for bit.
-            600..=719 => ramp(720, 600, Light::NOON, Light::MORNING),
-            Self::NOON => Light::NOON,
-            721..=840 => ramp(720, 840, Light::NOON, Light::AFTERNOON),
-            841..=1020 => ramp(840, 1020, Light::AFTERNOON, evening()),
-            1021..=1080 => ramp(1020, 1080, evening(), dusk),
-            1081..=1140 => ramp(1080, 1140, dusk, moon_off),
-            1141..=1199 => ramp(1140, 1200, moon_off, Light::MOON),
-            _ => Light::MOON,
+        let next = FADE.iter().position(|key| from_noon <= key.from_noon);
+        let next = next.expect("the last key is midnight");
+        let (a, b) = (next.checked_sub(1).map_or(&edge, |i| &FADE[i]), &FADE[next]);
+        let t = (from_noon - a.from_noon) / (b.from_noon - a.from_noon);
+        let elevation = a.elevation + (b.elevation - a.elevation) * t;
+        let (x, z) = bearing.sin_cos();
+        Light {
+            direction: Vec3::Y + Vec3::new(x, 0., z) / elevation.to_radians().tan(),
+            direct: a.direct.lerp(b.direct, t),
+            ambient: a.ambient.lerp(b.ambient, t),
         }
     }
 
@@ -284,6 +714,7 @@ impl Default for Environment {
             minute: Self::NOON,
             progression: None,
             weather: None,
+            held: Held::default(),
         }
     }
 }
@@ -303,14 +734,42 @@ impl Default for Light {
     }
 }
 
+/// The light some minutes before and after noon.
+struct Fade {
+    from_noon: f32,
+    direct: Vec3,
+    ambient: Vec3,
+    /// Of the source over the horizon, in degrees. Kept at 15 or more, so
+    /// no shadow reaches further than the land loaded around the picture.
+    elevation: f32,
+}
+
+const fn fade(from_noon: f32, direct: [f32; 3], ambient: [f32; 3], elevation: f32) -> Fade {
+    Fade {
+        from_noon,
+        direct: Vec3::from_array(direct),
+        ambient: Vec3::from_array(ambient),
+        elevation,
+    }
+}
+
+/// From mid-afternoon to midnight, and backwards to mid-morning. Open level
+/// ground gets darker from every key to the next. The sky takes over from a
+/// low sun; the sun hands over to the moon at its lowest and dimmest.
+const FADE: [Fade; 7] = [
+    fade(240., [0.80, 0.58, 0.32], [0.35, 0.38, 0.47], 28.),
+    fade(300., [0.66, 0.46, 0.27], [0.28, 0.30, 0.41], 19.),
+    fade(345., [0.52, 0.22, 0.07], [0.22, 0.22, 0.31], 15.),
+    fade(390., [0.26, 0.155, 0.12], [0.16, 0.17, 0.26], 15.),
+    fade(435., [0.125, 0.15, 0.20], [0.135, 0.15, 0.22], 20.),
+    fade(540., [0.14, 0.165, 0.21], [0.078, 0.092, 0.13], 36.),
+    fade(720., [0.135, 0.16, 0.205], [0.052, 0.062, 0.092], 50.),
+];
+
 // Provisional linear colours. Not an astronomical model.
 impl Light {
-    // Survey option B: 53° elevation, 46° from +Z towards +X.
-    const MOON: Self = Self {
-        direction: Vec3::new(0.5420614, 1., 0.52346265),
-        direct: Vec3::new(0.16, 0.19, 0.23),
-        ambient: Vec3::new(0.085, 0.108, 0.150),
-    };
+    /// Minutes either side of noon between the authored keys.
+    const ARC: f32 = 120.;
     const MORNING: Self = Self {
         direction: Vec3::new(-0.56, 1., 0.96),
         direct: Vec3::new(0.86, 0.73, 0.53),
@@ -401,7 +860,7 @@ pub(crate) struct Air {
 impl Air {
     pub(crate) const VALLEY: Self = Self {
         haze: 0.002,
-        // Keeps moonlit grass 25 luma levels above moon shadow.
+        // Keeps moonlit grass 20 luma levels above moon shadow.
         mist: 0.025,
         mist_height: 2.5,
     };
@@ -416,20 +875,6 @@ fn daylight_mist_burns_off_by_mid_morning_and_returns_at_dusk() {
     }
     assert_eq!(mist(1080), 1.);
     assert_eq!(mist(0), 1.);
-}
-
-#[test]
-fn daylight_exposure_keeps_the_day_and_lifts_dusk_and_night() {
-    let exposure = |minute| Environment::new(minute).unwrap().light().exposure();
-    for minute in 600..=840 {
-        assert_eq!(exposure(minute), 1., "{minute}");
-    }
-    // Adaptation follows the fading light without a step.
-    for minute in 840..1080 {
-        let (now, next) = (exposure(minute), exposure(minute + 1));
-        assert!(now <= next && next - now < 0.02, "{minute}: {now} {next}");
-    }
-    assert_eq!(exposure(0), 1.35);
 }
 
 #[test]
@@ -457,10 +902,7 @@ fn daylight_snapshot_matches_authored_keys_and_midpoint() {
         ambient: bits([0x3ed7_0a3e, 0x3ef3_3334, 0x3f17_0a3e]),
     };
     for (minute, expected) in [(600, morning), (660, eleven), (720, noon), (840, afternoon)] {
-        assert_eq!(
-            Environment::new(minute).unwrap().sample(false).light,
-            expected
-        );
+        assert_eq!(Environment::new(minute).unwrap().sample().light, expected);
     }
 }
 
@@ -490,68 +932,33 @@ fn daylight_stays_inside_the_measured_arc() {
 }
 
 #[test]
-fn daylight_all_minutes_follow_the_schedule_including_midnight() {
-    let floor = Vec3::new(0.085, 0.108, 0.150);
-    let moon_key = Vec3::new(0.16, 0.19, 0.23);
-    let (x, z) = 46f32.to_radians().sin_cos();
-    let moon = Vec3::Y + Vec3::new(x, 0., z) / 53f32.to_radians().tan();
-    let mut previous = Environment::new(1439).unwrap().sample(false).light;
+fn the_light_falls_into_the_night_and_turns_one_way_round() {
+    let at = |m: u16| Environment::new(m).unwrap().sample();
+    let ground = |m| at(m).exposure * (luminance(at(m).light.ambient) + at(m).light.heating());
+    let mut turned = 0.;
     for m in 0..1440 {
-        let actual = Environment::new(m).unwrap().sample(false).light;
-        let day = if m < 720 {
-            Light::MORNING
-        } else {
-            Light::AFTERNOON
-        };
-        let az = (day.direction - Vec3::Y).normalize();
-        let low = Vec3::Y + az / 15f32.to_radians().tan();
-        // Fold the day about noon. Colour fades for four hours, while
-        // the sun reaches the floor after three. Rotate for one dark hour.
-        let d = f32::from(m.abs_diff(720));
-        if d > 120. {
-            let sun = ((360. - d) / 240.).max(0.);
-            let night = ((d - 420.) / 60.).clamp(0., 1.);
-            let direction = day.direction
-                + (low - day.direction) * ((d - 120.) / 180.).min(1.)
-                + (moon - low) * ((d - 360.) / 60.).clamp(0., 1.);
-            assert!(actual.direction.abs_diff_eq(direction, 2e-6), "{m}");
-            assert!(
-                actual
-                    .direct
-                    .abs_diff_eq(day.direct * sun + moon_key * night, 2e-7),
-                "{m}"
-            );
-            assert!(
-                actual
-                    .ambient
-                    .abs_diff_eq(floor + (day.ambient - floor) * sun, 2e-7),
-                "{m}"
-            );
+        let next = (m + 1) % 1440;
+        let (a, b) = (at(m).light, at(next).light);
+        let heading = |l: Light| l.direction.x.atan2(l.direction.z);
+        let turn = (heading(a) - heading(b)).rem_euclid(TAU).to_degrees();
+        assert!((0.05..0.5).contains(&turn), "{m}: {turn}");
+        turned += turn;
+        assert!(luminance(a.direct) > 0.05, "{m}");
+        assert!(b.direct.abs_diff_eq(a.direct, 0.007), "{m}");
+        let lowest = 14.99f32.to_radians().sin();
+        assert!(a.direction.normalize().y >= lowest, "{m}");
+        // The authored arc about noon is not strictly ordered.
+        if m.abs_diff(720) > 120 && next.abs_diff(720) > 120 {
+            let darker = ground(m) - ground(next);
+            assert!(if m < 720 { darker <= 0. } else { darker >= 0. }, "{m}");
         }
-        let dark = (360. ..=420.).contains(&d);
-        assert_eq!(actual.direct == Vec3::ZERO, dark, "{m}");
-        assert!(
-            actual.direction.normalize().y >= 15f32.to_radians().sin(),
-            "{m}"
-        );
-        assert!(actual.direct.abs_diff_eq(previous.direct, 0.00384), "{m}");
-        // Steepest channel: morning blue rises (.58 − .15) / 240 ≈ .001792.
-        assert!(actual.ambient.abs_diff_eq(previous.ambient, 0.0018), "{m}");
-        let turn = actual
-            .direction
-            .angle_between(previous.direction)
-            .to_degrees();
-        let limit = if dark && previous.direct == Vec3::ZERO {
-            3.6
-        } else {
-            0.38
-        };
-        assert!(turn <= limit, "{m}: {turn}");
-        previous = actual;
     }
+    assert!((turned - 360.).abs() < 0.1, "{turned}");
+    let dusk = at(1050).light.direct;
+    assert!(dusk.x > 2. * dusk.z);
 }
 
-const RANGE_ERROR: &str = "time requires an integer minute in 0..=1439 (00:00–23:59)";
+const RANGE_ERROR: &str = "the time is a whole minute of the day, from 0 to 1439 (00:00 to 23:59)";
 
 fn checked_minute(minute: u16) -> Result<u16, &'static str> {
     (Environment::FIRST..=Environment::LAST)
@@ -563,4 +970,85 @@ fn checked_minute(minute: u16) -> Result<u16, &'static str> {
 pub(crate) fn read_minute<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
     let minute = u16::deserialize(input).map_err(|_| D::Error::custom(RANGE_ERROR))?;
     checked_minute(minute).map_err(D::Error::custom)
+}
+
+/// A length for `set_day_length`, or null.
+pub(crate) fn read_day<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u16>, D::Error> {
+    let words = "a day length is a whole number of minutes, or null to stop the clock";
+    Option::deserialize(input).map_err(|_| D::Error::custom(words))
+}
+
+/// A value for `hold`, or null.
+pub(crate) fn read_share<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u16>, D::Error> {
+    let words = "a held value is a whole number of percent, or null to follow the clock";
+    Option::deserialize(input).map_err(|_| D::Error::custom(words))
+}
+
+#[test]
+fn a_held_quantity_stays_while_the_clock_moves_the_others() {
+    let mut e = Environment::new(1020).unwrap();
+    e.set_day_length(Some(24)).unwrap();
+    e.hold(Quantity::Mist, Some(30)).unwrap();
+    e.hold(Quantity::Sun, Some(0)).unwrap();
+    let clock = Environment::new(1020).unwrap().sample();
+    let now = e.sample();
+    assert_eq!(now.light.direct, Vec3::ZERO);
+    assert_eq!(now.light.ambient, clock.light.ambient);
+    assert_eq!(now.exposure, clock.exposure);
+    assert_eq!(now.air.mist, Air::VALLEY.mist * 0.3);
+    // Half a day of 24 minutes at normal speed, and it is dawn.
+    e.advance(12 * MINUTE as u32);
+    assert_eq!(e.minute(), 300);
+    assert_ne!(e.sample().light.ambient, clock.light.ambient);
+    assert_eq!(e.sample().air.mist, now.air.mist);
+    let saved = serde_json::to_string(&e).unwrap();
+    assert_eq!(serde_json::from_str::<Environment>(&saved).unwrap(), e);
+    for q in [Quantity::Mist, Quantity::Sun] {
+        assert!(e.hold(q, Some(1000)).is_err());
+        e.hold(q, None).unwrap();
+    }
+    let follows = Environment::new(300).unwrap().sample();
+    assert_eq!(e.sample().light, follows.light);
+    assert!(e.set_day_length(Some(7)).is_err());
+    // A stopped clock keeps its length and its place.
+    e.set_day_length(Some(96)).unwrap();
+    e.set_day_length(None).unwrap();
+    e.advance(MINUTE as u32);
+    assert_eq!(
+        (e.minute(), e.progresses(), e.day_length()),
+        (300, false, 96)
+    );
+    // A saved real-time day is longer than a player can pick, and still
+    // runs again as it was. A plan with only a minute stands at it.
+    let old = r#"{"minute":600,"progression":{"rate":1}}"#;
+    let mut e: Environment = serde_json::from_str(old).unwrap();
+    let real_time = e;
+    for _ in 0..2 {
+        let switched = e.dials().find(|d| d.key == Key::DayLength).unwrap();
+        e.set_day_length(switched.switched()).unwrap();
+    }
+    assert_eq!(e, real_time);
+    let e: Environment = serde_json::from_str(r#"{"minute":600}"#).unwrap();
+    assert_eq!((e.minute(), e.progresses()), (600, false));
+}
+
+#[test]
+fn the_light_moves_evenly_between_whole_minutes() {
+    let mut e = Environment::new(0).unwrap();
+    e.set_day_length(Some(24)).unwrap();
+    e.hold(Quantity::Sun, Some(50)).unwrap();
+    let at = |e: Environment| {
+        let light = e.scheduled_light();
+        [light.direct, light.ambient, e.sample().light.direct]
+    };
+    let mut last = at(e);
+    for _ in 0..1440 * 4 {
+        e.advance(15);
+        let now = at(e);
+        for (a, b) in last.iter().zip(now) {
+            assert!(a.distance(b) < 0.006, "{}: {a} {b}", e.time());
+        }
+        last = now;
+    }
+    assert_eq!(e.minute(), 0);
 }

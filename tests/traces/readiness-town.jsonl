@@ -7,7 +7,7 @@
 {"op":"advance","frames":36}
 {"op":"profile_read","after":108}
 {"op":"key","key":"F6"}
-{"op":"click","label":"Night"}
+{"op":"set","label":"Time","value":1320}
 {"op":"key","key":"F6"}
 {"op":"replay_state"}
 {"op":"capture"}

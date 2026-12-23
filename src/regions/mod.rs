@@ -651,6 +651,19 @@ pub enum Action {
         #[serde(deserialize_with = "crate::environment::read_minute")]
         minute: u16,
     },
+    /// Let a day last this many minutes at normal speed, or stop the clock
+    /// with null. Only the light changes, never the trial.
+    SetDayLength {
+        #[serde(default, deserialize_with = "crate::environment::read_day")]
+        minutes: Option<u16>,
+    },
+    /// Hold one part of the light or air at a value in percent, or let it
+    /// follow the clock again with null.
+    Hold {
+        quantity: crate::Quantity,
+        #[serde(default, deserialize_with = "crate::environment::read_share")]
+        value: Option<u16>,
+    },
     /// Advance the prepared trial, without reading any region pages.
     Step {
         ticks: u32,
@@ -1955,6 +1968,14 @@ impl Cache {
                 self.environment.set_minute(minute)?;
                 return Ok(Reply::Applied);
             }
+            Action::SetDayLength { minutes } => {
+                self.environment.set_day_length(minutes)?;
+                return Ok(Reply::Applied);
+            }
+            Action::Hold { quantity, value } => {
+                self.environment.hold(quantity, value)?;
+                return Ok(Reply::Applied);
+            }
             Action::ApplyScript { script } => {
                 if !self.navigation_enabled {
                     return Err("apply_script requires --regions --navigation".into());
@@ -2070,7 +2091,7 @@ impl Cache {
                 .resolve()?;
                 let renderer = renderer.ok_or("capture requires --regions --render")?;
                 let mut frame = Frame::default();
-                frame.prepare(self.environment.sample(false));
+                frame.prepare(self.environment.sample());
                 // A low sun can reach past the focus ring: load what can
                 // shadow this lens before drawing exactly that.
                 let area = Area::view(camera, &self.window, frame.light.direction);

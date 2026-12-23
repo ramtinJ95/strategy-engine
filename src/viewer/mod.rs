@@ -1243,7 +1243,7 @@ impl Viewer {
                 self.scene_controls(ui);
                 let mut clock = None;
                 if self.daylight_panel {
-                    clock = Some(controls::daylight(ui, self.mode.stage()));
+                    clock = Some(controls::environment(ui, self.mode.stage()));
                     ui.separator();
                 }
                 if self.graphics_panel {
@@ -1414,7 +1414,7 @@ impl Workbench {
         let cutaway = self.editor.cutaway.as_deref();
         let geometry = self.geometry.as_ref().unwrap();
         if let Some(world) = self.editor.candidate() {
-            self.frame.prepare(world.environment.sample(false));
+            self.frame.prepare(world.environment.sample());
         } else {
             self.editor
                 .session
