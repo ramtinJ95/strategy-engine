@@ -17,6 +17,9 @@ const LOW: f32 = BODY_CLEARANCE as f32 - 0.1;
 /// How far past the plot rubble may lie higher than that. A road beside the
 /// plot keeps its centre line farther off than this and half a cart.
 const VERGE: f32 = 0.4;
+/// The same beside a building, where a lane may pass closer: its centre line
+/// keeps this and half a loaded carrier off the plot.
+const EAVES: f32 = 0.2;
 /// The middle of a way through, where bodies and carts pass, stays bare.
 const TRACK: f32 = 1.3;
 /// The steepest a heap of broken stone stands, as rise over run.
@@ -92,8 +95,8 @@ struct Heap {
 }
 
 impl Heap {
-    fn new(half: Vec2) -> Self {
-        let reach = half + VERGE;
+    fn new(half: Vec2, verge: f32) -> Self {
+        let reach = half + verge;
         let count = (reach * 2. / CELL).ceil().as_uvec2();
         Self {
             reach,
@@ -204,6 +207,8 @@ pub(super) struct Lot<'a> {
     ringed: bool,
     /// Whether a part comes down where it stood, not all over the plot.
     local: bool,
+    /// How far past the plot what fell may lie too high to walk over.
+    verge: f32,
 }
 
 impl<'a> Lot<'a> {
@@ -219,6 +224,7 @@ impl<'a> Lot<'a> {
             open: None,
             ringed: piece == Piece::Tower,
             local: false,
+            verge: VERGE,
         }
     }
 
@@ -247,6 +253,7 @@ impl<'a> Lot<'a> {
             open: Some(front.xz()[1 - axis].signum()),
             ringed: true,
             local: true,
+            verge: EAVES,
         }
     }
 
@@ -350,7 +357,7 @@ impl Model {
                 self.section(*part, |m| m.stumps(lot, rubble, pieces, &mut dice));
             }
         }
-        let mut heap = Heap::new(lot.half);
+        let mut heap = Heap::new(lot.half, lot.verge);
         for (_, name, pieces, rubble) in fallen {
             let mut dice = Dice::new(name, site.center);
             self.section(Part::Rubble, |m| {
@@ -476,13 +483,14 @@ impl Model {
             if taken(p) {
                 return 0.;
             }
-            let edge = (p - from + VERGE).min(to + VERGE - p).min_element();
+            let edge = (p - from + lot.verge).min(to + lot.verge - p).min_element();
             edge.min(clear(p))
         });
         let ground = &lot.ground;
         // Under the loose pieces the heap is solid.
         let step = 3. * CELL;
         let core = (heap.reach * 2. / step).ceil().as_ivec2();
+        let mut settle = Dice::new("core", from.as_dvec2());
         for i in 0..core.x * core.y {
             let at =
                 (Vec2::new((i % core.x) as f32, (i / core.x) as f32) + 0.5) * step - heap.reach;
@@ -495,7 +503,16 @@ impl Model {
                 let foot = ground(at) - 0.1;
                 let size = Vec3::new(step, low + 0.1, step);
                 let mid = Vec3::new(at.x, foot + size.y * 0.5, at.y);
-                self.block(mid, size, fallen.paint(dice));
+                // No two lie level, so that they never read as one slab.
+                let up = Vec3::new(settle.within(0.22), 1., settle.within(0.22)).normalize();
+                let along = up.cross(Vec3::new(settle.within(0.5), 0., 1.)).normalize();
+                self.oriented_block(
+                    mid,
+                    along * (size.x * 0.5),
+                    up * (size.y * 0.5),
+                    along.cross(up) * (size.z * 0.5),
+                    fallen.paint(dice),
+                );
             }
         }
         let [long, high, deep] = rubble.chunk;
@@ -509,7 +526,7 @@ impl Model {
             let [long, high, deep] = [long, high, deep].map(|m| m * (1. + dice.within(0.35)));
             // What found no place on the heap rolled out past it, away from
             // the line, whose next pieces stand at the ends.
-            let mut out = Vec2::splat(VERGE * 0.7);
+            let mut out = Vec2::splat(lot.verge * 0.7);
             if n < rolled {
                 out[1 - axis] = rubble.spread;
                 if lot.ringed {
@@ -543,7 +560,12 @@ impl Model {
                 }
                 // Half sunk among the others, or most of it on the ground.
                 let mut top = (lies + reach.y * 0.7).max(reach.y * 1.7);
-                let beside = (at.abs() + plan).cmple(half + VERGE).all();
+                let beside = (at.abs() + plan).cmple(half + lot.verge).all();
+                // Off the edge of a floor it would hang too high over the lane.
+                let edge = at + at.signum() * plan;
+                if lot.local && !beside && ground(at) > ground(edge) + 0.1 {
+                    continue;
+                }
                 if !beside || past < rubble.way * 0.5 {
                     top = top.min(LOW);
                 }
@@ -802,6 +824,13 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
                 let [front, back] = dry(&hit);
                 assert!(front == 7 && back <= 2, "{name} {front} {back}");
             }
+            // The narrowest lane beside the plot stays clear of what fell.
+            let near = site.padded(f64::from(EAVES) + 0.01).bounds();
+            let fallen = Model::build("", &hit, 0., 0.).ground_blocks(|_| 0.);
+            assert!(
+                (fallen.iter()).all(|b| near.contains(b.min) && near.contains(b.max)),
+                "{name}: {part} falls into a lane"
+            );
             let (door, outside) = hit.entrance().unwrap();
             let bars = |site: &Site| {
                 let blocks = Model::build("", site, 0., 0.).ground_blocks(|_| 0.);

@@ -14,6 +14,12 @@ impl RoofFrame {
         (self.width * 0.24).min(1.6)
     }
 
+    /// How far under the ridge something `half` as wide astride it must
+    /// start to meet both slopes, a little under their tiles.
+    fn bite(&self, half: f32) -> f32 {
+        (self.rise * half / (self.depth * 0.5) + 0.12).min(self.rise)
+    }
+
     /// Minimum half-ridge: clear both 82 cm shafts, the framed lantern
     /// or the bearing tower with 20 cm of ridge beyond its centre.
     pub(super) fn seat(&self, landmark: Option<Landmark>) -> f32 {
@@ -91,11 +97,12 @@ impl Model {
                 self.sails(end, roof);
             }
             Landmark::TwinStacks => {
+                let low = roof.bite(0.41);
                 for side in [-1., 1.] {
                     let foot = ridge + axis * (side * roof.stack_offset());
                     self.block(
-                        foot + UP * ((1.93 - rise) * 0.5),
-                        Vec3::new(0.82, 1.93 + rise, 0.82),
+                        foot + UP * ((1.93 - low) * 0.5),
+                        Vec3::new(0.82, 1.93 + low, 0.82),
                         painted("stone", [172, 73, 45]),
                     );
                     self.block(foot + UP * 1.48, Vec3::new(0.92, 0.17, 0.92), STONE);
@@ -146,14 +153,8 @@ impl Model {
     }
 
     fn lantern(&mut self, ridge: Vec3, roof: &RoofFrame, cap: Paint, peak: f32) {
-        self.tower(
-            ridge - UP * roof.rise,
-            roof.rise + 1.18,
-            1.21,
-            peak,
-            cap,
-            roof,
-        );
+        let low = roof.bite(0.9);
+        self.tower(ridge - UP * low, low + 1.18, 1.21, peak, cap, roof);
         for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
             let t = n.cross(UP);
             let edge = ridge + n * 0.9;

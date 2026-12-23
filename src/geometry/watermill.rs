@@ -331,14 +331,31 @@ impl Model {
         self.block(flue + UP * (rise + 0.45), size(0.4, 0.04, 0.4), IRON);
         self.mark("chimney", start);
 
-        // A projecting hoist loft straddles the front slope. Its walls
-        // start at the plate; the intact main roof seals the room below.
+        // A projecting hoist loft straddles the front slope. Its cheeks
+        // start at the tiles, so that nothing of it hangs into the room.
         let start = self.pieces.len();
         let face = eaves + front * (run + lip);
         let h = rise * 0.78;
         let reach = run + lip;
-        let mid = face - front * (reach * 0.5);
-        self.block(mid + UP * (h * 0.5), size(1.74, h, reach), plaster);
+        self.block(
+            face - front * 0.05 + UP * (h * 0.5),
+            size(1.74, h, 0.1),
+            plaster,
+        );
+        // Where the slope, a little under its tiles, rises to the plate.
+        let slope = |y: f32| front * (run * (1. - y / rise));
+        for sign in [-1., 1.] {
+            let cheek = eaves + axis * (sign * 0.87);
+            let toe = -rise * lip / run - 0.05;
+            self.triangle(
+                [
+                    cheek + slope(h + 0.05) + UP * h,
+                    cheek + front * reach + UP * h,
+                    cheek + front * reach + UP * toe,
+                ],
+                plaster,
+            );
+        }
         self.block(face, size(2.04, 0.23, 0.39), TIMBER);
         self.block(
             face + UP * (h * 0.5),
