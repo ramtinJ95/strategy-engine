@@ -2591,16 +2591,32 @@ mod tests {
                     rocks,
                     ..Recipe::default()
                 };
-                (recipe.build().unwrap(), 1)
+                recipe.build().unwrap()
             },
         );
+        // Every flue starts and stops with the light of its fire; at most
+        // `share` of them draw from one.
+        let burn_with_their_fires = |mesh: &Mesh, share: usize| {
+            let flues = &mesh.blocks.flues;
+            let fire = |f: &super::super::smoke::Flue| {
+                let same = |l: &&Lit| l.lead == f.lit && l.light.hours == f.smoke.hours;
+                mesh.blocks.lights.iter().find(same).map(|l| l.at)
+            };
+            assert!(flues.iter().all(|f| fire(f).is_some()));
+            let shared = |f| flues.iter().filter(|g| fire(g) == fire(f)).count();
+            assert_eq!(flues.iter().map(shared).max(), Some(share));
+        };
+        // A workshop's solids are instanced, so only its flues count here.
         let mut bakery = World::default();
         let kit = crate::kit::kit().unwrap();
         let kinds = kit.variants(crate::Archetype::Bakery, crate::Side::East);
         let (_, site) = kinds.unwrap().swap_remove(0);
         bakery.place("bakery".into(), site).unwrap();
-        // How many flues at most draw from one fire.
-        for (world, share) in generated.into_iter().chain([(bakery, 4)]) {
+        let mut sites: Vec<_> = (bakery.sites.iter())
+            .map(|(id, s)| (id.as_str(), s))
+            .collect();
+        burn_with_their_fires(&Mesh::sites(&mut sites), 4);
+        for world in generated {
             let mut sites: Vec<_> = world.sites.iter().map(|(id, s)| (id.as_str(), s)).collect();
             let mesh = Mesh::sites(&mut sites);
             // Mesh::sites sorts the input before emitting sections. Compare
@@ -2618,15 +2634,7 @@ mod tests {
             });
             let placements: usize = sites.iter().map(|(_, s)| s.model.placements.len()).sum();
             assert_eq!(mesh.blocks.placed.len(), placements);
-            // Every flue starts and stops with the light of its fire.
-            let flues = &mesh.blocks.flues;
-            let fire = |f: &super::super::smoke::Flue| {
-                let same = |l: &&Lit| l.lead == f.lit && l.light.hours == f.smoke.hours;
-                mesh.blocks.lights.iter().find(same).map(|l| l.at)
-            };
-            assert!(flues.iter().all(|f| fire(f).is_some()));
-            let shared = |f| flues.iter().filter(|g| fire(g) == fire(f)).count();
-            assert_eq!(flues.iter().map(shared).max(), Some(share));
+            burn_with_their_fires(&mesh, 1);
             for section in &mesh.sections {
                 let (id, part, source) = sources.next().unwrap();
                 assert_eq!((id, part), (section.id, section.part));
