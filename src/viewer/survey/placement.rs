@@ -270,6 +270,7 @@ impl Survey {
         if !tool
             && self.selected.is_none()
             && self.live.roads.selected.is_none()
+            && self.carrier.is_none()
             && self.cutaway.is_none()
         {
             return egui::Rect::NOTHING;
@@ -308,6 +309,8 @@ impl Survey {
                                     self.building_controls(ui, &id);
                                 } else if let Some(id) = self.live.roads.selected.clone() {
                                     self.road_card(ui, &id);
+                                } else if let Some(id) = self.carrier {
+                                    self.carrier_card(ui, id);
                                 }
                                 if let Some(command) = controls::lower_other_roof(ui, self) {
                                     self.control(command);
@@ -605,7 +608,10 @@ impl Survey {
             {
                 self.live.roads.draft = None;
                 self.cancel_site();
-            } else if self.selected.is_some() || self.live.roads.selected.is_some() {
+            } else if self.selected.is_some()
+                || self.live.roads.selected.is_some()
+                || self.carrier.is_some()
+            {
                 self.control(super::controls::Control::Select { id: None });
             }
             response.ctx.request_repaint();
@@ -743,6 +749,17 @@ impl Survey {
                 return;
             }
             let at = pixel(pos);
+            let cutaway = self.cutaway.as_deref();
+            if !dragging
+                && let Some(id) = (self.live.cache).pick_carrier(camera, at.as_dvec2(), cutaway)
+            {
+                if clicked {
+                    self.control(Control::SelectCarrier { id });
+                    response.ctx.request_repaint();
+                }
+                response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                return;
+            }
             let id = self
                 .live
                 .cache

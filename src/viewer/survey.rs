@@ -1,6 +1,7 @@
 //! A live moving lens over a baked map. The scene uses the viewer's
 //! existing device and texture; the grid shows residency, not a second map.
 mod barriers;
+mod carriers;
 mod hud;
 pub(super) use hud::waiting;
 mod land;
@@ -10,6 +11,7 @@ mod placement;
 mod preview;
 mod roads;
 mod saves;
+pub(super) use carriers::Picked;
 pub(super) use saves::Outcome as SlotOutcome;
 
 use super::{
@@ -245,7 +247,15 @@ impl Stage for Survey {
         self.autoplay = false;
         Ok(())
     }
+    fn select_carrier(&mut self, id: usize) -> Result<(), String> {
+        self.pick_carrier(id)
+    }
+    fn follow(&mut self, carrier: Option<usize>) -> Result<(), String> {
+        self.follow_carrier(carrier)
+    }
     fn set_selected(&mut self, id: Option<String>) {
+        self.carrier = None;
+        self.navigation.release();
         self.live.roads.selected = None;
         self.refitting = false;
         if self.selected != id && self.live.roads.tool.is_none() && self.live.editing_site() {
@@ -317,6 +327,8 @@ pub(super) struct Survey {
     frame: Frame,
     last_frame: Frame,
     selected: Option<String>,
+    /// The picked carrier. Never beside a selected site or road.
+    carrier: Option<usize>,
     refitting: bool,
     pub(super) hovered: Option<String>,
     /// The parts of a site that the menu entry under the pointer would drop.
@@ -425,6 +437,7 @@ impl Survey {
             frame: Frame::default(),
             last_frame: Frame::default(),
             selected: None,
+            carrier: None,
             refitting: false,
             hovered: None,
             falling: None,
@@ -523,6 +536,7 @@ impl Survey {
             self.playback.begin_frame(ui, &mut self.live, recording);
         }
         self.live.poll();
+        self.check_carrier();
         // What is gone keeps no selection or lifted roof.
         for id in std::mem::take(&mut self.live.removed) {
             if self.selected.as_ref() == Some(&id) {
@@ -592,6 +606,7 @@ impl Survey {
         let covered = self.status.as_ref().is_none_or(|s| s.covered);
         let [min, max] = self.extent();
         let middle = (min + max) * 0.5;
+        self.lead_view();
         self.moving = self.navigation.survey_input(
             response,
             &self.live.cache,

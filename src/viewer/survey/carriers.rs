@@ -1,0 +1,169 @@
+//! A carrier the player picked: what they carry and for whom, where they
+//! are going, what they wait for, and a view that stays on them. It all
+//! comes from the delivery's own state; goods and places are its data.
+use super::{MUTED, Survey, Ui, controls::Control, egui};
+use crate::traffic::{Resident, State, TrafficStatus};
+use glam::Vec2;
+use serde::Serialize;
+
+/// The picked carrier in a driver reply.
+#[derive(Serialize)]
+pub(in crate::viewer) struct Picked<'a> {
+    name: String,
+    /// Whether the view stays on them.
+    following: bool,
+    resident: Resident<'a>,
+}
+
+pub(super) fn name(id: usize) -> String {
+    format!("Carrier {}", id + 1)
+}
+
+impl Survey {
+    pub fn picked(&self) -> Option<Picked<'_>> {
+        let id = self.carrier?;
+        Some(Picked {
+            name: name(id),
+            following: self.navigation.leading(),
+            resident: self.live.cache.delivery()?.resident(id).ok()?,
+        })
+    }
+
+    /// Where a carrier is seen, or the building they are in.
+    pub(super) fn carrier_at(&self, id: usize) -> Option<Vec2> {
+        let t = self.live.cache.delivery()?;
+        if let Some((_, at, _)) = t.figures().find(|f| f.0 == id) {
+            return Some(Vec2::new(at.x as f32, at.z as f32));
+        }
+        let r = t.resident(id).ok()?;
+        let inside = match r.agent.state {
+            State::Arrived => r.to,
+            _ => r.from,
+        };
+        Some(self.live.cache.loaded_site(inside)?.center.as_vec2())
+    }
+
+    pub(super) fn pick_carrier(&mut self, id: usize) -> Result<(), String> {
+        let t = self.live.cache.delivery().ok_or("no delivery is running")?;
+        t.resident(id)?;
+        if self.carrier != Some(id) {
+            super::controls::Stage::set_selected(self, None);
+            self.carrier = Some(id);
+        }
+        Ok(())
+    }
+
+    /// Keep the view on a carrier until the player moves it, or let go.
+    pub(super) fn follow_carrier(&mut self, id: Option<usize>) -> Result<(), String> {
+        let Some(id) = id else {
+            self.navigation.release();
+            return Ok(());
+        };
+        let at = self.carrier_at(id);
+        self.pick_carrier(id)?;
+        self.navigation.release();
+        self.navigation
+            .lead(at.ok_or("this carrier is outside the loaded land")?);
+        Ok(())
+    }
+
+    /// Move the view along with whom it follows, before input is read.
+    pub(super) fn lead_view(&mut self) {
+        if self.navigation.leading()
+            && let Some(at) = self.carrier.and_then(|id| self.carrier_at(id))
+        {
+            self.navigation.lead(at);
+        }
+    }
+
+    /// Nobody stays picked once their delivery is gone.
+    pub(super) fn check_carrier(&mut self) {
+        let delivery = self.live.cache.delivery();
+        if let Some(id) = self.carrier
+            && delivery.is_none_or(|t| t.resident(id).is_err())
+        {
+            self.carrier = None;
+            self.navigation.release();
+        }
+    }
+
+    /// What a carrier's card says, a label and its text on each row.
+    fn carrier_facts(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
+        use super::controls::Stage;
+        let t = self.live.cache.delivery()?;
+        let r = t.resident(id).ok()?;
+        let site = |id: &str| self.site_name(id);
+        let state = r.agent.state;
+        let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));
+        let now = match state {
+            State::Idle => match t.status {
+                TrafficStatus::Complete => "At home · Every order is delivered".into(),
+                TrafficStatus::Shortage => "At home · Nothing left to carry".into(),
+                _ => "At home · Waits for the next load".into(),
+            },
+            State::Queued if r.held => "Told to wait before setting out".into(),
+            State::Queued if r.yield_to.is_some() => "Lets another crew through first".into(),
+            State::Queued => "About to set out".into(),
+            State::Walking if r.returning => format!("Walks home to {}", site(r.to)),
+            State::Walking => format!("Walks to {}", site(r.to)),
+            State::Waiting => "Waits for the one ahead".into(),
+            State::Blocked => "Stopped · The way is blocked".into(),
+            State::Arrived if r.returning => "Home · Waits for the rest of the crew".into(),
+            State::Arrived => format!("At {} · Waits for the rest of the crew", site(r.to)),
+        };
+        let mut facts = vec![("Now", now)];
+        let load = match order {
+            Some(order) if r.carrying => format!("1 {}", order.demand.good),
+            _ if r.carrying => "A load".into(),
+            Some(order) if state == State::Queued && !r.returning => {
+                format!("Nothing yet · 1 {} is set aside", order.demand.good)
+            }
+            _ => "Nothing".into(),
+        };
+        facts.push(("Carries", load));
+        if state != State::Idle {
+            facts.push(("Way", format!("{} to {}", site(r.from), site(r.to))));
+        }
+        if let Some(order) = order {
+            let d = &order.demand;
+            facts.push((
+                "Order",
+                format!(
+                    "{} {} for {} · {} there",
+                    d.units,
+                    d.good,
+                    site(&d.to),
+                    order.delivered
+                ),
+            ));
+        }
+        Some(facts)
+    }
+
+    pub(super) fn carrier_card(&mut self, ui: &mut Ui, id: usize) {
+        self.card_title(ui, name(id));
+        let Some(facts) = self.carrier_facts(id) else {
+            return;
+        };
+        egui::Grid::new("carrier")
+            .spacing([14., 6.])
+            .show(ui, |ui| {
+                for (label, value) in facts {
+                    ui.colored_label(MUTED, label);
+                    ui.colored_label(egui::Color32::WHITE, value);
+                    ui.end_row();
+                }
+            });
+        let following = self.navigation.leading();
+        let button = egui::Button::new("Follow").selected(following);
+        if ui
+            .add(button)
+            .on_hover_text("Keep the view on them · Moving the view lets go")
+            .clicked()
+        {
+            self.control(Control::Follow {
+                carrier: (!following).then_some(id),
+            });
+        }
+    }
+}

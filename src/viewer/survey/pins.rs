@@ -73,6 +73,7 @@ impl Survey {
                 id: Some(id.clone()),
             },
             Thing::Road(id) => Control::SelectRoad { id: id.clone() },
+            Thing::Carrier(id) => Control::SelectCarrier { id: *id },
             _ => Control::GoTo {
                 place: place.name.clone(),
             },
@@ -120,7 +121,9 @@ impl Survey {
                 .map(|m| m.bounds[1].y as f32)
                 .or_else(ground)
                 .unwrap_or(camera.target_y);
-            pixel(place.at, top)
+            // Clear of the head of whoever walks there.
+            let head = matches!(place.thing, Thing::Carrier(_)).then_some(2.);
+            pixel(place.at, top + head.unwrap_or(0.))
         };
         // Any stretch of a road in view is the road in view.
         let road_seen = roads.selected.as_ref().is_some_and(|id| {
@@ -142,6 +145,7 @@ impl Survey {
                 let selected = match &place.thing {
                     Thing::Site(id) => self.selected.as_ref() == Some(id),
                     Thing::Road(id) => roads.selected.as_ref() == Some(id),
+                    Thing::Carrier(id) => self.carrier == Some(*id),
                     Thing::Ground => false,
                 };
                 (point(&place), selected, place)
@@ -172,7 +176,11 @@ impl Survey {
             pins.push((hit, format!("{} arrow", place.name), control));
         }
 
-        spots.retain(|(at, ..)| camera.span > NEAR && rect.contains(*at));
+        spots.retain(|(at, selected, place)| {
+            // Close in, whom the player picked is still one of many alike.
+            let picked = *selected && matches!(place.thing, Thing::Carrier(_));
+            (camera.span > NEAR || picked) && rect.contains(*at)
+        });
         let room = apart(&spots.iter().map(|s| s.0).collect::<Vec<_>>(), 9.);
         let names: Vec<_> = (spots.iter())
             .map(|(at, _, place)| {

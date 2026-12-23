@@ -35,6 +35,7 @@ pub(super) type Mark = (Rect, String, String);
 pub(super) enum Thing {
     Site(String),
     Road(String),
+    Carrier(usize),
     Ground,
 }
 
@@ -216,6 +217,21 @@ impl Survey {
                 sign: None,
             });
         }
+        // Whom the player picked, unless they are stopped and named below.
+        let blocked = |a: &crate::traffic::Agent| a.state == State::Blocked;
+        let delivery = self.live.cache.delivery();
+        if let Some(id) = self.carrier
+            && delivery.is_some_and(|t| t.agents.get(id).is_some_and(|a| !blocked(a)))
+            && let Some(at) = self.carrier_at(id)
+        {
+            spots.push(Place {
+                name: super::carriers::name(id),
+                at,
+                span: 32.,
+                thing: Thing::Carrier(id),
+                sign: None,
+            });
+        }
         let agents = self
             .live
             .cache
@@ -223,12 +239,12 @@ impl Survey {
             .into_iter()
             .flat_map(|t| &t.agents);
         spots.extend(agents.enumerate().filter_map(|(i, a)| {
-            let at = a.position.filter(|_| a.state == State::Blocked)?;
+            let at = a.position.filter(|_| blocked(a))?;
             Some(Place {
-                name: format!("Carrier {}", i + 1),
+                name: super::carriers::name(i),
                 at: glam::vec2(at.x as f32, at.z as f32),
                 span: 32.,
-                thing: Thing::Ground,
+                thing: Thing::Carrier(i),
                 sign: Some(Sign::Blocked),
             })
         }));

@@ -1316,6 +1316,39 @@ impl Cache {
         crate::render::pick_sites(sites, ray, cutaway).map(|(id, _)| id)
     }
 
+    /// The carrier drawn nearest a pixel, on foot or by the cart they pull,
+    /// unless land or a building stands before them.
+    pub(crate) fn pick_carrier(
+        &self,
+        camera: Camera,
+        pixel: DVec2,
+        cutaway: Option<&str>,
+    ) -> Option<usize> {
+        let metre = f64::from(camera.size[0] as f32 / camera.span);
+        let on = |p: DVec3| camera.project(p.as_vec3()).as_dvec2();
+        let seen = |p: DVec3| {
+            let mut ray = camera.ray(on(p), self.window.bounds);
+            let depth = (p - ray.start).dot(ray.delta) / ray.delta.length_squared();
+            // The land under the feet of a walker is behind their middle.
+            if self.ground_depth(ray).is_some_and(|land| land < depth) {
+                return false;
+            }
+            ray.limit = ray.limit.min(depth);
+            let sites = self.window.drawn().flat_map(|r| r.chunk.sites.iter());
+            crate::render::pick_sites(sites, ray, cutaway).is_none()
+        };
+        let mut near: Vec<_> = (self.delivery()?.figures())
+            .filter_map(|(id, p, rear)| {
+                let (a, b) = (on(p), rear.map_or(on(p), on));
+                let along = (pixel - a).dot(b - a) / (b - a).length_squared().max(1e-9);
+                let off = pixel.distance(a.lerp(b, along.clamp(0., 1.)));
+                (off <= (0.9 * metre).max(12.)).then_some((off, id, p))
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        near.into_iter().find(|n| seen(n.2)).map(|n| n.1)
+    }
+
     /// The drawn ground under a pixel, by the resident pick's rule: the
     /// relief the ray meets first, else the level datum, which lattices
     /// leave to the plane y = 0. Only a drawn page answers; elsewhere
