@@ -1,6 +1,7 @@
 //! What holds a part up, as data. A part stands while it is whole and
 //! enough of the parts it rests on stand; everything it carried comes down
 //! with it, by these links alone and never by nearness.
+use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -34,7 +35,7 @@ pub(crate) fn standing(links: &[Link], gone: u32) -> u32 {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Part {
     /// What it rests on. A part on nothing is founded in the ground.
@@ -52,7 +53,7 @@ struct Part {
 }
 
 /// An end of a piece along its line, in the direction of its axis.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum End {
     First,
@@ -61,7 +62,7 @@ pub(crate) enum End {
 
 /// The named parts of one piece of a kit. A part's name is its lasting
 /// identity within the site that carries the piece.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub(crate) struct Parts(BTreeMap<String, Part>);
 

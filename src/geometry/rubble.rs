@@ -1,13 +1,15 @@
 //! What comes down when a part breaks. The loss follows the kit's support
 //! links; what fell lies on the ground as chunks of the lost pieces. Both
 //! follow from the plan alone, so nothing about them is ever saved.
-use super::{BODY_CLEARANCE, Model, Paint, Shape};
+use super::{BODY_CLEARANCE, FLOOR, Model, Paint, Placement, Rotor, Section, Shape, Span, ground};
 use crate::{
     Part, Site,
     barrier::{Kit, Piece, Rubble, seat::Seat},
     spatial::Bounds,
+    support::Parts,
 };
 use glam::{DVec2, Vec2, Vec3, Vec3Swizzles};
+use std::{collections::BTreeMap, ops::Range};
 
 /// Chunks this low stop nobody. Every moving body clears them, also on a
 /// slope, where the ground ahead of a body is higher than under it.
@@ -31,7 +33,7 @@ pub(crate) fn drawn_parts(kit: &Kit) -> [(Piece, Vec<&str>); 3] {
     let names = |draw: &dyn Fn(&mut Model)| {
         let mut model = Model::default();
         draw(&mut model);
-        model.sections.iter().map(|s| s.name).collect::<Vec<_>>()
+        model.spans.iter().map(|s| s.name).collect::<Vec<_>>()
     };
     let gate = plot([kit.opening.width, kit.opening.depth]);
     let panel: Vec<&str> = kit.section.parts.iter().map(|(n, _)| n.as_str()).collect();
@@ -185,57 +187,169 @@ impl Fallen {
     }
 }
 
+/// The ground a wreck lies on, about the middle of its plot.
+pub(super) struct Lot<'a> {
+    parts: &'a Parts,
+    rubble: &'a BTreeMap<String, Rubble>,
+    /// Half the plot.
+    half: Vec2,
+    /// The height of the ground a chunk comes to rest on.
+    ground: Box<dyn Fn(Vec2) -> f32 + 'a>,
+    /// The axis a way through is as wide along, where its middle is, and
+    /// the only side of the plot it is kept on, if not on both.
+    axis: usize,
+    at: f32,
+    open: Option<f32>,
+    /// Whether neighbours may stand on every side, not only at the ends.
+    ringed: bool,
+    /// Whether a part comes down where it stood, not all over the plot.
+    local: bool,
+}
+
+impl<'a> Lot<'a> {
+    /// A piece of a defensive line.
+    pub fn line(site: &'a Site, kit: &'a Kit, piece: Piece, seat: &'a Seat) -> Self {
+        Self {
+            parts: kit.parts(piece),
+            rubble: &kit.rubble,
+            half: site.size.as_vec2() * 0.5,
+            ground: Box::new(|p| seat.ground(site, p.as_dvec2())),
+            axis: site.line_axis(),
+            at: 0.,
+            open: None,
+            ringed: piece == Piece::Tower,
+            local: false,
+        }
+    }
+
+    /// An upright building: what falls inside lies on its floor, and the
+    /// way in through its door stays open.
+    fn building(site: &Site, kit: &'a crate::kit::BuildingKit) -> Self {
+        let body = site.body();
+        let (front, _) = site.jamb();
+        let middle = (body.center - site.center).as_vec2();
+        let inside = body.size.as_vec2() * 0.5;
+        let axis = usize::from(front.x.abs() > 0.5);
+        Self {
+            parts: &kit.parts,
+            rubble: &kit.rubble,
+            half: site.size.as_vec2() * 0.5,
+            ground: Box::new(move |p| {
+                let within = (p - middle).abs().cmple(inside).all();
+                if within { FLOOR } else { 0. }
+            }),
+            axis,
+            at: middle[axis],
+            open: Some(front.xz()[1 - axis].signum()),
+            ringed: true,
+            local: true,
+        }
+    }
+
+    /// How far a place is from the middle of the way kept open.
+    fn aside(&self, p: Vec2) -> f32 {
+        match self.open {
+            Some(side) if p[1 - self.axis] * side < 0. => f32::INFINITY,
+            _ => (p[self.axis] - self.at).abs(),
+        }
+    }
+
+    /// Where the pieces of a fallen part come to lie.
+    fn fall(&self, pieces: &[(Shape, Paint)]) -> [Vec2; 2] {
+        if !self.local {
+            return [-self.half, self.half];
+        }
+        let [lo, hi] = Model::extent(pieces.iter().map(|p| p.0)).map(|p| p.as_vec3());
+        let out = (0.4 * hi.y).min(1.5);
+        [
+            (lo.xz() - out).clamp(-self.half, self.half),
+            (hi.xz() + out).clamp(-self.half, self.half),
+        ]
+    }
+}
+
 impl Model {
+    /// Drop what a building no longer holds up, on its floor and beside it.
+    pub(super) fn ruin(&mut self, site: &Site, kit: &crate::kit::BuildingKit) {
+        let origin = ground(site.center, 0.);
+        self.translate(-origin);
+        self.wreck(site, &Lot::building(site, kit));
+        self.translate(origin);
+    }
+
+    /// Take over a run of another model's pieces, with what it carries.
+    fn keep(&mut self, whole: &Self, run: Range<usize>) {
+        let to = self.pieces.len();
+        let moved = |r: &Range<usize>| r.start - run.start + to..r.end - run.start + to;
+        let within = |r: &Range<usize>| run.start <= r.start && r.end <= run.end;
+        let rotors = whole.rotors.iter().filter(|r| within(&r.pieces));
+        self.rotors.extend(rotors.map(|r| Rotor {
+            frame: moved(&r.frame),
+            pieces: moved(&r.pieces),
+            ..r.clone()
+        }));
+        let placements = whole.placements.iter().filter(|p| within(&p.pieces));
+        self.placements.extend(placements.map(|p| Placement {
+            pieces: moved(&p.pieces),
+            ..p.clone()
+        }));
+        self.pieces.extend_from_slice(&whole.pieces[run]);
+    }
+
     /// Drop every part of this piece that `site` no longer holds up.
-    pub(super) fn wreck(&mut self, site: &Site, kit: &Kit, piece: Piece, seat: &Seat) {
-        let parts = kit.parts(piece);
+    pub(super) fn wreck(&mut self, site: &Site, lot: &Lot) {
         let whole = std::mem::take(self);
         let mut fallen = Vec::new();
         for section in &whole.sections {
-            let pieces = &whole.pieces[section.range.clone()];
-            if parts.stands(section.name, &site.broken) {
-                self.named(section.part, section.name, |m| {
-                    m.pieces.extend_from_slice(pieces);
+            let start = self.pieces.len();
+            let mut next = section.range.start;
+            let spans = (whole.spans.iter()).filter(|s| {
+                section.range.start <= s.range.start && s.range.end <= section.range.end
+            });
+            for span in spans {
+                self.keep(&whole, next..span.range.start);
+                next = span.range.end;
+                if lot.parts.stands(span.name, &site.broken) {
+                    let start = self.pieces.len();
+                    self.keep(&whole, span.range.clone());
+                    self.mark(span.name, start);
+                } else {
+                    let rubble = &lot.rubble[lot.parts.falls(span.name)];
+                    let pieces = &whole.pieces[span.range.clone()];
+                    fallen.push((section.part, span.name, pieces, rubble));
+                }
+            }
+            self.keep(&whole, next..section.range.end);
+            if self.pieces.len() > start {
+                self.sections.push(Section {
+                    part: section.part,
+                    range: start..self.pieces.len(),
                 });
-            } else {
-                fallen.push((section, pieces, &kit.rubble[parts.falls(section.name)]));
             }
         }
         // Chunks lie clear of whatever still stands on the ground, and
         // against the torn ends.
-        let still = self.ground_blocks(|p| seat.ground(site, p));
-        for (section, pieces, rubble) in &fallen {
-            if rubble.ragged > 0. && parts.founded(section.name) {
-                let mut dice = Dice::new(section.name, site.center);
-                self.named(section.part, "", |m| {
-                    m.stumps(site, piece, rubble, pieces, &mut dice);
-                });
+        let still = self.ground_blocks(|p| (lot.ground)(p.as_vec2()));
+        for (part, name, pieces, rubble) in &fallen {
+            if rubble.ragged > 0. && lot.parts.founded(name) {
+                let mut dice = Dice::new(name, site.center);
+                self.section(*part, |m| m.stumps(lot, rubble, pieces, &mut dice));
             }
         }
-        let mut heap = Heap::new(site.size.as_vec2() * 0.5);
-        for (section, pieces, rubble) in fallen {
-            let mut dice = Dice::new(section.name, site.center);
-            self.named(Part::Rubble, "", |m| {
-                m.drop_part(
-                    site, piece, seat, rubble, pieces, &still, &mut heap, &mut dice,
-                );
+        let mut heap = Heap::new(lot.half);
+        for (_, name, pieces, rubble) in fallen {
+            let mut dice = Dice::new(name, site.center);
+            self.section(Part::Rubble, |m| {
+                m.drop_part(lot, rubble, pieces, &still, &mut heap, &mut dice);
             });
         }
     }
 
     /// The torn ends of a founded part, still bonded to whatever stands
     /// beside the plot: courses that reach less far in the higher they are.
-    fn stumps(
-        &mut self,
-        site: &Site,
-        piece: Piece,
-        rubble: &Rubble,
-        fallen: &[(Shape, Paint)],
-        dice: &mut Dice,
-    ) {
+    fn stumps(&mut self, lot: &Lot, rubble: &Rubble, fallen: &[(Shape, Paint)], dice: &mut Dice) {
         const COURSE: f32 = 0.36;
         const STONE: f32 = 0.58;
-        let half = site.size.as_vec2() * 0.5;
         let blocks: Vec<([Vec3; 2], Paint)> = (fallen.iter())
             .filter(|(shape, _)| matches!(shape, Shape::Block { .. }))
             .map(|&(shape, paint)| {
@@ -244,19 +358,33 @@ impl Model {
             })
             .collect();
         let top = blocks.iter().fold(0., |y: f32, ([_, hi], _)| y.max(hi.y));
-        // Lines meet a tower on any side, and other pieces at their ends.
-        let axes = match piece {
-            Piece::Tower => vec![0, 1],
-            _ => vec![site.line_axis()],
+        let [from, to] = if lot.local {
+            let bound = |pick: fn(Vec2, Vec2) -> Vec2, from| {
+                let ends = blocks.iter().flat_map(|(ends, _)| ends);
+                ends.fold(Vec2::splat(from), |p, end| pick(p, end.xz()))
+            };
+            [
+                bound(Vec2::min, f32::INFINITY),
+                bound(Vec2::max, f32::NEG_INFINITY),
+            ]
+        } else {
+            [-lot.half, lot.half]
+        };
+        // A wall of a building is bonded at its two ends, a tower in a line
+        // on any side, and the other pieces of a line at their ends.
+        let axes = match (lot.local, lot.ringed) {
+            (true, _) => vec![usize::from(to.x - from.x < to.y - from.y)],
+            (false, true) => vec![0, 1],
+            (false, false) => vec![lot.axis],
         };
         for axis in axes {
             let across = 1 - axis;
-            let most = rubble.ragged.min(half[axis] - rubble.way * 0.5);
+            let most = (rubble.ragged).min((to[axis] - from[axis] - rubble.way) * 0.5);
             for side in [-1., 1.] {
                 // Each stack of stones across the end is torn at its own height.
-                let stacks = (2. * half[across] / STONE).ceil() as usize;
+                let stacks = ((to[across] - from[across]) / STONE).ceil() as usize;
                 for i in 0..stacks {
-                    let from = i as f32 * STONE - half[across];
+                    let near = i as f32 * STONE + from[across];
                     let torn = top * (0.35 + 0.55 * dice.roll());
                     let mut kept: Vec<[Vec3; 2]> = Vec::new();
                     for course in 0..(torn / COURSE).ceil() as i32 {
@@ -268,12 +396,12 @@ impl Model {
                         // The lowest course keeps its footing in the ground.
                         let foot = if course == 0 { f32::MIN } else { y };
                         let (mut lo, mut hi) = (Vec2::ZERO, Vec2::ZERO);
-                        lo[across] = from;
-                        hi[across] = from + STONE;
+                        lo[across] = near;
+                        hi[across] = near + STONE;
                         lo[axis] = if side < 0. {
-                            -half[axis]
+                            from[axis]
                         } else {
-                            half[axis] - in_by
+                            to[axis] - in_by
                         };
                         hi[axis] = lo[axis] + in_by;
                         for ([a, b], paint) in &blocks {
@@ -298,12 +426,9 @@ impl Model {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn drop_part(
         &mut self,
-        site: &Site,
-        piece: Piece,
-        seat: &Seat,
+        lot: &Lot,
         rubble: &Rubble,
         pieces: &[(Shape, Paint)],
         still: &[Bounds],
@@ -314,22 +439,23 @@ impl Model {
         if fallen.volume == 0. {
             return;
         }
-        let axis = site.line_axis();
-        let half = site.size.as_vec2() * 0.5;
+        let (axis, half) = (lot.axis, lot.half);
+        let [from, to] = lot.fall(pieces);
         let taken =
             |p: Vec2, by: f64| (still.iter()).any(|b| b.expanded(by).contains(p.as_dvec2()));
         let clear = |p: Vec2| match rubble.way {
             0. => f32::INFINITY,
-            way => p[axis].abs() - way * 0.5,
+            way => lot.aside(p) - way * 0.5,
         };
         let volume = fallen.volume * rubble.bulk;
         let [covered, left] = heap.pour(volume, rubble.height, |p| {
             if taken(p, 0.) {
                 return 0.;
             }
-            (half + VERGE - p.abs()).min_element().min(clear(p))
+            let edge = (p - from + VERGE).min(to + VERGE - p).min_element();
+            edge.min(clear(p))
         });
-        let ground = |p: Vec2| seat.ground(site, p.as_dvec2());
+        let ground = &lot.ground;
         // Under the loose pieces the heap is solid.
         let step = 3. * CELL;
         let core = (heap.reach * 2. / step).ceil().as_ivec2();
@@ -362,12 +488,13 @@ impl Model {
             let mut out = Vec2::splat(VERGE * 0.7);
             if n < rolled {
                 out[1 - axis] = rubble.spread;
-                if piece == Piece::Tower {
+                if lot.ringed {
                     out[axis] = rubble.spread;
                 }
             }
             for _ in 0..16 {
-                let at = Vec2::new(dice.within(half.x + out.x), dice.within(half.y + out.y));
+                let reach = (to - from) * 0.5 + out;
+                let at = (from + to) * 0.5 + Vec2::new(dice.within(reach.x), dice.within(reach.y));
                 let lies = heap.at(at);
                 let (s, c) = (dice.roll() * std::f32::consts::TAU).sin_cos();
                 // Loose pieces tip on a heap and lie flat on the ground.
@@ -387,7 +514,7 @@ impl Model {
                 }) {
                     continue;
                 }
-                let past = at[axis].abs() - plan[axis];
+                let past = lot.aside(at) - plan[axis];
                 if rubble.way > 0. && past < TRACK * 0.5 {
                     continue;
                 }
@@ -436,9 +563,13 @@ impl Seat {
 }
 
 impl Site {
-    fn model(&self) -> Option<Model> {
-        let barrier = self.barrier.as_ref()?;
-        Some(Model::barrier(self, barrier, &Seat::level(0.)))
+    /// What its kit says holds up each of its parts, if it has any.
+    fn held(&self) -> Option<&'static Parts> {
+        match &self.barrier {
+            Some(barrier) => Some(barrier.kit.kit().parts(barrier.piece)),
+            None if self.door.is_some() => crate::kit::kit().ok().map(|kit| &kit.parts),
+            None => None,
+        }
     }
 
     /// This site as it stood before anything of it broke.
@@ -450,15 +581,22 @@ impl Site {
 
     /// Every part this site has when whole, and whether it still stands.
     fn parts(&self) -> Vec<(Part, &'static str, bool)> {
-        let Some(barrier) = &self.barrier else {
+        let Some(held) = self.held() else {
             return Vec::new();
         };
-        let kit = barrier.kit.kit().parts(barrier.piece);
-        let sections = self.mended().model().map(|m| m.sections);
-        (sections.into_iter().flatten())
-            .filter(|s| !s.name.is_empty())
-            .map(|s| (s.part, s.name, kit.stands(s.name, &self.broken)))
-            .collect()
+        let whole = Model::build("", &self.mended(), 0., 0.);
+        let part = |span: &Span| {
+            let mut sections = whole.sections.iter();
+            let found = sections.find(|s| s.range.contains(&span.range.start));
+            found.expect("a span lies in a section").part
+        };
+        let mut parts: Vec<(Part, &'static str, bool)> = Vec::new();
+        for span in &whole.spans {
+            if parts.iter().all(|(_, name, _)| *name != span.name) {
+                parts.push((part(span), span.name, held.stands(span.name, &self.broken)));
+            }
+        }
+        parts
     }
 
     /// The parts of this site that stand, by the names its kit gives them.
@@ -474,7 +612,7 @@ impl Site {
     pub(crate) fn break_part(&mut self, part: &str) -> Result<Vec<String>, String> {
         let before = self.standing_parts();
         if !before.contains(&part) {
-            return Err(if self.barrier.is_none() {
+            return Err(if self.held().is_none() {
                 "its kit names no parts to break".into()
             } else if before.is_empty() {
                 "nothing of it stands any more".into()
@@ -499,8 +637,7 @@ impl Site {
     #[cfg(feature = "viewer")]
     pub(crate) fn part_called(&self, part: &str) -> String {
         use crate::support::End;
-        let kit = self.barrier.as_ref().map(|b| b.kit.kit().parts(b.piece));
-        let Some((name, end)) = kit.and_then(|parts| parts.called(part)) else {
+        let Some((name, end)) = self.held().and_then(|parts| parts.called(part)) else {
             return part.into();
         };
         let ends = [["west", "east"], ["north", "south"]][self.line_axis()];
@@ -514,9 +651,16 @@ impl Site {
     /// Every standing part, with what would come down if it broke.
     #[cfg(feature = "viewer")]
     pub(crate) fn breakable(&self) -> Vec<(&'static str, Vec<String>)> {
-        (self.standing_parts().into_iter())
-            .filter_map(|part| Some((part, self.clone().break_part(part).ok()?)))
-            .collect()
+        let Some(held) = self.held() else {
+            return Vec::new();
+        };
+        let up = self.standing_parts();
+        let falls = |part: &str| {
+            let gone = [&self.broken[..], &[part.to_owned()]].concat();
+            let with = up.iter().filter(|n| **n != part && !held.stands(n, &gone));
+            with.map(|n| (*n).to_owned()).collect()
+        };
+        up.iter().map(|part| (*part, falls(part))).collect()
     }
 
     /// Whether every leaf of a gate still hangs.
@@ -526,12 +670,13 @@ impl Site {
     }
 
     /// Where a damaged piece still stops a body on the ground: what stands
-    /// of it and the rubble too high to walk over. None while it is whole.
+    /// of it and the rubble too high to walk over. None while it is whole, and
+    /// for a building, whose rubble stays on its own plot.
     pub(crate) fn wreckage(&self) -> Option<Vec<Bounds>> {
-        if self.broken.is_empty() {
+        if self.broken.is_empty() || self.barrier.is_none() {
             return None;
         }
-        Some(self.model()?.ground_blocks(|_| 0.))
+        Some(Model::build("", self, 0., 0.).ground_blocks(|_| 0.))
     }
 
     /// Check the damage of a plan against the parts its kit names.
@@ -583,6 +728,55 @@ fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
                     _ => assert!(bars(&hit), "{kit} {id} {part}"),
                 }
             }
+        }
+    }
+}
+
+#[cfg(feature = "viewer")]
+#[test]
+fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
+    let kit = crate::kit::kit().unwrap();
+    let known = super::building_parts();
+    let bodies = (crate::Archetype::ALL.into_iter())
+        .flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
+    for (variant, site) in bodies {
+        let name = variant.name;
+        let up = site.standing_parts();
+        assert!(up.iter().all(|part| known.contains(part)), "{name} {up:?}");
+        // How many places inside, before and behind the middle, the rain
+        // falling straight down does not reach.
+        let dry = |site: &Site| {
+            let mut world = crate::World::default();
+            world.place("b".into(), site.clone()).unwrap();
+            let body = site.body();
+            [0.3, -0.3].map(|x| {
+                (-3..=3)
+                    .filter(|z| {
+                        let at = body.center + body.size * DVec2::new(x, f64::from(*z) * 0.1);
+                        let cover = world.shelter([at.x, 2.3, at.y], [0.; 2]);
+                        cover.unwrap().is_some()
+                    })
+                    .count()
+            })
+        };
+        assert_eq!(dry(&site), [7, 7], "{name}");
+        for &part in &up {
+            let mut hit = site.clone();
+            let dropped = hit.break_part(part).unwrap();
+            hit.validate_damage().unwrap();
+            let fell = |part: &str| dropped.iter().any(|p| p == part);
+            if part == "wall_back" {
+                assert!(fell("roof_back") && !fell("roof_front"), "{name} {dropped:?}");
+                let [front, back] = dry(&hit);
+                assert!(front == 7 && back <= 2, "{name} {front} {back}");
+            }
+            let (door, outside) = hit.entrance().unwrap();
+            let bars = |site: &Site| {
+                let blocks = Model::build("", site, 0., 0.).ground_blocks(|_| 0.);
+                let near = blocks.iter().filter(|b| b.expanded(0.5).cuts(outside, door));
+                near.count()
+            };
+            assert!(bars(&hit) <= bars(&site), "{name}: {part} bars the door");
         }
     }
 }

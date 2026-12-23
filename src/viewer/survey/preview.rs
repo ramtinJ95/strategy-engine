@@ -139,7 +139,7 @@ pub(super) fn falling(
         let pieces = model.pieces[range.clone()].iter();
         pieces.map(|(shape, _)| *shape).collect::<Vec<_>>()
     };
-    let hulls: Vec<_> = (model.sections.iter())
+    let hulls: Vec<_> = (model.spans.iter())
         .filter(|s| parts.iter().any(|name| name == s.name))
         .map(|s| silhouette(rect, camera, model, shapes(&s.range).into_iter()))
         .collect();

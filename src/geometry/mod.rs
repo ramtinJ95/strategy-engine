@@ -24,7 +24,7 @@ use crate::{
 pub(crate) use foundation::Foundation;
 pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
-pub(crate) use house::{FLOOR, bays, wing_clears, wing_room};
+pub(crate) use house::{FLOOR, bays, building_parts, wing_clears, wing_room};
 pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};
 pub(crate) use rubble::drawn_parts;
@@ -152,7 +152,13 @@ pub(crate) enum Shape {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Section {
     pub part: Part,
-    /// The kit part it draws, or empty where a kit names none.
+    pub range: Range<usize>,
+}
+
+/// Pieces of one section that draw one part of its kit, the unit a break
+/// takes out. Pieces under no name belong to the ground floor and stay.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Span {
     pub name: &'static str,
     pub range: Range<usize>,
 }
@@ -257,6 +263,8 @@ pub(crate) struct Model {
     slots: Box<[SupportSlot]>,
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,
+    /// In order, each within one section and none within another.
+    pub spans: Vec<Span>,
     pub bounds: [DVec3; 2],
     pub tree: Option<TreeBounds>,
     pub form: Option<Box<nature::Tree>>,
@@ -278,6 +286,7 @@ impl Model {
         size_of::<Self>() + 2 * size_of::<usize>() // Arc counters
             + self.pieces.capacity() * size_of::<(Shape,Paint)>()
             + self.sections.capacity() * size_of::<Section>()
+            + self.spans.capacity() * size_of::<Span>()
             + self.rotors.capacity() * size_of::<Rotor>()
             + self.placements.capacity() * size_of::<Placement>()
             + self.form.as_deref().map_or(0, size_of_val)
@@ -295,6 +304,9 @@ impl Model {
             let (plaster, tile) = pigments(id, site);
             let kit = crate::kit::kit().expect("building kit validated at placement");
             model.house(site, plaster, tile, kit);
+            if !site.broken.is_empty() {
+                model.ruin(site, kit);
+            }
         } else if let Some(barrier) = &site.barrier {
             return Self::barrier(site, barrier, &Seat::level(elevation));
         } else if let Some(prop) = site.prop {
@@ -349,7 +361,7 @@ impl Model {
         let kit = barrier.kit.kit();
         let mut model = Self::whole(site, kit, barrier, seat);
         if !site.broken.is_empty() {
-            model.wreck(site, kit, barrier.piece, seat);
+            model.wreck(site, &rubble::Lot::line(site, kit, barrier.piece, seat));
         }
         model.translate(ground(site.center, seat.level));
         model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
@@ -513,18 +525,34 @@ impl Model {
     }
 
     fn section(&mut self, part: Part, emit: impl FnOnce(&mut Self)) {
-        self.named(part, "", emit);
-    }
-
-    /// A section that draws the kit part `name`.
-    fn named(&mut self, part: Part, name: &'static str, emit: impl FnOnce(&mut Self)) {
         let start = self.pieces.len();
         emit(self);
         self.sections.push(Section {
             part,
-            name,
             range: start..self.pieces.len(),
         });
+    }
+
+    /// A section that draws the kit part `name`.
+    fn named(&mut self, part: Part, name: &'static str, emit: impl FnOnce(&mut Self)) {
+        self.section(part, |m| m.span(name, emit));
+    }
+
+    /// Pieces of a section that draw the kit part `name`.
+    fn span(&mut self, name: &'static str, emit: impl FnOnce(&mut Self)) {
+        let start = self.pieces.len();
+        emit(self);
+        self.mark(name, start);
+    }
+
+    /// Name the pieces emitted since `start`.
+    fn mark(&mut self, name: &'static str, start: usize) {
+        if self.pieces.len() > start {
+            self.spans.push(Span {
+                name,
+                range: start..self.pieces.len(),
+            });
+        }
     }
 
     /// Expand one shared part into pieces and record the placement.

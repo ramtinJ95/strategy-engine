@@ -389,6 +389,7 @@ impl Survey {
         let role = self.live.role(id);
         let mut action = None;
         let mut control = None;
+        let mut falling = None;
         let mut moving = false;
         let mut cancel = false;
         let mut rotate = None;
@@ -396,6 +397,10 @@ impl Survey {
         if self.entrances.iter().any(|name| name == id) {
             let enabled = self.can_move(id);
             let connected = !site.disconnected;
+            let whole = site.broken.is_empty();
+            if let Some(state) = super::barriers::state(site) {
+                ui.colored_label(GOLD, state);
+            }
             ui.colored_label(
                 if connected { MUTED } else { GOLD },
                 match self.live.roads.reaches.get(id) {
@@ -423,14 +428,14 @@ impl Survey {
                 ui.horizontal_wrapped(|ui| {
                     moving = ui
                         .add_enabled(
-                            enabled,
+                            enabled && whole,
                             egui::Button::new(MOVE.label("Move"))
                                 .fill(egui::Color32::from_rgb(32, 99, 90)),
                         )
                         .on_hover_text(format!("Press {} or drag this building", MOVE.name()))
                         .clicked();
                     if ui
-                        .add_enabled(enabled, egui::Button::new("Refit"))
+                        .add_enabled(enabled && whole, egui::Button::new("Refit"))
                         .on_hover_text(format!(
                             "Door side, angle or size · {} rotates the door",
                             ROTATE.name()
@@ -471,6 +476,7 @@ impl Survey {
                             },
                         });
                     }
+                    (control, falling) = super::barriers::break_menu(ui, id, site);
                 });
                 if let Some(reason) = reason {
                     ui.colored_label(
@@ -546,13 +552,14 @@ impl Survey {
             ui.collapsing("Details", |ui| {
                 controls::details(ui, self, id, site);
                 ui.horizontal(|ui| {
-                    control = controls::roof_button(ui, self, id);
+                    control = controls::roof_button(ui, self, id).or(control.take());
                     if ui.button("Focus").clicked() {
                         control = Some(Control::Focus { id: id.into() });
                     }
                 });
             });
         }
+        self.aim_break(ui, falling);
         if cancel {
             self.cancel_site();
         } else if let Some(rotate) = rotate {
