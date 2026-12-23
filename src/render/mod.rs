@@ -10,6 +10,7 @@ mod mesh;
 #[cfg(feature = "viewer")]
 pub(crate) use mesh::BLOCK_FACES;
 mod multisample;
+mod rain;
 #[cfg(test)]
 mod tests;
 // The renderer times its passes in every build; only the viewer reads them.
@@ -108,6 +109,9 @@ struct SceneUniform {
     /// Linear light the air scatters toward the eye, then the clip depth
     /// of the camera target, behind which haze starts.
     scatter: [f32; 4],
+    /// How hard it rains, how wet the ground is, and how far the still sky
+    /// map can be trusted to say what stands over a spot. Then nothing.
+    rain: [f32; 4],
 }
 
 impl SceneUniform {
@@ -134,6 +138,7 @@ impl SceneUniform {
             land: 0.,
             air: [0.; 4],
             scatter: [0.; 4],
+            rain: [0.; 4],
         }
     }
 }
@@ -236,6 +241,8 @@ pub(crate) struct Frame {
     pub air: Air,
     /// How the lamps burn now.
     pub lamps: crate::environment::Lamps,
+    /// Rain, and the ground it wets.
+    pub sky: crate::environment::Sky,
     /// Presentation clock for moving surfaces, never simulation time.
     /// Stays zero unless flowing water can be in view, so any other
     /// view keeps its cached image.
@@ -265,6 +272,7 @@ impl Default for Frame {
             exposure: noon.exposure,
             air: noon.air,
             lamps: noon.lamps,
+            sky: noon.sky,
             seconds: 0.,
             effects: Effects::default(),
             #[cfg(feature = "viewer")]
@@ -296,12 +304,14 @@ impl Frame {
 
     #[cfg(feature = "viewer")]
     /// Run the surface clock only while something it animates can be in the
-    /// camera's view (a turning rotor, or a current whose surface is drawn),
+    /// camera's view (rain, a turning rotor, or a current whose surface is drawn),
     /// so every other view keeps comparing equal and reusing its last
     /// image. Set effects first.
     pub(crate) fn set_clock(&mut self, scene: &impl Scene, camera: Camera, seconds: f64) {
         let surface = self.effects.on(effects::Effect::Water);
-        self.surface_moves = scene.animated_in(camera.view(scene.height_bounds()), surface);
+        let raining = self.sky.rain > 0. && self.effects.on(effects::Effect::Rain);
+        self.surface_moves =
+            raining || scene.animated_in(camera.view(scene.height_bounds()), surface);
         self.seconds = if self.surface_moves {
             (seconds % MOTION_PERIOD) as f32
         } else {
@@ -323,6 +333,7 @@ impl Frame {
         self.exposure = snapshot.exposure;
         self.air = snapshot.air;
         self.lamps = snapshot.lamps;
+        self.sky = snapshot.sky;
     }
 
     pub fn push(&mut self, pose: Walker, load: Load) {
@@ -397,6 +408,8 @@ enum Input {
     Rigid,
     /// Static geometry blended over the solid pass's colour and depth.
     Water,
+    /// Streaks blended the same way, placed by the shader alone.
+    Rain,
 }
 
 /// What each scene pass draws. The passes themselves are `ScenePass`.
@@ -476,6 +489,7 @@ pub(crate) struct Renderer {
     sky: Pass,
     color: Pass,
     water: Batch,
+    rain: Batch,
     shadow: gpu::TextureView,
     sky_map: gpu::TextureView,
     sky_still: gpu::TextureView,
@@ -707,9 +721,10 @@ fn pipeline(
         (false, Input::Rigid) => "rigid_project",
         (true, Input::Trees) => "tree_shadow",
         (false, Input::Trees) => "tree_project",
-        (true, Input::Water) => unreachable!("water casts no sun shadow"),
+        (false, Input::Rain) => "streak",
+        (true, Input::Water | Input::Rain) => unreachable!("they cast no sun shadow"),
     };
-    let blended = matches!(input, Input::Water);
+    let blended = matches!(input, Input::Water | Input::Rain);
     let targets = [Some(gpu::ColorTargetState {
         format: COLOR,
         blend: blended.then_some(water::BLEND),
@@ -783,6 +798,7 @@ fn pipeline(
                 Input::Trees => &tree_layout,
                 Input::Walkers => &body_layout,
                 Input::Rigid => &rigid_layout,
+                Input::Rain => &[],
             },
         },
         primitive: Default::default(),
@@ -807,7 +823,11 @@ fn pipeline(
         },
         fragment: (!shadow).then_some(gpu::FragmentState {
             module: shader,
-            entry_point: Some(if blended { "shade_water" } else { "shade" }),
+            entry_point: Some(match input {
+                Input::Water => "shade_water",
+                Input::Rain => "shade_rain",
+                _ => "shade",
+            }),
             compilation_options: Default::default(),
             targets: &targets,
         }),
@@ -956,7 +976,7 @@ impl Renderer {
             [SKY_SIDE; 2],
             DEPTH,
             1,
-            gpu::TextureUsages::COPY_SRC,
+            gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_SRC,
         )
         .create_view(&Default::default());
         let lamplight = lamps::Lamplight::new(&device);
@@ -989,6 +1009,10 @@ impl Renderer {
             gpu::BindGroupEntry {
                 binding: 9,
                 resource: lamplight.buffer.as_entire_binding(),
+            },
+            gpu::BindGroupEntry {
+                binding: 10,
+                resource: gpu::BindingResource::TextureView(&sky_still),
             },
         ];
         let directions = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -1060,6 +1084,7 @@ impl Renderer {
         let sky = make_pass(true, &sky_frame, Some(&sun));
         let color = make_pass(false, &uniform, None);
         let water = water::batch(&device, &uniform, &entries, msaa.samples);
+        let rain = rain::batch(&device, &uniform, &entries, msaa.samples);
         let cube = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("shared building cube"),
             contents: bytemuck::cast_slice(&*mesh::CUBE),
@@ -1104,6 +1129,7 @@ impl Renderer {
             sky,
             color,
             water,
+            rain,
             shadow,
             sky_map,
             sky_still,
@@ -1282,7 +1308,14 @@ impl Renderer {
         // the shader skips its stale map.
         let sky = camera.sky(geometry.height_bounds(), origin, SKY_SIDE);
         let mut drawn = frame.effects;
-        let mapped = 2. / (sky.x_axis.x * SKY_SIDE as f32) < SKY_FADED_TEXEL;
+        let texel = 2. / (sky.x_axis.x * SKY_SIDE as f32);
+        let mapped = texel < SKY_FADED_TEXEL;
+        let weather = if drawn.on(effects::Effect::Rain) {
+            frame.sky
+        } else {
+            Default::default()
+        };
+        let damp = weather.rain > 0. || weather.wet > 0.;
         if !mapped {
             drawn.set(effects::Effect::Sky, false);
         }
@@ -1300,6 +1333,12 @@ impl Renderer {
             exposure: frame.exposure,
             effects_off: drawn.off_bits(),
             land: geometry.land(),
+            rain: [
+                weather.rain,
+                weather.wet,
+                ((SKY_FADED_TEXEL - texel) / 0.2).clamp(0., 1.),
+                0.,
+            ],
             ..SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin)
         };
         let floor = geometry.height_bounds()[0];
@@ -1323,17 +1362,24 @@ impl Renderer {
         // Water is drawn in its own pass after every solid surface, so the
         // solid pass keeps its samples for it and the water pass resolves.
         // Only when some water can be in view; otherwise it is culled anyway.
-        let wet = geometry.pages().any(|p| {
-            #[cfg(test)]
-            if frame.dry {
-                return false;
-            }
-            #[cfg(test)]
-            if geometry.disable_culling() {
-                return !p.water_run.is_empty();
-            }
-            visibility::any_in_view(&p.chunks, &p.water_run, view)
-        });
+        // Rain falls in the same pass, in front of all of it.
+        let drops = if mapped {
+            rain::drops(weather.rain, camera.span)
+        } else {
+            0
+        };
+        let wet = drops > 0
+            || geometry.pages().any(|p| {
+                #[cfg(test)]
+                if frame.dry {
+                    return false;
+                }
+                #[cfg(test)]
+                if geometry.disable_culling() {
+                    return !p.water_run.is_empty();
+                }
+                visibility::any_in_view(&p.chunks, &p.water_run, view)
+            });
         let attachments = [Some(gpu::RenderPassColorAttachment {
             view: &target.color,
             depth_slice: None,
@@ -1375,8 +1421,8 @@ impl Renderer {
             room_sun
         };
         // Unlike shadows the sky runs at night, when it is the only light.
-        // Lamplight is shadowed by the same heights.
-        let sky_on = drawn.on(effects::Effect::Sky) || mapped && !lit.is_empty();
+        // Lamplight is shadowed by the same heights, and rain stopped by them.
+        let sky_on = drawn.on(effects::Effect::Sky) || mapped && (damp || !lit.is_empty());
         let key = sky_on.then(|| SkyKey::new(sky, origin, data.limb_scale, geometry));
         #[cfg(test)]
         if self.uncached_sky {
@@ -1719,6 +1765,11 @@ impl Renderer {
                     pass.draw_indexed(range, 0, first..first + 1);
                 });
             }
+            if drops > 0 {
+                self.rain.bind(&mut pass, &mut stats);
+                stats.record(6, drops);
+                pass.draw(0..6, 0..drops);
+            }
         }
         stats.last_static = submitted;
         self.queue.submit([encoder.finish()]);
@@ -1831,6 +1882,7 @@ fn validate_shader_without_an_adapter() {
     for source in [
         include_str!("settlement.wgsl"),
         &wear::shader(),
+        &rain::shader(),
         &water::shader(4),
         &water::shader(multisample::PREFERRED),
     ] {

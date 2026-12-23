@@ -624,14 +624,6 @@ impl Driver {
         [self.output.width(), self.output.height()]
     }
 
-    /// Observe the resident world, not the last image or the camera cutaway.
-    pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<crate::RainSample, String> {
-        let Mode::Edit(w) = &self.viewer.mode else {
-            return Err("rain_sample requires a resident scene".into());
-        };
-        w.editor.session.rain_sample(at, raining)
-    }
-
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
         self.copied = None;
         let size = self.size();

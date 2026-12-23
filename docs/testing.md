@@ -1196,8 +1196,9 @@ authored haze and mist:
 {"op":"hold","quantity":"mist","value":null}
 ```
 
-The quantities are `sun` (and moon), `sky`, `lamps`, `exposure`, `mist` and
-`haze`. Lamps burn through their own hours, or all at the held level. In
+The quantities are `sun` (and moon), `sky`, `lamps`, `exposure`, `mist`,
+`haze`, `cloud`, `rain` and `wet`. For the last three 100 is a covered sky, the
+hardest rain and soaked ground. Lamps burn through their own hours, or all at the held level. In
 the viewer the same names work as `control`, F6 has a row for each, and every
 frame reply carries them in `environment`. All of it is in the plan's
 `environment`. None of it moves a tick, a carrier or any stock.
@@ -1215,8 +1216,24 @@ thousandths. `set_weather` replaces all three fields without advancing time.
 } | "$bin" | jq 'select(.result=="snapshot") | .environment'
 ```
 
-Wind affects the rain probe direction. A preset doesn't add visible rain,
-sound or wind animation, or change river transport.
+`rain_sample` with `at:[x,y,z]` says whether the rain falling now, slanted by the
+wind, reaches a point, and what stands over it. The wind moves nothing in the
+picture yet, and there is no sound.
+
+With `"changes":true` clouds and rain come and go with the clock, and
+`rain_permille` is how hard a shower gets. The default valley has this weather:
+clear until 13:00, then a shower from 15:00 to 18:00. Rain soaks open ground in
+about twenty minutes at its hardest, and it dries over the next four to eight
+hours. Setting the time shows the ground as a day of that weather leaves it.
+
+Whatever stands over a spot keeps it dry: a roof, a canopy, a deck, an arch or a
+crown. A lifted roof still does, and a broken one doesn't. To see rain at noon:
+
+```json
+{"op":"control","control":"hold","quantity":"cloud","value":100}
+{"op":"control","control":"hold","quantity":"rain","value":100}
+{"op":"control","control":"hold","quantity":"wet","value":100}
+```
 
 ### Compare a cutaway with a physical edit
 

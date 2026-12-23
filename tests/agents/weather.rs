@@ -51,11 +51,11 @@ fn rain_drift_replays_at_the_delivery_tick() {
         s.execute(serde_json::from_str(line).unwrap()).unwrap();
     }
     let at = [-16., 1., 11.];
-    assert!(s.rain_sample(at, true).unwrap().wet);
+    assert!(s.world.rain_sample(at).unwrap().cover.is_none());
     let set = format!(r#"{{"op":"set_weather","weather":{STORM}}}"#);
     s.execute(serde_json::from_str(&set).unwrap()).unwrap();
     let trace = serde_json::to_vec(s.export_journal().unwrap()).unwrap();
-    let sample = s.rain_sample(at, true).unwrap();
+    let sample = s.world.rain_sample(at).unwrap();
     assert!(!sample.wet);
     assert_eq!(sample.cover.as_ref().unwrap().site, "bakery");
 
@@ -69,7 +69,7 @@ fn rain_drift_replays_at_the_delivery_tick() {
         .publish();
     assert_eq!(report.target.tick, 43);
     assert_eq!(
-        serde_json::to_vec(&restored.rain_sample(at, true).unwrap()).unwrap(),
+        serde_json::to_vec(&restored.world.rain_sample(at).unwrap()).unwrap(),
         serde_json::to_vec(&sample).unwrap()
     );
 }
