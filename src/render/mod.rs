@@ -117,7 +117,7 @@ impl SceneUniform {
     fn breathe(&mut self, sun: Light, air: Air, camera: Camera, floor: f32, view: glam::Mat4) {
         let scatter = sun.scatter(-camera.direction());
         let target = view.project_point3(camera.center()).z;
-        self.air = [floor, air.mist_height, air.mist * sun.mist(), air.haze];
+        self.air = [floor, air.mist_height, air.mist, air.haze];
         self.scatter = scatter.extend(target).to_array();
     }
 
@@ -129,7 +129,7 @@ impl SceneUniform {
             sun_y: sun.direction.y,
             origin,
             seconds: 0.,
-            exposure: sun.exposure(),
+            exposure: 1.,
             effects_off: 0,
             land: 0.,
             air: [0.; 4],
@@ -229,6 +229,10 @@ pub(crate) const MOTION_PERIOD: f64 = 1024.;
 #[derive(PartialEq)]
 pub(crate) struct Frame {
     pub light: Light,
+    /// Linear scale of the whole picture.
+    pub exposure: f32,
+    /// Haze, and the mist that stands now.
+    pub air: Air,
     /// Presentation clock for moving surfaces, never simulation time.
     /// Stays zero unless flowing water can be in view, so any other
     /// view keeps its cached image.
@@ -252,8 +256,11 @@ pub(crate) struct Frame {
 
 impl Default for Frame {
     fn default() -> Self {
+        let noon = crate::Environment::default().sample();
         Self {
-            light: Light::default(),
+            light: noon.light,
+            exposure: noon.exposure,
+            air: noon.air,
             seconds: 0.,
             effects: Effects::default(),
             #[cfg(feature = "viewer")]
@@ -300,6 +307,8 @@ impl Frame {
 
     pub fn prepare(&mut self, snapshot: crate::environment::Snapshot) {
         self.light = snapshot.light;
+        self.exposure = snapshot.exposure;
+        self.air = snapshot.air;
         self.walkers.clear();
         self.counts.fill(0);
         self.carts.clear();
@@ -1272,12 +1281,13 @@ impl Renderer {
         }
         let mut data = SceneUniform {
             seconds: frame.seconds,
+            exposure: frame.exposure,
             effects_off: drawn.off_bits(),
             land: geometry.land(),
             ..SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin)
         };
         let floor = geometry.height_bounds()[0];
-        data.breathe(frame.light, Air::VALLEY, local, floor, view);
+        data.breathe(frame.light, frame.air, local, floor, view);
         // Visibility bounds are still in absolute world space.
         let shift = glam::Mat4::from_translation(glam::Vec3::new(-origin[0], 0., -origin[1]));
         let [view, light] = [view * shift, light * shift];

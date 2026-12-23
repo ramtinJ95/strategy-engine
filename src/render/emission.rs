@@ -12,8 +12,6 @@ use glam::Vec3;
 struct Preview {
     lantern_caps: bool,
     door_glass: bool,
-    #[serde(default)]
-    warm_dusk: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +21,6 @@ pub(super) struct Lamps {
 }
 
 pub(crate) struct Emission {
-    pub(crate) warm_dusk: bool,
     pub(super) lamps: Lamps,
     pub(super) geometry: Option<Geometry>,
 }
@@ -48,22 +45,16 @@ impl Session {
         let Preview {
             lantern_caps,
             door_glass,
-            warm_dusk,
         } = serde_json::from_str(source).map_err(|e| e.to_string())?;
-        if !lantern_caps && !door_glass && !warm_dusk {
+        if !lantern_caps && !door_glass {
             return Err("emission fixture needs a cap or pane selection".into());
         }
         let lamps = Lamps {
             lantern_caps,
             door_glass,
         };
-        if let Some(old) = &mut self.emission
-            && old.lamps == lamps
-        {
-            old.warm_dusk = warm_dusk;
-        } else {
+        if self.emission.as_ref().is_none_or(|old| old.lamps != lamps) {
             self.emission = Some(Box::new(Emission {
-                warm_dusk,
                 lamps,
                 geometry: None,
             }));

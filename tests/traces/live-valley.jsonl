@@ -15,7 +15,7 @@
 {"op":"click","label":"bakery"}
 {"op":"key","key":"L"}
 {"op":"key","key":"F6"}
-{"op":"click","label":"Dusk"}
+{"op":"set","label":"Time","value":1020}
 {"op":"key","key":"F6"}
 {"op":"advance","frames":50}
 {"op":"capture"}

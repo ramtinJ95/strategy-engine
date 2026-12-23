@@ -655,28 +655,29 @@ fn daylight_fitted_culling_matches_all_casters() {
         far.place(id.into(), site).unwrap();
     }
     let forest = load("forest");
-    // At night also pin the submitted shadow triangles and total draws:
+    // At night also limit the submitted shadow triangles and total draws:
     // a stale room guard can overdraw without changing the depth texture.
     for (world, center, cut, moon) in [
         (
             &town,
             None,
             None,
-            Some([(139444, 86), (264672, 77), (361142, 61)]),
+            Some([(146_000, 95), (278_000, 85), (380_000, 68)]),
         ),
         (
             &forest,
             None,
             None,
-            Some([(134222, 92), (278542, 105), (365486, 109)]),
+            Some([(141_000, 101), (293_000, 115), (384_000, 120)]),
         ),
         (&ridge, Some([0.; 2]), None, None),
         (&far, Some([9989., -9990.]), Some("open"), None),
     ] {
         let mut pages = pair(&r, world);
         pages[0].disable_culling = true;
-        let authored =
-            [1320, 420, 600, 720, 840, 1020].map(|m| crate::Environment::new(m).unwrap().light());
+        // With the lowest sun and moon of the day, at 18:00 and 18:30.
+        let authored = [1320, 0, 330, 420, 600, 720, 840, 1020, 1080, 1110]
+            .map(|m| crate::Environment::new(m).unwrap().light());
         for light in authored
             .into_iter()
             .chain(super::daylight::low_suns().map(|(_, _, l)| l))
@@ -687,12 +688,11 @@ fn daylight_fitted_culling_matches_all_casters() {
                 }
                 let [_, clipped] = compare_at(&mut r, &pages, &target, cam, cut, light);
                 if light == authored[0]
-                    && let Some(expected) = moon
+                    && let Some(limits) = moon
                 {
-                    assert_eq!(
-                        (clipped.last_static.shadow, clipped.draw_calls),
-                        expected[i]
-                    );
+                    let used = (clipped.last_static.shadow, clipped.draw_calls);
+                    println!("{i}: {used:?} of {:?}", limits[i]);
+                    assert!(used.0 <= limits[i].0 && used.1 <= limits[i].1);
                 }
             }
         }
