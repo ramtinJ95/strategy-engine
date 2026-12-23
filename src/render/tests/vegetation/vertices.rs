@@ -338,7 +338,15 @@ fn append_tree(inputs: &mut Vec<u8>, corners: &[[u32; 4]], site: &crate::PlacedS
 #[test]
 #[ignore = "read back WGSL light and both clip positions; requires a wgpu adapter"]
 fn packed_light_preserves_orthographic_w_and_every_light_bit() {
-    assert_eq!(size_of::<SceneUniform>(), 192);
+    // What is packed is as long as the struct the shader reads.
+    let shader = gpu::naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
+    let scene = (shader.types.iter())
+        .find(|(_, t)| t.name.as_deref() == Some("Scene"))
+        .unwrap();
+    let gpu::naga::TypeInner::Struct { span, .. } = scene.1.inner else {
+        unreachable!()
+    };
+    assert_eq!(size_of::<SceneUniform>(), span as usize);
     let r = Renderer::new().unwrap();
     let pipeline = corner_pipeline(&r);
     let world = single(Prop::Oak, 3., 4., false, 17, 0.);
