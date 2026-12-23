@@ -92,7 +92,13 @@ pub(crate) struct SendAim {
     pub way: crate::traffic::walk::Outlook,
     /// Whether the way is to this place, not the last one asked about.
     pub found: bool,
+    /// Where they were when it was last asked for.
+    #[serde(skip)]
+    from: Option<DVec3>,
 }
+
+/// How far someone goes on before the way shown for them is looked up again.
+const MOVED_ON: f64 = 1.;
 
 /// The latest accepted change to one road or one door's path.
 #[derive(Serialize)]
@@ -695,8 +701,15 @@ impl Live {
         } else {
             return Ok(());
         };
+        let from = match &action {
+            Action::PreviewSend { resident, .. } => self.whereabouts(resident),
+            _ => None,
+        };
         self.pending = Some(self.cache.request_live(action)?);
         self.roads.checking = true;
+        if let Some(aim) = &mut self.roads.send_preview {
+            aim.from = from;
+        }
         Ok(())
     }
 
@@ -722,8 +735,30 @@ impl Live {
                 refusal: None,
             },
             found: false,
+            from: None,
         });
         self.check_aim()
+    }
+
+    /// Whom a way is shown for may walk on meanwhile, and a click sends them
+    /// from where they are by then. An order or an edit drops the way itself.
+    fn follow_aim(&mut self) -> Result<(), String> {
+        let Some(aim) = self.roads.send_preview.as_ref().filter(|p| p.found) else {
+            return Ok(());
+        };
+        let moved = match (aim.from, self.whereabouts(&aim.way.resident)) {
+            (Some(a), Some(b)) => a.distance(b) >= MOVED_ON,
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        if moved && !self.preparing() {
+            return self.check_aim();
+        }
+        Ok(())
+    }
+
+    fn whereabouts(&self, who: &crate::people::PersonId) -> Option<DVec3> {
+        let t = self.cache.delivery()?;
+        t.agents[t.seat(who)?].at()
     }
 
     /// The first wall id no road, loaded site or session wall uses, even
@@ -1041,13 +1076,17 @@ impl Live {
     }
 
     pub fn poll(&mut self) {
-        let Some(rx) = &self.pending else { return };
-        let result = match rx.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(e) => Err(e.to_string()),
-        };
-        self.finish(result);
+        if let Some(rx) = &self.pending {
+            let result = match rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(e) => Err(e.to_string()),
+            };
+            self.finish(result);
+        }
+        if let Err(e) = self.follow_aim() {
+            self.error = Some(e);
+        }
     }
 
     // Only the explicit settle barrier waits; normal paints use poll.

@@ -272,6 +272,9 @@ impl Stage for Survey {
         self.follow_carrier(carrier)
     }
     fn duty(&mut self, resident: PersonId, on: bool) -> Result<(), String> {
+        if on && self.sending.as_ref() == Some(&resident) {
+            self.stop_sending();
+        }
         self.live.execute(Action::Duty { resident, on })
     }
     fn send(&mut self, resident: PersonId, to: crate::traffic::walk::Place) -> Result<(), String> {
@@ -291,8 +294,7 @@ impl Stage for Survey {
     }
     fn set_selected(&mut self, id: Option<String>) {
         self.carrier = None;
-        self.sending = None;
-        self.live.roads.send_preview = None;
+        self.stop_sending();
         self.navigation.release();
         self.live.roads.selected = None;
         self.refitting = false;

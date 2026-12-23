@@ -895,10 +895,11 @@ waits. As a control: `{"op":"control","control":"duty","carrier":"plot12.1","on"
 **Send**, then a click on a building, a road or open ground, sends a carrier
 who is off the job there. Moving the pointer draws the way they would take and
 its length, or a cross and what bars that spot: water, a steep slope, or
-something in the way. A refused click changes nothing and keeps the tool. They
-bring back what they hold first, step aside for whoever comes the other way,
-and wait at the place. **Send** again takes them elsewhere from wherever they
-are, and **Back to work** walks them home to their crew.
+something in the way. The way is looked up again as they walk on. A spot that
+is taken moves to the nearest free one. A refused click changes nothing and
+keeps the tool. They bring back what they hold first, step aside for whoever
+comes the other way, and wait at the place. **Send** again takes them elsewhere
+from wherever they are, and **Back to work** walks them home to their crew.
 
 An edit under way looks for a new way at once: a wall or a closed gate sends
 them round, a breach or a new gate lets them through. With no way left they

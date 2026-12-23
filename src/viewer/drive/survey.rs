@@ -1534,10 +1534,21 @@ fn live_open_ground_is_crossed_round_walls_and_through_what_opens() {
                 assert!(says("Goes on once a way opens"));
             }
             15 => assert!(!walk.unwrap().barred && near(98., -68.)),
+            // Aimed once and walked on since: the way still starts at them.
+            16 => {
+                let aim = f.view.roads.as_ref().unwrap().send_preview.as_ref();
+                let start = aim.unwrap().way.points[0];
+                assert!(aim.unwrap().found && near(start.x, start.z) && !near(98., -68.));
+            }
+            // The tool put down by its own button takes the way with it.
+            17 => {
+                let roads = f.view.roads.as_ref().unwrap();
+                assert!(roads.send_preview.is_none() && !says("Click to send"));
+            }
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 15);
+    assert_eq!(shot, 17);
     // The breach saves a detour, and mending it brings the detour back.
     assert!(lengths[2] < lengths[1] - 20. && lengths[3] > lengths[2] + 20.);
 }

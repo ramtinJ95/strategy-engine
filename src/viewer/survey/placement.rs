@@ -637,8 +637,7 @@ impl Survey {
             }
             return;
         }
-        if (cancel || response.secondary_clicked()) && self.sending.take().is_some() {
-            self.live.roads.send_preview = None;
+        if (cancel || response.secondary_clicked()) && self.stop_sending() {
             response.ctx.request_repaint();
             return;
         }

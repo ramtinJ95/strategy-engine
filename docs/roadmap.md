@@ -62,7 +62,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 
 **To build:**
 - [ ] **Open-ground movement:** Any actor can cross walkable ground, not only road centre lines. Water, cliffs, walls, closed gates and rubble bar the way, and a breach opens it. One navigation answer serves routes, previews and scripts.
-  - *In progress.* `Send` takes any ground in the default valley: the way is drawn before the click, goes round water, steep ground, walls and closed gates, and through a breach. An edit under way sends them round, or stops them until a way opens. Missing: a script cannot ask for a way yet. Crews and laden carriers keep to roads by their gait in `assets/villagers.json`.
+  - *In progress.* `Send` takes any ground in the default valley, or the nearest free spot beside it: the way is drawn before the click, goes round water, steep ground, walls and closed gates, and through a breach. An edit under way sends them round, or stops them until another edit opens a way. Missing: a script cannot ask for a way, and the kit refuses crews and laden carriers open ground, so they keep to roads.
 - [ ] **Actor kinds as data:** An actor is a body with capabilities (carry, work, strike, see) from a kit entry. Run a second kind in the default valley beside the carriers.
   - *Not started.* The carrier is the only kind of actor.
 - [ ] **Harm:** Actors and parts have a condition. A strike is a typed event from an actor to an actor or to a part. A part that fails breaks by the same support rules as `break`. An actor that falls leaves the job, and the load stays where it fell, on record.

@@ -81,7 +81,11 @@ impl Survey {
                 } else {
                     site(&person.home).map_or("No house".into(), |s| format!("Lives in {s}"))
                 };
+                let waits = (delivery.and_then(|t| t.agents[t.seat(&person.id)?].walk.as_deref()))
+                    .filter(|w| w.phase == walk::Phase::Stands && !w.barred)
+                    .and_then(|w| w.to.as_ref());
                 let at = match &person.at {
+                    _ if let Some(to) = waits => format!("Waits by {}", self.place_name(to)),
                     At::Site(id) if person.home.as_ref() == Some(id) => "At home".into(),
                     At::Site(id) => format!("At {}", self.site_name(id)),
                     At::Ground(p) if self.road_under((*p).into()).is_some() => {
@@ -105,6 +109,13 @@ impl Survey {
     /// Whom the next click on the map sends somewhere.
     pub(super) fn sending(&self) -> Option<usize> {
         (self.sending == self.carrier).then(|| self.carrier())?
+    }
+
+    /// Put the Send tool down, and with it the way it shows. Whether it was
+    /// in hand.
+    pub(super) fn stop_sending(&mut self) -> bool {
+        self.live.roads.send_preview = None;
+        self.sending.take().is_some()
     }
 
     /// The place a click there names: a building, or a point of the ground.
@@ -203,7 +214,7 @@ impl Survey {
         if self.ordered && !self.live.preparing() {
             self.ordered = false;
             if self.live.error.is_none() {
-                self.sending = None;
+                self.stop_sending();
             }
         }
     }
@@ -225,21 +236,26 @@ impl Survey {
         Some(facts)
     }
 
+    /// What a place someone is sent to is called.
+    fn place_name(&self, to: &Place) -> String {
+        match to {
+            // A building may be gone since. Its road is not.
+            Place::Site(id) if self.entrances.contains(id) => self.site_name(id),
+            Place::Ground(at) if let Some(road) = self.road_under((*at).into()) => {
+                self.road_name(&road)
+            }
+            Place::Ground(_) => "open ground".into(),
+            Place::Site(_) => "the road".into(),
+        }
+    }
+
     /// What they are doing now.
     fn errand(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let name = |id| self.carrier_name(id);
         let t = self.live.cache.delivery()?;
         let r = t.resident(id).ok()?;
         let site = |id: &str| self.site_name(id);
-        // A building may be gone since. Its road is not.
-        let place = |to: &Place| match to {
-            Place::Site(id) if self.entrances.contains(id) => site(id),
-            Place::Ground(at) if let Some(road) = self.road_under((*at).into()) => {
-                self.road_name(&road)
-            }
-            Place::Ground(_) => "open ground".into(),
-            Place::Site(_) => "the road".into(),
-        };
+        let place = |to: &Place| self.place_name(to);
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));
         let off = r.agent.off;
@@ -397,6 +413,7 @@ impl Survey {
                     .on_hover_text("Then click a building or the ground · They wait there")
                     .clicked()
             {
+                self.stop_sending();
                 self.sending = (!sending).then_some(person);
             }
         });
