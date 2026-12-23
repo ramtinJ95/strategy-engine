@@ -70,8 +70,8 @@ pub struct LampStats {
 
 pub(super) struct Lamplight {
     pub buffer: gpu::Buffer,
-    /// Whether the buffer holds any light. A new buffer is all zero.
-    lit: bool,
+    /// What the buffer holds. A new one is all zero.
+    held: Box<Buffer>,
 }
 
 /// The lights that burn over the square `sky` maps, around `origin`.
@@ -117,10 +117,13 @@ impl Lamplight {
             usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { buffer, lit: false }
+        Self {
+            buffer,
+            held: Box::new(bytemuck::Zeroable::zeroed()),
+        }
     }
 
-    /// Upload one view's lights; returns the bytes written.
+    /// Upload one view's lights if they changed; returns the bytes written.
     pub fn write(
         &mut self,
         queue: &gpu::Queue,
@@ -135,10 +138,9 @@ impl Lamplight {
             budget: MOST as u32,
             crowd: 0,
         };
-        if found.is_empty() && !self.lit {
+        if found.is_empty() && self.held.count == 0 {
             return (stats, 0);
         }
-        self.lit = !found.is_empty();
         let mut data: Buffer = bytemuck::Zeroable::zeroed();
         data.count = stats.drawn;
         data.mapped = u32::from(mapped);
@@ -160,7 +162,11 @@ impl Lamplight {
         }
         let Buffer { lights, cells, .. } = &mut data;
         stats.crowd = fill(&lights[..stats.drawn as usize], sky, cells) as u32;
+        if bytemuck::bytes_of(&data) == bytemuck::bytes_of(&*self.held) {
+            return (stats, 0);
+        }
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&data));
+        *self.held = data;
         #[cfg(test)]
         super::submitted_bytes(size_of::<Buffer>());
         (stats, size_of::<Buffer>() as u64)

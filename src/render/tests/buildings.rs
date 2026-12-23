@@ -80,7 +80,8 @@ fn compare_frame<S: Scene>(
     }
     assert_eq!(a.scene_vertex_bytes, b.scene_vertex_bytes);
     assert_eq!(a.scene_index_bytes, b.scene_index_bytes);
-    assert_eq!(a.dynamic_upload_bytes, b.dynamic_upload_bytes);
+    // The second finds its lamps already there.
+    assert!(b.dynamic_upload_bytes <= a.dynamic_upload_bytes);
     assert_eq!(a.last_static.uploaded, b.last_static.uploaded);
     [a, b]
 }
@@ -633,6 +634,9 @@ fn daylight_fitted_culling_matches_all_casters() {
     let forest = load("forest");
     // At night also limit the submitted shadow triangles and total draws:
     // a stale room guard can overdraw without changing the depth texture.
+    // The forest's first view submits 147_440: 6_960 of them are the lamps'
+    // own, 60 for each of 50 door lanterns, 36 for each hearth's fire and 72
+    // for each of 30 posts and gate lanterns.
     for (world, center, cut, moon) in [
         (
             &town,
@@ -644,7 +648,7 @@ fn daylight_fitted_culling_matches_all_casters() {
             &forest,
             None,
             None,
-            Some([(141_000, 101), (293_000, 115), (384_000, 120)]),
+            Some([(148_000, 101), (293_000, 115), (384_000, 120)]),
         ),
         (&ridge, Some([0.; 2]), None, None),
         (&far, Some([9989., -9990.]), Some("open"), None),

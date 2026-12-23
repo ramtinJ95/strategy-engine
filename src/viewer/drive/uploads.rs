@@ -120,9 +120,12 @@ fn profile_uploads_separate_initial_geometry_and_cached_ui() {
             })
             .unwrap();
             let stepped = read(&mut d);
-            // One newly visible carrier: two frames, a pose and the lamps.
-            let dynamic = stepped["samples"][0]["upload_bytes"]["dynamic"].as_u64();
-            assert!((1..=100_000).contains(&dynamic.unwrap()), "{dynamic:?}");
+            // One newly visible carrier: camera and sky frames + 32 B pose.
+            // The lamps are as they were.
+            assert_eq!(
+                stepped["samples"][0]["upload_bytes"]["dynamic"],
+                2 * 192 + 32
+            );
             assert_eq!(stepped["samples"][1]["upload_bytes"]["dynamic"], 0);
             check_totals(&stepped);
         }
