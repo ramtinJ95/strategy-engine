@@ -1925,8 +1925,10 @@ fn an_aim_dropped_while_a_rule_is_heard_does_not_come_back() {
     let rule = "return { version = 1, every = 60, tick = function() end }";
     live.cache.apply_rule(crate::dispatch::Draft::fixture(rule));
     live.cache.patience = Some(std::time::Duration::ZERO);
+    let held = live.cache.worker.hold();
     live.execute(Action::Step { ticks: 60 }).unwrap();
     assert!(live.hearing());
+    drop(held);
 
     let put = |op| action(json!({"op":op,"kind":"stranger","at":[0, 12]}));
     live.execute(put("preview_put")).unwrap();

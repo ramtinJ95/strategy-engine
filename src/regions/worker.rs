@@ -444,6 +444,15 @@ impl Worker {
         })
     }
 
+    /// Nothing asked after this is answered before what it returns is dropped.
+    #[cfg(all(test, feature = "luau-dispatch", feature = "viewer"))]
+    pub fn hold(&self) -> impl Sized + use<> {
+        // With no room for the answer, the worker waits for it to be taken.
+        let (tx, rx) = mpsc::sync_channel(0);
+        self.jobs.send(Job::Tower(String::new(), 0, tx)).unwrap();
+        rx
+    }
+
     pub fn hear(&self, hearing: Hearing) -> Result<Receiver<Heard>, String> {
         let (tx, rx) = mpsc::sync_channel(1);
         (self.jobs.try_send(Job::Hear(Box::new(hearing), tx))).map_err(|e| e.to_string())?;
