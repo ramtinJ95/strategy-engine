@@ -29,6 +29,8 @@ const CELL: f32 = 0.15;
 /// What a sheet of a piece, such as its tiles, counts as thick.
 const SHEET: f32 = 0.08;
 
+type Drawn = (Shape, Paint);
+
 /// The part names each piece of a kit draws, with every option fitted.
 pub(crate) fn drawn_parts(kit: &Kit) -> [(Piece, Vec<&str>); 3] {
     let level = Seat::level(0.);
@@ -161,7 +163,7 @@ struct Fallen {
 }
 
 impl Fallen {
-    fn of(pieces: &[(Shape, Paint)]) -> Self {
+    fn of(pieces: &[Drawn]) -> Self {
         let paints: Vec<(f32, Paint)> = (pieces.iter())
             .map(|(shape, paint)| {
                 let volume = match shape {
@@ -266,7 +268,7 @@ impl<'a> Lot<'a> {
     }
 
     /// Where the pieces of a fallen part come to lie.
-    fn fall(&self, pieces: &[(Shape, Paint)]) -> [Vec2; 2] {
+    fn fall(&self, pieces: &[Drawn]) -> [Vec2; 2] {
         if !self.local {
             return [-self.half, self.half];
         }
@@ -316,7 +318,7 @@ impl Model {
     /// Drop every part of this piece that `site` no longer holds up.
     pub(super) fn wreck(&mut self, site: &Site, lot: &Lot) {
         let whole = std::mem::take(self);
-        let mut fallen: Vec<(Part, &str, Vec<(Shape, Paint)>, &Rubble)> = Vec::new();
+        let mut fallen: Vec<(Part, &str, Vec<Drawn>, &Rubble)> = Vec::new();
         for section in &whole.sections {
             let start = self.pieces.len();
             let mut next = section.range.start;
@@ -368,7 +370,7 @@ impl Model {
 
     /// The torn ends of a founded part, still bonded to whatever stands
     /// beside the plot: courses that reach less far in the higher they are.
-    fn stumps(&mut self, lot: &Lot, rubble: &Rubble, fallen: &[(Shape, Paint)], dice: &mut Dice) {
+    fn stumps(&mut self, lot: &Lot, rubble: &Rubble, fallen: &[Drawn], dice: &mut Dice) {
         const COURSE: f32 = 0.36;
         const STONE: f32 = 0.58;
         let blocks: Vec<([Vec3; 2], Paint)> = (fallen.iter())
@@ -451,7 +453,7 @@ impl Model {
         &mut self,
         lot: &Lot,
         rubble: &Rubble,
-        pieces: &[(Shape, Paint)],
+        pieces: &[Drawn],
         still: &[(Bounds, f32)],
         heap: &mut Heap,
         dice: &mut Dice,
@@ -847,7 +849,7 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
 /// Which of a piece's seven points along its length touch each other piece,
 /// or have the other piece's points touch it.
 #[cfg(test)]
-fn touches(pieces: &[(Shape, Paint)]) -> Vec<Vec<(usize, u32)>> {
+fn touches(pieces: &[Drawn]) -> Vec<Vec<(usize, u32)>> {
     // Tiles lie on a bed this deep over the walls.
     const REACH: f32 = 0.1;
     const ALL: u32 = (1 << 7) - 1;
