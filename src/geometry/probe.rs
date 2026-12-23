@@ -320,7 +320,7 @@ impl Cast {
 
 /// A world with the props its layout sets out, which follow from all of it.
 pub(crate) struct Standing<'w> {
-    world: &'w World,
+    pub world: &'w World,
     props: Vec<crate::dressing::Placed>,
 }
 
@@ -331,7 +331,7 @@ impl Standing<'_> {
         to: [f64; 3],
         size: [f64; 3],
     ) -> Result<Option<Hit>, String> {
-        Ok(self.first_met(Cast::checked(from, to, size)?))
+        Ok(self.met(Cast::checked(from, to, size)?))
     }
 
     /// What keeps the rain off a place.
@@ -340,11 +340,15 @@ impl Standing<'_> {
             return Err("rain drift must be within +/-10 m per metre of fall".into());
         }
         let rain = Cast::rain(point(at)?, DVec3::new(drift[0], 0., drift[1]));
-        Ok(self.first_met(rain))
+        Ok(self.met(rain))
+    }
+
+    fn met(&self, cast: Cast) -> Option<Hit> {
+        self.first_met(cast).map(|(_, hit)| hit)
     }
 
     /// The first contact with the ground, a site or a prop beside one.
-    fn first_met(&self, cast: Cast) -> Option<Hit> {
+    pub fn first_met(&self, cast: Cast) -> Option<(f64, Hit)> {
         let mut first = self.world.sweep_cast(cast);
         let props = self.props.iter().map(|(id, prop)| (id, prop));
         cast.sweep_sites(props, |time, hit| {
@@ -354,7 +358,7 @@ impl Standing<'_> {
                 first = Some((time, hit));
             }
         });
-        first.map(|(_, hit)| hit)
+        first
     }
 }
 

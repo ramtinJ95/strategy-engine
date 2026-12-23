@@ -276,13 +276,6 @@ impl<'a> Clearance<'a> {
         }
     }
 
-    /// Every place that sets out a prop of no building: the junctions and
-    /// the feet of the crossings' lamps. Its region holds the prop.
-    pub(crate) fn public(&self) -> impl Iterator<Item = DVec2> {
-        let feet = self.lamps.iter().map(|(foot, _)| foot.xz());
-        self.junctions.iter().copied().chain(feet)
-    }
-
     pub(crate) fn path(&mut self, path: &'a [DVec2]) {
         self.ribbons.push((Cow::Borrowed(path), PATH_RADIUS));
     }
@@ -346,6 +339,45 @@ impl<'a> Clearance<'a> {
         }
     }
 
+    /// Whether a body that reaches `half` to every side stays on one street
+    /// or path from `a` to `b`: nothing is ever set out there.
+    pub(crate) fn carries(&self, [a, b]: [DVec2; 2], half: f64) -> bool {
+        self.ribbons.iter().any(|(line, radius)| {
+            line.windows(2).any(|p| {
+                let along = p[1] - p[0];
+                let off = |at: DVec2| {
+                    let t = (at - p[0]).dot(along) / along.length_squared();
+                    at.distance(p[0] + along * t.clamp(0., 1.))
+                };
+                off(a).max(off(b)) + half <= radius + MARGIN
+            })
+        })
+    }
+
+    /// Every place that sets out a prop of no building, the junctions and
+    /// the feet of the crossings' lamps, with all the ground it may stand
+    /// on. The region of the place holds the prop.
+    pub(crate) fn public(&self) -> impl Iterator<Item = (DVec2, Bounds)> {
+        let across = |name: &str| {
+            let [w, _, d] = DRESSING.props[name].size.map(f64::from);
+            w.hypot(d)
+        };
+        let commons = DRESSING.commons.iter().map(|name| across(name));
+        let common = REACH + commons.fold(0., f64::max);
+        // A common that would come nearer the edge of its region is left out.
+        let junctions = self.junctions.iter().filter_map(move |&at| {
+            let (reach, room) = (around(at, common), region(at).expanded(-SEAM));
+            let ground = Bounds {
+                min: reach.min.max(room.min),
+                max: reach.max.min(room.max),
+            };
+            ground.min.cmple(ground.max).all().then_some((at, ground))
+        });
+        let lamps = (self.lamps.iter())
+            .map(move |(foot, name)| (foot.xz(), around(foot.xz(), across(name))));
+        junctions.chain(lamps)
+    }
+
     fn clears(&self, id: &str, rect: impl Into<Rect>) -> bool {
         let rect = rect.into();
         self.reserved.iter().all(|a| !a.overlaps(rect))
@@ -361,6 +393,20 @@ impl<'a> Clearance<'a> {
                 }
             })
     }
+}
+
+fn around(at: DVec2, reach: f64) -> Bounds {
+    Bounds {
+        min: at - reach,
+        max: at + reach,
+    }
+}
+
+/// All the ground the yard of a building may take up, from its middle and
+/// its door's entrance line.
+pub(crate) fn yard_ground(center: DVec2, (door, outside): (DVec2, DVec2)) -> Bounds {
+    let out = (outside - door).normalize() * SEAM;
+    Rect::strip(center - out, center + out, SEAM).bounds()
 }
 
 /// The reach of a door leaf at every angle, so that a yard never depends
@@ -594,7 +640,9 @@ pub(crate) fn region_props<'s>(
     }
     let mut props = Vec::new();
     // Yard kits assume level ground. Do not float props around a raised plinth.
-    for (id, site) in sites.filter(|(_, site)| site.support.is_none()) {
+    // A tree at the edge of the land may be rooted past the end of the grid.
+    let hosts = sites.filter(|(_, site)| site.door.is_some() && site.support.is_none());
+    for (id, site) in hosts {
         let floor = grid.height(site.center) as f32;
         yard(id, site, floor, &clear, damage, &mut props);
     }

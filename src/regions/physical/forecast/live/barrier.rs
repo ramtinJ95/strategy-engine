@@ -329,7 +329,7 @@ impl Map<'_> {
             Some(host) => Vec::from_iter(self.store.site_owner(host).map_err(|e| e.to_string())?),
             None => {
                 let clear = self.nav.clearance();
-                let keys = clear.public().map(|at| owner(self.sim.side, at));
+                let keys = clear.public().map(|(at, _)| owner(self.sim.side, at));
                 BTreeSet::from_iter(keys).into_iter().collect()
             }
         };

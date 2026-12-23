@@ -142,6 +142,47 @@ impl<'a> Reads<'a> for &'a World {
     }
 }
 
+/// For a route off the streets, past whatever is set out beside them.
+impl<'a> Reads<'a> for &geometry::Standing<'a> {
+    fn layers(&self) -> Option<&'a World> {
+        Reads::layers(&self.world)
+    }
+    fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'a str), String> {
+        Reads::entry(&mut { self.world }, id, y)
+    }
+    fn path(&self, id: &str) -> Result<Vec<RoutePoint<'a>>, String> {
+        Reads::path(&self.world, id)
+    }
+    fn between(
+        &self,
+        from: &str,
+        to: &str,
+        width: f64,
+    ) -> Result<Vec<(RoutePoint<'a>, Ribbon)>, String> {
+        Reads::between(&self.world, from, to, width)
+    }
+    fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String> {
+        Reads::support(&mut { self.world }, p, level)
+    }
+    fn road_height(&mut self, p: RoutePoint<'a>) -> Result<f64, String> {
+        Reads::road_height(&mut { self.world }, p)
+    }
+    fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
+        Reads::wet(&mut { self.world }, a, b, size)
+    }
+    fn profile(
+        &mut self,
+        points: Vec<DVec3>,
+        lift: f64,
+        size: DVec2,
+    ) -> Result<Vec<DVec3>, String> {
+        Reads::profile(&mut { self.world }, points, lift, size)
+    }
+    fn sweep(&mut self, cast: geometry::Cast) -> Result<Option<(f64, Hit)>, String> {
+        Ok(self.first_met(cast))
+    }
+}
+
 impl<'a> RoutePoint<'a> {
     fn lift(
         self,
@@ -160,6 +201,12 @@ impl<'a> RoutePoint<'a> {
 }
 
 impl Route {
+    /// Whether it follows points of its own, not the streets that everything
+    /// set out beside them keeps clear of.
+    fn off_street(&self) -> bool {
+        matches!(self, Self::Points(_) | Self::On { .. } | Self::Via(_))
+    }
+
     fn requested(&self, index: usize) -> Option<&str> {
         match self {
             Self::On { level, .. } => Some(level),
@@ -515,14 +562,7 @@ impl crate::Session {
         width: f64,
         height: f64,
     ) -> Result<Motion, String> {
-        Motion::forecast_on(
-            &self.world,
-            route,
-            speed,
-            width,
-            height,
-            Between::Session(self),
-        )
+        Motion::start(self, route, speed, width, height).map(Motion::into_forecast)
     }
 }
 
@@ -541,14 +581,23 @@ impl Motion {
         width: f64,
         height: f64,
     ) -> Result<Self, String> {
-        Self::start_on(
-            &session.world,
-            route,
-            speed,
-            width,
-            height,
-            Between::Session(session),
-        )
+        let source = Between::Session(session);
+        Self::start_in(&session.world, route, speed, width, height, source)
+    }
+
+    fn start_in<'a>(
+        world: &'a World,
+        route: Route,
+        speed: f64,
+        width: f64,
+        height: f64,
+        source: Between<'_, 'a>,
+    ) -> Result<Self, String> {
+        if route.off_street() {
+            let standing = world.standing();
+            return Self::start_on(&standing, route, speed, width, height, source);
+        }
+        Self::start_on(world, route, speed, width, height, source)
     }
 
     pub(crate) fn start_on<'a>(
@@ -742,7 +791,7 @@ impl Motion {
         width: f64,
         height: f64,
     ) -> Result<Self, String> {
-        Self::forecast_on(world, route, speed, width, height, Between::Read)
+        Self::start_in(world, route, speed, width, height, Between::Read).map(Self::into_forecast)
     }
 
     pub(crate) fn forecast_on<'a>(

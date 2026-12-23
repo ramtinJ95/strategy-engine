@@ -25,9 +25,7 @@ pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
 pub(crate) use house::wall_facing;
 pub(crate) use house::{FLOOR, RoomWall, bays, building_parts, wing_clears, wing_room};
-#[cfg(test)]
-pub(crate) use probe::Standing;
-pub(crate) use probe::{Cast, contact_order};
+pub(crate) use probe::{Cast, Standing, contact_order};
 pub use probe::{Doorway, Hit};
 pub(crate) use rubble::drawn_parts;
 use std::ops::Range;

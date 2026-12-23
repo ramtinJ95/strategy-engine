@@ -10,15 +10,18 @@ use crate::{
     geometry::contact_order,
     motion::Reads,
     network::Routing,
-    regions::{Navigation, start},
+    regions::Navigation,
     spatial::Bounds,
     terrain::{Deck, Decks, GROUND, Ground},
     traffic::{Flow, Leg, SupplyMap, SupplyPlan, Traffic},
 };
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub(in crate::regions) mod live;
 
@@ -279,46 +282,60 @@ impl<'a> Map<'a> {
         }
     }
 
+    fn clear(&mut self) -> &Clearance<'a> {
+        let nav = self.nav;
+        self.clear.get_or_insert_with(|| nav.clearance())
+    }
+
     /// Everything set out in a region beside its buildings and streets.
     fn yard(&mut self, key: Key) -> Result<&[Placed], String> {
         if !self.yards.contains_key(&key) {
             let nav = self.nav;
-            let clear = self.clear.take().unwrap_or_else(|| nav.clearance());
+            let clear = self.clear().clone();
             let page = self.page(key)?;
             let sites = page.sites.iter().map(|(id, site)| (id, site));
             let yard = crate::dressing::region_props(sites, &page.grid, &clear, &nav.props);
-            self.clear = Some(clear);
             self.yards.insert(key, yard);
         }
         Ok(&self.yards[&key])
     }
 
-    /// The regions whose yards may stand in a place that `touches` tells.
-    fn yards_near(&self, touches: impl Fn(Bounds) -> bool) -> Vec<Key> {
+    /// The regions that may set something out in a place that `touches`
+    /// tells. The layout alone knows, so no page is read for it.
+    fn yards_near(&mut self, touches: impl Fn(Bounds) -> bool) -> BTreeSet<Key> {
         let side = self.sim.side;
-        let regions = 0..side / crate::regions::SIDE;
-        let keys = (regions.clone()).flat_map(|z| regions.clone().map(move |x| [x, z]));
-        keys.filter(|&key| {
-            let min = start(side, key);
-            let max = min + DVec2::splat(crate::regions::SIDE.into());
-            touches(Bounds { min, max }.expanded(crate::dressing::SEAM))
-        })
-        .collect()
+        let hosts = self.nav.paths.values();
+        let hosts = hosts.filter(|e| touches(crate::dressing::yard_ground(e.center, e.line)));
+        let mut keys: BTreeSet<Key> = hosts.map(|e| e.owner).collect();
+        let public = self.clear().public();
+        let public = public.filter(|(_, ground)| touches(*ground));
+        keys.extend(public.map(|(at, _)| owner(side, at)));
+        keys
     }
 
-    /// First contact with each prop in the way of a cast.
-    fn meet_props(
-        &mut self,
-        cast: Cast,
-        mut emit: impl FnMut(Key, f64, Hit),
-    ) -> Result<(), String> {
+    /// The regions whose props a cast may meet: none while it keeps to a
+    /// street, whatever stands beside.
+    fn yards_met(&mut self, cast: Cast) -> BTreeSet<Key> {
+        let [a, b] = [cast.start, cast.start + cast.delta].map(|p| p.xz());
+        if self.clear().carries([a, b], cast.half.x.hypot(cast.half.z)) {
+            return BTreeSet::new();
+        }
         let reach = cast.any_way();
-        let near = self.yards_near(|Bounds { min, max }| {
+        self.yards_near(|Bounds { min, max }| {
             reach.reaches([
                 DVec3::new(min.x, f64::NEG_INFINITY, min.y),
                 DVec3::new(max.x, f64::INFINITY, max.y),
             ])
-        });
+        })
+    }
+
+    /// First contact with each prop in the way of a cast, of those `near`.
+    fn meet_props(
+        &mut self,
+        cast: Cast,
+        near: BTreeSet<Key>,
+        mut emit: impl FnMut(Key, f64, Hit),
+    ) -> Result<(), String> {
         for key in near {
             let props = self.yard(key)?.iter().map(|(id, prop)| (id, prop));
             cast.sweep_sites(props, |time, hit| emit(key, time, hit));
@@ -457,15 +474,20 @@ impl Reads<'static> for &mut Map<'_> {
         let mut query =
             Query::cast(Some(self.store), side, self.revision, cast).map_err(|e| e.to_string())?;
         let mut contacts = self.cost.contacts;
+        let near = self.yards_met(cast);
         let mut first = loop {
             let key = query.next().ok_or("physical read has no owner")?;
             let answer = query.visit(side, self.page(key)?, &mut contacts);
             self.cost.contacts = contacts;
+            // While its page is at hand.
+            if near.contains(&key) {
+                self.yard(key)?;
+            }
             if let Some(Reading::Sweep { impacts }) = answer.map_err(|e| e.to_string())? {
                 break impacts.into_iter().next().map(|i| (i.owner, i.time, i.hit));
             }
         };
-        self.meet_props(cast, |key, time, hit| {
+        self.meet_props(cast, near, |key, time, hit| {
             let sooner = |(_, t, old): &(Key, f64, Hit)| {
                 contact_order((time, &hit.site), (*t, &old.site)).is_lt()
             };
@@ -491,7 +513,8 @@ pub(in crate::regions) fn probe_props(
 ) -> Result<(), String> {
     let cast = Cast::checked(from, to, size)?;
     let mut map = Map::new(sim, store, nav, revision, Owners([0; 64]));
-    map.meet_props(cast, |owner, time, hit| {
+    let near = map.yards_met(cast);
+    map.meet_props(cast, near, |owner, time, hit| {
         impacts.push(super::Impact {
             time,
             owner,
