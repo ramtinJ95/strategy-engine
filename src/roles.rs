@@ -10,7 +10,7 @@ use crate::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::LazyLock,
 };
 
@@ -280,15 +280,28 @@ pub(crate) fn unsupplied(at: &str, buildings: &[(&str, Role)]) -> Option<&'stati
 }
 
 /// Share `units` out evenly in lots over the places. The first ones get what is
-/// left over.
-fn deal<'a>(units: u32, lot: u32, places: &[&'a str]) -> Vec<(&'a str, u32)> {
+/// left over. A place with goods left in `has` comes before one without, and
+/// what it is asked for is taken off.
+fn deal<'a>(
+    units: u32,
+    lot: u32,
+    places: &[&'a str],
+    has: &mut BTreeMap<&str, u32>,
+) -> Vec<(&'a str, u32)> {
     let mut shares: Vec<_> = places.iter().map(|&at| (at, 0)).collect();
     let mut left = units;
     for i in (0..places.len()).cycle() {
         if left == 0 {
             break;
         }
-        let n = lot.min(left);
+        let mut n = lot.min(left);
+        if places.iter().any(|at| has.get(at).is_some_and(|&n| n != 0)) {
+            let Some(rest) = has.get_mut(places[i]).filter(|n| **n != 0) else {
+                continue;
+            };
+            n = n.min(*rest);
+            *rest -= n;
+        }
         shares[i].1 += n;
         left -= n;
     }
@@ -300,6 +313,7 @@ fn deal<'a>(units: u32, lot: u32, places: &[&'a str]) -> Vec<(&'a str, u32)> {
 /// from who makes them to who keeps them and on to who needs them, or
 /// straight there where nobody keeps them. Several who could give or take share
 /// evenly, however far they are; only what does not divide goes to the nearest.
+/// Nothing is ordered from a place that neither has the good nor is sent any.
 /// `far` is the way between two of them,
 /// or None without one: whoever no way leads to neither gives, takes nor
 /// makes anything, and only uses up what it has.
@@ -336,21 +350,38 @@ pub(crate) fn plan(
             let output = role.makes.as_ref().map(|m| &m.output);
             output.is_some_and(|output| output.good == good.id)
         };
-        for (id, role) in all().filter(|(_, role)| !keeps(role) && makes(role)) {
+        // What each place will have to give: what it keeps from the start, is
+        // sent, or makes and sends to nobody.
+        let mut gives = BTreeMap::new();
+        let mut give = |at, units| {
+            let has: &mut u32 = gives.entry(at).or_default();
+            *has = has.saturating_add(units);
+        };
+        for (id, role) in all().filter(|(_, role)| keeps(role)) {
+            let stock = role.stock.iter().filter(|a| a.good == good.id);
+            stock.for_each(|a| give(id, a.units));
+        }
+        for (id, role) in all().filter(|(_, role)| makes(role)) {
             let process = role.makes.as_ref().expect("it makes this");
             let batch = process.output.units;
             let all = batch.saturating_mul(process.batches);
-            for (to, units) in deal(all, batch, &who(id, &keeps)) {
+            let to = who(id, &keeps);
+            if keeps(role) || to.is_empty() {
+                give(id, all);
+                continue;
+            }
+            for (to, units) in deal(all, batch, &to, &mut BTreeMap::new()) {
                 order(id, to, good, units);
+                give(to, units);
             }
         }
+        gives.retain(|_, units| *units != 0);
+        let sources: BTreeSet<_> = gives.keys().copied().collect();
         for (id, role) in all().filter(|(_, role)| !keeps(role)) {
             let (wants, lot) = role.wants(&good.id);
-            let mut from = who(id, &keeps);
-            if from.is_empty() {
-                from = who(id, &makes);
-            }
-            for (from, units) in deal(wants, lot, &from) {
+            let mut from = who(id, &|_| true);
+            from.retain(|at| sources.contains(at));
+            for (from, units) in deal(wants, lot, &from, &mut gives) {
                 order(from, id, good, units);
             }
         }
@@ -446,6 +477,48 @@ mod tests {
         {
             assert!(unsupplied("d", &valley).is_none());
             assert_eq!(unsupplied("e", &valley).unwrap().id, "bread");
+        }
+    }
+
+    #[test]
+    fn every_order_is_from_a_place_that_has_or_is_sent_the_good() {
+        let role = |id: &str| Role::try_from(id.to_owned()).unwrap();
+        // More stores than the bakery has batches, and they do not divide.
+        let mut town = vec![("mill", role("mill")), ("bakery", role("bakery"))];
+        town.extend(["s1", "s2", "s3"].map(|id| (id, role("store"))));
+        town.extend(["h1", "h2", "h3", "h4"].map(|id| (id, role("house"))));
+        let plan = plan(&town, |_, _| Some(1.)).unwrap();
+        let sum = |ours: &dyn Fn(&&Demand) -> bool| -> u32 {
+            plan.requests.iter().filter(ours).map(|r| r.units).sum()
+        };
+        // What a place has of a good beyond what is ordered from it.
+        let spare = |at: &str, good: &str| {
+            let stock = (plan.stock.iter()).filter(|s| s.site == at && s.good == good);
+            let made = (plan.production.iter()).filter(|p| p.site == at && p.output.good == good);
+            let has = stock.map(|s| s.units).sum::<u32>()
+                + made.map(|p| p.output.units * p.batches).sum::<u32>()
+                + sum(&|r| r.to == at && r.good == good);
+            assert!(has != 0, "{at} is never sent {good}");
+            i64::from(has) - i64::from(sum(&|r| r.from == at && r.good == good))
+        };
+        assert!(plan.requests.iter().any(|r| r.to == "h4"));
+        // A delivery refuses to start with goods that nothing there uses.
+        for s in &plan.stock {
+            let moved = |r: &Demand| r.good == s.good && (r.from == s.site || r.to == s.site);
+            let used = plan
+                .needs
+                .iter()
+                .any(|n| (&n.site, &n.good) == (&s.site, &s.good))
+                || (plan.production.iter().filter(|p| p.site == s.site))
+                    .any(|p| p.inputs.iter().any(|input| input.good == s.good));
+            assert!(used || plan.requests.iter().any(moved), "{s:?}");
+        }
+        for r in &plan.requests {
+            // Too much is asked of one only once nobody else has any left.
+            if spare(&r.from, &r.good) < 0 {
+                let others = plan.requests.iter().filter(|o| o.good == r.good);
+                assert!(others.into_iter().all(|o| spare(&o.from, &o.good) <= 0));
+            }
         }
     }
 

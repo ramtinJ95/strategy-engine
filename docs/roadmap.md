@@ -50,7 +50,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 
 **To build:**
 - [ ] **Roles and goods as data:** A building's role (what it stores, what it makes and who works there) is an entry in `assets/`. The valley's supply plan follows from the layout. A new workshop is data.
-  - *Partly.* Default valley: `assets/roles.json` holds the goods and roles, **Start work** makes the plan from the layout, a second mill grinds, and a workshop added in data alone is placed, staffed, supplied and works. Missing: a new building joins only when work starts again, and a role's shape is still one of the five built in Rust.
+  - *Partly.* Default valley: `assets/roles.json` holds the goods and roles, **Start work** makes the plan from the layout and splits each order evenly in lots among the suppliers a road reaches that have or are sent the good (the nearest get the remainder), a second mill grinds, and a workshop added in data alone is placed, staffed, supplied and works. Missing: a new building joins only when work starts again, and a role's shape is still one of the five built in Rust.
 - [ ] **Build and repair as work:** A placed or broken part can become a request for goods and labour, and stands when both have arrived. Instant placement stays as the editor's mode.
   - *Not started.* Place, Wall and the undo of a break act at once and cost nothing.
 
