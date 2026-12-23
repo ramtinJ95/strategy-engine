@@ -1,0 +1,51 @@
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"control","control":"select","id":"plot8"}
+{"op":"click","label":"Vacate  Delete"}
+{"op":"settle"}
+{"op":"control","control":"select","id":"plot9"}
+{"op":"click","label":"Vacate  Delete"}
+{"op":"settle"}
+{"op":"control","control":"lay_wall","points":[[144,-1],[140,-1],[128,-1]],"openings":[[136,-1]]}
+{"op":"settle"}
+{"op":"click_map","at":[134,-1]}
+{"op":"settle"}
+{"op":"scroll","at":[640,360],"delta":120}
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Restock +1"}
+{"op":"click","label":"Order +1"}
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":null}
+{"op":"pointer","at":[20,300],"action":"hover"}
+{"op":"key","key":"P"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"select","id":"wall1-b1"}
+{"op":"settle"}
+{"op":"click","label":"Break"}
+{"op":"advance","frames":10}
+{"op":"capture"}
+{"op":"click","label":"Wall · brings down wall walk, battlements"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"lay_road","points":[[136,-4],[132.5,-4],[132.5,2],[136,2]]}
+{"op":"settle"}
+{"op":"control","control":"select","id":"wall1-gate1"}
+{"op":"click","label":"Close gate · carriers detour"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"select"}
+{"op":"key","key":"P"}
+{"op":"wait_for","until":{"state":"hauling_on","agent":0,"road":"road1"},"max_frames":1800}
+{"op":"advance","frames":42}
+{"op":"capture"}
+{"op":"wait_for","until":{"state":"working","id":"plot2"},"max_frames":1800}
+{"op":"key","key":"P"}
+{"op":"control","control":"break","id":"wall1-gate1","part":"leaf_a"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"Ctrl+Z"}
+{"op":"settle"}
+{"op":"capture"}

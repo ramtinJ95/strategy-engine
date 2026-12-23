@@ -1,10 +1,10 @@
 //! Defensive lines as data. A kit in `assets/barriers.json` names its
 //! palette, the plot of each piece and the courses of a straight section;
 //! a site carries one barrier piece of one kit.
-use crate::geometry::Paint;
+use crate::{geometry::Paint, support::Parts};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, ops::Range, sync::LazyLock};
 
 pub(crate) mod seat;
 
@@ -130,11 +130,66 @@ pub(crate) struct Kit {
     pub panel: Panel,
     pub tower: Tower,
     pub opening: Opening,
-    pub section: Vec<Layer>,
+    pub section: Courses,
+    /// What the parts of its pieces come down as.
+    pub rubble: BTreeMap<String, Rubble>,
     /// How its pieces stand on ground nobody levelled. A kit without this
     /// keeps to graded ground.
     #[serde(default)]
     pub seating: Option<Seating>,
+}
+
+/// What a fallen part leaves on the ground, in metres. Its volume heaps up
+/// over the piece's plot, against whatever still stands there, and a few
+/// chunks roll up to `spread` metres off it.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rubble {
+    /// Length, height and depth of a common chunk.
+    pub chunk: [f32; 3],
+    /// The share of the fallen volume that lies there.
+    pub bulk: f32,
+    /// The most chunks one part leaves.
+    pub most: u16,
+    /// How high they pile up on the plot itself.
+    pub height: f32,
+    /// The width across the middle of the plot that stays open to a road:
+    /// low scree at its edges and nothing on the track bodies take. Zero
+    /// leaves no way across.
+    pub way: f32,
+    pub spread: f32,
+    /// How far in the torn ends of a founded part reach, where it was bonded
+    /// to its neighbours. Zero breaks clean.
+    #[serde(default)]
+    pub ragged: f32,
+}
+
+/// The courses of a straight section, in order, with the part each run of
+/// them belongs to.
+#[derive(Debug, Deserialize)]
+#[serde(from = "Vec<Run>")]
+pub(crate) struct Courses {
+    pub layers: Vec<Layer>,
+    pub parts: Vec<(String, Range<usize>)>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    part: String,
+    layers: Vec<Layer>,
+}
+
+impl From<Vec<Run>> for Courses {
+    fn from(runs: Vec<Run>) -> Self {
+        let (mut layers, mut parts) = (Vec::new(), Vec::new());
+        for run in runs {
+            let start = layers.len();
+            layers.extend(run.layers);
+            parts.push((run.part, start..layers.len()));
+        }
+        Self { layers, parts }
+    }
 }
 
 /// How the pieces of a line meet sloping ground, and how much of it they
@@ -166,6 +221,7 @@ pub(crate) struct Panel {
     pub thickness: f64,
     /// Shortest and longest panel in whole metres.
     pub length: [u8; 2],
+    pub parts: Parts,
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,6 +231,7 @@ pub(crate) struct Tower {
     pub form: TowerForm,
     /// The top a tower of this kit gets unless its line asks for another.
     pub top: Top,
+    pub parts: Parts,
 }
 
 /// How a tower ends above its walls.
@@ -315,6 +372,7 @@ pub(crate) struct Opening {
     #[serde(default)]
     pub rise: f32,
     pub form: OpeningForm,
+    pub parts: Parts,
 }
 
 #[derive(Debug, Deserialize)]
@@ -417,6 +475,15 @@ pub(crate) enum Width {
 }
 
 impl Kit {
+    /// The parts of one of its pieces, with what holds each up.
+    pub(crate) fn parts(&self, piece: Piece) -> &Parts {
+        match piece {
+            Piece::Panel => &self.panel.parts,
+            Piece::Tower => &self.tower.parts,
+            Piece::Opening => &self.opening.parts,
+        }
+    }
+
     pub(crate) fn paint(&self, role: Role) -> Paint {
         let p = &self.palette;
         let Pigment(r, g, b, finish) = match role {
@@ -526,6 +593,25 @@ impl Kit {
                 return Err("a frame opening needs posts narrower than half its width and a walk below their tops".into());
             }
             _ => {}
+        }
+        for (piece, draws) in crate::geometry::drawn_parts(self) {
+            let parts = self.parts(piece);
+            parts.check(&draws).map_err(|e| format!("{piece:?}: {e}"))?;
+            if let Some(name) = parts
+                .names()
+                .find(|n| !self.rubble.contains_key(parts.falls(n)))
+            {
+                return Err(format!("{piece:?}: part {name} falls as unknown rubble"));
+            }
+        }
+        for (name, r) in &self.rubble {
+            let sizes = r.chunk.iter().all(|m| (0.05..=2.).contains(m));
+            let room = [r.bulk, r.height, r.way, r.spread, r.ragged]
+                .iter()
+                .all(|m| (0. ..=10.).contains(m));
+            if !sizes || !room || r.most > 160 {
+                return Err(format!("rubble {name} is out of range"));
+            }
         }
         if let Some(part) = crate::geometry::blocked_passage(self) {
             return Err(format!(

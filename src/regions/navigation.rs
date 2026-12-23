@@ -150,7 +150,9 @@ pub struct Navigation {
     road_ids: Vec<String>,
     pub(super) bench: Option<crate::Bench>,
     pub(super) closed: Option<String>,
-    pub(super) gates: BTreeMap<String, std::sync::Arc<Site>>,
+    /// Every piece whose state can bar a road over it: the openings, and
+    /// whatever is damaged.
+    pub(super) passages: BTreeMap<String, std::sync::Arc<Site>>,
     pub(super) paths: BTreeMap<String, Entrance>,
     /// Roads that keep their line whatever is built beside them.
     pub(super) pinned: BTreeSet<String>,
@@ -241,15 +243,15 @@ impl Navigation {
         paths: BTreeMap<String, Entrance>,
         closed: Option<String>,
     ) -> std::result::Result<Self, String> {
-        self.rebuild_with_gates(roads, paths, closed, self.gates.clone())
+        self.rebuild_with(roads, paths, closed, self.passages.clone())
     }
 
-    pub(super) fn rebuild_with_gates(
+    pub(super) fn rebuild_with(
         &self,
         roads: BTreeMap<String, Road>,
         paths: BTreeMap<String, Entrance>,
         closed: Option<String>,
-        gates: BTreeMap<String, std::sync::Arc<Site>>,
+        passages: BTreeMap<String, std::sync::Arc<Site>>,
     ) -> std::result::Result<Self, String> {
         // The 32-point limit in the package header is for the immutable
         // bake. For live strokes, charge the actual graph using its bounded
@@ -300,11 +302,11 @@ impl Navigation {
                 terrace: None,
                 spans: Vec::new(),
             };
-            active.cut_gates(gates.values().map(|g| g.as_ref()));
+            active.cut_barred(passages.values().map(|g| g.as_ref()));
             Network::build_bounded(&active, |_| GROUND, limit).map_err(|e| e.to_string())
         };
         let full = build(inputs.roads.clone())?;
-        if closed.is_some() || !gates.is_empty() {
+        if closed.is_some() || !passages.is_empty() {
             self.check_refits(&full, &paths)?;
         }
         let graph = if let Some(id) = &closed {
@@ -325,8 +327,13 @@ impl Navigation {
             laid: self.laid.clone(),
             paths,
             closed,
-            gates,
+            passages,
         })
+    }
+
+    /// Every opening, by id.
+    pub(super) fn gates(&self) -> impl Iterator<Item = (&String, &std::sync::Arc<Site>)> {
+        self.passages.iter().filter(|(_, site)| site.gate())
     }
 
     /// Whether later edits may move this road.
@@ -734,7 +741,7 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
         road_ids,
         paths: entrances,
         closed: None,
-        gates: BTreeMap::new(),
+        passages: BTreeMap::new(),
         graph,
     }))
 }

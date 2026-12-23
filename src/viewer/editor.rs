@@ -44,7 +44,7 @@ enum Grab {
     Site {
         id: String,
         offset: Vec2,
-        original: Site,
+        original: Box<Site>,
         last: Option<Vec2>,
     },
     Stairs {
@@ -494,7 +494,7 @@ impl Editor {
                         .map_or_else(|| glam::DVec2::from(ground).as_vec2(), |p| p.xz());
                     Grab::Site {
                         id: id.to_owned(),
-                        original: site.clone(),
+                        original: Box::new(site.clone()),
                         offset: site.center.as_vec2() - anchor,
                         last: Some(site.center.as_vec2()),
                     }
@@ -607,7 +607,7 @@ impl Editor {
                     return;
                 }
                 *last = Some(candidate);
-                let mut site = original.clone();
+                let mut site = (**original).clone();
                 site.center = candidate.as_dvec2();
                 Command::Site {
                     id: id.clone(),

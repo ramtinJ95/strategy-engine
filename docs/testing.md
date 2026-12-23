@@ -875,7 +875,8 @@ at the cursor. With **Gates at roads** on, a road that crosses squarely gets
 a gate. **Backspace** takes back a point, **Esc** or a right-click gives up
 the line, and **Ctrl+Z** undoes a finished one. **Gate** fits a gate into a
 standing wall; rings mark where a road that stops short points at it. Click a
-piece for **Remove piece**, **Remove wall** and, on a gate, **Close gate**.
+piece for **Remove piece**, **Remove wall**, **Break** and, on a gate,
+**Close gate**.
 
 Walls stand on slopes as far as their kit allows. `seating` in
 `assets/barriers.json` says how: `steps` keeps each piece level and carries
@@ -886,10 +887,21 @@ panels up to `slope`, bending at the middle, and leaves the ground by at most
 fitted or drawn.
 Decks, stairs and retaining walls stay clear of every piece.
 
-The drive controls `lay_wall`, `fit_gate`, `remove_wall` and `gate` make the
-same edits. In `--regions --navigation`, `preview_wall` takes an `edit`: a
-`wall` with one to three points, or a `fit_opening`. It replies with the
-refusal, the nearby door paths and the roads the line would cut, and never
+**Break** lists the parts of a piece that still stand and what each would
+bring down; hovering one tints it and those on the wall. `parts` in the kit
+gives a part its `name` (and which `end` it is at), what it rests `on`, how many
+of those it `needs`, and the `rubble` it `falls` as. The volume that fell heaps
+up against what still stands, whose torn ends reach in by `ragged`; `way` is the
+width it leaves open, with nothing on the track down its middle. A breached
+panel lets a road through, a fallen tower does not, and a gate that lost a leaf
+stands open. A break that would leave a delivery no way, or fall on a carrier,
+is refused.
+
+The drive controls `lay_wall`, `fit_gate`, `remove_wall`, `gate` and `break`
+(`id`, `part`) make the same edits. In `--regions --navigation`,
+`preview_wall` takes an `edit`: a `wall` with one to three points, a
+`fit_opening` or a `break`. It replies with the refusal, the nearby door
+paths, the roads the line would cut and the parts that would drop, and never
 changes the map.
 
 ```sh
@@ -908,6 +920,19 @@ jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | lengt
   .[4].roads.gates["wall2-gate1"] and .[4].roads.last_edit.rerouted[0].ids == [0,1] and
   (.[6].roads.gates["wall2-gate1"] | not) and
   .[6].traffic.supply.requests[0].delivered == 2)' target/slope-walls.jsonl
+```
+
+The breach trace breaks a panel, lays a road through the gap and closes the
+gate: two carriers under way take the breach. Breaking a leaf then forces the
+gate open, and one undo hangs it shut again.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-breach.jsonl > target/breach.jsonl
+jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 7 and
+  .[2].roads.last_break.dropped == ["walk","crenels"] and
+  .[3].roads.last_edit.rerouted[0].ids == [0,1] and
+  .[4].roads.gates["wall1-gate1"] and (.[5].roads.gates["wall1-gate1"] | not) and
+  .[6].roads.gates["wall1-gate1"])' target/breach.jsonl
 ```
 
 ### Close the gate during a streamed delivery

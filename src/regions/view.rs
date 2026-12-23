@@ -143,6 +143,9 @@ pub(crate) struct Roads {
     pub road_preview: Option<RoadAim>,
     /// The latest wall edit: pieces laid or re-laid, and pieces taken down.
     pub last_wall: Option<WallChange>,
+    /// The part the last edit broke, and what came down with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_break: Option<super::Broken>,
     pub wall_preview: Option<WallAim>,
     pub undo_depth: usize,
     pub undone: Option<String>,
@@ -314,11 +317,8 @@ impl Live {
     /// Every gate and where it stands, loaded or not.
     pub fn gates(&self) -> impl Iterator<Item = (&str, DVec2)> {
         let nav = self.cache.worker.navigation.as_deref();
-        nav.into_iter().flat_map(|nav| {
-            nav.gates
-                .iter()
-                .map(|(id, gate)| (id.as_str(), gate.center))
-        })
+        nav.into_iter()
+            .flat_map(|nav| nav.gates().map(|(id, gate)| (id.as_str(), gate.center)))
     }
 
     pub fn snap(&self, at: DVec2) -> DVec2 {
@@ -333,7 +333,7 @@ impl Live {
         }
         let mut rounded = (at * 10.).round() / 10.;
         // A road passes a gate only dead square: near one, keep to its middle.
-        for gate in nav.gates.values() {
+        for (_, gate) in nav.gates() {
             let axis = gate.line_axis();
             let off = (at - gate.center).abs();
             if off[axis] <= crate::routes::ROAD_RADIUS && off[1 - axis] <= GATE_APPROACH {
@@ -362,6 +362,7 @@ impl Live {
         self.roads.width_preview = None;
         self.roads.last_link = None;
         self.roads.last_wall = None;
+        self.roads.last_break = None;
         self.roads.wall_preview = None;
         self.roads.undone = None;
         self.roads.toast_start = None;
@@ -529,6 +530,7 @@ impl Live {
                     refusal: None,
                     doors: Vec::new(),
                     roads: Vec::new(),
+                    dropped: Vec::new(),
                 },
                 pieces,
             });
@@ -727,8 +729,7 @@ impl Live {
                 .map(|id| (id.clone(), nav.reaches(id)))
                 .collect();
             self.roads.gates = nav
-                .gates
-                .iter()
+                .gates()
                 .map(|(id, gate)| (id.clone(), gate.gate_closed()))
                 .collect();
         }
@@ -910,7 +911,8 @@ impl Live {
             | Action::GateClosure { .. }
             | Action::Wall { .. }
             | Action::FitOpening { .. }
-            | Action::RemoveBarrier { .. } => {
+            | Action::RemoveBarrier { .. }
+            | Action::Break { .. } => {
                 self.pending = Some(self.cache.request_live(action)?);
                 self.clear_feedback();
             }
@@ -1180,6 +1182,10 @@ impl Live {
             Reply::Plots { added, removed } => {
                 self.removed.clone_from(&removed);
                 self.roads.last_wall = Some(WallChange { added, removed });
+                false
+            }
+            Reply::Broken(broken) => {
+                self.roads.last_break = Some(broken);
                 false
             }
             Reply::Road(report) | Reply::RoadClosure(report) => {

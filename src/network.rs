@@ -313,7 +313,7 @@ impl From<&Snapshot<'_>> for Inputs {
                 .map(|(&id, &c)| (id.into(), c))
                 .collect(),
         };
-        inputs.cut_gates(map.world.sites.values().map(|s| &s.plan));
+        inputs.cut_barred(map.world.sites.values().map(|s| &s.plan));
         inputs
     }
 }
@@ -354,11 +354,11 @@ pub(crate) fn inside(blocked: &[Bounds], p: &[DVec2]) -> Vec<(f64, f64)> {
 
 impl Inputs {
     // Keep the original pavement and door paths. Only the routing graph
-    // loses the ground where closed leaves stand, plus body clearance,
+    // loses the ground where leaves or wreckage stand, plus body clearance,
     // on every ground road that passes there and nowhere else.
-    pub(crate) fn cut_gates<'a>(&mut self, gates: impl Iterator<Item = &'a crate::Site>) {
-        let blocked: Vec<_> = gates
-            .filter_map(crate::Site::closed_leaves)
+    pub(crate) fn cut_barred<'a>(&mut self, sites: impl Iterator<Item = &'a crate::Site>) {
+        let blocked: Vec<_> = sites
+            .flat_map(crate::Site::shut_ground)
             .map(|b| b.expanded(crate::routes::PATH_RADIUS))
             .collect();
         if blocked.is_empty() {
