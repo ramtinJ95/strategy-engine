@@ -1,7 +1,9 @@
 //! Sections are computed only on request, never during advancement.
 use super::{
     Agent, Amount, Assignment, Cargo, Demand, Flow, Lane, Leg, Manifest, Order, Phase, Process,
-    State, Stock, Traffic, TrafficStatus, Work, control::Detour,
+    State, Stock, Traffic, TrafficStatus, Work,
+    control::Detour,
+    recall::{Phase as Leaving, Recall},
 };
 use crate::{
     Fingerprint, World,
@@ -28,6 +30,28 @@ record!(Detour: avoid, original);
 record!(Lane: flow, leg, reverse, active, delivery, yield_to, held, detour, manifest, trip,
     returning, started_at, arrived, ready_at; skip level_names, tails);
 record!(super::migration::Tail: leg, remaining, count, distance_um, traversal);
+
+impl Canonical for &Recall {
+    fn feed(&self, out: &mut Section) {
+        let Recall { phase, order, from } = self;
+        match phase {
+            Leaving::On { turn, side } => {
+                0u8.feed(out);
+                turn.feed(out);
+                side.feed(out);
+            }
+            Leaving::Aside { side, stepped } => {
+                1u8.feed(out);
+                side.feed(out);
+                stepped.feed(out);
+            }
+            Leaving::Home => 2u8.feed(out),
+            Leaving::Back => 3u8.feed(out),
+        }
+        order.feed(out);
+        from.feed(out);
+    }
+}
 
 impl Canonical for Leg {
     fn feed(&self, out: &mut Section) {
@@ -109,6 +133,8 @@ impl Traffic {
             elapsed,
             next,
             tail: _,
+            off: _,
+            recall: _,
         } in agents
         {
             lane.feed(&mut residents);
@@ -121,6 +147,15 @@ impl Traffic {
             elapsed.feed(&mut residents);
             next.feed(&mut residents);
             task.feed(&mut jobs);
+        }
+
+        // Optional, like the suffixes below: nobody was ever taken off.
+        if agents.iter().any(|a| a.off || a.recall.is_some()) {
+            "duty.v1".feed(&mut residents);
+            for agent in agents {
+                agent.off.feed(&mut residents);
+                agent.recall.as_deref().feed(&mut residents);
+            }
         }
 
         let mut admission = Section::new("lanes");

@@ -154,6 +154,9 @@ impl Tryout {
         }
         for (crew, &count) in self.crews.iter().enumerate() {
             let mut calls = crate::dispatch::CALLS_PER_TICK;
+            if count == 0 {
+                continue;
+            }
             (self.board).choose_load(crew, count, &offer, |row| row.ask(script, &mut calls))?;
         }
         Ok(())
@@ -247,9 +250,9 @@ pub struct Supply {
     #[serde(skip)]
     pending_output: u32,
     #[serde(skip)]
-    choices: Vec<Vec<usize>>,
+    pub(super) choices: Vec<Vec<usize>>,
     #[serde(skip)]
-    wake: bool,
+    pub(super) wake: bool,
     #[serde(skip)]
     total: u32,
     /// Whether a script ever decided a load here.
@@ -263,6 +266,11 @@ pub struct Supply {
 crate::fingerprint::record!(Delivery: request, credited);
 
 impl Lane {
+    /// How many of its people take a load.
+    pub(super) fn hands(&self, people: &[super::Agent]) -> u16 {
+        self.flow.count - people.iter().filter(|a| a.off).count() as u16
+    }
+
     // Both automatic dispatch and a manual switch use the current compiled
     // routes, including any road closures. The crew stays at its own depot.
     fn assign(&mut self, id: usize, request: &Request, units: u32) -> bool {
@@ -629,18 +637,8 @@ impl Traffic {
             agent.wait_ticks = 0;
             lane.active -= 1;
             lane.manifest.as_mut().unwrap().at_source -= 1;
-            if lane.active == 0 {
-                lane.delivery = None;
-                lane.manifest = None;
-                lane.yield_to = None;
-                lane.held = false;
-                // Sit out the dispatch caused by this release. Other crews
-                // can claim the unit before this crew rejoins the pool.
-                lane.ready_at = self.tick + 1;
-                if let Some(detour) = lane.detour.take() {
-                    lane.leg = detour.original;
-                    self.districts.partition(&self.lanes);
-                }
+            if lane.active == 0 && lane.disband(self.tick) {
+                self.districts.partition(&self.lanes);
             }
             if board.right_of_way {
                 super::priority::admit(&mut self.lanes, None);
@@ -721,11 +719,18 @@ impl Traffic {
         Ok(())
     }
 
+    fn hands(&self) -> Vec<u16> {
+        let mut people = self.agents.as_slice();
+        (self.lanes.iter())
+            .map(|l| l.hands(people.split_off(..usize::from(l.flow.count)).unwrap()))
+            .collect()
+    }
+
     /// The jobs on offer now, to try a rule on away from the delivery.
     pub(crate) fn tryout(&self) -> Option<Tryout> {
         Some(Tryout {
             board: self.supply.clone()?,
-            crews: self.lanes.iter().map(|l| l.flow.count).collect(),
+            crews: self.hands(),
         })
     }
 
@@ -741,16 +746,19 @@ impl Traffic {
         let mut candidate = Candidate::new(board);
         candidate.produce(tick, &board.production);
         let mut loads = [None; MAX_FLOWS];
+        let mut people = self.agents.as_slice();
         for (crew, lane) in self.lanes.iter().enumerate() {
+            let hands = lane.hands(people.split_off(..usize::from(lane.flow.count)).unwrap());
             // An outbound tail only turns; a returning tail can reload now.
-            if lane.arrived != lane.active
+            if hands == 0
+                || lane.arrived != lane.active
                 || (lane.delivery.is_some() && !lane.returning)
                 || (lane.ready_at != 0 && tick <= lane.ready_at)
             {
                 continue;
             }
             if let Some((id, claim)) = board
-                .choose_load(crew, lane.flow.count, &candidate, &mut rule)
+                .choose_load(crew, hands, &candidate, &mut rule)
                 .map_err(|reason| Refusal { crew, reason })?
             {
                 candidate.free[board.requests[id].source] -= claim;

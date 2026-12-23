@@ -56,6 +56,8 @@ pub(in crate::regions) enum RoadChange {
 
 pub(in crate::regions) enum Update {
     Delivery(Prepared),
+    /// The delivery with one carrier taken off the job or put back.
+    Duty(Prepared, crate::traffic::recall::Duty),
     Preview(Box<SitePreview>),
     RoadPreview {
         points: Vec<[f64; 2]>,
@@ -690,6 +692,25 @@ pub(in crate::regions) fn prepare(
     };
     if matches!(action, Action::UndoLayout {}) {
         return Undo::apply(store, sim, nav, revision, prepared);
+    }
+    if let Action::Duty { resident, on } = action {
+        if sim.revision != revision {
+            return Err("stale physical read".into());
+        }
+        let mut prepared = prepared.ok_or("start a supply trial first")?;
+        let Trial::Traffic(t) = &mut prepared.trial else {
+            return Err("start a supply trial first".into());
+        };
+        let mut map = stage.map(sim, store);
+        map.owners = (*prepared.owners).clone();
+        let duty = t.duty(resident, on, |road, side| {
+            crate::traffic::recall::roadside(&mut map, road, side)
+        })?;
+        if map.cost.visits == super::VISITS {
+            return Err("forecast exceeds page budget".into());
+        }
+        prepared.owners = map.owners.into();
+        return Ok(Update::Duty(prepared, duty));
     }
     if let Action::PreviewRoadWidth { id, width } = action {
         let edit = Action::RoadWidth {

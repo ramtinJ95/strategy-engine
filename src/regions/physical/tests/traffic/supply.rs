@@ -1618,3 +1618,167 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     assert_eq!(failures(&mut s), [(0, too_many)]);
     kept(&mut s);
 }
+
+#[test]
+fn a_carrier_taken_off_at_any_point_of_a_trip_brings_back_only_what_they_hold() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    fn duty(s: &mut Stream, resident: usize, on: bool) -> String {
+        let order = json!({"op":"duty","resident":resident,"on":on});
+        let reply = serde_json::to_value(s.execute(action(order)).unwrap()).unwrap();
+        reply["outcome"].as_str().unwrap().to_owned()
+    }
+    // All the while each unit is in one place.
+    fn until(s: &mut Stream, limit: u32, done: impl Fn(&crate::traffic::Traffic) -> bool) {
+        for _ in 0..limit / 5 {
+            let t = s.cache.traffic().unwrap();
+            let held = t.census().supply.unwrap();
+            assert_eq!(held.available + held.carried + held.reserved, 5);
+            if done(t) {
+                return;
+            }
+            s.execute(Action::Step { ticks: 5 }).unwrap();
+        }
+        panic!("not within {limit} ticks");
+    }
+    let stock = |t: &crate::traffic::Traffic| {
+        let board = t.supply.as_ref().unwrap();
+        (board.stock[0].units, board.stock[1].units)
+    };
+    s.execute(action(
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":3}],
+        "stock":[{"site":"plot1","good":"grain","units":5}],
+        "requests":[{"from":"plot1","to":"plot2","good":"grain","units":5}]}}),
+    ))
+    .unwrap();
+    // The last has not set out: what was set aside for them is free again.
+    until(&mut s, 60, |t| t.agents[1].position.is_some());
+    assert_eq!(duty(&mut s, 2, false), "unreserved");
+    assert_eq!(stock(s.cache.traffic().unwrap()), (3, 0));
+    // The first is on the road with one behind, who passes and delivers.
+    until(&mut s, 400, |t| t.tick == 400);
+    assert_eq!(duty(&mut s, 0, false), "carries_back");
+    until(&mut s, 200, |t| t.agents[0].position.unwrap().x > 137.);
+    s.execute(action(json!({"op":"save_slot","slot":"aside"})))
+        .unwrap();
+    let saved = told(&mut s);
+    until(&mut s, 900, |t| stock(t) == (4, 0));
+    until(&mut s, 2400, |t| stock(t) == (4, 1));
+    // After the hand-off the mill keeps it, and they only walk home.
+    assert_eq!(duty(&mut s, 1, false), "unladen");
+    until(&mut s, 2400, |t| t.status == TrafficStatus::Shortage);
+    assert_eq!(stock(s.cache.traffic().unwrap()), (4, 1));
+    s.execute(action(json!({"op":"load_slot","slot":"aside"})))
+        .unwrap();
+    assert_eq!(told(&mut s), saved);
+    // The same three people finish it once they are back at work.
+    for id in [0, 2] {
+        assert_eq!(duty(&mut s, id, true), "back_to_work");
+    }
+    until(&mut s, 20000, |t| t.status == TrafficStatus::Complete);
+    assert_eq!(stock(s.cache.traffic().unwrap()), (0, 5));
+    // Two with one cart, both taken off while the game is paused: it goes
+    // home with one of them, whoever was first.
+    s.execute(action(
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":2}],
+        "stock":[{"site":"plot1","good":"grain","units":5}],
+        "requests":[{"from":"plot1","to":"plot2","good":"grain","units":5}]}}),
+    ))
+    .unwrap();
+    until(&mut s, 3000, |t| t.carts(0) == 1);
+    s.execute(Action::Step { ticks: 200 }).unwrap();
+    let paused = s.cache.prepared.clone();
+    for order in [[0, 1], [1, 0]] {
+        s.cache.prepared = paused.clone();
+        for id in order {
+            assert_eq!(duty(&mut s, id, false), "carries_back");
+        }
+        for _ in 0..200 {
+            assert_eq!(s.cache.traffic().unwrap().carts(0), 1, "{order:?}");
+            s.execute(Action::Step { ticks: 1 }).unwrap();
+        }
+        until(&mut s, 6000, |t| {
+            assert!(t.carts(0) <= 1);
+            stock(t) == (5, 0)
+        });
+    }
+}
+
+#[test]
+fn a_carrier_taken_off_anywhere_on_the_way_never_stops_the_delivery() {
+    use rayon::prelude::*;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let bread = include_str!("../../../../../scenes/production.jsonl");
+    let bread = (bread.lines().last().unwrap())
+        .replace("\"store\"", "\"plot1\"")
+        .replace("\"mill\"", "\"plot2\"")
+        .replace("\"bakery\"", "\"plot3\"");
+    s.execute(serde_json::from_str(&bread).unwrap()).unwrap();
+    // Everyone with a load, at a coarse step of the whole delivery.
+    let coarse = 700;
+    let (mut released, mut back) = (Vec::new(), 0);
+    loop {
+        s.execute(Action::Step { ticks: coarse }).unwrap();
+        let before = s.cache.prepared.clone();
+        let t = s.cache.traffic().unwrap();
+        if !t.moving() {
+            break;
+        }
+        let tick = t.tick;
+        for id in 0..t.agents.len() {
+            if !s.cache.traffic().unwrap().resident(id).unwrap().carrying {
+                continue;
+            }
+            let reply = s
+                .execute(Action::Duty {
+                    resident: id,
+                    on: false,
+                })
+                .unwrap();
+            let reply = serde_json::to_value(reply).unwrap();
+            back += usize::from(reply["outcome"] == "carries_back");
+            released.push((tick, id, s.cache.traffic().unwrap().clone()));
+            s.cache.prepared = before.clone();
+        }
+    }
+    let stock = |t: &crate::traffic::Traffic| {
+        let board = t.supply.as_ref().unwrap();
+        board.stock.iter().map(|b| b.units).collect::<Vec<_>>()
+    };
+    let end = stock(s.cache.traffic().unwrap());
+    // Only right before the door is there nowhere left to turn.
+    assert!(
+        back * 10 >= released.len() * 9,
+        "{back} of {}",
+        released.len()
+    );
+    let bad: Vec<_> = (released.into_par_iter())
+        .filter_map(|(tick, id, mut t)| {
+            let near = |t: &crate::traffic::Traffic| {
+                let out: Vec<_> = t.agents.iter().filter_map(|a| a.position).collect();
+                (out.iter().enumerate()).any(|(i, p)| {
+                    let within = crate::traffic::WIDTH;
+                    out[..i]
+                        .iter()
+                        .any(|q| (*p - *q).abs().max_element() < within)
+                })
+            };
+            while t.agents[id].position.is_some() && t.moving() {
+                t.advance(1).unwrap();
+                if near(&t) {
+                    return Some(format!("{id} at {tick}: two in one place at {}", t.tick));
+                }
+                if t.carts(t.agents[id].lane) > 1 {
+                    return Some(format!("{id} at {tick}: two carts at {}", t.tick));
+                }
+            }
+            t.duty(id, true, |_, _| None).unwrap();
+            t.advance(100_000).unwrap();
+            (stock(&t) != end).then(|| format!("{id} at {tick}: {:?} {:?}", t.status, stock(&t)))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
+}

@@ -912,7 +912,8 @@ impl Live {
             | Action::Wall { .. }
             | Action::FitOpening { .. }
             | Action::RemoveBarrier { .. }
-            | Action::Break { .. } => {
+            | Action::Break { .. }
+            | Action::Duty { .. } => {
                 self.pending = Some(self.cache.request_live(action)?);
                 self.clear_feedback();
             }

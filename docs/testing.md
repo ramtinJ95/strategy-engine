@@ -882,6 +882,13 @@ As controls: `{"op":"control","control":"speed","rate":4}`, with 0 to pause,
 `select_carrier` with the agent's `id`, and `follow` with `carrier`, or null to
 let go. The reply's `carrier` holds the picked carrier's own state.
 
+**Take off the job** works at any point of a trip. A load not yet picked up is
+free for another carrier. One in hand goes back to where it came from: the
+carrier walks on to a spot with room beside the road, lets the others by and
+walks home. After the hand-off they only walk home. They take no load until
+**Back to work**, and an order that nobody at work can carry says that it
+waits. As a control: `{"op":"control","control":"duty","carrier":0,"on":false}`.
+
 ### Draw a wall and fit a gate in the streamed valley
 
 Open **Live valley** without a file. The street's houses leave no room for a

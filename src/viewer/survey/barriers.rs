@@ -690,6 +690,8 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         "Reopen the gate first"
     } else if has("wait for carrier ") && has(" to pass") {
         "A carrier is under it · Try again soon"
+    } else if has("wait for carrier ") && has(" to turn back") {
+        "A carrier is about to turn back · Try again soon"
     } else if has("a carrier still on the old route") {
         "A carrier is still on its way through · Try again soon"
     } else if has("no road connection from ") {
