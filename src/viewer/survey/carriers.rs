@@ -53,7 +53,11 @@ impl Survey {
     }
 
     fn carrier_called(&self, id: &PersonId) -> String {
-        let job = (self.live.cache.delivery()).and_then(|t| t.works_on(t.seat(id)?));
+        let seat = (self.live.cache.delivery()).and_then(|t| Some((t, t.seat(id)?)));
+        let Some((t, seat)) = seat else {
+            return self.person_name(id);
+        };
+        let job = t.works_on(seat);
         let what = job.map_or("Carrier".into(), |job| {
             super::barriers::title(&job.process.output.good) + " maker"
         });
