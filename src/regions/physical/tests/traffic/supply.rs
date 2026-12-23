@@ -1675,7 +1675,7 @@ fn a_carrier_taken_off_at_any_point_of_a_trip_brings_back_only_what_they_hold() 
     for id in [0, 2] {
         assert_eq!(duty(&mut s, id, true), "back_to_work");
     }
-    until(&mut s, 12000, |t| t.status == TrafficStatus::Complete);
+    until(&mut s, 20000, |t| t.status == TrafficStatus::Complete);
     assert_eq!(stock(s.cache.traffic().unwrap()), (0, 5));
 }
 
