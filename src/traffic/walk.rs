@@ -365,7 +365,7 @@ impl Other<'_> {
         let Some(first) = on.next() else {
             return false;
         };
-        let last = on.last().unwrap_or(first);
+        let last = on.next_back().unwrap_or(first);
         let at = along(self.at);
         if first.1 > last.1 + 0.1 {
             // They come the other way, and have not passed yet.
