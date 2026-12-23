@@ -13,6 +13,9 @@ use std::{collections::BTreeMap, f32::consts::TAU, sync::LazyLock};
 
 /// Weight of a cubic metre of water, in newtons.
 const WEIGHT: f64 = 9810.;
+/// How far over the ground a listener is, as a share of how much of it the
+/// picture shows.
+pub(crate) const EAR: f32 = 0.5;
 /// Water is gathered into tiles this many metres wide.
 const TILE: f64 = 8.;
 /// The sound level that fills the output, in dB over the threshold of
@@ -224,6 +227,17 @@ impl Mix {
 
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    /// Let `samples` go by unheard, on the way to these levels.
+    pub fn pass(&mut self, levels: &Levels, master: f32, samples: u64) {
+        let step = SLEW * samples as f32 / self.rate as f32;
+        let toward = |from: f32, to: f32| from + (to - from).clamp(-step, step);
+        for (i, voice) in self.river.iter_mut().enumerate() {
+            voice.gain = toward(voice.gain, levels.river.get(i).copied().unwrap_or(0.));
+        }
+        self.master = toward(self.master, master);
+        self.sample += samples;
     }
 
     /// Play on, on the way from the levels before to these.

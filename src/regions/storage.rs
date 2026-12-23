@@ -61,6 +61,8 @@ pub(crate) struct Overview {
     pub wet: Vec<bool>,
     /// The corners of the river's bounds in metres.
     pub river: Option<[Vec2; 2]>,
+    /// Where its water can be heard; none on a land too large to survey.
+    pub water: Vec<crate::sound::Water>,
 }
 
 // Forest windows need the ground under the entire crown, even if a
@@ -836,6 +838,7 @@ impl Store {
                 wet: vec![false; heights.len()],
                 heights,
                 river: None,
+                water: Vec::new(),
             });
         }
         // A smaller package bakes no overview. Read it off the same rows
@@ -844,9 +847,11 @@ impl Store {
         let width = self.side as usize / STEP;
         let mut land = vec![(0f64, false); width * width];
         let mut river: Option<[Vec2; 2]> = None;
+        let mut water = Vec::new();
         let count = self.side / SIDE;
         for key in (0..count).flat_map(|z| (0..count).map(move |x| [x, z])) {
             let (grid, origin) = (self.grid(key)?, start(self.side, key));
+            crate::sound::Water::survey(&grid, origin, SIDE as usize, &mut water);
             let block = SIDE as usize / STEP;
             for (j, i) in (0..block).flat_map(|j| (0..block).map(move |i| (j, i))) {
                 let at = origin + DVec2::new((i * STEP + 1) as f64, (j * STEP + 1) as f64);
@@ -870,6 +875,7 @@ impl Store {
                 .collect(),
             wet: land.iter().map(|l| l.1).collect(),
             river,
+            water,
         })
     }
 

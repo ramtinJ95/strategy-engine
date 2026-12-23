@@ -219,6 +219,12 @@ pub enum Action {
     Settle {},
     /// Read back the entire composited UI as a base64 PNG.
     Capture {},
+    /// Run the next seconds, as advance does, and reply with what is heard
+    /// meanwhile as a base64 WAV file.
+    Listen {
+        #[schemars(range(min = 0.1, max = 60))]
+        seconds: f64,
+    },
 }
 
 impl Action {
@@ -328,6 +334,9 @@ struct View<'a> {
     minute: u16,
     /// Its clock, light and air, and which of them are held.
     environment: crate::environment::Report,
+    /// The sound switches, where it plays, and how loud each source is where
+    /// the camera looks.
+    sound: super::sound::Report,
     playing: bool,
     /// Ticks played for each tick of display time.
     speed: u32,
@@ -370,6 +379,8 @@ struct View<'a> {
     replay_state: Option<ReplayState<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     png_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wav_base64: Option<String>,
 }
 
 impl Frame<'_> {
@@ -426,6 +437,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// returns as soon as all is ready; one unoptimised route check can take
 /// 8 seconds on a free machine, and more beside other work.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(60);
+const SAMPLE_RATE: u32 = 48_000;
 const RATE_ERROR: &str = "STRATEGY_DRIVE_HZ must be an integer in 4..=1000";
 const SIZE_ERROR: &str =
     "STRATEGY_DRIVE_SIZE must be WxH with width 790..=2560 and height 590..=1440";
@@ -482,6 +494,9 @@ pub struct Driver {
     /// Controls from egui's accessibility tree, for click and set.
     controls: Vec<Widget>,
     copied: Option<String>,
+    /// What a listener would hear, and the samples kept while one listens.
+    mix: crate::sound::Mix,
+    heard: Option<Vec<f32>>,
 }
 
 impl Driver {
@@ -566,6 +581,8 @@ impl Driver {
             labels: Vec::new(),
             controls: Vec::new(),
             copied: None,
+            mix: crate::sound::Mix::new(SAMPLE_RATE),
+            heard: None,
         };
         // Establish layout and hit regions before accepting the first click.
         driver.viewer.profiler = super::Profiler::scripted();
@@ -630,6 +647,7 @@ impl Driver {
         let scale = self.ctx.zoom_factor();
         let point = |p| pixel(p, size).map(|pos| pos / scale);
         let mut png_base64 = None;
+        let mut wav_base64 = None;
         let mut gpu = None;
         let mut replay_state = None;
         let serial = self.viewer.recording.serial;
@@ -913,6 +931,20 @@ impl Driver {
                 }
                 self.advance(frames)?;
             }
+            Action::Listen { seconds } => {
+                if !(0.1..=60.).contains(&seconds) {
+                    return Err("listen requires 0.1..60 seconds".into());
+                }
+                self.heard = Some(Vec::new());
+                let ran = self.advance((seconds * f64::from(self.clock.hz)).ceil() as u32);
+                let heard = self.heard.take().expect("kept while listening");
+                ran?;
+                let wav = crate::sound::wav(self.mix.rate(), &heard);
+                wav_base64 = Some(base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    wav,
+                ));
+            }
         }
         let v = &self.viewer;
         let (edit, camera, regions, traffic, playing, editor_error) = match &v.mode {
@@ -975,6 +1007,7 @@ impl Driver {
                 },
                 minute: v.mode.shown().environment().minute(),
                 environment: v.mode.shown().environment().report(),
+                sound: v.sound.report(&v.mode.shown().levels()),
                 playing,
                 speed: match &v.mode {
                     Mode::Edit(w) => w.playback.rate(),
@@ -1012,6 +1045,7 @@ impl Driver {
                 gpu,
                 replay_state,
                 png_base64,
+                wav_base64,
             },
         }))
     }
@@ -1020,6 +1054,19 @@ impl Driver {
         for _ in 0..frames {
             self.clock.advance();
             self.paint(vec![])?;
+            // This frame's share of the samples, whole over any second.
+            let due = |frame| frame * u64::from(self.mix.rate()) / u64::from(self.clock.hz);
+            let samples = due(self.clock.frame) - due(self.clock.frame - 1);
+            let levels = self.viewer.mode.shown().levels();
+            let master = self.viewer.sound.master();
+            match &mut self.heard {
+                Some(heard) => {
+                    let from = heard.len();
+                    heard.resize(from + samples as usize, 0.);
+                    self.mix.fill(&levels, master, &mut heard[from..]);
+                }
+                None => self.mix.pass(&levels, master, samples),
+            }
         }
         Ok(())
     }
@@ -1434,6 +1481,7 @@ fn view_without_a_slot_omits_saved() {
         brush: None,
         minute: crate::Environment::NOON,
         environment: crate::Environment::default().report(),
+        sound: Default::default(),
         playing: false,
         speed: 1,
         carrier: None,
@@ -1454,6 +1502,7 @@ fn view_without_a_slot_omits_saved() {
         msaa: None,
         replay_state: None,
         png_base64: None,
+        wav_base64: None,
     };
     let frame = serde_json::to_value(view).unwrap();
     assert!(!frame.as_object().unwrap().contains_key("saved"));

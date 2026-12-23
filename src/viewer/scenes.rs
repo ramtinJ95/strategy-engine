@@ -225,6 +225,9 @@ impl Viewer {
             self.stay();
             return Ok(());
         }
+        if self.sound.set(&control)? {
+            return Ok(());
+        }
         let menu = Some(Drawer::Scenes);
         if self.scenes.is_none() && matches!(&control, Control::Drawer { panel } if *panel == menu)
         {
