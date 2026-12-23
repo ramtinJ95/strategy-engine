@@ -108,10 +108,12 @@ pub(super) enum Host {
     Driver,
 }
 
+/// How long a window's frame waits for a rule in Luau. See `Cache::patience`.
+pub(super) const FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
+
 impl Host {
-    /// How long a frame may wait for a rule in Luau. See `Cache::patience`.
     pub fn patience(&self) -> Option<std::time::Duration> {
-        matches!(self, Self::Native).then_some(std::time::Duration::from_millis(2))
+        matches!(self, Self::Native).then_some(FRAME_WAIT)
     }
 
     pub fn cache_root(&self) -> Result<Option<PathBuf>, String> {

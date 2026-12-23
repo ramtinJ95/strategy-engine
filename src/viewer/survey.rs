@@ -443,8 +443,8 @@ pub(super) struct Survey {
     /// go Home.
     unframed: bool,
     /// How long a frame waits for a rule to hear out the news of a tick.
-    /// The driver has no frame to be late with, and waits until it has.
-    patience: Option<std::time::Duration>,
+    /// None is until it has.
+    pub(super) patience: Option<std::time::Duration>,
     /// The map image and the cache it shows.
     relief: Option<(u64, egui::TextureHandle)>,
     moving: bool,
@@ -894,13 +894,10 @@ impl Survey {
         );
     }
 
-    /// Why the clock stands though nobody paused it. Few rules think long
-    /// enough to be worth a word.
-    fn clock_held(&self) -> Option<&'static str> {
+    /// What to say while a rule holds the clock. Few think long enough to be
+    /// worth a word.
+    fn thinking(&self) -> Option<&'static str> {
         const WORTH_A_WORD: std::time::Duration = std::time::Duration::from_millis(500);
-        if self.live.committing() {
-            return Some("Held for preview");
-        }
         let thinking = self.live.cache.hearing_for();
         (thinking.is_some_and(|t| t >= WORTH_A_WORD)).then_some("The script is thinking")
     }

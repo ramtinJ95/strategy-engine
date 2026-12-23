@@ -1662,9 +1662,9 @@ return {
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
   tick. `duty` takes someone off the job or puts them back, and `send` sends
-  whoever is off it. While a rule thinks, the clock stands and the view does
-  not; what the player orders meanwhile comes after the rule's orders, so it
-  wins. The custody list (**F4**, then **F7**) and `custody_trace` name the script and the
+  whoever is off it. While a rule thinks, the clock stands and the view goes
+  on; from half a second the clock says so. What the player orders meanwhile
+  comes after the rule's orders, so it wins. The custody list (**F4**, then **F7**) and `custody_trace` name the script and the
   event behind each; the player's have no `by`.
 
 ```sh
@@ -1681,6 +1681,11 @@ at 13:00, stands on the far bank and goes back to work at 16:00. Then a wall
 with a shut gate closes the bridgehead off and the hours are edited, and the
 next lookout finds no way and stands by the bakery. A save and a load give
 nobody an order twice.
+
+In `--drive` each frame waits for the script, so a trace plays the same on any
+machine. After `{"op":"window_pace","on":true}` a frame waits no longer than a
+window's does. `tests/traces/live-thinking.jsonl` goes through a hold that way:
+`script.hearing_ms` and `wait_for` with `hearing` and `heard` show it.
 
 Before it is applied, a script is asked once for every crew on the jobs on
 offer and told of one arrival for each request and of one tick, so `return 0`

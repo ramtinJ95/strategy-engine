@@ -32,6 +32,10 @@ pub(in crate::viewer) struct State<'a> {
     running: Rule,
     /// Whether a script is being checked.
     checking: bool,
+    /// How long the running script has been at the news of this tick. The
+    /// clock stands for it, and what the player orders comes after.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hearing_ms: Option<u64>,
     /// The latest orders that scripts gave in this delivery, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     orders: Vec<Ordered<'a>>,
@@ -111,6 +115,7 @@ impl Survey {
         State {
             running: self.live.cache.rule(),
             checking: self.scripts.checking.is_some(),
+            hearing_ms: (self.live.cache.hearing_for()).map(|t| t.as_millis() as u64),
             orders: {
                 let given = self.live.cache.orders().rev().filter(|o| o.by.is_some());
                 let mut latest: Vec<_> = given.take(8).collect();

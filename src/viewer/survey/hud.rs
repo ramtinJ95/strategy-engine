@@ -424,7 +424,8 @@ impl Survey {
                 label.append(&hour, 0., line(hud::BODY, text));
                 // What a player set aside from the running clock, so a dark
                 // noon explains itself with the panel closed.
-                let aside = now.aside(self.advances());
+                let aside =
+                    (self.thinking().map(str::to_owned)).or_else(|| now.aside(self.advances()));
                 if let Some(aside) = &aside {
                     label.append(&format!("\n{aside}"), 0., line(hud::SMALL, ACCENT));
                 }
@@ -515,7 +516,7 @@ impl Survey {
                         self.valley_controls(ui);
                     }
                     if let Some(t) = self.live.cache.delivery() {
-                        self.playback.traffic_status(ui, t, self.clock_held());
+                        self.playback.traffic_status(ui, t, self.live.committing());
                         if self.hud.drawer != Some(Drawer::Scenario) {
                             let enabled = !self.busy() && self.live.idle();
                             let names = self.names();

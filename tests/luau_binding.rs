@@ -129,6 +129,49 @@ fn a_script_posts_a_lookout_where_there_is_a_way() {
     assert_eq!(saved.unwrap()["script"]["orders"], last["script"]["orders"]);
 }
 
+/// At a window's pace a slow script holds the clock and nothing else. What
+/// the player orders meanwhile comes after what the script orders.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_script_that_thinks_holds_the_clock_and_not_the_view() {
+    let frames = play(include_str!("traces/live-thinking.jsonl"));
+    assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+    let hearing = |f: &Value| f["script"]["hearing_ms"].as_u64();
+    let first = frames.iter().position(|f| hearing(f).is_some()).unwrap();
+    let last = frames.iter().rposition(|f| hearing(f).is_some()).unwrap();
+    let held = &frames[first..=last];
+    assert!(held.iter().all(|f| f["playing"] == true
+        && f["traffic"]["tick"] == held[0]["traffic"]["tick"]
+        && f["script"]["orders"].is_null()));
+    assert_ne!(
+        held[0]["camera"]["target"],
+        frames[last]["camera"]["target"]
+    );
+    let says = |f: &Value, what: &str| {
+        let labels = f["labels"].as_array().unwrap();
+        labels
+            .iter()
+            .position(|l| l[0].as_str().unwrap().contains(what))
+    };
+    assert!(hearing(&frames[last]) >= Some(500));
+    assert!(
+        held.iter()
+            .any(|f| says(f, "The script is thinking").is_some())
+    );
+    // Both on the tick that the clock stood at.
+    let end = frames.last().unwrap();
+    let row = |by: &str| says(end, &format!("← {by}")).unwrap_or_else(|| panic!("{by}"));
+    assert!(row("edited") < row("player"));
+    let orders = &end["script"]["orders"];
+    assert_eq!(orders[0]["tick"], held[0]["traffic"]["tick"]);
+    let off = |f: &Value| {
+        let agents = f["traffic"]["agents"].as_array().unwrap();
+        agents.iter().any(|a| a["off"] == true)
+    };
+    assert!(!off(&frames[last]) && off(end));
+}
+
 /// The roadmap's exit check, in the default valley.
 #[cfg(feature = "viewer")]
 #[test]

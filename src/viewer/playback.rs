@@ -483,7 +483,7 @@ impl Playback {
                     });
                 }
             }
-            Trial::Traffic(t) => self.traffic_status(ui, t, None),
+            Trial::Traffic(t) => self.traffic_status(ui, t, false),
         }
         if let Some(flow) = dispatch {
             editor.error = editor
@@ -564,18 +564,16 @@ impl Playback {
         }
     }
 
-    pub fn traffic_status(&self, ui: &mut Ui, t: &crate::traffic::Traffic, held: Option<&str>) {
+    pub fn traffic_status(&self, ui: &mut Ui, t: &crate::traffic::Traffic, preview: bool) {
         let tick = t.tick;
         let c = t.census();
         let label = match t.status {
             TrafficStatus::Complete => "Complete",
             TrafficStatus::Shortage => "Out of stock",
             TrafficStatus::Stalled => "Stalled",
-            TrafficStatus::Running => match held {
-                Some(why) => why,
-                None if self.playing() => "Running",
-                None => "Paused",
-            },
+            TrafficStatus::Running if preview => "Held for preview",
+            TrafficStatus::Running if self.playing() => "Running",
+            TrafficStatus::Running => "Paused",
         };
         if let Some(s) = &c.supply {
             if t.supply.as_ref().is_some_and(|board| !board.right_of_way) {

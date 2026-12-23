@@ -81,6 +81,13 @@ pub enum Milestone {
     },
     Shortage,
     Complete,
+    /// The script in force has been at the news of a tick for this long. Only
+    /// after `window_pace`.
+    Hearing {
+        ms: u64,
+    },
+    /// It is through.
+    Heard,
 }
 
 impl Milestone {
@@ -147,6 +154,10 @@ impl Milestone {
             }),
             Self::Shortage => t.status == TrafficStatus::Shortage,
             Self::Complete => t.status == TrafficStatus::Complete,
+            Self::Hearing { ms } => {
+                (cache.hearing_for()).is_some_and(|t| t.as_millis() >= u128::from(*ms))
+            }
+            Self::Heard => cache.hearing_for().is_none(),
         })
     }
 }
@@ -245,6 +256,10 @@ pub enum Action {
     Scroll { at: [f32; 2], delta: f32 },
     /// Run 1..1200 frames at the configured virtual display rate.
     Advance { frames: u32 },
+    /// Let a frame wait for a script no longer than a window's does: the clock
+    /// then stands until the script is through, and the view goes on. At first
+    /// each frame waits, so that a trace plays the same on any machine.
+    WindowPace { on: bool },
     /// Wait for a resident valley solve or the survey camera and region queue.
     Settle {},
     /// Read back the entire composited UI as a base64 PNG.
@@ -738,6 +753,12 @@ impl Driver {
                 self.input(vec![])?;
             }
             Action::Observe {} | Action::Inspect {} => {}
+            Action::WindowPace { on } => {
+                let Mode::Survey(s) = &mut self.viewer.mode else {
+                    return Err("window_pace requires the live valley".into());
+                };
+                s.patience = on.then_some(super::scenes::FRAME_WAIT);
+            }
             Action::Sight { viewer, at, height } => {
                 let Mode::Survey(s) = &mut self.viewer.mode else {
                     return Err("sight requires the live valley".into());
