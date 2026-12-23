@@ -1,6 +1,6 @@
 {"op":"settle"}
 {"op":"click","label":"Scenario"}
-{"op":"click","label":"Make bread"}
+{"op":"click","label":"Start work"}
 {"op":"click","label":"Scenario"}
 {"op":"settle"}
 {"op":"key","key":"P"}
@@ -37,6 +37,6 @@
 {"op":"click","label":"Scenario"}
 {"op":"click","label":"Add 1 fuel"}
 {"op":"click","label":"Scenario"}
-{"op":"wait_for","until":{"state":"complete"},"max_frames":1800}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
 {"op":"settle"}
 {"op":"capture"}

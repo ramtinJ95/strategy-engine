@@ -137,15 +137,72 @@ impl Survey {
         ))
     }
 
-    /// The first site that is short, and what it waits for.
-    pub(super) fn shortfall(&self) -> Option<String> {
-        let board = self.board()?;
-        let need = board.needs.iter().find(|n| {
+    /// Every need that went short and still lacks.
+    pub(super) fn short(&self) -> Vec<&Use> {
+        let Some(board) = self.board() else {
+            return Vec::new();
+        };
+        let short = |n: &&Use| {
             let mut uses = board.uses(&n.site);
             uses.any(|(u, _, _, short)| short && u.good == n.good)
-        })?;
-        let site = self.site_name(&need.site);
-        Some(format!("{site} is {}", self.lack(need)?.0))
+        };
+        board.needs.iter().filter(short).collect()
+    }
+
+    /// Who is short and what the first of them waits for. Several short of
+    /// one good are counted.
+    pub(super) fn shortfall(&self) -> Option<String> {
+        let short = self.short();
+        let need = short.first()?;
+        let lack = self.lack(need)?.0;
+        Some(match short.iter().filter(|n| n.good == need.good).count() {
+            1 => format!("{} is {lack}", self.site_name(&need.site)),
+            n => format!("{n} buildings are {lack}"),
+        })
+    }
+
+    /// What a building does by its role, and why it does not.
+    pub(super) fn work_card(&self, ui: &mut Ui, id: &str) -> Option<Control> {
+        let role = self.live.role(id)?.entry();
+        if let Some(makes) = &role.makes {
+            let list = |amounts: &[crate::traffic::Amount]| {
+                let each = amounts.iter().map(|a| format!("{} {}", a.units, a.good));
+                each.collect::<Vec<_>>().join(" and ")
+            };
+            let workers = match makes.workers {
+                0 => String::new(),
+                1 => " · 1 worker".into(),
+                n => format!(" · {n} workers"),
+            };
+            ui.colored_label(
+                Color32::WHITE,
+                format!(
+                    "Makes {} from {} in {}{workers}",
+                    list(std::slice::from_ref(&makes.output)),
+                    list(&makes.inputs),
+                    time(makes.ticks.into()),
+                ),
+            );
+        }
+        if !role.keeps.is_empty() {
+            let keeps = role.keeps.join(" and ");
+            ui.colored_label(Color32::WHITE, format!("Keeps {keeps}"));
+        }
+        if let Some(good) = crate::roles::unsupplied(id, &self.live.cache.roles()) {
+            let why = format!("No other building makes or keeps {}", good.id);
+            ui.colored_label(GOLD, why);
+        }
+        let idle = role.makes.is_none() && role.keeps.is_empty() && role.uses.is_empty();
+        let t = self.live.cache.delivery()?;
+        let reaches = self.live.roads.reaches.get(id).is_some_and(|&n| n > 0);
+        if idle || !reaches || t.references_site(id) {
+            return None;
+        }
+        ui.colored_label(GOLD, "Not part of the work under way");
+        let start = ui.button("Start again…").on_hover_text(super::AGAIN);
+        (start.clicked()).then_some(Control::Drawer {
+            panel: Some(super::controls::Drawer::Scenario),
+        })
     }
 
     /// What a building uses up, with the controls to change it.
@@ -244,9 +301,10 @@ impl Survey {
                 }
             });
         }
-        let mut goods: Vec<_> = board.stock.iter().map(|bin| bin.good.as_str()).collect();
-        goods.sort_unstable();
-        goods.dedup();
+        let mut goods: Vec<_> = crate::roles::goods()
+            .iter()
+            .map(|g| g.id.as_str())
+            .collect();
         goods.retain(|good| board.uses(id).all(|(need, ..)| need.good != *good));
         if !goods.is_empty() {
             ui.menu_button("Use up…", |ui| {

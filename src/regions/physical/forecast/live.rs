@@ -12,7 +12,7 @@ use crate::{
         storage::{Header, Plot},
     },
     routes,
-    traffic::SupplyMap,
+    traffic::{Bound, SupplyMap},
 };
 use glam::DVec2;
 use std::{collections::BTreeMap, sync::Arc};
@@ -43,7 +43,7 @@ pub(in crate::regions) enum SiteChange {
     },
     /// Where it stands now, and how far turned.
     Move([f64; 2], f64),
-    Place(crate::Archetype, [f64; 2], f64),
+    Place(crate::Role, [f64; 2], f64),
     Vacate,
     Connect(bool),
 }
@@ -995,12 +995,8 @@ fn prepare_layout(
                 .ok_or("choose a building with a door")?
                 .owner;
             // The delivery was planned for what these edits take away.
-            if match &action {
-                Action::VacateSite { .. } => true,
-                Action::ConnectSite { connected, .. } => !connected,
-                Action::RefitSite(edit) => edit.role.is_some(),
-                _ => false,
-            } && let Some(trial) = trial
+            if takes_out(&action)
+                && let Some(trial) = trial
             {
                 keeps_use(trial, id)?;
             }
@@ -1240,16 +1236,18 @@ impl RefitSite {
 
 // Fit the river kit before any footprint or loaded-path check. The lantern
 // belongs to the loading store, not to the underlying plot.
-fn fit_shell(site: &mut crate::Site, role: crate::Archetype, seed: u32) -> Result<(), String> {
+fn fit_shell(site: &mut crate::Site, role: crate::Role, seed: u32) -> Result<(), String> {
     let kit = crate::kit::kit()?;
     let seed = site.asset_seed.unwrap_or(seed);
-    if role == crate::Archetype::Store {
+    let shape = role.entry().shape;
+    if shape == crate::Archetype::Store {
         site.landmark = Some(crate::Landmark::Lantern);
         kit.loading_store(site, seed);
     } else {
         site.landmark = None;
-        kit.roll(site, role, seed);
+        kit.roll(site, shape, seed);
     }
+    site.role = Some(role).filter(|&role| role != crate::Role::of(shape));
     Ok(())
 }
 
@@ -1318,7 +1316,7 @@ impl Navigation {
         &self,
         id: &str,
         seed: u32,
-        role: crate::Archetype,
+        role: crate::Role,
         at: DVec2,
         facing: Option<crate::Side>,
         turn: Option<f64>,
@@ -1366,21 +1364,40 @@ fn within(angle: f64, span: f64) -> f64 {
     (((angle * 10.).round() + half).rem_euclid(2. * half) - half) / 10.
 }
 
+/// Whether an edit ends what a building does in a delivery.
+fn takes_out(action: &Action) -> bool {
+    match action {
+        Action::VacateSite { .. } => true,
+        Action::ConnectSite { connected, .. } => !connected,
+        Action::RefitSite(edit) => edit.role.is_some(),
+        _ => false,
+    }
+}
+
 /// The delivery was planned for what each of its buildings does now.
 fn keeps_use(trial: &Trial, id: &str) -> Result<(), String> {
     let Trial::Traffic(t) = trial else {
         return Ok(());
     };
-    if t.site_in_use(id) {
-        return Err(format!("{id} is occupied by a delivery or production job"));
+    t.keeps(id).map_err(|why| kept(id, why))
+}
+
+fn kept(id: &str, why: Bound) -> String {
+    match why {
+        Bound::Busy => format!("{id} is occupied by a delivery or production job"),
+        Bound::Assigned => format!("{id} is still part of the current trial"),
     }
-    if let Some(good) = t.held_by_need(id) {
-        return Err(format!("{id} still uses up {good}"));
+}
+
+/// Let a building go from the delivery before its routes are made anew.
+fn let_go(prepared: &mut Option<Prepared>, id: &str) -> Result<(), String> {
+    match prepared {
+        Some(Prepared {
+            trial: Trial::Traffic(t),
+            ..
+        }) => t.release(id).map_err(|why| kept(id, why)),
+        _ => Ok(()),
     }
-    if t.references_site(id) {
-        return Err(format!("{id} is still part of the current trial"));
-    }
-    Ok(())
 }
 
 /// The width asked for, or the common 2 m, as the paving rules allow it.
@@ -1453,6 +1470,13 @@ fn prepare_edit(
         revision,
         ..
     } = *stage;
+    if takes_out(&action)
+        && let Action::VacateSite { id }
+        | Action::ConnectSite { id, .. }
+        | Action::RefitSite(RefitSite { id, .. }) = &action
+    {
+        let_go(&mut prepared, id)?;
+    }
     let trial = prepared.as_ref().map(|p| &p.trial);
     // Past-fork tails still use their old profiles and save guards.
     let owners = (prepared.as_ref()).map_or(Owners([0; 64]), |p| (*p.owners).clone());
@@ -1467,7 +1491,7 @@ fn prepare_edit(
                 turn: site.turn,
                 // The body's size, as the refit sets it.
                 size: site.body().size.to_array(),
-                shell: site.role(),
+                shell: site.shape(),
                 wings_removed: Vec::new(),
             })
         }

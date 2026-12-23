@@ -18,6 +18,7 @@ mod people;
 mod preview;
 pub mod regions;
 mod render;
+mod roles;
 mod routes;
 pub mod scenario;
 mod script;
@@ -58,6 +59,7 @@ pub use render::{
     AtlasStats, Camera, Capture, DrawStats, PickCamera, SkyDraws, StaticTriangles, StaticUpload,
     finish_code,
 };
+pub use roles::Role;
 pub use routes::Road;
 use schemars::JsonSchema;
 pub use script::{Rule, Script};
@@ -480,6 +482,10 @@ pub struct Site {
     /// Supply roof_rise unless the roof is open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub construction: Option<Construction>,
+    /// What the building does, from assets/roles.json. Without one it does
+    /// what its shape is made for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
     /// Outdoor assembly instead of a basin. Incompatible with a door.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prop: Option<Prop>,
@@ -537,6 +543,7 @@ impl<'de> Deserialize<'de> for Site {
             "door_angle",
             "landmark",
             "construction",
+            "role",
             "prop",
             "barrier",
             "broken",
@@ -566,6 +573,8 @@ struct SiteFields {
     door_angle: Option<f32>,
     landmark: Option<Landmark>,
     construction: Option<Construction>,
+    #[serde(default)]
+    role: Option<Role>,
     prop: Option<Prop>,
     barrier: Option<Barrier>,
     #[serde(default)]
@@ -589,6 +598,7 @@ impl Site {
             door_angle: None,
             landmark: None,
             construction: None,
+            role: None,
             prop: None,
             barrier: None,
             broken: Vec::new(),
@@ -614,9 +624,14 @@ impl Site {
                 .is_some_and(|b| b.piece == Piece::Tower && b.top() == Top::Crenellated)
     }
 
-    /// What the building is used as; a plain shell is a house.
-    pub(crate) fn role(&self) -> Archetype {
+    /// What the building is built as; a plain shell is a house.
+    pub(crate) fn shape(&self) -> Archetype {
         self.construction.map_or(Archetype::House, |c| c.archetype)
+    }
+
+    /// What the building does.
+    pub(crate) fn role(&self) -> Role {
+        self.role.unwrap_or_else(|| Role::of(self.shape()))
     }
 
     /// The main body of a building with wings: the parcel less the strip
@@ -1102,6 +1117,7 @@ fn validate_site(site: &Site) -> Result<(), String> {
         && (site.disconnected
             || site.landmark.is_some()
             || site.construction.is_some()
+            || site.role.is_some()
             || site.wall_height.is_some()
             || site.roof_rise.is_some()
             || site.door_angle.is_some())

@@ -70,7 +70,7 @@ pub enum Control {
     /// Lay or take up a building's path to the road.
     ConnectSite { id: String, connected: bool },
     /// Fit a building for another use.
-    SetRole { id: String, role: crate::Archetype },
+    SetRole { id: String, role: crate::Role },
     /// Turn a standing building to an angle, in degrees clockwise, or its
     /// door to the nearest road.
     TurnSite { id: String, turn: Option<f64> },
@@ -134,6 +134,9 @@ pub enum Control {
     /// Select a carrier and keep the view on them until it is moved, or
     /// stop following with null.
     Follow { carrier: Option<PersonId> },
+    /// Start the work the buildings have for each other by their roles and
+    /// roads. Work under way ends, with its stock, needs and counts.
+    StartWork {},
     /// Take a carrier off the job, wherever they are, or put them back.
     Duty { carrier: PersonId, on: bool },
     /// Let a building use up a good on a schedule from now on, or no longer
@@ -210,7 +213,7 @@ pub(super) enum LayoutEdit {
     },
     Role {
         id: String,
-        role: crate::Archetype,
+        role: crate::Role,
     },
     Turn {
         id: String,
@@ -294,6 +297,9 @@ pub(super) trait Stage {
     }
     fn follow(&mut self, _carrier: Option<PersonId>) -> Result<(), String> {
         Err("following a person requires the live valley".into())
+    }
+    fn start_work(&mut self) -> Result<(), String> {
+        Err("starting the valley's work requires the live valley".into())
     }
     fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
         Err("taking someone off the job requires the live valley".into())
@@ -430,6 +436,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Speed { rate } => stage.set_speed(rate)?,
         Control::SelectCarrier { id } => stage.select_carrier(id)?,
         Control::Follow { carrier } => stage.follow(carrier)?,
+        Control::StartWork {} => stage.start_work()?,
         Control::Duty { carrier, on } => stage.duty(carrier, on)?,
         Control::SetNeed {
             site,

@@ -50,7 +50,7 @@ pub(super) struct Approach {
 #[derive(Clone)]
 pub(super) struct Entrance {
     // Known even after its terrain page leaves.
-    pub role: crate::Archetype,
+    pub role: crate::Role,
     pub(super) side: Side,
     disconnected: bool,
     pub road: Option<Road>,
@@ -205,6 +205,13 @@ impl Navigation {
     /// Whether a building stands at a site.
     pub(super) fn stands(&self, id: &str) -> bool {
         self.paths.contains_key(id)
+    }
+
+    /// The way between two buildings in metres, if a road joins them.
+    pub(super) fn far(&self, from: &str, to: &str) -> Option<f64> {
+        use crate::network::Routing;
+        let way = self.route(from, to).ok()?;
+        Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
     }
 
     // A stroke may stand alone, but it may not steal a door from the

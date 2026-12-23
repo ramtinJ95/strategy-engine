@@ -65,7 +65,6 @@
     }
   },
   "house": {
-    "household": [2, 4],
     "wall_cm": [290, 410], "rise_cm": [105, 320],
     "roofs": ["gable", "hip"],
     "front_bays": ["window", "slit"],

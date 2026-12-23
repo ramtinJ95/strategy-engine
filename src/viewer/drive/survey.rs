@@ -839,8 +839,8 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
                     (bread.demand.to.as_str(), bread.demand.good.as_str()),
                     ("plot1", "bread")
                 );
-                assert_eq!((t.status, bread.delivered), (TrafficStatus::Complete, 4));
-                // The work is done, and a house still eats.
+                // All that can be baked is, and more houses want it.
+                assert_eq!((t.status, bread.delivered), (TrafficStatus::Shortage, 4));
                 assert!(s.pins.is_empty() && frame.view.playing);
             }
             _ => unreachable!(),
@@ -854,7 +854,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
 #[test]
 #[ignore = "default launch, streamed production while the camera is away; requires a wgpu adapter"]
 fn default_valley_finishes_the_bread_order_with_the_camera_away() {
-    use crate::traffic::TrafficStatus::{Complete, Running, Shortage};
+    use crate::traffic::TrafficStatus::{Running, Shortage};
     let mut home = None;
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let ticks_per_frame = u64::from(crate::TICK_HZ / 10);
@@ -925,11 +925,11 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
                     (bread.demand.to.as_str(), bread.demand.good.as_str()),
                     ("plot1", "bread")
                 );
-                assert_eq!((t.status, bread.delivered), (Complete, 4));
+                assert_eq!((t.status, bread.delivered), (Shortage, 4));
             }
             5 => assert_eq!(
                 (s.requested, t.status, bread.delivered),
-                (launch, Complete, 4)
+                (launch, Shortage, 4)
             ),
             _ => unreachable!(),
         }
@@ -1912,7 +1912,7 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
                 assert_eq!(board.production[1].process.site, "plot5");
             }
             15 => {
-                let reason = |(s, _): &(String, _)| s.starts_with("No bakery here");
+                let reason = |(s, _): &(String, _)| s == "No other building makes or keeps bread";
                 assert!(f.view.labels.iter().any(reason) && f.traffic.is_none());
             }
             _ => unreachable!(),
@@ -2046,7 +2046,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
             }
             6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             7 => {
-                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
+                assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage);
                 assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
             }
             _ => unreachable!(),
@@ -2122,7 +2122,7 @@ fn streamed_vacancy_becomes_a_working_store() {
             6 => {
                 let placed = edits.last_place.as_ref().unwrap();
                 assert_eq!(placed.center, center);
-                assert_eq!(placed.role, crate::Archetype::Store);
+                assert_eq!(placed.role, crate::Role::of(crate::Archetype::Store));
                 assert!(frame.view.playing);
                 assert_eq!(t.census().supply.unwrap().carried, 2);
             }
@@ -2192,7 +2192,7 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
             }
             6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             7 => {
-                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
+                assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage);
                 assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
             }
             _ => unreachable!(),

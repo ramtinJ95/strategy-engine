@@ -614,7 +614,7 @@ head -3 tests/traces/regions.jsonl | "$bin" --regions "$dir/map.sqlite" |
 ### Play a streamed delivery
 
 Bake [river](../scenes/river.jsonl) with navigation. The viewer detects
-it automatically. Open **Scenario**. Choose a source and first stop or keep
+it automatically. Open **Scenario**. Choose **From** and **To** or keep
 the defaults (Store to Watermill). **Deliver 2 grain** checks both routes against the package and
 its saved edits, then opens paused. Press **P** to play or pause and **N**
 to step. Click the overview to leave the pass; **F4** outlines the carriers'
@@ -640,12 +640,24 @@ the two carriers straddle the seam while the camera is on a ridge.
 Check `regions.pins` against `regions.resident`, then watch both carriers
 deliver and return empty. This is a dry road, not a river crossing.
 
-With three connected buildings, choose **Scenario → Make bread**.
-The [bread plan](../scenes/valley-bread.json) now uses the selected
-store, mill and bakery (by default `plot1`, `plot2` and `plot3`) and the first
-house (`plot4`). Press **P**. Six carriers move grain through the gate, flour
-across the bridge, bread back and some of it on to the house, which
-[eats it](#let-a-building-use-up-goods).
+Choose **Scenario → Start work** (control `start_work`, action `start_work`).
+The supply plan follows from the layout: [roles.json](../assets/roles.json)
+says what a building of each role keeps, makes and uses up, with how many
+workers and carriers, and every good there is. Whoever makes a good sends it
+to the buildings that keep it, or straight to whoever needs it where nobody
+does; several share the work, the nearest first. A building off the road gives
+and takes nothing, and its card says so. Press **P**. Grain goes through the
+gate, flour across the bridge, bread back and on to the houses, which
+[eat it](#let-a-building-use-up-goods). More houses order bread than two
+batches bake, so the work ends short.
+
+The plan is taken when work starts. A building placed or given a role later
+joins with **Scenario → Start again…**, which its card offers. A building that
+only receives can be vacated, disconnected or given another role during a
+delivery, once nobody is on the way to it: its orders and needs end, and what
+lies there goes with it. A new role in `assets/roles.json` needs no Rust: name
+its shape, goods and process, and it is in the build bar and the **Role** menu.
+
 Open **F4** and press **F7** to see who has each load. At a shortage click
 **Orders → Add 1 fuel**.
 
@@ -661,7 +673,7 @@ jq -se 'all(.[]; .editor_error == null) and
    .[4].traffic.status == "shortage" and
    .[5].regions.requested[0] < -144 and (.[5].regions.pins | length) == 1 and
    (.[6].regions.pins | length) >= 2 and
-   .[-1].traffic.status == "complete" and .[-1].regions.pins == [] and
+   .[-1].traffic.status == "shortage" and .[-1].regions.pins == [] and
    .[-1].traffic.supply.requests[2].delivered == 4)' target/bread.jsonl
 ```
 
@@ -818,7 +830,7 @@ the new centre on dry, gentle ground. A busy door, running
 batch, collision, blocked approach or broken route refuses the edit without
 ending the trial. Moves last for this session, including after camera eviction.
 
-The [move trace](../tests/traces/streamed-move.jsonl) starts **Make bread**,
+The [move trace](../tests/traces/streamed-move.jsonl) chooses **Start work**,
 tries to move the occupied mill, then moves the idle bakery two metres.
 After leaving and returning to the pass, capture 5 shows flour arriving at
 the new door. Use the same command headlessly:
@@ -934,7 +946,7 @@ gets their name when they are registered, from the list in `assets/names.json`:
 the valley's seed and their id say where in it to look for one that nobody has.
 When every name is given, the list goes round again as "Alda 2". A save keeps
 everyone's name, so another list changes nobody in it. A house holds as many
-people as `household` in `assets/buildings.json` allows, by one roll on the
+people as `household` in `assets/roles.json` allows, by one roll on the
 valley's seed. A delivery fills its crews with the free people who live
 nearest by road; hands who find no house are registered under their workplace.
 Click a building for who lives and works there, and a carrier for their home
@@ -982,8 +994,8 @@ jq -c 'select(.png_base64) | .sight | select(.) | [.name, .seen_m2, .hidden_m2, 
 
 ### Take the miller off work in the streamed valley
 
-Open the default viewer. A process of the supply plan states its `workers`; the
-bread plan asks for one at the mill and one at the bakery. They set out from
+Open the default viewer. A role states the `workers` of what it makes: one at
+the mill and one at the bakery. They set out from
 home when the delivery starts, and are drawn beside the door while they work
 inside. Select the mill, choose its worker under **Works here** and **Take off
 the job**. The batch stops where it is, the mill's card and pin say whom it

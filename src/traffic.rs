@@ -24,7 +24,7 @@ pub use supply::{
     Amount, Batch, Crew, Demand, Need, Process, Schedule, Station, Stock, Supply, SupplyPlan,
     SupplyTotals, Use,
 };
-pub(crate) use supply::{Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
+pub(crate) use supply::{Bound, Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
@@ -1270,22 +1270,12 @@ impl Traffic {
             || (self.supply.iter().flat_map(|b| &b.production)).any(|job| job.batch.is_some())
     }
 
-    // Even an idle depot can hold stock or an outstanding request. Removing
-    // its identity would orphan the board; moving that identity is safe.
+    /// Whether the delivery has anything to do with a building.
     pub(crate) fn references_site(&self, id: &str) -> bool {
         self.lanes
             .iter()
             .any(|lane| lane.flow.from == id || lane.flow.to == id)
             || self.supply.as_ref().is_some_and(|b| b.holds(id))
-    }
-
-    /// The good that a site still uses up, if nothing else of the delivery
-    /// needs the site: end that, and the site is free.
-    pub(crate) fn held_by_need(&self, id: &str) -> Option<&str> {
-        let board = self.supply.as_ref()?;
-        let need = (board.needs.iter()).find(|n| n.site == id && n.schedule.is_some())?;
-        let lanes = (self.lanes.iter()).any(|l| l.flow.from == id || l.flow.to == id);
-        (!lanes && !board.works_with(id)).then_some(need.good.as_str())
     }
 
     pub(crate) fn site_in_use(&self, id: &str) -> bool {

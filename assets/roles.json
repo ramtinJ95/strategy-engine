@@ -1,0 +1,52 @@
+{
+  "goods": [
+    { "id": "grain", "name": "Grain" },
+    { "id": "flour", "name": "Flour" },
+    { "id": "bread", "name": "Bread" },
+    { "id": "fuel", "name": "Fuel" }
+  ],
+  "roles": [
+    {
+      "id": "house", "name": "House", "shape": "house", "group": "Homes",
+      "purpose": "A home",
+      "household": [2, 4],
+      "stock": [{ "good": "bread", "units": 5 }],
+      "uses": [{ "good": "bread", "schedule": { "units": 1, "ticks": 3600 }, "order": 2 }]
+    },
+    {
+      "id": "mill", "name": "Mill", "shape": "mill", "group": "Production",
+      "purpose": "Grinds grain into flour",
+      "makes": {
+        "inputs": [{ "good": "grain", "units": 2 }], "output": { "good": "flour", "units": 1 },
+        "ticks": 300, "batches": 2, "workers": 1
+      },
+      "carriers": 2
+    },
+    {
+      "id": "watermill", "name": "Watermill", "shape": "watermill", "group": "Production",
+      "purpose": "Grinds grain · Wheel needs running water",
+      "makes": {
+        "inputs": [{ "good": "grain", "units": 2 }], "output": { "good": "flour", "units": 1 },
+        "ticks": 300, "batches": 2, "workers": 1
+      },
+      "carriers": 2
+    },
+    {
+      "id": "store", "name": "Store", "shape": "store", "group": "Storage",
+      "purpose": "Keeps goods under a loading canopy",
+      "keeps": ["grain", "bread"],
+      "stock": [{ "good": "grain", "units": 4 }],
+      "carriers": 2
+    },
+    {
+      "id": "bakery", "name": "Bakery", "shape": "bakery", "group": "Production",
+      "purpose": "Bakes flour into bread",
+      "stock": [{ "good": "fuel", "units": 1 }],
+      "makes": {
+        "inputs": [{ "good": "flour", "units": 1 }, { "good": "fuel", "units": 1 }], "output": { "good": "bread", "units": 2 },
+        "ticks": 480, "batches": 2, "workers": 1
+      },
+      "carriers": 2
+    }
+  ]
+}

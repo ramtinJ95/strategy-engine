@@ -22,6 +22,7 @@ use controls::{Control, Drawer};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Ask {
     Clear,
+    Start,
     Replace,
     Load,
 }
@@ -319,16 +320,21 @@ impl Survey {
             ui.add(egui::Label::new(&self.title).truncate());
             return;
         };
-        let store = &board.requests[0].demand.from;
-        for (id, name) in [("grain", "Grain"), ("flour", "Flour"), ("bread", "Bread")] {
-            let units = board
-                .stock
-                .iter()
-                .find(|b| &b.site == store && b.good == id)
-                .map_or(0, |b| b.units);
-            ui.label(egui::RichText::new(name).color(MUTED));
+        // What lies at whoever keeps it, not at whoever works with it.
+        let roles = self.live.cache.roles();
+        for good in crate::roles::goods() {
+            let keeps = |id: &str| {
+                let mut at = roles.iter().filter(|(site, _)| *site == id);
+                at.any(|(_, role)| role.entry().keeps.contains(&good.id))
+            };
+            if !roles.iter().any(|(id, _)| keeps(id)) {
+                continue;
+            }
+            let kept = board.stock.iter().filter(|b| b.good == good.id);
+            let units: u32 = kept.filter(|b| keeps(&b.site)).map(|b| b.units).sum();
+            ui.label(egui::RichText::new(&good.name).color(MUTED));
             ui.label(egui::RichText::new(units.to_string()).strong().monospace())
-                .on_hover_text(format!("{units} {id} in storage"));
+                .on_hover_text(format!("{units} {} in storage", good.id));
             ui.add_space(6.);
         }
     }

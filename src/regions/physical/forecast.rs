@@ -213,14 +213,10 @@ impl Request {
 /// Give a delivery its people. Whoever lives nearest by road is asked first,
 /// and those whose work is at a building set out for it.
 fn hire(map: &mut Map, t: &mut Traffic, people: &mut People, seed: u32) -> Result<(), String> {
-    use crate::network::Routing;
     let nav = map.nav;
     let mut ways = BTreeMap::new();
     let seats = people.hire(&t.crews(), seed, |from, to| {
-        *(ways.entry((from.to_owned(), to.to_owned()))).or_insert_with(|| {
-            let way = nav.route(from, to).ok()?;
-            Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
-        })
+        *(ways.entry((from.to_owned(), to.to_owned()))).or_insert_with(|| nav.far(from, to))
     });
     t.staff(seats);
     t.come_to_work(|who| people.get(who)?.home.clone(), map)?;
@@ -259,7 +255,8 @@ where
     fn leg(&mut self, from: &str, to: &str, width: f64) -> Result<Arc<Leg>, String> {
         // Reserve 256 KiB per distinct directed profile (at most one stair):
         // positions, distance offsets, <=64 corridor boxes and bounded IDs.
-        const PROFILES: usize = (4 << 20) / (256 << 10);
+        // Room for 64 orders there and back: every house of a valley has one.
+        const PROFILES: usize = (32 << 20) / (256 << 10);
         let key = (from.to_owned(), to.to_owned(), width.to_bits());
         if let Some(leg) = self.legs.get(&key) {
             return Ok(Arc::clone(leg));

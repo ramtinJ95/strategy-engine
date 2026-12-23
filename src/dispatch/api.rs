@@ -103,6 +103,9 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             };
             let (units, ticks) = (whole(units)?, whole(ticks)?);
             let schedule = (units != 0).then_some(Schedule { units, ticks });
+            if schedule.is_some() {
+                crate::roles::good(good)?;
+            }
             board.set_need(tick, site, good, schedule, stands)?;
             Ok(Action::SetNeed {
                 site: site.into(),

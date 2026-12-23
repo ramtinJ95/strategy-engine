@@ -871,11 +871,6 @@ fn refused_plans_leave_claims_and_custody_intact() {
 
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 270);
-    trial["plan"]["requests"][8] = request(1, 4);
-    assert_eq!(
-        s.execute(action(trial)).unwrap_err(),
-        "traffic exceeds shared profile budget"
-    );
     let mut oversized = supply();
     oversized["plan"]["production"][0]["inputs"][0]["good"] = json!("a".repeat(1 << 20));
     assert_eq!(
@@ -982,8 +977,8 @@ fn a_lack_names_the_order_that_failed_and_a_save_keeps_it() {
         (&miss["cause"], &miss["cause_site"]),
         (&json!("no_carrier"), &json!("plot1"))
     );
-    // A change counts on from the last time, and a need holds its building
-    // only until it ends.
+    // A change counts on from the last time, and an ended need lets go of
+    // its building.
     ask(&mut s, json!({"op":"step","ticks":300}));
     ask(&mut s, every(500));
     let mut other = every(500);
@@ -991,7 +986,7 @@ fn a_lack_names_the_order_that_failed_and_a_save_keeps_it() {
     ask(&mut s, other.clone());
     let mut t = s.cache.traffic().unwrap();
     assert_eq!(t.supply.as_ref().unwrap().needs[0].due, 1700);
-    assert_eq!(t.held_by_need("plot3"), Some("bread"));
+    assert!(t.references_site("plot3") && t.keeps("plot3").is_ok());
     other["schedule"] = Value::Null;
     ask(&mut s, other);
     t = s.cache.traffic().unwrap();

@@ -207,6 +207,13 @@ impl Supply {
         Ok(())
     }
 
+    pub(super) fn end_needs(&mut self, site: &str) {
+        for need in self.needs.iter_mut().filter(|n| n.site == site) {
+            (need.schedule, need.lacked) = (None, false);
+        }
+        self.plan_needs();
+    }
+
     fn plan_needs(&mut self) {
         let due = self.needs.iter().filter(|n| n.schedule.is_some());
         self.next_need = due.map(|n| n.due).min();

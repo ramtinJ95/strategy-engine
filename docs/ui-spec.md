@@ -14,7 +14,7 @@ v1 had four always-on surfaces: a top bar, a build bar, a minimap and a card. Ag
 | **Bottom dock**, left to right | The **build bar**: Road, then building groups. Wall and Gate brought the row past seven, so Production opens a flyout; Homes and Storage hold one building each and stay plain buttons until they hold more | Selecting something slides the **selection card** up from the dock's left end and pushes nothing else. **Overlays** and **View** buttons sit at the dock's right end |
 | **Scene** | Hover outline and name tooltip; markers (§3) | Tools draw the ghost, the road line and the reason at the cursor |
 | **Toasts**, top-right under the strip | Nothing | Outcomes ("Bakery refitted · Undo") and alerts ("Carrier blocked · Go to"). At most 3, each fading after 6 s unless it is an alert |
-| **Tucked away** | — | F4 developer overlay (regions, MiB, ticks, coordinates, Copy supply plan); the Scenario drawer (Deliver/Make bread/Restock/Order/Clear) behind a dock button until real orders exist; **World editor** and **Scenes** (owner decisions, §6) |
+| **Tucked away** | — | F4 developer overlay (regions, MiB, ticks, coordinates, Copy supply plan); the Scenario drawer (Deliver/Start work/Restock/Order/Clear) behind a dock button until real orders exist; **World editor** and **Scenes** (owner decisions, §6) |
 
 Visual hierarchy: the scene comes first. Then whatever answers "what is happening": the clock and stock at the top edge, alerts top-right. Then the tools at the bottom edge. Gold is reserved for player-relevant warnings; developer text never appears in player view.
 

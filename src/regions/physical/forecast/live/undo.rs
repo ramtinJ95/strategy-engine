@@ -2,7 +2,7 @@
 //! immutable, not the clock, stock, custody ledger or the routes in flight.
 use super::{
     Action, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure, Simulation,
-    Store, Trial, Update, keeps_use, migrate, owner, plots::keeps_clear,
+    Store, Trial, Update, let_go, migrate, owner, plots::keeps_clear,
 };
 use crate::regions::Key;
 use std::sync::Arc;
@@ -96,7 +96,7 @@ impl Undo {
             if site && t.site_in_use(&id) {
                 return Err("Building busy · Undo after this delivery".into());
             }
-            if site && !target.paths.contains_key(&id) && t.references_site(&id) {
+            if site && !target.paths.contains_key(&id) && t.keeps(&id).is_err() {
                 return Err("Cannot remove a building assigned to this delivery".into());
             }
         }
@@ -131,11 +131,8 @@ impl Undo {
         sim.pages.retain(|p| !dirty.contains(&p.key));
         let result = (|| {
             // A direct change of role answers to the same rule.
-            if let Some(p) = &prepared
-                && now.is_some()
-                && now != role(sim, store, &target)?
-            {
-                keeps_use(&p.trial, &id)?;
+            if now.is_some() && now != role(sim, store, &target)? {
+                let_go(&mut prepared, &id)?;
             }
             let closed = target.passages.get(&id).map_or_else(
                 || target.closed.as_ref() == Some(&id),
