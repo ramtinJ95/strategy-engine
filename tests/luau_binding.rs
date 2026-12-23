@@ -113,6 +113,24 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     let last = frames.last().unwrap();
     assert_eq!(end(last).1, end(&built_in[0]).1);
     assert!(end(last).0.as_u64() > end(&built_in[0]).0.as_u64());
+
+    // An arrival leads to an order, a wrong type is refused with its line,
+    // and a loop that never ends gives way to the script before it.
+    let frames = play(include_str!("traces/live-rules.jsonl"));
+    let refused = |f: &Value| f["script"]["refused"]["reason"].as_str().map(str::to_owned);
+    let refused = frames.iter().find_map(refused).unwrap();
+    assert!(refused.starts_with("line 3: "), "{refused}");
+    let script = &frames.last().unwrap()["script"];
+    assert_eq!(script["running"]["name"], "keep_stocked");
+    let failed = script["failed"]["tick"].as_u64().unwrap();
+    let orders = script["orders"].as_array().unwrap();
+    assert!(orders.iter().all(|o| {
+        o["order"]["op"] == "reorder"
+            && o["by"]["script"] == "keep_stocked"
+            && o["by"]["on"]["arrival"]["tick"] == o["tick"]
+    }));
+    let at = |o: Option<&Value>| o.unwrap()["tick"].as_u64().unwrap();
+    assert!(at(orders.first()) < failed && failed < at(orders.last()));
 }
 
 /// The built viewer, offscreen.
