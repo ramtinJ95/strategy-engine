@@ -325,7 +325,7 @@ impl Survey {
 
     /// The click that sent someone has its answer.
     pub(super) fn check_order(&mut self) {
-        if self.ordered && !self.live.preparing() {
+        if self.ordered && !self.live.answering() {
             self.ordered = false;
             if self.live.error.is_none() {
                 self.stop_sending();

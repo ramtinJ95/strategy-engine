@@ -66,13 +66,12 @@ struct Call {
     size_t fact_values;
     // The names of the host functions: the questions, then the orders.
     const Value* hosts;
-    // What each costs.
-    const uint64_t* steps;
     size_t questions;
     size_t orders;
     // Rust, and it never raises. A REFUSED reply holds the reason. The reply
-    // is one value with all it holds, good until the next, and its length.
-    const Value* (*answer)(void*, size_t, const Value*, size_t, size_t*);
+    // is one value with all it holds, good until the next, and its length. It
+    // takes what the row costs out of the fuel, or refuses.
+    const Value* (*answer)(void*, size_t, const Value*, size_t, uint64_t*, size_t*);
     void* context;
     Value result;
     bool collect;
@@ -162,7 +161,6 @@ const Value* push_all(lua_State* state, const Value* at) {
 int host(lua_State* state) {
     auto& call = *static_cast<Call*>(lua_getthreaddata(state));
     const auto row = size_t(lua_tonumberx(state, GLOBALS - 1, nullptr));
-    charge(state, call.steps[row]);
     Value args[4];
     const int count = lua_gettop(state);
     if (count > 4)
@@ -170,7 +168,7 @@ int host(lua_State* state) {
     for (int i = 0; i < count; ++i)
         args[i] = peek(state, i + 1);
     size_t length = 0;
-    const Value* reply = call.answer(call.context, row, args, size_t(count), &length);
+    const Value* reply = call.answer(call.context, row, args, size_t(count), &call.fuel, &length);
     charge(state, length - 1);
     push_all(state, reply);
     return 1;
@@ -214,7 +212,7 @@ int enter(lua_State* state) {
         while (lua_next(state, 1)) {
             const Value entry[2] = {peek(state, 2), peek(state, 3)};
             size_t length = 0;
-            push_all(state, call.answer(call.context, 0, entry, 2, &length));
+            push_all(state, call.answer(call.context, 0, entry, 2, &call.fuel, &length));
             lua_settop(state, 2);
         }
         return 0;

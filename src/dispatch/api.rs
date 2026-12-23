@@ -26,6 +26,16 @@ mod price {
     pub const WAY: u64 = 6_144;
 }
 
+/// Take what a host function costs out of the steps that are left.
+pub(super) fn charge(left: &mut u64, steps: u64) -> Result<(), String> {
+    *left = left.checked_sub(steps).ok_or(if steps == price::WAY {
+        "too many ways in one tick: five searches fit, and send and back to work take one each"
+    } else {
+        "too many questions and orders in one tick"
+    })?;
+    Ok(())
+}
+
 /// A function that a module may declare.
 pub(super) struct Handler {
     pub name: &'static CStr,
@@ -39,7 +49,8 @@ pub(super) struct Handler {
 pub(super) struct Host<F> {
     pub name: &'static str,
     signature: &'static str,
-    pub steps: u64,
+    /// What a call with these arguments costs.
+    pub steps: fn(&[Value<'_>]) -> u64,
     pub run: F,
 }
 
@@ -123,7 +134,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
     Host {
         name: "stock",
         signature: "(site: string, good: string) -> number",
-        steps: price::LOOK,
+        steps: |_| price::LOOK,
         run: |valley, args| {
             let [Value::Text(site), Value::Text(good)] = *args else {
                 return Err("stock takes a site and a good".into());
@@ -138,7 +149,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
     Host {
         name: "people",
         signature: "() -> {Person}",
-        steps: price::LOOK,
+        steps: |_| price::LOOK,
         run: |valley, args| {
             let [] = *args else {
                 return Err("people takes nothing".into());
@@ -159,7 +170,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
     Host {
         name: "person",
         signature: "(id: string) -> Whereabouts",
-        steps: price::LOOK,
+        steps: |_| price::LOOK,
         run: |valley, args| {
             let [Value::Text(id)] = *args else {
                 return Err("person takes the id of a person".into());
@@ -183,7 +194,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
     Host {
         name: "way",
         signature: "((from: string, site: string) -> Way) & ((from: string, x: number, z: number) -> Way)",
-        steps: price::WAY,
+        steps: |_| price::WAY,
         run: |valley, args| {
             let Some((Value::Text(from), Some(to))) =
                 args.split_first().map(|(from, to)| (*from, place(to)))
@@ -203,7 +214,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
     Host {
         name: "reorder",
         signature: "(request: number, units: number) -> ()",
-        steps: price::LOOK,
+        steps: |_| price::LOOK,
         run: |args| {
             let [Value::Number(request), Value::Number(units)] = *args else {
                 return Err("reorder takes a request and units".into());
@@ -218,7 +229,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
     Host {
         name: "set_need",
         signature: "(site: string, good: string, units: number, ticks: number) -> ()",
-        steps: price::LOOK,
+        steps: |_| price::LOOK,
         run: |args| {
             let [
                 Value::Text(site),
@@ -237,11 +248,15 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             })
         },
     },
-    // Whoever is put back to work from a walk looks for the way home.
+    // Whoever is put back to work from a walk looks for the way home. Whoever
+    // is taken off stays about where they are.
     Host {
         name: "duty",
         signature: "(person: string, on: boolean) -> ()",
-        steps: price::WAY,
+        steps: |args| match args {
+            [_, Value::Flag(false)] => price::LOOK,
+            _ => price::WAY,
+        },
         run: |args| {
             let [Value::Text(person), Value::Flag(on)] = *args else {
                 return Err("duty takes a person, and true for back to work".into());
@@ -255,7 +270,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
     Host {
         name: "send",
         signature: "((person: string, site: string) -> ()) & ((person: string, x: number, z: number) -> ())",
-        steps: price::WAY,
+        steps: |_| price::WAY,
         run: |args| {
             let Some((Value::Text(person), Some(to))) =
                 args.split_first().map(|(person, to)| (*person, place(to)))

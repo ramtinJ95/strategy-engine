@@ -1677,8 +1677,9 @@ return {
   order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
   64 of them for a question or an order that looks something up, and 6,144 for
-  one that searches the land (`way`, `duty`, `send`), so five searches fit in a
-  tick. Each value in an answer costs one more. A 1 MiB heap and 16 KiB of text.
+  one that searches the land (`way`, `send`, and `duty` back to work), so five
+  searches fit in a tick. Taking someone off the job is only a look: a muster
+  of six takes all six off and sends five on one event, the sixth on the next. Each value in an answer costs one more. A 1 MiB heap and 16 KiB of text.
 - **Events:** `arrival` is a load that came in, `unmet_need` a good that a site
   was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
   answers the second with a reorder. `tick` is time that has passed: the module

@@ -119,10 +119,16 @@ struct Call {
     facts: *const Raw,
     fact_values: usize,
     hosts: *const Raw,
-    steps: *const u64,
     questions: usize,
     orders: usize,
-    answer: unsafe extern "C" fn(*mut c_void, usize, *const Raw, usize, *mut usize) -> *const Raw,
+    answer: unsafe extern "C" fn(
+        *mut c_void,
+        usize,
+        *const Raw,
+        usize,
+        *mut u64,
+        *mut usize,
+    ) -> *const Raw,
     context: *mut c_void,
     result: Raw,
     collect: bool,
@@ -163,8 +169,9 @@ unsafe extern "C-unwind" {
 }
 
 /// What a script asks of the engine during a call: a host function by its
-/// place in the list, with its arguments.
-pub(super) type Asked<'a> = dyn FnMut(usize, &[Value<'_>]) -> Result<Answer, String> + 'a;
+/// place in the list, with its arguments and the steps that are left. The
+/// engine takes from those what the answer costs.
+pub(super) type Asked<'a> = dyn FnMut(usize, &[Value<'_>], &mut u64) -> Result<Answer, String> + 'a;
 
 struct Context<'a, 'b> {
     asked: &'a mut Asked<'b>,
@@ -182,16 +189,18 @@ unsafe extern "C" fn answer(
     row: usize,
     args: *const Raw,
     count: usize,
+    fuel: *mut u64,
     length: *mut usize,
 ) -> *const Raw {
-    // SAFETY: by the contract above; the context is borrowed for the call.
-    let (context, raw) = unsafe {
+    // SAFETY: by the contract above; the context is borrowed for the call,
+    // and vm.cpp leaves its live fuel alone until this returns.
+    let (context, raw, fuel) = unsafe {
         let args: &[Raw] = if count == 0 {
             &[]
         } else {
             std::slice::from_raw_parts(args, count)
         };
-        (&mut *context.cast::<Context>(), args)
+        (&mut *context.cast::<Context>(), args, &mut *fuel)
     };
     let mut args = [Value::Nil; 4];
     for (arg, raw) in args.iter_mut().zip(raw) {
@@ -199,7 +208,7 @@ unsafe extern "C" fn answer(
         *arg = unsafe { raw.value() };
     }
     context.laid.clear();
-    context.last = (context.asked)(row, &args[..count.min(4)]);
+    context.last = (context.asked)(row, &args[..count.min(4)], fuel);
     match &context.last {
         Ok(answer) => answer.lay(&mut context.laid),
         // Raises this reason in the script.
@@ -218,10 +227,10 @@ pub(super) struct Ask<'a> {
     pub handler: &'a CStr,
     /// The table it is given: names and values by turns.
     pub facts: &'a [Value<'a>],
-    /// The host functions it may use and the steps each costs: the questions,
-    /// then the orders. With neither it is given only the facts.
-    pub questions: &'a [(&'a str, u64)],
-    pub orders: &'a [(&'a str, u64)],
+    /// The host functions it may use: the questions, then the orders. With
+    /// neither it is given only the facts.
+    pub questions: &'a [&'a str],
+    pub orders: &'a [&'a str],
 }
 
 /// The steps left of a budget, and the memory to give back first.
@@ -417,7 +426,7 @@ impl Vm {
         budget: &mut Budget,
         answer: &mut Asked<'_>,
     ) -> Result<(), String> {
-        self.enter(null(), &[], &[], &[], [0, 0], budget, answer)
+        self.enter(null(), &[], &[], [0, 0], budget, answer)
             .map(drop)
     }
 
@@ -430,22 +439,19 @@ impl Vm {
         answer: &mut Asked<'_>,
     ) -> Result<Option<f64>, String> {
         let facts: ArrayVec<Raw, 32> = ask.facts.iter().map(|v| v.raw()).collect();
-        let (hosts, steps): (ArrayVec<Raw, 32>, ArrayVec<u64, 32>) =
-            (ask.questions.iter().chain(ask.orders))
-                .map(|&(name, steps)| (Value::Text(name).raw(), steps))
-                .unzip();
+        let hosts: ArrayVec<Raw, 32> = (ask.questions.iter().chain(ask.orders))
+            .map(|&name| Value::Text(name).raw())
+            .collect();
         let split = [ask.questions.len(), ask.orders.len()];
         let handler = ask.handler.as_ptr();
-        self.enter(handler, &facts, &hosts, &steps, split, budget, answer)
+        self.enter(handler, &facts, &hosts, split, budget, answer)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "one call into vm.cpp")]
     fn enter(
         &mut self,
         handler: *const c_char,
         facts: &[Raw],
         hosts: &[Raw],
-        steps: &[u64],
         [questions, orders]: [usize; 2],
         budget: &mut Budget,
         asked: &mut Asked<'_>,
@@ -461,7 +467,6 @@ impl Vm {
             facts: facts.as_ptr(),
             fact_values: facts.len(),
             hosts: hosts.as_ptr(),
-            steps: steps.as_ptr(),
             questions,
             orders,
             answer,

@@ -13,7 +13,7 @@ fn call(vm: &mut Vm, n: f64, budget: &mut Budget) -> Result<Option<f64>, String>
     let ask = Ask {
         handler: c"f",
         facts: &[Value::Text("n"), Value::Number(n)],
-        questions: &[("twice", 64), ("people", 64)],
+        questions: &["twice", "people"],
         orders: &[],
     };
     let person = |id: &str, home| {
@@ -22,7 +22,7 @@ fn call(vm: &mut Vm, n: f64, budget: &mut Budget) -> Result<Option<f64>, String>
             ("home".into(), home),
         ])
     };
-    vm.call(&ask, budget, &mut |row, args| match (row, args) {
+    vm.call(&ask, budget, &mut |row, args, _| match (row, args) {
         (0, [Value::Number(n)]) => Ok(Answer::Number(2. * n)),
         (1, []) => Ok(Answer::List(vec![
             person("a.1", Answer::Text("a".into())),

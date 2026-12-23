@@ -467,6 +467,11 @@ impl Live {
         self.pending.is_some()
     }
 
+    /// Whether what the player ordered still waits for a rule or a check.
+    pub fn answering(&self) -> bool {
+        self.preparing() || !self.after_hearing.is_empty()
+    }
+
     /// Whether the next edit can start at once.
     pub fn idle(&self) -> bool {
         !self.preparing() || self.seeking()
@@ -1065,7 +1070,10 @@ impl Live {
         }
         if self.hearing() {
             match action {
-                Action::PreviewSite { .. } | Action::PreviewSend { .. } => {}
+                // An aim is no order: it shows at once, and is gone when dropped.
+                Action::PreviewSite { .. }
+                | Action::PreviewSend { .. }
+                | Action::PreviewPut { .. } => {}
                 Action::ClearMotion {} => self.after_hearing.clear(),
                 action => {
                     self.after_hearing.push_back(action);

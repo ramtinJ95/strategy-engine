@@ -211,6 +211,7 @@ impl Survey {
             self.scripts.told_refusal = why.cloned();
             if let Some(why) = &self.scripts.told_refusal {
                 let name = self.live.cache.rule().name;
+                let why = self.with_names(why);
                 self.note(format!("{} · Order refused · {why}", label(&name)));
             }
         }
@@ -419,7 +420,10 @@ impl Survey {
             let tick = refused.by.on.tick();
             ui.colored_label(
                 GOLD,
-                format!("Order refused at tick {tick} · {}", refused.reason),
+                format!(
+                    "Order refused at tick {tick} · {}",
+                    self.with_names(&refused.reason)
+                ),
             );
         }
         if let Some(script) = apply {

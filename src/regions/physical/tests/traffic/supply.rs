@@ -1810,6 +1810,20 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert!(s.cache.slot.refused().is_none());
     assert_eq!(s.cache.rule().name, "edited");
     drop(s);
+    // Six looks fit in a tick: these are refused as orders. Six searches do
+    // not, and the script is out.
+    for (six, fits) in [
+        ("order.duty('plot1.1', false)", true),
+        ("order.duty('plot1.1', true)", false),
+    ] {
+        let mut s = play(Some(&format!("for _ = 1, 6 do {six} end")));
+        assert_eq!(delivered(&mut s), alone);
+        let slot = &s.cache.slot;
+        assert_eq!(
+            (slot.refused().is_some(), slot.failed().is_some()),
+            (fits, !fits)
+        );
+    }
     let mut s = play(Some("order.reorder(event.request, 1) while true do end"));
     assert_eq!(delivered(&mut s), alone);
     assert_eq!(s.cache.rule().name, "built_in");
@@ -1895,6 +1909,40 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     }
     assert_eq!(orders(&mut s), given);
     assert!(metres(&mut s).is_some());
+}
+
+/// An aim that the player drops while a rule is being heard stays dropped. An
+/// order given meanwhile waits, and has no answer yet.
+#[cfg(all(feature = "luau-dispatch", feature = "viewer"))]
+#[test]
+fn an_aim_dropped_while_a_rule_is_heard_does_not_come_back() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut live =
+        crate::regions::view::Live::new(crate::regions::Cache::open(&pkg.0, None).unwrap());
+    let soon = || std::time::Instant::now() + std::time::Duration::from_secs(60);
+    live.execute(action(supply())).unwrap();
+    live.stage(soon()).unwrap();
+    let rule = "return { version = 1, every = 60, tick = function() end }";
+    live.cache.apply_rule(crate::dispatch::Draft::fixture(rule));
+    live.cache.patience = Some(std::time::Duration::ZERO);
+    live.execute(Action::Step { ticks: 60 }).unwrap();
+    assert!(live.hearing());
+
+    let put = |op| action(json!({"op":op,"kind":"stranger","at":[0, 12]}));
+    live.execute(put("preview_put")).unwrap();
+    assert!(live.roads.put_preview.is_some());
+    live.roads.put_preview = None;
+    live.stage(soon()).unwrap();
+    live.execute(put("put_person")).unwrap();
+    assert!(live.answering() && !live.preparing());
+
+    live.hear_out(None);
+    live.stage(soon()).unwrap();
+    assert!(!live.hearing() && !live.answering());
+    assert!(live.roads.put_preview.is_none());
+    assert_eq!(live.error, None);
+    let people = live.cache.listing().unwrap();
+    assert!(people.iter().any(|p| p.id.to_string() == "stranger#1"));
 }
 
 /// What a rule was told once of a shut gate it is told again, and no longer

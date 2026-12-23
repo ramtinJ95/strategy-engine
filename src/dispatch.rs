@@ -140,7 +140,7 @@ impl Draft {
         let mut version = None;
         let mut every = None;
         let mut handlers = Vec::new();
-        vm.entries(&mut full(), &mut |_, entry| {
+        vm.entries(&mut full(), &mut |_, entry, _| {
             match *entry {
                 [vm::Value::Text("version"), vm::Value::Number(n)] => version = Some(n),
                 [vm::Value::Text("every"), vm::Value::Number(n)] => {
@@ -254,7 +254,9 @@ impl Draft {
             questions: &[],
             orders: &[],
         };
-        let none = &mut |_: usize, _: &[vm::Value<'_>]| unreachable!("no host function was given");
+        let none = &mut |_: usize, _: &[vm::Value<'_>], _: &mut u64| {
+            unreachable!("no host function was given")
+        };
         let n = (self.vm.call(&ask, &mut self.loads, none)?).ok_or("expected one number")?;
         // Reject fractions, negatives, infinities, NaN and overflow before
         // the ordinary stock, demand, capacity and skip checks.
@@ -278,8 +280,8 @@ impl Draft {
             return Ok(Ok((Vec::new(), None)));
         }
         let (handler, facts) = api::told(news);
-        let questions: Vec<_> = (api::QUESTIONS.iter()).map(|h| (h.name, h.steps)).collect();
-        let orders: Vec<_> = api::ORDERS.iter().map(|h| (h.name, h.steps)).collect();
+        let questions: Vec<_> = api::QUESTIONS.iter().map(|h| h.name).collect();
+        let orders: Vec<_> = api::ORDERS.iter().map(|h| h.name).collect();
         let ask = vm::Ask {
             handler,
             facts: &facts,
@@ -288,14 +290,18 @@ impl Draft {
         };
         let mut copy = None;
         let mut given = Ok(Vec::new());
-        self.vm.call(&ask, &mut self.news, &mut |row, args| {
+        self.vm.call(&ask, &mut self.news, &mut |row, args, left| {
             let Some(order) = row.checked_sub(api::QUESTIONS.len()) else {
-                return (api::QUESTIONS[row].run)(valley, args);
+                let question = &api::QUESTIONS[row];
+                api::charge(left, (question.steps)(args))?;
+                return (question.run)(valley, args);
             };
+            let order = &api::ORDERS[order];
+            api::charge(left, (order.steps)(args))?;
             if let Ok(orders) = &mut given {
                 let copy = copy.get_or_insert_with(|| valley.traffic.clone());
-                let taken = (api::ORDERS[order].run)(args)
-                    .and_then(|order| valley.take(copy, &order).map(|()| order));
+                let taken =
+                    (order.run)(args).and_then(|order| valley.take(copy, &order).map(|()| order));
                 match taken {
                     Ok(order) => orders.push(order),
                     Err(why) => given = Err(why),
