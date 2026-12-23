@@ -20,8 +20,12 @@ type Saved = Result<(i64, BTreeSet<Key>), String>;
 type Loaded = (u64, Result<(Chunk, Option<RegionMeshes>), String>);
 pub(super) type LiveResult = Result<super::physical::Update, String>;
 type Setup = (Result<Prepared, String>, Stats);
+#[cfg(test)]
+type Run = Box<dyn FnOnce(&mut Simulation, &mut Store, &Header) + Send>;
 enum Job {
     Stop,
+    #[cfg(test)]
+    Run(Run),
     Load(Key),
     Probe(i64, Probe, Option<Arc<super::Navigation>>),
     Copy(std::path::PathBuf, SyncSender<Result<(), String>>),
@@ -192,6 +196,8 @@ impl Worker {
                         None if !sim.busy() => break,
                         None => {}
                         Some(Job::Stop) => break,
+                        #[cfg(test)]
+                        Some(Job::Run(run)) => run(&mut sim, &mut store, &header),
                         Some(Job::Probe(revision, probe, nav)) => {
                             swept = match (&probe, nav) {
                                 (Probe::Sweep { from, to, size }, Some(nav)) => {
@@ -442,6 +448,20 @@ impl Worker {
         self.request_setup(|nav, tx| {
             Job::Live(revision, action, nav, prepared.cloned().map(Box::new), tx)
         })
+    }
+
+    /// Do this where the land is.
+    #[cfg(test)]
+    pub fn run<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&mut Simulation, &mut Store, &Header) -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let job = move |sim: &mut _, store: &mut _, header: &_| {
+            let _ = tx.send(run(sim, store, header));
+        };
+        self.jobs.send(Job::Run(Box::new(job))).unwrap();
+        rx.recv().unwrap()
     }
 
     /// Nothing asked after this is answered before what it returns is dropped.

@@ -1993,6 +1993,93 @@ fn a_script_finds_a_way_again_once_a_gate_opens() {
     }
 }
 
+/// Somebody stands in the only gap onto a tongue of land, goes, and comes
+/// back. Whatever was remembered of it before, everyone who asks for a way is
+/// told what they would be without. Nothing is searched through twice while
+/// the same people stand there.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
+    use crate::regions::physical::{Update, forecast::Closed, prepare};
+    use crate::traffic::walk::Place;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    bread_without(&mut s, [4, 5]);
+    s.execute(action(json!({"op":"wall","id":"wall1","kit":"palisade",
+        "points":[[107, -80], [107, -74], [107, -60]]})))
+        .unwrap();
+    let [other, one] = [[125., 30.], [107., -58.5]].map(|at| {
+        let kind = "stranger".parse().unwrap();
+        match s.execute(Action::PutPerson { kind, at }).unwrap() {
+            Reply::PersonPut { resident, .. } => resident,
+            _ => panic!("another reply"),
+        }
+    });
+    let asks: Vec<_> = [who(&mut s, 4), who(&mut s, 5), other]
+        .into_iter()
+        .flat_map(|who| [[98., -68.], [110., -20.]].map(|to| (who.clone(), Place::Ground(to))))
+        .map(|(resident, to)| Action::PreviewSend { resident, to })
+        .collect();
+    let told = |s: &mut Stream| {
+        let (asks, trial) = (asks.clone(), s.cache.prepared.clone());
+        let nav = s.cache.worker.navigation.clone().unwrap();
+        s.cache.worker.run(move |sim, store, header| {
+            let revision = sim.revision;
+            let mut ask = |sim: &mut _| {
+                let answer = |ask: &Action| {
+                    let (ask, trial) = (ask.clone(), trial.clone());
+                    match prepare(ask, trial, sim, store, &nav, header, revision) {
+                        Ok(Update::SendPreview(way)) => (way.points, way.refusal),
+                        _ => panic!("another update"),
+                    }
+                };
+                asks.iter().map(answer).collect::<Vec<_>>()
+            };
+            let mut known = sim.closed.take();
+            let without = ask(sim);
+            Closed::keep(&mut known, &nav, revision);
+            sim.closed = known;
+            assert_eq!(ask(sim), without);
+            let floods = sim.floods;
+            assert_eq!(ask(sim), without);
+            assert_eq!(sim.floods, floods);
+            without.into_iter().map(|a| a.1).collect::<Vec<_>>()
+        })
+    };
+    let shut = Some(format!("{one} stands in the way"));
+    for (to, refusal) in [
+        (None, &shut),
+        (Some([115., -40.]), &None),
+        (Some([107., -58.5]), &shut),
+    ] {
+        if let Some(to) = to {
+            let (resident, to) = (one.clone(), Place::Ground(to));
+            s.execute(Action::Send { resident, to }).unwrap();
+            step_until(&mut s, |t| stands(t, t.seat(&one).unwrap()));
+        }
+        let told = told(&mut s);
+        assert!(told.iter().step_by(2).all(|r| r == refusal), "{told:?}");
+        assert!(told.iter().skip(1).step_by(2).all(Option::is_none));
+    }
+
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(
+        "return { version = 1, every = 60, tick = function(event, ask, order)
+            local lost = 0
+            for n, one in ask.people() do
+                if n <= 5 and ask.way(one.id, 98, -68).refusal then lost += 1 end
+            end
+            order.reorder(0, lost + 1)
+        end }",
+    ));
+    let floods = [120, 60, 60].map(|ticks| {
+        s.execute(Action::Step { ticks }).unwrap();
+        let told = s.cache.orders().rev().find(|o| o.by.is_some()).unwrap();
+        assert!(matches!(told.order, Action::Reorder { units: 6, .. }));
+        s.cache.worker.run(|sim, _, _| sim.floods)
+    });
+    assert_eq!(floods[1..], [floods[0]; 2]);
+}
+
 #[test]
 fn a_carrier_taken_off_at_any_point_of_a_trip_brings_back_only_what_they_hold() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});

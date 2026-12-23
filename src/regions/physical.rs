@@ -308,6 +308,9 @@ pub(super) struct Simulation {
     tracts: Option<ground::Tracts>,
     /// Where there is no way in the published layout, as far as a rule asked.
     closed: Option<forecast::Closed>,
+    /// How many searches for a way went through all the land they can reach.
+    #[cfg(test)]
+    floods: usize,
     /// What the published layout's regions paint.
     pub(super) laid: Arc<Laid>,
 }
@@ -323,6 +326,8 @@ impl Simulation {
             ground: None,
             tracts: None,
             closed: None,
+            #[cfg(test)]
+            floods: 0,
             laid: Arc::new(Laid {
                 roads: header.roads.clone(),
                 ..Laid::default()

@@ -1694,6 +1694,7 @@ return {
   why they cannot, by the search that draws the player's preview. The first
   answer without a way is dear: it goes through all the land they can reach.
   That is kept until the layout changes, so the next ones cost next to nothing.
+  Where people stand in the way it is kept until any who stand about change.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
   tick. `duty` takes someone off the job or puts them back, and `send` sends

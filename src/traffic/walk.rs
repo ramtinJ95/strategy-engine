@@ -1184,10 +1184,14 @@ impl Traffic {
         let mut claims = self.claims(id);
         let found = ways.way(kind, from, to, &claims).or_else(|e| {
             // Those who only pass are gone soon.
-            claims.spots = (self.agents.iter().enumerate())
+            let stay: Vec<_> = (self.agents.iter().enumerate())
                 .filter(|(who, _)| *who != id)
                 .flat_map(|(_, a)| a.stays())
                 .collect();
+            if stay == claims.spots {
+                return Err(e);
+            }
+            claims.spots = stay;
             ways.way(kind, from, to, &claims).map_err(|_| e)
         });
         found.map_err(|e| {

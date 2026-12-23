@@ -119,17 +119,18 @@ impl Known {
 
 /// What searches in one layout found closed. A step works both ways, so all
 /// that a search without a way reached is closed off from the rest, and stays
-/// so until the layout changes. Only the first question about it is dear.
+/// so until the layout changes, or anyone who stood about then. Only the first
+/// question about it is dear.
 pub(in crate::regions) struct Closed {
     nav: Arc<super::Navigation>,
     revision: i64,
-    /// Whose gait, and all they reach with nobody in the way.
-    parts: Vec<(&'static Gait, Part)>,
+    /// The last one used is the last.
+    parts: Vec<Part>,
 }
 
 impl Closed {
     /// How many closed parts are kept. Each is a byte per cell.
-    const PARTS: usize = 8;
+    const PARTS: usize = 16;
 
     /// What is known of this layout, or nothing yet.
     pub fn keep(of: &mut Option<Self>, nav: &Arc<super::Navigation>, revision: i64) {
@@ -141,26 +142,31 @@ impl Closed {
         });
     }
 
-    fn push(&mut self, gait: &'static Gait, part: Part) {
+    fn push(&mut self, part: Part) {
         if self.parts.len() == Self::PARTS {
             self.parts.remove(0);
         }
-        self.parts.push((gait, part));
+        self.parts.push(part);
     }
 }
 
 /// The stations and cells that one search reached.
 struct Part {
+    gait: &'static Gait,
+    /// Where others stood that it did not pass. None for the land itself.
+    others: Vec<DVec2>,
     roads: HashSet<[u64; 2]>,
     cells: Vec<Page<bool>>,
     side: i32,
 }
 
 impl Part {
-    fn of(known: &Known, roads: &Stations) -> Self {
+    fn of(known: &Known, roads: &Stations, gait: &'static Gait, others: &[DVec2]) -> Self {
         let met = |k: &(f64, Id)| k.0 < f64::INFINITY;
         let on = roads.at.iter().zip(&known.roads).filter(|(_, k)| met(k));
         Self {
+            gait,
+            others: others.to_vec(),
             roads: on.map(|(p, _)| p.to_array().map(f64::to_bits)).collect(),
             cells: (known.cells.iter())
                 .map(|page| Some(page.as_ref()?.iter().map(met).collect()))
@@ -191,12 +197,14 @@ impl<'a> Map<'a> {
     }
 
     /// Whether an earlier search shows that there is no way. The start has
-    /// to be in what that one reached, and the goal nowhere near it.
+    /// to be in what that one reached, and the goal nowhere near it. `others`
+    /// are None where one stands so near the start that it makes a difference.
     fn closed(
         &mut self,
         roads: &Stations,
         [(start, from), (goal, to)]: [(Spot, &[usize]); 2],
         gait: &Gait,
+        others: Option<&[DVec2]>,
     ) -> Result<bool, String> {
         if !self.keeps_closed() {
             return Ok(false);
@@ -218,14 +226,19 @@ impl<'a> Map<'a> {
             Ok(cells)
         })?;
         let into = |&p: &DVec2| super::super::ground::between(side, p);
-        let closed = self.sim.closed.as_ref().expect("kept");
-        Ok(closed.parts.iter().any(|(of, part)| {
-            std::ptr::eq(*of, gait)
+        let parts = &mut self.sim.closed.as_mut().expect("kept").parts;
+        let shows = parts.iter().position(|part| {
+            std::ptr::eq(part.gait, gait)
+                && (part.others.is_empty() || others == Some(&part.others))
                 && leave.iter().all(|&p| part.road(p))
                 && out.iter().all(|&c| part.cell(c))
                 && !come.iter().chain(&ends).any(|&p| part.road(p))
                 && !ends.iter().flat_map(into).any(|c| part.cell(c))
-        }))
+        });
+        if let Some(i) = shows {
+            parts[i..].rotate_left(1);
+        }
+        Ok(shows.is_some())
     }
 
     /// Ask about the ground under someone of this gait.
@@ -272,13 +285,15 @@ impl<'a> Map<'a> {
         let on = |spot: Spot, i: usize| spot.road.map_or(&[][..], |_| &roads.on[i][..]);
         let from = on(start, 0);
         let to = on(goal, usize::from(start.road.is_some()));
-        if self.closed(&roads, [(start, from), (goal, to)], gait)? {
+        let aim = (goal.open.or(goal.road)).ok_or("a way needs an end")?;
+        let source = (start.open.or(start.road)).ok_or("a way needs a start")?;
+        let far = |p: &DVec2| (p - source).abs().max_element() >= traffic::walk::PAST;
+        let stand = others.iter().all(far).then_some(others);
+        if self.closed(&roads, [(start, from), (goal, to)], gait, stand)? {
             return Ok(Err(Lost::NoWay));
         }
         let n = roads.at.len();
         let (first, last) = (n as Id, n as Id + 1);
-        let aim = (goal.open.or(goal.road)).ok_or("a way needs an end")?;
-        let source = (start.open.or(start.road)).ok_or("a way needs a start")?;
         let side = self.sim.side;
         let mut known = Known {
             side,
@@ -288,7 +303,7 @@ impl<'a> Map<'a> {
         let mut looked = 0;
         let mut lost = Lost::NoWay;
         let keeps = self.keeps_closed();
-        let mut shut = false;
+        let mut shut = None;
         let trail = self.ask(gait, |land, sim| {
             land.pass(others, source);
             let open = gait.open.unwrap_or(f64::INFINITY);
@@ -323,10 +338,18 @@ impl<'a> Map<'a> {
             let mut past = false;
             loop {
                 let Some(Reverse((_, id, cost))) = queue.pop() else {
-                    if !keeps || past || others.is_empty() {
-                        shut = keeps;
+                    #[cfg(test)]
+                    {
+                        sim.floods += usize::from(!past);
+                    }
+                    if !keeps {
                         return Ok(None);
                     }
+                    if past || others.is_empty() {
+                        shut = Some(Part::of(&known, &roads, gait, &[]));
+                        return Ok(None);
+                    }
+                    shut = stand.map(|others| Part::of(&known, &roads, gait, others));
                     past = true;
                     land.pass(&[], source);
                     for id in known.beside(others, &roads.at) {
@@ -439,9 +462,8 @@ impl<'a> Map<'a> {
                 Ok(way)
             }
             None => {
-                if shut {
-                    let part = Part::of(&known, &roads);
-                    self.sim.closed.as_mut().expect("kept").push(gait, part);
+                if let Some(part) = shut {
+                    self.sim.closed.as_mut().expect("kept").push(part);
                 }
                 Err(lost)
             }
