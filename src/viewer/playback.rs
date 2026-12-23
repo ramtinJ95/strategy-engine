@@ -1010,6 +1010,54 @@ impl Playback {
     }
 }
 
+/// Of the processes at a site the one that says most about it: one that
+/// waits for somebody, then one at work, then one short of a good.
+pub(super) fn station_at<'a>(
+    site: &str,
+    t: &'a crate::traffic::Traffic,
+) -> Option<&'a crate::traffic::Station> {
+    let board = t.supply.as_ref()?;
+    (board
+        .production
+        .iter()
+        .filter(|job| job.process.site == site))
+    .min_by_key(|job| {
+        (
+            t.waits_for(job).is_empty(),
+            job.batch.is_none(),
+            job.missing(&board.stock).is_none(),
+        )
+    })
+}
+
+/// Everyone a process waits for, by name.
+pub(super) fn missing_hands(
+    job: &crate::traffic::Station,
+    t: &crate::traffic::Traffic,
+) -> Option<String> {
+    let names = t.waits_for(job).into_iter().map(|i| t.agents[i].who(i));
+    Some(names.collect::<Vec<_>>().join(", ")).filter(|names| !names.is_empty())
+}
+
+/// What a station is doing, in the words every text about it uses.
+pub(super) fn activity(
+    job: &crate::traffic::Station,
+    board: &crate::traffic::Supply,
+    t: &crate::traffic::Traffic,
+) -> String {
+    if let Some(names) = missing_hands(job, t) {
+        format!("waits for {names}")
+    } else if job.batch.is_some() {
+        "working".into()
+    } else if let Some(item) = job.missing(&board.stock) {
+        format!("needs {}", item.good)
+    } else if job.finished < job.process.batches {
+        "ready".into()
+    } else {
+        "done".into()
+    }
+}
+
 /// One station's batch count and what it is doing, as every panel shows it.
 pub(super) fn station_state(
     job: &crate::traffic::Station,
@@ -1017,19 +1065,11 @@ pub(super) fn station_state(
     t: &crate::traffic::Traffic,
 ) -> String {
     let process = &job.process;
-    let state = if let Some(seat) = t.waits_for(job) {
-        format!("waits for {}", t.agents[seat].who(seat))
-    } else if job.batch.is_some() {
-        "working".into()
-    } else if let Some(item) = job.missing(&board.stock) {
-        format!("needs {}", item.good)
-    } else if job.finished < process.batches {
-        "ready".into()
-    } else {
-        "done".into()
-    };
     format!(
-        "{} {}/{} · {state}",
-        process.output.good, job.finished, process.batches
+        "{} {}/{} · {}",
+        process.output.good,
+        job.finished,
+        process.batches,
+        activity(job, board, t)
     )
 }

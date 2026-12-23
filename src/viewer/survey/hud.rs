@@ -160,17 +160,23 @@ impl Survey {
             format!("{units} {} at {from} waits for a carrier", order.good)
         });
         // Not whoever is only on the way there.
-        let idle = (t.supply.iter().flat_map(|b| &b.production)).find_map(|job| {
-            let seat = t.waits_for(job).filter(|&seat| t.agents[seat].off)?;
-            let site = self.site_name(&job.process.site);
-            Some(format!("{site} waits for {}", self.carrier_name(seat)))
-        });
+        let mut missing = Vec::new();
+        for job in t.supply.iter().flat_map(|b| &b.production) {
+            for seat in t.waits_for(job) {
+                if let Some(who) = t.agents[seat].person.clone().filter(|_| t.agents[seat].off) {
+                    let site = self.site_name(&job.process.site);
+                    missing.push((format!("{site} waits for"), self.carrier_name(seat), who));
+                }
+            }
+        }
+        let held_up = t.holds_up().is_some();
         let text = match t.status {
             // The clock stopped for this, whatever else waits.
             _ if let Some(id) = t.holds_up() => {
                 format!("{} is held up · Send them elsewhere", self.carrier_name(id))
             }
-            _ if let Some(waits) = waits.or(idle) => waits,
+            _ if let Some(waits) = waits => waits,
+            _ if !missing.is_empty() => String::new(),
             TrafficStatus::Running => return,
             TrafficStatus::Shortage => t
                 .supply
@@ -207,12 +213,23 @@ impl Survey {
                 .corner_radius(6)
                 .inner_margin(10)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(color, text);
-                        if ui.button("Orders").clicked() {
-                            self.toggle(Drawer::Scenario);
-                        }
-                    });
+                    if !text.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(color, text);
+                            if ui.button("Orders").clicked() {
+                                self.toggle(Drawer::Scenario);
+                            }
+                        });
+                    }
+                    // Their card has the way back to work.
+                    for (site, name, id) in missing.into_iter().filter(|_| !held_up) {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(GOLD, site);
+                            if ui.button(name).clicked() {
+                                self.control(Control::SelectCarrier { id });
+                            }
+                        });
+                    }
                 });
         });
         self.hud.panels.push(shown.response.rect);

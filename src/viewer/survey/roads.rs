@@ -696,25 +696,24 @@ impl Survey {
                     } else if self.can_move(id) {
                         "Drag to move"
                     } else {
-                        "Working · Cannot move yet"
+                        "Cannot move yet"
                     };
                     let board = delivery.and_then(|t| t.supply.as_ref());
-                    let shortage = board
-                        .and_then(|board| {
-                            let job = board
-                                .production
-                                .iter()
-                                .find(|job| &job.process.site == id)?;
-                            job.missing(&board.stock)
+                    let doing = delivery
+                        .and_then(|t| {
+                            let job = super::super::playback::station_at(id, t)?;
+                            let mut says = super::super::playback::activity(job, board?, t);
+                            says[..1].make_ascii_uppercase();
+                            Some(says)
                         })
-                        .map_or_else(String::new, |item| format!("Needs {} · ", item.good));
+                        .map_or_else(String::new, |says| format!("{says} · "));
                     let stock: String = board
                         .into_iter()
                         .flat_map(|board| &board.stock)
                         .filter(|bin| &bin.site == id)
                         .map(|bin| format!("  ·  {} {}", bin.units, bin.good))
                         .collect();
-                    hint = Some((bounds, format!("{name}{stock}\n{shortage}{status}")));
+                    hint = Some((bounds, format!("{name}{stock}\n{doing}{status}")));
                 }
             }
             let pixel = |v: glam::DVec3| {

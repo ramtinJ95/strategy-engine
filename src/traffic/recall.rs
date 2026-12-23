@@ -332,20 +332,24 @@ impl Traffic {
         })
     }
 
-    /// Whom a process waits for, by their seat: someone the player took off
-    /// the job, or else someone on the way to it while all it needs is there.
+    /// Everyone a process waits for, by their seat. Those on the way to it
+    /// count once all it needs is there, or somebody is off the job.
     #[cfg(feature = "viewer")]
-    pub(crate) fn waits_for(&self, job: &super::Station) -> Option<usize> {
-        let crew = job.crew.filter(|_| job.finished < job.process.batches)?;
-        let missing = |off: bool| {
-            (self.agents.iter()).position(|a| a.lane == crew && a.away() && a.off == off)
+    pub(crate) fn waits_for(&self, job: &super::Station) -> Vec<usize> {
+        let (Some(crew), Some(board)) = (job.crew, &self.supply) else {
+            return Vec::new();
         };
-        let ready = || {
-            job.missing(&self.supply.as_ref()?.stock)
-                .is_none()
-                .then_some(())
-        };
-        missing(true).or_else(|| ready().and_then(|()| missing(false)))
+        let away: Vec<_> = (self.agents.iter().enumerate())
+            .filter(|(_, a)| a.lane == crew && a.away())
+            .map(|(seat, _)| seat)
+            .collect();
+        let short = job.missing(&board.stock).is_some();
+        if job.finished == job.process.batches
+            || short && !away.iter().any(|&seat| self.agents[seat].off)
+        {
+            return Vec::new();
+        }
+        away
     }
 
     /// The process someone has their work at, if they do not carry.
@@ -502,6 +506,9 @@ impl Traffic {
         }
         self.supply.as_mut().expect("custody").wake = true;
         self.status = TrafficStatus::Running;
+        if matches!(outcome, Outcome::LeavesWork) {
+            self.stop_short(id, ways);
+        }
         Ok(Duty {
             tick: self.tick,
             on,

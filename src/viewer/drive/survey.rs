@@ -302,7 +302,7 @@ fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
         assert!(!s.pins.is_empty() && s.pins.iter().all(|key| s.resident.contains(key)));
         let at = t.agents[0].position.unwrap();
         if shot == 1 {
-            assert_eq!(t.agents.len(), 6);
+            assert_eq!(t.agents.len(), 8);
             continue;
         }
         let fit = f.view.roads.unwrap().last_refit.as_ref().unwrap();
@@ -799,7 +799,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
         match shot {
             1 => {
                 home = s.requested;
-                assert_eq!((t.agents.len(), cargo.carried), (6, 2));
+                assert_eq!((t.agents.len(), cargo.carried), (8, 2));
             }
             2 => {
                 assert!(s.requested != home && s.evicted > 0);
@@ -869,7 +869,7 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
         let board = t.supply.as_ref().unwrap();
         let cargo = t.census().supply.unwrap();
         // The viewer never writes the package and never loses a carrier.
-        assert_eq!((t.agents.len(), s.revision), (6, 0));
+        assert_eq!((t.agents.len(), s.revision), (8, 0));
         let launch = *home.get_or_insert(s.requested);
         let away = glam::Vec2::from(s.requested).distance(launch.into()) > 120.;
         let bread: Vec<_> = t
@@ -1552,7 +1552,8 @@ fn live_mill_waits_for_its_miller_and_goes_on_with_them() {
                 assert!(mill.finished == 0 && mill.batch.is_some() && mill.due().is_none());
                 let who = miller.as_ref().unwrap();
                 assert!(
-                    says(&format!("Work here waits for {who}"))
+                    says(&format!("\\nWaits for {who} · Cannot move yet"))
+                        && says(&format!("Work here waits for {who}"))
                         && says(&format!("· waits for {who}"))
                 );
             }

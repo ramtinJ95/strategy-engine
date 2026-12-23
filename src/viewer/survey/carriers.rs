@@ -78,7 +78,8 @@ impl Survey {
         });
         Some(Household {
             waits_for: (jobs.filter(|(_, job)| job.process.site == id))
-                .filter_map(|(t, job)| t.agents[t.waits_for(job)?].person.clone())
+                .flat_map(|(t, job)| t.waits_for(job).into_iter().map(|i| &t.agents[i]))
+                .filter_map(|a| a.person.clone())
                 .collect(),
             lives: of(|p| &p.home),
             works: of(|p| &p.work),

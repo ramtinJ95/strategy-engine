@@ -36,7 +36,7 @@ pub(super) fn arrowhead(p: &egui::Painter, at: Pos2, way: Vec2, size: f32, color
     }
 }
 
-fn glyph(p: &egui::Painter, at: Pos2, sign: &Sign) {
+pub(super) fn glyph(p: &egui::Painter, at: Pos2, sign: &Sign) {
     let line = Stroke::new(2., INK);
     p.circle_filled(at, 6.5, GOLD);
     if matches!(sign, Sign::Waits(_)) {

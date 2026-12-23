@@ -10,12 +10,17 @@
 {"op":"settle"}
 {"op":"control","control":"select","id":"plot2"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":300}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
+{"op":"advance","frames":30}
 {"op":"control","control":"speed","rate":0}
+{"op":"pointer","at":[138,470],"action":"hover"}
 {"op":"advance","frames":1}
 {"op":"capture"}
-{"op":"control","control":"duty","carrier":"plot5.1","on":true}
+{"op":"click","label":"Flour maker plot5.1"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Back to work"}
 {"op":"settle"}
+{"op":"control","control":"select","id":"plot2"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
 {"op":"advance","frames":1}

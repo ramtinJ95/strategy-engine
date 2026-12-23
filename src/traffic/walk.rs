@@ -243,7 +243,7 @@ impl Walk {
     }
 
     /// Where they set out from the next time.
-    fn here(&self) -> &End {
+    pub(super) fn here(&self) -> &End {
         match self.phase {
             Phase::Stands => &self.goal,
             _ => &self.from,
@@ -765,18 +765,32 @@ impl Traffic {
         Ok(())
     }
 
+    /// Someone taken off the job on the way to it stays by the road where
+    /// they are, or by the house they have not left yet. Where there is no
+    /// room to stand they walk on, and are at their work without doing it.
+    pub(super) fn stop_short(&mut self, id: usize, ways: &mut impl Ways) {
+        let walk = self.agents[id].walk.as_deref().filter(|w| w.to.is_none());
+        let to = match walk.map(|w| (w.position, w.here())) {
+            Some((Some(p), _)) => Place::Road([p.x, p.z]),
+            Some((None, End::Door(house))) => Place::Site(house.clone()),
+            _ => return,
+        };
+        let _no_room = self.send(id, to, ways);
+    }
+
     /// Back home, to the crew. Whether they are out and have to walk.
     pub(super) fn call_home(&mut self, id: usize, ways: &mut impl Ways) -> Result<bool, String> {
         let a = &mut self.agents[id];
         let Some(walk) = &a.walk else {
             return Ok(false);
         };
-        if walk.position.is_none() {
+        let home = End::Door(self.lanes[a.lane].flow.from.clone());
+        // Not out of the door yet. It may be the one of their own house.
+        if walk.position.is_none() && *walk.here() == home {
             a.walk = None;
             self.settle_roads();
             return Ok(false);
         }
-        let home = End::Door(self.lanes[a.lane].flow.from.clone());
         if *walk.last_goal() != home {
             self.head_for(id, None, home, ways)?;
         }

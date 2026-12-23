@@ -2613,12 +2613,25 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     let person = s.cache.person(&id).unwrap();
     assert_eq!(person.work.as_deref(), Some("plot2"));
     assert_ne!(person.home, person.work);
-    assert!(s.cache.traffic().unwrap().agents[seat].walk.is_some());
+    let duty = |on| json!({"op":"duty","resident":id,"on":on});
+    // Until they set out they are at home, however often they are called.
+    let at_home = crate::people::At::Site(person.home.clone().unwrap());
+    assert_eq!(person.at, at_home);
+    run(&mut s, duty(false));
+    run(&mut s, duty(true));
+    assert_eq!(s.cache.person(&id).unwrap().at, at_home);
+    // Taken off half way they stay out there, in sight.
+    step_until(&mut s, |t| t.agents[seat].at().is_some());
+    run(&mut s, json!({"op":"step","ticks":120}));
+    run(&mut s, duty(false));
+    step_until(&mut s, |t| stands(t, seat));
+    let at = s.cache.person(&id).unwrap().at;
+    assert!(matches!(at, crate::people::At::Ground(_)), "{at:?}");
+    run(&mut s, duty(true));
     step_until(&mut s, |t| {
         t.supply.as_ref().unwrap().production[0].batch.is_some()
     });
     assert!(s.cache.traffic().unwrap().agents[seat].walk.is_none());
-    let duty = |on| json!({"op":"duty","resident":id,"on":on});
     run(&mut s, duty(false));
     run(&mut s, json!({"op":"step","ticks":1}));
     let stopped = mill(&mut s);

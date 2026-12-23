@@ -1098,6 +1098,13 @@ impl Traffic {
     /// The building someone is in while nobody sees them on a road.
     pub(crate) fn inside(&self, id: usize) -> Result<&str, String> {
         let r = self.resident(id)?;
+        // Someone about to walk alone may still be in their own house.
+        if let Some(walk) = self.agents[id].walk.as_deref()
+            && walk.phase != walk::Phase::Pending
+            && let crate::motion::End::Door(house) = walk.here()
+        {
+            return Ok(house);
+        }
         Ok(match r.agent.state {
             State::Arrived => r.to,
             _ => r.from,

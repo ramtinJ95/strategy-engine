@@ -32,8 +32,7 @@ fn unattended(workers: &u16) -> bool {
 }
 
 /// A batch whose inputs are used up and whose output is not there yet.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Batch {
     Runs {
         due: u64,
@@ -53,13 +52,30 @@ impl Batch {
     }
 }
 
+/// A batch as replies show it: always when it is due, and what is left of it
+/// while it waits.
+fn clock<S: serde::Serializer>(batch: &Option<Batch>, out: S) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Clock {
+        due: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ticks_left: Option<u64>,
+    }
+    let ticks_left = batch.and_then(|batch| match batch {
+        Batch::Runs { .. } => None,
+        Batch::Waits { ticks_left } => Some(ticks_left),
+    });
+    let due = batch.and_then(Batch::due);
+    Clock { due, ticks_left }.serialize(out)
+}
+
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub struct Station {
     #[serde(flatten)]
     pub process: Process,
     pub finished: u32,
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "clock")]
     pub batch: Option<Batch>,
     /// The lane of the people it takes.
     #[serde(skip)]
