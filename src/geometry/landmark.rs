@@ -1,6 +1,10 @@
 //! Roof assemblies live in the parent roof section: the same parts are
 //! visible, selectable, solid and shadow-casting. No separate icon pass.
-use super::{Model, Paint, STONE, TIMBER, Vec3, house::RoofFrame, painted};
+use super::{
+    Model, Paint, STONE, TIMBER, Vec3,
+    house::{RoofFrame, STACKS, on_side},
+    painted,
+};
 use crate::Landmark;
 
 const UP: Vec3 = Vec3::Y;
@@ -24,21 +28,35 @@ impl RoofFrame {
 
 impl Model {
     // Stagger the ovens on both door axes so the two stacks read
-    // from all four sides. The feet sit inside even the 4 m plan.
-    pub(super) fn oven_stacks(&mut self, roof: &RoofFrame, front: Vec3) {
+    // from all four sides. The feet sit inside even the 4 m plan. Each
+    // stands on the roof face under it and starts where its lowest corner
+    // meets the tiles, so that nothing hangs into the room.
+    pub(super) fn oven_stacks(
+        &mut self,
+        roof: &RoofFrame,
+        kit: &crate::kit::BuildingKit,
+        front: Vec3,
+    ) {
         let along = UP.cross(front);
         let brick = painted("stone", [147, 106, 79]);
         let fireclay = painted("stone", [174, 107, 72]);
         let coping = painted("stone", [184, 162, 133]);
         let soot = painted("plain", [45, 37, 33]);
         for sign in [-1., 1.] {
-            let foot = roof.eaves + (along * 0.9 - front * 0.62) * sign;
+            let start = self.pieces.len();
+            let at = (along * 0.9 - front * 0.62) * sign;
+            let foot = roof.eaves + at;
+            let corners = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)];
+            let low = (corners.iter())
+                .map(|&(x, z)| roof.face_at(kit, at + Vec3::new(x, 0., z) * 0.58).0)
+                .fold(roof.rise, f32::min)
+                - 0.12;
             let h = roof.rise + 1.0 + sign * 0.17;
             let mut course = |y, w, height, paint| {
                 self.block(foot + UP * y, Vec3::new(w, height, w), paint);
             };
-            course(h * 0.5, 0.91, h, brick);
-            course(roof.rise * 0.5, 1.16, roof.rise, brick);
+            course((low + h) * 0.5, 0.91, h - low, brick);
+            course((low + roof.rise) * 0.5, 1.16, roof.rise - low, brick);
             course(roof.rise + 0.02, 1.05, 0.2, coping);
             course(h - 0.21, 1.01, 0.17, fireclay);
             course(h, 1.15, 0.23, coping);
@@ -48,6 +66,7 @@ impl Model {
                 self.block(root + UP * 0.68, Vec3::new(0.48, 0.14, 0.48), fireclay);
                 self.block(root + UP * 0.75, Vec3::new(0.31, 0.03, 0.31), soot);
             }
+            self.mark(on_side(STACKS, front, roof.face_at(kit, at).1), start);
         }
     }
 

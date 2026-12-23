@@ -6,22 +6,22 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 /// Parts of one piece at most: one bit each.
-const MAX_PARTS: usize = u32::BITS as usize;
+const MAX_PARTS: usize = u64::BITS as usize;
 
 /// One part's place in the support graph, by the bits of its parents.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Link {
     /// Founded in the ground, whatever else it touches.
     pub root: bool,
-    pub on: u32,
+    pub on: u64,
     /// How many of those must stand.
     pub needs: u32,
 }
 
 /// The parts that stand once those in `gone` are lost: grown from the
 /// ground up, so parts that only hold up each other do not stand.
-pub(crate) fn standing(links: &[Link], gone: u32) -> u32 {
-    let mut up = 0u32;
+pub(crate) fn standing(links: &[Link], gone: u64) -> u64 {
+    let mut up = 0u64;
     loop {
         let next = (links.iter().enumerate())
             .filter(|(i, link)| {
@@ -80,13 +80,19 @@ impl Parts {
         self.0[name].on.is_empty()
     }
 
+    /// The parts it rests on.
+    #[cfg(test)]
+    pub(crate) fn on(&self, name: &str) -> &[String] {
+        &self.0[name].on
+    }
+
     /// What a player calls a part, and the end it is at.
     #[cfg(feature = "viewer")]
     pub(crate) fn called(&self, name: &str) -> Option<(&str, Option<End>)> {
         self.0.get(name).map(|part| (part.name.as_str(), part.end))
     }
 
-    fn bit(&self, name: &str) -> Option<u32> {
+    fn bit(&self, name: &str) -> Option<u64> {
         let i = self.0.keys().position(|n| n == name)?;
         Some(1 << i)
     }

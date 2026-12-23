@@ -309,7 +309,7 @@ impl Model {
     /// Drop every part of this piece that `site` no longer holds up.
     pub(super) fn wreck(&mut self, site: &Site, lot: &Lot) {
         let whole = std::mem::take(self);
-        let mut fallen = Vec::new();
+        let mut fallen: Vec<(Part, &str, Vec<(Shape, Paint)>, &Rubble)> = Vec::new();
         for section in &whole.sections {
             let start = self.pieces.len();
             let mut next = section.range.start;
@@ -326,7 +326,11 @@ impl Model {
                 } else {
                     let rubble = &lot.rubble[lot.parts.falls(span.name)];
                     let pieces = &whole.pieces[span.range.clone()];
-                    fallen.push((section.part, span.name, pieces, rubble));
+                    // A part drawn in several runs falls as one.
+                    match fallen.iter_mut().find(|f| f.1 == span.name) {
+                        Some(part) => part.2.extend_from_slice(pieces),
+                        None => fallen.push((section.part, span.name, pieces.to_vec(), rubble)),
+                    }
                 }
             }
             self.keep(&whole, next..section.range.end);
@@ -339,7 +343,7 @@ impl Model {
         }
         // Chunks lie clear of whatever still stands on the ground, and
         // against the torn ends.
-        let still = self.ground_blocks(|p| (lot.ground)(p.as_vec2()));
+        let still = self.standing_blocks(|p| (lot.ground)(p.as_vec2()));
         for (part, name, pieces, rubble) in &fallen {
             if rubble.ragged > 0. && lot.parts.founded(name) {
                 let mut dice = Dice::new(name, site.center);
@@ -350,7 +354,7 @@ impl Model {
         for (_, name, pieces, rubble) in fallen {
             let mut dice = Dice::new(name, site.center);
             self.section(Part::Rubble, |m| {
-                m.drop_part(lot, rubble, pieces, &still, &mut heap, &mut dice);
+                m.drop_part(lot, rubble, &pieces, &still, &mut heap, &mut dice);
             });
         }
     }
@@ -441,7 +445,7 @@ impl Model {
         lot: &Lot,
         rubble: &Rubble,
         pieces: &[(Shape, Paint)],
-        still: &[Bounds],
+        still: &[(Bounds, f32)],
         heap: &mut Heap,
         dice: &mut Dice,
     ) {
@@ -451,15 +455,25 @@ impl Model {
         }
         let (axis, half) = (lot.axis, lot.half);
         let [from, to] = lot.fall(pieces);
-        let taken =
-            |p: Vec2, by: f64| (still.iter()).any(|b| b.expanded(by).contains(p.as_dvec2()));
+        // Nothing falls through a wall that stands higher than it did.
+        let ([lo, hi], base) = {
+            let [lo, hi] = Self::extent(pieces.iter().map(|p| p.0));
+            ([lo.xz(), hi.xz()], lo.y as f32)
+        };
+        let high = still.iter().filter(|(_, top)| *top > base + 0.5);
+        let walls: Vec<&Bounds> = high.map(|(b, _)| b).filter(|_| lot.local).collect();
+        let taken = |p: Vec2| {
+            let p = p.as_dvec2();
+            let from = p.clamp(lo, hi);
+            still.iter().any(|(b, _)| b.contains(p)) || walls.iter().any(|b| b.cuts(from, p))
+        };
         let clear = |p: Vec2| match rubble.way {
             0. => f32::INFINITY,
             way => lot.aside(p) - way * 0.5,
         };
         let volume = fallen.volume * rubble.bulk;
         let [covered, left] = heap.pour(volume, rubble.height, |p| {
-            if taken(p, 0.) {
+            if taken(p) {
                 return 0.;
             }
             let edge = (p - from + VERGE).min(to + VERGE - p).min_element();
@@ -477,7 +491,7 @@ impl Model {
                 .map(|&(x, z)| heap.at(at + Vec2::new(x, z) * step * 0.5))
                 .fold(heap.at(at), f32::min)
                 - 0.08;
-            if low > 0.2 && !taken(at, 0.) {
+            if low > 0.2 && !taken(at) {
                 let foot = ground(at) - 0.1;
                 let size = Vec3::new(step, low + 0.1, step);
                 let mid = Vec3::new(at.x, foot + size.y * 0.5, at.y);
@@ -518,10 +532,9 @@ impl Model {
                 ];
                 let reach: Vec3 = axes.iter().map(|a| a.abs()).sum();
                 let plan = reach.xz();
-                if (still.iter()).any(|b| {
-                    b.expanded(f64::from(plan.min_element()) * 0.6)
-                        .contains(at.as_dvec2())
-                }) {
+                let by = f64::from(plan.min_element()) * 0.6;
+                let near = |b: &Bounds| b.expanded(by).contains(at.as_dvec2());
+                if still.iter().any(|(b, _)| near(b)) || taken(at) {
                     continue;
                 }
                 let past = lot.aside(at) - plan[axis];
@@ -548,6 +561,12 @@ impl Model {
 
     /// The plan of every piece that a body walking on the `ground` meets.
     fn ground_blocks(&self, ground: impl Fn(DVec2) -> f32) -> Vec<Bounds> {
+        let blocks = self.standing_blocks(ground).into_iter();
+        blocks.map(|(plan, _)| plan).collect()
+    }
+
+    /// The same, each with the height it reaches.
+    fn standing_blocks(&self, ground: impl Fn(DVec2) -> f32) -> Vec<(Bounds, f32)> {
         let head = BODY_CLEARANCE + crate::traffic::BODY.y;
         (self.pieces.iter())
             .map(|&(shape, _)| Self::extent(std::iter::once(shape)))
@@ -555,7 +574,7 @@ impl Model {
                 let y = f64::from(ground((lo.xz() + hi.xz()) * 0.5));
                 hi.y > y + BODY_CLEARANCE && lo.y < y + head
             })
-            .map(crate::routes::projection)
+            .map(|ends| (crate::routes::projection(ends), ends[1].y as f32))
             .collect()
     }
 }
@@ -583,7 +602,7 @@ impl Site {
     }
 
     /// This site as it stood before anything of it broke.
-    fn mended(&self) -> Self {
+    pub(crate) fn mended(&self) -> Self {
         let mut whole = self.clone();
         whole.broken.clear();
         whole
@@ -794,4 +813,150 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
             assert!(bars(&hit) <= bars(&site), "{name}: {part} bars the door");
         }
     }
+}
+
+/// Which of a piece's seven points along its length touch each other piece,
+/// or have the other piece's points touch it.
+#[cfg(test)]
+fn touches(pieces: &[(Shape, Paint)]) -> Vec<Vec<(usize, u32)>> {
+    // Tiles lie on a bed this deep over the walls.
+    const REACH: f32 = 0.1;
+    const ALL: u32 = (1 << 7) - 1;
+    let points = |shape: &Shape| match *shape {
+        Shape::Block { center, axes } => {
+            let long = axes
+                .into_iter()
+                .max_by(|a, b| a.length().total_cmp(&b.length()));
+            [-3., -2., -1., 0., 1., 2., 3.].map(|t| center + long.unwrap() * (t / 3.))
+        }
+        Shape::Triangle([a, b, c]) => [
+            a,
+            b,
+            c,
+            (a + b) * 0.5,
+            (b + c) * 0.5,
+            (c + a) * 0.5,
+            (a + b + c) / 3.,
+        ],
+    };
+    // How far a point is from a piece, in each of the piece's own axes.
+    let near = |shape: &Shape, slack: f32, p: Vec3| match *shape {
+        Shape::Block { center, axes } => axes.iter().all(|axis| {
+            let half = axis.length();
+            half == 0. || (p - center).dot(*axis / half).abs() <= half + slack
+        }),
+        Shape::Triangle([a, b, c]) => {
+            let n = (b - a).cross(c - a).normalize_or_zero();
+            let inside = [(a, b), (b, c), (c, a)]
+                .into_iter()
+                .all(|(from, to)| n.cross((to - from).normalize_or_zero()).dot(p - from) >= -slack);
+            inside && (p - a).dot(n).abs() <= slack
+        }
+    };
+    // Half the thickness of a piece: its skin is that far from its points.
+    let thick = |shape: &Shape| match shape {
+        Shape::Block { axes, .. } => {
+            let mut sides = axes.map(Vec3::length);
+            sides.sort_by(f32::total_cmp);
+            sides[1]
+        }
+        Shape::Triangle(_) => 0.,
+    };
+    let ends: Vec<_> = (pieces.iter())
+        .map(|(s, _)| Model::extent(std::iter::once(*s)).map(|p| p.as_vec3()))
+        .collect();
+    (pieces.iter().enumerate())
+        .map(|(i, (a, _))| {
+            let mine = points(a);
+            let others = pieces.iter().enumerate().filter(|(j, _)| {
+                let ([lo, hi], [low, high]) = (ends[i], ends[*j]);
+                i != *j && (lo - REACH).cmple(high).all() && (hi + REACH).cmpge(low).all()
+            });
+            let met = others.map(|(j, (b, _))| {
+                let slack = REACH + thick(a);
+                let at = (mine.iter().enumerate())
+                    .filter(|(_, p)| near(b, slack, **p))
+                    .fold(0, |mask, (k, _)| mask | 1 << k);
+                // A small piece resting on a big one touches it all over.
+                let theirs = points(b).iter().any(|p| near(a, REACH + thick(b), *p));
+                (j, if at == 0 && theirs { ALL } else { at })
+            });
+            met.filter(|(_, at)| *at != 0).collect()
+        })
+        .collect()
+}
+
+#[cfg(feature = "viewer")]
+#[test]
+fn nothing_of_a_building_hangs_in_the_air_once_a_part_broke() {
+    let kit = crate::kit::kit().unwrap();
+    let bodies = (crate::Archetype::ALL.into_iter())
+        .flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
+    let mut hanging = std::collections::BTreeSet::new();
+    for (variant, site) in bodies {
+        let whole = Model::build("", &site, 0., 0.);
+        let met = touches(&whole.pieces);
+        // The other way round: which pieces touch each one.
+        let mut meets = vec![Vec::new(); met.len()];
+        for (i, others) in met.iter().enumerate() {
+            others.iter().for_each(|(j, _)| meets[*j].push(i));
+        }
+        let founded: Vec<bool> = (whole.pieces.iter())
+            .map(|(s, _)| Model::extent(std::iter::once(*s))[0].y < 0.3)
+            .collect();
+        let named = |i: usize| (whole.spans.iter()).find(|s| s.range.contains(&i));
+        // Each run of a part lies on something its kit says it rests on.
+        for run in &whole.spans {
+            let on = kit.parts.on(run.name);
+            let on = |i: usize| named(i).is_some_and(|s| on.iter().any(|p| p == s.name));
+            let below = (0..met.len()).any(on);
+            let mut touched = run.range.clone().flat_map(|i| &met[i]);
+            if below && !touched.any(|(j, _)| on(*j)) {
+                let [lo, hi] = Model::extent(whole.pieces[run.range.clone()].iter().map(|p| p.0));
+                let (role, variant) = (site.role(), &variant.name);
+                hanging.insert(format!("{role:?} {variant}: {} {lo:.1}..{hi:.1}", run.name));
+            }
+        }
+        // What stands and is held up from the ground, through pieces that
+        // each still touch at least half of what they did.
+        let held = |broken: &[String]| {
+            let stands = |i| named(i).is_none_or(|s| kit.parts.stands(s.name, broken));
+            let up: Vec<bool> = (0..met.len()).map(stands).collect();
+            let touch = |i: usize, of: &dyn Fn(usize) -> bool| {
+                let by = met[i].iter().filter(|(j, _)| of(*j));
+                by.fold(0, |mask, (_, at)| mask | at).count_ones()
+            };
+            let mut held: Vec<bool> = (0..met.len()).map(|i| up[i] && founded[i]).collect();
+            let mut next: Vec<usize> = (0..met.len()).filter(|&i| held[i]).collect();
+            while let Some(i) = next.pop() {
+                for &j in &meets[i] {
+                    if up[j] && !held[j] {
+                        held[j] = true;
+                        next.push(j);
+                    }
+                }
+            }
+            let ends = |i: usize| touch(i, &|j| held[j]) * 2 >= touch(i, &|_| true);
+            let holds: Vec<bool> = (0..met.len())
+                .map(|i| !up[i] || founded[i] || held[i] && ends(i))
+                .collect();
+            holds
+        };
+        let before = held(&[]);
+        for part in site.standing_parts() {
+            let after = held(&[part.to_owned()]);
+            for i in 0..met.len() {
+                if before[i] && !after[i] {
+                    let of = named(i).map_or("unnamed", |s| s.name);
+                    let [lo, hi] = Model::extent(std::iter::once(whole.pieces[i].0));
+                    hanging.insert(format!(
+                        "{:?} {} without {part}: {of} {lo:.1}..{hi:.1}",
+                        site.role(),
+                        variant.name
+                    ));
+                }
+            }
+        }
+    }
+    assert!(hanging.is_empty(), "{hanging:#?}");
 }
