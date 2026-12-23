@@ -48,7 +48,11 @@ enum Job {
         i64,
         SyncSender<Result<Arc<Tile>, String>>,
     ),
-    Tower(String, i64, SyncSender<Result<(DVec2, DVec2), String>>),
+    Tower(
+        String,
+        i64,
+        SyncSender<Result<Option<(DVec2, DVec2)>, String>>,
+    ),
 }
 
 /// The sight thread's way to the storage owner. It has one request out at a
@@ -71,8 +75,8 @@ impl Stands {
         self.get(|tx| Job::Tile(key, layout.clone(), revision, tx))
     }
 
-    /// Where a wall's tower stands, and its plan.
-    pub fn tower(&self, id: &str, revision: i64) -> Result<(DVec2, DVec2), String> {
+    /// Where a wall's tower stands, and its plan. None if it does not.
+    pub fn tower(&self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String> {
         self.get(|tx| Job::Tower(id.into(), revision, tx))
     }
 }
@@ -291,7 +295,7 @@ impl Worker {
 
     /// Where a tower stands. Waits for the storage owner.
     #[cfg(feature = "viewer")]
-    pub fn tower(&self, id: &str, revision: i64) -> Result<(DVec2, DVec2), String> {
+    pub fn tower(&self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String> {
         Stands(self.jobs.clone()).tower(id, revision)
     }
 

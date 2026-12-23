@@ -384,22 +384,21 @@ impl Simulation {
         Ok(page)
     }
 
-    /// Where a wall's tower stands, and its plan.
+    /// Where a wall's tower stands, and its plan. None if it does not.
     pub(super) fn tower(
         &mut self,
         store: &Store,
         id: &str,
         revision: i64,
-    ) -> std::result::Result<(DVec2, DVec2), String> {
-        let missing = || format!("no tower here is {id}");
+    ) -> std::result::Result<Option<(DVec2, DVec2)>, String> {
         let owner = store.site_owner(id).map_err(|e| e.to_string())?;
-        let key = owner.ok_or_else(missing)?;
+        let Some(key) = owner else { return Ok(None) };
         let page = self.page(store, key, revision);
         let page = page.map_err(|e| e.to_string())?;
         let site = page.sites.iter().find(|(name, _)| name == id);
         let tower = site
             .filter(|(_, s)| (s.barrier.as_ref()).is_some_and(|b| b.piece == crate::Piece::Tower));
-        tower.map(|(_, s)| (s.center, s.size)).ok_or_else(missing)
+        Ok(tower.map(|(_, s)| (s.center, s.size)))
     }
 
     /// Whether the site `id` carries a wheel built to run on a race that

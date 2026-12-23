@@ -662,13 +662,18 @@ impl Stands {
     /// Whether `eye` sees a body whose feet are at `at`, or a point if `at`
     /// has a height.
     pub fn sees(&self, eye: &Eye, at: DVec2, height: Option<f64>, air: &Seeing) -> Sighting {
+        let distance = eye.toward(at).xz().distance(at);
+        let blind = |look| Sighting {
+            look,
+            behind: None,
+            distance,
+        };
+        // Only the ground within reach is held.
+        if distance > tune::REACH {
+            return blind(Look::Far);
+        }
         let Some(y) = height.or_else(|| Some(self.floor(at)? + tune::BODY)) else {
-            let distance = eye.at.xz().distance(at);
-            return Sighting {
-                look: Look::Unknown,
-                behind: None,
-                distance,
-            };
+            return blind(Look::Unknown);
         };
         let lamps = self.lamps(at, 0., air);
         let (look, met, distance) = self.look(eye, DVec3::new(at.x, y, at.y), air, &lamps);

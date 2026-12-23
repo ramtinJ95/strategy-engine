@@ -2276,11 +2276,12 @@ fn look(s: &mut Stream, from: [f64; 2], to: [f64; 2]) -> (Look, Option<String>) 
     let anyone = Viewer::Tower("watch".into());
     let mut question = (s.cache)
         .sight_question(&anyone, Some((to.into(), None)))
+        .unwrap()
         .unwrap();
     question.viewer = Viewer::Person("plot1.1".parse().unwrap());
     question.feet = Some(from.into());
     let answer = s.cache.ask_sight(question).unwrap().recv().unwrap();
-    let point = answer.unwrap().point.unwrap();
+    let point = answer.unwrap().unwrap().point.unwrap();
     (point.look, point.behind.map(|b| b.id))
 }
 
@@ -2288,34 +2289,36 @@ fn look(s: &mut Stream, from: [f64; 2], to: [f64; 2]) -> (Look, Option<String>) 
 fn a_palisade_hides_the_ground_behind_it_until_it_is_breached() {
     let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
-    let mut run = |s: &mut Stream, line| s.execute(serde_json::from_value(line).unwrap()).unwrap();
+    let run = |s: &mut Stream, line| {
+        s.execute(serde_json::from_value(line).unwrap()).unwrap();
+    };
     let hidden = (Look::Hidden, Some("watch2-b3".to_string()));
-    // Across the seam at x = 128, and past the slits between the stakes.
+    // Along the seam at z = 0, and past the slits between the stakes.
     for z in [-0.5, 0., 0.5] {
-        assert_eq!(look(&mut s, [112., 0.], [130.5, z]), hidden);
+        assert_eq!(look(&mut s, [112., 0.], [125., z]), hidden);
     }
     run(
         &mut s,
         json!({"op":"break","id":"watch2-b3","part":"stakes"}),
     );
-    assert_eq!(look(&mut s, [112., 0.], [130.5, 0.]).0, Look::Seen);
+    assert_eq!(look(&mut s, [112., 0.], [125., 0.]).0, Look::Seen);
     run(&mut s, json!({"op":"undo_layout"}));
-    assert_eq!(look(&mut s, [112., 0.], [130.5, 0.]), hidden);
+    assert_eq!(look(&mut s, [112., 0.], [125., 0.]), hidden);
 }
 
 #[test]
-fn a_street_is_seen_at_night_by_its_lamps() {
+fn a_bridge_is_seen_at_night_by_its_lamps() {
     let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
     let mut at = |minute, lamps| {
         for line in [
             json!({"op":"set_time","minute":minute}),
-            json!({"op":"hold","quantity":"rain","value":0}),
+            json!({"op":"hold","quantity":"cloud","value":60}),
             json!({"op":"hold","quantity":"lamps","value":lamps}),
         ] {
             s.execute(serde_json::from_value(line).unwrap()).unwrap();
         }
-        look(&mut s, [136., -8.], [136., 14.]).0
+        look(&mut s, [136., -12.], [133., -48.]).0
     };
     let noon = at(720, json!(0));
     assert_eq!(noon, Look::Seen);

@@ -23,7 +23,7 @@ const OUTLINED: u32 = 60;
 struct Watch {
     viewer: Viewer,
     shown: Option<Answer>,
-    asked: Option<Receiver<Result<Answer, String>>>,
+    asked: Option<Receiver<Result<Option<Answer>, String>>>,
     /// Views taken since the overlay came on.
     drawn: u32,
 }
@@ -139,9 +139,11 @@ impl Survey {
             return Ok(());
         };
         let question = self.live.cache.sight_question(&viewer, None)?;
-        if let Viewer::Tower(id) = &viewer {
-            self.live.cache.check_tower(id)?;
-        }
+        let here = match &viewer {
+            Viewer::Person(_) => true,
+            Viewer::Tower(id) => self.live.cache.has_tower(id)?,
+        };
+        let question = question.filter(|_| here).ok_or_else(|| viewer.missing())?;
         self.sight.0 = Some(Watch {
             viewer,
             shown: None,
@@ -168,7 +170,8 @@ impl Survey {
     }
 
     /// Take the view that is done, waiting for it until `end` if given, and
-    /// ask for the next if anything changed. Whether one is on its way.
+    /// ask for the next if anything changed. Whether one is on its way. The
+    /// view ends with whoever looked; the edit that took them has the notice.
     pub(super) fn poll_sight(&mut self, end: Option<Instant>) -> bool {
         let Some(watch) = &mut self.sight.0 else {
             return false;
@@ -179,12 +182,15 @@ impl Survey {
             });
             match rx.recv_timeout(wait) {
                 Err(RecvTimeoutError::Timeout) => return true,
-                Ok(Ok(answer)) => {
+                Ok(Ok(None)) => {
+                    self.sight.0 = None;
+                    return false;
+                }
+                Ok(Ok(Some(answer))) => {
                     watch.asked = None;
                     watch.drawn += 1;
                     watch.shown = Some(answer);
                 }
-                // The tower fell to an edit, or its land is gone.
                 Ok(Err(error)) => {
                     self.live.error = Some(error);
                     self.sight.0 = None;
@@ -202,6 +208,10 @@ impl Survey {
             return true;
         }
         let asked = self.live.cache.sight_question(&watch.viewer, None);
+        let Some(asked) = asked.transpose() else {
+            self.sight.0 = None;
+            return false;
+        };
         let asked = asked.and_then(|now| {
             let shown = watch.shown.as_ref();
             if shown.is_some_and(|a| a.question.covers(&now)) {
@@ -211,7 +221,6 @@ impl Survey {
         });
         match asked {
             Ok(asked) => watch.asked = asked,
-            // Whoever looked is gone.
             Err(error) => {
                 self.live.error = Some(error);
                 self.sight.0 = None;
@@ -229,9 +238,11 @@ impl Survey {
         };
         let now = self.live.cache.sight_question(&watch.viewer, None);
         let shown = watch.shown.as_ref().map(|a| &a.question);
-        shown.zip(now.ok()).is_some_and(|(a, now): (&Question, _)| {
-            a.stands(&now) && (self.playback.playing() || a.covers(&now))
-        })
+        shown
+            .zip(now.ok().flatten())
+            .is_some_and(|(a, now): (&Question, _)| {
+                a.stands(&now) && (self.playback.playing() || a.covers(&now))
+            })
     }
 
     pub(super) fn paint_sight(&self, p: &egui::Painter, rect: Rect, camera: Camera) {
@@ -272,17 +283,20 @@ impl Survey {
     }
 }
 
-/// Seen ground stays as it is, inside a line. Hidden ground lies in shade,
-/// and what is only too dark to make out is blue. Ground too far away lies in
-/// a thinner shade past the last line.
+/// Only seen ground keeps its look, inside a line. The shades are plain black,
+/// which can never lighten what they lie on: deep over hidden ground, thinner
+/// over ground too far away. What is only too dark to make out is blue.
 const SEEN: Color32 = Color32::from_rgb(255, 232, 120);
-const HIDDEN: Color32 = Color32::from_rgba_premultiplied(10, 10, 16, 150);
+const HIDDEN: Color32 = Color32::from_black_alpha(150);
 const DARK: Color32 = Color32::from_rgba_premultiplied(18, 44, 110, 130);
-const FAR: Color32 = Color32::from_rgba_premultiplied(40, 42, 46, 90);
+const FAR: Color32 = Color32::from_black_alpha(105);
 const REACH: Color32 = Color32::from_rgb(150, 156, 160);
 const BLOCKER: Color32 = Color32::from_rgb(232, 122, 60);
 
-/// Every cell that is not seen, coloured by why.
+/// Further than any picture of the valley reaches, in metres.
+const PAST: f32 = 1e4;
+
+/// Everything on the picture that is not seen, coloured by why.
 fn ground(view: &View, rect: Rect, on: impl Fn(Vec3) -> Pos2) -> egui::Mesh {
     let rows = view.looks.len() / view.across;
     let row = view.across + 1;
@@ -290,15 +304,7 @@ fn ground(view: &View, rect: Rect, on: impl Fn(Vec3) -> Pos2) -> egui::Mesh {
         .map(|i| on(view.corner([i % row, i / row])))
         .collect();
     let mut mesh = egui::Mesh::default();
-    for (i, look) in view.looks.iter().enumerate() {
-        let color = match look {
-            Look::Seen | Look::Unknown => continue,
-            Look::Hidden => HIDDEN,
-            Look::Dark => DARK,
-            Look::Far => FAR,
-        };
-        let a = i / view.across * row + i % view.across;
-        let corners = [a, a + 1, a + row, a + row + 1].map(|i| spots[i]);
+    let mut shade = |corners: [Pos2; 4], color| {
         if rect.intersects(Rect::from_points(&corners)) {
             let first = mesh.vertices.len() as u32;
             for at in corners {
@@ -307,6 +313,41 @@ fn ground(view: &View, rect: Rect, on: impl Fn(Vec3) -> Pos2) -> egui::Mesh {
             mesh.add_triangle(first, first + 1, first + 3);
             mesh.add_triangle(first, first + 3, first + 2);
         }
+    };
+    for (i, look) in view.looks.iter().enumerate() {
+        let color = match look {
+            Look::Seen => continue,
+            Look::Hidden => HIDDEN,
+            Look::Dark => DARK,
+            Look::Far | Look::Unknown => FAR,
+        };
+        let a = i / view.across * row + i % view.across;
+        shade([a, a + 1, a + row, a + row + 1].map(|i| spots[i]), color);
+    }
+    // What lies past the cells is too far as well: draw their rim out over
+    // the rest of the picture.
+    let out = [Vec3::X, Vec3::Z].map(|axis| on(axis * PAST) - on(Vec3::ZERO));
+    let (last, below) = (view.across, rows * row);
+    let sides = [
+        (0, 1, last, -out[1]),
+        (below, 1, last, out[1]),
+        (0, row, rows, -out[0]),
+        (last, row, rows, out[0]),
+    ];
+    for (from, step, count, out) in sides {
+        for i in 0..count {
+            let [a, b] = [i, i + 1].map(|i| spots[from + i * step]);
+            shade([a, b, a + out, b + out], FAR);
+        }
+    }
+    for (corner, x, z) in [
+        (0, -out[0], -out[1]),
+        (last, out[0], -out[1]),
+        (below, -out[0], out[1]),
+        (below + last, out[0], out[1]),
+    ] {
+        let at = spots[corner];
+        shade([at, at + x, at + z, at + x + z], FAR);
     }
     mesh
 }

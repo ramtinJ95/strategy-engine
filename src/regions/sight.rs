@@ -27,6 +27,15 @@ pub enum Viewer {
     Tower(String),
 }
 
+impl Viewer {
+    pub fn missing(&self) -> String {
+        match self {
+            Self::Person(id) => format!("nobody here is {id}"),
+            Self::Tower(id) => format!("no tower here is {id}"),
+        }
+    }
+}
+
 /// How far out of a door someone leans to look.
 const LEAN: f64 = 0.3;
 
@@ -77,7 +86,8 @@ pub(crate) struct Answer {
     pub took: [Duration; 2],
 }
 
-type Reply = Result<Answer, String>;
+/// None if whoever was to look is not here any more.
+type Reply = Result<Option<Answer>, String>;
 
 pub(super) struct Watcher {
     ask: Option<Sender<(Question, Sender<Reply>)>>,
@@ -131,7 +141,9 @@ fn answer(question: Question, stands: &mut Stands, source: &Source) -> Reply {
     let (layout, revision) = (&question.layout, question.revision);
     let post = match (&question.viewer, question.feet) {
         (Viewer::Tower(id), _) => {
-            let (center, size) = source.tower(id, revision)?;
+            let Some((center, size)) = source.tower(id, revision)? else {
+                return Ok(None);
+            };
             Post::Atop {
                 id: id.clone(),
                 center: center.to_array(),
@@ -164,25 +176,29 @@ fn answer(question: Question, stands: &mut Stands, source: &Source) -> Reply {
         .filter(|(_, look)| *look != Look::Far)
         .collect();
     let took = [read, began.elapsed() - read];
-    Ok(Answer {
+    Ok(Some(Answer {
         question,
         eye: eye.at,
         point,
         view,
         people,
         took,
-    })
+    }))
 }
 
 impl Cache {
-    /// What to ask now for `viewer`: all they see, or one point of it.
+    /// What to ask now for `viewer`: all they see, or one point of it. None
+    /// if they are not here.
     pub(crate) fn sight_question(
         &self,
         viewer: &Viewer,
         at: Option<(DVec2, Option<f64>)>,
-    ) -> Result<Question, String> {
+    ) -> Result<Option<Question>, String> {
         let layout = self.worker.navigation.clone();
         let layout = layout.ok_or("package has no navigation section")?;
+        if matches!(viewer, Viewer::Person(id) if self.people.get(id).is_none()) {
+            return Ok(None);
+        }
         let feet = match viewer {
             Viewer::Tower(_) => None,
             Viewer::Person(id) => Some(match self.person(id)?.at {
@@ -201,7 +217,7 @@ impl Cache {
             At::Ground(at) => Some((p.id, at.into())),
             At::Site(_) => None,
         };
-        Ok(Question {
+        Ok(Some(Question {
             viewer: viewer.clone(),
             feet,
             air: self.environment.seeing(self.window.bounds[0].into()),
@@ -209,13 +225,12 @@ impl Cache {
             at,
             layout,
             revision: self.revision,
-        })
+        }))
     }
 
-    /// Refuse a tower that does not stand here.
     #[cfg(feature = "viewer")]
-    pub(crate) fn check_tower(&mut self, id: &str) -> Result<(), String> {
-        self.worker.tower(id, self.revision).map(drop)
+    pub(crate) fn has_tower(&self, id: &str) -> Result<bool, String> {
+        Ok(self.worker.tower(id, self.revision)?.is_some())
     }
 
     pub(crate) fn ask_sight(&mut self, question: Question) -> Result<Receiver<Reply>, String> {
@@ -228,8 +243,9 @@ impl Cache {
         viewer: &Viewer,
         at: Option<(DVec2, Option<f64>)>,
     ) -> Result<Answer, String> {
-        let question = self.sight_question(viewer, at)?;
-        let reply = self.ask_sight(question)?;
-        reply.recv().map_err(|e| e.to_string())?
+        let missing = || viewer.missing();
+        let question = self.sight_question(viewer, at)?.ok_or_else(missing)?;
+        let reply = self.ask_sight(question)?.recv();
+        reply.map_err(|e| e.to_string())??.ok_or_else(missing)
     }
 }
