@@ -617,6 +617,7 @@ impl Survey {
             self.playback.begin_frame(ui, &mut self.live, recording);
         }
         self.live.poll();
+        self.live.result_seen &= self.completed();
         self.check_carrier();
         self.poll_script(std::time::Duration::ZERO);
         self.tell_trouble();
@@ -852,7 +853,13 @@ impl Survey {
         );
     }
 
+    fn completed(&self) -> bool {
+        let t = self.live.cache.delivery();
+        t.is_some_and(|t| t.status == crate::traffic::TrafficStatus::Complete)
+    }
+
     fn delivery_controls(&mut self, ui: &mut Ui) {
+        self.live.result_seen = self.completed();
         let names: Vec<_> = self.entrances.iter().map(|id| self.site_name(id)).collect();
         if self.live.cache.delivery().is_some() {
             let entrances = &self.entrances;

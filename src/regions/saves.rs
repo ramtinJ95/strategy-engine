@@ -158,7 +158,7 @@ fn play_to<S: Retake>(next: &mut S, tick: u64) -> Result<(), String> {
         let ticks = tick.saturating_sub(now).min(3600) as u32;
         next.take(Action::Step { ticks })?;
         if next.as_mut().trial_tick() == Some(now) {
-            return Err(format!("its delivery is at tick {now}, past {tick}"));
+            return Err(format!("its delivery is at tick {now}, not {tick}"));
         }
     }
 }

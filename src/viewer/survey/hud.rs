@@ -54,8 +54,6 @@ pub(super) struct Hud {
     pub(super) drawer: Option<Drawer>,
     /// What the Scenario panel is asking the player to confirm.
     pub(super) asking: Option<Ask>,
-    /// The Scenario panel has shown that the delivery is complete.
-    done_seen: bool,
     pub(super) debug_map: bool,
     /// Panels already drawn over the scene in this pass.
     pub(super) panels: Vec<Rect>,
@@ -151,16 +149,12 @@ impl Survey {
     /// why, even when the camera is nowhere near.
     pub(super) fn delivery_notice(&mut self, ui: &Ui, rect: Rect) {
         use crate::traffic::TrafficStatus;
-        let Some(t) = self.live.cache.delivery() else {
-            return;
-        };
-        // Time runs on after it, so this one goes once the player knows.
-        let done = t.status == TrafficStatus::Complete;
-        self.hud.done_seen =
-            done && (self.hud.done_seen || self.hud.drawer == Some(Drawer::Scenario));
         if self.hud.drawer.is_some() {
             return;
         }
+        let Some(t) = self.live.cache.delivery() else {
+            return;
+        };
         let waits = t.unstaffed().map(|(order, units)| {
             let from = self.site_name(&order.from);
             format!("{units} {} at {from} waits for a carrier", order.good)
@@ -191,7 +185,8 @@ impl Survey {
                 })
                 .unwrap_or_else(|| "Delivery short of supplies".into()),
             TrafficStatus::Stalled => "Delivery blocked".into(),
-            TrafficStatus::Complete if self.hud.done_seen => return,
+            // Time runs on after it, so this one goes once the player knows.
+            TrafficStatus::Complete if self.live.result_seen => return,
             TrafficStatus::Complete => "Delivery complete".into(),
         };
         let color = if t.status == TrafficStatus::Complete && self.shortfall().is_none() {
