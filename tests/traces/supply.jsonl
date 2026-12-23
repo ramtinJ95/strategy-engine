@@ -8,6 +8,5 @@
 {"op":"advance","frames":600}
 {"op":"capture"}
 {"op":"click","label":"Restock +1"}
-{"op":"key","key":"P"}
 {"op":"advance","frames":1150}
 {"op":"capture"}

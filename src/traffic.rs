@@ -1233,10 +1233,12 @@ impl Traffic {
         result
     }
 
-    /// Whether time runs. A site that uses goods up keeps it running when the
-    /// work itself is done, short or stuck, which `status` tells.
-    pub fn moving(&self) -> bool {
-        self.status == TrafficStatus::Running || self.supply.as_ref().is_some_and(|b| b.in_use())
+    /// Whether a load is under way or there is work to do. It says what a
+    /// save over the package may discard, never whether time runs.
+    pub(crate) fn busy(&self) -> bool {
+        self.status == TrafficStatus::Running
+            || (self.supply.is_some() && self.lanes.iter().any(|l| l.delivery.is_some()))
+            || self.unstaffed().is_some()
     }
 
     // Even an idle depot can hold stock or an outstanding request. Removing
@@ -1295,6 +1297,7 @@ impl Traffic {
             .filter_map(|l| Some((&l.flow, l.manifest.as_ref()?)))
     }
 
+    #[cfg(test)]
     pub(crate) fn advance(&mut self, ticks: u32) -> Result<(), String> {
         Ok(self.advance_using(ticks, &mut Dispatcher::Native)?)
     }
@@ -1304,7 +1307,7 @@ impl Traffic {
         ticks: u32,
         rule: &mut Dispatcher,
     ) -> Result<(), Refusal> {
-        if ticks == 0 || !self.moving() {
+        if ticks == 0 {
             return Ok(());
         }
         // A long queue is not thousands of independent decisions. Don't
@@ -1363,9 +1366,6 @@ impl Traffic {
         rule: &mut Dispatcher,
     ) -> Result<(), supply::Refusal> {
         for _ in 0..ticks {
-            if !self.moving() {
-                break;
-            }
             self.update(self.tick + 1, parallel, rule)?;
             // What the rule orders on this news counts from the next tick.
             if rule.listens() && self.supply.as_ref().is_some_and(|b| b.news(self.tick)) {
@@ -1913,7 +1913,7 @@ mod scale {
                 pool.install(|| batch.run_ticks(n, true)).unwrap();
                 serial.assert_same_state(&batch);
             }
-            assert!(!serial.moving());
+            assert_ne!(serial.status, TrafficStatus::Running);
         }
     }
 

@@ -645,7 +645,7 @@ house (`plot4`). Press **P**. Six carriers move grain through the gate, flour
 across the bridge, bread back and some of it on to the house, which
 [eats it](#let-a-building-use-up-goods).
 Open **F4** and press **F7** to see who has each load. At a shortage click
-**Orders → Add 1 fuel**; the clock runs on meanwhile.
+**Orders → Add 1 fuel**.
 
 Run the [bread trace](../tests/traces/streamed-production.jsonl) at 10 display
 frames per second. In capture 6 the distant bakery is working without any
@@ -853,8 +853,9 @@ terrain edits keep the town in place and cannot drain a built bridge.
 On **Live valley**, click the bridge and choose **Close road · carriers detour** while flour is on
 the deck. The closure would strand that load, so the route stays open
 and the viewer names the missing connection. Watch the bread come back.
-Then **Scenario → Clear… → End delivery**, **Deliver 2 grain** and **P**. This trip stays on the mill
-bank, so you can close and reopen the bridge during the delivery.
+Then **Scenario → Clear… → End delivery**, **Deliver 2 grain**; the clock keeps
+running. This trip stays on the mill bank, so you can close and reopen the
+bridge during the delivery.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-bridge.jsonl > target/bridge.jsonl
@@ -1259,8 +1260,8 @@ session. A streamed package takes the same `set_time` op for its session
 light and reopens at noon. Minutes run from 0 to 1439; default is noon. The edit doesn't
 restart a walk. Compare the same camera at dusk and night.
 
-The default valley's clock runs with the delivery, a day in 24 minutes, and
-stops with it on pause. `set_day_length` takes 4 to 240 minutes that divide 1440
+The default valley's clock runs while you play, a day in 24 minutes, with or
+without a delivery. `set_day_length` takes 4 to 240 minutes that divide 1440
 evenly, or null to stop the clock, which keeps its length for the next start.
 Other scenes start with it stopped; a saved plan keeps the rate as civil seconds
 per simulated second in `environment.progression.rate`. See
@@ -1494,12 +1495,26 @@ delivery has run. The valley changes only after the result matches the save.
 Another seed, changed land or a save that no longer plays out the same is
 refused with the reason, and the running valley stays as it is.
 
+## Let time run
+
+**Play** runs the clock until you pause it. With no delivery it moves the time
+of day alone. A delivery that starts, ends, is done, short or stuck leaves the
+clock as it is; the status says which. Only a window that loses focus and a
+renderer that stalls pause it by themselves, and a loaded save opens paused.
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-clock.jsonl > target/live-clock.jsonl
+jq -c '[.playing, .speed, .minute, .traffic.tick, .traffic.status]' target/live-clock.jsonl | uniq
+```
+
+A session's `step` takes exactly the ticks it is asked for. A run that should
+end with the work names a tick, or steps until `status` says so.
+
 ## Let a building use up goods
 
 A site can use up any good on a schedule: so many units, every so many ticks.
 What it has it takes, and what lacks goes on record. Nothing is ordered by
-itself; that is for you or a script. Time runs on for as long as any site uses
-up goods, also when the work is done or short, and the notice says so.
+itself; that is for you or a script.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-needs.jsonl > target/live-needs.jsonl

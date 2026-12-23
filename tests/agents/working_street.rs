@@ -227,7 +227,7 @@ fn deliveries_stop_for_fuel_and_resume_from_the_same_stock() {
     }
 }
 
-// Ask for full steps past shortage and completion: the clock itself must stop.
+// Up to the shortage, and from the fuel to completion.
 fn delivery() -> [(u64, Value); 15] {
     let step = |ticks| json!({"op":"step","ticks":ticks});
     [
@@ -243,12 +243,12 @@ fn delivery() -> [(u64, Value); 15] {
         (2228, step(1)),
         (3960, step(1732)),
         (7560, step(3600)),
-        (9840, step(3600)),
+        (9840, step(2280)),
         (
             9840,
             json!({"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}),
         ),
-        (11889, step(3600)),
+        (11889, step(2049)),
     ]
 }
 

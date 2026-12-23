@@ -77,7 +77,6 @@ fn one_crew_switches_goods_and_destinations_then_waits_for_stock() {
         assert_eq!(t.status, TrafficStatus::Complete);
         assert_eq!(t.census().supply.unwrap().available, 7);
     }
-    assert_eq!(s.traffic().unwrap().tick, 6691);
     assert_eq!(
         send(&mut restored, json!({"op":"supply_plan"})),
         send(&mut s, json!({"op":"supply_plan"}))

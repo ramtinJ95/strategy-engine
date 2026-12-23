@@ -536,7 +536,7 @@ fn opposing_crews_credit_only_at_the_far_door() {
         same(&mut s, &mut r, unguarded).unwrap();
         step(&mut s, &mut r, 1000);
         let t = s.cache.traffic().unwrap();
-        assert_eq!((t.tick, t.status), (258, TrafficStatus::Stalled));
+        assert_eq!(t.status, TrafficStatus::Stalled);
         assert_eq!(s.cache.worker.requests, 0);
     }
 }
@@ -897,7 +897,6 @@ fn refused_plans_leave_claims_and_custody_intact() {
     }
     same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
     step(&mut s, &mut r, 2000);
-    assert_eq!(s.cache.traffic().unwrap().tick, 2164);
     same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
     same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap_err();
 }
@@ -997,7 +996,7 @@ fn a_lack_names_the_order_that_failed_and_a_save_keeps_it() {
     let saved = told(&mut s);
     ask(&mut s, json!({"op":"save_slot","slot":"hungry"}));
 
-    // Back at work the loaves come, and time runs on until the need ends.
+    // Back at work the loaves come, and are eaten until the need ends.
     let rest = |s: &mut Stream| {
         duty(s, true);
         ask(s, json!({"op":"step","ticks":3000}));
@@ -1006,9 +1005,9 @@ fn a_lack_names_the_order_that_failed_and_a_save_keeps_it() {
     let end = rest(&mut s);
     let used = |s: &mut Stream| {
         let t = s.cache.traffic().unwrap();
-        (t.tick, t.supply.as_ref().unwrap().needs[0].used)
+        t.supply.as_ref().unwrap().needs[0].used
     };
-    assert_eq!(used(&mut s), (4500, 3));
+    assert_eq!(used(&mut s), 3);
     ask(&mut s, json!({"op":"load_slot","slot":"hungry"}));
     assert_eq!(told(&mut s), saved);
     assert_eq!(rest(&mut s), end);
@@ -1016,7 +1015,7 @@ fn a_lack_names_the_order_that_failed_and_a_save_keeps_it() {
     stop["schedule"] = Value::Null;
     ask(&mut s, stop);
     ask(&mut s, json!({"op":"step","ticks":600}));
-    assert_eq!(used(&mut s), (4500, 3));
+    assert_eq!(used(&mut s), 3);
 }
 
 #[test]
@@ -1923,7 +1922,7 @@ fn a_carrier_taken_off_anywhere_on_the_way_never_stops_the_delivery() {
         s.execute(Action::Step { ticks: coarse }).unwrap();
         let before = s.cache.prepared.clone();
         let t = s.cache.traffic().unwrap();
-        if !t.moving() {
+        if !at_work(t) {
             break;
         }
         let tick = t.tick;
@@ -1961,7 +1960,7 @@ fn a_carrier_taken_off_anywhere_on_the_way_never_stops_the_delivery() {
                         .any(|q| (*p - *q).abs().max_element() < within)
                 })
             };
-            while t.agents[id].position.is_some() && t.moving() {
+            while t.agents[id].position.is_some() && at_work(&t) {
                 t.advance(1).unwrap();
                 if near(&t) {
                     return Some(format!("{id} at {tick}: two in one place at {}", t.tick));
@@ -2124,7 +2123,7 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
         s.execute(Action::Step { ticks: 2500 }).unwrap();
         let before = s.cache.prepared.clone();
         let t = s.cache.traffic().unwrap();
-        if !t.moving() {
+        if !at_work(t) {
             break;
         }
         let (tick, count) = (t.tick, t.agents.len());
@@ -2152,7 +2151,7 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
             let there = |t: &crate::traffic::Traffic, id: usize| {
                 (t.agents[id].walk.as_ref()).is_some_and(|w| w.phase == Phase::Stands)
             };
-            while t.moving() {
+            while at_work(&t) {
                 t.advance(1).unwrap();
                 let out: Vec<_> = t.agents.iter().filter_map(|a| a.at()).collect();
                 let within = crate::traffic::WIDTH;
@@ -2259,6 +2258,11 @@ fn step_until(s: &mut Stream, done: impl Fn(&crate::traffic::Traffic) -> bool) {
     panic!("not within 24000 ticks");
 }
 
+/// Whether anything is under way, up to a tick no delivery here needs.
+fn at_work(t: &crate::traffic::Traffic) -> bool {
+    t.status == TrafficStatus::Running && t.tick < 60_000
+}
+
 fn stands(t: &crate::traffic::Traffic, id: usize) -> bool {
     use crate::traffic::walk::Phase;
     (t.agents[id].walk.as_ref()).is_some_and(|w| w.phase == Phase::Stands)
@@ -2279,7 +2283,7 @@ fn people_called_to_one_place_from_all_sides_all_get_there() {
             s.execute(Action::Send { resident, to }).unwrap();
         }
         let start = s.cache.traffic().unwrap().tick;
-        step_until(&mut s, |t| !t.moving());
+        step_until(&mut s, |t| !at_work(t));
         let t = s.cache.traffic().unwrap();
         let there = (0..places.len()).all(|id| stands(t, id));
         assert!(there, "{places:?} {:?}", t.status);
@@ -2319,7 +2323,7 @@ fn people_sent_against_a_working_crew_never_block_it() {
             .map(|b| b.units)
             .collect()
     };
-    while rest.moving() {
+    while at_work(&rest) {
         rest.advance(1).unwrap();
     }
     let start = s.cache.prepared.clone();
@@ -2339,7 +2343,7 @@ fn people_sent_against_a_working_crew_never_block_it() {
         let mut t = s.cache.traffic().unwrap().clone();
         let mut close = Vec::new();
         let mut was = false;
-        while t.moving() && close.len() < 3 {
+        while at_work(&t) && close.len() < 3 {
             let is = (t.agents.iter().filter(|a| !a.off))
                 .filter_map(|a| a.position)
                 .any(|p| p.xz().distance(from.into()) < 8.);
@@ -2372,7 +2376,7 @@ fn people_sent_against_a_working_crew_never_block_it() {
     let bad: Vec<_> = (sent.into_par_iter())
         .filter_map(|mut t| {
             let start = t.tick;
-            while t.moving() && t.tick < rest.tick + 20_000 {
+            while t.status == TrafficStatus::Running && t.tick < rest.tick + 20_000 {
                 t.advance(1).unwrap();
             }
             let there = pair.iter().all(|&id| stands(&t, id));
@@ -2458,7 +2462,7 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
     };
     let mut last = s.cache.traffic().unwrap().clone();
     let (mut leaves, mut was) = (0, false);
-    while last.moving() && last.tick < 60_000 {
+    while at_work(&last) {
         last.advance(1).unwrap();
         let is = loaded(&last, crew);
         if is && !was {
@@ -2466,12 +2470,10 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
         }
         was = is;
     }
-    assert!(leaves > 0 && !last.moving(), "at work until {}", last.tick);
-    // The clock stands once nobody moves.
+    assert!(leaves > 0 && last.status != TrafficStatus::Running);
     let to = |s: &mut Stream, tick: u64| {
         while let t = s.cache.traffic().unwrap()
             && t.tick < tick
-            && t.moving()
         {
             let ticks = (tick - t.tick).min(3000) as u32;
             s.execute(Action::Step { ticks }).unwrap();
@@ -2558,7 +2560,7 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
                     sent && stands(t, id) || !sent && t.agents[id].at().is_none()
                 })
             };
-            while !arrived(&t) && t.moving() && t.tick < start.tick + BUDGET {
+            while !arrived(&t) && t.tick < start.tick + BUDGET {
                 t.advance(1).unwrap();
             }
             let there = arrived(&t);

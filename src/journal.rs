@@ -301,8 +301,8 @@ impl Recorder {
         if self.stopped.is_some() {
             return Ok(None);
         }
-        // A replay-only recording must take the same preflight (including
-        // the finish-at-the-limit probe) as a standalone journal.
+        // A replay-only recording must take the same preflight as a
+        // standalone journal.
         let compact = self
             .slot
             .as_ref()
@@ -336,7 +336,7 @@ impl Recorder {
                 }
             }
             Command::Step { ticks } | Command::StepCensus { ticks }
-                if (1..=3600).contains(ticks) && t.moving() =>
+                if (1..=3600).contains(ticks) =>
             {
                 if compact {
                     if t.tick > compact::LAST_TICK - u64::from(*ticks) {
@@ -347,13 +347,6 @@ impl Recorder {
                 if trace.checks.len() - trace.count > MAX_STOPS {
                     "256 clock stops"
                 } else if t.tick + u64::from(*ticks) > MAX_TICK {
-                    // A request past the bound may finish *at* it. Probe
-                    // only this crossing, without partially advancing live.
-                    let mut probe = t.clone();
-                    probe.advance((MAX_TICK - t.tick) as u32)?;
-                    if !probe.moving() {
-                        return Ok(Some(Pending::Clock));
-                    }
                     "11889 ticks"
                 } else {
                     return Ok(Some(Pending::Clock));
@@ -915,37 +908,6 @@ impl Trace {
             };
         }
     }
-}
-
-#[cfg(test)]
-#[test]
-fn journal_rejects_an_early_terminal_even_with_a_matching_head() {
-    let mut live = Session::recording().unwrap();
-    for line in include_str!("../scenes/production.jsonl").lines() {
-        live.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
-    for _ in 0..4 {
-        live.execute(Command::Step { ticks: 3600 }).unwrap();
-    }
-    let bytes = serde_json::to_vec(live.export_journal().unwrap()).unwrap();
-    let mut trace: Trace = serde_json::from_slice(&bytes).unwrap();
-    let tick = trace.target.tick;
-    assert!(!live.traffic().unwrap().moving());
-    let last = trace.checks.last_mut().unwrap();
-    last.cursor.tick += 1;
-    trace.target = last.cursor;
-    trace.head = trace.digest();
-    let Err(reason) = live.replay_journal(trace) else {
-        panic!("accepted early terminal")
-    };
-    assert!(
-        reason.contains(&format!(
-            "early terminal: expected {}, actual {tick}",
-            tick + 1
-        )),
-        "{reason}"
-    );
-    assert_eq!(live.traffic().unwrap().tick, tick);
 }
 
 #[cfg(test)]

@@ -43,6 +43,8 @@ pub(super) trait PlaybackTarget {
     fn dragging(&self) -> bool {
         false
     }
+    /// Whether there is a clock to run, which the player starts and pauses.
+    fn has_clock(&self) -> bool;
     fn step(&mut self, ticks: u32) -> Result<(), String>;
     fn restock(&mut self, stock: Stock);
     fn reorder(&mut self, request: usize);
@@ -60,6 +62,10 @@ impl PlaybackTarget for Editor {
     }
     fn dragging(&self) -> bool {
         self.dragging()
+    }
+    // A resident scene shows its clock with a trial only.
+    fn has_clock(&self) -> bool {
+        self.session.trial.is_some()
     }
     fn step(&mut self, ticks: u32) -> Result<(), String> {
         self.session.execute(Command::Step { ticks }).map(|_| ())
@@ -97,8 +103,10 @@ const RATES: [u32; 3] = [1, 2, 4];
 
 #[derive(Default)]
 pub(super) struct Playback {
-    // Time and tick at resume. Compute the number due from the total elapsed
-    // time so fractional ticks aren't lost at high display refresh rates.
+    // Time at resume, and the ticks played since. Compute the number due from
+    // the total elapsed time so fractional ticks aren't lost at high display
+    // refresh rates. The count is of play itself: a delivery that starts or
+    // ends meanwhile has a tick of its own and changes nothing here.
     started: Option<(Time, u64)>,
     rate: Rate,
     /// Display time of the frame being built.
@@ -129,7 +137,7 @@ fn dispatch_refusal_pauses_at_the_accepted_prefix_and_shows_the_error() {
     };
     t.supply.as_mut().unwrap().refuse_crew = Some(0);
     let mut playback = Playback {
-        started: Some((Time::Native(0.), 2226)),
+        started: Some((Time::Native(0.), 0)),
         ..Playback::default()
     };
     let mut recording = Recorder::default();
@@ -145,6 +153,38 @@ fn dispatch_refusal_pauses_at_the_accepted_prefix_and_shows_the_error() {
     t.supply.as_mut().unwrap().refuse_crew = None;
     playback.advance(&mut editor, Time::Native(0.1), &mut recording);
     assert_eq!(editor.session.traffic().unwrap().tick, 2227);
+}
+
+#[test]
+fn a_stall_and_a_lost_focus_pause_without_playing_the_gap() {
+    let source = include_str!("../../tests/dispatch/working-street.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut editor = Editor::load(&source).unwrap();
+    let ctx = egui::Context::default();
+    // Play from a display time, show one later frame, and say where it got.
+    let mut frame = |from: f64, to: f64, focused| {
+        let mut playback = Playback {
+            started: Some((Time::Native(from), 0)),
+            ..Playback::default()
+        };
+        let input = egui::RawInput {
+            time: Some(to),
+            focused,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            playback.begin_frame(ui, &mut editor, &mut Recorder::default());
+        });
+        out.textures_delta.clear(); // No renderer in this test.
+        (playback.playing(), editor.session.traffic().unwrap().tick)
+    };
+    let (playing, tick) = frame(0., 0.05, true);
+    assert!(playing && tick > 0);
+    assert_eq!(frame(1., 9., true), (false, tick));
+    assert_eq!(frame(10., 10.05, false), (false, tick));
 }
 
 fn order_buttons(ui: &mut Ui, source: &Stock) -> (Option<Stock>, bool) {
@@ -171,8 +211,8 @@ impl Playback {
         self.started.is_some()
     }
 
-    pub fn play(&mut self, ui: &Ui, tick: u64) {
-        self.started = Some((self.now(ui), tick));
+    pub fn play(&mut self, ui: &Ui) {
+        self.started = Some((self.now(ui), 0));
     }
 
     pub fn pause(&mut self) {
@@ -183,8 +223,8 @@ impl Playback {
         self.rate.0
     }
 
-    /// Play a trial at a rate from this frame on, or pause it with 0.
-    pub fn set_rate(&mut self, rate: u32, clock: Option<(u64, bool)>) -> Result<(), String> {
+    /// Play at a rate from this frame on, or pause with 0.
+    pub fn set_rate(&mut self, rate: u32) -> Result<(), String> {
         if rate == 0 {
             self.pause();
             return Ok(());
@@ -192,11 +232,9 @@ impl Playback {
         if !RATES.contains(&rate) {
             return Err(format!("no speed of {rate}, only 0 to pause and {RATES:?}"));
         }
-        let (Some((tick, true)), Some(now)) = (clock, self.seen) else {
-            return Err("nothing is moving".into());
-        };
+        let now = self.seen.ok_or("the valley is not on screen yet")?;
         self.rate = Rate(rate);
-        self.started = Some((now, tick));
+        self.started = Some((now, 0));
         Ok(())
     }
 
@@ -213,30 +251,26 @@ impl Playback {
     }
 
     fn advance(&mut self, target: &mut impl PlaybackTarget, now: Time, recording: &mut Recorder) {
-        let Some((origin, start)) = self.started else {
+        let Some((origin, played)) = self.started else {
             return;
         };
-        let Some((tick, true)) = target.trial().map(Trial::clock) else {
+        if !target.has_clock() {
             return self.pause();
-        };
+        }
         let rate = u64::from(self.rate.0);
-        let goal = start + now.ticks_since(origin) * rate;
-        let ticks = goal.saturating_sub(tick);
+        let ticks = (now.ticks_since(origin) * rate).saturating_sub(played);
         if ticks > 15 * rate {
             // An OS sleep or a stalled renderer is a pause, not fast forward.
             self.pause();
         } else if ticks > 0 {
-            self.step(target, tick, ticks as u32, recording);
+            self.started = Some((origin, played + ticks));
+            self.step(target, ticks as u32, recording);
         }
     }
 
-    fn step(
-        &mut self,
-        target: &mut impl PlaybackTarget,
-        before: u64,
-        ticks: u32,
-        recording: &mut Recorder,
-    ) {
+    fn step(&mut self, target: &mut impl PlaybackTarget, ticks: u32, recording: &mut Recorder) {
+        let tick = |target: &_| PlaybackTarget::trial(target).map(Trial::tick);
+        let before = tick(target);
         let start = Instant::now();
         recording.step(|| {
             if let Err(error) = target.step(ticks) {
@@ -246,12 +280,11 @@ impl Playback {
         });
         self.step_time += start.elapsed();
         // A refusal can still have committed an earlier part of the batch.
-        let (after, moving) = target.trial().unwrap().clock();
-        if self.display_time.is_some() && after > before {
+        if let (Some(before), Some(after)) = (before, tick(target))
+            && self.display_time.is_some()
+            && after > before
+        {
             self.advanced.get_or_insert([before + 1, after])[1] = after;
-        }
-        if !moving {
-            self.pause();
         }
     }
 
@@ -271,13 +304,13 @@ impl Playback {
 
     // A worker is checking an edit against this exact tick. Preserve play
     // intent, but never catch up the wall time spent preparing the edit.
-    pub fn hold(&mut self, ui: &Ui, tick: u64) {
+    pub fn hold(&mut self, ui: &Ui) {
         self.seen = Some(self.now(ui));
         self.step_time = Duration::ZERO;
         if !ui.input(|i| i.focused) {
             self.pause();
         } else if self.playing() {
-            self.started = Some((self.now(ui), tick));
+            self.started = Some((self.now(ui), 0));
         }
     }
 
@@ -385,7 +418,7 @@ impl Playback {
             }
             return;
         };
-        let (tick, _) = trial.clock();
+        let tick = trial.tick();
         let mut dispatch = None;
         match trial {
             Trial::Solo(m) => {
@@ -626,9 +659,7 @@ impl Playback {
         recording: &mut Recorder,
     ) {
         use super::hud::{PLAY, STEP};
-        let clock = target.trial().map(Trial::clock);
-        let enabled =
-            ui.is_enabled() && ui.input(|i| i.focused) && clock.is_some_and(|(_, moving)| moving);
+        let enabled = ui.is_enabled() && ui.input(|i| i.focused) && target.has_clock();
         let verb = if self.playing() { "Pause" } else { "Play" };
         let toggle = ui
             .add_enabled(
@@ -647,7 +678,7 @@ impl Playback {
             .on_hover_text(STEP.label("Pause and advance one step"))
             .clicked();
         if next || toggle {
-            self.playback_input(ui, target, recording, clock, next, toggle);
+            self.playback_input(ui, target, recording, next, toggle);
         } else if enabled {
             self.clock_keys(ui, target, recording);
         }
@@ -661,10 +692,9 @@ impl Playback {
         recording: &mut Recorder,
     ) {
         use super::hud::{PLAY, STEP};
-        let clock = target.trial().map(Trial::clock);
         if ui.memory(|m| m.focused().is_none()) {
             let (step, play) = ui.input(|i| (STEP.hit(i), PLAY.hit(i)));
-            self.playback_input(ui, target, recording, clock, step, play);
+            self.playback_input(ui, target, recording, step, play);
         }
     }
 
@@ -673,22 +703,19 @@ impl Playback {
         ui: &Ui,
         target: &mut impl PlaybackTarget,
         recording: &mut Recorder,
-        clock: Option<(u64, bool)>,
         step: bool,
         play: bool,
     ) {
-        if ui.ctx().current_pass_index() == 0
-            && let Some((tick, true)) = clock
-        {
+        if ui.ctx().current_pass_index() == 0 && target.has_clock() {
             if step {
                 self.pause();
-                self.step(target, tick, 1, recording);
+                self.step(target, 1, recording);
                 ui.ctx().request_repaint();
             } else if play {
                 if self.playing() {
                     self.pause();
                 } else {
-                    self.play(ui, tick);
+                    self.play(ui);
                 }
             }
         }
@@ -703,9 +730,9 @@ impl Playback {
         target: &mut impl PlaybackTarget,
         recording: &mut Recorder,
     ) {
-        let Some((tick, moving)) = target.trial().map(Trial::clock) else {
+        if target.trial().is_none() {
             return;
-        };
+        }
         use super::hud::{PLAY, STEP};
         let (focused, play, single) = ui.input(|i| (i.focused, PLAY.hit(i), STEP.hit(i)));
         let enabled = focused && !target.dragging();
@@ -716,21 +743,14 @@ impl Playback {
                 } else {
                     "Play P"
                 };
-                let toggle = ui.add_enabled(moving, egui::Button::new(label)).clicked();
-                let next = ui.add_enabled(moving, egui::Button::new("+1 N")).clicked();
+                let toggle = ui.button(label).clicked();
+                let next = ui.button("+1 N").clicked();
                 if ui.button("Clear").clicked() {
                     self.pause();
                     self.comparison = None;
                     target.clear();
                 } else if enabled {
-                    self.playback_input(
-                        ui,
-                        target,
-                        recording,
-                        Some((tick, moving)),
-                        next || single,
-                        toggle || play,
-                    );
+                    self.playback_input(ui, target, recording, next || single, toggle || play);
                 }
             });
         });
@@ -898,8 +918,7 @@ impl Playback {
                     stations(ui);
                 }
             }
-            if !t.moving()
-                && t.status != TrafficStatus::Stalled
+            if matches!(t.status, TrafficStatus::Complete | TrafficStatus::Shortage)
                 && ui.button("Copy supply plan").clicked()
             {
                 let plan = t.supply_plan().expect("crews are home");
@@ -918,7 +937,8 @@ impl Playback {
 
     fn convoy_controls(&mut self, ui: &mut Ui, editor: &mut Editor, enabled: bool) {
         use crate::traffic::Control;
-        let Some(t) = editor.session.traffic().filter(|t| t.moving()) else {
+        let running = |t: &&crate::Traffic| t.status == TrafficStatus::Running;
+        let Some(t) = editor.session.traffic().filter(running) else {
             return;
         };
         let count = t.flows().len();
