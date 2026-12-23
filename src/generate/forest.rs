@@ -1,4 +1,5 @@
 use super::*;
+use crate::geometry::Standing;
 use crate::{Motion, MotionStatus, Part, Route};
 use glam::{DVec2, DVec3};
 
@@ -174,23 +175,24 @@ fn check(seed: u32) {
         interlocks > 100,
         "seed {seed}: {interlocks} overlapping pairs"
     );
-    check_verges(&world, recipe.roadside);
+    let standing = world.standing();
+    check_verges(&world, &standing, recipe.roadside);
 
     // Sample the verge of a real market street under the first tree.
     let DVec2 { x, y: z } = world.sites["tree1"].center;
     let lane = world.roads["market-1"][0].y;
     let verge = lane + (z - lane).signum() * 0.6;
-    let rain = world.shelter([x, 1., verge], [0.; 2]).unwrap().unwrap();
+    let rain = standing.shelter([x, 1., verge], [0.; 2]).unwrap().unwrap();
     assert_eq!(rain.site, "tree1");
     assert!(matches!(rain.part, Part::Foliage | Part::Trunk));
     let size = [0.8, 3., 0.8];
-    let sweep = |a, b| world.sweep(a, b, size).unwrap();
+    let sweep = |a, b| standing.sweep(a, b, size).unwrap();
     assert!(sweep([x - 1., 1.72, verge], [x + 1., 1.72, verge]).is_none());
     let hit = sweep([x, 1.72, lane], [x, 1.72, z]).unwrap();
     assert_eq!((hit.site.as_str(), hit.part), ("tree1", Part::Trunk));
 }
 
-fn check_verges(world: &World, count: u8) {
+fn check_verges(world: &World, standing: &Standing, count: u8) {
     let map = world.snapshot();
     for i in 1..=count {
         let tree = &world.sites[&format!("tree{i}")];
@@ -210,7 +212,7 @@ fn check_verges(world: &World, count: u8) {
                     let p = p + normal * offset;
                     [p.x, 1.72, p.y]
                 };
-                let hit = world
+                let hit = standing
                     .sweep(at(pair[0]), at(pair[1]), [0.8, 3., 0.8])
                     .unwrap();
                 assert!(hit.is_none(), "{pair:?}: {hit:?}");
@@ -247,7 +249,7 @@ fn street_verges_clear_kit_rerolls_and_loaded_approaches() {
                 .unwrap();
         }
         let world = &session.world;
-        check_verges(world, 2);
+        check_verges(world, &world.standing(), 2);
         let after = world.snapshot();
         assert_eq!(before.paths, after.paths);
         assert_eq!(before.generated_roads, after.generated_roads);
@@ -394,6 +396,7 @@ fn check_refits(before: &World, after: &World) {
 }
 
 fn check_crown_clearance(world: &World) {
+    let standing = world.standing();
     let mut uphill = 0;
     for (id, site) in &world.sites {
         let Some(tree) = &site.model.tree else {
@@ -427,7 +430,7 @@ fn check_crown_clearance(world: &World) {
             let radius = (trunk.max - trunk.min).x * 0.5;
             let start = (trunk.min + trunk.max) * 0.5 + d * (radius + 0.301);
             for (from, to) in [(start, p), (p - delta, p + delta)] {
-                let hit = world.sweep(at(from), at(to), [0.6, 3., 0.6]).unwrap();
+                let hit = standing.sweep(at(from), at(to), [0.6, 3., 0.6]).unwrap();
                 assert!(
                     !matches!(hit, Some(ref h) if h.part == Part::Foliage
                         || (h.part == Part::Trunk && h.site == *id)),
@@ -448,7 +451,7 @@ fn maximum_verges_and_rocks_leave_roads_open() {
     };
     let world = recipe.build().unwrap();
     assert_eq!(world.sites.len(), 112 + 240 + 64);
-    check_verges(&world, recipe.roadside);
+    check_verges(&world, &world.standing(), recipe.roadside);
 }
 
 #[test]

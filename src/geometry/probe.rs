@@ -318,6 +318,46 @@ impl Cast {
     }
 }
 
+/// A world with the props its layout sets out, which follow from all of it.
+pub(crate) struct Standing<'w> {
+    world: &'w World,
+    props: Vec<crate::dressing::Placed>,
+}
+
+impl Standing<'_> {
+    pub fn sweep(
+        &self,
+        from: [f64; 3],
+        to: [f64; 3],
+        size: [f64; 3],
+    ) -> Result<Option<Hit>, String> {
+        Ok(self.first_met(Cast::checked(from, to, size)?))
+    }
+
+    /// What keeps the rain off a place.
+    pub fn shelter(&self, at: [f64; 3], drift: [f64; 2]) -> Result<Option<Hit>, String> {
+        if !drift.iter().all(|n| (-10.0..=10.).contains(n)) {
+            return Err("rain drift must be within +/-10 m per metre of fall".into());
+        }
+        let rain = Cast::rain(point(at)?, DVec3::new(drift[0], 0., drift[1]));
+        Ok(self.first_met(rain))
+    }
+
+    /// The first contact with the ground, a site or a prop beside one.
+    fn first_met(&self, cast: Cast) -> Option<Hit> {
+        let mut first = self.world.sweep_cast(cast);
+        let props = self.props.iter().map(|(id, prop)| (id, prop));
+        cast.sweep_sites(props, |time, hit| {
+            let sooner =
+                |(t, old): &(f64, Hit)| contact_order((time, &hit.site), (*t, &old.site)).is_lt();
+            if first.as_ref().is_none_or(sooner) {
+                first = Some((time, hit));
+            }
+        });
+        first.map(|(_, hit)| hit)
+    }
+}
+
 impl World {
     fn nearest<const N: usize>(&self, casts: [Cast; N]) -> [Option<Contact<'_>>; N] {
         let mut nearest: [Option<Contact<'_>>; N] = [None; N];
@@ -350,36 +390,28 @@ impl World {
         cast.hit(time, id, part, level)
     }
 
+    /// Everything that stands here, for any number of casts.
+    pub(crate) fn standing(&self) -> Standing<'_> {
+        Standing {
+            world: self,
+            props: crate::dressing::resident(&self.snapshot()),
+        }
+    }
+
+    /// One [`Standing::sweep`]. This works out every yard, so many casts at
+    /// one world share a [`World::standing`].
     pub fn sweep(
         &self,
         from: [f64; 3],
         to: [f64; 3],
         size: [f64; 3],
     ) -> Result<Option<Hit>, String> {
-        Ok(self.first_met(Cast::checked(from, to, size)?))
+        self.standing().sweep(from, to, size)
     }
 
-    /// The first contact with anything that stands here: the ground, the
-    /// sites and the props set out beside them.
-    fn first_met(&self, cast: Cast) -> Option<Hit> {
-        let mut first = self.sweep_cast(cast);
-        let props = crate::dressing::resident(&self.snapshot());
-        cast.sweep_sites(props.iter().map(|(id, prop)| (id, prop)), |time, hit| {
-            let sooner =
-                |(t, old): &(f64, Hit)| contact_order((time, &hit.site), (*t, &old.site)).is_lt();
-            if first.as_ref().is_none_or(sooner) {
-                first = Some((time, hit));
-            }
-        });
-        first.map(|(_, hit)| hit)
-    }
-
+    /// One [`Standing::shelter`].
     pub fn shelter(&self, at: [f64; 3], drift: [f64; 2]) -> Result<Option<Hit>, String> {
-        if !drift.iter().all(|n| (-10.0..=10.).contains(n)) {
-            return Err("rain drift must be within +/-10 m per metre of fall".into());
-        }
-        let rain = Cast::rain(point(at)?, DVec3::new(drift[0], 0., drift[1]));
-        Ok(self.first_met(rain))
+        self.standing().shelter(at, drift)
     }
 
     pub(crate) fn entry_line(&self, id: &str, center_y: f64) -> Result<(DVec3, DVec3), String> {

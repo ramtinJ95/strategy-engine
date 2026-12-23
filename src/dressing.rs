@@ -163,7 +163,7 @@ fn plan(prop: KitProp, at: DVec2, turn: f64, broken: Vec<String>) -> Site {
     plan
 }
 
-/// Build a prop, giving what falls of it as much ground on every side as is
+/// Build a prop, giving what fell of it as much ground on every side as is
 /// `free`.
 fn placed(
     id: String,
@@ -176,7 +176,12 @@ fn placed(
     // What falls of one that hangs lies as far off the wall as what stands.
     let back = if prop.kit().hangs > 0. { GAP } else { 0. };
     let mut room = [0, (back * -100.) as i8, 0, 0];
-    for side in (0..4).cycle().take(4 * ROOM_STEPS) {
+    let steps = if plan.broken.is_empty() {
+        0
+    } else {
+        ROOM_STEPS
+    };
+    for side in (0..4).cycle().take(4 * steps) {
         let mut wider = room;
         wider[side] += ROOM_STEP;
         let [left, back, right, front] = wider.map(|cm| f64::from(cm) * 0.01);
@@ -318,6 +323,29 @@ impl<'a> Clearance<'a> {
         self.sites.push((id, site.padded(0.)));
     }
 
+    /// What of this can meet anything inside `area`.
+    fn near(&self, area: Rect) -> Clearance<'_> {
+        let ribbons = self.ribbons.iter().flat_map(|(line, radius)| {
+            let keep = area.expanded(radius + MARGIN);
+            let (dot, runs) = match &line[..] {
+                [only] => (keep.contains(*only).then_some(&line[..]), None),
+                _ => (
+                    None,
+                    Some(line.windows(2).filter(move |p| keep.cuts(p[0], p[1]))),
+                ),
+            };
+            let met = dot.into_iter().chain(runs.into_iter().flatten());
+            met.map(|part| (Cow::Borrowed(part), *radius))
+        });
+        let (reserved, sites) = (self.reserved.iter(), self.sites.iter());
+        Clearance {
+            ribbons: ribbons.collect(),
+            reserved: reserved.filter(|a| a.overlaps(area)).copied().collect(),
+            sites: sites.filter(|(_, b)| b.overlaps(area)).copied().collect(),
+            ..Clearance::default()
+        }
+    }
+
     fn clears(&self, id: &str, rect: impl Into<Rect>) -> bool {
         let rect = rect.into();
         self.reserved.iter().all(|a| !a.overlaps(rect))
@@ -401,6 +429,7 @@ pub(crate) fn yard(
     let Some(groups) = DRESSING.yards.get(&archetype) else {
         return;
     };
+    let clear = &clear.near(site.setback());
     let mut roll = Stream::new(seed(id, site), SLOT);
     // Set out in the upright plot and turned with it.
     let frame = site.frame();
@@ -517,11 +546,13 @@ pub(crate) fn yard(
             break;
         }
     }
-    let mut kept: Vec<Rect> = (low_parts(site, floor, 0.).into_iter())
-        .filter(|(_, [low, _])| *low < FALLEN)
-        .map(|(local, _)| Rect { frame, local })
-        .collect();
-    kept.push(site.padded(0.));
+    // Only what is broken needs to know where its parts may lie.
+    let mut kept = vec![site.padded(0.)];
+    if set.iter().any(|(_, _, plan)| !plan.broken.is_empty()) {
+        let low = low_parts(site, floor, 0.).into_iter();
+        let low = low.filter(|(_, [low, _])| *low < FALLEN);
+        kept.extend(low.map(|(local, _)| Rect { frame, local }));
+    }
     // What hangs leaves its ground to what falls of its neighbours too.
     let standing: Vec<(String, Rect)> = (set.iter())
         .filter(|(_, prop, _)| prop.kit().hangs == 0.)
