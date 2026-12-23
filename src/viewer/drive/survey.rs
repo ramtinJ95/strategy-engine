@@ -373,6 +373,63 @@ fn live_lamps_light_the_town_and_the_bridge_by_night_only() {
 }
 
 #[test]
+#[ignore = "rain in the live valley; requires a wgpu adapter"]
+fn live_rain_wets_the_open_ground_and_a_floor_only_once_its_roof_is_broken() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut act = |line: &str| {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        f.view.png_base64.is_some().then(|| {
+            let v = &driver.viewer;
+            let output = &v.surface.as_ref().unwrap().0.output;
+            v.renderer.readback(output).unwrap()
+        })
+    };
+    // House 5 from close by, its roof lifted, under a sky that stays grey.
+    for line in [
+        r#"{"op":"key","key":"P"}"#,
+        r#"{"op":"control","control":"set_day_length","minutes":null}"#,
+        r#"{"op":"control","control":"set_time","minute":720}"#,
+        r#"{"op":"control","control":"hold","quantity":"cloud","value":100}"#,
+        r#"{"op":"control","control":"hold","quantity":"rain","value":0}"#,
+        r#"{"op":"control","control":"go_to","place":"House 5"}"#,
+        r#"{"op":"settle"}"#,
+        r#"{"op":"scroll","at":[580,370],"delta":200}"#,
+        r#"{"op":"key","key":"L"}"#,
+    ] {
+        act(line);
+    }
+    // How much of the whole picture, and of the floor in its middle, the
+    // same spot of ground is darker for being wet.
+    let darkened = |act: &mut dyn FnMut(&str) -> Option<Vec<u8>>| {
+        let [dry, wet] = [0, 100].map(|wet| {
+            act(&format!(
+                r#"{{"op":"control","control":"hold","quantity":"wet","value":{wet}}}"#
+            ));
+            act(r#"{"op":"settle"}"#);
+            act(r#"{"op":"capture"}"#).unwrap()
+        });
+        let darker = |x: usize, y: usize| {
+            let at = (y * 1160 + x) * 4 + 1;
+            wet[at] + 6 < dry[at]
+        };
+        let share = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+            let all = xs.len() * ys.len();
+            let dark = ys.flat_map(|y| xs.clone().map(move |x| (x, y)));
+            dark.filter(|&(x, y)| darker(x, y)).count() as f32 / all as f32
+        };
+        (share(0..1160, 0..740), share(560..600, 350..390))
+    };
+    let whole = darkened(&mut act);
+    act(r#"{"op":"control","control":"break","id":"plot8","part":"roof_front"}"#);
+    act(r#"{"op":"settle"}"#);
+    let broken = darkened(&mut act);
+    println!("whole {whole:?}, broken {broken:?}");
+    assert!(whole.0 > 0.2 && whole.1 < 0.02, "{whole:?}");
+    assert!(broken.1 > 0.3, "{broken:?}");
+}
+
+#[test]
 #[ignore = "built-in live valley and a save; requires a wgpu adapter"]
 fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

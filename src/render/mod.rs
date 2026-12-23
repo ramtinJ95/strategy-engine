@@ -71,7 +71,7 @@ fn submitted_bytes(n: usize) {
 
 // Mirrored by Projection, clip() and lighting() in settlement.wgsl.
 // Orthographic W is always one. Its redundant row carries RGB and one
-// direction component; the 192-byte frame upload adds the clock, the
+// direction component; the 208-byte frame upload adds the clock, the
 // exposure, the effects that are off and the air.
 // Revisit before using perspective or cascades. CPU culling stays unpacked.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
