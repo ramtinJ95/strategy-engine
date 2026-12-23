@@ -948,12 +948,7 @@ fn streamed_bridge_carries_flour_and_reports_a_stranded_load() {
         let t = f.traffic.unwrap();
         match shot {
             1 | 3 => {
-                let crate::Command::Generate { recipe } =
-                    serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap()
-                else {
-                    unreachable!()
-                };
-                let world = recipe.build().unwrap();
+                let world = river();
                 let (agent, good) = if shot == 1 {
                     (2, "flour")
                 } else {
@@ -1110,6 +1105,15 @@ fn assert_entry(at: glam::DVec3, door: glam::DVec2, outside: glam::DVec2) {
     let u = glam::DVec2::new(at.x, at.z) - door;
     let t = u.dot(v) / v.length_squared();
     assert!((0. ..1.).contains(&t) && (u - t * v).length() < 0.1);
+}
+
+/// The land and buildings of the default valley, all of it in memory.
+fn river() -> crate::World {
+    let line = include_str!("../../../scenes/river.jsonl");
+    let crate::Command::Generate { recipe } = serde_json::from_str(line).unwrap() else {
+        unreachable!()
+    };
+    recipe.build().unwrap()
 }
 
 fn check_scene(
@@ -1546,6 +1550,13 @@ fn live_mill_waits_for_its_miller_and_goes_on_with_them() {
             1 => {
                 assert!(house.waits_for.is_empty() && mill.due().is_some());
                 miller = worker;
+                // Streamed, they look as they do in the whole valley.
+                let t = f.traffic.unwrap();
+                assert!(t.figures().any(|(seat, ..)| seat == 6));
+                let (world, camera) = (river(), f.view.camera.unwrap());
+                let mut poses = crate::render::Frame::default();
+                t.poses(&world, &mut poses, camera, 0.);
+                check_scene(&mut driver, &world, camera, poses);
             }
             2 => {
                 assert_eq!(house.waits_for.first(), miller.as_ref());
@@ -2104,7 +2115,11 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
                 let camera = frame.view.camera.unwrap();
                 let mut poses = crate::render::Frame::default();
                 t.poses(&world, &mut poses, camera, 0.);
-                assert_eq!(poses.len(), 2);
+                // Both carriers, and whoever else is out: the miller and the
+                // baker take the bypass to work too.
+                let out: Vec<_> = t.figures().map(|(seat, ..)| seat).collect();
+                assert!([0, 1].iter().all(|seat| out.contains(seat)));
+                assert_eq!(poses.len(), out.len());
                 check_scene(&mut driver, &world, camera, poses);
             }
             6 => {
