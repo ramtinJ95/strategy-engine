@@ -1,0 +1,25 @@
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"advance","frames":2}
+{"op":"click","label":"Clear…"}
+{"op":"advance","frames":2}
+{"op":"click","label":"End delivery"}
+{"op":"settle"}
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":null}
+{"op":"control","control":"put_person","kind":"stranger","at":[120,-95]}
+{"op":"settle"}
+{"op": "control", "control": "apply_script", "script": {"source": "--!strict\nreturn {\n\tversion = 1,\n\tevery = 120,\n\ttick = function(event, ask, order)\n\t\tfor _, one in ask.people() do\n\t\t\tif one.kind == \"stranger\" then\n\t\t\t\tlocal now = ask.person(one.id)\n\t\t\t\tif event.tick >= 480 then\n\t\t\t\t\torder.duty(one.id, true)\n\t\t\t\telseif now.to == nil and now.doing == \"waiting\" and ask.way(one.id, 110, -90).metres then\n\t\t\t\t\torder.send(one.id, 110, -90)\n\t\t\t\tend\n\t\t\tend\n\t\tend\n\tend,\n}\n"}}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":1}
+{"op":"advance","frames":14}
+{"op":"control","control":"select_carrier","id":"stranger#1"}
+{"op":"advance","frames":2}
+{"op":"capture"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":12}
+{"op":"capture"}
+{"op":"control","control":"apply_script","script":"built_in"}
+{"op":"settle"}
+{"op":"advance","frames":30}
+{"op":"capture"}
