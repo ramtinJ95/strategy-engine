@@ -947,6 +947,9 @@ fn check_scene(
         unreachable!()
     };
     poses.seconds = s.surface_seconds();
+    // The valley's clock runs; the resident copy stands at the same moment.
+    let now = s.live.cache.environment.sample();
+    (poses.light, poses.exposure, poses.air) = (now.light, now.exposure, now.air);
     let actual = v
         .renderer
         .png_base64(&v.surface.as_ref().unwrap().0.output)
