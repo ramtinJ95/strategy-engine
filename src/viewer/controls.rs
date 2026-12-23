@@ -128,6 +128,8 @@ pub enum Control {
     /// Select a carrier and keep the view on them until it is moved, or
     /// stop following with null.
     Follow { carrier: Option<usize> },
+    /// Take a carrier off the job, wherever they are, or put them back.
+    Duty { carrier: usize, on: bool },
 }
 
 /// A wall edit as the scene's own typed command receives it.
@@ -252,6 +254,9 @@ pub(super) trait Stage {
     fn follow(&mut self, _carrier: Option<usize>) -> Result<(), String> {
         Err("following a carrier requires the live valley".into())
     }
+    fn duty(&mut self, _carrier: usize, _on: bool) -> Result<(), String> {
+        Err("taking a carrier off the job requires the live valley".into())
+    }
     fn apply_script(&mut self, _script: crate::Script) -> Result<(), String> {
         Err("scripts during play require the live valley".into())
     }
@@ -358,6 +363,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Speed { rate } => stage.set_speed(rate)?,
         Control::SelectCarrier { id } => stage.select_carrier(id)?,
         Control::Follow { carrier } => stage.follow(carrier)?,
+        Control::Duty { carrier, on } => stage.duty(carrier, on)?,
     }
     Ok(None)
 }

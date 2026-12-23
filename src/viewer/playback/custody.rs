@@ -82,6 +82,7 @@ fn rows(ui: &mut Ui, title: &str, rows: &[Row<'_>], follow_latest: bool) {
                     Stage::AtDestination => "at destination",
                     Stage::Delivered => "delivered",
                     Stage::Lost => "lost",
+                    Stage::Returned => "returned",
                 };
                 let previous = holder_label(&row.previous);
                 let next = holder_label(&row.next);

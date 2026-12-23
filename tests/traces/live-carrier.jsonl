@@ -30,3 +30,17 @@
 {"op":"control","control":"load","slot":"slot1"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"control","control":"select_carrier","id":0}
+{"op":"advance","frames":1}
+{"op":"click","label":"Take off the job"}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":1}
+{"op":"advance","frames":20}
+{"op":"capture"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":150}
+{"op":"capture"}
+{"op":"control","control":"duty","carrier":1,"on":false}
+{"op":"settle"}
+{"op":"advance","frames":1}
+{"op":"capture"}
