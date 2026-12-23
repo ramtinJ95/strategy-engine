@@ -384,6 +384,8 @@ struct Plot {
 struct Ribbons {
     auto: bool,
     roads: BTreeMap<String, crate::Road>,
+    /// What is broken of the props drawn on the same page.
+    props: crate::dressing::Damage,
     plots: Vec<Plot>,
     can_pack: bool,
     surface: Surface,
@@ -416,6 +418,7 @@ impl Ribbons {
     fn matches(&self, world: &World) -> bool {
         self.auto == world.auto_roads
             && self.roads == world.roads
+            && self.props == world.props
             && Self::plots(world).eq(self.plots.iter().cloned())
     }
 }
@@ -635,6 +638,7 @@ fn emission_cache_survives_refusal_but_not_new_lamps_or_a_renderer_reset() {
         ribbons: Arc::new(Ribbons {
             auto: false,
             roads: BTreeMap::new(),
+            props: BTreeMap::new(),
             plots: Vec::new(),
             can_pack: true,
             surface: Surface::Packed {
@@ -900,6 +904,7 @@ impl Renderer {
                 can_pack,
                 auto: world.auto_roads,
                 roads: world.roads.clone(),
+                props: world.props.clone(),
                 plots: Ribbons::plots(world).collect(),
                 surface,
             })

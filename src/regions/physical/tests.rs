@@ -1097,18 +1097,26 @@ fn streamed_yards_match_the_resident_valley_and_survive_a_reload() {
     for source in [RIVER, spur] {
         let pkg = Package::new(source);
         let world = pkg.resident().world;
-        let mut expected = crate::dressing::resident(&world.snapshot());
+        // Which props stand where, on what ground and in what room.
+        let set = |props: Vec<crate::dressing::Placed>| {
+            let mut set: Vec<_> = (props.into_iter())
+                .map(|(id, p)| (id, p.center, p.turn, p.prop, p.model.bounds))
+                .collect();
+            set.sort_by(|a, b| a.0.cmp(&b.0));
+            set
+        };
+        let expected = set(crate::dressing::resident(&world.snapshot()));
         let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
         let renderer =
             Renderer::with_device(device, queue, "noop".into(), Multisample::NOOP).unwrap();
         let mut cache = Cache::open(&pkg.0, Some(&renderer)).unwrap();
         let side = i32::from(pkg.1.side);
-        let well = crate::kit::dressing::DRESSING.props["well"].part;
-        let wells = expected.iter().filter(|p| p.part == well);
+        let common = |id: &str| crate::dressing::host(id).is_none();
+        let wells = expected.iter().filter(|p| common(&p.0));
         let homes: std::collections::BTreeSet<Key> = (world.sites.values())
             .filter(|s| s.door.is_some())
             .map(|s| s.center)
-            .chain(wells.map(|p| p.center.xz().as_dvec2()))
+            .chain(wells.map(|p| p.1))
             .map(|at| owner(side, at))
             .collect();
         let yards = |cache: &mut Cache| {
@@ -1123,17 +1131,14 @@ fn streamed_yards_match_the_resident_valley_and_survive_a_reload() {
             }
             assert!(cache.worker.navigation().is_ok());
             let clear = crate::regions::clearance(&cache.worker, &cache.baked);
-            let mut props: Vec<_> = (cache.window.residents.values())
-                .flat_map(|r| r.chunk.props(&clear))
+            let props = (cache.window.residents.values())
+                .flat_map(|r| r.chunk.props(&clear, &cache.worker))
                 .collect();
-            props.sort_by(|a, b| {
-                a.center
-                    .to_array()
-                    .partial_cmp(&b.center.to_array())
-                    .unwrap()
-            });
             let pages = cache.window.residents.values().flat_map(|r| &r.dressing);
-            (props, pages.map(crate::render::Page::bytes).sum::<u64>())
+            (
+                set(props),
+                pages.map(crate::render::Page::bytes).sum::<u64>(),
+            )
         };
         let first = yards(&mut cache);
         assert!(first.1 > 0);
@@ -1141,14 +1146,8 @@ fn streamed_yards_match_the_resident_valley_and_survive_a_reload() {
         assert_eq!(yards(&mut cache), first);
         // The streamed land sets out the same yards and commons as the
         // resident world.
-        expected.sort_by(|a, b| {
-            a.center
-                .to_array()
-                .partial_cmp(&b.center.to_array())
-                .unwrap()
-        });
         assert_eq!(first.0, expected);
-        assert_eq!(source == spur, first.0.iter().any(|p| p.part == well));
+        assert_eq!(source == spur, first.0.iter().any(|p| common(&p.0)));
     }
 }
 #[test]
@@ -1949,6 +1948,38 @@ fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
     undo(&mut s).unwrap();
     run(&mut s, gate("close")).unwrap_err();
     run(&mut s, gate("open")).unwrap();
+}
+
+#[test]
+fn a_sign_falls_with_the_wall_it_hangs_on_and_a_stall_loses_what_a_post_held() {
+    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: serde_json::Value| {
+        let reply = s.execute(serde_json::from_value(line).unwrap())?;
+        Ok::<_, String>(serde_json::to_value(&reply).unwrap())
+    };
+    let wreck = |id, part| json!({"op":"break","id":id,"part":part});
+    let undo = json!({"op":"undo_layout"});
+    let sign = "store_sign/board";
+    let fell = run(&mut s, wreck("plot1/stall", "post_a")).unwrap();
+    assert_eq!(fell["dropped"], json!(["canopy"]));
+    // One wall of the store holds its sign, and no prop on the ground.
+    let hung = ["wall_front", "wall_back", "wall_left", "wall_right"].map(|wall| {
+        let fell = run(&mut s, wreck("plot1", wall)).unwrap()["dropped"].to_string();
+        assert!(!fell.contains("stall") && !fell.contains("barrel"));
+        let gone = run(&mut s, wreck("plot1/store_sign", "board")).is_err();
+        assert_eq!(gone, fell.contains(sign), "{wall}");
+        if !gone {
+            run(&mut s, undo.clone()).unwrap();
+        }
+        run(&mut s, undo.clone()).unwrap();
+        gone
+    });
+    assert_eq!(hung.iter().filter(|gone| **gone).count(), 1);
+    // The stall is still as it was broken, until that is undone too.
+    run(&mut s, wreck("plot1/stall", "canopy")).unwrap_err();
+    run(&mut s, undo).unwrap();
+    run(&mut s, wreck("plot1/stall", "canopy")).unwrap();
 }
 
 #[test]

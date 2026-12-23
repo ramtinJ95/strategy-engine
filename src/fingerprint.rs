@@ -68,6 +68,7 @@ impl Section {
             world.sites.iter().map(|(id, site)| (id, &site.plan)),
             world.environment.weather,
             world.relief.as_ref().and_then(|field| field.bench),
+            &world.props,
         )
     }
 
@@ -77,6 +78,7 @@ impl Section {
             plan.sites.iter(),
             plan.environment.weather,
             plan.bench,
+            &plan.props,
         )
     }
 
@@ -85,6 +87,7 @@ impl Section {
         sites: impl Iterator<Item = (&'a String, &'a Site)>,
         weather: Option<crate::Weather>,
         bench: Option<crate::Bench>,
+        props: &crate::dressing::Damage,
     ) -> Self {
         let mut section = Self::new("plan");
         plan.feed(&mut section);
@@ -116,6 +119,11 @@ impl Section {
                 "rotor.v1".feed(&mut section);
                 rotor.feed(&mut section);
             }
+        }
+        for (id, broken) in props {
+            id.feed(&mut section);
+            "broken".feed(&mut section);
+            broken.as_slice().feed(&mut section);
         }
         if let Some(weather) = weather {
             "weather.v1".feed(&mut section);
@@ -326,8 +334,8 @@ impl Canonical for DVec3 {
 // A resolved input hashes like its assembled world: the wrappers for spans,
 // relief and placed sites feed only their authored fields. Cover ownership
 // steers later editor rebuilds; the placed sites already hash every prop.
-record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip bench, cover);
-record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip cover, graded, streamed_decks);
+record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip props, bench, cover);
+record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip props, cover, graded, streamed_decks);
 impl Canonical for Relief {
     fn feed(&self, out: &mut Section) {
         let Relief {

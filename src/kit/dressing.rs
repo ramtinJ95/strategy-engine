@@ -11,6 +11,7 @@ use crate::{
     barrier::{Rubble, check_rubble},
     support::{Parts, WALL},
 };
+use glam::Vec2;
 use serde::Deserialize;
 use std::{collections::BTreeMap, ops::Range, sync::LazyLock};
 
@@ -49,25 +50,51 @@ impl Prop {
         runs.map(move |(of, run)| (of.as_deref().unwrap_or(only), run.clone()))
     }
 
-    /// The heights it reaches from and to over the ground.
-    pub(crate) fn span(&self) -> [f64; 2] {
-        [self.hangs, self.hangs + self.size[1]].map(f64::from)
+    /// How high it reaches over the ground. Nothing else stands under one
+    /// that hangs: it needs that ground to fall on.
+    pub(crate) fn top(&self) -> f64 {
+        f64::from(self.hangs + self.size[1])
     }
 }
 
-/// One prop of the kit, by its place in it.
+/// One prop of the kit where it is set out.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KitProp(u16);
+pub struct KitProp {
+    /// Its place in the kit.
+    place: u16,
+    /// How far past its plot what falls of it may lie, in centimetres: along
+    /// and across from its first corner, then the same from its last. Less
+    /// than none keeps it off a part of the plot.
+    room: [i8; 4],
+}
 
 impl KitProp {
     pub(crate) fn find(name: &str) -> Self {
         let place = DRESSING.props.keys().position(|n| n == name);
-        Self(place.expect("a prop the kit names") as u16)
+        Self {
+            place: place.expect("a prop the kit names") as u16,
+            room: [0; 4],
+        }
+    }
+
+    pub(crate) fn with_room(self, room: [i8; 4]) -> Self {
+        Self { room, ..self }
+    }
+
+    /// The ground it may fall on, about the middle of its plot.
+    pub(crate) fn room(self) -> [Vec2; 2] {
+        let [w, _, d] = self.kit().size;
+        let half = Vec2::new(w, d) * 0.5;
+        let [left, back, right, front] = self.room.map(|cm| f32::from(cm) * 0.01);
+        [
+            -half - Vec2::new(left, back),
+            half + Vec2::new(right, front),
+        ]
     }
 
     pub(crate) fn kit(self) -> &'static Prop {
         let mut props = DRESSING.props.values();
-        props.nth(self.0.into()).expect("a prop of the kit")
+        props.nth(self.place.into()).expect("a prop of the kit")
     }
 }
 
@@ -104,6 +131,9 @@ impl DressingKit {
         for (name, item) in source.props {
             // It names a site beside its building's.
             crate::validate_id(&name).map_err(|e| format!("{name}: {e}"))?;
+            if name.contains('-') {
+                return Err(format!("{name}: a hyphen numbers a prop of a yard"));
+            }
             let part = (parts().find(&item.part))
                 .ok_or_else(|| format!("{name} uses an unknown part {}", item.part))?;
             if !item.size.iter().all(|s| *s > 0.) || !(0. ..=4.).contains(&item.hangs) {

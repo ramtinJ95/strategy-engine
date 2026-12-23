@@ -797,7 +797,7 @@ impl Driver {
                 if let Some(id) = id {
                     if let Some(site) = s.live.cache.loaded_site(&id) {
                         world += site.center;
-                        lift = site.dressing().map_or(2., |prop| prop.span()[1] - 0.3);
+                        lift = site.dressing().map_or(2., |prop| prop.top() - 0.3);
                     } else if let Some(v) = s.live.roads.vacancy.as_ref().filter(|v| v.id == id) {
                         world += glam::DVec2::from(v.center);
                     } else {

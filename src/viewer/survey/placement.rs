@@ -815,7 +815,10 @@ impl Survey {
             }
             if !clicked && !dragging {
                 self.hovered = id.filter(|id| {
-                    self.entrances.contains(id) || self.is_barrier(id) || self.exhibit(id).is_some()
+                    self.entrances.contains(id)
+                        || self.is_barrier(id)
+                        || self.is_prop(id)
+                        || self.exhibit(id).is_some()
                 });
                 if (self.hovered.as_ref()).is_some_and(|id| {
                     self.is_barrier(id) || self.is_prop(id) || self.exhibit(id).is_some()

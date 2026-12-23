@@ -1,7 +1,7 @@
 //! Stage one edit against a held tick on the exclusive storage owner.
 //! Neither camera eviction nor a refused route can publish half a layout.
 mod ground;
-use super::{Cost, Map, Navigation, Owners, Prepared, Profiles, Simulation, Store};
+use super::{Map, Navigation, Owners, Prepared, Profiles, Simulation, Store};
 use crate::{
     Command, RoadClosure, Session, Trial,
     admission::Footing,

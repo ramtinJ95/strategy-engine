@@ -12,6 +12,10 @@ const MAX_PARTS: usize = u64::BITS as usize;
 /// at. The wall belongs to the building there, whose own kit holds it up.
 pub(crate) const WALL: &str = "wall";
 
+/// What a part falls as that leaves nothing behind, such as water. Nobody
+/// breaks one by itself: it goes with what it rests on.
+const NOTHING: &str = "nothing";
+
 /// One part's place in the support graph, by the bits of its parents.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Link {
@@ -47,7 +51,7 @@ struct Part {
     on: Vec<String>,
     /// How many of them must stand; one unless given.
     needs: Option<u8>,
-    /// The kit's rubble it comes down as.
+    /// The kit's rubble it comes down as, or `nothing`.
     falls: String,
     /// What a player calls it.
     name: String,
@@ -93,8 +97,9 @@ impl Parts {
         self.0.keys().map(String::as_str)
     }
 
-    pub(crate) fn falls(&self, name: &str) -> &str {
-        &self.0[name].falls
+    /// The rubble it comes down as, if it leaves any.
+    pub(crate) fn falls(&self, name: &str) -> Option<&str> {
+        Some(&*self.0[name].falls).filter(|falls| *falls != NOTHING)
     }
 
     /// Whether it stands on the ground by itself.

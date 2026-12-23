@@ -66,7 +66,11 @@ pub(super) fn state(site: &Site) -> Option<&'static str> {
             _ => return None,
         }
     } else if site.standing_parts().is_empty() {
-        "In ruins"
+        if site.dressing().is_some() {
+            "Broken"
+        } else {
+            "In ruins"
+        }
     } else if site.gate() && !site.can_close() {
         "Broken open"
     } else if site.gate_closed() {

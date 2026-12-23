@@ -322,7 +322,7 @@ impl Model {
         } else if let Some(barrier) = &site.barrier {
             return Self::barrier(site, barrier, &Seat::level(elevation));
         } else if let Some(crate::Prop::Kit(prop)) = site.prop {
-            model.prop(site, prop.kit(), |p| land(site.center + p) - elevation);
+            model.prop(site, prop, |p| land(site.center + p) - elevation);
         } else if let Some(prop) = site.prop {
             model.nature(site, prop, crown_rise, elevation);
         } else {
@@ -387,9 +387,10 @@ impl Model {
     fn prop(
         &mut self,
         site: &Site,
-        prop: &'static crate::kit::dressing::Prop,
+        set: crate::kit::dressing::KitProp,
         land: impl Fn(DVec2) -> f32,
     ) {
+        let prop = set.kit();
         let kit = crate::kit::kit().expect("building kit validated at placement");
         let half = Vec3::from(prop.size) * 0.5;
         let frame = (
@@ -407,7 +408,7 @@ impl Model {
             .map(|(name, range)| Span { name, range })
             .collect();
         if !site.broken.is_empty() {
-            self.wreck(site, &rubble::Lot::prop(site, prop, land));
+            self.wreck(site, &rubble::Lot::prop(site, set, land));
         }
         self.translate(ground(site.center, 0.));
     }

@@ -312,12 +312,10 @@ impl Map<'_> {
     /// Take one part out of a prop. Its place follows from the layout, so
     /// only what is broken of it is new.
     fn plan_prop_break(&mut self, id: &str, part: &str) -> Result<Planned, String> {
-        let mut site = (self.prop(id)?).ok_or_else(|| format!("nothing is set out as {id}"))?;
-        let dropped = site.break_part(part)?;
-        // The wall it hangs on is not its own to lose.
-        site.broken.retain(|name| name != crate::support::WALL);
+        let site = (self.prop(id)?).ok_or_else(|| crate::dressing::unknown(id))?;
+        let (dropped, broken) = crate::dressing::break_part(&site, part)?;
         let mut planned = Planned::nothing(id, &self.nav.passages);
-        planned.prop = Some((id.into(), site.broken));
+        planned.prop = Some((id.into(), broken));
         planned.broken = Some(super::Broken {
             part: part.into(),
             dropped,

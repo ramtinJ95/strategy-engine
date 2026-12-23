@@ -670,6 +670,10 @@ pub struct Plan {
     #[serde(default)]
     pub roads: BTreeMap<String, Road>,
     pub sites: BTreeMap<String, Site>,
+    /// The broken parts of what is set out beside buildings and streets, by
+    /// its id there. Its place follows from the rest of the plan.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub props: BTreeMap<String, Vec<String>>,
     /// Generated trees and rocks, re-derived after land and water edits.
     /// Sites not owned here are authored and never regenerated.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -801,6 +805,9 @@ pub struct World {
     auto_roads: bool,
     roads: BTreeMap<String, Road>,
     sites: BTreeMap<String, PlacedSite>,
+    /// What is broken of the props set out beside buildings and streets.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    props: dressing::Damage,
     #[serde(skip_serializing_if = "Option::is_none")]
     cover: Option<Box<Cover>>,
     /// A region map's relief plan and bench, when the baked field itself is
@@ -1346,12 +1353,36 @@ impl World {
                 next.sites.insert(id, site);
             } else {
                 next.sites.remove(&id);
+                (next.props).retain(|prop, _| dressing::host(prop) != Some(&*id));
             }
             if reshape {
                 next.reshape()?;
             }
             Ok(())
         })
+    }
+
+    /// Break one part of a building, a wall piece or a prop. Returns what
+    /// comes down with it.
+    fn break_part(&mut self, id: &str, part: &str) -> Result<Vec<String>, String> {
+        let yards = dressing::resident(&self.snapshot());
+        if dressing::is_prop(id) {
+            let prop = yards.iter().find(|(name, _)| name == id);
+            let (_, prop) = prop.ok_or_else(|| dressing::unknown(id))?;
+            let (dropped, broken) = dressing::break_part(prop, part)?;
+            self.stage(false, |next| {
+                next.props.insert(id.into(), broken);
+                Ok(())
+            })?;
+            return Ok(dropped);
+        }
+        let was = &self.sites.get(id).ok_or("unknown site")?.plan;
+        let mut now = was.clone();
+        let mut dropped = now.break_part(part)?;
+        let yards = yards.iter().map(|(id, prop)| (id, prop));
+        dropped.extend(dressing::dropped(id, [was, &now], yards));
+        self.place(id.into(), now)?;
+        Ok(dropped)
     }
 
     fn replacement(&self, id: &str, site: Site) -> Result<PlacedSite, String> {
@@ -1916,6 +1947,14 @@ impl Session {
                     cover.check(&next.world)?;
                     next.world.cover = Some(cover);
                 }
+                for (id, broken) in &plan.props {
+                    let host = dressing::host(id);
+                    if host.is_some_and(|host| !next.world.sites.contains_key(host)) {
+                        return Err(dressing::unknown(id));
+                    }
+                    dressing::validate(id, broken)?;
+                }
+                next.world.props = plan.props;
                 world.commit(next.world)?;
             }
             Command::SetTime { minute } => {
@@ -2054,9 +2093,7 @@ impl Session {
                 world.place(id, site)?;
             }
             Command::Break { id, part } => {
-                let mut site = world.sites.get(&id).ok_or("unknown site")?.plan.clone();
-                let dropped = site.break_part(&part)?;
-                world.place(id.clone(), site)?;
+                let dropped = world.break_part(&id, &part)?;
                 return Ok(Reply::Broken { id, part, dropped });
             }
             Command::Remove { id } => world.remove(&id)?,
