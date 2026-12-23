@@ -248,15 +248,17 @@ impl Slot {
 
     /// Tell the rule what the last tick brought. The orders it gives on it,
     /// none of them taken yet, and who gives them. The `first` news of a tick
-    /// starts a new budget.
+    /// starts a new budget. An order may depend on whether a building
+    /// `stands`.
     pub fn hear(
         &mut self,
         t: &mut Traffic,
         news: &News,
         mut first: bool,
+        stands: &dyn Fn(&str) -> bool,
     ) -> Result<Option<(Vec<Action>, Giver)>, String> {
         loop {
-            match self.rule.hear(t, news, first) {
+            match self.rule.hear(t, news, first, stands) {
                 Ok(None) => return Ok(None),
                 Ok(Some(orders)) => {
                     let rule = self.rule();
@@ -407,14 +409,15 @@ impl Dispatcher {
         t: &Traffic,
         news: &News,
         first: bool,
+        stands: &dyn Fn(&str) -> bool,
     ) -> Result<Option<Result<Vec<Action>, String>>, String> {
         match self {
             Self::Native => {
-                let _ = (t, news, first);
+                let _ = (t, news, first, stands);
                 Ok(None)
             }
             #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => draft.hear(t, news, first).map(Some),
+            Self::Luau(draft) => draft.hear(t, news, first, stands).map(Some),
         }
     }
 

@@ -1781,6 +1781,13 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     // stays. One that never ends is out, and what it had ordered with it.
     let mut s = play(Some("order.reorder(event.request, 1) order.reorder(99, 1)"));
     assert_eq!(delivered(&mut s), alone);
+    drop(s);
+    // Only the land knows that no building stands there.
+    let mut s = play(Some(
+        "order.reorder(event.request, 1) order.set_need('plot99', 'ore', 1, 60)",
+    ));
+    assert_eq!(delivered(&mut s), alone);
+    assert_eq!(givers(&mut s), serde_json::Value::Null);
     assert!(s.cache.slot.refused().is_some() && s.cache.slot.failed().is_none());
     s.execute(action(supply())).unwrap();
     assert!(s.cache.slot.refused().is_none());

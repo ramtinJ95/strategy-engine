@@ -75,8 +75,7 @@ pub(crate) struct Miss {
     pub tick: u64,
     pub bin: usize,
     pub units: u32,
-    /// The order that brings the good there: one with units to come, or
-    /// else the last one that was filled.
+    /// The order that brings the good there, as `bringing` picks it.
     pub order: Option<usize>,
     /// The order where the goods stood still, up the chain from there.
     pub stopped: Option<usize>,
@@ -144,14 +143,16 @@ impl Candidate {
 }
 
 impl Supply {
-    /// Set what a site uses up from this tick on, or end it. A site may start
-    /// to use a good that the plan did not name.
+    /// Set what a site uses up from this tick on, or end it. Only a building
+    /// that `stands` uses anything up. It may start to use a good that the
+    /// plan did not name.
     pub(crate) fn set_need(
         &mut self,
         tick: u64,
         site: &str,
         good: &str,
         schedule: Option<Schedule>,
+        stands: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         let place = (self.needs.iter()).position(|n| n.site == site && n.good == good);
         let Some(schedule) = schedule else {
@@ -164,6 +165,9 @@ impl Supply {
             return Ok(());
         };
         schedule.check()?;
+        if !stands(site) {
+            return Err(format!("no building at {site} to use up {good}"));
+        }
         // A change counts on from the last time it took any, so that no
         // number of changes puts the next one off.
         let on = place.filter(|&i| self.needs[i].schedule.is_some());
@@ -238,12 +242,14 @@ impl Supply {
         }
     }
 
-    /// The order that brings goods to a bin: one with units to come, or else
-    /// the last one.
+    /// The order that brings goods to a bin: the first in the plan with a
+    /// carrier on it, or else the first with units to come, or else the last.
     fn bringing(&self, bin: usize) -> Option<usize> {
-        let mut to = (self.requests.iter().enumerate()).filter(|(_, r)| r.target == bin);
-        let last = to.clone().next_back();
-        to.find(|(_, r)| r.coming() != 0).or(last).map(|(i, _)| i)
+        let to = || (self.requests.iter().enumerate()).filter(|(_, r)| r.target == bin);
+        (to().find(|(_, r)| r.coming() > r.unclaimed))
+            .or_else(|| to().find(|(_, r)| r.coming() != 0))
+            .or_else(|| to().next_back())
+            .map(|(i, _)| i)
     }
 
     /// Follow a lack from an empty bin to the one before it, up to where
@@ -328,10 +334,11 @@ impl Traffic {
         site: &str,
         good: &str,
         schedule: Option<Schedule>,
+        stands: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         let tick = self.tick;
         let board = self.supply.as_mut().ok_or("start a supply trial first")?;
-        board.set_need(tick, site, good, schedule)
+        board.set_need(tick, site, good, schedule, stands)
     }
 
     /// What a script hears of the needs that went short on the last tick.

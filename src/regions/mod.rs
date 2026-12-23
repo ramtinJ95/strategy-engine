@@ -1955,10 +1955,11 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("set_need requires --regions --navigation".into());
                 }
-                if !self.worker.navigation()?.paths.contains_key(&site) {
-                    return Err(format!("no building at {site} to use up {good}"));
-                }
-                self.supply_trial()?.set_need(&site, &good, schedule)?;
+                let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
+                    return Err("start a supply trial first".into());
+                };
+                let nav = self.worker.navigation()?;
+                t.set_need(&site, &good, schedule, &|id| nav.stands(id))?;
                 self.ordered(&Action::SetNeed {
                     site,
                     good,

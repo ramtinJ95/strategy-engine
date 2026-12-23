@@ -34,8 +34,9 @@ pub(super) struct Host<F> {
 type Question = fn(&Traffic, &[Value<'_>]) -> Result<Value<'static>, String>;
 
 /// Tries the order on a copy of the board: the orders of one event are all
-/// known to be good before the first is taken. It gets the tick too.
-type Order = fn(&mut Supply, u64, &[Value<'_>]) -> Result<Action, String>;
+/// known to be good before the first is taken. It gets the tick too, and
+/// whether a building stands.
+type Order = fn(&mut Supply, u64, &dyn Fn(&str) -> bool, &[Value<'_>]) -> Result<Action, String>;
 
 pub(super) const LOAD: &CStr = c"load";
 
@@ -77,7 +78,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
     Host {
         name: "reorder",
         signature: "(request: number, units: number) -> ()",
-        run: |board, _, args| {
+        run: |board, _, _, args| {
             let [Value::Number(request), Value::Number(units)] = *args else {
                 return Err("reorder takes a request and units".into());
             };
@@ -90,7 +91,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
     Host {
         name: "set_need",
         signature: "(site: string, good: string, units: number, ticks: number) -> ()",
-        run: |board, tick, args| {
+        run: |board, tick, stands, args| {
             let [
                 Value::Text(site),
                 Value::Text(good),
@@ -102,7 +103,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             };
             let (units, ticks) = (whole(units)?, whole(ticks)?);
             let schedule = (units != 0).then_some(Schedule { units, ticks });
-            board.set_need(tick, site, good, schedule)?;
+            board.set_need(tick, site, good, schedule, stands)?;
             Ok(Action::SetNeed {
                 site: site.into(),
                 good: good.into(),
