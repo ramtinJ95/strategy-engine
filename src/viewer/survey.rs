@@ -10,7 +10,9 @@ mod placement;
 mod preview;
 mod roads;
 mod saves;
+mod script;
 pub(super) use saves::Outcome as SlotOutcome;
+pub(super) use script::State as ScriptState;
 
 use super::{
     Camera, Frame, GOLD, INK, MUTED, Navigation, Playback, Rect, Renderer, Target, Ui,
@@ -234,6 +236,7 @@ impl Stage for Survey {
             WallEdit::Fit { wall, at } => Action::FitOpening { wall, at },
             WallEdit::Remove { id, line } => Action::RemoveBarrier { id, line },
             WallEdit::Closure { id, action } => Action::GateClosure { id, action },
+            WallEdit::Break { id, part } => Action::Break { id, part },
         })
     }
     fn save(&mut self, slot: &str) -> Result<(), String> {
@@ -241,6 +244,9 @@ impl Stage for Survey {
     }
     fn load(&mut self, slot: &str) -> Result<(), String> {
         Survey::load(self, slot)
+    }
+    fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
+        Survey::apply_script(self, script)
     }
     fn set_selected(&mut self, id: Option<String>) {
         self.live.roads.selected = None;
@@ -294,6 +300,7 @@ impl PlaybackTarget for Live {
     }
     fn show_error(&mut self, error: String) {
         self.error = Some(error);
+        self.roads.toast_start = None;
     }
 }
 
@@ -301,6 +308,7 @@ pub(super) struct Survey {
     pub live: Live,
     valley: Option<land::Valley>,
     saves: saves::Saves,
+    scripts: script::Scripts,
     // Drop after Live has joined the region worker.
     _lease: Option<crate::regions::identity::valley::Lease>,
     pub playback: Playback,
@@ -316,6 +324,8 @@ pub(super) struct Survey {
     selected: Option<String>,
     refitting: bool,
     pub(super) hovered: Option<String>,
+    /// The parts of a site that the menu entry under the pointer would drop.
+    pub(super) falling: Option<(String, Vec<String>)>,
     cutaway: Option<String>,
     pub(super) effects: crate::render::Effects,
     heatmap: Option<String>,
@@ -411,6 +421,7 @@ impl Survey {
             live,
             valley,
             saves: Default::default(),
+            scripts: Default::default(),
             _lease: None,
             playback: Playback::default(),
             title,
@@ -425,6 +436,7 @@ impl Survey {
             selected: None,
             refitting: false,
             hovered: None,
+            falling: None,
             cutaway: None,
             effects: Default::default(),
             heatmap: None,
@@ -520,6 +532,12 @@ impl Survey {
             self.playback.begin_frame(ui, &mut self.live, recording);
         }
         self.live.poll();
+        self.poll_script(std::time::Duration::ZERO);
+        self.tell_failure();
+        if self.checking_script() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
         // What is gone keeps no selection or lifted roof.
         for id in std::mem::take(&mut self.live.removed) {
             if self.selected.as_ref() == Some(&id) {

@@ -80,14 +80,15 @@ impl Forecast {
 pub(in crate::regions) enum Request {
     Solo(Forecast),
     Traffic(Vec<Flow>),
-    Supply(SupplyPlan),
+    /// With the rule that loads the first crews.
+    Supply(SupplyPlan, crate::script::Slot),
 }
 
 impl Request {
     fn charge(&self) -> usize {
         match self {
             Self::Solo(f) => f.charge(),
-            Self::Supply(plan) => {
+            Self::Supply(plan, _) => {
                 fn heap<T>(items: &Vec<T>) -> usize {
                     items.capacity() * size_of::<T>()
                 }
@@ -157,7 +158,7 @@ impl Request {
             return Err(match self {
                 Self::Solo(_) => "forecast exceeds work budget",
                 Self::Traffic(_) => "traffic exceeds setup work budget",
-                Self::Supply(_) => "supply exceeds setup work budget",
+                Self::Supply(..) => "supply exceeds setup work budget",
             }
             .into());
         }
@@ -179,8 +180,10 @@ impl Request {
                 Traffic::start_on(flows, |from, to, width| profiles.leg(from, to, width))
                     .map(Trial::Traffic)
             }
-            Self::Supply(plan) => {
-                Traffic::supply_on(plan, || Profiles::new(map)).map(Trial::Traffic)
+            Self::Supply(plan, mut slot) => {
+                let mut traffic = Traffic::supply_on(plan, || Profiles::new(map))?;
+                slot.open(&mut traffic)?;
+                Ok(Trial::Traffic(traffic))
             }
         }
     }

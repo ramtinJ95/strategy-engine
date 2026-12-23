@@ -194,6 +194,7 @@ after its effect lands, so captions and controls match the world.
 | --- | --- |
 | `{"op":"click","label":"To mill"}` | Click the one control with this exact name: a button, toggle, dropdown, row or clickable heading. A control is named by its own text; without one, by the label beside it (a dropdown's or number field's row) and also by the value it shows (a dropdown's current choice). A slider's label names the slider, not its number field. Read-only text never matches, and a disabled control fails. A control clipped by its panel is scrolled into view first; one in a nested scroll area that is itself off view can fail. |
 | `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider or number field with this name. It clamps to the control's current range, so `0` or `100` picks an end. |
+| `{"op":"type","text":"return 1"}` | Type into the text field that was clicked last. `{"op":"key","key":"Cmd+A"}` first selects what it holds. |
 | `{"op":"key","key":"P"}` | Tap a key. Add e.g. `"hold":30` for a sustained pan or orbit. |
 | `{"op":"world_pointer","id":"plot3","action":"click"}` | On a survey, project a loaded site (or the latest vacancy) into the viewport. Optional `at` is an X,Z offset in metres, or an absolute ground point without `id`. Uses the same events as `pointer`, so a covered site can still be missed. |
 | `{"op":"control","control":"drawer","panel":"scenario"}` | Open a streamed panel (`clock`, `map`, `scenario`, `overlays` or `view`). Pass null to close it. Check `drawer` in the reply. |
@@ -874,7 +875,8 @@ at the cursor. With **Gates at roads** on, a road that crosses squarely gets
 a gate. **Backspace** takes back a point, **Esc** or a right-click gives up
 the line, and **Ctrl+Z** undoes a finished one. **Gate** fits a gate into a
 standing wall; rings mark where a road that stops short points at it. Click a
-piece for **Remove piece**, **Remove wall** and, on a gate, **Close gate**.
+piece for **Remove piece**, **Remove wall**, **Break** and, on a gate,
+**Close gate**.
 
 Walls stand on slopes as far as their kit allows. `seating` in
 `assets/barriers.json` says how: `steps` keeps each piece level and carries
@@ -885,10 +887,21 @@ panels up to `slope`, bending at the middle, and leaves the ground by at most
 fitted or drawn.
 Decks, stairs and retaining walls stay clear of every piece.
 
-The drive controls `lay_wall`, `fit_gate`, `remove_wall` and `gate` make the
-same edits. In `--regions --navigation`, `preview_wall` takes an `edit`: a
-`wall` with one to three points, or a `fit_opening`. It replies with the
-refusal, the nearby door paths and the roads the line would cut, and never
+**Break** lists the parts of a piece that still stand and what each would
+bring down; hovering one tints it and those on the wall. `parts` in the kit
+gives a part its `name` (and which `end` it is at), what it rests `on`, how many
+of those it `needs`, and the `rubble` it `falls` as. The volume that fell heaps
+up against what still stands, whose torn ends reach in by `ragged`; `way` is the
+width it leaves open, with nothing on the track down its middle. A breached
+panel lets a road through, a fallen tower does not, and a gate that lost a leaf
+stands open. A break that would leave a delivery no way, or fall on a carrier,
+is refused.
+
+The drive controls `lay_wall`, `fit_gate`, `remove_wall`, `gate` and `break`
+(`id`, `part`) make the same edits. In `--regions --navigation`,
+`preview_wall` takes an `edit`: a `wall` with one to three points, a
+`fit_opening` or a `break`. It replies with the refusal, the nearby door
+paths, the roads the line would cut and the parts that would drop, and never
 changes the map.
 
 ```sh
@@ -907,6 +920,19 @@ jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | lengt
   .[4].roads.gates["wall2-gate1"] and .[4].roads.last_edit.rerouted[0].ids == [0,1] and
   (.[6].roads.gates["wall2-gate1"] | not) and
   .[6].traffic.supply.requests[0].delivered == 2)' target/slope-walls.jsonl
+```
+
+The breach trace breaks a panel, lays a road through the gap and closes the
+gate: two carriers under way take the breach. Breaking a leaf then forces the
+gate open, and one undo hangs it shut again.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-breach.jsonl > target/breach.jsonl
+jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 7 and
+  .[2].roads.last_break.dropped == ["walk","crenels"] and
+  .[3].roads.last_edit.rerouted[0].ids == [0,1] and
+  .[4].roads.gates["wall1-gate1"] and (.[5].roads.gates["wall1-gate1"] | not) and
+  .[6].roads.gates["wall1-gate1"])' target/breach.jsonl
 ```
 
 ### Close the gate during a streamed delivery
@@ -1262,15 +1288,51 @@ delivery has run. The valley changes only after the result matches the save.
 Another seed, changed land or a save that no longer plays out the same is
 refused with the reason, and the running valley stays as it is.
 
+## Apply a script during live play
+
+A script can decide how many units each crew loads. The default build holds
+the VM; the strict type checker is a program of its own that needs clang to
+build, looked for beside the engine. Without it the valley plays by the
+built-in rule and the panel says what is missing.
+
+```sh
+cargo build --locked --release
+cargo build --locked --release --manifest-path tools/dispatch-check/Cargo.toml --target-dir target/checker
+cp target/checker/release/dispatch-check target/release/
+STRATEGY_DRIVE_HZ=4 target/release/strategy-engine --drive < tests/traces/live-script.jsonl > target/live-script.jsonl
+jq -c '[.traffic.tick, .playing, .script.running.name, .script.refused.reason, .editor_error]' target/live-script.jsonl | uniq
+STRATEGY_DISPATCH_CHECK="$PWD/target/release/dispatch-check" cargo test --locked --test luau_binding -- --ignored
+```
+
+The trace applies `one_carrier` mid-delivery, then a script that returns a
+test instead of a number: it is refused and the carriers walk on. In the
+viewer: **Scenario**, **Crew script…**. As a command:
+`{"op":"control","control":"apply_script","script":{"named":"one_carrier"}}`,
+with `{"source":"…"}` for any other text or `"built_in"` for the engine's own
+rule. A `--regions --navigation` session takes `apply_script` with the same
+`script`. The reply's `script.running` holds the exact text applied, its
+identity and the tick it took over at.
+
+Before it is applied, a script is asked once for every crew on the jobs on
+offer, so `return 0` or `return 5` is refused there. One that fails later, at
+a decision of the delivery, hands that same decision to the last rule that
+decided, and play goes on. The viewer says so once, the panel keeps the reason
+until the next Apply, and `script.failed` holds the name, tick, crew and
+reason.
+
+Saves refuse while a script is applied, and once one has loaded a crew in the
+delivery: they have no place for it yet. A script that never loaded a crew
+leaves the delivery as it was, so it can be saved on the built-in rule.
+
 ## Apply a local dispatch draft
 
-Ordinary sessions use Rust. For local drafts build the optional VM and
+A resident scene can also follow a script file. For local drafts build
 a separate trusted type checker (C++17 with exceptions; clang++ or clang-cl
 for the checker). Give the helper's absolute path. Use a copy so edits
 don't change the [reference rule](../tests/dispatch/working-street.luau).
 
 ```sh
-cargo build --locked --features luau-dispatch --target-dir target/draft
+cargo build --locked --target-dir target/draft
 cargo build --locked --manifest-path tools/dispatch-check/Cargo.toml --target-dir target/checker
 export STRATEGY_DISPATCH_CHECK="$PWD/target/checker/debug/dispatch-check"
 draft=$(mktemp -d)

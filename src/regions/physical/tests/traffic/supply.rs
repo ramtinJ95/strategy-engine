@@ -30,7 +30,9 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     same(&mut s, &mut r, gate("watch-gate2", "close")).unwrap();
     same(&mut s, &mut r, gate("watch-gate1", "close")).unwrap();
     let nav = s.navigation().unwrap();
-    assert!(nav.gates["watch-gate2"].gate_closed() && !nav.gates["watch-gate1"].gate_closed());
+    assert!(
+        nav.passages["watch-gate2"].gate_closed() && !nav.passages["watch-gate1"].gate_closed()
+    );
     step(&mut s, &mut r, 1400);
     same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
     assert_eq!(
@@ -48,7 +50,7 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     assert!(
         s.navigation()
             .unwrap()
-            .gates
+            .passages
             .values()
             .all(|gate| gate.gate_closed())
     );
@@ -746,7 +748,7 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
     assert_eq!(
         s.cache
             .worker
-            .prepare(0, Request::Supply(plan))
+            .prepare(0, Request::Supply(plan, Default::default()))
             .unwrap_err(),
         "stale physical read"
     );
@@ -1358,6 +1360,84 @@ fn a_loaded_save_is_the_saved_moment_and_plays_on_to_the_same_end() {
 }
 
 #[test]
+fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, cmds: Vec<Value>| {
+        for cmd in cmds {
+            s.execute(action(cmd)).unwrap();
+        }
+    };
+    let wreck = |id, part| json!({"op":"break","id":id,"part":part});
+    let road = |id, points| json!({"op":"road","id":id,"points":points});
+    let step = |ticks: u32| json!({"op":"step","ticks":ticks});
+    for id in ["plot8", "plot9", "plot10", "plot11", "plot12"] {
+        run(&mut s, vec![json!({"op":"vacate_site","id":id})]);
+    }
+    run(
+        &mut s,
+        vec![
+            json!({"op":"wall","id":"wall1","kit":"palisade",
+                "points":[[124,-1],[130,-1],[146,-1]],"openings":[[136,-1]]}),
+            wreck("wall1", "stakes"),
+            road("under", json!([[136, -5], [130, -5], [130, 3], [136, 3]])),
+            road(
+                "round",
+                json!([[136, -5], [121.5, -5], [121.5, 3], [136, 3]]),
+            ),
+            json!({"op":"gate_closure","id":"wall1-gate1","action":"close"}),
+            json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":2}],
+                "stock":[{"site":"plot1","good":"grain","units":2}],
+                "requests":[{"from":"plot1","to":"plot2","good":"grain","units":2}]}}),
+            // The delivery loses its short way while it is on the road.
+            step(60),
+            wreck("wall1", "frame"),
+            step(60),
+        ],
+    );
+    // Every broken piece as it lies, and the way past it.
+    let ruins = |s: &mut Stream| {
+        use crate::network::Routing;
+        let nav = s.navigation().unwrap();
+        let lies = |(id, site): (&String, &std::sync::Arc<crate::Site>)| {
+            let model = crate::geometry::Model::build(id, site, 0., 0.);
+            (site.broken.clone(), model.pieces)
+        };
+        let broken = nav
+            .passages
+            .iter()
+            .filter(|(_, site)| !site.broken.is_empty());
+        let pieces: Vec<_> = broken.map(lies).collect();
+        let route = nav.route("plot1", "plot2").unwrap();
+        (pieces, route.iter().map(|p| p.at).collect::<Vec<_>>())
+    };
+    let (saved, lies) = (told(&mut s), ruins(&mut s));
+    assert_eq!(lies.0[0].0, ["frame", "stakes"]);
+    assert!(lies.1.iter().any(|p| p.x == 121.5));
+    run(&mut s, vec![json!({"op":"save_slot","slot":"breach"})]);
+
+    let rest = || {
+        vec![
+            wreck("wall1-gate1", "leaf_a"),
+            json!({"op":"undo_layout"}),
+            wreck("wall1-b1", "stakes"),
+            json!({"op":"remove_barrier","id":"wall1-b1"}),
+            step(3600),
+            step(3600),
+        ]
+    };
+    run(&mut s, rest());
+    let end = told(&mut s);
+    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+    run(&mut s, vec![json!({"op":"load_slot","slot":"breach"})]);
+    assert_eq!((told(&mut s), ruins(&mut s)), (saved, lies));
+    run(&mut s, rest());
+    assert_eq!(told(&mut s), end);
+}
+
+#[test]
 fn a_refused_load_leaves_the_running_valley_as_it_is() {
     let pkg = Package::new(RIVER);
     let slots = crate::regions::storage::Temporary::new().unwrap();
@@ -1410,4 +1490,129 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
     s.execute(Action::Terrain { relief, hydrology }).unwrap();
     s.execute(load()).unwrap();
     assert_eq!(s.cache.traffic().unwrap().tick, 120);
+}
+
+/// The strict checker is a program of its own, so scripts that come with
+/// the game stand in here for checked ones.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
+    let pkg = Package::new(RIVER);
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    // A crew of two, with a load for each.
+    let start = || {
+        let mut start = supply();
+        start["plan"]["crews"][0]["count"] = json!(2);
+        start["plan"]["stock"][0]["units"] = json!(2);
+        start["plan"]["requests"][0]["units"] = json!(2);
+        start
+    };
+    let begin = || {
+        let mut s = pkg.stream();
+        s.cache.saves = Some(slots.0.clone());
+        for cmd in [start(), json!({"op":"step","ticks":120})] {
+            s.execute(action(cmd)).unwrap();
+        }
+        s
+    };
+    let ruled = |s: &mut Stream, name: &str| {
+        s.cache
+            .apply_rule(crate::dispatch::Draft::shipped(name))
+            .tick
+    };
+    // Ticks to the end, the stock then, and the most units under way.
+    let play = |s: &mut Stream| {
+        let mut most = 0;
+        loop {
+            s.execute(action(json!({"op":"step","ticks":30}))).unwrap();
+            let t = s.cache.traffic().unwrap();
+            most = most.max(t.census().supply.unwrap().carried);
+            if t.status != TrafficStatus::Running {
+                let stock = serde_json::to_value(&t.supply.as_ref().unwrap().stock).unwrap();
+                return (t.tick, stock, most);
+            }
+        }
+    };
+    // Applying the rule that runs already leaves nothing a save cannot hold,
+    // and neither does a script that never decided a load.
+    let kept = |s: &mut Stream| {
+        let slot = json!({"op":"save_slot","slot":"ford"});
+        s.execute(action(slot)).unwrap();
+        let slot = json!({"op":"load_slot","slot":"ford"});
+        s.execute(action(slot)).unwrap();
+    };
+    let back = || action(json!({"op":"apply_script","script":"built_in"}));
+    let mut s = begin();
+    s.execute(action(json!({"op":"step","ticks":1}))).unwrap();
+    s.execute(back()).unwrap();
+    kept(&mut s);
+    ruled(&mut s, "one_carrier");
+    s.execute(back()).unwrap();
+    kept(&mut s);
+    drop(s);
+    let built_in = play(&mut begin());
+
+    let mut s = begin();
+    assert_eq!(ruled(&mut s, "full_loads"), Some(120));
+    let before = told(&mut s);
+    for script in [
+        json!({"source":"--!strict\nwhile true do end\n"}),
+        json!({"named":"nobody"}),
+    ] {
+        let apply = action(json!({"op":"apply_script","script":script}));
+        assert!(s.execute(apply).is_err(), "{script}");
+    }
+    assert_eq!(
+        (told(&mut s), &*s.cache.rule().name),
+        (before, "full_loads")
+    );
+    assert_eq!(play(&mut s), built_in);
+    drop(s);
+
+    // Applied before a delivery, it already loads the first crews.
+    let mut s = begin();
+    assert_eq!(ruled(&mut s, "one_carrier"), Some(120));
+    s.execute(action(start())).unwrap();
+    assert_eq!(s.cache.rule().tick, None);
+    let one = play(&mut s);
+    assert_eq!(one.1, built_in.1, "the same goods end in the same places");
+    assert!(one.0 > built_in.0 && one.2 < built_in.2, "{one:?}");
+    // A save has no place for the script, so it refuses, also afterwards.
+    let save = || action(json!({"op":"save_slot","slot":"ford"}));
+    assert!(s.execute(save()).is_err());
+    s.execute(back()).unwrap();
+    assert!(s.execute(save()).is_err());
+
+    // A script that fails gives that very decision to the rule before it.
+    // This one loads a single carrier once, as the run above did, then asks
+    // for more than there is.
+    let failing = |s: &mut Stream, script: &str| {
+        s.cache.apply_rule(crate::dispatch::Draft::fixture(script));
+        s.execute(action(start())).unwrap();
+        play(s)
+    };
+    let failures = |s: &mut Stream| {
+        assert_eq!(s.cache.rule().name, "built_in");
+        let last = s.cache.slot.failed().cloned();
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        assert_eq!(board.rule_failures.last(), last.as_ref());
+        (board.rule_failures.iter())
+            .map(|f| (f.tick, f.reason.clone()))
+            .collect::<Vec<_>>()
+    };
+    let too_many = "load exceeds stock, demand or crew capacity".to_owned();
+    drop(s);
+    let mut s = begin();
+    assert_eq!(
+        failing(&mut s, "if delivered > 0 then return 99 end return 1"),
+        one
+    );
+    let failed = failures(&mut s);
+    assert!(matches!(&failed[..], [(tick, why)] if *tick > 0 && *why == too_many));
+    // Failing at the first load, it decided nothing, and the delivery saves.
+    drop(s);
+    let mut s = begin();
+    assert_eq!(failing(&mut s, "return 99"), built_in);
+    assert_eq!(failures(&mut s), [(0, too_many)]);
+    kept(&mut s);
 }

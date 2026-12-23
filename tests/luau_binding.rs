@@ -72,6 +72,57 @@ fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
     assert_eq!(next["traffic"]["lanes"][0]["active"], 1);
 }
 
+/// The roadmap's exit check, in the default valley.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "needs the strict checker (docs/testing.md) and a wgpu adapter"]
+fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
+    use strategy_engine::viewer::drive::Driver;
+    let play = |lines: &str| -> Vec<Value> {
+        let mut driver = Driver::at_rate(None, 4).unwrap();
+        let mut act = |line: &str| {
+            let action = serde_json::from_str(line).unwrap();
+            let reply = driver.execute(action);
+            serde_json::to_value(reply.unwrap_or_else(|e| panic!("{line}: {e}"))).unwrap()
+        };
+        lines.lines().map(&mut act).collect()
+    };
+    let end = |f: &Value| {
+        (
+            f["traffic"]["tick"].clone(),
+            f["traffic"]["supply"]["stock"].clone(),
+        )
+    };
+    let shortage = r#"{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}"#;
+    let built_in = play(shortage);
+    let named = |name: &str| {
+        let script = json!({"op":"control","control":"apply_script","script":{"named":name}});
+        play(&format!("{script}\n{shortage}"))
+    };
+    let full = named("full_loads");
+    assert_eq!(full[0]["script"]["running"]["name"], "full_loads");
+    assert_eq!(end(&full[1]), end(&built_in[0]));
+
+    let frames = play(include_str!("traces/live-script.jsonl"));
+    let ran = |f: &Value| f["script"]["running"]["name"].clone();
+    let refused = frames
+        .iter()
+        .position(|f| f["script"]["refused"].is_object())
+        .expect("the broken edit is refused");
+    let (before, after) = (&frames[refused - 1], &frames[refused + 1]);
+    assert_eq!(
+        (ran(before), ran(after)),
+        ("one_carrier".into(), "one_carrier".into())
+    );
+    assert!(
+        after["playing"] == true
+            && after["traffic"]["tick"].as_u64() > before["traffic"]["tick"].as_u64()
+    );
+    let last = frames.last().unwrap();
+    assert_eq!(end(last).1, end(&built_in[0]).1);
+    assert!(end(last).0.as_u64() > end(&built_in[0]).0.as_u64());
+}
+
 fn draft(path: &Path) -> Command {
     let checker = std::env::var_os("STRATEGY_DISPATCH_CHECK")
         .expect("build tools/dispatch-check and set STRATEGY_DISPATCH_CHECK (docs/testing.md)");
@@ -83,6 +134,7 @@ fn draft(path: &Path) -> Command {
 }
 
 #[test]
+#[ignore = "needs the strict checker (docs/testing.md)"]
 fn scripted_working_street_matches_every_native_byte() {
     for workers in ["1", "4"] {
         let out = draft(Path::new("tests/dispatch/working-street.luau"))
@@ -104,6 +156,7 @@ fn scripted_working_street_matches_every_native_byte() {
 }
 
 #[test]
+#[ignore = "needs the strict checker (docs/testing.md)"]
 fn fingerprint_uses_the_canonical_module_not_file_bytes_or_path() {
     let dir = TempDir::new("dispatch-identity");
     let street = STREET.lines().take(5).collect::<Vec<_>>().join("\n");
@@ -136,6 +189,7 @@ fn fingerprint_uses_the_canonical_module_not_file_bytes_or_path() {
 }
 
 #[test]
+#[ignore = "needs the strict checker (docs/testing.md)"]
 fn apply_replaces_only_a_checked_rule_between_ticks() {
     let dir = TempDir::new("apply-dispatch");
     let path = dir.0.join("street.luau");
@@ -220,6 +274,7 @@ fn apply_replaces_only_a_checked_rule_between_ticks() {
 }
 
 #[test]
+#[ignore = "needs the strict checker (docs/testing.md)"]
 fn typed_row_names_the_candidate_not_the_original_plan() {
     // Crew 0 first reserves two of five. Crew 1 skips the first request,
     // then sees the remainder at the same bin, not its starting stock.
@@ -252,10 +307,14 @@ return 99
 }
 
 #[test]
+#[ignore = "needs the strict checker (docs/testing.md)"]
 fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
     let path = Path::new("tests/dispatch/working-street.luau");
+    // Named, as a real checker may stand beside the tested engine.
+    let dir = TempDir::new("missing-checker");
+    let missing = dir.0.join("dispatch-check");
     let result = draft(path)
-        .env_remove("STRATEGY_DISPATCH_CHECK")
+        .env("STRATEGY_DISPATCH_CHECK", &missing)
         .output()
         .unwrap();
     assert!(!result.status.success());
@@ -269,7 +328,7 @@ fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
         let out = Command::new(ENGINE)
             .arg(flag)
             .arg(path)
-            .env_remove("STRATEGY_DISPATCH_CHECK")
+            .env("STRATEGY_DISPATCH_CHECK", &missing)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1));

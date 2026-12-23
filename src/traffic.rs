@@ -16,7 +16,7 @@ mod priority;
 mod space;
 mod supply;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
-pub(crate) use supply::{Dispatcher, MAX_BINS, SupplyMap};
+pub(crate) use supply::{Dispatcher, MAX_BINS, Refusal, SupplyMap, Tryout};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
@@ -948,14 +948,15 @@ impl Traffic {
         for flow in flows {
             lanes.push(Lane::compile(flow, &mut between)?);
         }
-        Self::with_lanes(lanes, has_orders, None, &mut Dispatcher::Native)
+        let mut traffic = Self::with_lanes(lanes, has_orders, None)?;
+        traffic.open(&mut Dispatcher::Native)?;
+        Ok(traffic)
     }
 
     fn with_lanes(
         lanes: Vec<Lane>,
         has_orders: bool,
         supply: Option<Box<Supply>>,
-        rule: &mut Dispatcher,
     ) -> Result<Self, String> {
         let mut agents = Vec::with_capacity(lanes.iter().map(|l| usize::from(l.flow.count)).sum());
         for (id, lane) in lanes.iter().enumerate() {
@@ -983,8 +984,13 @@ impl Traffic {
             agents,
         };
         traffic.reserve_names();
-        traffic.update(0, false, rule).map_err(|e| e.to_string())?;
         Ok(traffic)
+    }
+
+    /// Tick zero: the first crews load and set out. A rule that is refused
+    /// leaves it to be opened again.
+    pub(crate) fn open(&mut self, rule: &mut Dispatcher) -> Result<(), Refusal> {
+        self.update(0, false, rule)
     }
 
     pub fn resident(&self, id: usize) -> Result<Resident<'_>, String> {
@@ -1170,14 +1176,14 @@ impl Traffic {
     }
 
     pub(crate) fn advance(&mut self, ticks: u32) -> Result<(), String> {
-        self.advance_using(ticks, &mut Dispatcher::Native)
+        Ok(self.advance_using(ticks, &mut Dispatcher::Native)?)
     }
 
     pub(crate) fn advance_using(
         &mut self,
         ticks: u32,
         rule: &mut Dispatcher,
-    ) -> Result<(), String> {
+    ) -> Result<(), Refusal> {
         if ticks == 0 || !self.moving() {
             return Ok(());
         }
@@ -1190,7 +1196,6 @@ impl Traffic {
         } else {
             self.run_ticks_using(ticks, false, rule)
         }
-        .map_err(|e| e.to_string())
     }
 
     // Compare future-affecting state, not just public telemetry. Grid contents

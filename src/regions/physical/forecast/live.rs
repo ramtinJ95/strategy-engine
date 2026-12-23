@@ -1,7 +1,7 @@
 //! Stage one edit against a held tick on the exclusive storage owner.
 //! Neither camera eviction nor a refused route can publish half a layout.
 mod ground;
-use super::{Cost, Map, Navigation, Owners, Prepared, Profiles, Request, Simulation, Store};
+use super::{Cost, Map, Navigation, Owners, Prepared, Profiles, Simulation, Store};
 use crate::{
     Command, RoadClosure, Session, Trial,
     admission::Footing,
@@ -101,9 +101,20 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         added: Vec<String>,
         removed: Vec<String>,
+        /// The part a break took out and what came down with it.
+        broken: Option<Broken>,
+        /// The carriers the edit sent another way.
+        report: RoadClosure,
         dirty: Vec<crate::regions::Key>,
         plot_reach: f32,
     },
+}
+
+/// One part lost to a break command, and the parts that rested on it.
+#[derive(Clone, Debug)]
+pub(in crate::regions) struct Broken {
+    pub part: String,
+    pub dropped: Vec<String>,
 }
 
 impl Update {
@@ -763,6 +774,9 @@ pub(in crate::regions) fn prepare(
         };
         let pieces = edit.pieces().unwrap_or_default();
         let (mut doors, roads) = stage.map(&mut *sim, &*store).cut_off(&pieces);
+        let dropped = (planned.as_ref().ok())
+            .and_then(|plan| Some(plan.broken.as_ref()?.dropped.clone()))
+            .unwrap_or_default();
         let fit = planned
             .and_then(|plan| plots::preview(&stage, &plan, prepared, sim, store, &mut doors));
         return Ok(Update::WallPreview(Box::new(WallPreview {
@@ -770,6 +784,7 @@ pub(in crate::regions) fn prepare(
             refusal: fit.err(),
             doors,
             roads,
+            dropped,
         })));
     }
     let inverse = Undo::capture(&action, nav, store, revision);
@@ -861,11 +876,6 @@ fn prepare_layout(
         ..
     } = *stage;
     let recipe = header.recipe;
-    if let Action::Supply { plan } = action {
-        return Request::Supply(plan)
-            .run(sim, store, nav, revision)
-            .map(Update::Delivery);
-    }
     if sim.revision != revision {
         return Err("stale layout edit".into());
     }
@@ -876,7 +886,9 @@ fn prepare_layout(
     let mut wings_removed = Vec::new();
     let (id, previous, plot) = match &action {
         Action::GateClosure { id, action } => {
-            let mut plan = (**nav.gates.get(id).ok_or("unknown gate")?).clone();
+            let mut plan = (**(nav.passages.get(id).filter(|site| site.gate()))
+                .ok_or("unknown gate")?)
+            .clone();
             let key = owner(sim.side, plan.center);
             plan.set_gate_closed(matches!(action, crate::ClosureAction::Close));
             // A baked opening's pose is only an override; a laid one is its plot.
@@ -1037,7 +1049,9 @@ fn prepare_layout(
         && report.stranded.is_empty()
     {
         dirty.push(key);
-        if !report.closed && store.plots[&id].baked().is_some() {
+        let plot = &store.plots[&id];
+        let whole = plot.site().is_some_and(|site| site.broken.is_empty());
+        if !report.closed && whole && plot.baked().is_some() {
             store.plots.remove(&id);
         }
     } else if stage.preview.is_some() || !matches!(result, Ok(Update::Site { .. })) {
@@ -1324,11 +1338,11 @@ fn migrate(
         });
         *owners = map.owners.clone().into();
         if report.closed
-            && let Some(gate) = navigation.gates.get(&report.id)
+            && let Some(gate) = navigation.passages.get(&report.id)
         {
             t.check_gate(gate, report);
         }
-        let previous = nav.gates.get(&report.id).map_or_else(
+        let previous = nav.passages.get(&report.id).map_or_else(
             || nav.closed.as_ref() == Some(&report.id),
             |g| g.gate_closed(),
         );
@@ -1448,11 +1462,16 @@ fn prepare_edit(
             let Plot::Barrier { site: gate, .. } = &store.plots[&id] else {
                 unreachable!("staged gate")
             };
-            let report = RoadClosure::gate(trial, id.clone(), action, &nav.gates[&id])?;
-            let mut gates = nav.gates.clone();
-            gates.insert(id, gate.clone());
+            let report = RoadClosure::gate(trial, id.clone(), action, &nav.passages[&id])?;
+            let mut passages = nav.passages.clone();
+            passages.insert(id, gate.clone());
             (
-                nav.rebuild_with_gates(nav.layout(), nav.paths.clone(), nav.closed.clone(), gates)?,
+                nav.rebuild_with(
+                    nav.layout(),
+                    nav.paths.clone(),
+                    nav.closed.clone(),
+                    passages,
+                )?,
                 report,
                 RoadChange::Closure,
             )

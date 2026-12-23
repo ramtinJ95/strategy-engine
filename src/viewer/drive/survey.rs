@@ -379,10 +379,19 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     for line in [
         r#"{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":800}"#,
         r#"{"op":"control","control":"hold","quantity":"mist","value":150}"#,
-        r#"{"op":"control","control":"save","slot":"slot1"}"#,
     ] {
         driver.frame(act(line)).unwrap();
     }
+    // The save has no place for a script, and keeps the clock without one.
+    let save = r#"{"op":"control","control":"save","slot":"slot1"}"#;
+    let built_in = r#"{"op":"control","control":"apply_script","script":"built_in"}"#;
+    if let crate::viewer::Mode::Survey(s) = &mut driver.viewer.mode {
+        let script = crate::dispatch::Draft::shipped("one_carrier");
+        s.live.cache.apply_rule(script);
+    }
+    assert!(driver.frame(act(save)).is_err());
+    driver.frame(act(built_in)).unwrap();
+    driver.frame(act(save)).unwrap();
     let clock = |driver: &Driver| driver.viewer.mode.shown().environment();
     let saved = clock(&driver);
     assert!(saved.progresses());
@@ -409,10 +418,12 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     assert_eq!(held.1, 1);
     for line in [
         turn,
+        r#"{"op":"control","control":"break","id":"watch-gate1","part":"leaf_a"}"#,
         r#"{"op":"control","control":"save","slot":"slot2"}"#,
         r#"{"op":"control","control":"set_time","minute":600}"#,
         r#"{"op":"control","control":"set_day_length","minutes":60}"#,
         r#"{"op":"control","control":"hold","quantity":"haze","value":300}"#,
+        built_in,
         r#"{"op":"stage_valley","rainfall_mm_day":10}"#,
         r#"{"op":"click","label":"Preview valley"}"#,
         r#"{"op":"scene","scene":"terrace"}"#,
@@ -1191,6 +1202,42 @@ fn live_walls_step_down_a_slope_and_gate_the_ramp_during_a_delivery() {
                 let supply = f.traffic.unwrap().census().supply.unwrap();
                 assert!(ramp == Some(&false) && supply.delivered >= 2);
             }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 7);
+}
+
+#[test]
+#[ignore = "a delivery through a breached wall; requires a wgpu adapter"]
+fn live_breach_opens_a_way_for_a_delivery_and_undo_mends_the_gate() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-breach.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let roads = f.view.roads.unwrap();
+        let closed = roads.gates["wall1-gate1"];
+        let broken = roads.last_break.as_ref();
+        match shot {
+            1 | 2 => assert!(!closed && broken.is_none()),
+            3 => assert_eq!(broken.unwrap().dropped.len(), 2),
+            4 => {
+                let edit = roads.last_edit.as_ref().unwrap();
+                assert!(closed && edit.stranded.is_empty());
+                assert_eq!(edit.rerouted[0].ids, [0, 1]);
+            }
+            5 => {
+                // Under way with the gate shut, on the ground of the panel.
+                let at = f.traffic.unwrap().agents[1].position.unwrap();
+                assert!(closed && (131. ..134.).contains(&at.x) && at.z.abs() < 3.);
+            }
+            6 => assert!(!closed && broken.unwrap().rerouted[0].ids == [0, 1]),
+            7 => assert!(closed && broken.is_none()),
             _ => unreachable!(),
         }
     }

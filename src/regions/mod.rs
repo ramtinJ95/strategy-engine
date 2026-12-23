@@ -312,6 +312,17 @@ pub struct SitePreview {
     pub reaches: usize,
 }
 
+/// A part broken out of a standing site.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Broken {
+    pub id: String,
+    pub part: String,
+    /// The parts that rested on it, now rubble too.
+    pub dropped: Vec<String>,
+    /// The carriers that took another way at once.
+    pub rerouted: Vec<crate::closure::Carriers>,
+}
+
 /// A wall or gate a tool is aiming, judged as the finished edit would be.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -332,6 +343,10 @@ pub enum WallEdit {
     FitOpening {
         wall: String,
         at: [i32; 2],
+    },
+    Break {
+        id: String,
+        part: String,
     },
 }
 
@@ -356,6 +371,10 @@ impl WallEdit {
             Self::FitOpening { wall, at } => Action::FitOpening {
                 wall: wall.clone(),
                 at: *at,
+            },
+            Self::Break { id, part } => Action::Break {
+                id: id.clone(),
+                part: part.clone(),
             },
         })
     }
@@ -385,6 +404,8 @@ pub struct WallPreview {
     pub doors: Vec<DoorPath>,
     /// Roads the line would cut without a gate.
     pub roads: Vec<String>,
+    /// The parts that would come down with a broken one.
+    pub dropped: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -552,6 +573,12 @@ pub enum Action {
         #[serde(default)]
         line: bool,
     },
+    /// Break one standing part of a site by the name its kit gives it. All
+    /// that rested on it comes down with it, and the routes follow at once.
+    Break {
+        id: String,
+        part: String,
+    },
     /// Compile every lane before replacing the current trial. Requires --navigation.
     Traffic {
         #[schemars(length(min = 1, max = 256))]
@@ -600,6 +627,12 @@ pub enum Action {
     Terrain {
         relief: crate::Relief,
         hydrology: crate::Hydrology,
+    },
+    /// Let another rule decide how many units each crew loads, from the next
+    /// tick on. A script is checked first; a refusal keeps the rule in
+    /// force. Requires --navigation.
+    ApplyScript {
+        script: crate::Script,
     },
     /// Save this session under a name, over what the slot held: its clock,
     /// layout edits and delivery, and the plan revision it runs on. The
@@ -681,6 +714,7 @@ pub enum NavigationReply {
 pub enum Reply<'a> {
     SlotSaved(SlotReport),
     SlotLoaded(SlotReport),
+    ScriptApplied(crate::Rule),
     Regions {
         side: i32,
         revision: i64,
@@ -792,6 +826,7 @@ pub enum Reply<'a> {
         added: Vec<String>,
         removed: Vec<String>,
     },
+    Broken(Broken),
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -1006,6 +1041,9 @@ pub(crate) struct Cache {
     prepared: Option<physical::Prepared>,
     /// How `prepared` was played, unless it is a solo walk.
     played: Option<saves::Played>,
+    /// Decides what every crew loads. Not part of the delivery itself, so
+    /// it changes between two ticks and outlives a delivery.
+    slot: crate::script::Slot,
     /// Where this valley's named saves are kept.
     pub(crate) saves: Option<std::path::PathBuf>,
     /// Session lighting. The package stays read only; reopening starts at noon.
@@ -1124,6 +1162,7 @@ impl Cache {
             navigation_enabled: false,
             prepared: None,
             played: None,
+            slot: Default::default(),
             saves: None,
             environment: crate::Environment::default(),
             window: Window {
@@ -1376,9 +1415,13 @@ impl Cache {
             return Err("live edits require --regions --navigation".into());
         }
         let requested = action.clone();
-        let pending = self
-            .worker
-            .live(self.revision, action, self.prepared.as_ref())?;
+        let pending = match action {
+            Action::Supply { plan } => {
+                let request = physical::Request::Supply(plan, self.slot.again()?);
+                self.worker.start(self.revision, request)
+            }
+            edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
+        }?;
         self.requested = Some(requested);
         Ok(pending)
     }
@@ -1527,7 +1570,7 @@ impl Cache {
                 change,
                 dirty,
             } => {
-                let gate = navigation.gates.contains_key(&report.id);
+                let gate = navigation.passages.contains_key(&report.id);
                 if report.stranded.is_empty() {
                     self.commit(navigation, prepared, action);
                     if !dirty.is_empty() {
@@ -1550,6 +1593,8 @@ impl Cache {
                 prepared,
                 added,
                 removed,
+                broken,
+                report,
                 dirty,
                 plot_reach,
             } => {
@@ -1557,7 +1602,15 @@ impl Cache {
                 self.retain(|key| !dirty.contains(key));
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
-                Reply::Plots { added, removed }
+                match broken {
+                    Some(physical::Broken { part, dropped }) => Reply::Broken(Broken {
+                        id: report.id,
+                        part,
+                        dropped,
+                        rerouted: report.rerouted,
+                    }),
+                    None => Reply::Plots { added, removed },
+                }
             }
         }
     }
@@ -1590,7 +1643,43 @@ impl Cache {
 
     fn begin(&mut self, prepared: physical::Prepared, start: Action) -> Reply<'_> {
         self.played = Some(saves::Played::new(&self.edits, start));
+        if let Trial::Traffic(t) = &prepared.trial {
+            self.slot.opened(t);
+        }
         Reply::trial(&self.prepared.insert(prepared).trial)
+    }
+
+    /// Load by another rule from the next tick on, or from the start of the
+    /// next delivery. The one way a session's rule changes.
+    pub(crate) fn apply_rule(&mut self, rule: traffic::Dispatcher) -> crate::Rule {
+        let now = self.trial_tick();
+        if self.slot.apply(rule, now)
+            && let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial)
+        {
+            t.rule_changed();
+        }
+        self.rule()
+    }
+
+    /// The last script that failed, until another rule is applied.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failure> {
+        self.slot.failed()
+    }
+
+    /// What there is to try a script on before it is applied.
+    pub(crate) fn tryout(&self) -> Option<traffic::Tryout> {
+        match &self.prepared.as_ref()?.trial {
+            Trial::Traffic(t) => t.tryout(),
+            Trial::Solo(_) => None,
+        }
+    }
+
+    /// The rule in force, with the text it was applied from.
+    pub(crate) fn rule(&self) -> crate::Rule {
+        let mut rule = self.slot.rule();
+        rule.tick = rule.tick.filter(|_| self.prepared.is_some());
+        rule
     }
 
     /// New land under the package as one session edit. The edited source is
@@ -1679,6 +1768,7 @@ impl Cache {
         }
         next.environment = self.environment;
         next.saves.clone_from(&self.saves);
+        next.slot = self.slot.again()?;
         // What the package file saved, then what this session did.
         next.persisted = self.persisted.clone();
         for changes in self.persisted.chunks(308) {
@@ -1785,7 +1875,8 @@ impl Cache {
             | Action::GateClosure { .. }
             | Action::Wall { .. }
             | Action::FitOpening { .. }
-            | Action::RemoveBarrier { .. } => {
+            | Action::RemoveBarrier { .. }
+            | Action::Break { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()
@@ -1806,7 +1897,8 @@ impl Cache {
                     return Err("supply requires --regions --navigation".into());
                 }
                 let start = Action::Supply { plan: plan.clone() };
-                return self.start_trial(start, physical::Request::Supply(plan));
+                let slot = self.slot.again()?;
+                return self.start_trial(start, physical::Request::Supply(plan, slot));
             }
             Action::Restock { stock } => {
                 if !self.navigation_enabled {
@@ -1848,7 +1940,13 @@ impl Cache {
                 let trial = &mut crate::step_trial(self.prepared.as_mut(), ticks)?.trial;
                 // Same rule as a resident session: only accepted ticks move the clock.
                 let before = trial.clock().0;
-                let result = trial.advance(ticks, matches!(action, Action::StepCensus { .. }));
+                let compact = matches!(action, Action::StepCensus { .. });
+                let result = match trial {
+                    Trial::Traffic(t) => {
+                        (self.slot.advance(t, ticks)).map(|()| compact.then(|| t.census()))
+                    }
+                    _ => trial.advance(ticks, compact, &mut traffic::Dispatcher::Native),
+                };
                 self.environment.advance((trial.clock().0 - before) as u32);
                 if let Some(census) = result? {
                     return Ok(Reply::Census(census));
@@ -1879,6 +1977,13 @@ impl Cache {
             Action::Hold { quantity, value } => {
                 self.environment.hold(quantity, value)?;
                 return Ok(Reply::Applied);
+            }
+            Action::ApplyScript { script } => {
+                if !self.navigation_enabled {
+                    return Err("apply_script requires --regions --navigation".into());
+                }
+                let rule = script.admit(self.tryout())?;
+                return Ok(Reply::ScriptApplied(self.apply_rule(rule)));
             }
             Action::SaveSlot { slot } => return self.save_slot(&slot).map(Reply::SlotSaved),
             Action::LoadSlot { slot } => {

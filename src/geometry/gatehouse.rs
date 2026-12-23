@@ -9,24 +9,22 @@ use std::f32::consts::PI;
 const UP: Vec3 = Vec3::Y;
 const R: f32 = 1.32;
 const SPRING: f32 = 3.08;
+const IRON: [u8; 3] = [58, 51, 43];
 
 // A kit's opening, open, on a plot whose line runs along x.
 fn open(kit: &Kit) -> Model {
     let size = [kit.opening.width, kit.opening.depth];
-    Model::gatehouse(
-        &Site::new([0., 0.], size, None),
-        kit,
-        false,
-        &Seat::level(0.),
-    )
+    let mut model = Model::default();
+    let site = Site::new([0., 0.], size, None);
+    model.gatehouse(&site, kit, false, &Seat::level(0.));
+    model
 }
 
 /// How far the open leaves of a kit's opening reach along the road from
 /// the line, measured on the geometry the opening draws.
 pub(crate) fn leaf_sweep(kit: &Kit) -> f32 {
     let model = open(kit);
-    let leaves = model.parts().find(|(part, _)| *part == Part::Door);
-    let [lo, hi] = Model::extent(leaves.into_iter().flat_map(|(_, p)| p.map(|(s, _)| s)));
+    let [lo, hi] = Model::extent(model.leaves());
     lo.z.abs().max(hi.z.abs()) as f32
 }
 
@@ -56,27 +54,47 @@ pub(crate) fn blocked_passage(kit: &Kit) -> Option<Part> {
 }
 
 impl Model {
-    pub(super) fn gatehouse(site: &Site, kit: &Kit, closed: bool, seat: &Seat) -> Self {
+    /// Every piece of its door leaves.
+    pub(crate) fn leaves(&self) -> impl Iterator<Item = super::Shape> {
+        let leaves = self.parts().filter(|(part, _)| *part == Part::Door);
+        leaves.flat_map(|(_, pieces)| pieces.map(|(shape, _)| shape))
+    }
+
+    pub(super) fn gatehouse(&mut self, site: &Site, kit: &Kit, closed: bool, seat: &Seat) {
         let t = [Vec3::X, Vec3::Z][site.line_axis()];
         let n = t.cross(UP);
-        let mut model = Self::default();
         let lie = Lie::level(seat);
         let leaves = match &kit.opening.form {
             OpeningForm::Arch => {
-                model.section(Part::Wall, |m| m.arch(kit, t, n, lie));
+                self.arch(kit, t, n, lie);
                 Leaves::ARCH
             }
             OpeningForm::Frame(frame) => {
                 let width = kit.opening.width as f32;
-                model.section(Part::Wall, |m| m.gate_frame(kit, t, frame, width, lie));
+                self.gate_frame(kit, t, frame, width, lie);
                 Leaves::flat(width * 0.5 - frame.post, frame.walk - 0.2)
             }
         };
-        model.section(Part::Wall, |m| m.gate_lamps(kit, t, n));
-        model.section(Part::Door, |m| m.gate_leaves(kit, t, n, closed, &leaves));
-        model.translate(super::ground(site.center, seat.level));
-        model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
-        model
+        if !kit.opening.lamps.is_empty() {
+            for (side, name) in [(-1., "lamp_a"), (1., "lamp_b")] {
+                self.named(Part::Wall, name, |m| m.gate_lamps(kit, t, n, side));
+            }
+        }
+        // Iron pins in the gap between the leaf and what it hangs on.
+        for (side, name) in [(-1., "hinge_a"), (1., "hinge_b")] {
+            self.named(Part::Wall, name, |m| {
+                let pin = t.abs() * 0.09 + UP * 0.16 + n.abs() * 0.14;
+                for y in leaves.rails {
+                    let at = t * side * (leaves.hinge + 0.045) + UP * (y - 0.02) - n * 0.07;
+                    m.block(at, pin, painted("plain", IRON));
+                }
+            });
+        }
+        for (side, name) in [(-1., "leaf_a"), (1., "leaf_b")] {
+            self.named(Part::Door, name, |m| {
+                m.gate_leaf(kit, t, n, side, closed, &leaves)
+            });
+        }
     }
 
     fn arch(&mut self, kit: &Kit, t: Vec3, n: Vec3, lie: Lie) {
@@ -97,95 +115,105 @@ impl Model {
             course(0.36, 0.72, 2.97, Role::Footing),
             course(SPRING, 0.18, 2.96, Role::Cap),
         ];
-        for side in [-1., 1.] {
-            let at = t * (side * 1.66);
-            let start = self.pieces.len();
-            self.run(t, 0.68, &jamb, kit, lie);
-            self.shift(start, at);
-            for j in 0..5 {
-                self.block(
-                    at + UP * (0.95 + j as f32 * 0.47),
-                    size(0.66, 0.43, 2.76),
-                    dress,
-                );
-            }
+        for (side, name) in [(-1., "jamb_a"), (1., "jamb_b")] {
+            self.named(Part::Wall, name, |m| {
+                let at = t * (side * 1.66);
+                let start = m.pieces.len();
+                m.run(t, 0.68, &jamb, 0..jamb.len(), kit, lie);
+                m.shift(start, at);
+                for j in 0..5 {
+                    m.block(
+                        at + UP * (0.95 + j as f32 * 0.47),
+                        size(0.66, 0.43, 2.76),
+                        dress,
+                    );
+                }
+            });
         }
         let base = UP * SPRING;
         let radial = |i: usize| {
             let a = PI * i as f32 / 13.;
             t * a.cos() + UP * a.sin()
         };
-        // Through vault, filled spandrels, and a raised ring of wedge stones.
-        for i in 0..13 {
-            let a = radial(i);
-            let b = radial(i + 1);
-            let p = base + a * R;
-            let q = base + b * R;
-            let top = |v: Vec3| v + UP * (4.68 - v.y);
-            let depth = n * 1.26;
-            self.quad([p - depth, p + depth, q + depth, q - depth], rubble);
-            for s in [-1., 1.] {
-                let v = depth * s;
-                self.quad([p + v, q + v, top(q) + v, top(p) + v], field);
-                let key = i == 6;
-                let front = n * s * if key { 1.5 } else { 1.40 };
-                let radius = if key { 1.77 } else { 1.63 };
-                let u = base + a * radius;
-                let w = base + b * radius;
-                let stone = if key {
-                    cap
-                } else if i % 2 == 0 {
-                    dress
-                } else {
-                    field
-                };
-                self.quad([p + front, q + front, w + front, u + front], stone);
-                self.quad([u + v, u + front, w + front, w + v], stone);
-                self.quad([p + v, p + front, q + front, q + v], rubble);
+        self.named(Part::Wall, "vault", |m| {
+            // Through vault, filled spandrels, and a raised ring of wedge stones.
+            for i in 0..13 {
+                let a = radial(i);
+                let b = radial(i + 1);
+                let p = base + a * R;
+                let q = base + b * R;
+                let top = |v: Vec3| v + UP * (4.68 - v.y);
+                let depth = n * 1.26;
+                m.quad([p - depth, p + depth, q + depth, q - depth], rubble);
+                for s in [-1., 1.] {
+                    let v = depth * s;
+                    m.quad([p + v, q + v, top(q) + v, top(p) + v], field);
+                    let key = i == 6;
+                    let front = n * s * if key { 1.5 } else { 1.40 };
+                    let radius = if key { 1.77 } else { 1.63 };
+                    let u = base + a * radius;
+                    let w = base + b * radius;
+                    let stone = if key {
+                        cap
+                    } else if i % 2 == 0 {
+                        dress
+                    } else {
+                        field
+                    };
+                    m.quad([p + front, q + front, w + front, u + front], stone);
+                    m.quad([u + v, u + front, w + front, w + v], stone);
+                    m.quad([p + v, p + front, q + front, q + v], rubble);
+                }
             }
-        }
-        // The lintel course meets the dressed course above it, with no overlap.
-        self.block(UP * 4.7375, size(4., 0.215, 2.96), rubble);
-        self.block(UP * 4.95, size(4., 0.21, 3.), dress);
-        for side in [-1., 1.] {
-            for j in -1..=1 {
-                let at = n * side * 1.08 + t * (j as f32 * 1.52);
-                self.block(at + UP * 5.44, size(0.8, 0.8, 0.68), field);
-                self.block(at + UP * 5.86, size(0.92, 0.15, 0.8), cap);
+            // The lintel course meets the dressed course above it, with no overlap.
+            m.block(UP * 4.7375, size(4., 0.215, 2.96), rubble);
+            m.block(UP * 4.95, size(4., 0.21, 3.), dress);
+        });
+        self.named(Part::Wall, "crenels", |m| {
+            for side in [-1., 1.] {
+                for j in -1..=1 {
+                    let at = n * side * 1.08 + t * (j as f32 * 1.52);
+                    m.block(at + UP * 5.44, size(0.8, 0.8, 0.68), field);
+                    m.block(at + UP * 5.86, size(0.92, 0.15, 0.8), cap);
+                }
             }
-        }
+        });
     }
 
     fn gate_frame(&mut self, kit: &Kit, t: Vec3, frame: &OpeningFrame, width: f32, lie: Lie) {
         let timber = kit.paint(Role::Timber);
         let post = frame.post;
         let size = |w, h| t.abs() * w + UP * h + t.cross(UP).abs() * w;
-        for side in [-1., 1.] {
-            let at = t * side * (width * 0.5 - post * 0.5);
-            self.block(
-                at + UP * ((frame.height - lie.dig) * 0.5),
-                size(post, frame.height + lie.dig),
-                timber,
-            );
-            self.block(
-                at + UP * (frame.height + 0.06),
-                size(post + 0.08, 0.12),
-                kit.paint(Role::Cap),
-            );
+        for (side, name) in [(-1., "post_a"), (1., "post_b")] {
+            self.named(Part::Wall, name, |m| {
+                let at = t * side * (width * 0.5 - post * 0.5);
+                m.block(
+                    at + UP * ((frame.height - lie.dig) * 0.5),
+                    size(post, frame.height + lie.dig),
+                    timber,
+                );
+                m.block(
+                    at + UP * (frame.height + 0.06),
+                    size(post + 0.08, 0.12),
+                    kit.paint(Role::Cap),
+                );
+            });
         }
-        let start = self.pieces.len();
-        self.run(t, width - post * 2., &frame.top, kit, Lie::default());
-        self.shift(start, UP * frame.walk);
+        self.named(Part::Wall, "walk", |m| {
+            let start = m.pieces.len();
+            let (top, all) = (&frame.top, 0..frame.top.len());
+            m.run(t, width - post * 2., top, all, kit, Lie::default());
+            m.shift(start, UP * frame.walk);
+        });
     }
 
-    fn gate_lamps(&mut self, kit: &Kit, t: Vec3, n: Vec3) {
+    fn gate_lamps(&mut self, kit: &Kit, t: Vec3, n: Vec3, side: f32) {
         let paints = crate::kit::kit().expect("building kit validated at placement");
         for lamp in &kit.opening.lamps {
             let part = crate::kit::parts::parts().id(&lamp.part);
             let half = Vec3::from(lamp.size) * 0.5;
             let [x, y, z] = lamp.at;
-            for (side, face) in [(-1., -1.), (-1., 1.), (1., -1.), (1., 1.)] {
-                let out = n * face;
+            for out in [-n, n] {
                 let at = t * (side * x) + UP * y + out * (z + half.z);
                 let frame = (at, [UP.cross(out), UP, out], half);
                 self.place(paints, part, frame, [TIMBER; 2]);
@@ -193,8 +221,8 @@ impl Model {
         }
     }
 
-    fn gate_leaves(&mut self, kit: &Kit, t: Vec3, n: Vec3, closed: bool, leaves: &Leaves) {
-        let iron = painted("plain", [58, 51, 43]);
+    fn gate_leaf(&mut self, kit: &Kit, t: Vec3, n: Vec3, side: f32, closed: bool, leaves: &Leaves) {
+        let iron = painted("plain", IRON);
         let oak = kit.paint(Role::Leaf);
         let &Leaves {
             hinge,
@@ -207,53 +235,51 @@ impl Model {
             brace,
             handle,
         } = leaves;
-        for side in [-1., 1.] {
-            let hinge = t * side * hinge;
-            let along = if closed { -t * side } else { n };
-            let face = if closed { n } else { -t * side };
-            let size = |w, h, d| along.abs() * w + UP * h + face.abs() * d;
-            let mid = hinge + along * (width * 0.5);
-            // The backing board stops just inside the planks' outer and
-            // bottom edges.
+        let hinge = t * side * hinge;
+        let along = if closed { -t * side } else { n };
+        let face = if closed { n } else { -t * side };
+        let size = |w, h, d| along.abs() * w + UP * h + face.abs() * d;
+        let mid = hinge + along * (width * 0.5);
+        // The backing board stops just inside the planks' outer and
+        // bottom edges.
+        self.block(
+            mid + UP * (height * 0.5 + 0.035),
+            size(width - 0.004, height - 0.01, 0.14),
+            oak,
+        );
+        for i in 0..6 {
+            let offset = (i as f32 + 0.5) * plank;
+            let rise = arch.map_or(0., |r| (r * r - (r - offset).powi(2)).sqrt());
+            let h = height + 0.02 + rise;
+            let paint = if i % 2 == 0 {
+                oak
+            } else {
+                kit.paint(Role::LeafShade)
+            };
             self.block(
-                mid + UP * (height * 0.5 + 0.035),
-                size(width - 0.004, height - 0.01, 0.14),
-                oak,
+                hinge + along * offset + UP * (h * 0.5 + 0.03),
+                size(plank - 0.002, h, 0.16),
+                paint,
             );
-            for i in 0..6 {
-                let offset = (i as f32 + 0.5) * plank;
-                let rise = arch.map_or(0., |r| (r * r - (r - offset).powi(2)).sqrt());
-                let h = height + 0.02 + rise;
-                let paint = if i % 2 == 0 {
-                    oak
-                } else {
-                    kit.paint(Role::LeafShade)
-                };
-                self.block(
-                    hinge + along * offset + UP * (h * 0.5 + 0.03),
-                    size(plank - 0.002, h, 0.16),
-                    paint,
-                );
+        }
+        for s in [-1., 1.] {
+            let rail_at = mid + face * s * 0.09;
+            let [reach, low, high] = brace;
+            self.brace(
+                rail_at - along * reach + UP * low,
+                rail_at + along * reach + UP * high,
+                face,
+                0.13,
+                TIMBER,
+            );
+            for y in rails {
+                self.block(rail_at + UP * y, size(rail, 0.14, 0.10), iron);
             }
-            for s in [-1., 1.] {
-                let rail_at = mid + face * s * 0.09;
-                let [reach, low, high] = brace;
-                self.brace(
-                    rail_at - along * reach + UP * low,
-                    rail_at + along * reach + UP * high,
-                    face,
-                    0.13,
-                    TIMBER,
-                );
-                for y in rails {
-                    self.block(rail_at + UP * y, size(rail, 0.14, 0.10), iron);
-                }
-                self.block(
-                    rail_at + along * handle[0] + UP * handle[1],
-                    size(0.16, 0.22, 0.16),
-                    painted("plain", [206, 153, 76]),
-                );
-            }
+            self.block(
+                rail_at + along * handle[0] + UP * handle[1],
+                size(0.16, 0.22, 0.16),
+                painted("plain", [206, 153, 76]),
+            );
         }
     }
 }

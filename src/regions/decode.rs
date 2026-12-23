@@ -216,6 +216,10 @@ enum Operation {
     PreviewWall {
         edit: super::WallEdit,
     },
+    Break {
+        id: String,
+        part: String,
+    },
     RemoveBarrier {
         id: String,
         #[serde(default)]
@@ -253,6 +257,9 @@ enum Operation {
         quantity: crate::Quantity,
         #[serde(default, deserialize_with = "crate::environment::read_share")]
         value: Option<u16>,
+    },
+    ApplyScript {
+        script: crate::Script,
     },
     SaveSlot {
         slot: String,
@@ -399,6 +406,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::FitOpening { wall, at } => Self::FitOpening { wall, at },
             Operation::PreviewWall { edit } => Self::PreviewWall { edit },
             Operation::RemoveBarrier { id, line } => Self::RemoveBarrier { id, line },
+            Operation::Break { id, part } => Self::Break { id, part },
             Operation::Traffic { flows } => Self::Traffic { flows },
             Operation::Convoy { lane, action } => Self::Convoy { lane, action },
             Operation::Census {} => Self::Census {},
@@ -410,6 +418,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::SetTime { minute } => Self::SetTime { minute },
             Operation::SetDayLength { minutes } => Self::SetDayLength { minutes },
             Operation::Hold { quantity, value } => Self::Hold { quantity, value },
+            Operation::ApplyScript { script } => Self::ApplyScript { script },
             Operation::SaveSlot { slot } => Self::SaveSlot { slot },
             Operation::LoadSlot { slot } => Self::LoadSlot { slot },
             Operation::Supply { plan } => Self::Supply { plan },

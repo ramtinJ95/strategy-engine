@@ -7,7 +7,8 @@
 //! Commands rather than state: a carrier's unfinished leg over a road that
 //! was edited under it, its reservations and its custody all come out of
 //! the rules that made them, not out of a second description of them.
-//! Damage, planting and scripts have no live state yet, so no section.
+//! Damage is one of those commands. Planting and scripts have no live state
+//! yet, so no section.
 use super::{Action, Area, Cache, storage};
 use crate::{
     Environment, Trial,
@@ -213,7 +214,12 @@ impl Cache {
         let mut layout = Section::new("valley/layout");
         for part in [
             serde_json::to_vec(&(nav.layout(), &nav.pinned, &nav.closed)),
-            serde_json::to_vec(&nav.gates.values().map(|gate| &**gate).collect::<Vec<_>>()),
+            serde_json::to_vec(
+                &nav.passages
+                    .values()
+                    .map(|gate| &**gate)
+                    .collect::<Vec<_>>(),
+            ),
         ] {
             layout.blob(&part.map_err(|e| e.to_string())?);
         }
@@ -254,6 +260,17 @@ impl Cache {
             return Err(
                 "This session has written changes into its package; open it again to save".into(),
             );
+        }
+        // Played back on the built-in rule, a scripted delivery would go
+        // another way, and a save has no place for the script yet.
+        let trial = self.prepared.as_ref().map(|p| &p.trial);
+        if let Some(Trial::Traffic(t)) = trial
+            && t.supply.as_ref().is_some_and(|board| board.scripted)
+        {
+            return Err("A script has loaded crews in this delivery, and saves do not keep scripts yet · Clear it to save".into());
+        }
+        if !self.slot.built_in() {
+            return Err("Saves do not keep scripts yet · Use the built-in rule to save".into());
         }
         let delivery = match (&self.prepared, &self.played) {
             (None, _) => None,

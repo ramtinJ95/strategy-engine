@@ -19,9 +19,11 @@ pub mod regions;
 mod render;
 mod routes;
 pub mod scenario;
+mod script;
 #[cfg(feature = "viewer")]
 mod showcase;
 mod spatial;
+mod support;
 mod terrain;
 #[cfg(test)]
 mod test_alloc;
@@ -53,6 +55,7 @@ pub use render::{
 };
 pub use routes::Road;
 use schemars::JsonSchema;
+pub use script::{Rule, Script};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
@@ -394,6 +397,8 @@ pub enum Part {
     Trunk,
     Foliage,
     Rock,
+    /// What a broken part left on the ground.
+    Rubble,
     Relief,
     Terrace,
     Span,
@@ -465,6 +470,10 @@ pub struct Site {
     /// One piece of a defensive line. Incompatible with a door or prop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub barrier: Option<Barrier>,
+    /// The parts a break command took out, by the names its kit gives
+    /// them. What rested on them is lost too, and is worked out, not kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub broken: Vec<String>,
     /// Raise the branches over traffic and reserve only the trunk at ground level.
     /// Omit for the original full-parcel oak or fir.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -514,6 +523,7 @@ impl<'de> Deserialize<'de> for Site {
             "construction",
             "prop",
             "barrier",
+            "broken",
             "high_crown",
             "asset_seed",
             "gate_closed",
@@ -543,6 +553,8 @@ struct SiteFields {
     prop: Option<Prop>,
     barrier: Option<Barrier>,
     #[serde(default)]
+    broken: Vec<String>,
+    #[serde(default)]
     high_crown: bool,
     asset_seed: Option<u32>,
 }
@@ -563,6 +575,7 @@ impl Site {
             construction: None,
             prop: None,
             barrier: None,
+            broken: Vec::new(),
             high_crown: false,
             asset_seed: None,
         }
@@ -834,11 +847,7 @@ impl Trial {
         }
     }
 
-    fn advance(&mut self, ticks: u32, compact: bool) -> Result<Option<traffic::Census>, String> {
-        self.advance_using(ticks, compact, &mut traffic::Dispatcher::Native)
-    }
-
-    fn advance_using(
+    fn advance(
         &mut self,
         ticks: u32,
         compact: bool,
@@ -1038,6 +1047,7 @@ fn about_road(id: &str, e: String) -> String {
 fn validate_site(site: &Site) -> Result<(), String> {
     if site.defence() {
         site.validate_defence()?;
+        site.validate_damage()?;
     }
     if site.high_crown && !matches!(site.prop, Some(Prop::Oak | Prop::Fir)) {
         return Err("high_crown requires an oak or fir".into());
@@ -1687,7 +1697,7 @@ impl Session {
         // Count the accepted prefix even if production refuses the next
         // tick. Traffic commits its tick only after dispatch succeeds.
         let before = trial.clock().0;
-        let result = trial.advance_using(ticks, compact, &mut self.dispatcher);
+        let result = trial.advance(ticks, compact, &mut self.dispatcher);
         let accepted = (trial.clock().0 - before) as u32;
         self.world.environment.advance(accepted);
         Ok(match result? {

@@ -15,6 +15,8 @@ pub enum Drawer {
     View,
     Overlays,
     Scenario,
+    /// The rule the crews load by, and the editor of its script.
+    Script,
     /// The scenes to switch between: the valley, the Terrace and the kits.
     Scenes,
 }
@@ -98,12 +100,18 @@ pub enum Control {
         #[serde(default)]
         line: bool,
     },
+    /// Break one standing part of a site, by the name its kit gives it.
+    Break { id: String, part: String },
     /// Save the live valley under a slot name, over what the slot held:
     /// its layout edits, delivery, stock and clock. The plan is not written.
     Save { slot: String },
     /// Put back a valley saved on this plan, paused. It is built beside the
     /// running one, which stays as it is if the save cannot be taken.
     Load { slot: String },
+    /// Let another rule decide how many units each crew loads, from the next
+    /// tick on. A script is checked while play goes on; a refusal keeps the
+    /// rule in force.
+    ApplyScript { script: crate::Script },
     /// Stop waiting for the save being loaded or the scene being opened,
     /// and stay in the shown one. The only control taken while either is.
     CancelWait {},
@@ -132,6 +140,10 @@ pub(super) enum WallEdit {
     Closure {
         id: String,
         action: crate::ClosureAction,
+    },
+    Break {
+        id: String,
+        part: String,
     },
 }
 
@@ -222,6 +234,9 @@ pub(super) trait Stage {
     }
     fn load(&mut self, _slot: &str) -> Result<(), String> {
         Err("saves require the live valley".into())
+    }
+    fn apply_script(&mut self, _script: crate::Script) -> Result<(), String> {
+        Err("scripts during play require the live valley".into())
     }
     fn site_name(&self, id: &str) -> String {
         id.to_owned()
@@ -315,8 +330,10 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         })?,
         Control::FitGate { wall, at } => stage.wall(WallEdit::Fit { wall, at })?,
         Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
+        Control::Break { id, part } => stage.wall(WallEdit::Break { id, part })?,
         Control::Save { slot } => stage.save(&slot)?,
         Control::Load { slot } => stage.load(&slot)?,
+        Control::ApplyScript { script } => stage.apply_script(script)?,
         // The viewer takes it while there is a wait, before any stage.
         Control::CancelWait {} => return Err("nothing is loading or opening".into()),
         Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,
@@ -335,7 +352,8 @@ pub(super) fn run(stage: &mut dyn Stage, control: Control) -> Option<Look> {
 
 /// View-control keys, read once per frame for whichever stage is shown.
 pub(super) fn keys(ui: &Ui, stage: &mut dyn Stage) {
-    if ui.input(|i| super::hud::ROOF.hit(i)) && !stage.busy() {
+    let typing = ui.ctx().text_edit_focused();
+    if !typing && ui.input(|i| super::hud::ROOF.hit(i)) && !stage.busy() {
         let toggle = toggle_roof(stage);
         run(stage, toggle);
         ui.ctx().request_repaint();
@@ -585,12 +603,9 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
         let right = egui::Layout::right_to_left(egui::Align::Center);
         for dial in state.dials() {
             let mut value = dial.value;
-            let mut dragged = dial.value;
-            // What was typed goes to the command as it is, which refuses in
-            // its own words what it can't take. The field would clamp it.
-            let typed = std::cell::Cell::new(None);
+            let mut dragged = None;
+            let mut typed = None;
             let mut moved = false;
-            let mut entered = false;
             let mut name = None;
             let mut slide = |ui: &mut Ui, name: Option<egui::Id>, width: f32| {
                 ui.spacing_mut().slider_width = width;
@@ -611,21 +626,45 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                 }
                 cell(ui, reading, right, &mut |ui| {
                     let [least, most] = dial.range;
-                    let field = egui::DragValue::new(&mut dragged)
+                    // The field drops its draft when the value behind it
+                    // changes, as every value does while the clock runs. So
+                    // it keeps the one it was opened on until it is left.
+                    let opened = ui.next_auto_id().with("opened");
+                    let pass = ui.ctx().cumulative_pass_nr();
+                    let mut value = ui
+                        .data(|d| d.get_temp::<(u16, u64)>(opened))
+                        .filter(|(_, last)| last + 1 == pass)
+                        .map_or(dial.value, |(value, _)| value);
+                    let shown = crate::environment::Dial { value, ..dial };
+                    // What was typed goes to the command as it is, which
+                    // refuses in its own words what it can't take. The field
+                    // would clamp it.
+                    let draft = std::cell::Cell::new(None);
+                    let field = egui::DragValue::new(&mut value)
                         .range(least..=most)
                         // A saved value out of range stays as it is.
                         .clamp_existing_to_range(false)
                         // Half a typed time is no time to jump to.
                         .update_while_editing(false)
-                        .custom_formatter(|_, _| dial.text())
+                        .custom_formatter(|_, _| shown.text())
                         .custom_parser(|text| {
-                            typed.set(Some(dial.read(text)));
+                            draft.set(Some(shown.read(text)));
                             None
                         });
                     let field = ui
                         .add(field)
                         .on_hover_text("Click to type a value, or drag");
-                    entered = field.changed();
+                    if field.changed() {
+                        value = dial.snap(value);
+                        dragged = Some(value);
+                    }
+                    // Leaving a draft as it was changes nothing, unless Enter
+                    // asks for the value it shows.
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    typed = draft.take().filter(|v| enter || *v != Ok(shown.value));
+                    if field.has_focus() && typed.is_none() {
+                        ui.data_mut(|d| d.insert_temp(opened, (value, pass)));
+                    }
                     let label = format!("{} value", dial.name);
                     field.widget_info(|| {
                         let mut info = egui::WidgetInfo::drag_value(ui.is_enabled(), 0.);
@@ -676,9 +715,9 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                     }
                 });
             }
-            let picked = [moved.then_some(value), entered.then_some(dragged)];
-            let picked = picked.into_iter().flatten().map(|v| dial.snap(v));
-            let typed = typed.take().transpose().unwrap_or_else(|words| {
+            let picked = [moved.then(|| dial.snap(value)), dragged];
+            let picked = picked.into_iter().flatten();
+            let typed = typed.transpose().unwrap_or_else(|words| {
                 unread = Some(words);
                 None
             });

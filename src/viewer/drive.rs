@@ -165,6 +165,9 @@ pub enum Action {
     /// Set the one slider or number field named exactly this, as a player
     /// typing the value would. It clamps the value to its range and step.
     Set { label: String, value: f64 },
+    /// Type text into the field that has the keyboard, as after a click on
+    /// it. `Cmd+A` selects what it holds first.
+    Type { text: String },
     /// Set the valley controls of a resident river plan or the streamed
     /// valley by value. Omitted values keep their draft; use Preview valley
     /// and Commit valley to solve and publish as usual.
@@ -333,6 +336,9 @@ struct View<'a> {
     /// The live valley's last save or load, and the plan it runs on.
     #[serde(skip_serializing_if = "Option::is_none")]
     slot: Option<&'a super::survey::SlotOutcome>,
+    /// The live valley's crew rule, and the last script it refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script: Option<super::survey::ScriptState<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -593,6 +599,14 @@ impl Driver {
         (self.viewer.gate()).map_err(|_| format!("still not ready after {} s", WAIT.as_secs()))
     }
 
+    /// Wait for a script being checked, so that it takes over on the tick
+    /// it was asked for.
+    fn finish_script(&mut self) {
+        if let Mode::Survey(s) = &mut self.viewer.mode {
+            s.poll_script(std::time::Duration::from_secs(20));
+        }
+    }
+
     #[cfg(test)]
     fn frame(&mut self, action: Action) -> Result<Frame<'_>, String> {
         let Reply::Frame(frame) = self.execute(action)? else {
@@ -652,6 +666,7 @@ impl Driver {
             }
             Action::Control(control) => {
                 self.viewer.control(control)?;
+                self.finish_script();
                 // Like any input, reply with the pass that shows its effect.
                 self.input(vec![])?;
             }
@@ -683,6 +698,7 @@ impl Driver {
                     let wait = std::time::Duration::from_secs(120);
                     s.poll_valley(&self.viewer.renderer, wait);
                 }
+                self.finish_script();
                 let deadline = std::time::Instant::now() + SETTLE;
                 loop {
                     if let Mode::Edit(w) = &mut self.viewer.mode
@@ -752,6 +768,12 @@ impl Driver {
             Action::Click { label } => {
                 let point = self.control(&label, |w| !w.numeric())?.rect.center();
                 self.drag(point, point)?;
+            }
+            Action::Type { text } => {
+                if !self.ctx.text_edit_focused() {
+                    return Err("type requires a focused text field".into());
+                }
+                self.input(vec![Event::Text(text)])?;
             }
             Action::Set { label, value } => {
                 if !value.is_finite() {
@@ -962,6 +984,10 @@ impl Driver {
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
                 slot: match &v.mode {
                     Mode::Survey(s) => s.slot_outcome(),
+                    Mode::Edit(_) => None,
+                },
+                script: match &v.mode {
+                    Mode::Survey(s) => Some(s.script_state()),
                     Mode::Edit(_) => None,
                 },
                 recipe: edit.and_then(|w| w.editor.recipe),
@@ -1408,6 +1434,7 @@ fn view_without_a_slot_omits_saved() {
         editor_error: None,
         saved: None,
         slot: None,
+        script: None,
         recipe: None,
         valley: None,
         copied_text: None,
@@ -1785,23 +1812,9 @@ fn daylight_changes_the_paused_image_once() {
         ("Time", "1200:00", None),
         ("Time", "17:30", Some(1050)),
     ] {
-        let field = format!("{name} value");
-        let at = reopened.control(&field, Widget::numeric).unwrap();
-        let at = at.rect.center();
-        for events in [
-            vec![Event::PointerMoved(at)],
-            vec![super::tests::button(at, true)],
-            vec![super::tests::button(at, false)],
-            vec![Event::Text(text.into())],
-        ] {
-            reopened.paint(events).unwrap();
-        }
+        type_value(&mut reopened, name, text);
         assert_eq!(reopened.viewer.mode.shown().environment(), last, "{text}");
-        let enter = Action::Key {
-            key: "Enter".into(),
-            hold: 0,
-        };
-        let f = reopened.frame(enter).unwrap();
+        let f = reopened.frame(tap("Enter")).unwrap();
         assert_eq!(f.view.editor_error.is_some(), minute.is_none(), "{text}");
         if let Some(minute) = minute {
             last.set_minute(minute).unwrap();
@@ -1810,6 +1823,66 @@ fn daylight_changes_the_paused_image_once() {
     }
     // Nothing moves this map's clock, so its switch can't be pressed.
     assert!(reopened.control("Stop Day length", |_| true).is_err());
+
+    // With the clock running, every value moves under a slow typist. The
+    // draft stays until Enter takes it or Escape drops it.
+    let mut running = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), 60).unwrap();
+    for key in ["F6", "P"] {
+        running.execute(tap(key)).unwrap();
+    }
+    let now = |d: &Driver| d.viewer.mode.shown().environment();
+    let sun = |d: &Driver| {
+        let report = serde_json::to_value(now(d).report()).unwrap();
+        report["quantities"]["sun"].clone()
+    };
+    for (name, start, end) in [("Time", "17:", "30"), ("Sun and moon", "4", "2")] {
+        type_value(&mut running, name, start);
+        let before = (now(&running).minute(), sun(&running));
+        running.advance(120).unwrap();
+        let after = (now(&running).minute(), sun(&running));
+        assert!(before.0 != after.0 && before.1 != after.1, "{after:?}");
+        running.paint(vec![Event::Text(end.into())]).unwrap();
+        running.execute(tap("Enter")).unwrap();
+        if name == "Time" {
+            assert!((1050..1055).contains(&now(&running).minute()));
+        }
+    }
+    let held = serde_json::json!({"value": 42, "held": true});
+    assert_eq!(sun(&running), held);
+    let minute = now(&running).minute();
+    type_value(&mut running, "Time", "3");
+    running.execute(tap("Escape")).unwrap();
+    // Leaving a field as it was doesn't take the clock back either.
+    type_value(&mut running, "Time", "");
+    running.advance(60).unwrap();
+    let away = running.control("Sky light value", Widget::numeric).unwrap();
+    click_at(&mut running, away.rect.center());
+    running.advance(2).unwrap();
+    assert!((minute + 15..minute + 60).contains(&now(&running).minute()));
+}
+
+#[cfg(test)]
+fn tap(key: &str) -> Action {
+    Action::Key {
+        key: key.into(),
+        hold: 0,
+    }
+}
+
+#[cfg(test)]
+fn click_at(d: &mut Driver, at: Pos2) {
+    use super::tests::button;
+    for event in [Event::PointerMoved(at), button(at, true), button(at, false)] {
+        d.paint(vec![event]).unwrap();
+    }
+}
+
+#[cfg(test)]
+/// Click a panel row's field and type, without entering it.
+fn type_value(d: &mut Driver, row: &str, text: &str) {
+    let field = d.control(&format!("{row} value"), Widget::numeric).unwrap();
+    click_at(d, field.rect.center());
+    d.paint(vec![Event::Text(text.into())]).unwrap();
 }
 
 #[test]

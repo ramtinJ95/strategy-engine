@@ -104,6 +104,11 @@ impl Section {
                 id.feed(&mut section);
                 "gate.closed".feed(&mut section);
             }
+            if !site.broken.is_empty() {
+                id.feed(&mut section);
+                "broken".feed(&mut section);
+                site.broken.as_slice().feed(&mut section);
+            }
             // The kit resolves each wheel and its race; a kit change must
             // move the plan even though the authored plan is the same.
             if let Some(rotor) = site.rotor() {
@@ -446,6 +451,7 @@ impl Canonical for Site {
             construction,
             prop,
             barrier,
+            broken: _,
             high_crown,
             asset_seed,
         } = self;
@@ -550,7 +556,8 @@ tags!(Bay { Window = 0, Slit = 1, Solid = 2, Loading = 3 });
 tags!(Finish { Lime = 0, Ochre = 1, Sage = 2, Chalk = 3, Tile = 4, Clay = 5, Slate = 6,
     Timber = 7, Stone = 8, Oak = 9, Brass = 10, Plank = 11, Glass = 12, Ember = 13 });
 tags!(Part { Floor = 0, Wall = 1, Roof = 2, Door = 3, Interior = 4, Basin = 5, Trunk = 6,
-    Foliage = 7, Rock = 8, Relief = 9, Terrace = 10, Span = 11, Stairs = 12 });
+    Foliage = 7, Rock = 8, Relief = 9, Terrace = 10, Span = 11, Stairs = 12,
+    Rubble = 13 });
 
 impl Canonical for Road {
     fn feed(&self, out: &mut Section) {

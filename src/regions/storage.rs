@@ -889,7 +889,7 @@ impl Store {
                 if !plan.gate() {
                     return Err(format!("baked opening {id} is not an opening").into());
                 }
-                nav.gates.insert(id, std::sync::Arc::new(plan));
+                nav.passages.insert(id, std::sync::Arc::new(plan));
             }
         }
         Ok(Some(nav))
