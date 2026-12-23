@@ -945,7 +945,8 @@ three of the same barrel, so it adds no draw. Its id is its building's and its
 own, as `plot1/stall`. Where it stands is worked out from
 the roads and buildings around it, so only its damage is saved. Its rubble stays
 clear of roads, doorsteps and whatever stands beside it. An edit that would set
-a prop on the way of a carrier still on an old route is refused.
+a prop on ground a carrier still needs from the old layout is refused, by the
+carrier's name; what stood there before refuses nothing.
 
 The drive controls `lay_wall`, `fit_gate`, `remove_wall`, `gate` and `break`
 (`id`, `part`) make the same edits. In `--regions --navigation`,

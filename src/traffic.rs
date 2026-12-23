@@ -28,6 +28,7 @@ use crate::{
     render::{Frame, Load, Rigid, Walker},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
+pub(crate) use migration::{Kept, on_old_route};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use space::Districts;

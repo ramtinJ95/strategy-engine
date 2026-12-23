@@ -13,7 +13,7 @@ use crate::{
     regions::Navigation,
     spatial::Bounds,
     terrain::{Deck, Decks, GROUND, Ground},
-    traffic::{Flow, Leg, SupplyMap, SupplyPlan, Traffic},
+    traffic::{Flow, Kept, Leg, SupplyMap, SupplyPlan, Traffic, on_old_route, walk::Ways},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -344,14 +344,25 @@ impl<'a> Map<'a> {
         Ok(())
     }
 
-    /// Refuse a layout whose yards stand in the way of a carrier still on
-    /// the old one. They keep clear of every way of their own layout.
+    /// Refuse a layout that sets a prop, or what fell of one, on ground a
+    /// carrier still needs from the old one. The same sweep once found that
+    /// ground free, so only what the edit put there can be in it.
     fn check_yards(&mut self, t: &Traffic) -> Result<(), String> {
-        let ways = t.retained_ways();
-        let keys = self.yards_near(|area| ways.iter().any(|[a, b]| area.cuts(*a, *b)));
-        for key in keys {
-            for (_, prop) in self.yard(key)? {
-                t.check_retained_paths(prop.padded(0.))?;
+        for (id, kept) in t.kept_ways() {
+            let free = match kept {
+                Kept::Aside { road, side } => self.roadside(road, side.xz()).is_some(),
+                Kept::Leg { line, size } => {
+                    let mut free = true;
+                    for leg in line.windows(2) {
+                        let cast = Cast::segment(leg[0], leg[1], size);
+                        let near = self.yards_met(cast);
+                        self.meet_props(cast, near, |_, _, _| free = false)?;
+                    }
+                    free
+                }
+            };
+            if !free {
+                return Err(on_old_route(id));
             }
         }
         Ok(())

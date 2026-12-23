@@ -564,11 +564,6 @@ impl Survey {
             _ if reason.contains("walking footprint meets a deck") => {
                 "Meets the bridge off its ends"
             }
-            _ if reason.contains("to clear the crossing")
-                || reason.ends_with("to clear the gate") =>
-            {
-                "Carrier in the way · Try again soon"
-            }
             _ if reason.contains("cart road exceeds 10% grade") => "Too steep for carts",
             "door steps overlap the road" => "Steps on the road · Move back",
             _ if reason.contains("the race of site") => "Too close to the millrace",
