@@ -2,7 +2,6 @@
   "every": 60,
   "reach": 120,
   "looks": "off_the_job",
-  "counts": "off_the_job",
   "ground": { "every": 240, "square": 8 },
   "fades": 720
 }

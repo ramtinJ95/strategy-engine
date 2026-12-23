@@ -44,6 +44,9 @@ impl Viewer {
 /// How far out of a door someone leans to look.
 const LEAN: f64 = 0.3;
 
+/// Whoever is seen this close to a place, in metres, is still there.
+const THERE: f64 = 1.;
+
 /// The layout and the air that somebody looks at.
 pub(crate) struct Asked {
     pub air: Seeing,
@@ -199,13 +202,24 @@ fn look(round: Round, stands: &mut Stands, source: &Source) -> Seen {
             feet.distance_squared(at) <= reach * reach
                 && stands.sees(&eye, at, None, &round.asked.air).look == Look::Seen
         };
-        let people = (round.others.iter())
+        let people: Vec<_> = (round.others.iter())
             .filter(|(who, at)| *who != by && sees(*at))
-            .map(|(who, at)| (who.clone(), at.to_array()));
-        let people = people.collect();
+            .map(|(who, at)| (who.clone(), at.to_array()))
+            .collect();
+        let empty = (round.places.iter().copied())
+            .filter(|place| {
+                let there = |at: DVec2| at.distance(DVec2::from(*place)) < THERE;
+                !people.iter().any(|(_, at)| there(DVec2::from(*at))) && sees(DVec2::from(*place))
+            })
+            .collect();
         let ground = (0..).zip(&round.squares).filter(|(_, at)| sees(**at));
         let ground = ground.map(|(i, _)| i).collect();
-        glimpses.push(Glimpse { by, people, ground });
+        glimpses.push(Glimpse {
+            by,
+            people,
+            empty,
+            ground,
+        });
     }
     Ok((glimpses, began.elapsed()))
 }
@@ -264,8 +278,12 @@ impl Cache {
         at: Option<(DVec2, Option<f64>)>,
     ) -> Result<Option<Question>, String> {
         let asked = self.asked()?;
-        if matches!(viewer, Viewer::Person(id) if self.people.get(id).is_none()) {
-            return Ok(None);
+        if let Viewer::Person(id) = viewer {
+            match self.people.get(id) {
+                None => return Ok(None),
+                Some(p) if !p.kind.sees() => return Err(format!("{id} sees nothing")),
+                Some(_) => {}
+            }
         }
         let feet = match viewer {
             Viewer::Tower(_) => None,

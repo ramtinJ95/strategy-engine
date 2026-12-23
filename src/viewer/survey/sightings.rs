@@ -47,6 +47,17 @@ fn long(minutes: u64) -> String {
     }
 }
 
+/// How long ago each of these was seen, from the newest to the oldest.
+fn span(group: &[Sighting]) -> String {
+    let ages = || group.iter().map(|s| s.age_minutes);
+    let (new, old) = (ages().min().unwrap_or(0), ages().max().unwrap_or(0));
+    match new {
+        _ if new == old => ago(old),
+        0 => format!("up to {}", ago(old)),
+        _ => format!("{} to {}", long(new), ago(old)),
+    }
+}
+
 fn ago(minutes: u64) -> String {
     match minutes {
         0 => "just now".into(),
@@ -55,11 +66,20 @@ fn ago(minutes: u64) -> String {
 }
 
 impl Survey {
+    /// With what the player calls whoever was seen.
+    fn titled(&self, s: Sighting) -> Sighting {
+        Sighting {
+            name: self.carrier_called(&s.who),
+            ..s
+        }
+    }
+
     /// The last known places, newest first, each of all who were seen there.
     fn groups(&self) -> Vec<Vec<Sighting>> {
         let told = self.live.cache.told(None, None);
         let mut groups: Vec<Vec<Sighting>> = Vec::new();
         for s in told.into_iter().flat_map(|told| told.sightings) {
+            let s = self.titled(s);
             let at = DVec2::from(s.at);
             let near = |g: &&mut Vec<Sighting>| at.distance(g[0].at.into()) <= TOGETHER;
             match groups.iter_mut().find(near) {
@@ -73,9 +93,11 @@ impl Survey {
     /// Where someone was last seen, as places of the map and the scene.
     pub(super) fn last_seen(&self) -> Vec<Place> {
         let place = |group: Vec<Sighting>| {
-            let newest = &group[0];
-            let mut age = ago(newest.age_minutes);
-            if let Some(gone) = newest.gone_minutes {
+            // Newest first.
+            let (newest, oldest) = (&group[0], &group[group.len() - 1]);
+            let mut age = span(&group);
+            let gone: Option<Vec<_>> = group.iter().map(|s| s.gone_minutes).collect();
+            if let Some(gone) = gone.and_then(|all| all.into_iter().max()) {
                 age += &format!(" · not there {}", ago(gone));
             }
             Place {
@@ -85,7 +107,7 @@ impl Survey {
                 thing: Thing::Ground,
                 sign: Some(Sign::Seen {
                     age,
-                    faded: newest.age_minutes as f32 / rules().fades as f32,
+                    faded: oldest.age_minutes as f32 / rules().fades as f32,
                 }),
             }
         };
@@ -121,15 +143,24 @@ impl Survey {
         let Ok(told) = self.live.cache.told(None, None) else {
             return;
         };
-        let news: Vec<_> = told.sightings.into_iter().filter(fresh).collect();
-        if let Some(first) = news.first() {
-            self.note(format!(
-                "{} tells: {} {} seen {}",
-                first.by_name,
-                who(&news),
-                were(&news),
-                ago(first.age_minutes)
-            ));
+        let mut news: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for s in told.sightings.into_iter().filter(fresh) {
+            news.entry(s.by_name.clone())
+                .or_default()
+                .push(self.titled(s));
+        }
+        let told = news.iter().map(|(by, seen)| {
+            let (who, were) = (who(seen), were(seen));
+            format!("{by} tells: {who} {were} seen {}", span(seen))
+        });
+        let mut lines: Vec<_> = told.collect();
+        let lost = self.live.cache.lost_news();
+        lines.extend(lost.iter().map(|id| {
+            let who = self.person_name(id);
+            format!("{who} never came home to tell what they saw")
+        }));
+        if !lines.is_empty() {
+            self.note(lines.join("\n"));
         }
     }
 
@@ -152,21 +183,21 @@ impl Survey {
     /// Who was seen where, by whom, and what the shades of the map mean.
     pub(super) fn sightings_list(&self, ui: &mut Ui) {
         let small = |text: String| egui::RichText::new(text).size(crate::viewer::hud::SMALL);
-        let groups = self.groups();
-        for group in groups.iter().take(LINES) {
-            let s = &group[0];
-            let told = s.reported.map_or(0, |r| r.minute);
+        let told = self.live.cache.told(None, None);
+        let told = told.map_or_else(|_| Vec::new(), |told| told.sightings);
+        let more = told.len().saturating_sub(LINES);
+        for s in told.into_iter().take(LINES).map(|s| self.titled(s)) {
             ui.label(small(format!(
                 "{} · Seen {} by {} · Told {} · {}",
-                who(group),
+                s.name,
                 hour(s.seen.minute),
                 s.by_name,
-                hour(told),
+                hour(s.reported.map_or(0, |r| r.minute)),
                 ago(s.age_minutes)
             )));
         }
-        if groups.len() > LINES {
-            ui.label(small(format!("{} more", groups.len() - LINES)));
+        if more > 0 {
+            ui.label(small(format!("{more} more")));
         }
         let ground = match self.live.cache.territory().any() {
             true => "Dark ground · Nobody has told of it",

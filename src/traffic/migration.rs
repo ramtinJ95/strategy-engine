@@ -66,11 +66,6 @@ pub(crate) enum Kept {
     Leg { line: Vec<DVec3>, size: DVec3 },
 }
 
-/// Why an edit has to wait for a carrier on a way it would take.
-pub(crate) fn on_old_route(who: &str) -> String {
-    format!("{who} is still on the old route there")
-}
-
 type Resolve<'a> = dyn FnMut(&Leg, Option<&str>) -> Result<Arc<Leg>, String> + 'a;
 
 impl Lane {
@@ -213,7 +208,7 @@ impl Lane {
             traversal,
         };
         let group = || Carriers {
-            lane: people[0].lane,
+            lane: people[0].lane.expect("a crew"),
             returning: self.returning,
             ids: Vec::new(),
         };
@@ -265,8 +260,10 @@ impl Traffic {
             return Some(id);
         }
         for (i, member, a) in self.members() {
-            let Some(sim) = a.position else { continue };
-            let lane = &self.lanes[a.lane];
+            let Some((sim, lane)) = a.position.zip(a.lane) else {
+                continue;
+            };
+            let lane = &self.lanes[lane];
             let leg = lane.leg_for(a);
             // Beside the road, or yet to go there, is on no route.
             if let Some(side) = a.recall.as_ref().and_then(|r| r.side())
@@ -318,10 +315,13 @@ impl Traffic {
     pub(crate) fn kept_ways(&self) -> Vec<(usize, Kept)> {
         let mut kept = Vec::new();
         for (id, member, a) in self.members() {
-            if a.position.is_none() || a.alone().is_some() {
+            let Some(lane) = a
+                .lane
+                .filter(|_| a.position.is_some() && a.alone().is_none())
+            else {
                 continue;
-            }
-            let lane = &self.lanes[a.lane];
+            };
+            let lane = &self.lanes[lane];
             let leg = lane.leg_for(a);
             if let Some(side) = a.recall.as_ref().and_then(|r| r.side()) {
                 let road = leg.sample(a.elapsed).0;
@@ -353,9 +353,22 @@ impl Traffic {
     pub(crate) fn check_retained_paths(&self, area: crate::spatial::Rect) -> Result<(), String> {
         let keep_clear = area.expanded(crate::routes::PATH_RADIUS);
         match self.retained_carrier(|a, b| keep_clear.cuts(a, b)) {
-            Some(id) => Err(on_old_route(&self.agents[id].who(id))),
+            Some(id) => Err(self.needs_ground(id)),
             None => Ok(()),
         }
+    }
+
+    /// Why an edit has to wait for someone on ground it would take: they are
+    /// on their way over it, or stand there until they are sent on.
+    pub(crate) fn needs_ground(&self, id: usize) -> String {
+        let a = &self.agents[id];
+        let stands = (a.walk.as_ref()).is_some_and(|w| w.phase == super::walk::Phase::Stands);
+        let what = if stands {
+            "stands there"
+        } else {
+            "is still on the old route there"
+        };
+        format!("{} {what}", a.who(id))
     }
 
     /// Refuse to bring anything down on a carrier or what it tows.
@@ -363,7 +376,7 @@ impl Traffic {
         use glam::Vec3Swizzles;
         let under = area.expanded(crate::routes::PATH_RADIUS);
         for (i, member, a) in self.members() {
-            let Some(stand) = self.lanes[a.lane].stands(a, member) else {
+            let Some(stand) = self.stands(a, member) else {
                 continue;
             };
             let p = stand.at;
@@ -393,7 +406,7 @@ impl Traffic {
     /// What an edit reports about someone out alone whom it would strand.
     pub(crate) fn left_out(&self, id: usize, error: String) -> Stranded {
         Stranded {
-            lane: Some(self.agents[id].lane),
+            lane: self.agents[id].lane,
             request: None,
             returning: false,
             error,
@@ -407,11 +420,11 @@ impl Traffic {
             && let Some(i) = self.retained_carrier(|a, b| keep_clear.cuts(a, b))
         {
             let index = self.agents[i].lane;
-            let lane = &self.lanes[index];
+            let lane = index.map(|index| &self.lanes[index]);
             reply.stranded.push(Stranded {
-                lane: Some(index),
-                request: lane.delivery.as_ref().map(|d| d.request),
-                returning: lane.returning,
+                lane: index,
+                request: lane.and_then(|l| Some(l.delivery.as_ref()?.request)),
+                returning: lane.is_some_and(|l| l.returning),
                 error: format!("wait for {} to clear the gate", self.agents[i].who(i)),
                 tickets: self
                     .custody

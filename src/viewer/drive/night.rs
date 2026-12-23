@@ -230,7 +230,10 @@ fn daylight_grain_through_dusk() {
         previous = tick;
         let r = t.resident(0).unwrap();
         assert_eq!(r.tick, u64::from(tick));
-        assert_eq!((r.request, r.from, r.to), (Some(0), "store", "mill"));
+        assert_eq!(
+            (r.request, r.from, r.to),
+            (Some(0), Some("store"), Some("mill"))
+        );
         let arrived = tick == 1020;
         assert_eq!(r.carrying, !arrived);
         if arrived {

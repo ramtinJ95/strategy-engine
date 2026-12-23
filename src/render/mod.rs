@@ -25,6 +25,7 @@ use crate::{
     Part, World,
     environment::{Air, Light},
     kit::vehicles::VEHICLES,
+    kit::villagers::Kind,
 };
 pub use atlas::{AtlasStats, finish_code};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -296,7 +297,7 @@ impl Default for Frame {
             #[cfg(test)]
             dry: false,
             walkers: Vec::new(),
-            counts: vec![0; Load::hauling(VEHICLES.len()).0],
+            counts: vec![0; Kind::all().count() * Load::worn()],
             carts: Vec::new(),
             cart_counts: vec![0; VEHICLES.len() * Load::count()],
         }
@@ -357,8 +358,8 @@ impl Frame {
         self.wind = snapshot.wind;
     }
 
-    pub fn push(&mut self, pose: Walker, load: Load) {
-        insert_run(&mut self.walkers, &mut self.counts, pose, load);
+    pub fn push(&mut self, pose: Walker, kind: Kind, load: Load) {
+        insert_run(&mut self.walkers, &mut self.counts, pose, load.on(kind));
     }
 
     /// A towed vehicle, by its kit index, carrying a load.

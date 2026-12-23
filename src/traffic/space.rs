@@ -227,6 +227,18 @@ impl Districts {
                 people: ids.iter().map(|&i| usize::from(lanes[i].flow.count)).sum(),
             });
         }
+        if lanes.is_empty() {
+            // Only people on no crew, who all move in one step.
+            self.parts.push(Part {
+                lanes: 0,
+                people: 0,
+            });
+        }
+    }
+
+    /// The grid is as large as the list of people.
+    pub fn resize(&mut self, len: usize) {
+        self.storage = Storage::new(len);
     }
 
     pub fn step(
@@ -254,10 +266,14 @@ impl Districts {
         for &id in &self.ids {
             ordered.push(by_id[id].take().unwrap());
         }
+        // Whoever is on no crew comes after all of them, and is always out:
+        // the districts are joined.
+        debug_assert!(agents.is_empty() || self.parts.len() == 1);
         Self::run(
             &self.parts,
             self.storage.grid(),
             &mut ordered,
+            agents,
             tick,
             parallel,
         )
@@ -267,11 +283,12 @@ impl Districts {
         districts: &[Part],
         grid: Grid<'_>,
         groups: &mut [Group<'_>],
+        loose: &mut [Agent],
         tick: u64,
         parallel: bool,
     ) -> (usize, bool, u64) {
         if districts.len() == 1 {
-            let (n, p) = super::move_agents(&mut grid.for_district(), groups, tick);
+            let (n, p) = super::move_agents(&mut grid.for_district(), groups, loose, tick);
             return (n, p, worker_bit(parallel));
         }
         // Split near half the population, not half the number of streets.
@@ -290,8 +307,8 @@ impl Districts {
         let (left, right) = districts.split_at(mid);
         let (a, b) = groups.split_at_mut(boundary);
         let (x, y) = grid.split(count);
-        let l = || Self::run(left, x, a, tick, parallel);
-        let r = || Self::run(right, y, b, tick, parallel);
+        let l = || Self::run(left, x, a, &mut [], tick, parallel);
+        let r = || Self::run(right, y, b, &mut [], tick, parallel);
         let ((n, p, x), (m, q, y)) = if parallel && total >= 512 {
             #[cfg(test)]
             let (l, r) = probe_join(districts.len(), tick, l, r);
@@ -470,7 +487,7 @@ impl Grid<'_> {
         ((key ^ (key >> 16)) as usize) & (self.heads.len() - 1)
     }
 
-    pub fn reset(&mut self, groups: &[Group<'_>]) {
+    pub fn reset(&mut self, groups: &[Group<'_>], loose: &[Agent]) {
         self.heads.fill(EMPTY);
         let mut i = 0;
         for g in groups {
@@ -482,6 +499,11 @@ impl Grid<'_> {
                 }
                 i += 1;
             }
+        }
+        for a in loose {
+            self.entries[i].body = None;
+            self.set(i, a.at(), super::ALONE);
+            i += 1;
         }
         debug_assert_eq!(i, self.entries.len());
     }

@@ -11,6 +11,7 @@ use crate::{
 use glam::{DVec2, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
@@ -19,6 +20,8 @@ use std::{
 pub(super) struct Round {
     pub lookers: Vec<(PersonId, DVec2)>,
     pub others: Vec<(PersonId, DVec2)>,
+    /// Where someone was seen before.
+    pub places: Vec<[f64; 2]>,
     /// The middle of each square of ground, on a look that takes it in.
     pub squares: Vec<DVec2>,
     pub asked: Asked,
@@ -83,10 +86,12 @@ impl Kept {
 #[derive(Default)]
 pub(super) struct Sightings {
     now: Moment,
-    /// When the delivery under way began.
+    /// When the delivery under way began, or whatever goes on without one.
     began: Option<Moment>,
     pub(super) book: Book,
     look: Option<Look>,
+    /// What was never told when the last delivery ended.
+    lost: BTreeMap<PersonId, Account>,
     /// While a save is played back nobody looks: it holds what they saw.
     pub(super) asleep: bool,
     /// The longest wait for a look, and the longest look.
@@ -147,6 +152,14 @@ impl Territory {
 }
 
 impl Cache {
+    /// Whose news was lost since this was asked last.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn lost_news(&mut self) -> Vec<PersonId> {
+        std::mem::take(&mut self.sightings.lost)
+            .into_keys()
+            .collect()
+    }
+
     #[cfg(feature = "viewer")]
     pub(crate) fn territory(&self) -> Territory {
         let book = &self.sightings.book;
@@ -279,17 +292,29 @@ impl Cache {
         }
     }
 
-    /// A new delivery, or the end of one: everyone is indoors again.
+    /// A new delivery, or the end of one. Everyone is put indoors, which is
+    /// not coming home: what they had not told is told by nobody. Whoever
+    /// stays out on the ground still has it to tell.
     pub(super) fn gather(&mut self, delivery: bool) {
         let now = self.now();
         self.sightings.look = None;
         self.sightings.began = delivery.then_some(now);
-        if !self.sightings.asleep {
-            self.hear(now);
-        }
+        let out = |id: &PersonId| self.people.get(id).is_some_and(|p| p.out.is_some());
+        let (stay, lost): (_, BTreeMap<_, _>) = std::mem::take(&mut self.sightings.book.carried)
+            .into_iter()
+            .partition(|(id, _)| out(id));
+        self.sightings.book.carried = stay;
+        self.sightings.lost.extend(lost);
     }
 
-    /// Forget whoever was never here, as after an undo.
+    /// Forget whoever was never here, as after an undo or once they are
+    /// removed. Someone new may get their number, so a look that may have
+    /// seen them ends with them.
+    pub(super) fn forget(&mut self) {
+        self.sightings.look = None;
+        self.strike();
+    }
+
     pub(super) fn strike(&mut self) {
         let people = &self.people;
         self.sightings.book.keep(|id| people.name(id).is_some());
@@ -299,21 +324,21 @@ impl Cache {
         let Some(t) = self.walked() else {
             return Ok(None);
         };
-        let rules = rules();
-        let out = |who: crate::sightings::Who| {
-            (t.agents.iter())
-                .filter(|a| who.holds(a.off))
-                .filter_map(|a| Some((a.person.clone()?, a.at()?.xz())))
-                .collect::<Vec<_>>()
+        let placed = |a: &crate::traffic::Agent| Some((a.person.clone()?, a.at()?.xz()));
+        let looks = |a: &&crate::traffic::Agent| {
+            a.kind.sees() && a.kind.tells() && rules().looks.holds(a.off || a.lane.is_none())
         };
-        let lookers = out(rules.looks);
+        let lookers: Vec<_> = (t.agents.iter().filter(looks)).filter_map(placed).collect();
         if lookers.is_empty() {
             return Ok(None);
         }
         let blank = ground.then(|| self.sightings.book.blank(self.side));
         Ok(Some(Round {
             lookers,
-            others: out(rules.counts),
+            others: (t.agents.iter().filter(|a| !a.kind.tells()))
+                .filter_map(placed)
+                .collect(),
+            places: self.sightings.book.places(),
             squares: (blank.iter())
                 .flat_map(|g| g.squares().map(|(_, at, _)| at))
                 .collect(),
@@ -356,32 +381,15 @@ impl Cache {
             .is_some_and(|(role, kit)| kit.takes_reports(role))
     }
 
-    /// Everyone with news who is where it is handed in tells it. Whoever is
-    /// there themselves, or back at work, is nobody's news any more.
+    /// Everyone with news who is where it is handed in tells it.
     fn hear(&mut self, now: Moment) {
-        let there = |id: &PersonId| self.door_of(id).is_some_and(|s| self.takes_reports(&s));
+        let there = |id: &&PersonId| self.door_of(id).is_some_and(|s| self.takes_reports(&s));
         let told: Vec<_> = (self.sightings.book.carried.keys())
-            .filter(|id| there(id))
-            .cloned()
-            .collect();
-        if told.is_empty() && !now.tick.is_multiple_of(rules().every) {
-            return;
-        }
-        let t = self.walked();
-        let off = |id: &PersonId| t.and_then(|t| Some(t.agents[t.seat(id)?].off));
-        let home: Vec<_> = (self.sightings.book.known.people.keys())
-            .chain(
-                told.iter()
-                    .flat_map(|by| self.sightings.book.carried[by].people.keys()),
-            )
-            .filter(|id| there(id) || off(id).is_some_and(|off| !rules().counts.holds(off)))
+            .filter(there)
             .cloned()
             .collect();
         for by in &told {
             self.sightings.book.hand_in(by, now);
-        }
-        for id in &home {
-            self.sightings.book.known.people.remove(id);
         }
     }
 
@@ -408,7 +416,10 @@ impl Cache {
         Ok(Told {
             now,
             began: s.began,
-            sightings: account.list(now, |id| self.name(id).unwrap_or("someone").into()),
+            sightings: account.list(now, |id| {
+                let person = self.people.get(id).expect("nobody unknown is kept");
+                (person.name.clone(), person.kind)
+            }),
             squares: account.told_of(),
             square: account.square(),
             at: at.map(|at| account.ground_at(at.into(), now)),

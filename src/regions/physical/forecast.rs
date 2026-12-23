@@ -14,7 +14,7 @@ use crate::{
     regions::Navigation,
     spatial::Bounds,
     terrain::{Deck, Decks, GROUND, Ground},
-    traffic::{Flow, Kept, Leg, SupplyMap, SupplyPlan, Traffic, on_old_route, walk::Ways},
+    traffic::{Flow, Kept, Leg, SupplyMap, SupplyPlan, Traffic, walk::Ways},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -66,7 +66,7 @@ struct Map<'a> {
     clear: Option<Clearance<'a>>,
     yards: BTreeMap<Key, Vec<Placed>>,
     /// The ground under people who climb this much, as far as anyone asked.
-    survey: Option<(f64, super::ground::Survey<'a>)>,
+    survey: Vec<(f64, super::ground::Survey<'a>)>,
 }
 
 impl Forecast {
@@ -151,11 +151,25 @@ impl Request {
     ) -> Result<Prepared, String> {
         let mut map = Map::new(sim, store, nav, revision, Owners([0; 64]));
         let mut hired = None;
-        let answer = self.compile(&mut map, |map, t, mut people, seed| {
-            hire(map, t, &mut people, seed)?;
+        let mut answer = self.compile(&mut map, |map, t, mut people, seed| {
+            // With no crews, everyone keeps the work they had.
+            if !t.crews().is_empty() {
+                hire(map, t, &mut people, seed)?;
+            }
             hired = Some(Box::new(people));
             Ok(())
         });
+        if let (Ok(Trial::Traffic(t)), Some(people)) = (&mut answer, &hired) {
+            // Each has the budget of one order.
+            let brought = people.out().try_for_each(|(person, kind, out)| {
+                map.cost.visits = 0;
+                (t.bring(person.clone(), kind, out.clone(), &mut map))
+                    .map_err(|e| format!("{person}: {e}"))
+            });
+            if let Err(e) = brought {
+                answer = Err(e);
+            }
+        }
         map.sim.stats.forecast = map.cost;
         answer.map(|trial| Prepared {
             trial,
@@ -322,7 +336,7 @@ impl<'a> Map<'a> {
             owners,
             clear: None,
             yards: BTreeMap::new(),
-            survey: None,
+            survey: Vec::new(),
         }
     }
 
@@ -405,7 +419,7 @@ impl<'a> Map<'a> {
                 }
             };
             if !free {
-                return Err(on_old_route(&t.agents[id].who(id)));
+                return Err(t.needs_ground(id));
             }
         }
         Ok(())

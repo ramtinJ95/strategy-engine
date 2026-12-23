@@ -4,10 +4,13 @@
 //! truth about a person who exists. Housing is capacity: whoever has no home
 //! moves into a free place before anyone new is registered for it.
 use crate::{
+    Kind,
     fingerprint::{Canonical, Section},
     generate::Stream,
+    motion::End,
+    traffic::walk::Place,
 };
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -33,19 +36,32 @@ fn names(json: &str) -> Result<Vec<String>, String> {
         .ok_or_else(|| "nobody can be named from an empty list".into())
 }
 
-/// `plot4.2`: the second person registered under plot4. No site id holds a
-/// dot, so the two never read as each other.
+/// `plot4.2`: the second person registered under plot4. `stranger#1`: the
+/// first stranger put on the ground, under no site. No site id holds a dot or
+/// a hash, so none of them ever reads as another.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct PersonId {
-    site: Arc<str>,
+    origin: Origin,
     n: u16,
 }
 
+/// What someone was registered under.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Origin {
+    Site(Arc<str>),
+    Kind(Kind),
+}
+
 impl PersonId {
+    /// Which one they are of those registered with them.
+    pub(crate) fn number(&self) -> u16 {
+        self.n
+    }
+
     fn new(site: &str, n: u16) -> Self {
         Self {
-            site: site.into(),
+            origin: Origin::Site(site.into()),
             n,
         }
     }
@@ -53,7 +69,10 @@ impl PersonId {
 
 impl fmt::Display for PersonId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}", self.site, self.n)
+        match &self.origin {
+            Origin::Site(site) => write!(f, "{site}.{}", self.n),
+            Origin::Kind(kind) => write!(f, "{kind}#{}", self.n),
+        }
     }
 }
 
@@ -61,10 +80,17 @@ impl FromStr for PersonId {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, String> {
-        let parts = s.rsplit_once('.').and_then(|(site, n)| {
-            crate::validate_id(site).ok()?;
-            Some(Self::new(site, n.parse().ok()?))
-        });
+        let parts = if let Some((kind, n)) = s.rsplit_once('#') {
+            (kind.parse().ok().zip(n.parse().ok())).map(|(kind, n)| Self {
+                origin: Origin::Kind(kind),
+                n,
+            })
+        } else {
+            s.rsplit_once('.').and_then(|(site, n)| {
+                crate::validate_id(site).ok()?;
+                Some(Self::new(site, n.parse().ok()?))
+            })
+        };
         // One spelling each: no plus sign or leading zero.
         parts
             .filter(|id| id.n > 0 && id.to_string() == s)
@@ -88,7 +114,10 @@ impl From<PersonId> for String {
 
 impl Canonical for PersonId {
     fn feed(&self, out: &mut Section) {
-        self.site.as_ref().feed(out);
+        match &self.origin {
+            Origin::Site(site) => site.as_ref().feed(out),
+            Origin::Kind(kind) => format!("#{kind}").feed(out),
+        }
         self.n.feed(out);
     }
 }
@@ -129,6 +158,9 @@ impl From<Written> for Job {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Person {
+    /// What they are, for good.
+    #[serde(default, skip_serializing_if = "Kind::is_first")]
+    pub kind: Kind,
     /// What everyone calls them, given once when they are registered. A
     /// command that renames someone would set this and nothing else. A save
     /// keeps everyone's apart, as they are when it is written, and nobody has
@@ -137,13 +169,35 @@ pub(crate) struct Person {
     pub name: String,
     pub home: Option<String>,
     pub work: Option<Job>,
+    /// Put on the ground rather than in a house. A trial that runs knows
+    /// better where they are by now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out: Option<Out>,
+}
+
+/// Where someone is on the ground, and where they are on their way to.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Out {
+    pub at: End,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Place>,
+}
+
+impl Out {
+    pub(crate) fn point(&self) -> DVec2 {
+        match self.at {
+            End::Beside { side: at, .. } | End::At(at) | End::Here(at) => at,
+            End::Door(_) => unreachable!("behind a door nobody is out"),
+        }
+    }
 }
 
 impl Person {
-    /// Neither lives nor works here. The record stays, so that whoever comes
-    /// back is the same person.
+    /// Neither lives nor works here, nor is out on the ground. The record
+    /// stays, so that whoever comes back is the same person.
     fn away(&self) -> bool {
-        self.home.is_none() && self.work.is_none()
+        self.home.is_none() && self.work.is_none() && self.out.is_none()
     }
 }
 
@@ -165,6 +219,7 @@ impl At {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 pub struct Listed {
     pub id: PersonId,
+    pub kind: Kind,
     pub name: String,
     /// Null for hands who found no house.
     pub home: Option<String>,
@@ -206,9 +261,56 @@ impl People {
         self.0.get(id).filter(|p| !p.away())
     }
 
-    /// Everyone who lives or works here, by id.
+    /// Everyone who lives or works here or is out on the ground, by id.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&PersonId, &Person)> {
         self.0.iter().filter(|(_, p)| !p.away())
+    }
+
+    /// Somebody new of a kind, who stands here. `seed` is for their name.
+    pub(crate) fn put(&mut self, kind: Kind, at: End, seed: u32) -> PersonId {
+        let origin = Origin::Kind(kind);
+        let id = (1..)
+            .map(|n| PersonId {
+                origin: origin.clone(),
+                n,
+            })
+            .find(|id| !self.0.contains_key(id))
+            .expect("fewer people than numbers");
+        self.register(&id, seed).out = Some(Out { at, to: None });
+        id
+    }
+
+    /// Everyone out on the ground, by id.
+    pub(crate) fn out(&self) -> impl Iterator<Item = (&PersonId, Kind, &Out)> {
+        (self.0.iter()).filter_map(|(id, p)| Some((id, p.kind, p.out.as_ref()?)))
+    }
+
+    /// Someone out on the ground has come this far.
+    pub(crate) fn note(&mut self, id: &PersonId, out: Out) {
+        self.0.get_mut(id).expect("someone out").out = Some(out);
+    }
+
+    /// Whether someone who was put on the ground can be taken away again:
+    /// not whoever has a house here by now.
+    pub(crate) fn can_leave(&self, id: &PersonId) -> Result<(), String> {
+        match self.get(id) {
+            None => Err(format!("nobody here is {id}")),
+            Some(p) if p.home.is_some() => Err(format!("{id} lives here")),
+            Some(p) if p.out.is_none() => Err(format!("{id} works here")),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// As if they had never been put here.
+    pub(crate) fn remove(&mut self, id: &PersonId) {
+        self.0.remove(id);
+    }
+
+    /// Everyone is where the other register has them on the ground.
+    pub(crate) fn note_as_in(&mut self, other: &Self) {
+        for (id, person) in &mut self.0 {
+            person.out = other.get(id).and_then(|p| p.out.clone());
+        }
     }
 
     /// The one answer to what a person is called.
@@ -238,9 +340,14 @@ impl People {
     fn register(&mut self, id: &PersonId, seed: u32) -> &mut Person {
         if !self.0.contains_key(id) {
             let person = Person {
+                kind: match id.origin {
+                    Origin::Kind(kind) => kind,
+                    Origin::Site(_) => Kind::default(),
+                },
                 name: self.pick(&NAMES, id, seed),
                 home: None,
                 work: None,
+                out: None,
             };
             self.0.insert(id.clone(), person);
         }
@@ -284,6 +391,7 @@ impl People {
         let homeless = |works: bool| {
             (self.0.iter())
                 .filter(move |(_, p)| p.home.is_none() && p.work.is_some() == works)
+                .filter(|(_, p)| p.kind.lives_in_houses())
                 .map(|(id, _)| id.clone())
         };
         let mut waiting = (homeless(true).chain(homeless(false)))
@@ -361,7 +469,7 @@ impl People {
     /// by the way they would walk. `far` is that way in metres, or None
     /// without one. What is still missing comes from outside, registered
     /// under the workplace and without a home. Nobody else has work after
-    /// this.
+    /// this. Whoever is out on the ground is left alone.
     pub(crate) fn hire(
         &mut self,
         crews: &[(Job, u16)],
@@ -376,6 +484,11 @@ impl People {
             }
         };
         let mut free = self.0.clone();
+        free.retain(|_, p| p.out.is_none());
+        let able = |p: &Person, job: &Job| match job.makes {
+            Some(_) => p.kind.works(),
+            None => p.kind.carries(),
+        };
         let mut seats: Vec<Vec<PersonId>> = crews
             .iter()
             .map(|(job, count)| {
@@ -391,18 +504,18 @@ impl People {
                 ids
             })
             .collect();
-        for ((Job { site, .. }, count), crew) in crews.iter().zip(&mut seats) {
+        for ((job, count), crew) in crews.iter().zip(&mut seats) {
             let missing = usize::from(*count) - crew.len();
             if missing == 0 {
                 continue;
             }
             let mut ways: BTreeMap<&str, Option<f64>> = BTreeMap::new();
             let mut near: Vec<(f64, PersonId)> = Vec::new();
-            for (id, person) in &free {
+            for (id, person) in free.iter().filter(|(_, p)| able(p, job)) {
                 let Some(home) = person.home.as_deref() else {
                     continue;
                 };
-                let way = *ways.entry(home).or_insert_with(|| far(home, site));
+                let way = *ways.entry(home).or_insert_with(|| far(home, &job.site));
                 near.extend(way.map(|metres| (metres, id.clone())));
             }
             near.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -433,7 +546,8 @@ impl People {
     }
 }
 
-crate::fingerprint::record!(Person: home, work; skip name);
+// Of the first kind and in a house, as everyone once was: else see `People`.
+crate::fingerprint::record!(Person: home, work; skip kind, name, out);
 crate::fingerprint::record!(Was: home, work);
 
 impl Canonical for Job {
@@ -453,6 +567,28 @@ impl Canonical for People {
         for (id, person) in &self.0 {
             id.feed(out);
             person.feed(out);
+        }
+        for (id, Person { kind, out: on, .. }) in &self.0 {
+            if kind.is_first() && on.is_none() {
+                continue;
+            }
+            "kind.v1".feed(out);
+            id.feed(out);
+            kind.feed(out);
+            if let Some(Out { at, to }) = on {
+                at.feed(out);
+                match to {
+                    None => 0u8.feed(out),
+                    Some(Place::Site(site)) => {
+                        1u8.feed(out);
+                        site.feed(out);
+                    }
+                    Some(Place::Ground(at)) => {
+                        2u8.feed(out);
+                        at.feed(out);
+                    }
+                }
+            }
         }
     }
 }

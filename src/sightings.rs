@@ -2,7 +2,7 @@
 //! someone keeps it to themselves until they come to where reports are handed
 //! in; only then does the valley know, and it knows how old the news is.
 //! Nothing here looks or walks: `regions::sightings` asks who sees whom.
-use crate::people::PersonId;
+use crate::{Kind, people::PersonId};
 use glam::DVec2;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,9 +26,8 @@ pub(crate) struct Rules {
     pub every: u64,
     /// Metres beyond which nobody takes note, however clear the air.
     pub reach: f64,
-    /// Who looks, and who is worth telling of.
+    /// Who looks, of those whose kind sees and tells the valley of it.
     pub looks: Who,
-    pub counts: Who,
     pub ground: Survey,
     /// Civil minutes after which the map shows a report of ground as old as
     /// it ever gets.
@@ -48,7 +47,7 @@ pub(crate) struct Survey {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Who {
     Anyone,
-    /// The valley knows where those at work are.
+    /// Whoever has nothing else to do.
     OffTheJob,
 }
 
@@ -150,7 +149,7 @@ impl Ground {
         })
     }
 
-    /// When the ground at `p` was last seen.
+    /// When the square of ground at `p` was last seen.
     pub fn at(&self, p: DVec2) -> Option<u64> {
         if self.seen.is_empty() {
             return None;
@@ -186,6 +185,8 @@ impl Ground {
 pub(crate) struct Glimpse {
     pub by: PersonId,
     pub people: Vec<(PersonId, [f64; 2])>,
+    /// Places where someone was seen before, seen now with nobody there.
+    pub empty: Vec<[f64; 2]>,
     /// Squares of the ground, on a look that took it in.
     pub ground: Vec<u32>,
 }
@@ -196,6 +197,9 @@ pub(crate) struct Glimpse {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Account {
     pub people: BTreeMap<PersonId, Sighted>,
+    /// Places someone was seen at, and the `Moment::lived` at which nobody
+    /// was there any more.
+    pub empty: Vec<([f64; 2], u64)>,
     pub ground: Ground,
 }
 
@@ -221,13 +225,29 @@ impl Book {
         Ground::new(side, any.unwrap_or(rules().ground.square))
     }
 
+    /// Every place someone was seen at, as far as anybody knows.
+    pub fn places(&self) -> Vec<[f64; 2]> {
+        let accounts = self.carried.values().chain([&self.known]);
+        let mut places: Vec<_> = accounts
+            .flat_map(|a| a.people.values().map(|s| s.at))
+            .collect();
+        places.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        places.dedup();
+        places
+    }
+
     /// Whoever looked remembers it.
     pub fn note(&mut self, glimpse: Glimpse, seen: Moment, side: i32) {
-        if glimpse.people.is_empty() && glimpse.ground.is_empty() {
+        if glimpse.people.is_empty() && glimpse.empty.is_empty() && glimpse.ground.is_empty() {
             return;
         }
-        let blank = self.blank(side);
-        let Glimpse { by, people, ground } = glimpse;
+        let (blank, places) = (self.blank(side), self.places());
+        let Glimpse {
+            by,
+            people,
+            empty,
+            ground,
+        } = glimpse;
         let own = self.carried.entry(by.clone()).or_default();
         for (who, at) in people {
             let sighted = Sighted {
@@ -238,6 +258,9 @@ impl Book {
             };
             own.people.insert(who, sighted);
         }
+        // Of a place nobody was seen at last there is nothing to tell.
+        own.empty.retain(|(at, _)| places.contains(at));
+        own.find_empty(empty.into_iter().map(|at| (at, seen.lived)));
         if own.ground.seen.is_empty() {
             own.ground = blank;
         }
@@ -257,6 +280,9 @@ impl Book {
                 self.known.people.insert(who, sighted);
             }
         }
+        self.known.find_empty(told.empty);
+        let Account { people, empty, .. } = &mut self.known;
+        empty.retain(|(at, _)| people.values().any(|s| s.at == *at));
         self.known.ground.learn(told.ground);
     }
 
@@ -270,9 +296,20 @@ impl Book {
 }
 
 impl Account {
-    /// When the ground somebody was seen on was seen again without them.
+    fn find_empty(&mut self, places: impl IntoIterator<Item = ([f64; 2], u64)>) {
+        for (at, lived) in places {
+            match self.empty.iter_mut().find(|e| e.0 == at) {
+                Some(known) => known.1 = known.1.max(lived),
+                None => self.empty.push((at, lived)),
+            }
+        }
+    }
+
+    /// When the very place somebody was seen at was seen with nobody there.
+    /// That its square was seen says nothing: a trunk may hide them in it.
     pub fn gone(&self, sighted: &Sighted) -> Option<u64> {
-        (self.ground.at(sighted.at.into())).filter(|&lived| lived > sighted.seen.lived)
+        let empty = self.empty.iter().find(|e| e.0 == sighted.at)?.1;
+        (empty > sighted.seen.lived).then_some(empty)
     }
 }
 
@@ -281,6 +318,7 @@ impl Account {
 pub struct Sighting {
     pub who: PersonId,
     pub name: String,
+    pub kind: Kind,
     /// Where they were. They may be anywhere by now.
     pub at: [f64; 2],
     pub by: PersonId,
@@ -290,7 +328,7 @@ pub struct Sighting {
     pub reported: Option<Moment>,
     /// Civil minutes since they were seen.
     pub age_minutes: u64,
-    /// Civil minutes since that ground was seen again without them.
+    /// Civil minutes since that very place was seen with nobody there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gone_minutes: Option<u64>,
 }
@@ -301,9 +339,9 @@ pub struct Sighting {
 pub enum Known {
     /// Nobody has told of it.
     Unseen,
-    /// It was clear this many civil minutes ago.
+    /// Told of this many civil minutes ago, with nobody seen here.
     Clear { age_minutes: u64 },
-    /// Somebody was seen here, and it has not been seen without them since.
+    /// Somebody was seen here, and their place not seen empty since.
     Taken { age_minutes: u64 },
 }
 
@@ -328,20 +366,23 @@ pub struct Told {
 }
 
 impl Account {
-    pub fn list(&self, now: Moment, name: impl Fn(&PersonId) -> String) -> Vec<Sighting> {
-        let mut list: Vec<_> = (self.people.iter())
-            .map(|(who, s)| Sighting {
+    pub fn list(&self, now: Moment, called: impl Fn(&PersonId) -> (String, Kind)) -> Vec<Sighting> {
+        let sighting = |(who, s): (&PersonId, &Sighted)| {
+            let (name, kind) = called(who);
+            Sighting {
                 who: who.clone(),
-                name: name(who),
+                name,
+                kind,
                 at: s.at,
                 by: s.by.clone(),
-                by_name: name(&s.by),
+                by_name: called(&s.by).0,
                 seen: s.seen,
                 reported: s.reported,
                 age_minutes: now.since(s.seen.lived),
                 gone_minutes: self.gone(s).map(|lived| now.since(lived)),
-            })
-            .collect();
+            }
+        };
+        let mut list: Vec<_> = self.people.iter().map(sighting).collect();
         list.sort_by_key(|s| std::cmp::Reverse(s.seen.lived));
         list
     }
@@ -390,6 +431,7 @@ mod tests {
         let look = |by: &str, x: f64, ground: &[u32]| Glimpse {
             by: id(by),
             people: vec![(id("b.1"), [x, 0.])],
+            empty: Vec::new(),
             ground: ground.to_vec(),
         };
         let mut book = Book::default();
@@ -408,21 +450,20 @@ mod tests {
         let clear = Known::Clear { age_minutes: 61 };
         assert_eq!(book.known.ground_at(DVec2::splat(-20.), now), clear);
         assert_eq!(book.known.ground_at(DVec2::splat(-4.), now), Known::Unseen);
-        // Seen again without them, the place is no longer theirs.
-        assert_eq!(book.known.gone(known), None);
-        let square = book
-            .known
-            .ground
-            .squares()
-            .find(|s| s.1.distance([20., 4.].into()) < 1.);
-        let again = Glimpse {
-            people: Vec::new(),
-            ..look("a.1", 0., &[square.unwrap().0 as u32])
-        };
-        book.note(again, at(400), 48);
-        book.hand_in(&id("a.1"), at(500));
-        let known = &book.known.people[&id("b.1")];
-        assert_eq!(book.known.gone(known), Some(at(400).lived));
+        // Ground seen all around them does not empty their place. That the
+        // very place is seen with nobody there does.
+        let all: Vec<_> = (0..36).collect();
+        for (n, empty) in [(400, vec![]), (600, vec![[20., 0.]])] {
+            let again = Glimpse {
+                people: Vec::new(),
+                empty,
+                ..look("a.1", 0., &all)
+            };
+            let since = (!again.empty.is_empty()).then_some(at(n).lived);
+            book.note(again, at(n), 48);
+            book.hand_in(&id("a.1"), at(n + 100));
+            assert_eq!(book.known.gone(&book.known.people[&id("b.1")]), since);
+        }
         // Undone with their house, they are nobody's news.
         book.keep(|who| *who != id("b.1"));
         assert!(book.known.people.is_empty());

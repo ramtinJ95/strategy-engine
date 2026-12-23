@@ -1,36 +1,181 @@
+//! Who there is, as data: each kind of body, what it wears and what it can do.
 //! The same recipe is rolled by resident ID on both sides of a stream seam.
 //! A carried good is data: a list of parts and the arms that hold them.
 use super::{Deserialize, LazyLock, Stream};
-use std::collections::BTreeMap;
+use schemars::JsonSchema;
+use serde::Serialize;
+use std::{collections::BTreeMap, fmt, str::FromStr};
 
 pub(crate) type Dye = [u8; 3];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VillagerKit {
-    tunics: Vec<Dye>,
-    caps: Vec<Dye>,
+    /// What there is to be. Whoever is registered for a house or a crew is of
+    /// the first, and so is everyone in a save from before there were others.
+    kinds: Vec<Entry>,
+    pub gaits: Gaits,
     pub sleeve: Block,
     pub hand: Block,
     /// Arm poses that hold something: straps, or a cart's shafts.
     pub holds: BTreeMap<String, Vec<Part>>,
     pub leg: Block,
-    pub outfit: Vec<Part>,
-    pub cap: Vec<Part>,
     pub harness: Vec<Part>,
     /// Keyed by good. Any other good shows the unknown load, never nothing.
     pub loads: BTreeMap<String, Recipe>,
     pub unknown: Recipe,
-    pub gaits: Gaits,
 }
 
-/// How people of this kit get about, by what they are out for.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    name: String,
+    can: Can,
+    /// Out alone with nothing to carry.
+    gait: Gait,
+    tunics: Vec<Dye>,
+    caps: Vec<Dye>,
+    outfit: Vec<Part>,
+    cap: Vec<Part>,
+}
+
+/// What a body of a kind is able to do. Whoever has to know asks [`Kind`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Can {
+    carry: bool,
+    work: bool,
+    home: bool,
+    /// Null until there is harm: it needs a reach, what a strike does and how
+    /// long one takes.
+    #[expect(dead_code, reason = "a place for harm to fill")]
+    strike: Option<()>,
+    see: bool,
+    /// The valley hears from them what they saw. It has to be told of whoever
+    /// does not.
+    tell: bool,
+}
+
+/// What someone is: an entry of the kit, known by its name.
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
+)]
+#[serde(try_from = "String", into = "String")]
+#[schemars(with = "String")]
+pub struct Kind(u8);
+
+impl Kind {
+    pub(crate) fn all() -> impl Iterator<Item = Self> {
+        (0..VILLAGERS.kinds.len() as u8).map(Self)
+    }
+
+    fn entry(self) -> &'static Entry {
+        &VILLAGERS.kinds[usize::from(self.0)]
+    }
+
+    pub(crate) fn is_first(&self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) fn index(self) -> usize {
+        self.0.into()
+    }
+
+    pub fn name(self) -> &'static str {
+        &self.entry().name
+    }
+
+    /// Whether they take loads, alone or with a crew.
+    pub(crate) fn carries(self) -> bool {
+        self.entry().can.carry
+    }
+
+    /// Whether they make things at a building.
+    pub(crate) fn works(self) -> bool {
+        self.entry().can.work
+    }
+
+    /// Whether anyone can ask what they see.
+    pub(crate) fn sees(self) -> bool {
+        self.entry().can.see
+    }
+
+    /// Whether they tell the valley what they saw. Whoever does not is who it
+    /// wants to be told of.
+    pub(crate) fn tells(self) -> bool {
+        self.entry().can.tell
+    }
+
+    /// Whether they have a home in a house with room.
+    pub(crate) fn lives_in_houses(self) -> bool {
+        self.entry().can.home
+    }
+
+    /// The ground they cross when they are out alone.
+    pub(crate) fn gait(self) -> &'static Gait {
+        &self.entry().gait
+    }
+
+    /// What they wear, and what they have on their head.
+    pub(crate) fn clothes(self) -> [&'static [Part]; 2] {
+        let entry = self.entry();
+        [&entry.outfit, &entry.cap]
+    }
+
+    // Two RGB555 dyes and a two-bit brim cut fit beside the foot contacts.
+    pub(crate) fn roll_outfit(self, id: usize) -> u32 {
+        let Entry { tunics, caps, .. } = self.entry();
+        let mut roll = Stream::new(id as u32, 0);
+        let mut pick = |dyes: &[Dye]| {
+            let [r, g, b] = dyes[roll.pick(dyes.len() as u32) as usize].map(|c| u32::from(c) >> 3);
+            r | g << 5 | b << 10
+        };
+        pick(tunics) | pick(caps) << 15 | roll.pick(4) << 30
+    }
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl FromStr for Kind {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        Self::all().find(|k| k.name() == name).ok_or_else(|| {
+            let known: Vec<_> = Self::all().map(Self::name).collect();
+            format!("there is no kind {name}, only {}", known.join(", "))
+        })
+    }
+}
+
+impl TryFrom<String> for Kind {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        name.parse()
+    }
+}
+
+impl From<Kind> for String {
+    fn from(kind: Kind) -> Self {
+        kind.name().into()
+    }
+}
+
+impl crate::fingerprint::Canonical for Kind {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        self.name().feed(out);
+    }
+}
+
+/// How a crew gets about, whoever is in it: they walk in one file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Gaits {
-    /// Out alone with nothing to carry.
-    pub alone: Gait,
-    /// With their crew, and with a load or a cart.
+    /// Without a load, and with one or a cart.
     pub crew: Gait,
     pub laden: Gait,
 }
@@ -45,6 +190,20 @@ pub(crate) struct Gait {
     pub open: Option<f64>,
     /// A metre of steps on a road.
     pub steps: f64,
+}
+
+impl Gait {
+    fn check(&self) -> Result<(), String> {
+        // On anything steeper the ground meets a corner of the body, however
+        // the slope lies.
+        let rise = self.slope * crate::traffic::WIDTH * std::f64::consts::FRAC_1_SQRT_2;
+        if !(0. ..crate::geometry::BODY_CLEARANCE).contains(&rise) {
+            return Err("nobody can stand on ground that steep".into());
+        }
+        (self.steps >= 1. && self.open.is_none_or(|price| price > 0.))
+            .then_some(())
+            .ok_or_else(|| "no stretch of ground is free".into())
+    }
 }
 
 #[derive(Deserialize)]
@@ -147,28 +306,27 @@ pub(crate) static VILLAGERS: LazyLock<VillagerKit> = LazyLock::new(|| {
 impl VillagerKit {
     pub(crate) fn parse(json: &str) -> Result<Self, String> {
         let kit: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        if kit.tunics.is_empty() || kit.caps.is_empty() {
-            return Err("tunics and caps need at least one dye".into());
+        let first = kit.kinds.first().ok_or("somebody has to be here")?;
+        if !(first.can.carry && first.can.work && first.can.home) {
+            return Err("houses and crews are filled with the first kind".into());
         }
-        let Gaits { alone, crew, laden } = &kit.gaits;
-        if [alone, crew, laden]
-            .iter()
-            .any(|g| g.slope < 0. || g.steps < 1. || g.open.is_some_and(|price| price < 1.))
-        {
-            return Err("no ground is cheaper than a road, and no slope below level".into());
+        for (i, kind) in kit.kinds.iter().enumerate() {
+            crate::validate_id(&kind.name)?;
+            if i > 255 || kit.kinds[..i].iter().any(|k| k.name == kind.name) {
+                return Err(format!("{} is there twice", kind.name));
+            }
+            kind.check().map_err(|e| format!("{}: {e}", kind.name))?;
         }
         // Lanes, carts and the right of way of a crew follow roads.
+        let Gaits { crew, laden } = &kit.gaits;
+        crew.check().and(laden.check())?;
         if crew.open.or(laden.open).is_some() {
             return Err("a crew keeps to the roads".into());
         }
-        let lists = [
-            ("outfit", &kit.outfit),
-            ("cap", &kit.cap),
-            ("harness", &kit.harness),
-        ];
         let holds = kit.holds.iter().map(|(name, parts)| (name.as_str(), parts));
         let loads = kit.recipes().map(|(good, r)| (good, &r.parts));
-        for (name, parts) in lists.into_iter().chain(holds).chain(loads) {
+        let harness = std::iter::once(("harness", &kit.harness));
+        for (name, parts) in harness.chain(holds).chain(loads) {
             check_parts(name, parts)?;
         }
         for (good, recipe) in kit.recipes() {
@@ -191,15 +349,16 @@ impl VillagerKit {
         std::iter::once(("unknown", &self.unknown))
             .chain(self.loads.iter().map(|(good, r)| (good.as_str(), r)))
     }
+}
 
-    // Two RGB555 dyes and a two-bit brim cut fit beside the foot contacts.
-    pub(crate) fn roll_outfit(&self, id: usize) -> u32 {
-        let mut roll = Stream::new(id as u32, 0);
-        let mut pick = |dyes: &[Dye]| {
-            let [r, g, b] = dyes[roll.pick(dyes.len() as u32) as usize].map(|c| u32::from(c) >> 3);
-            r | g << 5 | b << 10
-        };
-        pick(&self.tunics) | pick(&self.caps) << 15 | roll.pick(4) << 30
+impl Entry {
+    fn check(&self) -> Result<(), String> {
+        if self.tunics.is_empty() || self.caps.is_empty() {
+            return Err("tunics and caps need at least one dye".into());
+        }
+        self.gait.check()?;
+        check_parts("outfit", &self.outfit)?;
+        check_parts("cap", &self.cap)
     }
 }
 
