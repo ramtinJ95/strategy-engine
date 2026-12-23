@@ -135,8 +135,6 @@ impl Survey {
                 self.show_live(live);
                 self.playback.pause();
                 self.autoplay = false;
-                self.selected = None;
-                self.refitting = false;
                 self.hovered = None;
                 self.cutaway = None;
                 self.hud.asking = None;

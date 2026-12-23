@@ -77,11 +77,27 @@ impl PlaybackTarget for Editor {
     }
 }
 
+/// Ticks played for each tick of display time. The tick itself never
+/// changes, so every rate plays the same delivery.
+#[derive(Clone, Copy)]
+struct Rate(u32);
+
+impl Default for Rate {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+const RATES: [u32; 3] = [1, 2, 4];
+
 #[derive(Default)]
 pub(super) struct Playback {
     // Time and tick at resume. Compute the number due from the total elapsed
     // time so fractional ticks aren't lost at high display refresh rates.
     started: Option<(Time, u64)>,
+    rate: Rate,
+    /// Display time of the frame being built.
+    seen: Option<Time>,
     pub(super) display_time: Option<DisplayTime>,
     pub step_time: Duration,
     pub advanced: Option<[u64; 2]>,
@@ -158,6 +174,39 @@ impl Playback {
         self.started = None;
     }
 
+    pub fn rate(&self) -> u32 {
+        self.rate.0
+    }
+
+    /// Play a trial at a rate from this frame on, or pause it with 0.
+    pub fn set_rate(&mut self, rate: u32, clock: Option<(u64, bool)>) -> Result<(), String> {
+        if rate == 0 {
+            self.pause();
+            return Ok(());
+        }
+        if !RATES.contains(&rate) {
+            return Err(format!("no speed of {rate}, only 0 to pause and {RATES:?}"));
+        }
+        let (Some((tick, true)), Some(now)) = (clock, self.seen) else {
+            return Err("nothing is moving".into());
+        };
+        self.rate = Rate(rate);
+        self.started = Some((now, tick));
+        Ok(())
+    }
+
+    /// The top bar's button: the rate now, and the next one when clicked.
+    pub fn rate_button(&self, ui: &mut Ui) -> Option<u32> {
+        let at = RATES.iter().position(|r| *r == self.rate.0).unwrap_or(0);
+        let next = RATES[(at + 1) % RATES.len()];
+        let button = egui::Button::new(format!("{}x", self.rate.0));
+        ui.add_enabled(self.playing(), button.min_size(egui::vec2(44., 32.)))
+            .on_hover_text(format!("Play speed · Click for {next}x"))
+            .on_disabled_hover_text("Play speed · Press play first")
+            .clicked()
+            .then_some(next)
+    }
+
     fn advance(&mut self, target: &mut impl PlaybackTarget, now: Time, recording: &mut Recorder) {
         let Some((origin, start)) = self.started else {
             return;
@@ -165,9 +214,10 @@ impl Playback {
         let Some((tick, true)) = target.trial().map(Trial::clock) else {
             return self.pause();
         };
-        let goal = start + now.ticks_since(origin);
+        let rate = u64::from(self.rate.0);
+        let goal = start + now.ticks_since(origin) * rate;
         let ticks = goal.saturating_sub(tick);
-        if ticks > 15 {
+        if ticks > 15 * rate {
             // An OS sleep or a stalled renderer is a pause, not fast forward.
             self.pause();
         } else if ticks > 0 {
@@ -217,6 +267,7 @@ impl Playback {
     // A worker is checking an edit against this exact tick. Preserve play
     // intent, but never catch up the wall time spent preparing the edit.
     pub fn hold(&mut self, ui: &Ui, tick: u64) {
+        self.seen = Some(self.now(ui));
         self.step_time = Duration::ZERO;
         if !ui.input(|i| i.focused) {
             self.pause();
@@ -232,6 +283,7 @@ impl Playback {
         recording: &mut Recorder,
     ) {
         self.step_time = Duration::ZERO;
+        self.seen = Some(self.now(ui));
         if !ui.input(|i| i.focused) || target.dragging() {
             self.pause();
         }

@@ -43,8 +43,13 @@ pub(super) struct Navigation {
     land: Option<i32>,
     /// The ground a streamed view of the present span may centre on.
     reach: Option<[Vec2; 2]>,
+    /// Where whom the view follows was last, until the player moves it.
+    lead: Option<Vec2>,
     pub wheel: Wheel,
 }
+
+/// How far someone followed gets in a frame. Farther is a glide.
+const STRIDE: f32 = 3.;
 
 /// What a turn of the wheel can act on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -223,7 +228,31 @@ impl Navigation {
         self.goal.span = width.clamp(4., 512.);
     }
 
+    pub fn leading(&self) -> bool {
+        self.lead.is_some()
+    }
+
+    pub fn release(&mut self) {
+        self.lead = None;
+    }
+
+    /// Keep the view's centre on someone who walks. The first call glides
+    /// to them; the next ones move both poses along, so the view is settled
+    /// while they walk.
+    pub fn lead(&mut self, at: Vec2) {
+        if let Some(last) = self.lead {
+            if at.distance(last) < STRIDE {
+                self.current.target = (Vec2::from(self.current.target) + at - last).into();
+            }
+            self.goal.target = at.into();
+        } else {
+            self.visit(at.into(), self.goal.span.min(48.));
+        }
+        self.lead = Some(at);
+    }
+
     pub fn focus(&mut self, target: [f32; 2], elevation: f32) {
+        self.lead = None;
         self.goal.target = target;
         self.goal.target_y = elevation;
         self.zoom_anchor = None;
@@ -239,6 +268,7 @@ impl Navigation {
     }
 
     fn pan(&mut self, delta: Vec2) {
+        self.lead = None;
         let target = Vec2::from(self.goal.target) + delta;
         self.goal.target = target
             .clamp(Vec2::splat(-10_000.), Vec2::splat(10_000.))
@@ -247,7 +277,8 @@ impl Navigation {
 
     fn zoom(&mut self, pixel: Vec2, elevation: f32, factor: f32) {
         self.goal.span = (self.goal.span * factor).clamp(4., MAX_SPAN);
-        self.zoom_anchor = Some((pixel, elevation));
+        // A view that follows someone zooms about them.
+        self.zoom_anchor = (self.lead.is_none()).then_some((pixel, elevation));
     }
 
     /// `rest` gives the ground a streamed view centres on, and `widen` lets
@@ -393,6 +424,7 @@ impl Navigation {
             current: camera,
             goal: camera,
             zoom_anchor: None,
+            lead: None,
             land: Some(live.cache.side()),
             reach: None,
             wheel: Wheel::default(),
@@ -405,12 +437,14 @@ impl Navigation {
         self.current = Camera { target_y, ..shown };
         self.goal = self.current;
         self.zoom_anchor = None;
+        self.lead = None;
     }
 
     /// Go to another pose. Glide there when either view shows the other's
     /// centre; cut to it otherwise, as nothing in between is loaded.
     pub fn travel(&mut self, to: Camera) {
         self.wheel.drop();
+        self.lead = None;
         let size = self.current.size;
         self.goal = Camera { size, ..to };
         // Turn the short way, and end on the exact heading asked for.
