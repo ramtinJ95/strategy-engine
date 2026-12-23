@@ -31,6 +31,16 @@ pub(crate) mod tune {
     pub const LEAN: f64 = 0.1;
     /// A lantern's own frame and bracket cast no shadow this near its flame.
     pub const SOCKET: f64 = 0.4;
+    /// A gap narrower than this, such as between two stakes, shows nothing.
+    pub const SLIT: f64 = 0.1;
+}
+
+/// How wide a line of sight is.
+const WIDTH: DVec3 = DVec3::new(tune::SLIT, 0., tune::SLIT);
+
+/// Where a line of sight may touch what lies within these bounds.
+fn near([lo, hi]: [DVec3; 2]) -> [DVec3; 2] {
+    [lo - WIDTH * 0.5, hi + WIDTH * 0.5]
 }
 
 /// Cells to a side of a tile, each a metre square.
@@ -140,7 +150,7 @@ impl Builder {
 
     fn solid(&mut self, shape: Shape, owner: u16, part: Part) {
         let [lo, hi] = extent(&shape);
-        if self.on_tile([lo, hi]) {
+        if self.on_tile(near([lo, hi])) {
             self.tile.solids.push(Solid {
                 shape,
                 y: [lo.y, hi.y],
@@ -236,7 +246,7 @@ impl Builder {
             let [a, b] = [a, b].map(|p| p.clamp(DVec2::ZERO, DVec2::splat(last)).as_uvec2());
             (a.y..=b.y).flat_map(move |z| (a.x..=b.x).map(move |x| z as usize * SIDE + x as usize))
         };
-        let solids = tile.solids.iter().map(|s| extent(&s.shape));
+        let solids = tile.solids.iter().map(|s| near(extent(&s.shape)));
         let all: Vec<_> = solids.chain(tile.clumps.iter().map(|c| c.bounds)).collect();
         let mut spans = vec![0_u32; SIDE * SIDE + 1];
         for &bounds in &all {
@@ -454,7 +464,7 @@ impl Stands {
 
     /// Walk a ray cell by cell and stop at the first solid it meets.
     fn ray(&self, from: DVec3, to: DVec3) -> Ray<'_> {
-        let cast = Cast::segment(from, to, DVec3::ZERO);
+        let cast = Cast::segment(from, to, WIDTH);
         let d = cast.delta;
         let mut out = Ray {
             met: None,

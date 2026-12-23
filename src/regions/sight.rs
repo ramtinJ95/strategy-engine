@@ -31,9 +31,9 @@ pub enum Viewer {
 const LEAN: f64 = 0.3;
 
 pub(crate) struct Question {
-    viewer: Viewer,
+    pub(super) viewer: Viewer,
     /// Where a person's feet are. A tower is found by its id.
-    feet: Option<DVec2>,
+    pub(super) feet: Option<DVec2>,
     pub air: Seeing,
     /// Whoever is out on the ground.
     people: Vec<(PersonId, DVec2)>,
