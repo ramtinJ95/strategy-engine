@@ -132,6 +132,9 @@ impl Stage for Survey {
     fn trial(&self) -> Option<&Trial> {
         self.live.cache.trial()
     }
+    fn advances(&self) -> bool {
+        self.live.has_clock()
+    }
     fn levels(&self) -> crate::sound::Levels {
         let camera = self.navigation.camera();
         // The ear hangs over the middle of the picture, higher the more of
@@ -272,8 +275,7 @@ impl Stage for Survey {
         if let Some(why) = self.live.locked {
             return Err(why.into());
         }
-        let clock = self.live.cache.trial().map(Trial::clock);
-        self.playback.set_rate(rate, clock)?;
+        self.playback.set_rate(rate)?;
         self.autoplay = false;
         Ok(())
     }
@@ -359,6 +361,10 @@ impl Stage for Survey {
 impl PlaybackTarget for Live {
     fn trial(&self) -> Option<&Trial> {
         self.cache.trial()
+    }
+    // A scene that is only there to look at stands still.
+    fn has_clock(&self) -> bool {
+        self.locked.is_none()
     }
     fn step(&mut self, ticks: u32) -> Result<(), String> {
         self.execute(Action::Step { ticks })
@@ -611,21 +617,18 @@ impl Survey {
     pub fn begin_frame(&mut self, ui: &Ui, recording: &mut Recorder) {
         if self.autoplay && self.ready() {
             self.autoplay = false;
-            if let Some(t) = self.live.cache.delivery() {
-                self.playback.play(ui, t.tick);
-            }
+            self.playback.play(ui);
         }
         // Layout previews own a read-only traffic clone. Only committing a
         // migration must hold the tick that will be published by the worker.
         let previewing = self.valley.as_ref().is_some_and(land::Valley::previewing);
-        if (self.live.committing() || previewing)
-            && let Some(t) = self.committed().cache.delivery()
-        {
-            self.playback.hold(ui, t.tick);
+        if self.live.committing() || previewing {
+            self.playback.hold(ui);
         } else {
             self.playback.begin_frame(ui, &mut self.live, recording);
         }
         self.live.poll();
+        self.live.result_seen &= self.completed();
         self.check_carrier();
         self.check_order();
         self.poll_script(std::time::Duration::ZERO);
@@ -862,7 +865,13 @@ impl Survey {
         );
     }
 
+    fn completed(&self) -> bool {
+        let t = self.live.cache.delivery();
+        t.is_some_and(|t| t.status == crate::traffic::TrafficStatus::Complete)
+    }
+
     fn delivery_controls(&mut self, ui: &mut Ui) {
+        self.live.result_seen = self.completed();
         let names: Vec<_> = self.entrances.iter().map(|id| self.site_name(id)).collect();
         if self.live.cache.delivery().is_some() {
             let entrances = &self.entrances;
@@ -875,9 +884,6 @@ impl Survey {
             if let Some(why) = self.shortfall() {
                 ui.colored_label(GOLD, why);
             }
-            if let Some(why) = self.time_runs_on() {
-                ui.colored_label(MUTED, why);
-            }
             ui.separator();
             if self.hud.ask(
                 ui,
@@ -886,7 +892,6 @@ impl Survey {
                 "Discards stock, needs and counts",
                 "End delivery",
             ) {
-                self.playback.pause();
                 self.live.clear();
             }
         } else if !self.live.preparing() && !self.live.editing_site() {

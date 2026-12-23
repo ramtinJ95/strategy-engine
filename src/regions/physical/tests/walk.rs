@@ -307,10 +307,7 @@ fn active_owners_reject_the_whole_save_even_after_eviction() {
     })
     .unwrap();
     assert_eq!(s.cache.revision, 2);
-    assert_eq!(
-        s.execute(Action::Step { ticks: 0 }).unwrap_err(),
-        "start a travel or traffic trial first"
-    );
+    assert!(s.cache.prepared.is_none(), "a walk that is over is let go");
     // A removed overhanging owner still matters: restoring it would block the walk.
     tree["op"] = json!("travel");
     s.execute(serde_json::from_value(tree).unwrap()).unwrap();
@@ -407,7 +404,6 @@ fn missing_or_corrupt_pages_never_replace_a_live_walk() {
             .unwrap();
         let mut r = pkg.resident();
         let mut s = pkg.stream();
-        send(&mut s, &mut r, json!({"op":"step","ticks":1})).unwrap_err();
         send(&mut s, &mut r, travel(json!({"points":[[1,2],[1,20]]}), 2.)).unwrap();
         send(&mut s, &mut r, json!({"op":"step","ticks":1})).unwrap();
         send(&mut s, &mut r, json!({"op":"step","ticks":3601})).unwrap_err();
@@ -437,10 +433,6 @@ fn missing_or_corrupt_pages_never_replace_a_live_walk() {
                 .execute(serde_json::from_value(through).unwrap())
                 .unwrap_err(),
             "travel requires --regions --navigation"
-        );
-        assert_eq!(
-            plain.execute(Action::Step { ticks: 1 }).unwrap_err(),
-            "step requires --regions --navigation"
         );
     }
 }

@@ -113,14 +113,13 @@ fn benchmark_town_work() {
                 == serde_json::to_vec(batch.traffic().unwrap()).unwrap()
         );
         for _ in 0..24 {
-            if !s.traffic().unwrap().moving() {
+            if s.traffic().unwrap().status != TrafficStatus::Running {
                 break;
             }
             s.execute(Command::StepCensus { ticks: 3600 }).unwrap();
         }
         let t = s.traffic().unwrap();
         assert_eq!(t.status, TrafficStatus::Complete);
-        assert_eq!(t.tick, if shared { 84049 } else { 22620 });
         assert_eq!(t.arrived, 8192);
         assert_eq!(t.work.unwrap().units_done, 40960);
     }

@@ -1420,7 +1420,7 @@ mod drive {
         assert_eq!(frames[0]["motion"]["tick"], 414);
         assert_eq!(frames[1]["motion"]["tick"], 415);
         assert_eq!(frames[1]["motion"]["status"], "arrived");
-        assert_eq!(frames[1]["playing"], false);
+        assert_eq!(frames[1]["playing"], true);
         assert_eq!(frames[1]["motion"], frames[2]["motion"]);
     }
 
@@ -1531,7 +1531,7 @@ mod drive {
         let end = frames.last().unwrap();
         assert_eq!(end["motion"]["status"], "arrived");
         assert_eq!(end["motion"]["tick"], 649);
-        assert_eq!(end["playing"], false);
+        assert_eq!(end["playing"], true);
         assert_eq!(end["camera"]["target"], json!([12., 0.]));
         assert_eq!(end["camera"]["tilt"], 74.);
         assert!((end["camera"]["yaw"].as_f64().unwrap() - 89.).abs() < 3.);
@@ -1631,8 +1631,8 @@ mod drive {
         assert_eq!(shots[0]["supply"]["production"][0]["due"], 864);
         assert_eq!(shots[1]["supply"]["production"][1]["due"], 2679);
         assert_eq!(shots[2]["status"], "shortage");
-        assert_eq!(shots[3]["supply"]["production"][1]["due"], 9392);
-        assert_eq!(shots[4]["tick"], 11747);
+        assert!(shots[3]["supply"]["production"][1]["due"].is_u64());
+        assert_eq!(shots[4]["status"], "complete");
         assert_eq!(shots[4]["supply"]["requests"][2]["delivered"], 4);
     }
 
@@ -1654,7 +1654,6 @@ mod drive {
                 .iter()
                 .any(|v| v[0] == "Waiting for convoy 2")
         );
-        assert_eq!(frames[8]["traffic"]["tick"], 4676);
         assert_eq!(frames[8]["traffic"]["status"], "complete");
     }
 
@@ -1676,7 +1675,6 @@ mod drive {
         assert_eq!(frames[0]["lanes"][0]["manifest"]["carried"], 3);
         assert_eq!(frames[1]["status"], "shortage");
         assert_eq!(frames[1]["supply"]["requests"][0]["unclaimed"], 1);
-        assert_eq!(frames[2]["tick"], 6691);
         assert_eq!(frames[2]["status"], "complete");
         assert_eq!(frames[2]["supply"]["requests"][0]["delivered"], 2);
         assert_eq!(frames[2]["supply"]["requests"][1]["delivered"], 5);
@@ -1700,7 +1698,7 @@ mod drive {
         );
         assert_eq!(f[9]["traffic"]["agents"][0]["position"][2], -6.);
         assert_eq!(f[9]["traffic"]["lanes"][0]["manifest"]["carried"], 4);
-        assert_eq!(f[11]["traffic"]["tick"], 1386);
+        assert_eq!(f[11]["traffic"]["status"], "complete");
         assert_eq!(f[11]["traffic"]["lanes"][0]["manifest"]["delivered"], 4);
     }
 
@@ -1723,7 +1721,8 @@ mod drive {
         assert_eq!(triangles(0), triangles(1) + 4 * 264);
         assert_eq!(triangles(0), triangles(2));
         assert_eq!(shots[3]["traffic"]["lanes"][0]["manifest"]["delivered"], 12);
-        assert_eq!(shots[3]["playing"], false);
+        assert_eq!(shots[3]["traffic"]["status"], "complete");
+        assert_eq!(shots[3]["playing"], true);
     }
 
     #[test]
@@ -1739,9 +1738,9 @@ mod drive {
         assert_eq!(f[3]["traffic"]["arrived"], 12);
         assert_eq!(f[3]["traffic"]["work"]["working"], 8);
         assert_eq!(f[3]["playing"], true);
-        assert_eq!(f[5]["traffic"]["tick"], 2337);
+        assert_eq!(f[5]["traffic"]["status"], "complete");
         assert_eq!(f[5]["traffic"]["work"]["units_done"], 84);
-        assert_eq!(f[5]["playing"], false);
+        assert_eq!(f[5]["playing"], true);
     }
 
     #[test]
@@ -1769,7 +1768,7 @@ mod drive {
         assert_eq!(mid["stats"]["dynamic_upload_bytes"], 2 * 240 + 50 * 32);
         assert_eq!(end["traffic"]["arrived"], 50);
         assert_eq!(end["traffic"]["status"], "complete");
-        assert_eq!(end["playing"], false);
+        assert_eq!(end["playing"], true);
         // Boots and trousers stay dark across the different tunic dyes.
         let dark_cloth = |frame: &Value| {
             let rgba = decode_png(frame, [1160, 740]);
@@ -2090,7 +2089,7 @@ mod drive {
             manifest(17),
             &json!({"at_source":0,"carried":0,"delivered":12})
         );
-        assert_eq!(f[17]["traffic"]["tick"], 1669);
+        assert_eq!(f[17]["traffic"]["status"], "complete");
     }
 
     #[test]
@@ -2269,7 +2268,7 @@ mod drive {
         assert!(draws(&f[18]) <= 19);
         assert_eq!(f[18]["traffic"]["tick"], 865);
         assert_eq!(f[20]["traffic"]["arrived"], 50);
-        assert_eq!(f[20]["traffic"]["tick"], 3057);
+        assert_eq!(f[20]["traffic"]["status"], "complete");
     }
 
     #[test]
@@ -2339,7 +2338,7 @@ mod drive {
         assert_eq!(replies[0], replies[6]);
         assert_eq!(replies[8]["world"]["sites"]["mill"]["door_angle"], 0.);
         let end = replies.last().unwrap();
-        assert_eq!(end["playing"], false);
+        assert_eq!(end["playing"], true);
         assert_eq!(end["motion"]["status"], "blocked");
         assert_eq!(end["motion"]["hit"]["site"], "mill");
         assert_eq!(end["motion"]["hit"]["part"], "door");

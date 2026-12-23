@@ -61,7 +61,7 @@ impl Traffic {
         index: usize,
         action: Control,
     ) -> Result<(), String> {
-        if !self.moving() {
+        if self.status != super::TrafficStatus::Running {
             return Err("convoy orders require a running traffic trial".into());
         }
         let Some(lane) = self.lanes.get(index) else {

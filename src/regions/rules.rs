@@ -19,7 +19,7 @@ impl Cache {
             let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
                 return Ok(());
             };
-            if t.tick >= goal || !t.moving() {
+            if t.tick >= goal {
                 return Ok(());
             }
             self.slot.advance(t, goal)?;

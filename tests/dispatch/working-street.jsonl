@@ -5,6 +5,6 @@
 {"op":"step","ticks":360}
 {"op":"step","ticks":3600}
 {"op":"step","ticks":3600}
-{"op":"step","ticks":3600}
+{"op":"step","ticks":2280}
 {"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}
-{"op":"step","ticks":3600}
+{"op":"step","ticks":2049}
