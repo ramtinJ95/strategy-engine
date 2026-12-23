@@ -167,27 +167,22 @@ impl Ways for Map<'_> {
                 Lost::NoWay => "There is no open way there",
                 Lost::TooFar => "The way there is too long to find",
             })?;
-        let ends = [way.first(), way.last()].map(|p| p.expect("a way has ends").at);
-        let mut path = self.lay(&out, &way, &into);
-        // Whoever stands in the open sets out from there, and the walk adds
-        // the place itself.
-        let on = |end: &End, p: DVec2| end.spot().is_some_and(|q| q.distance(p) <= EPS);
-        if on(to, ends[1]) {
-            path.pop();
-        }
-        if on(from, ends[0]) && !path.is_empty() {
-            path.remove(0);
-        } else if let (End::Beside { .. }, Some(first)) = (from, path.first_mut()) {
-            first.1 = Ribbon::Native;
-        }
-        let route = Route::Walk {
-            from: from.clone(),
-            to: to.clone(),
-        };
-        let leg = traffic::Leg::walk(&mut *self, route, Between::Solved(path))?;
-        Way::new(leg, ends, &others.spots, |road, out| {
-            self.spot(kind, road, out).map(|s| s.1)
-        })
+        self.along(kind, [from, to], [&out, &into], &way, &others.spots)
+    }
+
+    fn still(&mut self, kind: Kind, [from, to]: [&End; 2], old: &Way, part: (f64, f64)) -> bool {
+        let turns = old.part(part);
+        self.open(kind, &turns) && self.lay_again(kind, [from, to], &turns, &[]).is_ok()
+    }
+
+    fn again(&mut self, kind: Kind, [from, to]: [&End; 2], old: &Way) -> Option<Way> {
+        let turns: Vec<_> = old.turns().collect();
+        (self.open(kind, &turns))
+            .then(|| self.lay_again(kind, [from, to], &turns, old.past()).ok())?
+    }
+
+    fn anew(&mut self) {
+        self.cost.visits = 0;
     }
 
     fn stop(&mut self, kind: Kind, place: &Place, others: &Claims) -> Result<End, String> {
@@ -259,6 +254,63 @@ impl Ways for Map<'_> {
 }
 
 impl Map<'_> {
+    /// Whether they can still walk between these places as they did.
+    fn open(&mut self, kind: Kind, turns: &[(DVec2, bool)]) -> bool {
+        turns.windows(2).all(|pair| {
+            let [(a, _), (b, open)] = [pair[0], pair[1]];
+            if open {
+                (self.ask(kind.gait(), |land, sim| land.sees(sim, a, b))).is_ok_and(|sees| sees)
+            } else {
+                self.nav.graph().is_ok_and(|roads| roads.runs(a, b))
+            }
+        })
+    }
+
+    fn lay_again(
+        &mut self,
+        kind: Kind,
+        [from, to]: [&End; 2],
+        turns: &[(DVec2, bool)],
+        past: &[DVec2],
+    ) -> Result<Way, String> {
+        let way: Vec<_> = turns.iter().map(|&(at, open)| Turn { at, open }).collect();
+        let [(out, _), (into, _)] = [self.nav.sets_out(from)?, self.nav.sets_out(to)?];
+        self.along(kind, [from, to], [&out, &into], &way, past)
+    }
+
+    /// The walk along a way, between what leads to it from either end.
+    fn along(
+        &mut self,
+        kind: Kind,
+        [from, to]: [&End; 2],
+        [out, into]: [&[crate::RoutePoint<'static>]; 2],
+        way: &[Turn],
+        past: &[DVec2],
+    ) -> Result<Way, String> {
+        let ends = [way.first(), way.last()].map(|p| p.expect("a way has ends").at);
+        let mut path = self.lay(out, way, into);
+        // Whoever stands in the open sets out from there, and the walk adds
+        // the place itself.
+        let on = |end: &End, p: DVec2| end.spot().is_some_and(|q| q.distance(p) <= EPS);
+        if on(to, ends[1]) {
+            path.pop();
+        }
+        if on(from, ends[0]) && !path.is_empty() {
+            path.remove(0);
+        } else if let (End::Beside { .. }, Some(first)) = (from, path.first_mut()) {
+            first.1 = Ribbon::Native;
+        }
+        let route = Route::Walk {
+            from: from.clone(),
+            to: to.clone(),
+        };
+        let leg = traffic::Leg::walk(&mut *self, route, Between::Solved(path))?;
+        let turns = way.iter().map(|t| (t.at, t.open));
+        Way::new(leg, turns, past, |road, out| {
+            self.spot(kind, road, out).map(|s| s.1)
+        })
+    }
+
     /// A way found, between what leads to it from either end.
     pub(in crate::regions::physical::forecast) fn lay(
         &self,

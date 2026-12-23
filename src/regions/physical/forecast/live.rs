@@ -1444,6 +1444,7 @@ fn migrate(
         ..
     }) = prepared
     {
+        let crews = t.crew_legs();
         let mut profiles = Profiles::new(map);
         t.migrate(navigation.closed.as_deref(), report, |leg, avoid| {
             if avoid.is_some() {
@@ -1461,7 +1462,7 @@ fn migrate(
             t.check_gate(gate, report);
         }
         if report.stranded.is_empty()
-            && let Err((id, error)) = t.rewalk(map)
+            && let Err((id, error)) = t.rewalk(&crews, map)
         {
             report.stranded.push(t.left_out(id, error));
         }

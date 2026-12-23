@@ -67,6 +67,9 @@ pub(crate) struct Way {
     road: (f64, f64),
     room: Arc<[(u64, DVec3)]>,
     past: Arc<[DVec2]>,
+    /// Where it turns, how far along that is, and whether they come there
+    /// over open ground.
+    turns: Arc<[(f64, DVec2, bool)]>,
 }
 
 /// Off the road beside their way, or stepping off it or back.
@@ -273,6 +276,13 @@ pub(crate) trait Ways {
     /// The cheapest open way, along the roads or off them, past those who
     /// stand.
     fn way(&mut self, kind: Kind, from: &End, to: &End, others: &Claims) -> Result<Way, String>;
+    /// The same way on the land as it is now, if they can still go there.
+    fn again(&mut self, kind: Kind, ends: [&End; 2], old: &Way) -> Option<Way>;
+    /// Whether they can still go this part of a way, between two distances
+    /// along it.
+    fn still(&mut self, kind: Kind, ends: [&End; 2], old: &Way, part: (f64, f64)) -> bool;
+    /// The next question is about someone else, and may cost as much again.
+    fn anew(&mut self);
     /// Somewhere to stand by a place, in nobody's way.
     fn stop(&mut self, kind: Kind, place: &Place, others: &Claims) -> Result<End, String>;
     /// Whether someone who stands at `side` of a point of their way still can,
@@ -291,16 +301,22 @@ impl Way {
     /// A compiled leg that comes onto the road and leaves it at these points.
     pub(crate) fn new(
         leg: Arc<Leg>,
-        [on, off]: [DVec2; 2],
+        turns: impl Iterator<Item = (DVec2, bool)>,
         past: &[DVec2],
         mut beside: impl FnMut(DVec2, DVec2) -> Option<DVec3>,
     ) -> Result<Self, String> {
-        let at = |p: DVec2| move |q: &DVec3| q.xz().distance(p) < 1e-3;
-        let points = &leg.forecast.points;
-        let (first, last) = (points.iter().position(at(on)))
-            .zip(points.iter().rposition(at(off)))
-            .ok_or("the way misses its road")?;
-        let road = (leg.offsets[first], leg.offsets[last]);
+        let mut points = leg.forecast.points.iter().zip(&leg.offsets);
+        let mut turned = |(at, open): (DVec2, bool)| {
+            let (_, &far) = points.clone().find(|(p, _)| p.xz().distance(at) < 1e-3)?;
+            points.find(|(_, d)| **d >= far);
+            Some((far, at, open))
+        };
+        let turns: Arc<[_]> =
+            (turns.map(&mut turned).collect::<Option<_>>()).ok_or("the way misses its road")?;
+        let (Some(first), Some(last)) = (turns.first(), turns.last()) else {
+            return Err("a way needs ends".into());
+        };
+        let road = (first.0, last.0);
         let room = (0..leg.forecast.tick)
             .step_by(STRIDE)
             .filter_map(|tick| {
@@ -322,19 +338,31 @@ impl Way {
             road,
             room,
             past: past.into(),
+            turns,
         })
     }
 
-    /// The same way on the land as it is now, unless that changed it.
-    fn again(&self, kind: Kind, [from, to]: [&End; 2], ways: &mut impl Ways) -> Option<Self> {
-        let past = Claims {
-            spots: self.past.to_vec(),
-            ways: Vec::new(),
-        };
-        let way = ways.way(kind, from, to, &past).ok()?;
-        let (old, new) = (&self.leg.forecast, &way.leg.forecast);
-        let same = old.tick == new.tick && self.leg.divergence(new, true).is_none();
-        same.then_some(way)
+    pub(crate) fn turns(&self) -> impl Iterator<Item = (DVec2, bool)> {
+        self.turns.iter().map(|t| (t.1, t.2))
+    }
+
+    pub(crate) fn past(&self) -> &[DVec2] {
+        &self.past
+    }
+
+    /// The places it turns at between two distances along it, and those two.
+    pub(crate) fn part(&self, (from, to): (f64, f64)) -> Vec<(DVec2, bool)> {
+        let (from, to) = (from.max(self.road.0), to.min(self.road.1));
+        let end = |d: f64| self.leg.point(d).0.xz();
+        let mut part = vec![(end(from), false)];
+        for turn in self.turns.iter().skip_while(|t| t.0 <= from) {
+            if turn.0 >= to {
+                part.push((end(to), turn.2));
+                break;
+            }
+            part.push((turn.1, turn.2));
+        }
+        part
     }
 
     /// Where there is room to step aside at this tick.
@@ -349,6 +377,7 @@ impl Way {
             road: (0., 0.),
             room: Arc::new([]),
             past: Arc::new([]),
+            turns: Arc::new([]),
         }
     }
 }
@@ -699,10 +728,14 @@ impl Agent {
             let room = w.way.room.iter().find(|r| r.0 == w.until)?;
             Some(room.1)
         });
-        let spots = walk.into_iter().flat_map(|w| w.spots().map(|s| s.1));
         ([recalled, aside, next].into_iter().flatten())
             .map(|p| p.xz())
-            .chain(spots)
+            .chain(self.stays())
+    }
+
+    /// The spots they stand on or are to stand on for as long as they like.
+    fn stays(&self) -> impl Iterator<Item = DVec2> {
+        (self.walk.as_deref().into_iter()).flat_map(|w| w.spots().map(|s| s.1))
     }
 
     /// Whether they are out alone and not there yet.
@@ -1103,7 +1136,16 @@ impl Traffic {
         ways: &mut impl Ways,
     ) -> Result<Way, String> {
         let kind = self.agents[id].kind;
-        ways.way(kind, from, to, &self.claims(id)).map_err(|e| {
+        let mut claims = self.claims(id);
+        let found = ways.way(kind, from, to, &claims).or_else(|e| {
+            // Those who only pass are gone soon.
+            claims.spots = (self.agents.iter().enumerate())
+                .filter(|(who, _)| *who != id)
+                .flat_map(|(_, a)| a.stays())
+                .collect();
+            ways.way(kind, from, to, &claims).map_err(|_| e)
+        });
+        found.map_err(|e| {
             let Ok(way) = ways.way(kind, from, to, &Claims::default()) else {
                 return e;
             };
@@ -1558,22 +1600,32 @@ impl Traffic {
     }
 
     /// The roads or what stands by them changed under those who are out.
-    /// Everyone keeps where they are and where they go. Whoever has no way
-    /// left stops, see [`Walk::barred`]. An edit that would land on someone
-    /// is refused with whom.
-    pub(crate) fn rewalk(&mut self, ways: &mut impl Ways) -> Result<(), (usize, String)> {
-        // Those on a crew count as changed.
-        let mut goes_on = vec![false; self.agents.len()];
+    /// Everyone goes on as they were along what is still open of their way,
+    /// and turns to a better one, or round what was put in it, as if sent
+    /// there anew. Whoever has no way left stops, see [`Walk::barred`]. An
+    /// edit that lands on someone, or on the stretch they are on, with no
+    /// room to go round, is refused with whom.
+    pub(crate) fn rewalk(
+        &mut self,
+        crews: &[Option<Arc<Leg>>],
+        ways: &mut impl Ways,
+    ) -> Result<(), (usize, String)> {
+        let mut goes_on: Vec<_> = (self.agents.iter().zip(crews))
+            .map(|(a, old)| {
+                let now = a.lane.map(|lane| self.lanes[lane].leg_for(a));
+                now.zip(old.as_deref()).is_none_or(|(now, old)| {
+                    std::ptr::eq(now, old)
+                        || now.forecast.tick == old.forecast.tick
+                            && old.divergence(&now.forecast, true).is_none()
+                })
+            })
+            .collect();
         for (id, goes_on) in goes_on.iter_mut().enumerate() {
             if let Some(old) = self.agents[id].walk.clone() {
+                ways.anew();
                 let stopped = old.barred;
-                let way = old
-                    .way
-                    .again(self.agents[id].kind, [&old.from, &old.goal], ways);
-                *goes_on = (way.as_ref())
-                    .is_some_and(|w| w.room_at(old.until) == old.way.room_at(old.until));
-                let walk = self.keep(id, *old, way, ways).map_err(|e| (id, e))?;
-                *goes_on &= stopped == walk.barred;
+                let (walk, keeps) = self.keep(id, *old, ways).map_err(|e| (id, e))?;
+                *goes_on = keeps;
                 if stopped && !walk.barred {
                     // Out once more, also where nobody else was left moving.
                     self.status = TrafficStatus::Running;
@@ -1585,30 +1637,22 @@ impl Traffic {
             if let Some(walk) = &a.walk
                 && walk.phase == Phase::Walks
                 && (walk.aside.as_ref()).is_none_or(|aside| aside.back)
-                && {
-                    // Two whose ways are as they were have settled who goes
-                    // first.
-                    let stretch = walk.stretch(walk.until);
-                    (self.others(id, walk.asked))
-                        .any(|o| !(goes_on[id] && goes_on[o.who]) && o.meets(&stretch))
-                }
             {
-                return Err((id, format!("wait for {} to pass", a.who(id))));
+                // Two who both go on as they were have settled who goes first.
+                let stretch = walk.stretch(walk.until);
+                let meets = |o: Other| !(goes_on[id] && goes_on[o.who]) && o.meets(&stretch);
+                if self.others(id, walk.asked).any(meets) {
+                    return Err((id, format!("wait for {} to pass", a.who(id))));
+                }
             }
         }
         self.settle_roads();
         Ok(())
     }
 
-    /// Someone's walk after an edit: `same` is their way if that left it as
-    /// it was.
-    fn keep(
-        &self,
-        id: usize,
-        old: Walk,
-        same: Option<Way>,
-        ways: &mut impl Ways,
-    ) -> Result<Walk, String> {
+    /// Someone's walk after an edit, and whether they keep to the ground they
+    /// have been given on it.
+    fn keep(&self, id: usize, old: Walk, ways: &mut impl Ways) -> Result<(Walk, bool), String> {
         let (who, kind) = (self.agents[id].who(id), self.agents[id].kind);
         for (end, side) in old.spots() {
             if !holds(kind, end, ways) {
@@ -1623,76 +1667,150 @@ impl Traffic {
                 return Err(format!("{who} stands there"));
             }
         }
-        let others = self.claims(id);
-        let mut walk = old.clone();
         if old.barred
             && let Some(walk) = self.unbar(id, &old, ways)
         {
-            return Ok(walk);
+            return Ok((walk, true));
         }
         if old.phase == Phase::Stands || old.phase == Phase::Pending && old.barred {
             // They stay, whatever became of the way home.
-        } else if let Some(way) = same {
-            if walk.phase == Phase::Walks && way.room_at(old.until) != old.way.room_at(old.until) {
-                walk.until = self.next_room(
-                    id,
-                    &Walk {
-                        way: way.clone(),
-                        ..old.clone()
-                    },
-                );
-            }
-            walk.way = way;
-        } else if old.phase != Phase::Walks && old.aside.is_none() {
-            match ways.way(kind, &old.from, &old.goal, &others) {
-                Ok(way) => walk.way = way,
-                Err(_) => return self.bar(id, old, ways),
-            }
-        } else {
-            let done = old.travelled();
-            let leg = &old.way.leg;
-            let ahead = |way: &Way| {
-                (leg.divergence(&way.leg.forecast, true)).is_none_or(|fork| done <= fork)
-            };
-            let same = (ways.way(kind, &old.from, &old.goal, &others).ok()).filter(ahead);
-            if let Some(way) = same {
-                walk.next = way.leg.sample(old.elapsed).1;
-                walk.way = way;
-            } else if old.on_road() {
-                walk.from = End::Here(leg.point(done).0.xz());
-                match ways.way(kind, &walk.from, &old.goal, &others) {
-                    Ok(way) => walk.way = way,
-                    Err(_) => return self.bar(id, old, ways),
-                }
-                (walk.elapsed, walk.next) = (0, 1);
-            } else {
-                return Err(format!("wait for {who} to pass"));
-            }
-            if walk.phase == Phase::Walks {
-                walk.until = self.next_room(id, &walk);
-            }
+            return Ok((old, true));
         }
-        // The way they turned off may be gone.
-        walk.former = None;
+        if old.phase != Phase::Walks && old.aside.is_none() {
+            return match self.way_for(id, &old.from, &old.goal, ways) {
+                Ok(way) => Ok((self.then_on(id, Walk { way, ..old }, ways), true)),
+                Err(_) => self.bar(id, old, true, ways),
+            };
+        }
+        let done = old.travelled();
+        let ends = [&old.from, &old.goal];
+        let ahead = |way: &Way| {
+            (old.way.leg.divergence(&way.leg.forecast, true)).is_none_or(|fork| done <= fork)
+        };
+        if let Some(way) = ways.again(kind, ends, &old.way).filter(ahead) {
+            let end = way.leg.forecast.tick;
+            let mut walk = Walk {
+                next: way.leg.sample(old.elapsed).1,
+                former: self.formers(id, old.former.as_deref(), ways),
+                way,
+                ..old.clone()
+            };
+            let (room, was) = (walk.way.room_at(old.until), old.way.room_at(old.until));
+            let mut keeps = true;
+            if old.until == old.way.leg.forecast.tick {
+                walk.until = end;
+            } else if room != was && old.until != old.elapsed {
+                (walk.until, keeps) = (self.next_room(id, &walk), false);
+            }
+            if walk.then.is_some() || walk.barred {
+                return Ok((self.then_on(id, walk, ways), keeps));
+            }
+            // A better one may have opened.
+            let past = Claims {
+                spots: old.way.past.to_vec(),
+                ways: Vec::new(),
+            };
+            let best = ways.way(kind, &old.from, &old.goal, &past).ok();
+            if keeps
+                && best.is_some_and(|best| !best.turns().eq(old.way.turns()))
+                && let Ok(turned) = self.turn_to(id, &walk, old.to.clone(), old.goal.clone(), ways)
+            {
+                walk = turned;
+            }
+            return Ok((walk, keeps));
+        }
+        // What they have of it is open: they go round further on.
+        let held = (old.way.leg.forecast.goal(old.until)).min(old.way.leg.forecast.distance);
+        let (on, off) = old.way.road;
+        let here = |d: f64| End::Here(old.way.leg.point(d).0.xz());
+        let from = if done < on {
+            old.from.clone()
+        } else {
+            here(done)
+        };
+        let to = if held > off {
+            old.goal.clone()
+        } else {
+            here(held)
+        };
+        if held <= done || ways.still(kind, [&from, &to], &old.way, (done, held)) {
+            let goal = old.last_goal().clone();
+            return match self.turn_to(id, &old, old.to.clone(), goal, ways) {
+                Ok(walk) => Ok((walk, true)),
+                Err(_) => self.bar(id, old, true, ways),
+            };
+        }
+        if !old.on_road() {
+            return Err(format!("wait for {who} to pass"));
+        }
+        let from = here(done);
+        let Ok(way) = self.way_for(id, &from, &old.goal, ways) else {
+            return self.bar(id, old, false, ways);
+        };
+        let mut walk = Walk {
+            from,
+            way,
+            elapsed: 0,
+            next: 1,
+            // The way they turned off is cut.
+            former: None,
+            ..old
+        };
+        if walk.phase == Phase::Walks {
+            walk.until = self.next_room(id, &walk);
+        }
+        Ok((self.then_on(id, walk, ways), false))
+    }
+
+    /// Where they go from the end of their stretch, on the land as it is now.
+    fn then_on(&self, id: usize, mut walk: Walk, ways: &mut impl Ways) -> Walk {
         if walk.then.is_some() {
             let goal = walk.last_goal().clone();
-            let Ok(way) = ways.way(kind, &walk.stretch_end(), &goal, &others) else {
-                return self.bar(id, old, ways);
-            };
-            walk.then = Some(Box::new(Next {
-                to: walk.to.clone(),
-                way,
-                goal,
-                at: walk.until,
-                then: None,
-            }));
+            let from = walk.stretch_end();
+            // With no way on from there they end this one, and stay barred.
+            walk.then = (self.way_for(id, &from, &goal, ways).ok()).map(|way| {
+                Box::new(Next {
+                    to: walk.to.clone(),
+                    way,
+                    goal,
+                    at: walk.until,
+                    then: None,
+                })
+            });
+            walk.barred |= walk.then.is_none();
         }
-        Ok(walk)
+        walk
+    }
+
+    /// The ways someone turned off, as far as they can still go back there.
+    fn formers(
+        &self,
+        id: usize,
+        former: Option<&Former>,
+        ways: &mut impl Ways,
+    ) -> Option<Box<Former>> {
+        let old = former?;
+        let way = ways.again(self.agents[id].kind, [&old.from, &old.goal], &old.way)?;
+        (old.way.leg.divergence(&way.leg.forecast, true).is_none()).then(|| {
+            Box::new(Former {
+                way,
+                former: self.formers(id, old.former.as_deref(), ways),
+                ..old.clone()
+            })
+        })
     }
 
     /// Someone who has no way left stops: where they wait already, or at the
-    /// nearest place where they are in nobody's way.
-    fn bar(&self, id: usize, old: Walk, ways: &mut impl Ways) -> Result<Walk, String> {
+    /// nearest place where they are in nobody's way, at the end of the
+    /// stretch they have if that is `open` and others are in between. And
+    /// whether they keep to the ground they were given until then.
+    fn bar(
+        &self,
+        id: usize,
+        old: Walk,
+        open: bool,
+        ways: &mut impl Ways,
+    ) -> Result<(Walk, bool), String> {
         let mut walk = Walk {
             barred: true,
             then: None,
@@ -1702,7 +1820,7 @@ impl Traffic {
             ..old
         };
         if walk.phase == Phase::Pending {
-            return Ok(walk);
+            return Ok((walk, true));
         }
         let stays = match &walk.aside {
             None if walk.phase == Phase::Waits => Some(walk.from.clone()),
@@ -1717,46 +1835,55 @@ impl Traffic {
         };
         if let Some(end) = stays {
             (walk.phase, walk.goal, walk.aside) = (Phase::Stands, end, None);
-            return Ok(walk);
+            return Ok((walk, true));
         }
         let kind = self.agents[id].kind;
         let here = walk.way.leg.point(walk.travelled()).0.xz();
-        let others = self.claims(id);
         let near = ways
-            .stop(kind, &Place::Ground(here.to_array()), &others)
+            .stop(kind, &Place::Ground(here.to_array()), &self.claims(id))
             .ok();
         let near = near.filter(|end| end.spot().is_none_or(|p| p.distance(here) > 1e-6));
+        if open
+            && let Some(end) = &near
+            && let Ok(turned) = self.turn_to(id, &walk, walk.to.clone(), end.clone(), ways)
+        {
+            let barred = true;
+            return Ok((Walk { barred, ..turned }, true));
+        }
         let from = End::Here(here);
-        let off = near.and_then(|end| Some((ways.way(kind, &from, &end, &others).ok()?, end)));
+        let off = near.and_then(|end| Some((self.way_for(id, &from, &end, ways).ok()?, end)));
         let Some((way, goal)) = off else {
             let stands = ways.stands(kind, here);
             walk.goal = if stands { End::At(here) } else { from };
             walk.phase = Phase::Stands;
-            return Ok(walk);
+            return Ok((walk, true));
         };
         (walk.from, walk.goal, walk.way) = (from, goal, way);
         (walk.elapsed, walk.next) = (0, 1);
         walk.until = self.next_room(id, &walk);
-        Ok(walk)
+        Ok((walk, false))
     }
 
     /// Whether someone who had no way has one again: they set out on it.
     fn unbar(&self, id: usize, old: &Walk, ways: &mut impl Ways) -> Option<Walk> {
         let kind = self.agents[id].kind;
-        let others = self.claims(id);
         let goal = match &old.to {
-            Some(place) => ways.stop(kind, place, &others).ok()?,
+            Some(place) => ways.stop(kind, place, &self.claims(id)).ok()?,
             None => self.door(id)?,
         };
         let (phase, from) = match old.phase {
             Phase::Pending => (Phase::Pending, self.door(id)?),
             Phase::Stands => (Phase::Waits, old.goal.clone()),
-            // They look again once they stand.
-            Phase::Waits | Phase::Walks if !old.on_road() || old.aside.is_some() => return None,
-            phase => (phase, End::Here(old.way.leg.point(old.travelled()).0.xz())),
+            Phase::Waits | Phase::Walks => {
+                let walk = self.turn_to(id, old, old.to.clone(), goal, ways).ok()?;
+                return Some(Walk {
+                    asked: self.tick,
+                    ..walk
+                });
+            }
         };
-        let way = ways.way(kind, &from, &goal, &others).ok()?;
-        let mut walk = Walk {
+        let way = self.way_for(id, &from, &goal, ways).ok()?;
+        Some(Walk {
             phase,
             from,
             goal,
@@ -1767,11 +1894,7 @@ impl Traffic {
             barred: false,
             asked: self.tick,
             ..old.clone()
-        };
-        if phase == Phase::Walks {
-            walk.until = self.next_room(id, &walk);
-        }
-        Some(walk)
+        })
     }
 
     /// Who stands in someone's way, when nobody can move.
@@ -1805,6 +1928,13 @@ impl Ways for Nowhere {
     fn way(&mut self, _: Kind, _: &End, _: &End, _: &Claims) -> Result<Way, String> {
         Err("nowhere".into())
     }
+    fn again(&mut self, _: Kind, _: [&End; 2], _: &Way) -> Option<Way> {
+        None
+    }
+    fn still(&mut self, _: Kind, _: [&End; 2], _: &Way, _: (f64, f64)) -> bool {
+        false
+    }
+    fn anew(&mut self) {}
     fn stop(&mut self, _: Kind, _: &Place, _: &Claims) -> Result<End, String> {
         Err("nowhere".into())
     }

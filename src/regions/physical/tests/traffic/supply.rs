@@ -2893,17 +2893,18 @@ fn someone_of_a_kind_that_carries_nothing_stays_out_whatever_is_delivered() {
     assert!(crews > 0);
 }
 
-/// Eight people on their way over open ground, all to this one point of it.
+/// Eight people on their way over open ground, all to the point of it where
+/// a ninth stands.
 fn group_to(s: &mut Stream, to: [f64; 2]) -> Vec<crate::PersonId> {
-    let group = Vec::from_iter((0..8).map(|n| {
-        let at = [95. + 5. * f64::from(n % 4), -30. + 4. * f64::from(n / 4)];
+    let from = (0..8).map(|n| [95. + 5. * f64::from(n % 4), -30. + 4. * f64::from(n / 4)]);
+    let group = Vec::from_iter(from.chain([to]).map(|at| {
         let kind = "stranger".parse().unwrap();
         match s.execute(Action::PutPerson { kind, at }).unwrap() {
             Reply::PersonPut { resident, .. } => resident,
             _ => panic!("another reply"),
         }
     }));
-    for resident in group.clone() {
+    for resident in group[..8].iter().cloned() {
         let to = crate::traffic::walk::Place::Ground(to);
         s.execute(Action::Send { resident, to }).unwrap();
     }
@@ -2988,6 +2989,41 @@ fn an_edit_far_from_a_group_under_way_is_taken_and_changes_nothing_for_them() {
         stops(&mut s, &group)
     });
     assert_eq!(ends[0], ends[1]);
+}
+
+#[test]
+fn a_palisade_broken_before_a_group_on_the_march_holds_nobody_up() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let to = [121., 0.];
+    let from = [
+        [100, 18],
+        [104, 22],
+        [98, 24],
+        [92, 20],
+        [96, 30],
+        [104, 30],
+    ];
+    let mut group = Vec::new();
+    for at in from.iter().cycle().take(12) {
+        let (kind, at) = ("stranger".parse().unwrap(), at.map(f64::from));
+        match s.execute(Action::PutPerson { kind, at }).unwrap() {
+            Reply::PersonPut { resident, .. } => group.push(resident),
+            _ => panic!("another reply"),
+        }
+    }
+    for resident in group.clone() {
+        let to = crate::traffic::walk::Place::Ground(to);
+        s.execute(Action::Send { resident, to }).unwrap();
+    }
+    s.execute(Action::Step { ticks: 360 }).unwrap();
+    let stakes = json!({"op":"break","id":"watch2-b3","part":"stakes"});
+    s.execute(action(stakes)).unwrap();
+    for at in stops(&mut s, &group) {
+        assert!((at.x - to[0]).hypot(at.z - to[1]) < 13., "{at}");
+    }
+    let t = s.cache.traffic().unwrap();
+    assert!((t.agents.iter()).all(|a| a.walk.as_ref().is_some_and(|w| !w.barred)));
 }
 
 #[test]
