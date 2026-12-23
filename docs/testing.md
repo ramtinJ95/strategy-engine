@@ -938,6 +938,21 @@ jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | lengt
   .[6].roads.gates["wall1-gate1"])' target/breach.jsonl
 ```
 
+The ruin trace lifts the roof of a house, then breaks its back wall from the
+card and the front wall of the mill during a delivery. Lifting a roof breaks
+nothing; a broken house cannot be moved. Carriers go on through the mill's
+door, and two undos mend both.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-ruin.jsonl > target/ruin.jsonl
+jq -se '[.[] | select(.png_base64)] | length == 6 and
+  .[1].cutaway == "plot5" and .[1].roads.last_break == null and
+  (.[2].editor_error | contains("plot5 is broken")) and
+  (.[3].roads.last_break.dropped | contains(["roof_front","loft"])) and
+  .[4].traffic.tick > .[3].traffic.tick and
+  .[5].roads.last_break == null' target/ruin.jsonl
+```
+
 ### Close the gate during a streamed delivery
 
 Open **Live valley** without a file. Click the gate and choose **Close gate**: it
