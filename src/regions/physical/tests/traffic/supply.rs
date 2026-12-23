@@ -1601,6 +1601,7 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
             .collect::<Vec<_>>()
     };
     let too_many = "load exceeds stock, demand or crew capacity".to_owned();
+    drop(s);
     let mut s = begin();
     assert_eq!(
         failing(&mut s, "if delivered > 0 then return 99 end return 1"),
@@ -1609,6 +1610,7 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     let failed = failures(&mut s);
     assert!(matches!(&failed[..], [(tick, why)] if *tick > 0 && *why == too_many));
     // Failing at the first load, it decided nothing, and the delivery saves.
+    drop(s);
     let mut s = begin();
     assert_eq!(failing(&mut s, "return 99"), built_in);
     assert_eq!(failures(&mut s), [(0, too_many)]);
