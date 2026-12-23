@@ -116,7 +116,7 @@ saddle in a connected bay. It never depends on speed.
 The read-only [`calm_reach` query](testing.md#compare-the-crossing-with-the-spring)
 compares neighbouring wet surface elevations in a chosen window. It reports
 the first grade strictly above the [confirmed calm-reach
-limit](roadmap.md#a2-streamed-river-valley-bridge--placement-controls) of 0.15 m/m
+limit](roadmap.md#finish-after-the-first-siege-day) of 0.15 m/m
 ([`CALM_REACH_LIMIT`](../src/terrain/calm_reach.rs)). It does not change
 the solver, test terminal-basin shape or reject a site. The solver’s
 component and station checks below measure something different.
@@ -483,7 +483,7 @@ leave a straight grid-line end: 384/2 [−172,−172], 384/27 [164,12],
 192/136 [−64,44], 96/1 [−28,4]. This change does not redesign the
 outlet. Those four sites still fit (wet lengths 24, 43, 33 and 52 m).
 Require a true exit or a minimum basin area and shape before the
-[river landform](roadmap.md#a2-streamed-river-valley-bridge--placement-controls).
+[river landform](roadmap.md#finish-after-the-first-siege-day).
 
 ## Earlier comparisons (seeds 0–63 only)
 
