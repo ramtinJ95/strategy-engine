@@ -99,6 +99,30 @@ struct DispatchRow {
     last_eligible: bool,
 }
 
+#[cfg(feature = "luau-dispatch")]
+impl DispatchRow {
+    fn ask(
+        &self,
+        script: &mut crate::dispatch::Draft,
+        calls: &mut u32,
+    ) -> Result<u32, &'static str> {
+        script.decide(
+            [
+                self.crew as f64,
+                self.capacity.into(),
+                self.request as f64,
+                self.source as f64,
+                self.target as f64,
+                self.free.into(),
+                self.unclaimed.into(),
+                self.delivered.into(),
+            ],
+            self.last_eligible,
+            calls,
+        )
+    }
+}
+
 /// A rule lives on its session, never in cloneable traffic, a save, or the
 /// worker pool. Only the serial decision loop borrows it.
 #[derive(Default)]
@@ -109,14 +133,47 @@ pub(crate) enum Dispatcher {
     Luau(Box<crate::dispatch::Draft>),
 }
 
+/// The jobs a delivery had on offer at one tick. A rule can be tried on
+/// them on any thread; nothing is loaded.
+pub(crate) struct Tryout {
+    board: Box<Supply>,
+    crews: Vec<u16>,
+}
+
+#[cfg(feature = "luau-dispatch")]
+impl Tryout {
+    /// Ask a script what each crew would take now, busy or not, by the
+    /// checks a decision makes. A job still waiting for its goods is offered
+    /// as if they had come.
+    pub(crate) fn ask(&self, script: &mut crate::dispatch::Draft) -> Result<(), &'static str> {
+        let mut offer = Candidate::new(&self.board);
+        for (r, left) in self.board.requests.iter().zip(&offer.unclaimed) {
+            if offer.free[r.source] == 0 {
+                offer.free[r.source] = *left;
+            }
+        }
+        for (crew, &count) in self.crews.iter().enumerate() {
+            let mut calls = crate::dispatch::CALLS_PER_TICK;
+            (self.board).choose_load(crew, count, &offer, |row| row.ask(script, &mut calls))?;
+        }
+        Ok(())
+    }
+}
+
 fn native_load(row: &DispatchRow) -> u32 {
     row.free.min(row.unclaimed).min(u32::from(row.capacity))
 }
 
 #[derive(Debug)]
-pub(super) struct Refusal {
-    crew: usize,
-    reason: &'static str,
+pub(crate) struct Refusal {
+    pub crew: usize,
+    pub reason: &'static str,
+}
+
+impl From<Refusal> for String {
+    fn from(why: Refusal) -> Self {
+        why.to_string()
+    }
 }
 
 impl std::fmt::Display for Refusal {
@@ -195,6 +252,12 @@ pub struct Supply {
     wake: bool,
     #[serde(skip)]
     total: u32,
+    /// Whether a script ever decided a load here.
+    #[serde(skip)]
+    pub(crate) scripted: bool,
+    /// Scripts that failed at a decision, which the rule before them made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) rule_failures: Vec<crate::script::Failure>,
 }
 
 crate::fingerprint::record!(Delivery: request, credited);
@@ -249,6 +312,9 @@ impl Supply {
             choices,
             wake,
             total,
+            // How the loads came to be decided, not what they are.
+            scripted: _,
+            rule_failures: _,
         } = self;
 
         right_of_way.feed(initializer);
@@ -347,17 +413,17 @@ impl SupplyMap for crate::Snapshot<'_> {
 
 impl Traffic {
     pub(crate) fn supply(session: &mut crate::Session, plan: SupplyPlan) -> Result<Self, String> {
-        Self::supply_on(
-            plan,
-            || session.world.snapshot_with(session.closed_road.as_deref()),
-            &mut session.dispatcher,
-        )
+        let mut traffic = Self::supply_on(plan, || {
+            session.world.snapshot_with(session.closed_road.as_deref())
+        })?;
+        traffic.open(&mut session.dispatcher)?;
+        Ok(traffic)
     }
 
+    /// The delivery before its tick zero, which `open` plays.
     pub(crate) fn supply_on<M: SupplyMap>(
         plan: SupplyPlan,
         map: impl FnOnce() -> M,
-        rule: &mut Dispatcher,
     ) -> Result<Self, String> {
         let SupplyPlan {
             right_of_way,
@@ -453,12 +519,14 @@ impl Traffic {
             choices,
             wake: true,
             total: 0,
+            scripted: false,
+            rule_failures: Vec::new(),
         });
         for item in &initial {
             board.add_stock(item)?;
         }
         board.initial_stock = initial;
-        Self::with_lanes(lanes, false, Some(board), rule)
+        Self::with_lanes(lanes, false, Some(board))
     }
 
     pub(crate) fn restock(&mut self, item: Stock) -> Result<usize, String> {
@@ -489,10 +557,11 @@ impl Traffic {
         Ok(())
     }
 
-    /// Another rule decides from the next tick on. A crew the last one left
-    /// idle is asked again.
+    /// Another rule decides from the next tick on. A crew a script left idle
+    /// is asked again. The built-in rule leaves none, and a delivery only it
+    /// decided stays as it was: a save plays it back without this moment.
     pub(crate) fn rule_changed(&mut self) {
-        if let Some(board) = &mut self.supply {
+        if let Some(board) = self.supply.as_mut().filter(|board| board.scripted) {
             board.wake = true;
             if self.status == TrafficStatus::Shortage {
                 self.status = TrafficStatus::Running;
@@ -639,21 +708,24 @@ impl Traffic {
             match rule {
                 Dispatcher::Native => Ok(native_load(row)),
                 #[cfg(feature = "luau-dispatch")]
-                Dispatcher::Luau(script) => script.decide(
-                    [
-                        row.crew as f64,
-                        row.capacity.into(),
-                        row.request as f64,
-                        row.source as f64,
-                        row.target as f64,
-                        row.free.into(),
-                        row.unclaimed.into(),
-                        row.delivered.into(),
-                    ],
-                    row.last_eligible,
-                    &mut calls,
-                ),
+                Dispatcher::Luau(script) => row.ask(script, &mut calls),
             }
+        })?;
+        #[cfg(feature = "luau-dispatch")]
+        if let Dispatcher::Luau(script) = rule
+            && calls < crate::dispatch::CALLS_PER_TICK
+        {
+            script.decided = true;
+            self.supply.as_mut().expect("supply trial").scripted = true;
+        }
+        Ok(())
+    }
+
+    /// The jobs on offer now, to try a rule on away from the delivery.
+    pub(crate) fn tryout(&self) -> Option<Tryout> {
+        Some(Tryout {
+            board: self.supply.clone()?,
+            crews: self.lanes.iter().map(|l| l.flow.count).collect(),
         })
     }
 

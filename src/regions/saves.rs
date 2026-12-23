@@ -34,10 +34,6 @@ pub(super) struct Played {
     layout: Vec<Action>,
     start: Action,
     orders: Vec<(u64, Action)>,
-    /// Whether a script ever decided a load. A save has no place for one
-    /// yet, and playing it back on the built-in rule would go another way.
-    #[serde(skip)]
-    pub scripted: bool,
 }
 
 impl Played {
@@ -46,7 +42,6 @@ impl Played {
             layout: layout.to_vec(),
             start,
             orders: Vec::new(),
-            scripted: false,
         }
     }
 
@@ -260,13 +255,18 @@ impl Cache {
                 "This session has written changes into its package; open it again to save".into(),
             );
         }
-        if !self.rule.built_in() {
-            return Err("Saves do not keep a script yet; apply the built-in rule first".into());
+        // Played back on the built-in rule, a scripted delivery would go
+        // another way, and a save has no place for the script yet.
+        let trial = self.prepared.as_ref().map(|p| &p.trial);
+        if let Some(Trial::Traffic(t)) = trial
+            && t.supply.as_ref().is_some_and(|board| board.scripted)
+        {
+            return Err("A script has loaded crews in this delivery, and saves do not keep scripts yet · Clear it to save".into());
+        }
+        if !self.slot.built_in() {
+            return Err("Saves do not keep scripts yet · Use the built-in rule to save".into());
         }
         let delivery = match (&self.prepared, &self.played) {
-            (Some(_), Some(played)) if played.scripted => {
-                return Err("This delivery ran a script, which saves do not keep yet".into());
-            }
             (None, _) => None,
             (Some(p), Some(played)) => Some(Delivery {
                 tick: p.trial.clock().0,

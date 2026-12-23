@@ -1453,6 +1453,23 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
             }
         }
     };
+    // Applying the rule that runs already leaves nothing a save cannot hold,
+    // and neither does a script that never decided a load.
+    let kept = |s: &mut Stream| {
+        let slot = json!({"op":"save_slot","slot":"ford"});
+        s.execute(action(slot)).unwrap();
+        let slot = json!({"op":"load_slot","slot":"ford"});
+        s.execute(action(slot)).unwrap();
+    };
+    let back = || action(json!({"op":"apply_script","script":"built_in"}));
+    let mut s = begin();
+    s.execute(action(json!({"op":"step","ticks":1}))).unwrap();
+    s.execute(back()).unwrap();
+    kept(&mut s);
+    ruled(&mut s, "one_carrier");
+    s.execute(back()).unwrap();
+    kept(&mut s);
+    drop(s);
     let built_in = play(&mut begin());
 
     let mut s = begin();
@@ -1483,7 +1500,37 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     // A save has no place for the script, so it refuses, also afterwards.
     let save = || action(json!({"op":"save_slot","slot":"ford"}));
     assert!(s.execute(save()).is_err());
-    let back = json!({"op":"apply_script","script":"built_in"});
-    s.execute(action(back)).unwrap();
+    s.execute(back()).unwrap();
     assert!(s.execute(save()).is_err());
+
+    // A script that fails gives that very decision to the rule before it.
+    // This one loads a single carrier once, as the run above did, then asks
+    // for more than there is.
+    let failing = |s: &mut Stream, script: &str| {
+        s.cache.apply_rule(crate::dispatch::Draft::fixture(script));
+        s.execute(action(start())).unwrap();
+        play(s)
+    };
+    let failures = |s: &mut Stream| {
+        assert_eq!(s.cache.rule().name, "built_in");
+        let last = s.cache.slot.failed().cloned();
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        assert_eq!(board.rule_failures.last(), last.as_ref());
+        (board.rule_failures.iter())
+            .map(|f| (f.tick, f.reason.clone()))
+            .collect::<Vec<_>>()
+    };
+    let too_many = "load exceeds stock, demand or crew capacity".to_owned();
+    let mut s = begin();
+    assert_eq!(
+        failing(&mut s, "if delivered > 0 then return 99 end return 1"),
+        one
+    );
+    let failed = failures(&mut s);
+    assert!(matches!(&failed[..], [(tick, why)] if *tick > 0 && *why == too_many));
+    // Failing at the first load, it decided nothing, and the delivery saves.
+    let mut s = begin();
+    assert_eq!(failing(&mut s, "return 99"), built_in);
+    assert_eq!(failures(&mut s), [(0, too_many)]);
+    kept(&mut s);
 }

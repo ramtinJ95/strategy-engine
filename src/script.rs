@@ -1,9 +1,10 @@
 //! The rule that decides how many units a crew loads: the built-in one, or
 //! a Luau script in its place. A script is admitted first, on any thread:
-//! small grammar, strict type check by a program of its own, then a trial
-//! call within the VM's budgets. Only an admitted rule reaches a session,
-//! which switches to it between two ticks.
-use crate::traffic::Dispatcher;
+//! small grammar, strict type check by a program of its own, then trial
+//! calls on the jobs on offer within the VM's budgets. Only an admitted rule reaches a session,
+//! which switches to it between two ticks. A script that fails later gives
+//! the decision back to the rule before it, and says so.
+use crate::traffic::{Dispatcher, Refusal, Traffic, Tryout};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -43,15 +44,128 @@ pub struct Rule {
     /// A digest of the checked module. Spacing does not change it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
-    /// The delivery's tick when it was applied: every later tick is its.
-    /// None when no delivery was under way.
+    /// The delivery's tick when it took over: every later tick is its.
+    /// None when it was in force before the delivery began.
     pub tick: Option<u64>,
 }
 
+/// A script that failed at a decision. The rule before it made that one.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+pub struct Failure {
+    /// The script's name, as in `Rule`.
+    pub name: String,
+    /// The crew whose load it could not decide.
+    pub crew: usize,
+    /// The delivery's tick of that decision.
+    pub tick: u64,
+    pub reason: String,
+}
+
+/// The rule in force on a session, and the one it falls back to.
+#[derive(Default)]
+pub(crate) struct Slot {
+    rule: Dispatcher,
+    /// The last rule before it that made a decision.
+    before: Dispatcher,
+    /// The delivery's tick when `rule` took over.
+    since: Option<u64>,
+    /// The last failure, until another rule is applied.
+    failed: Option<Failure>,
+}
+
+impl Slot {
+    pub fn built_in(&self) -> bool {
+        self.rule.built_in()
+    }
+
+    pub fn rule(&self) -> Rule {
+        self.rule.rule(self.since)
+    }
+
+    #[cfg(any(test, feature = "viewer"))]
+    pub fn failed(&self) -> Option<&Failure> {
+        self.failed.as_ref()
+    }
+
+    /// Put a rule in force. Whether it is another than the one that was.
+    pub fn apply(&mut self, rule: Dispatcher, now: Option<u64>) -> bool {
+        self.failed = None;
+        if rule.source() == self.rule.source() {
+            return false;
+        }
+        let old = std::mem::replace(&mut self.rule, rule);
+        if old.decided() {
+            self.before = old;
+        }
+        self.since = now;
+        true
+    }
+
+    /// The same rules for another thread or session.
+    pub fn again(&self) -> Result<Self, String> {
+        Ok(Self {
+            rule: self.rule.again()?,
+            before: self.before.again()?,
+            since: self.since,
+            failed: self.failed.clone(),
+        })
+    }
+
+    /// Play a delivery's tick zero.
+    pub fn open(&mut self, t: &mut Traffic) -> Result<(), String> {
+        while let Err(why) = t.open(&mut self.rule) {
+            self.fall_back(t, 0, why)?;
+        }
+        Ok(())
+    }
+
+    /// Take over a delivery that a copy of this slot opened.
+    pub fn opened(&mut self, t: &Traffic) {
+        self.since = None;
+        let Some(board) = &t.supply else { return };
+        for failure in &board.rule_failures {
+            self.rule = std::mem::take(&mut self.before);
+            self.failed = Some(failure.clone());
+        }
+        if board.scripted {
+            self.rule.mark_decided();
+        }
+    }
+
+    pub fn advance(&mut self, t: &mut Traffic, ticks: u32) -> Result<(), String> {
+        let goal = t.tick + u64::from(ticks);
+        while let Err(why) = t.advance_using((goal - t.tick) as u32, &mut self.rule) {
+            self.fall_back(t, t.tick + 1, why)?;
+        }
+        Ok(())
+    }
+
+    /// A refused decision changed nothing, so the rule before makes it on
+    /// the same tick. The built-in rule has none before it.
+    fn fall_back(&mut self, t: &mut Traffic, tick: u64, why: Refusal) -> Result<(), String> {
+        if self.rule.built_in() {
+            return Err(why.into());
+        }
+        let failure = Failure {
+            name: self.rule.rule(None).name,
+            crew: why.crew,
+            tick,
+            reason: why.reason.into(),
+        };
+        self.rule = std::mem::take(&mut self.before);
+        self.since = Some(t.tick);
+        let board = t.supply.as_mut().expect("a crew was refused");
+        board.rule_failures.push(failure.clone());
+        self.failed = Some(failure);
+        Ok(())
+    }
+}
+
 impl Script {
-    /// Check the script and make its rule. Takes as long as the checker
-    /// does, and touches no session.
-    pub(crate) fn admit(self) -> Result<Dispatcher, String> {
+    /// Check the script, try it on the jobs of the delivery it is for, and
+    /// make its rule. Takes as long as the checker does, and touches no
+    /// session.
+    pub(crate) fn admit(self, jobs: Option<Tryout>) -> Result<Dispatcher, String> {
         let source = match self {
             Self::BuiltIn => return Ok(Dispatcher::Native),
             Self::Named(name) => match LIBRARY.iter().find(|s| s.0 == name) {
@@ -61,12 +175,16 @@ impl Script {
             Self::Source(source) => source,
         };
         #[cfg(feature = "luau-dispatch")]
-        return crate::dispatch::Draft::admit(source)
-            .map(|draft| Dispatcher::Luau(Box::new(draft)))
-            .map_err(str::to_owned);
+        {
+            let mut draft = crate::dispatch::Draft::admit(source)?;
+            if let Some(jobs) = jobs {
+                jobs.ask(&mut draft)?;
+            }
+            Ok(Dispatcher::Luau(Box::new(draft)))
+        }
         #[cfg(not(feature = "luau-dispatch"))]
         {
-            let _ = source;
+            let _ = (source, jobs);
             Err("this build runs only the built-in rule".into())
         }
     }
@@ -88,8 +206,34 @@ impl Dispatcher {
         matches!(self, Self::Native)
     }
 
+    /// The text of a script; the built-in rule has none.
+    fn source(&self) -> Option<&str> {
+        match self {
+            Self::Native => None,
+            #[cfg(feature = "luau-dispatch")]
+            Self::Luau(draft) => Some(draft.source()),
+        }
+    }
+
+    /// Whether it has shown that it can decide a load.
+    fn decided(&self) -> bool {
+        match self {
+            Self::Native => true,
+            #[cfg(feature = "luau-dispatch")]
+            Self::Luau(draft) => draft.decided,
+        }
+    }
+
+    fn mark_decided(&mut self) {
+        match self {
+            Self::Native => {}
+            #[cfg(feature = "luau-dispatch")]
+            Self::Luau(draft) => draft.decided = true,
+        }
+    }
+
     /// The same rule for another thread or session. Its text was checked.
-    pub(crate) fn again(&self) -> Result<Self, String> {
+    fn again(&self) -> Result<Self, String> {
         match self {
             Self::Native => Ok(Self::Native),
             #[cfg(feature = "luau-dispatch")]
@@ -97,7 +241,7 @@ impl Dispatcher {
         }
     }
 
-    pub(crate) fn rule(&self, tick: Option<u64>) -> Rule {
+    fn rule(&self, tick: Option<u64>) -> Rule {
         match self {
             Self::Native => Rule {
                 name: "built_in".into(),

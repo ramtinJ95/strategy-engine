@@ -75,8 +75,10 @@ fn module(text: &str) -> Result<String, &'static str> {
 pub(crate) fn checker() -> Result<PathBuf, &'static str> {
     if let Some(named) = std::env::var_os("STRATEGY_DISPATCH_CHECK") {
         let named = PathBuf::from(named);
-        return (named.is_absolute().then_some(named))
-            .ok_or("STRATEGY_DISPATCH_CHECK must be an absolute path");
+        if !named.is_absolute() {
+            return Err("STRATEGY_DISPATCH_CHECK must be an absolute path");
+        }
+        return (named.is_file().then_some(named)).ok_or("checker unavailable");
     }
     let name = format!("dispatch-check{}", std::env::consts::EXE_SUFFIX);
     std::env::current_exe()
@@ -93,6 +95,8 @@ pub(crate) struct Draft {
     module: String,
     vm: vm::Vm,
     pub(crate) rejected: Option<String>,
+    /// Whether it has made a decision.
+    pub(crate) decided: bool,
     #[cfg(test)]
     pub(crate) attempts: usize,
 }
@@ -121,7 +125,10 @@ impl Draft {
 
     /// The same checked module in a VM of its own.
     pub(crate) fn again(&self) -> Result<Self, &'static str> {
-        Self::prepare(self.source.clone(), self.module.clone())
+        Ok(Self {
+            decided: self.decided,
+            ..Self::prepare(self.source.clone(), self.module.clone())?
+        })
     }
 
     fn prepare(source: String, module: String) -> Result<Self, &'static str> {
@@ -135,6 +142,7 @@ impl Draft {
             module,
             vm,
             rejected: None,
+            decided: false,
             #[cfg(test)]
             attempts: 0,
         })

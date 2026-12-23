@@ -22,6 +22,10 @@ pub(in crate::viewer) struct State<'a> {
     running: Rule,
     /// Whether a script is being checked.
     checking: bool,
+    /// The last script that failed at a decision, and why, until another
+    /// rule is applied. The rule before it runs again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed: Option<&'a script::Failure>,
     /// The last script asked for, when it was not applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     refused: Option<&'a Refused>,
@@ -37,6 +41,8 @@ pub(super) struct Scripts {
     text: String,
     checking: Option<(Script, mpsc::Receiver<Admitted>)>,
     refused: Option<Refused>,
+    /// The failure the player was last told of.
+    told: Option<script::Failure>,
 }
 
 impl Default for Scripts {
@@ -45,6 +51,7 @@ impl Default for Scripts {
             text: script::LIBRARY[0].1.into(),
             checking: None,
             refused: None,
+            told: None,
         }
     }
 }
@@ -70,6 +77,14 @@ fn explain(reason: &str) -> &str {
         "missing final return" => "The last line must be “return …”",
         "strict type check failed" => "The type check failed: a load is a number, a test is not",
         "step budget" => "Too many steps for one decision",
+        "dispatch call budget" => "Too many decisions in one tick",
+        "VM memory" | "dispatch allocated" => "It needs too much memory",
+        "VM call" => "It stopped with an error",
+        "expected one number" | "expected a u32 load" => "A load must be one whole number",
+        "load exceeds stock, demand or crew capacity" => {
+            "It asks for more than the crew, the stock or the order has"
+        }
+        "cannot skip the last eligible request" => "It returned 0 with no other job left to take",
         "checker unavailable" => "The script checker is missing",
         other => other,
     }
@@ -80,6 +95,7 @@ impl Survey {
         State {
             running: self.live.cache.rule(),
             checking: self.scripts.checking.is_some(),
+            failed: self.live.cache.rule_failed(),
             refused: self.scripts.refused.as_ref(),
             unavailable: script::unavailable(),
         }
@@ -101,10 +117,11 @@ impl Survey {
         }
         let (tx, admitted) = mpsc::channel();
         let asked = script.clone();
+        let jobs = self.live.cache.tryout();
         std::thread::Builder::new()
             .name("script".into())
             .spawn(move || {
-                let _ = tx.send(script.admit());
+                let _ = tx.send(script.admit(jobs));
             })
             .map_err(|e| format!("Cannot check the script: {e}"))?;
         self.scripts.refused = None;
@@ -139,6 +156,23 @@ impl Survey {
                 self.live.error = Some(format!("Script not applied: {}", explain(&reason)));
                 self.scripts.refused = Some(Refused { script, reason });
             }
+        }
+    }
+
+    /// Tell the player once when a script failed and another rule went on.
+    pub(super) fn tell_failure(&mut self) {
+        let failed = self.live.cache.rule_failed();
+        if failed == self.scripts.told.as_ref() {
+            return;
+        }
+        self.scripts.told = failed.cloned();
+        if let Some(failed) = &self.scripts.told {
+            self.note(format!(
+                "{} failed · {} · Crews now follow: {}",
+                label(&failed.name),
+                explain(&failed.reason),
+                label(&self.live.cache.rule().name),
+            ));
         }
     }
 
@@ -192,6 +226,14 @@ impl Survey {
         } else if let Some(refused) = &self.scripts.refused {
             ui.colored_label(GOLD, format!("Not applied · {}", explain(&refused.reason)));
             ui.colored_label(MUTED, "Crews keep the running rule");
+        }
+        if let Some(failed) = self.live.cache.rule_failed() {
+            let (name, why) = (label(&failed.name), explain(&failed.reason));
+            ui.colored_label(
+                GOLD,
+                format!("{name} failed at tick {} · {why}", failed.tick),
+            );
+            ui.colored_label(MUTED, "Crews went on with the rule before it");
         }
         if let Some(script) = apply {
             self.control(Control::ApplyScript { script });

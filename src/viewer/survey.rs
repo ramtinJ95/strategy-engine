@@ -292,6 +292,7 @@ impl PlaybackTarget for Live {
     }
     fn show_error(&mut self, error: String) {
         self.error = Some(error);
+        self.roads.toast_start = None;
     }
 }
 
@@ -518,6 +519,7 @@ impl Survey {
         }
         self.live.poll();
         self.poll_script(std::time::Duration::ZERO);
+        self.tell_failure();
         if self.checking_script() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));

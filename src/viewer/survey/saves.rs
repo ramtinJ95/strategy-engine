@@ -127,6 +127,11 @@ impl Survey {
         });
         match ready {
             Ok((live, report)) => {
+                let rule = if self.live.cache.rule().source.is_some() {
+                    " · Crews follow the built-in rule"
+                } else {
+                    ""
+                };
                 self.show_live(live);
                 self.playback.pause();
                 self.autoplay = false;
@@ -140,7 +145,7 @@ impl Survey {
                 } else {
                     ""
                 };
-                self.note(format!("Loaded {}{paused}", label(&report.slot)));
+                self.note(format!("Loaded {}{paused}{rule}", label(&report.slot)));
                 self.saves.outcome = Some(Outcome::Loaded(report));
             }
             Err(error) => {

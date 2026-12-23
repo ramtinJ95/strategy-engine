@@ -10,7 +10,7 @@ use crate::{
     network::Routing,
     regions::Navigation,
     terrain::{Deck, Decks, GROUND, Ground},
-    traffic::{Dispatcher, Flow, Leg, SupplyMap, SupplyPlan, Traffic},
+    traffic::{Flow, Leg, SupplyMap, SupplyPlan, Traffic},
 };
 use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
@@ -81,7 +81,7 @@ pub(in crate::regions) enum Request {
     Solo(Forecast),
     Traffic(Vec<Flow>),
     /// With the rule that loads the first crews.
-    Supply(SupplyPlan, Dispatcher),
+    Supply(SupplyPlan, crate::script::Slot),
 }
 
 impl Request {
@@ -180,8 +180,10 @@ impl Request {
                 Traffic::start_on(flows, |from, to, width| profiles.leg(from, to, width))
                     .map(Trial::Traffic)
             }
-            Self::Supply(plan, mut rule) => {
-                Traffic::supply_on(plan, || Profiles::new(map), &mut rule).map(Trial::Traffic)
+            Self::Supply(plan, mut slot) => {
+                let mut traffic = Traffic::supply_on(plan, || Profiles::new(map))?;
+                slot.open(&mut traffic)?;
+                Ok(Trial::Traffic(traffic))
             }
         }
     }
