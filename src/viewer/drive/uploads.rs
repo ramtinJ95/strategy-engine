@@ -180,7 +180,8 @@ fn profile_uploads_survive_a_second_layout_pass() {
     let scene = bytes["static_scene"].as_u64().unwrap();
     assert!((1..=200_000).contains(&scene), "{scene}");
     let dynamic = bytes["dynamic"].as_u64().unwrap();
-    assert!((1..=100_000).contains(&dynamic), "{dynamic}");
+    // The list of lamps and the walls round them is 100 KB, full or not.
+    assert!((1..=110_000).contains(&dynamic), "{dynamic}");
     assert_eq!(bytes["region_pages"], 0);
     check_totals(&reply);
 
