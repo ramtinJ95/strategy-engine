@@ -1393,23 +1393,22 @@ impl Traffic {
         pins
     }
 
-    /// Every agent with its index and its place in its crew. Each lane's
-    /// agents are contiguous. A crew counts in departure order: a release
-    /// only ever removes members yet to set off, and whoever turned back
-    /// keeps their number until the crew's next trip.
+    /// Every agent with its index and its place in its crew: whoever stands
+    /// next to each other in the list with the same lane. A crew counts in
+    /// departure order: a release only ever removes members yet to set off,
+    /// and whoever turned back keeps their number until the crew's next trip.
     fn members(&self) -> impl Iterator<Item = (usize, Member<'_>, &Agent)> {
-        let mut lane = usize::MAX;
-        let mut next = Member::default();
-        self.agents.iter().enumerate().map(move |(id, a)| {
-            if lane != a.lane {
-                lane = a.lane;
-                let crew = usize::from(self.lanes[lane].flow.count);
-                next = Member::first(&self.agents[id..id + crew]);
-            }
-            let member = next;
-            next.number += usize::from(Member::counts(a));
-            (id, member, a)
-        })
+        (self.agents.chunk_by(|a, b| a.lane == b.lane))
+            .flat_map(|crew| {
+                let mut next = Member::first(crew);
+                crew.iter().map(move |a| {
+                    let member = next;
+                    next.number += usize::from(Member::counts(a));
+                    (member, a)
+                })
+            })
+            .enumerate()
+            .map(|(id, (member, a))| (id, member, a))
     }
 
     /// How many vehicles a crew is drawn with.
