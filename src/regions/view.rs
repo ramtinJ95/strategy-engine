@@ -1186,8 +1186,10 @@ impl Live {
                 false
             }
             Reply::Broken(broken) => {
+                // No region changed under a prop: only the yards are anew.
+                let yard = crate::dressing::is_prop(&broken.id);
                 self.roads.last_break = Some(broken);
-                false
+                yard
             }
             Reply::Road(report) | Reply::RoadClosure(report) => {
                 if added && report.stranded.is_empty() {

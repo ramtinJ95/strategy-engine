@@ -30,6 +30,8 @@ use std::{borrow::Cow, collections::BTreeMap};
 /// Between the wall and a prop's back, under the eaves. Posts, quoins and
 /// plinths standing proud of the wall by less than this are the wall.
 const GAP: f64 = 0.15;
+/// Behind a prop that hangs on the wall.
+const FLUSH: f64 = 0.01;
 /// Between neighbouring props in one group.
 const SPACING: f64 = 0.1;
 /// Beyond a ribbon's painted edge.
@@ -66,6 +68,11 @@ pub(crate) type Damage = BTreeMap<String, Vec<String>>;
 /// A prop where it stands: a site like any other to look at, bump into or
 /// break, whose place is worked out and never kept.
 pub(crate) type Placed = (String, PlacedSite);
+
+/// Whether an id names a prop: no plan may use its slash.
+pub(crate) fn is_prop(id: &str) -> bool {
+    id.contains('/')
+}
 
 /// The building whose yard a prop is in; none for a common. An id with no
 /// host names no prop.
@@ -368,7 +375,7 @@ pub(crate) fn yard(
                 for (_, item, _) in &items {
                     let [w, _, d] = item.size.map(f64::from);
                     let (up, hangs) = (item.span(), item.hangs > 0.);
-                    let gap = if hangs { 0. } else { GAP };
+                    let gap = if hangs { FLUSH } else { GAP };
                     let centre = wall + along * (s + w * 0.5) + normal * (gap + d * 0.5);
                     let half = (along * w * 0.5 + normal * d * 0.5).abs();
                     let rect = Bounds {
@@ -377,7 +384,7 @@ pub(crate) fn yard(
                     };
                     let inside = rect.min.cmpge(band.min).all() && rect.max.cmple(band.max).all();
                     // A wing's wall is not the one its kit holds up there.
-                    let fixed = !hangs || body.contains(centre - normal * (d * 0.5 + 0.01));
+                    let fixed = !hangs || body.contains(centre - normal * (d * 0.5 + 2. * FLUSH));
                     if !inside
                         || !fixed
                         || rect.overlaps(own)

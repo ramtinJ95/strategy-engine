@@ -271,7 +271,7 @@ impl Map<'_> {
     /// Take one part out of a wall piece or a building. The plot stays;
     /// what rested on the part comes down with it.
     fn plan_break(&mut self, id: &str, part: &str) -> Result<Planned, String> {
-        if id.contains('/') {
+        if crate::dressing::is_prop(id) {
             return self.plan_prop_break(id, part);
         }
         let mut site = (self.site(id)?).ok_or_else(|| format!("no building or wall piece {id}"))?;
