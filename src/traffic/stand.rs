@@ -159,11 +159,11 @@ impl Lane {
             return Some(stand);
         }
         let on = |at| leg.trails.iter().find(|t| t.covers(at));
-        let taking = |t: &Trail| {
+        let taking = (leg.trails.iter()).find_map(|t| {
             let turn = self.turning(m.shafts(t.most).from?)?;
             (travelled < turn.at && t.covers(turn.at)).then_some((t, turn))
-        };
-        if let Some((trail, turn)) = leg.trails.iter().find_map(taking) {
+        });
+        if let Some((trail, turn)) = taking {
             // The vehicle stands where it was left. They walk round it on
             // the side its last puller does not step out to.
             let own = Member {

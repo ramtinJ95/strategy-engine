@@ -437,8 +437,9 @@ impl Traffic {
             self.reassign(id, None)?;
             (Outcome::Unreserved, None)
         };
-        let first = self.agents.partition_point(|b| b.lane < a.lane);
-        let crew = usize::from(self.lanes[a.lane].flow.count);
+        let lane = self.agents[id].lane;
+        let first = self.agents.partition_point(|b| b.lane < lane);
+        let crew = usize::from(self.lanes[lane].flow.count);
         let order = Agent::next_to_leave(&self.agents[first..first + crew]);
         let a = &mut self.agents[id];
         a.off = !on;
