@@ -20,6 +20,7 @@ pub enum Effect {
     Sky,
     Lamps,
     Rain,
+    Wind,
 }
 
 /// The work an effect saves when it is off.
@@ -40,7 +41,7 @@ pub struct Row {
     pub skips: Skips,
 }
 
-pub const EFFECTS: [Row; 9] = [
+pub const EFFECTS: [Row; 10] = [
     Row {
         effect: Effect::Shadows,
         label: "Sun shadows",
@@ -95,6 +96,12 @@ pub const EFFECTS: [Row; 9] = [
         label: "Rain and wet ground",
         flag: 256,
         skips: Skips::Branch(&[ScenePass::Camera, ScenePass::Water]),
+    },
+    Row {
+        effect: Effect::Wind,
+        label: "Wind",
+        flag: 512,
+        skips: Skips::Branch(&[ScenePass::Shadow, ScenePass::Camera, ScenePass::Water]),
     },
 ];
 

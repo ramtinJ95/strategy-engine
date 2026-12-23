@@ -124,7 +124,7 @@ fn profile_uploads_separate_initial_geometry_and_cached_ui() {
             // The lamps are as they were.
             assert_eq!(
                 stepped["samples"][0]["upload_bytes"]["dynamic"],
-                2 * 208 + 32
+                2 * 240 + 32
             );
             assert_eq!(stepped["samples"][1]["upload_bytes"]["dynamic"], 0);
             check_totals(&stepped);

@@ -74,7 +74,7 @@ fn daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo() {
             solo.prepare_frame(&mut frame, solo_camera, 0.);
             assert_eq!(
                 upload_bytes(&frame),
-                2 * 208 + 32,
+                2 * 240 + 32,
                 "solo under {sun:?}, {offset} m"
             );
         }
@@ -127,7 +127,7 @@ fn daylight_ambient_only_submits_the_large_solo_on_stairs() {
     assert!(frame.shadow_direction().is_none());
     assert_eq!(
         upload_bytes(&frame),
-        2 * 208 + 32,
+        2 * 240 + 32,
         "stair boot at the top edge"
     );
 }
@@ -142,7 +142,7 @@ fn daylight_ambient_only_keeps_the_stair_boot_at_the_top_edge() {
     let mut frame = Frame::default();
     s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
     let stats = r.draw(&g, c, &target, None, &frame);
-    assert_eq!(stats.dynamic_upload_bytes, 2 * 208 + 32);
+    assert_eq!(stats.dynamic_upload_bytes, 2 * 240 + 32);
     assert_eq!(stats.last_static.shadow, 0);
     let actual = r.readback(&target.output).unwrap();
 

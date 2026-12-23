@@ -71,8 +71,8 @@ fn submitted_bytes(n: usize) {
 
 // Mirrored by Projection, clip() and lighting() in settlement.wgsl.
 // Orthographic W is always one. Its redundant row carries RGB and one
-// direction component; the 208-byte frame upload adds the clock, the
-// exposure, the effects that are off and the air.
+// direction component; the 240-byte frame upload adds the clock, the
+// exposure, the effects that are off, the air and the weather.
 // Revisit before using perspective or cascades. CPU culling stays unpacked.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -112,6 +112,12 @@ struct SceneUniform {
     /// How hard it rains, how wet the ground is, and how far the still sky
     /// map can be trusted to say what stands over a spot. Then nothing.
     rain: [f32; 4],
+    /// Where the wind goes, east and south in metres a second, and the share
+    /// by which gusts change it. Then nothing.
+    wind: [f32; 4],
+    /// How the rain leans, east and south per metre of fall, and the height
+    /// at which the rain map lies straight under the sky pass's square.
+    lean: [f32; 4],
 }
 
 impl SceneUniform {
@@ -139,6 +145,8 @@ impl SceneUniform {
             air: [0.; 4],
             scatter: [0.; 4],
             rain: [0.; 4],
+            wind: [0.; 4],
+            lean: [0.; 4],
         }
     }
 }
@@ -245,6 +253,7 @@ pub(crate) struct Frame {
     pub lamps: crate::environment::Lamps,
     /// Rain, and the ground it wets.
     pub sky: crate::environment::Sky,
+    pub wind: crate::environment::Wind,
     /// Presentation clock for moving surfaces, never simulation time.
     /// Stays zero unless flowing water can be in view, so any other
     /// view keeps its cached image.
@@ -275,6 +284,7 @@ impl Default for Frame {
             air: noon.air,
             lamps: noon.lamps,
             sky: noon.sky,
+            wind: noon.wind,
             seconds: 0.,
             effects: Effects::default(),
             #[cfg(feature = "viewer")]
@@ -306,14 +316,16 @@ impl Frame {
 
     #[cfg(feature = "viewer")]
     /// Run the surface clock only while something it animates can be in the
-    /// camera's view (rain, a turning rotor, or a current whose surface is drawn),
+    /// camera's view (wind, rain, a turning rotor, or a current whose surface is drawn),
     /// so every other view keeps comparing equal and reusing its last
     /// image. Set effects first.
     pub(crate) fn set_clock(&mut self, scene: &impl Scene, camera: Camera, seconds: f64) {
         let surface = self.effects.on(effects::Effect::Water);
         let raining = self.sky.rain > 0. && self.effects.on(effects::Effect::Rain);
+        let blowing =
+            self.wind.velocity != glam::Vec2::ZERO && self.effects.on(effects::Effect::Wind);
         self.surface_moves =
-            raining || scene.animated_in(camera.view(scene.height_bounds()), surface);
+            blowing || raining || scene.animated_in(camera.view(scene.height_bounds()), surface);
         self.seconds = if self.surface_moves {
             (seconds % MOTION_PERIOD) as f32
         } else {
@@ -336,6 +348,7 @@ impl Frame {
         self.air = snapshot.air;
         self.lamps = snapshot.lamps;
         self.sky = snapshot.sky;
+        self.wind = snapshot.wind;
     }
 
     pub fn push(&mut self, pose: Walker, load: Load) {
@@ -418,7 +431,7 @@ enum Input {
 impl ScenePass {
     fn content(self) -> Content {
         match self {
-            ScenePass::SkyStill => Content::Still,
+            ScenePass::SkyStill | ScenePass::RainStill => Content::Still,
             ScenePass::SkyMovers => Content::Moving,
             ScenePass::Shadow | ScenePass::Camera | ScenePass::Water => Content::All,
         }
@@ -444,7 +457,7 @@ impl Content {
     }
 }
 
-/// Everything the still part of the sky map depends on; it is redrawn
+/// Everything the still part of the sky map, or the rain map, depends on; it is redrawn
 /// exactly when one of these changes. The depth pass reads only positions:
 /// the square (its matrix, which also follows the height bounds), the
 /// origin positions are relative to, the tree detail, and the resident
@@ -489,20 +502,25 @@ pub(crate) struct Renderer {
     paint: gpu::TextureView,
     sun: Pass,
     sky: Pass,
+    /// The still scene again, as the leaning rain sees it.
+    leaning: Pass,
     color: Pass,
     water: Batch,
     rain: Batch,
     shadow: gpu::TextureView,
     sky_map: gpu::TextureView,
     sky_still: gpu::TextureView,
-    /// What `sky_still` holds; None until drawn.
+    rain_map: gpu::TextureView,
+    /// What `sky_still` and `rain_map` hold; None until drawn.
     sky_key: Option<SkyKey>,
+    rain_key: Option<SkyKey>,
     /// Redraw the still sky map every frame, the reference the cache must
     /// match byte for byte.
     #[cfg(test)]
     pub(crate) uncached_sky: bool,
     uniform: gpu::Buffer,
     sky_frame: gpu::Buffer,
+    rain_frame: gpu::Buffer,
     lamplight: lamps::Lamplight,
     template: gpu::Buffer,
     bodies: Vec<std::ops::Range<u32>>,
@@ -963,6 +981,7 @@ impl Renderer {
         };
         let uniform = frame("camera and sun");
         let sky_frame = frame("sky view");
+        let rain_frame = frame("rain view");
         let sky_map = texture(
             &device,
             "sky depth",
@@ -972,15 +991,19 @@ impl Renderer {
             gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
         )
         .create_view(&Default::default());
-        let sky_still = texture(
-            &device,
-            "still sky depth",
-            [SKY_SIDE; 2],
-            DEPTH,
-            1,
-            gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_SRC,
-        )
-        .create_view(&Default::default());
+        let still = |label| {
+            texture(
+                &device,
+                label,
+                [SKY_SIDE; 2],
+                DEPTH,
+                1,
+                gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_SRC,
+            )
+            .create_view(&Default::default())
+        };
+        let sky_still = still("still sky depth");
+        let rain_map = still("rain depth");
         let lamplight = lamps::Lamplight::new(&device);
         // The camera pass's bindings after its frame at binding 0.
         let entries = [
@@ -1015,6 +1038,10 @@ impl Renderer {
             gpu::BindGroupEntry {
                 binding: 10,
                 resource: gpu::BindingResource::TextureView(&sky_still),
+            },
+            gpu::BindGroupEntry {
+                binding: 11,
+                resource: gpu::BindingResource::TextureView(&rain_map),
             },
         ];
         let directions = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -1084,6 +1111,7 @@ impl Renderer {
         };
         let sun = make_pass(true, &uniform, None);
         let sky = make_pass(true, &sky_frame, Some(&sun));
+        let leaning = make_pass(true, &rain_frame, Some(&sun));
         let color = make_pass(false, &uniform, None);
         let water = water::batch(&device, &uniform, &entries, msaa.samples);
         let rain = rain::batch(&device, &uniform, &entries, msaa.samples);
@@ -1129,18 +1157,22 @@ impl Renderer {
             wear_upload: wear_bytes,
             sun,
             sky,
+            leaning,
             color,
             water,
             rain,
             shadow,
             sky_map,
             sky_still,
+            rain_map,
             sky_key: None,
+            rain_key: None,
             #[cfg(test)]
             uncached_sky: false,
             uniform,
             lamplight,
             sky_frame,
+            rain_frame,
         })
     }
 
@@ -1235,7 +1267,8 @@ impl Renderer {
             * (pixels * u64::from(2 * self.msaa.samples + 1)
                 + u64::from(self.shadow.texture().width()).pow(2)
                 + u64::from(self.sky_map.texture().width()).pow(2)
-                + u64::from(self.sky_still.texture().width()).pow(2));
+                + u64::from(self.sky_still.texture().width()).pow(2)
+                + u64::from(self.rain_map.texture().width()).pow(2));
         let (scene_vertex_bytes, scene_index_bytes) = geometry.sizes();
         DrawStats {
             last_upload: geometry.last_upload(),
@@ -1249,6 +1282,7 @@ impl Renderer {
                 + scene_index_bytes
                 + self.uniform.size()
                 + self.sky_frame.size()
+                + self.rain_frame.size()
                 + self.lamplight.buffer.size()
                 + self.template.size()
                 + self.cube.size()
@@ -1318,6 +1352,11 @@ impl Renderer {
             Default::default()
         };
         let damp = weather.rain > 0. || weather.wet > 0.;
+        let wind = if drawn.on(effects::Effect::Wind) {
+            frame.wind
+        } else {
+            Default::default()
+        };
         if !mapped {
             drawn.set(effects::Effect::Sky, false);
         }
@@ -1344,6 +1383,13 @@ impl Renderer {
                 ((SKY_FADED_TEXEL - texel) / 0.2).clamp(0., 1.),
                 0.,
             ],
+            wind: [wind.velocity.x, wind.velocity.y, wind.gusts, 0.],
+            lean: [
+                weather.lean.x,
+                weather.lean.y,
+                (camera.center().y / 4.).round() * 4.,
+                0.,
+            ],
             ..SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin)
         };
         let floor = geometry.height_bounds()[0];
@@ -1351,10 +1397,22 @@ impl Renderer {
         // Visibility bounds are still in absolute world space.
         let shift = glam::Mat4::from_translation(glam::Vec3::new(-origin[0], 0., -origin[1]));
         let [view, light] = [view * shift, light * shift];
-        let sky_data = SceneUniform {
+        // What stands still is mapped still: neither map follows a gust.
+        let above = |sky| SceneUniform {
             light: Projection::pack(sky, frame.light.direct, frame.light.direction.z),
+            wind: [0.; 4],
             ..data
         };
+        let sky_data = above(sky);
+        // Everything one drop would pass lies on one line down this map.
+        let [x, z, level, _] = data.lean;
+        let shear = glam::Mat4::from_cols(
+            glam::Vec4::X,
+            glam::Vec4::new(x, 1., z, 0.),
+            glam::Vec4::Z,
+            glam::Vec4::new(-x * level, 0., -z * level, 1.),
+        );
+        let leaning = sky * shear;
         for (buffer, data) in [(&self.uniform, &data), (&self.sky_frame, &sky_data)] {
             self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(data));
             stats.dynamic_upload_bytes += buffer.size();
@@ -1437,8 +1495,22 @@ impl Renderer {
         if still {
             self.sky_key = key;
         }
-        let [mut still_triangles, mut moving_triangles] = [0; 2];
         let mut totals = stats;
+        let rain_key =
+            (mapped && damp).then(|| SkyKey::new(leaning, origin, data.limb_scale, geometry));
+        let rains = rain_key.is_some() && rain_key != self.rain_key;
+        if rains {
+            self.rain_key = rain_key;
+            let data = above(leaning);
+            self.queue
+                .write_buffer(&self.rain_frame, 0, bytemuck::bytes_of(&data));
+            totals.dynamic_upload_bytes += self.rain_frame.size();
+        }
+        let [
+            mut still_triangles,
+            mut rain_triangles,
+            mut moving_triangles,
+        ] = [0; 3];
         for (role, batches, depth_view, colors, matrix, sight, skip, total) in [
             (
                 ScenePass::Shadow,
@@ -1469,6 +1541,16 @@ impl Renderer {
                 &mut still_triangles,
             ),
             (
+                ScenePass::RainStill,
+                &self.leaning,
+                &self.rain_map,
+                &[][..],
+                rains.then_some(leaning * shift),
+                visibility::View::Sun(glam::Vec3::new(-x, 1., -z).normalize()),
+                None,
+                &mut rain_triangles,
+            ),
+            (
                 ScenePass::SkyMovers,
                 &self.sky,
                 &self.sky_map,
@@ -1493,7 +1575,7 @@ impl Renderer {
             let mut scratch = Vec::new();
             #[cfg(test)]
             let draws = match role {
-                ScenePass::SkyStill | ScenePass::SkyMovers => &mut scratch,
+                ScenePass::SkyStill | ScenePass::RainStill | ScenePass::SkyMovers => &mut scratch,
                 _ => &mut self.tree_draws[usize::from(colors.is_empty())],
             };
             #[cfg(test)]
@@ -1709,7 +1791,7 @@ impl Renderer {
             drop(pass);
             totals.add(
                 stats,
-                matches!(role, ScenePass::SkyStill | ScenePass::SkyMovers),
+                !matches!(role, ScenePass::Shadow | ScenePass::Camera),
             );
         }
         let mut stats = totals;

@@ -1747,7 +1747,7 @@ fn daylight_changes_the_paused_image_once() {
         driver.paint(vec![set_value(node, minute.into())]).unwrap();
         let stats = driver.viewer.stats;
         assert!(stats.draw_calls > 0);
-        assert_eq!(stats.dynamic_upload_bytes, 2 * 208 + 32);
+        assert_eq!(stats.dynamic_upload_bytes, 2 * 240 + 32);
         assert_eq!(
             stats.estimated_renderer_bytes,
             initial.estimated_renderer_bytes
@@ -2010,7 +2010,7 @@ fn daylight_progression_follows_accepted_ticks_not_paints() {
             assert_eq!(serde_json::to_value(stats.last_upload).unwrap(), upload);
             if tick > (frame - 1) * 60 / hz {
                 assert!(stats.draw_calls > 0);
-                assert_eq!(stats.dynamic_upload_bytes, 2 * 208 + 32);
+                assert_eq!(stats.dynamic_upload_bytes, 2 * 240 + 32);
                 draws += 1;
             } else {
                 assert_eq!((stats.draw_calls, stats.dynamic_upload_bytes), (0, 0));
@@ -2603,7 +2603,7 @@ fn measure(
         );
         assert_eq!(
             driver.viewer.stats.dynamic_upload_bytes,
-            2 * 208 + visible * 32
+            2 * 240 + visible * 32
         );
     }
     let report = |mut samples: Vec<Duration>| {
