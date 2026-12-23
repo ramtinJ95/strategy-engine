@@ -70,6 +70,7 @@ impl Forecast {
             }
             Route::Between { from, to } => from.capacity() + to.capacity(),
             Route::Doorway(id) | Route::Path(id) => id.capacity(),
+            Route::Walk { .. } => unreachable!("never asked for by name"),
         };
         PROFILE + WORK_BYTES + input
     }
