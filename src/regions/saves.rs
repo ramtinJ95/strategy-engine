@@ -13,6 +13,7 @@ use super::{Action, Area, Cache, storage};
 use crate::{
     Environment, Trial,
     fingerprint::{Canonical, Section},
+    people::People,
     scenario,
 };
 use glam::DVec2;
@@ -33,23 +34,18 @@ pub(super) struct Played {
     /// The layout edits in force when it began.
     #[serde(skip)]
     layout: Vec<Action>,
-    /// Which delivery this is of all this program started, in any valley.
-    /// Carriers are numbered within one, so alone their number is nobody.
-    #[cfg(feature = "viewer")]
+    /// Everyone registered when it began, before its crews were hired.
     #[serde(skip)]
-    pub run: u64,
+    people: People,
     start: Action,
     orders: Vec<(u64, Action)>,
 }
 
 impl Played {
-    pub fn new(layout: &[Action], start: Action) -> Self {
-        #[cfg(feature = "viewer")]
-        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    pub fn new(layout: &[Action], people: &People, start: Action) -> Self {
         Self {
             layout: layout.to_vec(),
-            #[cfg(feature = "viewer")]
-            run: RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            people: people.clone(),
             start,
             orders: Vec::new(),
         }
@@ -150,9 +146,16 @@ fn play_to<S: Retake>(next: &mut S, tick: u64) -> Result<(), String> {
 fn play<S: Retake>(
     next: &mut S,
     layout: &[Action],
+    people: Option<People>,
     delivery: Option<Delivery>,
 ) -> Result<(), String> {
     retake(next, layout)?;
+    // Not what the layout alone would register: who is registered already
+    // depends on all that was ever built and hired here.
+    if let Some(people) = people {
+        next.as_mut().people = people;
+        next.as_mut().settle_people()?;
+    }
     if let Some(Delivery { tick, played }) = delivery {
         next.take(played.start)?;
         for (at, order) in played.orders {
@@ -242,7 +245,12 @@ impl Cache {
             [door.line.0, door.line.1].feed(&mut layout);
             layout.blob(&road);
         }
-        let mut parts = BTreeMap::from([("layout".to_owned(), layout.finish())]);
+        let mut people = Section::new("valley/people");
+        self.people.feed(&mut people);
+        let mut parts = BTreeMap::from([
+            ("layout".to_owned(), layout.finish()),
+            ("people".to_owned(), people.finish()),
+        ]);
         if let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) {
             let delivery = t.fingerprint_with_plan(plan.to_owned());
             parts.extend(
@@ -294,7 +302,9 @@ impl Cache {
         };
         let plan = self.plan()?;
         let layout = delivery.as_ref().map_or(&self.edits, |d| &d.played.layout);
+        let people = delivery.as_ref().map_or(&self.people, |d| &d.played.people);
         let sections = serde_json::json!({
+            "people": section(people)?,
             "clock": section(self.environment)?,
             "layout": section(layout)?,
             "delivery": section(&delivery)?,
@@ -345,6 +355,11 @@ impl Cache {
         let layout: Vec<Action> = read(&mut sections, "layout")?;
         let delivery: Option<Delivery> = read(&mut sections, "delivery")?;
         let outcome: BTreeMap<String, String> = read(&mut sections, "outcome")?;
+        // A save from before people had names registers them as it loads.
+        let people: Option<People> = (sections.contains_key("people"))
+            .then(|| read(&mut sections, "people"))
+            .transpose()?;
+        let named = people.is_some();
         if let Some(name) = sections.keys().next() {
             return Err(format!(
                 "This save holds {name}, which this version of the game cannot restore"
@@ -363,11 +378,14 @@ impl Cache {
             cache.navigation_enabled = true;
             cache.saves = Some(dir);
             let mut next = S::over(cache);
-            play(&mut next, &layout, delivery)
+            play(&mut next, &layout, people, delivery)
                 .map_err(|e| format!("This save no longer plays out here: {e}"))?;
             let cache = next.as_mut();
             cache.environment = clock;
-            let now = cache.outcome(&here.plan)?;
+            let mut now = cache.outcome(&here.plan)?;
+            if !named {
+                now.retain(|part, _| part != "people" && part != "delivery people");
+            }
             if now != outcome {
                 let part = (outcome.iter().chain(&now))
                     .find(|(name, _)| outcome.get(*name) != now.get(*name))

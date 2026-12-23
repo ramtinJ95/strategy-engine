@@ -1452,11 +1452,6 @@ impl Cache {
         self.prepared.as_ref().map(|p| &p.trial)
     }
 
-    /// Which delivery is playing, never the same for two of them.
-    pub(crate) fn run(&self) -> Option<u64> {
-        self.played.as_ref().map(|played| played.run)
-    }
-
     pub(crate) fn delivery(&self) -> Option<&Traffic> {
         match self.trial()? {
             Trial::Traffic(t) => Some(t),

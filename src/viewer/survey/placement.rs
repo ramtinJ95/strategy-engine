@@ -441,6 +441,7 @@ impl Survey {
                         .clicked();
                 });
             } else if staged.is_none() && !self.refitting {
+                control = self.household_lines(ui);
                 let reason = self.vacate_block(id);
                 let assigned = self.assigned(id);
                 ui.horizontal_wrapped(|ui| {
@@ -494,8 +495,10 @@ impl Survey {
                             },
                         });
                     }
-                    (control, falling) =
+                    let (broken, parts) =
                         super::barriers::break_menu(ui, &self.live.cache, id, site);
+                    control = broken.or(control.take());
+                    falling = parts;
                 });
                 if let Some(reason) = reason {
                     ui.colored_label(
@@ -782,6 +785,7 @@ impl Survey {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 match self.place_at(camera, at.as_dvec2()) {
                     Some(to) if clicked => {
+                        let carrier = self.person(carrier).expect("a picked carrier").clone();
                         self.control(Control::Send { carrier, to });
                         response.ctx.request_repaint();
                     }
@@ -810,7 +814,7 @@ impl Survey {
                 });
             let id = match under {
                 Some(Drawn::Carrier(id)) => {
-                    if clicked {
+                    if clicked && let Some(id) = self.person(id).cloned() {
                         self.control(Control::SelectCarrier { id });
                         response.ctx.request_repaint();
                     } else {

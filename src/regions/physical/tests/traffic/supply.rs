@@ -10,6 +10,12 @@ fn supply() -> Value {
     .unwrap()
 }
 
+/// Who has a seat of the delivery.
+fn who(s: &mut Stream, seat: usize) -> crate::PersonId {
+    let t = s.cache.traffic().unwrap();
+    t.agents[seat].person.clone().expect("a crew of people")
+}
+
 fn step(s: &mut Stream, r: &mut Session, ticks: u32) {
     same(s, r, json!({"op":"step","ticks":ticks})).unwrap();
 }
@@ -660,8 +666,13 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
                 let c = t.census();
                 assert_eq!((c.districts, c.worker_limit), (2, limit.parse().unwrap()));
             }
-            let fp = t.fingerprint(&plan);
+            let mut bare = t.clone();
+            bare.agents.iter_mut().for_each(|a| a.person = None);
+            let fp = bare.fingerprint(&plan);
             assert_eq!(fp.sections.len(), 9);
+            // Who they are adds its own section and moves no other.
+            let mut named = t.fingerprint(&plan).sections;
+            assert!(named.remove("people").is_some() && named == fp.sections);
             let got = crate::Reply::Fingerprint(fp);
             let want = r.execute(Command::Fingerprint {}).unwrap();
             assert_eq!(
@@ -1295,11 +1306,12 @@ fn told(s: &mut Stream) -> Vec<String> {
         format!("{:?} {:?}", s.cache.environment, nav.closed),
         serde_json::to_string(&(nav.layout(), doors)).unwrap(),
     ];
+    let [first, second] = [0, 1].map(|seat| who(s, seat));
     let ask = [
         json!({"op":"census"}),
         json!({"op":"custody_trace"}),
-        json!({"op":"resident","id":0}),
-        json!({"op":"resident","id":1}),
+        json!({"op":"resident","id":first}),
+        json!({"op":"resident","id":second}),
     ];
     for query in ask {
         told.push(serde_json::to_string(&s.execute(action(query)).unwrap()).unwrap());
@@ -1626,7 +1638,7 @@ fn a_carrier_taken_off_at_any_point_of_a_trip_brings_back_only_what_they_hold() 
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
     fn duty(s: &mut Stream, resident: usize, on: bool) -> String {
-        let order = json!({"op":"duty","resident":resident,"on":on});
+        let order = json!({"op":"duty","resident":who(s, resident),"on":on});
         let reply = serde_json::to_value(s.execute(action(order)).unwrap()).unwrap();
         reply["outcome"].as_str().unwrap().to_owned()
     }
@@ -1732,12 +1744,8 @@ fn a_carrier_taken_off_anywhere_on_the_way_never_stops_the_delivery() {
             if !s.cache.traffic().unwrap().resident(id).unwrap().carrying {
                 continue;
             }
-            let reply = s
-                .execute(Action::Duty {
-                    resident: id,
-                    on: false,
-                })
-                .unwrap();
+            let (resident, on) = (who(&mut s, id), false);
+            let reply = s.execute(Action::Duty { resident, on }).unwrap();
             let reply = serde_json::to_value(reply).unwrap();
             back += usize::from(reply["outcome"] == "carries_back");
             released.push((tick, id, s.cache.traffic().unwrap().clone()));
@@ -1822,16 +1830,17 @@ fn someone_off_the_job_walks_where_they_are_sent_waits_there_and_comes_back() {
         }
         panic!("not within 20000 ticks");
     };
-    let mill = json!({"op":"send","resident":2,"to":{"site":"plot2"}});
+    let sent = who(&mut s, 2);
+    let mill = json!({"op":"send","resident":sent,"to":{"site":"plot2"}});
     assert!(s.execute(action(mill.clone())).is_err(), "still at work");
-    order(&mut s, json!({"op":"duty","resident":2,"on":false}));
+    order(&mut s, json!({"op":"duty","resident":sent,"on":false}));
     order(&mut s, mill.clone());
     until(&mut s, &|s| matches!(phase(s), Some((Phase::Walks, _))));
     until(&mut s, &|s| matches!(phase(s), Some((Phase::Stands, _))));
     let at = phase(&mut s).unwrap().1.unwrap();
     assert!(off_road(&mut s, at) >= 1.25 - 1e-6);
     // Sent on, and elsewhere again on the way: the save knows all of it.
-    let gate = json!({"op":"send","resident":2,"to":{"road":[136.0,-20.0]}});
+    let gate = json!({"op":"send","resident":sent,"to":{"road":[136.0,-20.0]}});
     order(&mut s, gate);
     until(&mut s, &|s| matches!(phase(s), Some((Phase::Walks, _))));
     s.execute(Action::Step { ticks: 300 }).unwrap();
@@ -1845,7 +1854,7 @@ fn someone_off_the_job_walks_where_they_are_sent_waits_there_and_comes_back() {
         .unwrap();
     assert_eq!(told(&mut s), saved);
     // Called back on the way, they work again and the order is filled.
-    let on = json!({"op":"duty","resident":2,"on":true});
+    let on = json!({"op":"duty","resident":sent,"on":true});
     assert_eq!(order(&mut s, on), "back_to_work");
     until(&mut s, &|s| phase(s).is_none());
     until(&mut s, &|s| {
@@ -1866,7 +1875,7 @@ fn only_an_edit_that_sets_a_prop_on_a_carriers_way_waits_for_them() {
     let undo = json!({"op":"undo_layout"});
     // Someone waits beside a tub that was there before them.
     bread_without(&mut s, [5]);
-    let (resident, to) = (5, Place::Site("plot8".into()));
+    let (resident, to) = (who(&mut s, 5), Place::Site("plot8".into()));
     s.execute(Action::Send { resident, to }).unwrap();
     step_until(&mut s, |t| stands(t, 5));
     let at = s.cache.traffic().unwrap().agents[5].at().unwrap().xz();
@@ -1933,9 +1942,10 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
         for resident in 0..count {
             // Two go at once, to one place.
             let to = &places[(resident + sent.len()) % places.len()];
-            for resident in [resident, (resident + 3) % count] {
+            for seat in [resident, (resident + 3) % count] {
+                let resident = who(&mut s, seat);
                 let off = Action::Duty {
-                    resident,
+                    resident: resident.clone(),
                     on: false,
                 };
                 s.execute(off).unwrap();
@@ -1985,26 +1995,26 @@ fn everyone_sent_at_once_gets_there_about_as_fast_as_alone() {
         .replace("\"bakery\"", "\"plot3\"");
     s.execute(serde_json::from_str(&bread).unwrap()).unwrap();
     let count = s.cache.traffic().unwrap().agents.len();
-    for resident in 0..count {
-        let on = false;
+    for seat in 0..count {
+        let (resident, on) = (who(&mut s, seat), false);
         s.execute(Action::Duty { resident, on }).unwrap();
     }
     // Whoever was out already brings their load home first.
     step_until(&mut s, |t| t.agents.iter().all(|a| a.at().is_none()));
     let home = s.cache.prepared.clone();
     // When each of them stands still, and how long each was kept waiting.
-    let mut go = |who: &[usize], to: &dyn Fn(usize) -> Place| {
+    let mut go = |seats: &[usize], to: &dyn Fn(usize) -> Place| {
         s.cache.prepared = home.clone();
-        for &resident in who {
-            let to = to(resident);
+        for &seat in seats {
+            let (resident, to) = (who(&mut s, seat), to(seat));
             s.execute(Action::Send { resident, to }).unwrap();
         }
         let mut t = s.cache.traffic().unwrap().clone();
         let start = t.tick;
         let mut there = vec![(0, 0); count];
-        while who.iter().any(|&id| there[id].0 == 0) && t.tick < start + 20_000 {
+        while seats.iter().any(|&id| there[id].0 == 0) && t.tick < start + 20_000 {
             t.advance(1).unwrap();
-            for &id in who {
+            for &id in seats {
                 let walk = t.agents[id].walk.as_ref().unwrap();
                 there[id].1 += u64::from(walk.waits_for.is_some());
                 if walk.phase == Phase::Stands && there[id].0 == 0 {
@@ -2042,8 +2052,8 @@ fn bread_without(s: &mut Stream, off: impl IntoIterator<Item = usize>) {
         .replace("\"mill\"", "\"plot2\"")
         .replace("\"bakery\"", "\"plot3\"");
     s.execute(serde_json::from_str(&bread).unwrap()).unwrap();
-    for resident in off {
-        let on = false;
+    for seat in off {
+        let (resident, on) = (who(s, seat), false);
         s.execute(Action::Duty { resident, on }).unwrap();
     }
 }
@@ -2074,8 +2084,8 @@ fn people_called_to_one_place_from_all_sides_all_get_there() {
     step_until(&mut s, |t| t.agents.iter().all(|a| a.at().is_none()));
     let home = s.cache.prepared.clone();
     let mut call = |places: &[[f64; 2]]| {
-        for (resident, &at) in places.iter().enumerate() {
-            let to = Place::Road(at);
+        for (seat, &at) in places.iter().enumerate() {
+            let (resident, to) = (who(&mut s, seat), Place::Road(at));
             s.execute(Action::Send { resident, to }).unwrap();
         }
         let start = s.cache.traffic().unwrap().tick;
@@ -2130,7 +2140,8 @@ fn people_sent_against_a_working_crew_never_block_it() {
     let mut sent = Vec::new();
     for from in [[136., -44.], [127., -52.]] {
         s.cache.prepared = start.clone();
-        for (resident, to) in pair.into_iter().zip([Place::Road(from), store.clone()]) {
+        for (seat, to) in pair.into_iter().zip([Place::Road(from), store.clone()]) {
+            let resident = who(&mut s, seat);
             s.execute(Action::Send { resident, to }).unwrap();
         }
         step_until(&mut s, |t| pair.iter().all(|&id| stands(t, id)));
@@ -2158,8 +2169,8 @@ fn people_sent_against_a_working_crew_never_block_it() {
                     s.execute(Action::Step { ticks }).unwrap();
                 }
                 let before = s.cache.prepared.clone();
-                for (resident, to) in pair.into_iter().zip([&store, &bakery]) {
-                    let to = to.clone();
+                for (seat, to) in pair.into_iter().zip([&store, &bakery]) {
+                    let (resident, to) = (who(&mut s, seat), to.clone());
                     s.execute(Action::Send { resident, to }).unwrap();
                 }
                 sent.push(s.cache.traffic().unwrap().clone());
@@ -2194,10 +2205,12 @@ fn an_order_for_later_changes_nothing_about_who_carries_a_load_home() {
     let mut s = pkg.stream();
     bread_without(&mut s, []);
     s.execute(Action::Step { ticks: 900 }).unwrap();
-    let (resident, on) = (0, false);
+    let (resident, on) = (who(&mut s, 0), false);
+    let first = resident.clone();
     s.execute(Action::Duty { resident, on }).unwrap();
     let mut alone = s.cache.traffic().unwrap().clone();
     let to = Place::Site("plot3".into());
+    let resident = first;
     s.execute(Action::Send { resident, to }).unwrap();
     let mut sent = s.cache.traffic().unwrap().clone();
     let all = crate::Camera {
@@ -2229,11 +2242,6 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
     let (crew, alone) = (4, 5);
-    let duty = |resident, on| Action::Duty { resident, on };
-    let send = |resident, to: &Place| Action::Send {
-        resident,
-        to: to.clone(),
-    };
     let [store, bakery] = ["plot1", "plot3"].map(|id| Place::Site(id.into()));
     let stairs = s
         .navigation()
@@ -2242,6 +2250,15 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
         .find(|(id, _)| *id == "stairs");
     let stairs = stairs.expect("a flight of stairs").1.to_vec();
     bread_without(&mut s, [alone]);
+    let people: Vec<_> = (0..6).map(|seat| who(&mut s, seat)).collect();
+    let duty = |seat: usize, on| Action::Duty {
+        resident: people[seat].clone(),
+        on,
+    };
+    let send = |seat: usize, to: &Place| Action::Send {
+        resident: people[seat].clone(),
+        to: to.clone(),
+    };
     // The last loaf goes over the bridge and up to the Store with nobody
     // else about, and nothing in the oven.
     let begin = s.cache.prepared.clone();
@@ -2372,4 +2389,53 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
         })
         .collect();
     assert!(bad.is_empty(), "{} of {} {bad:#?}", bad.len(), turned.len());
+}
+
+#[test]
+fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    // A house of this session, where a crew lives next to its work.
+    let house = "site1";
+    let center = s.navigation().unwrap().paths["plot12"].center;
+    let place = json!({"op":"place_site","id":house,"role":"house","center":center});
+    let vacate = json!({"op":"vacate_site","id":house});
+    run(&mut s, json!({"op":"vacate_site","id":"plot12"}));
+    run(&mut s, place.clone());
+    // The crews are people of the houses, each with one job.
+    let settled = s.cache.listing().unwrap();
+    bread_without(&mut s, []);
+    let before = s.cache.listing().unwrap();
+    let ids = |list: &[crate::Listed]| list.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&before), ids(&settled));
+    let carriers = before.iter().filter(|p| p.work.is_some()).count();
+    assert_eq!(carriers, s.cache.traffic().unwrap().agents.len());
+    let seat = 0;
+    let id = who(&mut s, seat);
+    let person = s.cache.person(&id).unwrap();
+    assert_eq!(person.home.as_deref(), Some(house));
+    assert_eq!(person.work.as_deref(), Some("plot1"));
+    // Without their house they work on. Nobody else is here because of it.
+    run(&mut s, vacate);
+    let homeless = s.cache.person(&id).unwrap();
+    assert_eq!((homeless.home, &homeless.work), (None, &person.work));
+    run(&mut s, json!({"op":"step","ticks":900}));
+    assert!(s.cache.traffic().unwrap().agents[seat].position.is_some());
+    // The house takes back its own people, and registers no second one.
+    run(&mut s, place);
+    assert_eq!(ids(&s.cache.listing().unwrap()), ids(&before));
+    assert_eq!(s.cache.person(&id).unwrap().home.as_deref(), Some(house));
+    // Off the job, over a save and a load, and back at it.
+    let duty = |on| json!({"op":"duty","resident":id,"on":on});
+    run(&mut s, duty(false));
+    run(&mut s, json!({"op":"save_slot","slot":"home"}));
+    let saved = s.cache.listing().unwrap();
+    run(&mut s, json!({"op":"step","ticks":300}));
+    run(&mut s, json!({"op":"load_slot","slot":"home"}));
+    assert_eq!(s.cache.listing().unwrap(), saved);
+    run(&mut s, duty(true));
+    assert_eq!(s.cache.traffic().unwrap().seat(&id), Some(seat));
 }

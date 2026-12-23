@@ -643,10 +643,7 @@ fn carrier_refusal(reason: &str) -> Option<String> {
         "is still on the old route there" => "is still on the way through · Try again soon",
         _ => return None,
     };
-    Some(format!(
-        "{} {says}",
-        super::carriers::name(id.parse().ok()?)
-    ))
+    Some(format!("Carrier {id} {says}"))
 }
 
 /// Refusals of the wall rules in the player's words, or None for a rule

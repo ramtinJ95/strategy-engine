@@ -214,6 +214,7 @@ impl Traffic {
             off: _,
             recall: _,
             walk: _,
+            person: _,
         } in agents
         {
             lane.feed(&mut residents);
@@ -309,19 +310,25 @@ impl Traffic {
 
         let mut deliveries = Section::new("custody");
         custody.feed(&mut deliveries);
-        Fingerprint::new(
-            *tick,
-            plan,
-            [
-                initializer,
-                clock,
-                residents,
-                admission,
-                stock,
-                production,
-                jobs,
-                deliveries,
-            ],
-        )
+        // Only where the walkers are somebody.
+        let staffed = agents.iter().any(|a| a.person.is_some());
+        let people = staffed.then(|| {
+            let mut people = Section::new("people");
+            for agent in agents {
+                agent.person.feed(&mut people);
+            }
+            people
+        });
+        let sections = [
+            initializer,
+            clock,
+            residents,
+            admission,
+            stock,
+            production,
+            jobs,
+            deliveries,
+        ];
+        Fingerprint::new(*tick, plan, sections.into_iter().chain(people))
     }
 }

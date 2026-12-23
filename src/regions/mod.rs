@@ -22,6 +22,7 @@ thread_local! {
 use crate::{
     Camera, Capture, PlacedSite, Recipe, Site, Trial,
     dressing::Clearance,
+    people::{At, Listed, People, Person, PersonId},
     render::{Frame, Page, Renderer, Scene, StaticUpload},
     terrain::Lattice,
     traffic,
@@ -605,13 +606,13 @@ pub enum Action {
     /// Take a carrier off the job at any point of a trip, or put them back
     /// to work. They bring a load they carry back to where it came from.
     Duty {
-        resident: usize,
+        resident: PersonId,
         on: bool,
     },
     /// Send a carrier who is off the job to a place, where they wait beside
     /// the road until they are sent on or put back to work.
     Send {
-        resident: usize,
+        resident: PersonId,
         to: traffic::walk::Place,
     },
     /// Export inventory and remaining jobs when crews are home and machines idle.
@@ -628,9 +629,12 @@ pub enum Action {
         lane: usize,
         action: traffic::Control,
     },
+    /// Everyone who lives or works here, and the totals of the trial if there
+    /// is one. Whoever has no part in it is not walked, and listed at home.
     Census {},
+    /// One person, with their part in the trial.
     Resident {
-        id: usize,
+        id: PersonId,
     },
     LaneDistance {},
     StepCensus {
@@ -770,8 +774,19 @@ pub enum Reply<'a> {
         plan: traffic::SupplyPlan,
     },
     CustodyTrace(traffic::custody::Trace<'a>),
-    Census(traffic::Census),
-    Resident(traffic::Resident<'a>),
+    Census {
+        #[serde(flatten)]
+        trial: Option<traffic::Census>,
+        /// Left out by step_census.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        people: Option<Vec<Listed>>,
+    },
+    Resident {
+        #[serde(flatten)]
+        person: Listed,
+        /// None while they have no part in a trial.
+        job: Option<traffic::Resident<'a>>,
+    },
     LaneDistance(traffic::LaneDistance),
     Applied,
     /// `dry` says why a wheel stands without the race its kit cuts.
@@ -844,8 +859,16 @@ pub enum Reply<'a> {
         removed: Vec<String>,
     },
     Broken(Broken),
-    Duty(traffic::recall::Duty),
-    Send(traffic::walk::Sent),
+    Duty {
+        resident: PersonId,
+        #[serde(flatten)]
+        duty: traffic::recall::Duty,
+    },
+    Send {
+        resident: PersonId,
+        #[serde(flatten)]
+        sent: traffic::walk::Sent,
+    },
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -1037,6 +1060,8 @@ pub(crate) struct Cache {
     baked: Baked,
     navigation_enabled: bool,
     prepared: Option<physical::Prepared>,
+    /// Everyone registered in this valley.
+    people: People,
     /// How `prepared` was played, unless it is a solo walk.
     played: Option<saves::Played>,
     /// Decides what every crew loads. Not part of the delivery itself, so
@@ -1142,7 +1167,7 @@ impl Cache {
         header: storage::Header,
         render: bool,
     ) -> Result<Self, String> {
-        Ok(Self {
+        let mut cache = Self {
             #[cfg(feature = "viewer")]
             overview: render
                 .then(|| store.overview().map_err(|e| e.to_string()))
@@ -1159,6 +1184,7 @@ impl Cache {
                 .map(|h| h.spillway.at),
             navigation_enabled: false,
             prepared: None,
+            people: People::default(),
             played: None,
             slot: Default::default(),
             saves: None,
@@ -1198,7 +1224,75 @@ impl Cache {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
+        };
+        cache.settle_people()?;
+        Ok(cache)
+    }
+
+    /// Bring the register in line with the buildings that stand now.
+    fn settle_people(&mut self) -> Result<(), String> {
+        let Some(nav) = self.worker.navigation.as_deref() else {
+            return Ok(());
+        };
+        let (kit, seed) = (crate::kit::kit()?, self.source.0.seed);
+        let sites = (nav.paths.iter())
+            .map(|(id, door)| (id.as_str(), kit.household(door.role, seed, id)))
+            .collect();
+        self.people.settle(&sites);
+        Ok(())
+    }
+
+    /// Give the delivery about to start its people.
+    fn hire(&mut self, t: &mut traffic::Traffic) {
+        use crate::network::Routing;
+        let nav = self.worker.navigation.as_deref().expect("a live layout");
+        let seats = self.people.hire(&t.crews(), |from, to| {
+            let way = nav.route(from, to).ok()?;
+            Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
+        });
+        t.staff(seats);
+    }
+
+    fn listed(
+        id: &PersonId,
+        person: &Person,
+        seat: Option<(&traffic::Traffic, usize)>,
+    ) -> Result<Listed, String> {
+        let Person { home, work } = person.clone();
+        let at = match seat {
+            Some((t, seat)) => t.whereabouts(seat)?,
+            None => At::Site((home.clone().or(work.clone())).expect("someone who is here")),
+        };
+        Ok(Listed {
+            id: id.clone(),
+            home,
+            work,
+            at,
         })
+    }
+
+    /// The census: everyone who lives or works here, by id.
+    pub(crate) fn listing(&self) -> Result<Vec<Listed>, String> {
+        let seats: BTreeMap<_, _> = (self.walked().into_iter())
+            .flat_map(|t| t.agents.iter().enumerate().map(move |(i, a)| (i, a, t)))
+            .filter_map(|(i, a, t)| Some((a.person.as_ref()?, (t, i))))
+            .collect();
+        (self.people.iter())
+            .map(|(id, person)| Self::listed(id, person, seats.get(id).copied()))
+            .collect()
+    }
+
+    fn walked(&self) -> Option<&traffic::Traffic> {
+        match &self.prepared.as_ref()?.trial {
+            Trial::Traffic(t) => Some(t),
+            Trial::Solo(_) => None,
+        }
+    }
+
+    pub(crate) fn person(&self, id: &PersonId) -> Result<Listed, String> {
+        let person = (self.people.get(id)).ok_or_else(|| format!("nobody here is {id}"))?;
+        let seat = (self.walked()).and_then(|t| Some((t, t.seat(id)?)));
+        Self::listed(id, person, seat)
     }
 
     fn key(&self, p: DVec2) -> Result<Key, String> {
@@ -1435,12 +1529,18 @@ impl Cache {
             physical::Update::Duty(p, duty) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
-                Reply::Duty(duty)
+                let Action::Duty { resident, .. } = action else {
+                    unreachable!("the answer to a duty order")
+                };
+                Reply::Duty { resident, duty }
             }
             physical::Update::Send(p, sent) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
-                Reply::Send(sent)
+                let Action::Send { resident, .. } = action else {
+                    unreachable!("the answer to a send order")
+                };
+                Reply::Send { resident, sent }
             }
             physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::RoadPreview {
@@ -1636,6 +1736,7 @@ impl Cache {
     ) {
         self.worker.navigation = Some(navigation);
         self.prepared = prepared;
+        self.settle_people().expect("the kit this valley opened on");
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
             self.edits.pop().expect("undo of a published layout");
@@ -1652,9 +1753,12 @@ impl Cache {
         }
     }
 
-    fn begin(&mut self, prepared: physical::Prepared, start: Action) -> Reply<'_> {
-        self.played = Some(saves::Played::new(&self.edits, start));
-        if let Trial::Traffic(t) = &prepared.trial {
+    fn begin(&mut self, mut prepared: physical::Prepared, start: Action) -> Reply<'_> {
+        self.played = Some(saves::Played::new(&self.edits, &self.people, start));
+        if let Trial::Traffic(t) = &mut prepared.trial {
+            if t.supply.is_some() {
+                self.hire(t);
+            }
             self.slot.opened(t);
         }
         Reply::trial(&self.prepared.insert(prepared).trial)
@@ -1791,6 +1895,12 @@ impl Cache {
         }
         let mut next = S::over(next);
         saves::retake(&mut next, &self.edits)?;
+        // The same valley on other ground keeps its people.
+        let cache = next.as_mut();
+        if cache.source.0.seed == self.source.0.seed {
+            cache.people = self.people.clone();
+            cache.settle_people()?;
+        }
         // From here saves would go to a temporary package, not the file.
         next.as_mut().scratch = Some(land.0);
         Ok(next)
@@ -1962,7 +2072,10 @@ impl Cache {
                 };
                 self.environment.advance((trial.clock().0 - before) as u32);
                 if let Some(census) = result? {
-                    return Ok(Reply::Census(census));
+                    return Ok(Reply::Census {
+                        trial: Some(census),
+                        people: None,
+                    });
                 }
                 return Ok(Reply::trial(trial));
             }
@@ -1971,8 +2084,26 @@ impl Cache {
                 self.ordered(&Action::Convoy { lane, action });
                 return Ok(Reply::Traffic(self.traffic()?));
             }
-            Action::Census {} => return Ok(Reply::Census(self.traffic()?.census())),
-            Action::Resident { id } => return self.traffic()?.resident(id).map(Reply::Resident),
+            Action::Census {} => {
+                if !self.navigation_enabled {
+                    return Err("census requires --regions --navigation".into());
+                }
+                return Ok(Reply::Census {
+                    people: Some(self.listing()?),
+                    trial: self.traffic().ok().map(|t| t.census()),
+                });
+            }
+            Action::Resident { id } => {
+                if !self.navigation_enabled {
+                    return Err("resident requires --regions --navigation".into());
+                }
+                let person = self.person(&id)?;
+                let job = match self.traffic() {
+                    Ok(t) => t.seat(&id).map(|seat| t.resident(seat)).transpose()?,
+                    Err(_) => None,
+                };
+                return Ok(Reply::Resident { person, job });
+            }
             Action::LaneDistance {} => {
                 let t = self
                     .traffic()

@@ -380,6 +380,9 @@ pub enum Holder {
 pub struct Row<'a> {
     #[serde(flatten)]
     pub event: Event,
+    /// Who has that seat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<&'a crate::people::PersonId>,
     /// Null only for active tickets whose last transition predates the ring.
     pub sequence: Option<u64>,
     pub source: &'a str,
@@ -427,6 +430,7 @@ impl Traffic {
             };
             Row {
                 event,
+                person: self.agents[event.resident].person.as_ref(),
                 sequence,
                 source: &r.demand.from,
                 source_bin: r.source,

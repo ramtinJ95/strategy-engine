@@ -38,7 +38,7 @@
 {"op":"capture"}
 {"op":"control","control":"select"}
 {"op":"key","key":"P"}
-{"op":"wait_for","until":{"state":"hauling_on","agent":0,"road":"road1"},"max_frames":1800}
+{"op":"wait_for","until":{"state":"hauling_on","agent":"plot12.1","road":"road1"},"max_frames":1800}
 {"op":"advance","frames":42}
 {"op":"capture"}
 {"op":"wait_for","until":{"state":"working","id":"plot2"},"max_frames":1800}
