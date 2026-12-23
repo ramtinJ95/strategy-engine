@@ -39,6 +39,8 @@ pub enum Stage {
     Delivered,
     Lost,
     Released,
+    /// Back in the source it came from, with nothing delivered.
+    Returned,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
@@ -199,7 +201,7 @@ impl Custody {
         self.events.push_back(event);
         self.active[event.resident] = (!matches!(
             event.stage,
-            Stage::Delivered | Stage::Lost | Stage::Released
+            Stage::Delivered | Stage::Lost | Stage::Released | Stage::Returned
         ))
         .then_some(event);
     }
@@ -224,6 +226,17 @@ impl Custody {
             resident,
             ticket,
             stage: Stage::Released,
+        });
+    }
+
+    /// The source has the load again that this resident had left with.
+    pub(super) fn give_back(&mut self, tick: u64, resident: usize) {
+        let load = self.active[resident].expect("a load");
+        self.reusable.push(load.ticket);
+        self.record(Event {
+            tick,
+            stage: Stage::Returned,
+            ..load
         });
     }
 
@@ -410,6 +423,7 @@ impl Traffic {
                 Stage::AtDestination => (Resident, Destination),
                 Stage::Delivered => (Destination, Destination),
                 Stage::Lost => (Resident, Lost),
+                Stage::Returned => (Resident, Source),
             };
             Row {
                 event,
@@ -462,7 +476,8 @@ impl Traffic {
 }
 
 record!(Ticket: request, unit, attempt);
-tags!(Stage { Reserved = 0, Carried = 1, AtDestination = 2, Delivered = 3, Lost = 4, Released = 5 });
+tags!(Stage { Reserved = 0, Carried = 1, AtDestination = 2, Delivered = 3, Lost = 4, Released = 5,
+    Returned = 6 });
 record!(Event: tick, resident, ticket, stage);
 
 impl Canonical for Custody {

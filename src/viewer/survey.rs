@@ -262,6 +262,10 @@ impl Stage for Survey {
     fn follow(&mut self, carrier: Option<usize>) -> Result<(), String> {
         self.follow_carrier(carrier)
     }
+    fn duty(&mut self, carrier: usize, on: bool) -> Result<(), String> {
+        let resident = carrier;
+        self.live.execute(Action::Duty { resident, on })
+    }
     fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
         Survey::apply_script(self, script)
     }

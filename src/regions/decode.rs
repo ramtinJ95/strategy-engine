@@ -277,6 +277,10 @@ enum Operation {
         request: usize,
         units: u32,
     },
+    Duty {
+        resident: usize,
+        on: bool,
+    },
     SupplyPlan {},
     CustodyTrace {
         since: Option<u64>,
@@ -424,6 +428,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::Supply { plan } => Self::Supply { plan },
             Operation::Restock { stock } => Self::Restock { stock },
             Operation::Reorder { request, units } => Self::Reorder { request, units },
+            Operation::Duty { resident, on } => Self::Duty { resident, on },
             Operation::SupplyPlan {} => Self::SupplyPlan {},
             Operation::CustodyTrace { since, limit } => Self::CustodyTrace { since, limit },
             Operation::Probe { query } => Self::Probe { query },

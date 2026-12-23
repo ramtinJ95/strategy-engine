@@ -63,6 +63,7 @@ impl Motion {
             self.distance,
             self.moving().then_some(self.tick),
             point,
+            |next| self.heading_at(next),
         )
     }
 
@@ -73,6 +74,7 @@ impl Motion {
         distance: f64,
         walking_ticks: Option<u64>,
         point: impl Fn(f64) -> (DVec3, usize),
+        heading: impl Fn(usize) -> DVec3,
     ) -> Pose {
         let scale = (self.size.x / 0.6).min(1.);
         let step = STEP * scale;
@@ -100,7 +102,7 @@ impl Motion {
             } else {
                 point(d.max(0.))
             };
-            let h = self.heading_at(next);
+            let h = heading(next);
             p += DVec3::new(-h.z, 0., h.x) * (side * 0.16 * self.size.x);
             ground.seat(self, next, &mut p, (BOOT_HALF + 0.005) * scale);
             let planted = stance || swing == 0.;

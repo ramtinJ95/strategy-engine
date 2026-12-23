@@ -1025,8 +1025,8 @@ fn wetting(p: vec3f, n: vec3f, normal: vec3f, material: u32, footprint: f32) -> 
         || material == ROCK || material == SCREE;
     let sheds = material == FOLIAGE || material == PLAIN;
     w.dark = 1. - damp * select(select(0.3, 0.14, sheds), 0.46, bare);
-    w.gloss = damp * select(select(0.05, 0.02, sheds || material == GRASS), 0.09, bare);
-    w.power = 14.;
+    w.gloss = damp * select(select(0.04, 0.005, sheds || material == GRASS), 0.05, bare);
+    w.power = 30.;
     if n.y > 0.99 && (material == DIRT || material == STONE || material == GRASS) {
         // Puddles stand where flat ground is no higher than what is round
         // it. The ruts and hoofprints finer than the terrain's own relief
