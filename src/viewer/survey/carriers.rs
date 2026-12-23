@@ -295,6 +295,8 @@ impl Survey {
     /// What a carrier's card says, a label and its text on each row.
     fn carrier_facts(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let mut facts = self.errand(id)?;
+        let seen = self.untold(self.person(id)?);
+        facts.extend(seen.map(|seen| ("Has seen", seen)));
         let person = self.live.cache.person(self.person(id)?).ok()?;
         let site = |id: Option<String>| id.map(|id| self.site_name(&id));
         facts.push(("Home", site(person.home).unwrap_or("No house".into())));

@@ -1113,6 +1113,12 @@ impl Environment {
         self.minute = ((u64::from(self.minute) + passed) % 1440) as u16;
     }
 
+    /// Civil seconds that a second of play lasts, or would if the clock ran.
+    pub(crate) fn rate(self) -> u64 {
+        let whole = 1440 / Self::DAY_LENGTH;
+        self.progression.map_or(whole, |p| p.rate.get()).into()
+    }
+
     pub(crate) fn progresses(self) -> bool {
         self.progression.is_some_and(|p| !p.stopped)
     }

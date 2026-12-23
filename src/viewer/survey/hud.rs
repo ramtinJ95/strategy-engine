@@ -626,10 +626,12 @@ impl Survey {
                         ) {
                             // None is nothing at all, what someone sees included.
                             let clear = id.is_none();
-                            let on = self.heatmap() == id && !(clear && self.sighted().is_some());
+                            let other = self.sighted().is_some() || self.reports.shown;
+                            let on = self.heatmap() == id && !(clear && other);
                             if ui.selectable_label(on, name).clicked() {
                                 if clear {
                                     self.control(controls::Control::Sight { viewer: None });
+                                    self.control(controls::Control::Reports { shown: false });
                                 }
                                 self.control(controls::Control::Heatmap {
                                     field: id.map(str::to_owned),
@@ -637,7 +639,8 @@ impl Survey {
                                 self.hud.drawer = None;
                             }
                         }
-                        if let Some(control) = self.sight_row(ui) {
+                        let sight = self.sight_row(ui);
+                        if let Some(control) = sight.or(self.reports_row(ui)) {
                             self.control(control);
                             self.hud.drawer = None;
                         }

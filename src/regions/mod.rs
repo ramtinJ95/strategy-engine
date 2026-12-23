@@ -8,6 +8,7 @@ mod rules;
 mod saves;
 pub(crate) mod sight;
 pub use sight::Viewer;
+pub(crate) mod sightings;
 mod storage;
 #[cfg(feature = "viewer")]
 pub(crate) use storage::Overview;
@@ -645,6 +646,14 @@ pub enum Action {
         lane: usize,
         action: traffic::Control,
     },
+    /// The last known place of everyone the valley was told of, newest
+    /// first, and of `at` whether that ground was told of and how long ago.
+    /// With a person, what they have seen and not told yet.
+    /// Requires --navigation.
+    Sightings {
+        person: Option<PersonId>,
+        at: Option<[f64; 2]>,
+    },
     /// Everyone who lives or works here, and the totals of the trial if there
     /// is one. Whoever has no part in it is not walked, and listed at home.
     Census {},
@@ -804,6 +813,7 @@ pub enum Reply<'a> {
         /// None while they have no part in a trial.
         job: Option<traffic::Resident<'a>>,
     },
+    Sightings(crate::sightings::Told),
     LaneDistance(traffic::LaneDistance),
     Applied,
     /// `dry` says why a wheel stands without the race its kit cuts.
@@ -1093,6 +1103,8 @@ pub(crate) struct Cache {
     pub(crate) saves: Option<std::path::PathBuf>,
     /// Session lighting. The package stays read only; reopening starts at noon.
     pub(crate) environment: crate::Environment,
+    /// The valley's own time, what its people saw and what it was told.
+    sightings: sightings::Sightings,
     #[cfg(feature = "viewer")]
     overview: storage::Overview,
     #[cfg(feature = "viewer")]
@@ -1213,6 +1225,7 @@ impl Cache {
             giver: None,
             saves: None,
             environment: crate::Environment::default(),
+            sightings: Default::default(),
             window: Window {
                 residents: BTreeMap::new(),
                 fixed: Vec::new(),
@@ -1308,6 +1321,10 @@ impl Cache {
         (self.people.iter())
             .map(|(id, person)| Self::listed(id, person, seats.get(id).copied()))
             .collect()
+    }
+
+    pub(crate) fn trial(&self) -> Option<&Trial> {
+        self.prepared.as_ref().map(|p| &p.trial)
     }
 
     fn walked(&self) -> Option<&traffic::Traffic> {
@@ -1546,6 +1563,17 @@ impl Cache {
     ) -> Result<std::sync::mpsc::Receiver<worker::LiveResult>, String> {
         if !self.navigation_enabled {
             return Err("live edits require --regions --navigation".into());
+        }
+        let looks = matches!(
+            action,
+            Action::PreviewSite { .. }
+                | Action::PreviewRoad { .. }
+                | Action::PreviewRoadWidth { .. }
+                | Action::PreviewWall { .. }
+                | Action::PreviewSend { .. }
+        );
+        if !looks {
+            self.await_look()?;
         }
         let requested = action.clone();
         let pending = match action {
@@ -1806,6 +1834,7 @@ impl Cache {
             self.edits.push((action, moved));
         }
         self.worker.navigation = Some(navigation);
+        self.strike();
     }
 
     /// Note a command the delivery took, on the tick it took it.
@@ -1825,7 +1854,9 @@ impl Cache {
         if let Trial::Traffic(t) = &prepared.trial {
             self.slot.opened(t);
         }
-        Reply::trial(&self.prepared.insert(prepared).trial)
+        self.prepared = Some(prepared);
+        self.gather(true);
+        Reply::trial(&self.prepared.as_ref().expect("just begun").trial)
     }
 
     /// Load by another rule from the next tick on, or from the start of the
@@ -1953,6 +1984,8 @@ impl Cache {
             next.focus(at, pins, Area::around(at, [DVec2::ZERO; 2]), None)?;
         }
         next.environment = self.environment;
+        // Its time goes on. What was seen was seen on other land.
+        next.sightings = self.sightings.elsewhere();
         next.saves.clone_from(&self.saves);
         next.slot = self.slot.again()?;
         // What the package file saved, then what this session did.
@@ -2047,7 +2080,9 @@ impl Cache {
                     .worker
                     .prepare(self.revision, physical::Request::Solo(request))?;
                 self.played = None;
-                return Ok(Reply::trial(&self.prepared.insert(prepared).trial));
+                self.prepared = Some(prepared);
+                self.gather(false);
+                return Ok(Reply::trial(self.trial().expect("just begun")));
             }
             Action::PlaceSite { .. }
             | Action::PreviewSite { .. }
@@ -2153,30 +2188,18 @@ impl Cache {
             Action::Step { ticks } | Action::StepCensus { ticks } => {
                 crate::check_step_ticks(ticks)?;
                 let compact = matches!(action, Action::StepCensus { .. });
-                let Some(trial) = self.prepared.as_mut().map(|p| &mut p.trial) else {
-                    if compact {
-                        return Err("start a traffic trial first".into());
-                    }
-                    self.environment.advance(ticks);
-                    return Ok(Reply::Applied);
-                };
-                let before = trial.tick();
-                let result = match trial {
-                    Trial::Traffic(_) => self.play(ticks),
-                    _ => {
-                        (trial.advance(ticks, compact, &mut traffic::Dispatcher::Native)).map(drop)
-                    }
-                };
-                let trial = &self.prepared.as_ref().expect("the trial played").trial;
-                let passed = trial.passed(before, ticks, result.is_err());
-                self.environment.advance(passed);
-                result?;
-                return Ok(match trial {
-                    Trial::Traffic(t) if compact => Reply::Census {
+                let traffic = matches!(self.trial(), Some(Trial::Traffic(_)));
+                if compact && !traffic {
+                    return Err("start a traffic trial first".into());
+                }
+                self.pass(ticks)?;
+                return Ok(match self.trial() {
+                    None => Reply::Applied,
+                    Some(Trial::Traffic(t)) if compact => Reply::Census {
                         trial: Some(t.census()),
                         people: None,
                     },
-                    trial => Reply::trial(trial),
+                    Some(trial) => Reply::trial(trial),
                 });
             }
             Action::Convoy { lane, action } => {
@@ -2203,6 +2226,12 @@ impl Cache {
                     Err(_) => None,
                 };
                 return Ok(Reply::Resident { person, job });
+            }
+            Action::Sightings { person, at } => {
+                if !self.navigation_enabled {
+                    return Err("sightings requires --regions --navigation".into());
+                }
+                return self.told(person.as_ref(), at).map(Reply::Sightings);
             }
             Action::LaneDistance {} => {
                 let t = self
@@ -2249,6 +2278,7 @@ impl Cache {
                 }
                 self.prepared = None;
                 self.played = None;
+                self.gather(false);
                 return Ok(Reply::Applied);
             }
             Action::Probe { query } => {
@@ -2309,12 +2339,14 @@ impl Cache {
                     .as_ref()
                     .filter(|p| p.trial.busy())
                     .map(|p| p.owners.clone());
+                self.await_look()?;
                 let (revision, touched) = self.worker.save(changes, active)?;
                 // Any layout edit ends a resident trial. Here the worker refuses
                 // saves that overlap pages read by an active trial; disjoint saves
                 // let it continue. Only a successful save clears a finished trial.
                 if self.prepared.take_if(|p| !p.trial.busy()).is_some() {
                     self.played = None;
+                    self.gather(false);
                 }
                 self.revision = revision;
                 self.edits.push((edit, Moved::default()));
