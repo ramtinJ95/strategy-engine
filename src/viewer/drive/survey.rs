@@ -1552,7 +1552,7 @@ fn live_mill_waits_for_its_miller_and_goes_on_with_them() {
                 assert!(mill.finished == 0 && mill.batch.is_some() && mill.due().is_none());
                 let who = miller.as_ref().unwrap();
                 assert!(
-                    says(&format!("\\nWaits for {who} · Cannot move yet"))
+                    says(&format!("\nWaits for {who} · Cannot move yet"))
                         && says(&format!("Work here waits for {who}"))
                         && says(&format!("· waits for {who}"))
                 );
