@@ -178,9 +178,15 @@ pub(crate) struct Gait {
 
 impl Gait {
     fn check(&self) -> Result<(), String> {
-        (self.slope >= 0. && self.steps >= 1. && self.open.is_none_or(|price| price >= 1.))
+        // On anything steeper the ground meets a corner of the body, however
+        // the slope lies.
+        let rise = self.slope * crate::traffic::WIDTH * std::f64::consts::FRAC_1_SQRT_2;
+        if !(0. ..crate::geometry::BODY_CLEARANCE).contains(&rise) {
+            return Err("nobody can stand on ground that steep".into());
+        }
+        (self.steps >= 1. && self.open.is_none_or(|price| price > 0.))
             .then_some(())
-            .ok_or_else(|| "no ground is cheaper than a road, and no slope below level".into())
+            .ok_or_else(|| "no stretch of ground is free".into())
     }
 }
 
