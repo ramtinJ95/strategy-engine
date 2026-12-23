@@ -11,7 +11,7 @@ The valley can already be read, shaped, lit, rained on, breached, saved and give
 | **A1. People with day jobs** | **0 of 4 done** | Persons with a home and a workplace, whose absence stops work and whose needs use up goods |
 | **A2. Work that changes the valley** | **0 of 2 done** | Roles and goods as data; building and repair that take goods and labour |
 | **A3. Bodies off the road** | **0 of 4 done** | Any kind of actor on open ground, able to harm actors and parts, ordered as a group |
-| **A4. Knowing** | **0 of 2 done** | Sight through the real world, and sightings that carry the tick they were seen and the tick they were reported |
+| **A4. Knowing** | **1 of 2 done** | Sight through the real world, and sightings that carry the tick they were seen and the tick they were reported |
 | **A5. Rules in Luau, and saves that survive them** | **1 of 4 done** | Events, queries and commands for scripts; saves that load after a rule changes |
 | **Finish. After the first siege day** | **Deferred** | Painted atlases, HDR, falls and foam, a gorge, planting tools, rain sound |
 | **B. Scale, caves & shipping hardening** | **Deferred** | Generated caves, 16k-inhabitant scale gates, crash-safe regrowth/migration saves, hardware VRAM certification |
@@ -38,7 +38,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 - [ ] **Interrupt & reassign a working carrier:** Support reassigning an active carrier before pickup, in transit, and after hand-off (releasing reservations, tracking dropped/held cargo, and keeping the resident's identity across jobs).
   - *Partly.* Default valley: any carrier can be taken off the job before pickup, in transit or after hand-off, and put back to work. What was set aside is free again, a load in hand goes back to its source for the next free carrier, or is delivered first where there is no room to turn. Off the job they go where they are sent and are still themselves. Missing: giving them another job.
 - [ ] **Staffed work:** A process runs only while the workers its role names are at the site. Taking a worker away stops the output and shows why.
-  - *Not started.* Default valley: the mill and the bakery produce with nobody inside.
+  - *Partly.* Default valley: the miller and the baker walk to work from home, and their batch runs only while they are there. Off the job, it waits, the building's card and pin say for whom, and the custody list traces a missing loaf to the empty mill. Put back, the same person goes on with the same batch. Missing: the role that names the workers (A2); the count is in the supply plan.
 - [ ] **Needs and consumption:** Any site can use up goods on a schedule set by data or by script. Record an unmet need with its tick, site and good, so that a missing meal traces back to the delivery that failed.
   - *Partly.* Default valley: a house keeps bread and eats it on a schedule that its card, `--drive` or a script can set. Pips over the roof show what it has, and a gold ring that it went short. The custody list names the tick, the site, the good, the order that should have brought it and what that waited for. A script hears it and can reorder. Missing: needs of a person, and an order for a house that no request serves.
 
@@ -77,8 +77,8 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 ### A4. Knowing
 
 **To build:**
-- [ ] **Sight:** Answer what an actor or a tower sees through terrain, parts, crowns, night and weather, and show the answer as an overlay. A breach changes the answer. A roof that the camera lifts does not.
-  - *Not started.* The engine culls what it draws but has no sight query.
+- [x] **Sight:** Answer what an actor or a tower sees through terrain, parts, crowns, night and weather, and show the answer as an overlay. A breach changes the answer. A roof that the camera lifts does not.
+  - *Done (#408).* Default valley: an overlay and a typed question say what a carrier or a tower sees through terrain, standing parts, rubble, decks and leaves, by day, by lamplight, in mist and rain. In `tests/traces/live-sight.jsonl` the view opens past the gate, through a broken palisade panel until undo, and stays the same with a roof lifted and after a load. A script cannot ask yet (A5).
 - [ ] **Dated sightings:** A sighting is a record with the tick it was seen and the tick it was reported. The actor who made it carries it and delivers it on arrival. The map shows the last known place and the age, and tells unseen ground from safe ground.
   - *Not started.*
 

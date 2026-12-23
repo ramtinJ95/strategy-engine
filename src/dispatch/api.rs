@@ -18,11 +18,12 @@ pub(super) const VERSION: u32 = 1;
 
 /// What the host functions cost in Luau instructions, out of the budget of a
 /// tick. Placeholders. One looks through a delivery or the register, and one
-/// also searches the land for a way, which takes about as long as a frame can
-/// draw ten times. An answer costs one more for each value in it.
+/// also searches the land for a way. The clock stands for that, and longest
+/// where there is no way, so only five fit in a tick. An answer costs one more
+/// for each value in it.
 mod price {
     pub const LOOK: u64 = 64;
-    pub const WAY: u64 = 3_072;
+    pub const WAY: u64 = 6_144;
 }
 
 /// A function that a module may declare.
@@ -92,6 +93,8 @@ struct Person {
     id: String,
     home: Option<String>,
     work: Option<String>,
+    /// The good they make there, unless they carry.
+    makes: Option<String>,
 }
 
 /// Where someone is and what they are about.
@@ -142,7 +145,8 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 let person = Person {
                     id: id.to_string(),
                     home: p.home.clone(),
-                    work: p.work.clone(),
+                    work: p.work.as_ref().map(|job| job.site.clone()),
+                    makes: p.work.as_ref().and_then(|job| job.makes.clone()),
                 };
                 answer(person.facts())
             });
@@ -434,6 +438,7 @@ facts!(Person {
     id: String,
     home: Option<String>,
     work: Option<String>,
+    makes: Option<String>,
 });
 facts!(Whereabouts {
     site: Option<String>,

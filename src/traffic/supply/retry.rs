@@ -90,7 +90,7 @@ fn compare_after_retry(control: &mut Session, replay: &mut Session, early_stock:
             (
                 station.finished,
                 b.pending_output,
-                station.due,
+                station.due(),
                 b.stock[0].units
             ),
             expected

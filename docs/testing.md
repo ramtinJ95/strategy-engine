@@ -950,6 +950,52 @@ in `household`. In a `--regions --navigation` session, ask `census`, or
 `{"op":"resident","id":"plot12.1"}` for one person; `duty` and `send` take the
 same id.
 
+### See what a person or a tower sees
+
+Pick a carrier or a tower of a wall and press **Show what they see**, or use
+their row under **Overlays**. The ground they see stays as it is, inside a
+yellow line. Hidden ground lies in deep shade, ground that is only too dark is
+blue, and everything too far away has a thinner shade past a grey line. What
+hides the most has an orange outline. The view follows a walker, a break and its undo, the hour, mist, rain
+and lamps. The camera and lifted roofs change nothing.
+
+As a control: `{"op":"control","control":"sight","viewer":{"person":"plot12.1"}}`,
+or `{"tower":"watch"}`, or null to take it off. The reply's `sight` holds the
+square metres seen, hidden and too dark, who is in reach and whether they are
+seen, and what hides most. `took_ms` is the time to read the ground and to look.
+To ask without the overlay, send
+`{"op":"sight","viewer":{"tower":"watch"},"at":[128,-31]}`: `sees` in the reply
+says how a person standing there looks, and the part that hides them. Give
+`height` for a point instead of a person, or leave out `at` for the whole view.
+A point off the map is refused; regions the camera has not drawn are read first.
+
+The trace asks from the street and past the gate, at night, in rain, with the
+store's roof lifted, from the tower, and through a broken palisade panel until
+undo and a load. Then it shows the whole valley and takes the viewing tower down.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-sight.jsonl > target/sight.jsonl
+jq -c 'select(.editor_error)' target/sight.jsonl
+jq -c 'select(.sees) | .sees.point' target/sight.jsonl
+jq -c 'select(.png_base64) | .sight | select(.) | [.name, .seen_m2, .hidden_m2, .dark_m2]' target/sight.jsonl
+```
+
+### Take the miller off work in the streamed valley
+
+Open the default viewer. A process of the supply plan states its `workers`; the
+bread plan asks for one at the mill and one at the bakery. They set out from
+home when the delivery starts, and are drawn beside the door while they work
+inside. Select the mill, choose its worker under **Works here** and **Take off
+the job**. The batch stops where it is, the mill's card and pin say whom it
+waits for, and no more flour comes. **Back to work** brings the same person
+back, and the batch goes on from there. A process with no `workers` runs by
+itself.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-staffed.jsonl > target/staffed.jsonl
+jq -c '[.traffic.tick, .household.waits_for, .editor_error]' target/staffed.jsonl | uniq
+```
+
 ### Draw a wall and fit a gate in the streamed valley
 
 Open **Live valley** without a file. The street's houses leave no room for a
@@ -1599,8 +1645,8 @@ return {
   between ticks. Don't loop over a table keyed by tables or functions: its
   order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
-  64 of them for a question or an order that looks something up, and 3,072 for
-  one that searches the land (`way`, `duty`, `send`), so ten searches fit in a
+  64 of them for a question or an order that looks something up, and 6,144 for
+  one that searches the land (`way`, `duty`, `send`), so five searches fit in a
   tick. Each value in an answer costs one more. A 1 MiB heap and 16 KiB of text.
 - **Events:** `arrival` is a load that came in, `unmet_need` a good that a site
   was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
@@ -1608,7 +1654,8 @@ return {
   states `every`, at least 60 ticks, and hears of each tick that divides by it,
   with the minute of the day. Ticks are the delivery's own and start at 0 with
   each; without a delivery nothing is heard.
-- **Questions:** `stock`; `people`, everyone by id with home and work; `person`,
+- **Questions:** `stock`; `people`, everyone by id with home, work and what
+  they make there; `person`,
   where someone is and what they are doing; `way`, how many metres someone (or
   anyone from the door of a building) would walk to a building or a point, or
   why they cannot, by the search that draws the player's preview.

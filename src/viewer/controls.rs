@@ -83,6 +83,11 @@ pub enum Control {
     /// Lay one land field on the ground as a colour ramp, or none with
     /// null. Presentation only, so it is allowed while an edit is held.
     Heatmap { field: Option<String> },
+    /// Lay on the ground what a person or a tower's lookout sees, and keep
+    /// it on them, or take it off with null. Presentation only.
+    Sight {
+        viewer: Option<crate::regions::Viewer>,
+    },
     /// Lay a wall line under the next free wall id: end, tower centre, end,
     /// with cardinal arms of 4–82 m and gates at whole-metre openings.
     LayWall {
@@ -242,6 +247,10 @@ pub(super) trait Stage {
     }
     /// The scene's delivery or walk, when one is loaded.
     fn trial(&self) -> Option<&Trial>;
+    /// What a text calls a person. Without a register it is the id.
+    fn called(&self, id: &PersonId) -> String {
+        id.to_string()
+    }
     /// Whether playing would move the scene's clock on.
     fn advances(&self) -> bool {
         self.trial().is_some()
@@ -281,13 +290,13 @@ pub(super) trait Stage {
         Err("play speed requires the live valley".into())
     }
     fn select_carrier(&mut self, _id: PersonId) -> Result<(), String> {
-        Err("carrier selection requires the live valley".into())
+        Err("picking a person requires the live valley".into())
     }
     fn follow(&mut self, _carrier: Option<PersonId>) -> Result<(), String> {
-        Err("following a carrier requires the live valley".into())
+        Err("following a person requires the live valley".into())
     }
     fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
-        Err("taking a carrier off the job requires the live valley".into())
+        Err("taking someone off the job requires the live valley".into())
     }
     fn set_need(
         &mut self,
@@ -301,7 +310,7 @@ pub(super) trait Stage {
         Err("adding to a request requires the live valley".into())
     }
     fn send(&mut self, _carrier: PersonId, _to: crate::traffic::walk::Place) -> Result<(), String> {
-        Err("taking a carrier off the job requires the live valley".into())
+        Err("taking someone off the job requires the live valley".into())
     }
     fn aim_send(
         &mut self,
@@ -326,6 +335,9 @@ pub(super) trait Stage {
     fn land(&self) -> super::heatmap::Land<'_>;
     fn heatmap(&self) -> Option<&str>;
     fn set_heatmap(&mut self, field: Option<String>);
+    fn set_sight(&mut self, _viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
+        Err("sight requires the live valley".into())
+    }
 }
 
 /// The single handler. A refusal leaves the stage unchanged.
@@ -337,6 +349,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             control,
             Control::Effect { .. }
                 | Control::Heatmap { .. }
+                | Control::Sight { .. }
                 | Control::Drawer { .. }
                 | Control::Interface { .. }
                 | Control::Home {}
@@ -395,6 +408,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             }
             stage.set_heatmap(field);
         }
+        Control::Sight { viewer } => stage.set_sight(viewer)?,
         Control::LayWall {
             points,
             openings,
@@ -573,7 +587,8 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
             rows.push(("Stock", stock.join(" · ")));
         }
         for job in board.production.iter().filter(|j| j.process.site == id) {
-            rows.push(("Makes", super::playback::station_state(job, board)));
+            let state = super::playback::station_state(job, board, t, |id| stage.called(id));
+            rows.push(("Makes", state));
         }
     }
     egui::Grid::new("inspector")

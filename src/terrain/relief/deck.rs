@@ -4,7 +4,10 @@
 //! `assets/crossings.json` holds every number the design and its refusals
 //! use; the code knows no kit by name.
 use super::Field;
-use crate::{Road, geometry::Paint};
+use crate::{
+    Road,
+    geometry::{Paint, Shape},
+};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -698,6 +701,63 @@ impl Deck {
             let starts = std::iter::once(0.).chain(open.iter().map(|o| o[1]));
             starts.zip(ends).map(|(lo, hi)| [lo, hi]).collect()
         })
+    }
+
+    /// What of the deck stands in the way of sight: the slab people walk on,
+    /// and for a masonry one its fill down to the arches and its parapets.
+    /// The rails and posts of a timber deck are too thin to hide anyone.
+    pub(crate) fn solids(&self, field: &Field, legs: &[([DVec2; 2], f64)]) -> Vec<Shape> {
+        /// Of the steps a flight lays on its bank.
+        const TREAD: f64 = 0.3;
+        const SLICE: f64 = 0.5;
+        let length = self.len();
+        let flat = (self.b - self.a) / length;
+        let side = flat.perp();
+        let mut solids = Vec::new();
+        // One slice of stone or timber: stations, sides, levels at its ends.
+        let mut slice = |[s0, s1]: [f64; 2], [l0, l1]: [f64; 2], low: f64, rise: f64| {
+            let high = self.top((s0 + s1) * 0.5) + rise;
+            let p = self.a + flat * ((s0 + s1) * 0.5) + side * ((l0 + l1) * 0.5);
+            let ground = |v: DVec2| DVec3::new(v.x, 0., v.y).as_vec3();
+            solids.push(Shape::Block {
+                center: DVec3::new(p.x, (low + high) * 0.5, p.y).as_vec3(),
+                axes: [
+                    ground(flat * ((s1 - s0) * 0.5)),
+                    glam::Vec3::Y * ((high - low) * 0.5) as f32,
+                    ground(side * ((l1 - l0) * 0.5)),
+                ],
+            });
+        };
+        let n = (length / SLICE).ceil().max(1.) as usize;
+        let at = |k: usize| length * k as f64 / n as f64;
+        for k in 0..n {
+            let (run, mid) = ([at(k), at(k + 1)], (at(k) + at(k + 1)) * 0.5);
+            let low = match &self.kit().form {
+                Form::Span(span) => self.top(mid) - span.deck_thickness,
+                Form::Steps(_) => self.top(mid) - TREAD,
+                Form::Arch(_) => {
+                    let over = self.arches.iter().find_map(|a| a.over(mid, 0.));
+                    over.unwrap_or_else(|| field.height(self.a + flat * mid) - TREAD)
+                }
+            };
+            slice(run, [-self.half, self.half], low, 0.);
+        }
+        if let Form::Arch(arch) = &self.kit().form {
+            let runs = self.guarded(field, legs, arch.wall.kit().pier[0] * 0.5);
+            let kerbs = [-self.half, self.half - self.kerb()];
+            for (l, runs) in kerbs.into_iter().zip(runs) {
+                for [lo, hi] in runs {
+                    let n = ((hi - lo) / SLICE).ceil().max(1.) as usize;
+                    let at = |k: usize| lo + (hi - lo) * k as f64 / n as f64;
+                    for k in 0..n {
+                        let run = [at(k), at(k + 1)];
+                        let foot = self.top((run[0] + run[1]) * 0.5);
+                        slice(run, [l, l + self.kerb()], foot, arch.parapet);
+                    }
+                }
+            }
+        }
+        solids
     }
 
     /// A flight of steps, not a span over water.

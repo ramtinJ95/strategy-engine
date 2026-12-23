@@ -36,9 +36,9 @@ pub(crate) struct Valley<'a> {
 pub(crate) enum Doing {
     /// They have no part in the delivery.
     Home,
-    /// Indoors with nothing to carry.
+    /// Indoors with nothing to carry or make.
     Idle,
-    /// Out with the crew, without a load.
+    /// Out with the crew without a load, or making something.
     Working,
     Carrying,
     /// Out alone, or about to be.
@@ -116,7 +116,8 @@ impl<'a> Valley<'a> {
                 match self.traffic.seat(&id) {
                     Some(seat) => (self.leaves(seat)?, self.traffic.claims(seat)),
                     None => {
-                        let site = person.home.as_ref().or(person.work.as_ref());
+                        let work = person.work.as_ref().map(|job| &job.site);
+                        let site = person.home.as_ref().or(work);
                         let site = site.expect("someone who is here").clone();
                         (End::Door(site), self.everyone())
                     }
@@ -228,6 +229,7 @@ pub(super) fn hear(
         prepared: Prepared {
             trial: Trial::Traffic(valley.traffic),
             owners: land.owners.into(),
+            hired: None,
         },
         slot,
         orders,

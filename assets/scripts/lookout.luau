@@ -25,8 +25,9 @@ return {
 			end
 			local x, z = now.x - FAR_BANK.x, now.z - FAR_BANK.z
 			local far = x * x + z * z
+			local carries = one.work ~= nil and one.makes == nil
 			local free = now.doing == "idle" or now.doing == "working"
-			if free and (nearest == nil or far < least) then
+			if carries and free and (nearest == nil or far < least) then
 				nearest, least = one.id, far
 			end
 		end

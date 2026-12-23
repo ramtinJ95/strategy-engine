@@ -209,6 +209,18 @@ impl Tree {
     }
 }
 
+impl Tree {
+    /// Each layer of the crown as one closed body, and its finish.
+    pub(super) fn crown_layers(&self) -> impl Iterator<Item = (Vec<Shape>, u8)> {
+        let faces = if self.fir() { 2 * SPOKES } else { 4 * SPOKES };
+        let mut leaves = self.foliage().peekable();
+        std::iter::from_fn(move || {
+            let code = leaves.peek()?.1[3];
+            Some((leaves.by_ref().take(faces).map(|(s, _)| s).collect(), code))
+        })
+    }
+}
+
 impl Model {
     pub(super) fn nature(&mut self, site: &Site, prop: Prop, crown_rise: f32, elevation: f32) {
         let c = ground(site.center, 0.);

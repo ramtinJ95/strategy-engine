@@ -503,7 +503,7 @@ fn opposing_crews_credit_only_at_the_far_door() {
             assert_eq!(stock.stock[3].units, u32::from(tick >= 1081));
             assert_eq!(stock.stock[4].units, u32::from(tick >= 561));
             assert_eq!(
-                stock.production[0].due,
+                stock.production[0].due(),
                 (541..561).contains(&tick).then_some(561)
             );
         }
@@ -759,7 +759,10 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
     assert_eq!(
         s.cache
             .worker
-            .prepare(0, Request::Supply(plan, Default::default()))
+            .prepare(
+                0,
+                Request::Supply(plan, Default::default(), Default::default(), 0)
+            )
             .unwrap_err(),
         "stale physical read"
     );
@@ -2310,14 +2313,26 @@ fn everyone_sent_at_once_gets_there_about_as_fast_as_alone() {
     }
 }
 
-/// The bread delivery of the default valley, with these off the job.
-fn bread_without(s: &mut Stream, off: impl IntoIterator<Item = usize>) {
+/// The bread delivery of the default valley, with this many people at each
+/// process.
+fn bread(workers: u16) -> Action {
     let bread = include_str!("../../../../../scenes/production.jsonl");
     let bread = (bread.lines().last().unwrap())
         .replace("\"store\"", "\"plot1\"")
         .replace("\"mill\"", "\"plot2\"")
         .replace("\"bakery\"", "\"plot3\"");
-    s.execute(serde_json::from_str(&bread).unwrap()).unwrap();
+    let mut bread = serde_json::from_str(&bread).unwrap();
+    if let Action::Supply { plan } = &mut bread {
+        for job in &mut plan.production {
+            job.workers = workers;
+        }
+    }
+    bread
+}
+
+/// That delivery with processes that run by themselves and these off the job.
+fn bread_without(s: &mut Stream, off: impl IntoIterator<Item = usize>) {
+    s.execute(bread(0)).unwrap();
     for seat in off {
         let (resident, on) = (who(s, seat), false);
         s.execute(Action::Duty { resident, on }).unwrap();
@@ -2892,4 +2907,131 @@ fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
     run(&mut s, json!({"op":"undo_layout"}));
     run(&mut s, json!({"op":"undo_layout"}));
     assert_eq!(s.cache.people, first);
+}
+
+#[test]
+fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
+    use crate::{people::At, traffic::Batch};
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let mill = |s: &mut Stream| {
+        let job = &s
+            .cache
+            .traffic()
+            .unwrap()
+            .supply
+            .as_ref()
+            .unwrap()
+            .production[0];
+        (job.finished, job.batch)
+    };
+    s.execute(bread(1)).unwrap();
+    // Three crews of two carry; the next seat is of the first process.
+    let seat = 6;
+    let id = who(&mut s, seat);
+    let person = s.cache.person(&id).unwrap();
+    assert_eq!(person.work.as_deref(), Some("plot2"));
+    assert_ne!(person.home, person.work);
+    let duty = |on| json!({"op":"duty","resident":id,"on":on});
+    // The baker of the same house waits for them to clear its door. Called
+    // off and back in there, they still have the way to work before them.
+    let baker = who(&mut s, seat + 1);
+    let indoors = s.cache.person(&baker).unwrap();
+    assert_eq!(indoors.at, At::Site(indoors.home.clone().unwrap()));
+    for on in [false, true] {
+        run(&mut s, json!({"op":"duty","resident":baker,"on":on}));
+        assert_eq!(s.cache.person(&baker).unwrap().at, indoors.at);
+    }
+    // Taken off half way they stay out there, in sight.
+    step_until(&mut s, |t| t.agents[seat].at().is_some());
+    run(&mut s, json!({"op":"step","ticks":120}));
+    run(&mut s, duty(false));
+    step_until(&mut s, |t| stands(t, seat));
+    let at = s.cache.person(&id).unwrap().at;
+    assert!(matches!(at, At::Ground(_)), "{at:?}");
+    run(&mut s, duty(true));
+    step_until(&mut s, |t| {
+        t.supply.as_ref().unwrap().production[0].batch.is_some()
+    });
+    assert!(s.cache.traffic().unwrap().agents[seat].walk.is_none());
+    run(&mut s, duty(false));
+    run(&mut s, json!({"op":"step","ticks":1}));
+    let stopped = mill(&mut s);
+    let (0, Some(Batch::Waits { ticks_left })) = stopped else {
+        panic!("{stopped:?}")
+    };
+    // Bread that lacks meanwhile is traced over the flour to the empty mill.
+    let bakery = (s
+        .cache
+        .traffic()
+        .unwrap()
+        .supply
+        .as_ref()
+        .unwrap()
+        .production[1])
+        .process
+        .site
+        .clone();
+    let mut eats =
+        json!({"op":"set_need","site":bakery,"good":"bread","schedule":{"units":1,"ticks":600}});
+    run(&mut s, eats.clone());
+    run(&mut s, json!({"op":"step","ticks":2000}));
+    assert_eq!(mill(&mut s), stopped);
+    let trace = s.execute(action(json!({"op":"custody_trace"}))).unwrap();
+    let trace = serde_json::to_value(trace).unwrap();
+    let miss = trace["unmet"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&miss["cause"], &miss["cause_site"], &miss["cause_good"]),
+        (&json!("no_worker"), &json!("plot2"), &json!("flour"))
+    );
+    eats["schedule"] = Value::Null;
+    run(&mut s, eats);
+    // They are as far away as the Store when a save and a load come between.
+    run(
+        &mut s,
+        json!({"op":"send","resident":id,"to":{"site":"plot1"}}),
+    );
+    step_until(&mut s, |t| stands(t, seat));
+    run(&mut s, json!({"op":"save_slot","slot":"idle"}));
+    let saved = told(&mut s);
+    run(&mut s, duty(true));
+    run(&mut s, json!({"op":"load_slot","slot":"idle"}));
+    assert_eq!((told(&mut s), mill(&mut s)), (saved, stopped));
+    // On the way back they are not there yet.
+    run(&mut s, duty(true));
+    run(&mut s, json!({"op":"step","ticks":60}));
+    assert_eq!(mill(&mut s), stopped);
+    step_until(&mut s, |t| t.agents[seat].walk.is_none());
+    assert_eq!(who(&mut s, seat), id);
+    let now = s.cache.traffic().unwrap().tick;
+    let (0, Some(Batch::Runs { due })) = mill(&mut s) else {
+        panic!("{:?}", mill(&mut s))
+    };
+    // The walk ended within the last sixty ticks.
+    assert!((ticks_left.saturating_sub(60)..=ticks_left).contains(&(due - now)));
+    run(&mut s, json!({"op":"step","ticks":due - now + 1}));
+    assert_eq!(mill(&mut s).0, 1);
+    // The next delivery finds them at the same job.
+    assert_eq!(s.cache.person(&id).unwrap().makes.as_deref(), Some("flour"));
+    s.execute(bread(1)).unwrap();
+    assert_eq!(who(&mut s, seat), id);
+    // Between deliveries the mill becomes a house: nobody works there until
+    // that is undone, and then the same person does.
+    run(&mut s, json!({"op":"clear_motion"}));
+    let employed = s.cache.people.clone();
+    let hands = |s: &Stream| {
+        let list = s.cache.listing().unwrap();
+        (list.iter().filter(|p| p.work.as_deref() == Some("plot2"))).count()
+    };
+    assert!(hands(&s) > 0);
+    run(
+        &mut s,
+        json!({"op":"refit_site","id":"plot2","role":"house"}),
+    );
+    assert_eq!(hands(&s), 0);
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert_eq!(s.cache.people, employed);
 }

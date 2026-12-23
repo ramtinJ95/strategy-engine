@@ -59,6 +59,10 @@ impl Site {
         self.piece() == Some(Piece::Opening)
     }
 
+    pub(crate) fn tower(&self) -> bool {
+        self.piece() == Some(Piece::Tower)
+    }
+
     pub(crate) fn piece(&self) -> Option<Piece> {
         self.barrier.as_ref().map(|b| b.piece)
     }

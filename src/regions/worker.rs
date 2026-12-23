@@ -4,9 +4,10 @@
 use super::{
     Change, Chunk, Key, Probe, Reading,
     physical::{Owners, Prepared, Request, Simulation, Stats},
+    sight::Watcher,
     storage::{Header, Store},
 };
-use crate::render::RegionMeshes;
+use crate::{render::RegionMeshes, sight::Tile};
 use glam::{DVec2, DVec3};
 use std::{
     collections::BTreeSet,
@@ -42,6 +43,44 @@ enum Job {
         Option<Arc<super::Navigation>>,
         SyncSender<Saved>,
     ),
+    /// What stands in one region, for sight.
+    Tile(
+        Key,
+        Arc<super::Navigation>,
+        i64,
+        SyncSender<Result<Arc<Tile>, String>>,
+    ),
+    Tower(
+        String,
+        i64,
+        SyncSender<Result<Option<(DVec2, DVec2)>, String>>,
+    ),
+}
+
+/// The sight thread's way to the storage owner. It has one request out at a
+/// time, for which the queue keeps a place.
+pub(super) struct Stands(SyncSender<Job>);
+
+impl Stands {
+    fn get<T>(&self, job: impl FnOnce(SyncSender<Result<T, String>>) -> Job) -> Result<T, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.0.send(job(tx)).map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?
+    }
+
+    pub fn tile(
+        &self,
+        key: Key,
+        layout: &Arc<super::Navigation>,
+        revision: i64,
+    ) -> Result<Arc<Tile>, String> {
+        self.get(|tx| Job::Tile(key, layout.clone(), revision, tx))
+    }
+
+    /// Where a wall's tower stands, and its plan. None if it does not.
+    pub fn tower(&self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String> {
+        self.get(|tx| Job::Tower(id.into(), revision, tx))
+    }
 }
 
 pub(super) type Heard = Result<super::physical::Heard, String>;
@@ -57,6 +96,8 @@ pub(super) struct Hearing {
 }
 
 pub(super) struct Worker {
+    /// Dropped before the storage owner it asks.
+    watcher: Option<Watcher>,
     thread: Option<thread::JoinHandle<()>>,
     jobs: SyncSender<Job>,
     ready: Receiver<Loaded>,
@@ -109,7 +150,8 @@ pub(super) fn region_cell(
 impl Worker {
     pub fn spawn(mut store: Store, render: bool, header: Header) -> Result<Self, String> {
         let (start, opened) = mpsc::sync_channel(1);
-        // A page, a preview and a rule's hearing can wait at once.
+        // One load, one edit or probe, one read for sight, and the news of a
+        // tick for a rule.
         let (jobs, rx) = mpsc::sync_channel(4);
         let (send, ready) = mpsc::sync_channel(1);
         let (answer, physical) = mpsc::sync_channel(1);
@@ -225,6 +267,13 @@ impl Worker {
                                 break;
                             }
                         }
+                        Some(Job::Tile(key, nav, revision, reply)) => {
+                            let tile = super::physical::tile(&mut sim, &store, &nav, revision, key);
+                            let _ = reply.send(tile.map(Arc::new));
+                        }
+                        Some(Job::Tower(id, revision, reply)) => {
+                            let _ = reply.send(sim.tower(&store, &id, revision));
+                        }
                         Some(Job::Save(edits, active, nav, reply)) => {
                             let saved = store
                                 .save(edits, active.as_deref(), nav.as_deref())
@@ -251,6 +300,7 @@ impl Worker {
             })
             .map_err(|e| e.to_string())?;
         let mut worker = Self {
+            watcher: None,
             thread: Some(thread),
             jobs,
             ready,
@@ -270,6 +320,20 @@ impl Worker {
         worker.navigation = navigation.map(Arc::new);
         worker.laid = laid;
         Ok(worker)
+    }
+
+    /// Whoever works out what is seen, from the first question on.
+    pub fn watcher(&mut self, side: i32) -> Result<&Watcher, String> {
+        if self.watcher.is_none() {
+            self.watcher = Some(Watcher::spawn(side, Stands(self.jobs.clone()))?);
+        }
+        Ok(self.watcher.as_ref().expect("just started"))
+    }
+
+    /// Where a tower stands. Waits for the storage owner.
+    #[cfg(feature = "viewer")]
+    pub fn tower(&self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String> {
+        Stands(self.jobs.clone()).tower(id, revision)
     }
 
     pub fn navigation(&self) -> Result<&super::Navigation, String> {
@@ -425,6 +489,7 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.watcher = None;
         // Reopening immediately after drop must see the committed save
         // and must not race the old connection's exclusive lock.
         let _ = self.jobs.send(Job::Stop);

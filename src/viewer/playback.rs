@@ -10,7 +10,7 @@ use super::{
 };
 use crate::traffic::custody::Ordered;
 use crate::{
-    Command, MotionStatus, Route, TICK_HZ, Trial,
+    Command, MotionStatus, PersonId, Route, TICK_HZ, Trial,
     traffic::{Stock, TrafficStatus},
 };
 use eframe::egui::{self, Key, Ui};
@@ -765,6 +765,7 @@ impl Playback {
         ui: &mut Ui,
         player: &mut impl PlaybackTarget,
         name: impl Fn(&str) -> &'a str,
+        who: impl Fn(&PersonId) -> String,
     ) {
         let Some(Trial::Traffic(t)) = player.trial() else {
             return;
@@ -825,7 +826,8 @@ impl Playback {
                         }
                     });
                 } else {
-                    ui.label(format!("{} · {}", name(site), station_state(job, board)));
+                    let state = station_state(job, board, t, &who);
+                    ui.label(format!("{} · {state}", name(site)));
                 }
             }
         });
@@ -898,7 +900,8 @@ impl Playback {
                         let site = &process.site;
                         let missing = job.missing(&board.stock);
                         let name = names.of(site);
-                        ui.label(format!("{name} · {}", station_state(job, board)))
+                        let who = |id: &PersonId| names.of(&id.to_string()).to_owned();
+                        ui.label(format!("{name} · {}", station_state(job, board, t, who)))
                             .on_hover_text(format!(
                                 "{} ticks per batch · {} {} produced per batch",
                                 process.ticks, process.output.units, process.output.good
@@ -1038,23 +1041,70 @@ impl Playback {
     }
 }
 
+/// Of the processes at a site the one that says most about it: one that
+/// waits for somebody, then one at work, then one short of a good.
+pub(super) fn station_at<'a>(
+    site: &str,
+    t: &'a crate::traffic::Traffic,
+) -> Option<&'a crate::traffic::Station> {
+    let board = t.supply.as_ref()?;
+    (board
+        .production
+        .iter()
+        .filter(|job| job.process.site == site))
+    .min_by_key(|job| {
+        (
+            t.waits_for(job).is_empty(),
+            job.batch.is_none(),
+            job.missing(&board.stock).is_none(),
+        )
+    })
+}
+
+/// Everyone a process waits for, as `who` calls them.
+pub(super) fn missing_hands(
+    job: &crate::traffic::Station,
+    t: &crate::traffic::Traffic,
+    who: impl Fn(&PersonId) -> String,
+) -> Option<String> {
+    let names = (t.waits_for(job).into_iter())
+        .map(|i| (t.agents[i].person.as_ref()).map_or_else(|| t.agents[i].who(i), &who));
+    Some(names.collect::<Vec<_>>().join(", ")).filter(|names| !names.is_empty())
+}
+
+/// What a station is doing, in the words every text about it uses.
+pub(super) fn activity(
+    job: &crate::traffic::Station,
+    board: &crate::traffic::Supply,
+    t: &crate::traffic::Traffic,
+    who: impl Fn(&PersonId) -> String,
+) -> String {
+    if let Some(names) = missing_hands(job, t, who) {
+        format!("waits for {names}")
+    } else if job.batch.is_some() {
+        "working".into()
+    } else if let Some(item) = job.missing(&board.stock) {
+        format!("needs {}", item.good)
+    } else if job.finished < job.process.batches {
+        "ready".into()
+    } else {
+        "done".into()
+    }
+}
+
 /// One station's batch count and what it is doing, as every panel shows it.
 pub(super) fn station_state(
     job: &crate::traffic::Station,
     board: &crate::traffic::Supply,
+    t: &crate::traffic::Traffic,
+    who: impl Fn(&PersonId) -> String,
 ) -> String {
     let process = &job.process;
-    let state = if job.due.is_some() {
-        "working".into()
-    } else if let Some(item) = job.missing(&board.stock) {
-        format!("needs {}", item.good)
-    } else if job.finished < process.batches {
-        "ready".into()
-    } else {
-        "done".into()
-    };
     format!(
-        "{} {}/{} · {state}",
-        process.output.good, job.finished, process.batches
+        "{} {}/{} · {}",
+        process.output.good,
+        job.finished,
+        process.batches,
+        activity(job, board, t, who)
     )
 }

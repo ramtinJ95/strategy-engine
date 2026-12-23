@@ -891,7 +891,7 @@ fn carrier_order(
 ) -> Result<Given, String> {
     let seat = |t: &crate::traffic::Traffic, id| {
         t.seat(id)
-            .ok_or_else(|| format!("{id} carries nothing in this delivery"))
+            .ok_or_else(|| format!("{id} has no work in this delivery"))
     };
     let given = match order {
         Action::Duty { resident, on } => Given::Duty(t.duty(seat(t, resident)?, *on, map)?),
@@ -1443,6 +1443,7 @@ fn migrate(
     if let Some(Prepared {
         trial: Trial::Traffic(t),
         owners,
+        ..
     }) = prepared
     {
         let mut profiles = Profiles::new(map);
@@ -1451,6 +1452,9 @@ fn migrate(
                 return Err("per-crew road avoidance is unavailable".into());
             }
             let (from, to, width) = leg.endpoints();
+            if from == to {
+                return profiles.doorstep(from);
+            }
             profiles.leg(from, to, width)
         });
         if report.closed

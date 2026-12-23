@@ -284,6 +284,10 @@ impl Survey {
                 control = Some(Control::Focus { id: id.into() });
             }
         });
+        if site.tower() {
+            let sight = self.sight_button(ui, crate::regions::Viewer::Tower(id.into()));
+            control = sight.or(control);
+        }
         self.aim_break(ui, falling);
         if let Some(control) = control {
             self.control(control);
@@ -629,9 +633,10 @@ fn gate(id: &str) -> bool {
     line_of(id).1.is_some_and(|piece| piece.starts_with("gate"))
 }
 
-/// A refusal over a carrier, by the name on their card.
-fn carrier_refusal(reason: &str) -> Option<String> {
-    let (_, rest) = reason.split_once("carrier ")?;
+/// A refusal over someone in the way, by the name on their card.
+fn person_refusal(reason: &str) -> Option<String> {
+    let rest = reason.rsplit(": ").next()?;
+    let rest = rest.strip_prefix("wait for ").unwrap_or(rest);
     // A name can hold a space.
     [
         (" to pass", "is under it · Try again soon"),
@@ -649,7 +654,7 @@ fn carrier_refusal(reason: &str) -> Option<String> {
         ),
     ]
     .iter()
-    .find_map(|(what, says)| Some(format!("Carrier {} {says}", rest.strip_suffix(what)?)))
+    .find_map(|(what, says)| Some(format!("{} {says}", rest.strip_suffix(what)?)))
 }
 
 /// Refusals of the wall rules in the player's words, or None for a rule
@@ -663,7 +668,7 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         let why = refusal(why, &|_| name.clone())?;
         return Some(format!("{name} unchanged · {why}"));
     }
-    if let Some(words) = carrier_refusal(reason) {
+    if let Some(words) = person_refusal(reason) {
         return Some(words);
     }
     if let Some(id) = reason
