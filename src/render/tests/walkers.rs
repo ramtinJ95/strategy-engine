@@ -803,7 +803,8 @@ fn walker_budget_and_visible_order() {
         if loaded == 0 {
             let g = r.upload(&s.world, None).unwrap();
             let total = r.draw(&g, c, &target, None, &frame);
-            assert_eq!(total.draw_calls, if n == 8192 { 52 } else { 16 });
+            let measured = if n == 8192 { 52 } else { 16 };
+            assert!(total.draw_calls <= super::budget(measured), "{total:?}");
         }
     }
 }

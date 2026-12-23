@@ -111,6 +111,12 @@ fn stacked_prop_culling_cutaway_and_level_edit() {
     assert!(draw(&edited, None).1 == draw(&fresh, None).1);
 }
 
+/// The most a count may come to that was `measured` once: a seventh more,
+/// so the kits can grow by a part without every scene being counted again.
+fn budget(measured: u32) -> u32 {
+    measured + measured / 7
+}
+
 // Exercise the real material lookup, filtering, relief and lighting. Only the
 // texel data changes; the sampler, bindings and both passes are unmodified.
 fn paint_layer(renderer: &Renderer, layer: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 4]) {
