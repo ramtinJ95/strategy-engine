@@ -925,10 +925,10 @@ to rain, sun and anyone; its rubble stays off the way to the door, and it is
 not moved or refitted until the break is undone. Lifting the roof only hides it.
 
 What is set out beside a building or a street breaks the same way: click a
-stall, barrel, sign or well. `assets/props.json` gives each prop its `parts`,
+stall, barrel, sign, well or lamp post. `assets/props.json` gives each prop its `parts`,
 the rubble they fall as (`nothing` for water) and the `yards` that list them; a
 part that rests on `wall` hangs from the wall it is set out at and falls with
-it. The shapes are in `assets/parts.json`, each `of` one part. Its id is its
+it. The shapes and lights are in `assets/parts.json`, each `of` one part. Its id is its
 building's and its own, as `plot1/stall`. Where it stands is worked out from
 the roads and buildings around it, so only its damage is saved. Its rubble stays
 clear of roads, doorsteps and whatever stands beside it. An edit that would set
