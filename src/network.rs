@@ -226,6 +226,12 @@ pub(crate) trait Routing<'a> {
         width: f64,
         resolve: impl FnMut(RoutePoint<'a>, Ribbon) -> T,
     ) -> Result<Vec<T>, String> {
+        let [start, end] = self.doors(from, to)?;
+        self.join(&start, &end, [from, to], width, resolve)
+    }
+
+    /// The paths from two doors to their roads, if both are open to all.
+    fn doors(&self, from: &str, to: &str) -> Result<[Vec<RoutePoint<'a>>; 2], String> {
         if from == to {
             return Err("choose two different buildings".into());
         }
@@ -240,7 +246,7 @@ pub(crate) trait Routing<'a> {
             let path = self.path(id)?;
             Ok::<Vec<_>, String>(path.on_level(self.level(path)).collect())
         });
-        self.join(&start?, &end?, [from, to], width, resolve)
+        Ok([start?, end?])
     }
 
     /// The way along the roads between two points on them, with what leads
@@ -446,7 +452,80 @@ pub(crate) struct Network<'a> {
     index: Index,
 }
 
+/// The roads as points close enough together to leave them at, and the
+/// straight pieces of road between.
+pub(crate) struct Stations {
+    /// The graph's own nodes come first.
+    pub at: Vec<DVec2>,
+    pub nodes: usize,
+    /// Where each leads, and the price of a metre on the way there.
+    pub next: Vec<Vec<(usize, f64)>>,
+    /// Which stations each of the places asked for is.
+    pub on: Vec<Vec<usize>>,
+}
+
 impl<'a> Network<'a> {
+    /// The ground's roads with a station at least every `step` metres and at
+    /// each of these places on them. A metre of steps costs `steps`.
+    pub(crate) fn stations(&self, step: f64, steps: f64, places: &[DVec2]) -> Stations {
+        #[cfg(test)]
+        crate::candidate::tests::SOLVES.set(crate::candidate::tests::SOLVES.get() + 1);
+        let mut at: Vec<_> = self.nodes.iter().map(|p| p.at).collect();
+        let mut next = vec![Vec::new(); at.len()];
+        let mut on = vec![Vec::new(); places.len()];
+        for s in &self.segments {
+            let price = if s.foot_only { steps } else { 1. };
+            for pair in s.cuts.windows(2) {
+                let [a, b] = [pair[0], pair[1]].map(|i| self.nodes[i].at);
+                let length = a.distance(b);
+                let parts = (length / step).ceil().max(1.);
+                let mut stops: Vec<(f64, Option<usize>)> = (1..parts as usize)
+                    .map(|i| (i as f64 / parts, None))
+                    .collect();
+                for (k, &p) in places.iter().enumerate() {
+                    let v = b - a;
+                    let t = if length > 0. {
+                        (p - a).dot(v) / (length * length)
+                    } else {
+                        0.
+                    };
+                    if (a + v * t.clamp(0., 1.)).distance(p) > EPS {
+                        continue;
+                    }
+                    if p.distance(a) <= EPS {
+                        on[k].push(pair[0]);
+                    } else if p.distance(b) <= EPS {
+                        on[k].push(pair[1]);
+                    } else {
+                        stops.push((t, Some(k)));
+                    }
+                }
+                stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut last = pair[0];
+                for (t, place) in stops {
+                    let id = at.len();
+                    at.push(place.map_or_else(|| a.lerp(b, t), |k| places[k]));
+                    next.push(vec![(last, price)]);
+                    next[last].push((id, price));
+                    on.iter_mut().enumerate().for_each(|(k, on)| {
+                        if place == Some(k) {
+                            on.push(id);
+                        }
+                    });
+                    last = id;
+                }
+                next[last].push((pair[1], price));
+                next[pair[1]].push((last, price));
+            }
+        }
+        Stations {
+            at,
+            nodes: self.nodes.len(),
+            next,
+            on,
+        }
+    }
+
     /// Ground points where streets leave in three or more directions, in
     /// position order. Coincident nodes (a polyline's own vertices, a
     /// crossing's two cuts) count as one point.

@@ -123,11 +123,11 @@ impl CrossingStream {
             }),
             Command::Traffic { flows } => Request::Traffic(flows),
             Command::Supply { plan } => {
-                Request::Supply(plan, Default::default(), Default::default())
+                Request::Supply(plan, Default::default(), Default::default(), 0)
             }
             _ => return Err("unsupported command on a read-only crossing".into()),
         };
-        let trial = request.compile(&mut self.index.map(&mut self.pages)?, |_, _, _| Ok(()))?;
+        let trial = request.compile(&mut self.index.map(&mut self.pages)?, |_, _, _, _| Ok(()))?;
         if let Trial::Solo(motion) = trial {
             return Ok(Reply::Forecast(Box::new(motion.into_forecast())));
         }
@@ -249,7 +249,7 @@ impl<'a> Reads<'a> for &mut Map<'a> {
             .collect())
     }
     fn between(
-        &self,
+        &mut self,
         from: &str,
         to: &str,
         width: f64,

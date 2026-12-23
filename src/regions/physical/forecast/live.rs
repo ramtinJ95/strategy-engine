@@ -61,6 +61,8 @@ pub(in crate::regions) enum Update {
     Duty(Prepared, crate::traffic::recall::Duty),
     /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, crate::traffic::walk::Sent),
+    /// The way someone would take, or why they would not.
+    SendPreview(Box<crate::traffic::walk::Outlook>),
     Preview(Box<SitePreview>),
     RoadPreview {
         points: Vec<[f64; 2]>,
@@ -695,6 +697,41 @@ pub(in crate::regions) fn prepare(
     };
     if matches!(action, Action::UndoLayout {}) {
         return Undo::apply(store, sim, nav, revision, prepared);
+    }
+    if let Action::PreviewSend { resident, to } = action {
+        let place = to.clone();
+        let sent = prepare(
+            Action::Send {
+                resident: resident.clone(),
+                to,
+            },
+            prepared,
+            sim,
+            store,
+            nav,
+            header,
+            revision,
+        );
+        let sent = sent.map(|update| match update {
+            Update::Send(prepared, _) => prepared.trial,
+            _ => unreachable!("sent"),
+        });
+        let way = sent.map(|trial| match trial {
+            Trial::Traffic(t) => t.line_ahead(t.seat(&resident).expect("whoever was sent")),
+            _ => unreachable!("a delivery"),
+        });
+        let (points, refusal) = match way {
+            Ok(points) => (points, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        return Ok(Update::SendPreview(Box::new(
+            crate::traffic::walk::Outlook {
+                resident,
+                to: place,
+                points,
+                refusal,
+            },
+        )));
     }
     if matches!(action, Action::Duty { .. } | Action::Send { .. }) {
         if sim.revision != revision {
@@ -1336,6 +1373,9 @@ fn keeps_use(trial: &Trial, id: &str) -> Result<(), String> {
     };
     if t.site_in_use(id) {
         return Err(format!("{id} is occupied by a delivery or production job"));
+    }
+    if let Some(good) = t.held_by_need(id) {
+        return Err(format!("{id} still uses up {good}"));
     }
     if t.references_site(id) {
         return Err(format!("{id} is still part of the current trial"));

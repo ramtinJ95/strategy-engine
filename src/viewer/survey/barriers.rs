@@ -629,21 +629,28 @@ fn gate(id: &str) -> bool {
     line_of(id).1.is_some_and(|piece| piece.starts_with("gate"))
 }
 
-/// A refusal over a carrier, by the name on their card.
-fn carrier_refusal(reason: &str) -> Option<String> {
-    let (_, rest) = reason.split_once("carrier ")?;
-    let (id, what) = rest.split_once(' ')?;
-    let says = match what {
-        "to pass" => "is under it · Try again soon",
-        "to turn back" => "is about to turn back · Try again soon",
-        "to clear the crossing" | "to clear the gate" => "is in the way · Try again soon",
-        "stands there" => "waits there · Send them on first",
-        "is to stand there" => "is on the way there · Send them elsewhere first",
-        "would have no way" => "needs this way",
-        "is still on the old route there" => "is still on the way through · Try again soon",
-        _ => return None,
-    };
-    Some(format!("Carrier {id} {says}"))
+/// A refusal over someone in the way, by the name on their card.
+fn person_refusal(reason: &str) -> Option<String> {
+    let rest = reason.rsplit(": ").next()?;
+    let rest = rest.strip_prefix("wait for ").unwrap_or(rest);
+    // A name can hold a space.
+    [
+        (" to pass", "is under it · Try again soon"),
+        (" to turn back", "is about to turn back · Try again soon"),
+        (" to clear the crossing", "is in the way · Try again soon"),
+        (" to clear the gate", "is in the way · Try again soon"),
+        (
+            " is to stand there",
+            "is on the way there · Send them elsewhere first",
+        ),
+        (" stands there", "waits there · Send them on first"),
+        (
+            " is still on the old route there",
+            "is still on the way through · Try again soon",
+        ),
+    ]
+    .iter()
+    .find_map(|(what, says)| Some(format!("{} {says}", rest.strip_suffix(what)?)))
 }
 
 /// Refusals of the wall rules in the player's words, or None for a rule
@@ -657,7 +664,7 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         let why = refusal(why, &|_| name.clone())?;
         return Some(format!("{name} unchanged · {why}"));
     }
-    if let Some(words) = carrier_refusal(reason) {
+    if let Some(words) = person_refusal(reason) {
         return Some(words);
     }
     if let Some(id) = reason

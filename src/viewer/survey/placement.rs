@@ -13,6 +13,7 @@ use crate::{
     },
     traffic::walk::Place,
 };
+use std::borrow::Cow;
 
 fn refit(
     id: &str,
@@ -179,26 +180,22 @@ impl Survey {
     }
 
     /// Why the building cannot leave the delivery it is planned into.
-    fn assigned(&self, id: &str) -> Option<&'static str> {
+    fn assigned(&self, id: &str) -> Option<Cow<'static, str>> {
         if !self.can_move(id) {
-            Some("Busy with a delivery or production")
-        } else if self
-            .live
-            .cache
-            .delivery()
-            .is_some_and(|t| t.references_site(id))
-        {
-            Some("Still assigned to a delivery")
-        } else {
-            None
+            return Some("Busy with a delivery or production".into());
         }
+        let t = self.live.cache.delivery()?;
+        if let Some(good) = t.held_by_need(id) {
+            return Some(format!("Still uses up {good} · Stop that first").into());
+        }
+        (t.references_site(id)).then_some("Still assigned to a delivery".into())
     }
 
-    fn vacate_block(&self, id: &str) -> Option<&'static str> {
+    fn vacate_block(&self, id: &str) -> Option<Cow<'static, str>> {
         if let Some(reason) = self.assigned(id) {
             Some(reason)
         } else if self.entrances.len() <= 1 {
-            Some("Keep one building")
+            Some("Keep one building".into())
         } else {
             None
         }
@@ -453,6 +450,7 @@ impl Survey {
                 control = self.household_lines(ui);
                 let reason = self.vacate_block(id);
                 let assigned = self.assigned(id);
+                let assigned = assigned.as_deref();
                 ui.horizontal_wrapped(|ui| {
                     moving = ui
                         .add_enabled(
@@ -480,7 +478,7 @@ impl Survey {
                             VACATE.name(),
                             BACK.name()
                         ))
-                        .on_disabled_hover_text(reason.unwrap_or_default())
+                        .on_disabled_hover_text(reason.as_deref().unwrap_or_default())
                         .clicked()
                     {
                         action = Some(Action::VacateSite { id: id.into() });
@@ -515,7 +513,7 @@ impl Survey {
                         if enabled {
                             format!("Cannot vacate · {reason}")
                         } else {
-                            reason.to_owned()
+                            reason.into_owned()
                         },
                     );
                 }
@@ -565,7 +563,7 @@ impl Survey {
                 ui.horizontal(|ui| {
                     action = refit_controls(ui, id, staged).or(action.take());
                     let block = self.assigned(id);
-                    action = role_menu(ui, id, role, staged, block).or(action.take());
+                    action = role_menu(ui, id, role, staged, block.as_deref()).or(action.take());
                     cancel = ui
                         .button(CANCEL.label("Cancel"))
                         .on_hover_text(CANCEL.label("Discard changes"))
@@ -580,6 +578,7 @@ impl Survey {
             }
         }
         if !self.refitting && staged.is_none() && !linking {
+            control = self.needs_card(ui, id).or(control.take());
             ui.collapsing("Details", |ui| {
                 controls::details(ui, self, id, site);
                 ui.horizontal(|ui| {
@@ -628,7 +627,6 @@ impl Survey {
         self.hovered = None;
         self.hovered_carrier = None;
         self.live.roads.hovered = None;
-        self.nowhere = false;
         if self.hud.hidden {
             // An edit nobody can see must not start or land.
             if cancel {
@@ -638,7 +636,7 @@ impl Survey {
             }
             return;
         }
-        if (cancel || response.secondary_clicked()) && self.sending.take().is_some() {
+        if (cancel || response.secondary_clicked()) && self.stop_sending() {
             response.ctx.request_repaint();
             return;
         }
@@ -792,17 +790,25 @@ impl Survey {
             let at = pixel(pos);
             if let Some(carrier) = self.sending() {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-                match self.place_at(camera, at.as_dvec2()) {
-                    Some(to) if clicked => {
-                        let carrier = self.person(carrier).expect("a picked carrier").clone();
+                let carrier = self.person(carrier).expect("a picked carrier").clone();
+                if self.ordered {
+                    return;
+                }
+                let to = self.place_at(camera, at.as_dvec2());
+                match &to {
+                    Some(Place::Site(id)) => self.hovered = Some(id.clone()),
+                    Some(Place::Ground(at)) => {
+                        self.live.roads.hovered = self.road_under((*at).into());
+                    }
+                    None => self.live.roads.send_preview = None,
+                }
+                if let Some(to) = to {
+                    if clicked {
                         self.control(Control::Send { carrier, to });
                         response.ctx.request_repaint();
+                    } else {
+                        self.control(Control::AimSend { carrier, to });
                     }
-                    Some(Place::Site(id)) => self.hovered = Some(id),
-                    Some(Place::Road(at)) => {
-                        self.live.roads.hovered = self.road_under(at.into());
-                    }
-                    None => self.nowhere = true,
                 }
                 return;
             }

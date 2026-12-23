@@ -1,6 +1,6 @@
 //! Finite production jobs, independent of the carrier roster. Change the
 //! ledger only at tick boundaries, never as a side effect of reading it.
-use super::{Candidate, Stock, SupplyMap, bin};
+use super::{Candidate, Stock, SupplyMap, Use, bin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -185,7 +185,13 @@ impl Station {
 
 impl Candidate {
     /// `hands` is how many of each lane's people are there and at work.
-    pub(super) fn produce(&mut self, tick: u64, stations: &[Station], hands: &[u16]) {
+    pub(super) fn produce(
+        &mut self,
+        tick: u64,
+        stations: &[Station],
+        hands: &[u16],
+        needs: &[Use],
+    ) {
         let staffed = |s: &Station| (s.crew).is_none_or(|crew| hands[crew] == s.process.workers);
         // Nothing is finished by nobody, not even on its last tick.
         for (station, (_, batch)) in stations.iter().zip(&mut self.batches) {
@@ -211,6 +217,7 @@ impl Candidate {
                 *batch = None;
             }
         }
+        self.use_up(tick, needs);
         for (station, (finished, batch)) in stations.iter().zip(&mut self.batches) {
             if *finished == station.process.batches {
                 continue;

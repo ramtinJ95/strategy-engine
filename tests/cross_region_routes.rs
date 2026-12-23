@@ -240,9 +240,13 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
     // two orders from, and people to do the work.
     const PERSON: &str = ",\"person\":\"";
     let split = |replies: &str| {
-        let mut parts = replies.trim_end().split(PERSON);
-        let mut anonymous = parts.next().unwrap().to_owned();
-        parts.for_each(|p| anonymous.push_str(p.split_once('"').unwrap().1));
+        let mut anonymous = replies.trim_end().to_owned();
+        for key in [PERSON, ",\"name\":\""] {
+            let mut parts = anonymous.split(key);
+            let mut rest = parts.next().unwrap().to_owned();
+            parts.for_each(|p| rest.push_str(p.split_once('"').unwrap().1));
+            anonymous = rest;
+        }
         let (rest, trace) = anonymous.rsplit_once('\n').unwrap();
         let trace: Value = serde_json::from_str(trace).unwrap();
         (rest.to_owned(), trace)

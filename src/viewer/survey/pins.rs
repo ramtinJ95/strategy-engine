@@ -164,6 +164,8 @@ impl Survey {
         let hover = ui.input(|i| i.pointer.hover_pos());
         let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
+        // What a site has of the goods it uses up stands on its roof.
+        let mut larders = Vec::new();
 
         if let Some((at, _, place)) = spots
             .first()
@@ -187,6 +189,18 @@ impl Survey {
             let picked = *selected && matches!(place.thing, Thing::Carrier(_));
             (camera.span > NEAR || picked) && rect.contains(*at)
         });
+        for (at, _, place) in &spots {
+            if let Thing::Site(id) = &place.thing
+                && let Some(larder) = self.larder(id)
+            {
+                let up = Vec2::new(0., 0.5 * larder.size().y + 2. * DOT);
+                let plate = Rect::from_center_size(*at - up, larder.size());
+                if !self.hud.panels.iter().any(|r| r.intersects(plate)) {
+                    taken.push(plate);
+                    larders.push((larder, plate));
+                }
+            }
+        }
         let room = apart(&spots.iter().map(|s| s.0).collect::<Vec<_>>(), 9.);
         let names: Vec<_> = (spots.iter())
             .map(|(at, _, place)| {
@@ -208,7 +222,9 @@ impl Survey {
         let plates: Vec<_> = (spots.iter().zip(&names))
             .map(|((at, selected, place), name)| {
                 // A long stem crosses its neighbours, so only few take one.
-                let few = *selected || place.sign.is_some() || !place.minor();
+                let mut few = *selected || place.sign.is_some() || !place.minor();
+                // A name stands clear of its own pips.
+                few |= matches!(&place.thing, Thing::Site(id) if self.larder(id).is_some());
                 let lengths = &STEMS[..if few { STEMS.len() } else { 1 }];
                 let above = lengths
                     .iter()
@@ -228,6 +244,15 @@ impl Survey {
                 p.circle_filled(at, 2., INK);
             }
         }
+        // The name of whoever the next click sends is not in its way.
+        let sent = self.sending().and_then(|seat| self.person(seat)).cloned();
+        let takes = |place: &Place| match &place.thing {
+            Thing::Carrier(id) => sent.as_ref() != Some(id),
+            _ => true,
+        };
+        for (larder, plate) in larders {
+            larder.paint(&p, plate);
+        }
         for (i, (at, _, place)) in spots.iter().enumerate() {
             let shown = Rect::from_center_size(*at, Vec2::splat(2. * DOT + 1.));
             if plates[i].is_some() || !free(&taken, &shown) {
@@ -238,7 +263,9 @@ impl Survey {
             if over(dot) && !named {
                 asked = Some(i);
             }
-            pins.push((dot, format!("{} pin", place.name), self.pick(place)));
+            if takes(place) {
+                pins.push((dot, format!("{} pin", place.name), self.pick(place)));
+            }
         }
         let paint = |i: usize, plate: Rect, lit: bool| {
             let (_, selected, place) = &spots[i];
@@ -263,7 +290,9 @@ impl Survey {
             if let Some(plate) = plate {
                 paint(i, *plate, over(*plate));
                 let place = &spots[i].2;
-                pins.push((*plate, format!("{} pin", place.name), self.pick(place)));
+                if takes(place) {
+                    pins.push((*plate, format!("{} pin", place.name), self.pick(place)));
+                }
             }
         }
         // A dot gives up its name under the pointer, beside the names that

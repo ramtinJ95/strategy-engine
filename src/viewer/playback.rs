@@ -10,7 +10,7 @@ use super::{
 };
 use crate::traffic::custody::Ordered;
 use crate::{
-    Command, MotionStatus, Route, TICK_HZ, Trial,
+    Command, MotionStatus, PersonId, Route, TICK_HZ, Trial,
     traffic::{Stock, TrafficStatus},
 };
 use eframe::egui::{self, Key, Ui};
@@ -465,7 +465,7 @@ impl Playback {
             return;
         }
         self.transport(ui, editor, recording);
-        self.supply_controls(ui, editor, enabled);
+        self.supply_controls(ui, editor, enabled, &Default::default());
         if !self.playing() && enabled {
             self.carrier_controls(ui, editor);
         }
@@ -743,6 +743,7 @@ impl Playback {
         ui: &mut Ui,
         player: &mut impl PlaybackTarget,
         name: impl Fn(&str) -> &'a str,
+        who: impl Fn(&PersonId) -> String,
     ) {
         let Some(Trial::Traffic(t)) = player.trial() else {
             return;
@@ -803,7 +804,8 @@ impl Playback {
                         }
                     });
                 } else {
-                    ui.label(format!("{} · {}", name(site), station_state(job, board, t)));
+                    let state = station_state(job, board, t, &who);
+                    ui.label(format!("{} · {state}", name(site)));
                 }
             }
         });
@@ -821,6 +823,7 @@ impl Playback {
         ui: &mut Ui,
         player: &mut impl PlaybackTarget,
         enabled: bool,
+        names: &custody::Names,
     ) {
         let Some(Trial::Traffic(t)) = player.trial() else {
             return;
@@ -832,14 +835,14 @@ impl Playback {
         let mut restock = None;
         let mut reorder = false;
         ui.add_enabled_ui(enabled, |ui| {
-            custody::heading(ui, t, &player.orders());
+            custody::heading(ui, t, &player.orders(), names);
             let label = |i: usize| {
                 let r = &board.requests[i];
                 format!(
                     "{} · {} to {} · {}/{}",
                     i + 1,
                     r.demand.good,
-                    r.demand.to,
+                    names.of(&r.demand.to),
                     r.delivered,
                     r.demand.units
                 )
@@ -860,7 +863,11 @@ impl Playback {
             let (source, target) = board.bins(self.request);
             ui.label(format!(
                 "{} stock · {} {} · {} {}",
-                source.good, source.site, source.units, target.site, target.units
+                source.good,
+                names.of(&source.site),
+                source.units,
+                names.of(&target.site),
+                target.units
             ));
             (restock, reorder) = order_buttons(ui, source);
             if !board.production.is_empty() {
@@ -870,7 +877,9 @@ impl Playback {
                         let process = &job.process;
                         let site = &process.site;
                         let missing = job.missing(&board.stock);
-                        ui.label(format!("{site} · {}", station_state(job, board, t)))
+                        let name = names.of(site);
+                        let who = |id: &PersonId| names.of(&id.to_string()).to_owned();
+                        ui.label(format!("{name} · {}", station_state(job, board, t, who)))
                             .on_hover_text(format!(
                                 "{} ticks per batch · {} {} produced per batch",
                                 process.ticks, process.output.units, process.output.good
@@ -878,7 +887,7 @@ impl Playback {
                         if let Some(item) = missing
                             && t.status == TrafficStatus::Shortage
                             && ui
-                                .button(format!("Add 1 {} at {site}", item.good))
+                                .button(format!("Add 1 {} at {name}", item.good))
                                 .clicked()
                         {
                             restock = Some(Stock {
@@ -1030,12 +1039,14 @@ pub(super) fn station_at<'a>(
     })
 }
 
-/// Everyone a process waits for, by name.
+/// Everyone a process waits for, as `who` calls them.
 pub(super) fn missing_hands(
     job: &crate::traffic::Station,
     t: &crate::traffic::Traffic,
+    who: impl Fn(&PersonId) -> String,
 ) -> Option<String> {
-    let names = t.waits_for(job).into_iter().map(|i| t.agents[i].who(i));
+    let names = (t.waits_for(job).into_iter())
+        .map(|i| (t.agents[i].person.as_ref()).map_or_else(|| t.agents[i].who(i), &who));
     Some(names.collect::<Vec<_>>().join(", ")).filter(|names| !names.is_empty())
 }
 
@@ -1044,8 +1055,9 @@ pub(super) fn activity(
     job: &crate::traffic::Station,
     board: &crate::traffic::Supply,
     t: &crate::traffic::Traffic,
+    who: impl Fn(&PersonId) -> String,
 ) -> String {
-    if let Some(names) = missing_hands(job, t) {
+    if let Some(names) = missing_hands(job, t, who) {
         format!("waits for {names}")
     } else if job.batch.is_some() {
         "working".into()
@@ -1063,6 +1075,7 @@ pub(super) fn station_state(
     job: &crate::traffic::Station,
     board: &crate::traffic::Supply,
     t: &crate::traffic::Traffic,
+    who: impl Fn(&PersonId) -> String,
 ) -> String {
     let process = &job.process;
     format!(
@@ -1070,6 +1083,6 @@ pub(super) fn station_state(
         process.output.good,
         job.finished,
         process.batches,
-        activity(job, board, t)
+        activity(job, board, t, who)
     )
 }

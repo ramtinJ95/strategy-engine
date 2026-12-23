@@ -8,7 +8,7 @@ use crate::viewer::{egui, hud::SMALL};
 use crate::{
     Rule, Script,
     regions::Action,
-    script::{self, News},
+    script,
     traffic::{Dispatcher, custody::Ordered},
     viewer::controls::Stage,
 };
@@ -83,6 +83,7 @@ fn label(name: &str) -> &str {
         "full_loads" => "Full loads",
         "one_carrier" => "One carrier",
         "keep_stocked" => "Keep stocked",
+        "feed_the_short" => "Feed the short",
         "edited" => "Edited script",
         other => other,
     }
@@ -216,14 +217,14 @@ impl Survey {
             let site = self.site_name(&r.demand.to);
             return format!("{units} more {} to {site}", r.demand.good);
         }
-        facts(order)
+        facts(order, &self.names())
     }
 
     pub(super) fn script_panel(&mut self, ui: &mut Ui) {
         ui.heading("Crew script");
         ui.colored_label(
             MUTED,
-            "What crews take, and what is ordered when a load comes in",
+            "What crews take, and what is ordered when a load comes in or a need is not met",
         );
         let running = self.live.cache.rule();
         ui.label(match running.tick {
@@ -302,10 +303,10 @@ impl Survey {
             ui.label(format!("Last order: {command} · tick {}", order.tick));
         }
         if let Some(refused) = self.live.cache.order_refused() {
-            let News::Arrival(on) = &refused.by.on;
+            let tick = refused.by.on.tick();
             ui.colored_label(
                 GOLD,
-                format!("Order refused at tick {} · {}", on.tick, refused.reason),
+                format!("Order refused at tick {tick} · {}", refused.reason),
             );
         }
         if let Some(script) = apply {

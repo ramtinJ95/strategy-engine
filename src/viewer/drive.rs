@@ -57,6 +57,10 @@ pub enum Milestone {
         agent: PersonId,
         road: String,
     },
+    /// The carrier stands where they were sent, or has no way left.
+    Standing {
+        agent: PersonId,
+    },
     AcrossSeam {
         agents: [PersonId; 2],
     },
@@ -66,6 +70,14 @@ pub enum Milestone {
     ReturningOn {
         agents: Vec<PersonId>,
         road: String,
+    },
+    /// A site went without what it uses up, and still lacks it.
+    Short {
+        id: String,
+    },
+    /// It had all it uses up the last time.
+    Fed {
+        id: String,
     },
     Shortage,
     Complete,
@@ -81,9 +93,8 @@ impl Milestone {
             t.seat(id)
                 .ok_or_else(|| format!("{id} has no work in this delivery"))
         };
-        let agent = |id: &PersonId| -> Result<_, String> {
-            Ok(t.agents[seat(id)?].position.map(|p| p.xz()))
-        };
+        let agent =
+            |id: &PersonId| -> Result<_, String> { Ok(t.agents[seat(id)?].at().map(|p| p.xz())) };
         let on = |i: &PersonId, road: &String| -> Result<bool, String> {
             let line = survey.live.roads.lines.get(road).ok_or("unknown road")?;
             Ok(agent(i)?.is_some_and(|p| crate::routes::closest(p, line).distance(p) < 0.25))
@@ -125,6 +136,15 @@ impl Milestone {
                 }
                 together
             }
+            Self::Standing { agent: i } => (t.agents[seat(i)?].walk.as_ref())
+                .is_some_and(|w| w.phase == crate::traffic::walk::Phase::Stands),
+            Self::Short { id } => {
+                (t.supply.as_ref()).is_some_and(|b| b.uses(id).any(|(.., short)| short))
+            }
+            Self::Fed { id } => t.supply.as_ref().is_some_and(|b| {
+                let mut uses = b.uses(id).peekable();
+                uses.peek().is_some() && uses.all(|(n, ..)| n.met != 0 && !n.lacked)
+            }),
             Self::Shortage => t.status == TrafficStatus::Shortage,
             Self::Complete => t.status == TrafficStatus::Complete,
         })
@@ -352,7 +372,11 @@ struct View<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     people: Option<Vec<crate::Listed>>,
     profiler: bool,
+    /// What went wrong, with ids as commands take them.
     editor_error: Option<&'a str>,
+    /// The same as the live valley's player reads it, with names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refusal: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved: Option<&'a super::editor::Saved>,
     /// The live valley's last save or load, and the plan it runs on.
@@ -361,6 +385,9 @@ struct View<'a> {
     /// The live valley's crew rule, and the last script it refused.
     #[serde(skip_serializing_if = "Option::is_none")]
     script: Option<super::survey::ScriptState<'a>>,
+    /// What the live valley's sites were to use up and did not have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unmet: Option<super::survey::Unmet<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1046,6 +1073,10 @@ impl Driver {
                 },
                 profiler: v.profiler.enabled(),
                 editor_error,
+                refusal: match &v.mode {
+                    Mode::Survey(s) => editor_error.map(|e| s.blocker(e)),
+                    Mode::Edit(_) => None,
+                },
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
                 slot: match &v.mode {
                     Mode::Survey(s) => s.slot_outcome(),
@@ -1053,6 +1084,10 @@ impl Driver {
                 },
                 script: match &v.mode {
                     Mode::Survey(s) => Some(s.script_state()),
+                    Mode::Edit(_) => None,
+                },
+                unmet: match &v.mode {
+                    Mode::Survey(s) => s.unmet(),
                     Mode::Edit(_) => None,
                 },
                 recipe: edit.and_then(|w| w.editor.recipe),
@@ -1516,9 +1551,11 @@ fn view_without_a_slot_omits_saved() {
         people: None,
         profiler: false,
         editor_error: None,
+        refusal: None,
         saved: None,
         slot: None,
         script: None,
+        unmet: None,
         recipe: None,
         valley: None,
         copied_text: None,

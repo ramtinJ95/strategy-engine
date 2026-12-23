@@ -11,6 +11,7 @@ use crate::traffic::{
     recall::Phase,
     walk::{self, Place},
 };
+use crate::viewer::playback::custody::Names;
 use crate::{At, Listed, PersonId};
 use glam::Vec2;
 use serde::Serialize;
@@ -47,17 +48,40 @@ impl Survey {
     }
 
     pub(super) fn carrier_name(&self, seat: usize) -> String {
-        let Some(t) = self.live.cache.delivery() else {
-            return "Carrier".into();
-        };
-        let who = t.agents[seat].who(seat);
-        match t.works_on(seat) {
-            Some(job) => {
-                let good = super::barriers::title(&job.process.output.good);
-                format!("{good} maker {who}")
-            }
-            None => format!("Carrier {who}"),
-        }
+        let person = self.person(seat);
+        person.map_or("Carrier".into(), |id| self.carrier_called(id))
+    }
+
+    fn carrier_called(&self, id: &PersonId) -> String {
+        let job = (self.live.cache.delivery()).and_then(|t| t.works_on(t.seat(id)?));
+        let what = job.map_or("Carrier".into(), |job| {
+            super::barriers::title(&job.process.output.good) + " maker"
+        });
+        let name = self.live.cache.name(id);
+        name.map_or(what.clone(), |name| format!("{what} {name}"))
+    }
+
+    /// Their name alone, where the line says what they do.
+    pub(super) fn person_name(&self, id: &PersonId) -> String {
+        self.live.cache.name(id).unwrap_or("someone").into()
+    }
+
+    /// What the player calls each building and person here, by id.
+    pub(super) fn names(&self) -> Names {
+        let sites = (self.entrances.iter()).map(|id| (id.clone(), self.site_name(id)));
+        let people = self.live.cache.names();
+        Names(Some(sites.chain(people).collect()))
+    }
+
+    /// An engine text about people, with what their cards call them for
+    /// their ids.
+    pub(super) fn with_names(&self, text: &str) -> String {
+        let named = text.split(' ').map(|word| {
+            let id = word.parse().ok();
+            let id = id.filter(|id| self.live.cache.name(id).is_some());
+            id.map_or(word.into(), |id| self.carrier_called(&id))
+        });
+        named.collect::<Vec<_>>().join(" ")
     }
 
     pub fn household(&self) -> Option<Household> {
@@ -109,12 +133,19 @@ impl Survey {
                 } else {
                     site(&person.home).map_or("No house".into(), |s| format!("Lives in {s}"))
                 };
+                let waits = (delivery.and_then(|t| t.agents[t.seat(&person.id)?].walk.as_deref()))
+                    .filter(|w| w.phase == walk::Phase::Stands && !w.barred)
+                    .and_then(|w| w.to.as_ref());
                 let at = match &person.at {
+                    _ if let Some(to) = waits => format!("Waits by {}", self.place_name(to)),
                     At::Site(id) if person.home.as_ref() == Some(id) => "At home".into(),
                     At::Site(id) => format!("At {}", self.site_name(id)),
-                    At::Ground(_) => "Out on the road".into(),
+                    At::Ground(p) if self.road_under((*p).into()).is_some() => {
+                        "Out on the road".into()
+                    }
+                    At::Ground(_) => "Out on open ground".into(),
                 };
-                let mut line = format!("{} · {tie} · {at}", person.id);
+                let mut line = format!("{} · {tie} · {at}", person.name);
                 let seat = delivery.and_then(|t| Some(&t.agents[t.seat(&person.id)?]));
                 if let Some(agent) = seat {
                     if agent.off {
@@ -129,7 +160,10 @@ impl Survey {
             }
         }
         for who in waits_for {
-            ui.colored_label(super::GOLD, format!("Work here waits for {who}"));
+            ui.colored_label(
+                super::GOLD,
+                format!("Work here waits for {}", self.person_name(&who)),
+            );
         }
         control
     }
@@ -139,7 +173,14 @@ impl Survey {
         (self.sending == self.carrier).then(|| self.carrier())?
     }
 
-    /// The place a click there names: a building, or a point of a road.
+    /// Put the Send tool down, and with it the way it shows. Whether it was
+    /// in hand.
+    pub(super) fn stop_sending(&mut self) -> bool {
+        self.live.roads.send_preview = None;
+        self.sending.take().is_some()
+    }
+
+    /// The place a click there names: a building, or a point of the ground.
     pub(super) fn place_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<Place> {
         let cache = &self.live.cache;
         let site = cache.pick_site(camera, pixel, self.cutaway.as_deref());
@@ -147,8 +188,9 @@ impl Survey {
             return Some(Place::Site(id));
         }
         let ground = cache.ground_pick(camera, pixel)?;
-        self.road_under(glam::dvec2(ground.x, ground.z))?;
-        Some(Place::Road([ground.x, ground.z]))
+        // One place for a hand that is not quite still.
+        let near = |x: f64| (x * 4.).round() / 4.;
+        Some(Place::Ground([near(ground.x), near(ground.z)]))
     }
 
     pub fn picked(&self) -> Option<Picked<'_>> {
@@ -209,6 +251,36 @@ impl Survey {
         }
     }
 
+    /// What there is to say of the way someone would take.
+    pub(super) fn send_text(&self, aim: &crate::regions::view::SendAim) -> String {
+        use super::controls::Stage;
+        let who = self.carrier_called(&aim.way.resident);
+        if !aim.found {
+            return format!("{who}\nLooking for a way…");
+        }
+        if let Some(no) = &aim.way.refusal {
+            return format!("{who} cannot go here\n{}", self.blocker(no));
+        }
+        let far: f64 = (aim.way.points.windows(2))
+            .map(|w| w[0].distance(w[1]))
+            .sum();
+        let place = match &aim.way.to {
+            Place::Site(id) => self.site_name(id) + "\n",
+            Place::Ground(_) => String::new(),
+        };
+        format!("{place}Click to send {who} here\n{far:.0} m on foot")
+    }
+
+    /// The click that sent someone has its answer.
+    pub(super) fn check_order(&mut self) {
+        if self.ordered && !self.live.preparing() {
+            self.ordered = false;
+            if self.live.error.is_none() {
+                self.stop_sending();
+            }
+        }
+    }
+
     /// Nobody stays picked once their delivery is gone.
     pub(super) fn check_carrier(&mut self) {
         if self.carrier.is_some() && self.carrier().is_none() {
@@ -226,20 +298,26 @@ impl Survey {
         Some(facts)
     }
 
+    /// What a place someone is sent to is called.
+    fn place_name(&self, to: &Place) -> String {
+        match to {
+            // A building may be gone since. Its road is not.
+            Place::Site(id) if self.entrances.contains(id) => self.site_name(id),
+            Place::Ground(at) if let Some(road) = self.road_under((*at).into()) => {
+                self.road_name(&road)
+            }
+            Place::Ground(_) => "open ground".into(),
+            Place::Site(_) => "the road".into(),
+        }
+    }
+
     /// What they are doing now.
     fn errand(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let name = |id| self.carrier_name(id);
         let t = self.live.cache.delivery()?;
         let r = t.resident(id).ok()?;
         let site = |id: &str| self.site_name(id);
-        // A building may be gone since. Its road is not.
-        let place = |to: &Place| match to {
-            Place::Site(id) if self.entrances.contains(id) => site(id),
-            Place::Road(at) if let Some(road) = self.road_under((*at).into()) => {
-                self.road_name(&road)
-            }
-            _ => "the road".into(),
-        };
+        let place = |to: &Place| self.place_name(to);
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));
         let off = r.agent.off;
@@ -252,6 +330,8 @@ impl Survey {
             let to = (walk.to.as_ref()).map_or_else(|| site(r.from), place);
             let still = walk.phase == walk::Phase::Stands;
             let now = match walk.waits_for {
+                _ if walk.barred && still => format!("Stopped · No way to {to}"),
+                _ if walk.barred => format!("Steps aside · No way to {to}"),
                 _ if still => format!("Waits by {to}"),
                 _ if let Some(who) = stuck => {
                     format!("Held up by {} · Send them elsewhere", name(who))
@@ -261,6 +341,7 @@ impl Survey {
                 None => format!("Walks to {to}"),
             };
             let then = match (off, walk.waits_for) {
+                _ if walk.barred => "Goes on once a way opens".into(),
                 (_, Some(_)) => format!("Walks to {to}"),
                 (true, _) => "Off the job".into(),
                 (false, _) => "To work".into(),
@@ -291,7 +372,9 @@ impl Survey {
                     _ if let Some(job) = t.works_on(id)
                         && let Some(board) = &t.supply =>
                     {
-                        super::super::playback::station_state(job, board, t)
+                        super::super::playback::station_state(job, board, t, |id| {
+                            self.person_name(id)
+                        })
                     }
                     TrafficStatus::Complete => "Every order is delivered".into(),
                     TrafficStatus::Shortage => "Nothing left to carry".into(),
@@ -396,9 +479,10 @@ impl Survey {
             if off
                 && ui
                     .add(egui::Button::new("Send").selected(sending))
-                    .on_hover_text("Then click a building or a road · They wait there")
+                    .on_hover_text("Then click a building or the ground · They wait there")
                     .clicked()
             {
+                self.stop_sending();
                 self.sending = (!sending).then_some(person);
             }
         });

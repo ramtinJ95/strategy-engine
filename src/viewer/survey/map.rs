@@ -174,10 +174,15 @@ impl Survey {
         if self.live.roads.gates.get(id) == Some(&true) {
             return Some(Sign::Closed);
         }
+        if let Some(good) = self.short_of(id) {
+            return Some(Sign::Short(good.to_owned()));
+        }
         let t = self.live.cache.delivery()?;
         let board = t.supply.as_ref()?;
         let job = super::super::playback::station_at(id, t)?;
-        if let Some(names) = super::super::playback::missing_hands(job, t) {
+        if let Some(names) =
+            super::super::playback::missing_hands(job, t, |id| self.person_name(id))
+        {
             return Some(Sign::Waits(names));
         }
         let item = job.missing(&board.stock);

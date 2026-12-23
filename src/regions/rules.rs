@@ -30,7 +30,9 @@ impl Cache {
                 let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
                     unreachable!("an order does not end a delivery")
                 };
-                if let Some((orders, by)) = self.slot.hear(t, &news, n == 0)? {
+                let nav = self.worker.navigation()?;
+                let stands = |id: &str| nav.stands(id);
+                if let Some((orders, by)) = self.slot.hear(t, &news, n == 0, &stands)? {
                     self.take(orders, by);
                 }
             }
@@ -62,6 +64,7 @@ impl Cache {
                 o.order,
                 Action::Restock { .. }
                     | Action::Reorder { .. }
+                    | Action::SetNeed { .. }
                     | Action::Convoy { .. }
                     | Action::Duty { .. }
                     | Action::Send { .. }
@@ -78,6 +81,9 @@ impl Cache {
             return Err("start a supply trial first".into());
         };
         let mut trace = t.custody_trace(since, limit)?;
+        for row in trace.active.iter_mut().chain(&mut trace.events) {
+            row.name = row.person.and_then(|id| self.name(id));
+        }
         trace.orders = (self.orders().rev()).take(limit.unwrap_or(64)).collect();
         trace.orders.reverse();
         Ok(trace)

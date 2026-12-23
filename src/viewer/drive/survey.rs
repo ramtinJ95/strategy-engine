@@ -809,7 +809,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
             4 => assert_eq!((board.production[1].finished, cargo.carried), (1, 2)),
             5 => {
                 assert_eq!(t.status, TrafficStatus::Shortage);
-                assert_eq!(board.bins(2).1.units, 2);
+                assert_eq!(board.requests[2].delivered, 2);
             }
             6 => {
                 // Only the refuelled bakery can be keeping this region loaded.
@@ -834,13 +834,14 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
                 assert!(frame.view.stats.dynamic_upload_bytes > 0);
             }
             9 => {
-                let store = board.bins(2).1;
+                let bread = &board.requests[2];
                 assert_eq!(
-                    (store.site.as_str(), store.good.as_str(), store.units),
-                    ("plot1", "bread", 4)
+                    (bread.demand.to.as_str(), bread.demand.good.as_str()),
+                    ("plot1", "bread")
                 );
-                assert_eq!(t.status, TrafficStatus::Complete);
-                assert!(s.pins.is_empty() && !frame.view.playing);
+                assert_eq!((t.status, bread.delivered), (TrafficStatus::Complete, 4));
+                // The work is done, and a house still eats.
+                assert!(s.pins.is_empty() && frame.view.playing);
             }
             _ => unreachable!(),
         }
@@ -909,7 +910,7 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
         }
         shot += 1;
         assert!(s.covered && s.ready && s.pins.iter().all(|k| s.resident.contains(k)));
-        let store = board.bins(2).1;
+        let bread = &board.requests[2];
         match shot {
             1 => {
                 assert!(!away && f.view.playing && !s.pins.is_empty());
@@ -917,16 +918,19 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
                 assert!(f.view.roads.unwrap().gates.values().any(|closed| !closed));
             }
             2 => assert!(away && s.evicted > 0 && t.status == Running),
-            3 => assert_eq!((away, t.status, store.units), (true, Shortage, 2)),
+            3 => assert_eq!((away, t.status, bread.delivered), (true, Shortage, 2)),
             4 => {
                 assert!(away && bakery_pinned && bread_crossed);
                 assert_eq!(
-                    (store.site.as_str(), store.good.as_str()),
+                    (bread.demand.to.as_str(), bread.demand.good.as_str()),
                     ("plot1", "bread")
                 );
-                assert_eq!((t.status, store.units), (Complete, 4));
+                assert_eq!((t.status, bread.delivered), (Complete, 4));
             }
-            5 => assert_eq!((s.requested, t.status, store.units), (launch, Complete, 4)),
+            5 => assert_eq!(
+                (s.requested, t.status, bread.delivered),
+                (launch, Complete, 4)
+            ),
             _ => unreachable!(),
         }
     }
@@ -1453,10 +1457,11 @@ fn live_props_break_by_their_parts_and_a_delivery_goes_on() {
 #[ignore = "a carrier picked and followed at speed; requires a wgpu adapter"]
 fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
-    let mut shot = 0;
+    let (mut shot, mut people) = (0, Vec::new());
     for line in include_str!("../../../tests/traces/live-carrier.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
+        people.extend(f.view.people.iter().flatten().cloned());
         if f.view.png_base64.is_none() {
             continue;
         }
@@ -1469,7 +1474,9 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
             assert_eq!(f.view.selected, (shot == 2).then_some("watch"));
             continue;
         }
-        assert_eq!(picked["name"], "Carrier plot12.1");
+        assert_eq!(picked["person"]["id"], "plot12.1");
+        let name = picked["person"]["name"].as_str().unwrap();
+        assert_eq!(picked["name"], format!("Carrier {name}"));
         let says = |text: &str| f.view.labels.iter().any(|l| l.0 == text);
         let t = f.traffic.unwrap();
         // How far the view's centre is from whom it follows.
@@ -1487,11 +1494,11 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
                 assert!(picked["following"] == true && off() < 0.5, "{}", off());
             }
             4 => assert!(picked["following"] == false && off() > 1., "{}", off()),
-            // The bread is home, as at any other speed.
+            // The bread came to the store and on to the house, as at any
+            // other speed.
             5 => {
-                let supply = t.supply.as_ref().unwrap();
-                let bread = |b: &&crate::traffic::Stock| b.site == "plot1" && b.good == "bread";
-                assert_eq!(supply.stock.iter().find(bread).unwrap().units, 2);
+                let requests = &t.supply.as_ref().unwrap().requests;
+                assert_eq!((requests[2].delivered, requests[3].delivered), (2, 2));
                 assert!(f.view.speed == 4 && says("At Store · Nothing left to carry"));
             }
             // Taken off on the way, they bring back what they carry.
@@ -1503,11 +1510,11 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
             // Both are named, each with the way to their card.
             9 => {
                 assert!(says("3 grain at Store waits for a carrier"));
-                assert!(
-                    ["Carrier plot12.1", "Carrier plot12.2"]
-                        .iter()
-                        .all(|who| says(who))
-                );
+                let off = ["plot12.1", "plot12.2"].map(|id| {
+                    let person = people.iter().find(|p| p.id.to_string() == id);
+                    format!("Carrier {}", person.unwrap().name)
+                });
+                assert!(off.iter().all(|who| says(who)));
             }
             _ => unreachable!(),
         }
@@ -1516,13 +1523,90 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
 }
 
 #[test]
+#[ignore = "one person over open ground, a breach and shut gates; requires a wgpu adapter"]
+fn live_open_ground_is_crossed_round_walls_and_through_what_opens() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut lengths) = (0, Vec::new());
+    for line in include_str!("../../../tests/traces/live-open-ground.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        // A person is read by name, also in the words by the pointer.
+        assert!(
+            !f.view.labels.iter().any(|l| l.0.contains("plot12.")),
+            "{line}"
+        );
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        let walk = f.traffic.as_ref().unwrap().agents[0].walk.as_ref();
+        let near = |x: f64, z: f64| {
+            let at = walk.unwrap().position.unwrap();
+            (at.x - x).hypot(at.z - z) < 3.
+        };
+        match shot {
+            // Round the palisade, through its breach, round it once mended,
+            // over the bridge, and through a gate drawn since.
+            1 | 4 | 5 | 7 | 8 | 10 | 13 => {
+                let aim = f.view.roads.as_ref().unwrap().send_preview.as_ref();
+                let way = &aim.unwrap().way;
+                assert!(aim.unwrap().found && way.refusal.is_none());
+                let far: f64 = way.points.windows(2).map(|p| p[0].distance(p[1])).sum();
+                assert!((40. ..250.).contains(&far), "{shot}: {far}");
+                lengths.push(far);
+            }
+            // The bank is too steep, and the tool stays in hand after the click.
+            3 => {
+                let aim = f.view.roads.as_ref().unwrap().send_preview.as_ref();
+                assert!(aim.unwrap().way.refusal.is_some() && says("too steep"));
+            }
+            2 => assert!(near(110., 30.)),
+            6 | 11 => assert!(walk.unwrap().phase == crate::traffic::walk::Phase::Walks),
+            // On the deck, above the water.
+            9 => assert!(walk.unwrap().position.unwrap().y > 1.8 && near(127., -56.)),
+            12 => assert!(near(136., 5.)),
+            14 => {
+                assert!(walk.unwrap().barred && !near(98., -68.));
+                assert!(says("Goes on once a way opens"));
+            }
+            15 => assert!(!walk.unwrap().barred && near(98., -68.)),
+            // Aimed once and walked on since: the way still starts at them.
+            16 => {
+                let aim = f.view.roads.as_ref().unwrap().send_preview.as_ref();
+                let start = aim.unwrap().way.points[0];
+                assert!(aim.unwrap().found && near(start.x, start.z) && !near(98., -68.));
+            }
+            // The tool put down by its own button takes the way with it.
+            17 => {
+                let roads = f.view.roads.as_ref().unwrap();
+                assert!(roads.send_preview.is_none() && !says("Click to send"));
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 17);
+    // The breach saves a detour, and mending it brings the detour back.
+    assert!(lengths[2] < lengths[1] - 20. && lengths[3] > lengths[2] + 20.);
+}
+
+#[test]
 #[ignore = "one person through jobs, a save and a load; requires a wgpu adapter"]
 fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let (mut shot, mut census) = (0, Vec::new());
+    // What a player reads of plot12.1 all along.
+    let mut name = String::new();
+    let mut refused = false;
     for line in include_str!("../../../tests/traces/live-people.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
-        assert!(f.view.editor_error.is_none(), "{line}");
+        // The last order is for somebody without work.
+        refused |= line.contains("plot5.1");
+        assert_eq!(f.view.editor_error.is_some(), refused, "{line}");
+        assert!(
+            !f.view.labels.iter().any(|l| l.0.contains("plot12.")),
+            "{line}"
+        );
         census.extend(f.view.people.clone());
         if f.view.png_base64.is_none() {
             continue;
@@ -1533,18 +1617,37 @@ fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
             1 | 5 => {
                 let house = f.view.household.as_ref().unwrap();
                 assert!(house.works.is_empty() && !house.lives.is_empty());
-                let line = "plot12.1 · Works at Store · ";
-                assert!(says(&format!("Lives here · {}", house.lives.len())) && says(line));
+                let first = &house.lives[0];
+                assert_eq!(first.id.to_string(), "plot12.1");
+                if shot == 1 {
+                    name = first.name.clone();
+                }
+                let line = format!("{name} · Works at Store · ");
+                assert!(says(&format!("Lives here · {}", house.lives.len())) && says(&line));
             }
             2 | 3 => {
-                assert!(says("Carrier plot12.1") && says("House 9") && says("Works at"));
+                assert!(says(&format!("Carrier {name}")) && says("House 9") && says("Works at"));
                 assert!(shot == 2 || says("Waits by House"));
             }
             4 => assert!(f.view.carrier.is_none()),
+            6 => {
+                let row = |l: &str| l.contains(&name) && l.contains("Store[0] → Watermill[1]");
+                assert!(f.view.labels.iter().any(|l| row(&l.0)));
+                // They were sent to a house that is gone by now.
+                let sent = |l: &str| l.contains("send") && l.contains(&name);
+                assert!(f.view.labels.iter().any(|l| sent(&l.0)));
+                assert!(!says("plot") && !f.view.labels.iter().any(|l| l.0.contains(" plot")));
+            }
+            7 => {
+                let idle = census[0].iter().find(|p| p.id.to_string() == "plot5.1");
+                let idle = &idle.unwrap().name;
+                assert!(says(idle));
+                assert!(f.view.refusal.as_ref().unwrap().starts_with(idle));
+            }
             _ => unreachable!(),
         }
     }
-    assert_eq!((shot, census.len()), (5, 2));
+    assert_eq!((shot, census.len()), (7, 2));
     // The load brings back everyone, with their home, work and place.
     assert!(census[0].len() > 6 && census[0] == census[1]);
 }
@@ -1566,7 +1669,7 @@ fn live_mill_waits_for_its_miller_and_goes_on_with_them() {
         let house = f.view.household.as_ref().unwrap();
         let worker = (house.works.iter())
             .find(|p| f.traffic.unwrap().seat(&p.id) == Some(6))
-            .map(|p| p.id.clone());
+            .map(|p| (p.id.clone(), p.name.clone()));
         match shot {
             1 => {
                 assert!(house.waits_for.is_empty() && mill.due().is_some());
@@ -1580,9 +1683,10 @@ fn live_mill_waits_for_its_miller_and_goes_on_with_them() {
                 check_scene(&mut driver, &world, camera, poses);
             }
             2 => {
-                assert_eq!(house.waits_for.first(), miller.as_ref());
+                let (id, who) = miller.as_ref().unwrap();
+                assert_eq!(house.waits_for.first(), Some(id));
                 assert!(mill.finished == 0 && mill.batch.is_some() && mill.due().is_none());
-                let who = miller.as_ref().unwrap();
+                assert!(says(&format!("Flour maker {who}")) && !says("plot5."));
                 assert!(
                     says(&format!("\nWaits for {who} · Cannot move yet"))
                         && says(&format!("Work here waits for {who}"))
@@ -1716,7 +1820,7 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
             // The bakery is a house now; the house made a bakery bakes.
             14 => {
                 let board = f.traffic.unwrap().supply.as_ref().unwrap();
-                assert_eq!(board.production[1].process.site, "plot4");
+                assert_eq!(board.production[1].process.site, "plot5");
             }
             15 => {
                 let reason = |(s, _): &(String, _)| s.starts_with("No bakery here");
@@ -1854,7 +1958,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
             6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             7 => {
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
-                assert_eq!(t.supply.as_ref().unwrap().bins(2).1.units, 4);
+                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
             }
             _ => unreachable!(),
         }
@@ -2000,7 +2104,7 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
             6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             7 => {
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
-                assert_eq!(t.supply.as_ref().unwrap().bins(2).1.units, 4);
+                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
             }
             _ => unreachable!(),
         }
@@ -2155,7 +2259,7 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
             7 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
             8 => {
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
-                assert_eq!(t.supply.as_ref().unwrap().bins(2).1.units, 4);
+                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
             }
             _ => unreachable!(),
         }

@@ -20,6 +20,7 @@ use std::sync::Arc;
 mod crossing;
 pub use crossing::{CrossingStream, import_crossing};
 mod forecast;
+mod ground;
 pub use forecast::Forecast;
 pub(super) use forecast::live::{Broken, RoadChange, SiteChange, Undo, Update, prepare};
 pub(super) use forecast::{Request, probe_props};
@@ -297,6 +298,8 @@ pub(super) struct Simulation {
     /// The package's ground after its road beds were dug and its decks
     /// laid, rebuilt once from its header when first needed (None: neither).
     ground: Option<Option<Arc<crate::terrain::Field>>>,
+    /// Where people can stand, as far as anyone has asked.
+    tracts: Option<ground::Tracts>,
     /// What the published layout's regions paint.
     pub(super) laid: Arc<Laid>,
 }
@@ -310,6 +313,7 @@ impl Simulation {
             active: None,
             stats: Stats::default(),
             ground: None,
+            tracts: None,
             laid: Arc::new(Laid {
                 roads: header.roads.clone(),
                 ..Laid::default()

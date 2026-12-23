@@ -16,7 +16,7 @@
 {"op":"pointer","at":[138,470],"action":"hover"}
 {"op":"advance","frames":1}
 {"op":"capture"}
-{"op":"click","label":"Flour maker plot5.1"}
+{"op":"control","control":"select_carrier","id":"plot5.1"}
 {"op":"advance","frames":1}
 {"op":"click","label":"Back to work"}
 {"op":"settle"}

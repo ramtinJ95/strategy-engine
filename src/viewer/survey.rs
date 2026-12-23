@@ -4,8 +4,10 @@ mod barriers;
 mod carriers;
 mod hud;
 pub(super) use hud::waiting;
+pub(super) use needs::Unmet;
 mod land;
 mod map;
+pub(super) mod needs;
 mod pins;
 mod placement;
 mod preview;
@@ -57,21 +59,28 @@ const BREAD: [(&str, &[Archetype]); 3] = [
     ("bakery", &[Archetype::Bakery]),
 ];
 
-// Bind only site identities. The resident street supplies the crews, goods,
-// batch timings and fuel shortfall; the package supplies every physical leg.
-fn bread_delivery(store: &str, mill: &str, bakery: &str) -> Result<Action, String> {
-    let source = include_str!("../../scenes/production.jsonl");
-    let Action::Supply { mut plan } =
-        serde_json::from_str(source.lines().last().expect("production scene"))
-            .map_err(|e| format!("production plan: {e}"))?
-    else {
-        return Err("production scene must end with a supply plan".into());
-    };
+// Bind only site identities. The plan's file supplies the crews, goods, batch
+// timings, fuel shortfall and what the house uses up; the package supplies
+// every physical leg. Without a house nothing goes to one.
+fn bread_delivery(
+    store: &str,
+    mill: &str,
+    bakery: &str,
+    house: Option<&str>,
+) -> Result<Action, String> {
+    let mut plan: SupplyPlan = serde_json::from_str(include_str!("../../scenes/valley-bread.json"))
+        .map_err(|e| format!("bread plan: {e}"))?;
+    if house.is_none() {
+        plan.stock.retain(|s| s.site != "house");
+        plan.requests.retain(|r| r.to != "house");
+        plan.needs.retain(|n| n.site != "house");
+    }
     let bind = |site: &mut String| -> Result<(), String> {
         *site = match site.as_str() {
             "store" => store,
             "mill" => mill,
             "bakery" => bakery,
+            "house" if let Some(house) = house => house,
             _ => return Err(format!("unknown production site: {site}")),
         }
         .into();
@@ -89,8 +98,9 @@ fn bread_delivery(store: &str, mill: &str, bakery: &str) -> Result<Action, Strin
     }
     for job in &mut plan.production {
         bind(&mut job.site)?;
-        // Moves into the valley's own plan file with the rest of its numbers.
-        job.workers = 1;
+    }
+    for need in &mut plan.needs {
+        bind(&mut need.site)?;
     }
     Ok(Action::Supply { plan })
 }
@@ -121,6 +131,9 @@ impl Stage for Survey {
     }
     fn trial(&self) -> Option<&Trial> {
         self.live.cache.trial()
+    }
+    fn called(&self, id: &PersonId) -> String {
+        self.person_name(id)
     }
     fn levels(&self) -> crate::sound::Levels {
         let camera = self.navigation.camera();
@@ -274,18 +287,44 @@ impl Stage for Survey {
         self.follow_carrier(carrier)
     }
     fn duty(&mut self, resident: PersonId, on: bool) -> Result<(), String> {
+        if on && self.sending.as_ref() == Some(&resident) {
+            self.stop_sending();
+        }
         self.live.execute(Action::Duty { resident, on })
     }
+    fn set_need(
+        &mut self,
+        site: String,
+        good: String,
+        schedule: Option<crate::traffic::Schedule>,
+    ) -> Result<(), String> {
+        self.live.execute(Action::SetNeed {
+            site,
+            good,
+            schedule,
+        })
+    }
+    fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
+        self.live.execute(Action::Reorder { request, units })
+    }
     fn send(&mut self, resident: PersonId, to: crate::traffic::walk::Place) -> Result<(), String> {
-        self.sending = None;
-        self.live.execute(Action::Send { resident, to })
+        self.live.after_preview(Action::Send { resident, to })?;
+        self.ordered = true;
+        Ok(())
+    }
+    fn aim_send(
+        &mut self,
+        resident: PersonId,
+        to: crate::traffic::walk::Place,
+    ) -> Result<(), String> {
+        self.live.execute(Action::PreviewSend { resident, to })
     }
     fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
         Survey::apply_script(self, script)
     }
     fn set_selected(&mut self, id: Option<String>) {
         self.carrier = None;
-        self.sending = None;
+        self.stop_sending();
         self.navigation.release();
         self.live.roads.selected = None;
         self.refitting = false;
@@ -368,8 +407,8 @@ pub(super) struct Survey {
     carrier: Option<PersonId>,
     /// Whom the next click on the map sends somewhere, while still picked.
     sending: Option<PersonId>,
-    /// The pointer is where nobody can be sent.
-    nowhere: bool,
+    /// Their order is on its way. A refusal leaves the tool in hand.
+    ordered: bool,
     refitting: bool,
     pub(super) hovered: Option<String>,
     hovered_carrier: Option<usize>,
@@ -488,7 +527,7 @@ impl Survey {
             selected: None,
             carrier: None,
             sending: None,
-            nowhere: false,
+            ordered: false,
             refitting: false,
             hovered: None,
             hovered_carrier: None,
@@ -544,7 +583,9 @@ impl Survey {
             }
         }
         let [store, mill, bakery] = stops.map(|i| self.entrances[i].as_str());
-        bread_delivery(store, mill, bakery)
+        let mut homes = self.entrances.iter();
+        let house = homes.find(|id| self.live.role(id) == Some(Archetype::House));
+        bread_delivery(store, mill, bakery, house.map(String::as_str))
     }
 
     pub fn interface_hidden(&self) -> bool {
@@ -589,6 +630,7 @@ impl Survey {
         }
         self.live.poll();
         self.check_carrier();
+        self.check_order();
         self.poll_script(std::time::Duration::ZERO);
         self.tell_trouble();
         if self.checking_script() {
@@ -827,18 +869,24 @@ impl Survey {
         let names: Vec<_> = self.entrances.iter().map(|id| self.site_name(id)).collect();
         if self.live.cache.delivery().is_some() {
             let entrances = &self.entrances;
-            self.playback.orders(ui, &mut self.live, |id| {
-                entrances
-                    .iter()
-                    .position(|e| e == id)
-                    .map_or("Building", |n| names[n].as_str())
-            });
+            let people = self.names();
+            let site = |id: &str| {
+                (entrances.iter().position(|e| e == id)).map_or("Building", |n| names[n].as_str())
+            };
+            let who = |id: &PersonId| people.of(&id.to_string()).to_owned();
+            self.playback.orders(ui, &mut self.live, site, who);
+            if let Some(why) = self.shortfall() {
+                ui.colored_label(GOLD, why);
+            }
+            if let Some(why) = self.time_runs_on() {
+                ui.colored_label(MUTED, why);
+            }
             ui.separator();
             if self.hud.ask(
                 ui,
                 hud::Ask::Clear,
                 "Clear…",
-                "Ends delivery and discards stock",
+                "Discards stock, needs and counts",
                 "End delivery",
             ) {
                 self.playback.pause();
@@ -889,6 +937,7 @@ impl Survey {
                         units: 2,
                     }],
                     production: vec![],
+                    needs: vec![],
                 };
                 self.live.error = self.live.execute(Action::Supply { plan }).err();
                 ui.ctx().request_repaint();
@@ -897,7 +946,9 @@ impl Survey {
                 let bread = self.bread();
                 let make = ui
                     .add_enabled(bread.is_ok(), egui::Button::new("Make bread"))
-                    .on_hover_text("Six carriers, a miller and a baker · Grain to mill, flour to bakery, bread to store");
+                    .on_hover_text(
+                        "Six carriers, a miller and a baker · Grain to mill, flour to bakery, bread to store and a house",
+                    );
                 match bread {
                     Ok(action) if make.clicked() => {
                         self.live.error = self.live.execute(action).err();
@@ -1069,8 +1120,8 @@ impl Survey {
         }
         self.outcome_toast(ui, rect);
         self.pins(ui, rect, subject);
-        if let Some((at, text)) = hint {
-            preview::caption(&p, rect, card, at, text, Color32::WHITE);
+        if let Some((at, text, color)) = hint {
+            preview::caption(&p, rect, card, at, text, color);
         }
     }
 }

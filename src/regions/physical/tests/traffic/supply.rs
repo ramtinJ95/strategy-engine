@@ -761,7 +761,7 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
             .worker
             .prepare(
                 0,
-                Request::Supply(plan, Default::default(), Default::default())
+                Request::Supply(plan, Default::default(), Default::default(), 0)
             )
             .unwrap_err(),
         "stale physical read"
@@ -915,6 +915,10 @@ fn repeated_dispatch_and_production_do_not_allocate_or_read_pages() {
         order["plan"]["stock"][slot]["units"] = json!(3);
     }
     order["plan"]["production"][0]["batches"] = json!(3);
+    // Nothing brings this, so the record of it wraps too.
+    order["plan"]["needs"] = json!([
+        {"site":"plot4","good":"bread","schedule":{"units":1,"ticks":5}}
+    ]);
     s.execute(action(order)).unwrap();
     let before = s.cache.worker.stats.reads;
     assert!(before > 0);
@@ -932,6 +936,90 @@ fn repeated_dispatch_and_production_do_not_allocate_or_read_pages() {
     assert_eq!(s.cache.worker.requests, 0);
     let stock = s.cache.traffic().unwrap().census().supply.unwrap();
     assert!(stock.delivered >= 3 && stock.produced >= 2);
+    let trace = s
+        .cache
+        .traffic()
+        .unwrap()
+        .custody_trace(None, None)
+        .unwrap();
+    assert_eq!(trace.unmet.len() as u64 + trace.unmet_dropped, 3000 / 5);
+    assert!(trace.unmet_dropped != 0);
+}
+
+#[test]
+fn a_lack_names_the_order_that_failed_and_a_save_keeps_it() {
+    let pkg = Package::with(RIVER, |recipe| recipe.wings = 0);
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let ask =
+        |s: &mut Stream, cmd: Value| serde_json::to_value(s.execute(action(cmd)).unwrap()).unwrap();
+    let duty = |s: &mut Stream, on: bool| {
+        for seat in 0..2 {
+            let order = json!({"op":"duty","resident":who(s, seat),"on":on});
+            ask(s, order);
+        }
+    };
+    let every = |ticks: u32| json!({"op":"set_need","site":"plot2","good":"bread","schedule":{"units":1,"ticks":ticks}});
+    ask(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":2}],
+            "stock":[{"site":"plot1","good":"bread","units":2},{"site":"plot2","good":"bread","units":1}],
+            "requests":[{"from":"plot1","to":"plot2","good":"bread","units":2}],
+            "needs":[{"site":"plot2","good":"bread","schedule":{"units":1,"ticks":600}}]}}),
+    );
+    // One loaf is there; the carriers who should bring more are off the job.
+    duty(&mut s, false);
+    ask(&mut s, json!({"op":"step","ticks":1200}));
+    let trace = ask(&mut s, json!({"op":"custody_trace"}));
+    let unmet = trace["unmet"].as_array().unwrap();
+    assert_eq!(unmet.len(), 1);
+    let miss = &unmet[0];
+    assert_eq!(
+        (&miss["tick"], &miss["site"], &miss["good"], &miss["order"]),
+        (&json!(1200), &json!("plot2"), &json!("bread"), &json!(0))
+    );
+    assert_eq!(
+        (&miss["cause"], &miss["cause_site"]),
+        (&json!("no_carrier"), &json!("plot1"))
+    );
+    // A change counts on from the last time, and a need holds its building
+    // only until it ends.
+    ask(&mut s, json!({"op":"step","ticks":300}));
+    ask(&mut s, every(500));
+    let mut other = every(500);
+    other["site"] = json!("plot3");
+    ask(&mut s, other.clone());
+    let mut t = s.cache.traffic().unwrap();
+    assert_eq!(t.supply.as_ref().unwrap().needs[0].due, 1700);
+    assert_eq!(t.held_by_need("plot3"), Some("bread"));
+    other["schedule"] = Value::Null;
+    ask(&mut s, other);
+    t = s.cache.traffic().unwrap();
+    assert!(!t.references_site("plot3") && t.references_site("plot2"));
+    let saved = told(&mut s);
+    ask(&mut s, json!({"op":"save_slot","slot":"hungry"}));
+
+    // Back at work the loaves come, and time runs on until the need ends.
+    let rest = |s: &mut Stream| {
+        duty(s, true);
+        ask(s, json!({"op":"step","ticks":3000}));
+        told(s)
+    };
+    let end = rest(&mut s);
+    let used = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        (t.tick, t.supply.as_ref().unwrap().needs[0].used)
+    };
+    assert_eq!(used(&mut s), (4500, 3));
+    ask(&mut s, json!({"op":"load_slot","slot":"hungry"}));
+    assert_eq!(told(&mut s), saved);
+    assert_eq!(rest(&mut s), end);
+    let mut stop = every(500);
+    stop["schedule"] = Value::Null;
+    ask(&mut s, stop);
+    ask(&mut s, json!({"op":"step","ticks":600}));
+    assert_eq!(used(&mut s), (4500, 3));
 }
 
 #[test]
@@ -1711,6 +1799,13 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     // stays. One that never ends is out, and what it had ordered with it.
     let mut s = play(Some("order.reorder(event.request, 1) order.reorder(99, 1)"));
     assert_eq!(delivered(&mut s), alone);
+    drop(s);
+    // Only the land knows that no building stands there.
+    let mut s = play(Some(
+        "order.reorder(event.request, 1) order.set_need('plot99', 'ore', 1, 60)",
+    ));
+    assert_eq!(delivered(&mut s), alone);
+    assert_eq!(givers(&mut s), serde_json::Value::Null);
     assert!(s.cache.slot.refused().is_some() && s.cache.slot.failed().is_none());
     s.execute(action(supply())).unwrap();
     assert!(s.cache.slot.refused().is_none());
@@ -2023,7 +2118,9 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
     let places = [
         Place::Site("plot3".into()),
         Place::Site("plot2".into()),
-        Place::Road([136., -20.]),
+        Place::Ground([136., -20.]),
+        // Off every road.
+        Place::Ground([110., -30.]),
     ];
     let mut sent = Vec::new();
     loop {
@@ -2120,9 +2217,10 @@ fn everyone_sent_at_once_gets_there_about_as_fast_as_alone() {
         there
     };
     let all: Vec<_> = (0..count).collect();
-    let street = |_| Place::Road([136., -5.]);
+    let street = |_| Place::Ground([136., -5.]);
     let across = |id: usize| Place::Site(["plot2", "plot3", "plot1"][id / 2].into());
-    for to in [&street as &dyn Fn(usize) -> Place, &across] {
+    let meadow = |_| Place::Ground([110., -30.]);
+    for to in [&street as &dyn Fn(usize) -> Place, &across, &meadow] {
         let together = go(&all, to);
         for &id in &all {
             let (alone, waited) = go(&[id], to)[id];
@@ -2192,7 +2290,7 @@ fn people_called_to_one_place_from_all_sides_all_get_there() {
     let home = s.cache.prepared.clone();
     let mut call = |places: &[[f64; 2]]| {
         for (seat, &at) in places.iter().enumerate() {
-            let (resident, to) = (who(&mut s, seat), Place::Road(at));
+            let (resident, to) = (who(&mut s, seat), Place::Ground(at));
             s.execute(Action::Send { resident, to }).unwrap();
         }
         let start = s.cache.traffic().unwrap().tick;
@@ -2247,7 +2345,7 @@ fn people_sent_against_a_working_crew_never_block_it() {
     let mut sent = Vec::new();
     for from in [[136., -44.], [127., -52.]] {
         s.cache.prepared = start.clone();
-        for (seat, to) in pair.into_iter().zip([Place::Road(from), store.clone()]) {
+        for (seat, to) in pair.into_iter().zip([Place::Ground(from), store.clone()]) {
             let resident = who(&mut s, seat);
             s.execute(Action::Send { resident, to }).unwrap();
         }
@@ -2445,7 +2543,7 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
     s.execute(duty(crew, false)).unwrap();
     // Their far end, as seen from the bridge.
     let top = stairs.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-    let top = Place::Road([top.x, top.y]);
+    let top = Place::Ground([top.x, top.y]);
     s.execute(send(alone, &top)).unwrap();
     s.execute(Action::Step { ticks: 100 }).unwrap();
     s.execute(send(crew, &top)).unwrap();
@@ -2454,7 +2552,7 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
     // Someone alone behind the first cart of flour, with all the crews out.
     s.cache.prepared = begin;
     let foot = [127., -54.];
-    s.execute(send(alone, &Place::Road(foot))).unwrap();
+    s.execute(send(alone, &Place::Ground(foot))).unwrap();
     let past = |t: &Traffic, id: usize| {
         loaded(t, id) && t.agents[id].at().is_some_and(|p| p.z < foot[1] - 1.)
     };
@@ -2498,6 +2596,120 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
     assert!(bad.is_empty(), "{} of {} {bad:#?}", bad.len(), turned.len());
 }
 
+/// How far someone would walk to this point of the ground, or that they
+/// would not go.
+fn on_foot(s: &mut Stream, seat: usize, at: [f64; 2]) -> Option<f64> {
+    let resident = who(s, seat);
+    let to = crate::traffic::walk::Place::Ground(at);
+    match s.execute(Action::PreviewSend { resident, to }).unwrap() {
+        Reply::SendPreview(way) if way.refusal.is_none() => {
+            Some(way.points.windows(2).map(|p| p[0].distance(p[1])).sum())
+        }
+        Reply::SendPreview(way) => {
+            assert!(way.points.is_empty());
+            None
+        }
+        _ => panic!("another reply"),
+    }
+}
+
+#[test]
+fn someone_crosses_open_ground_and_a_breach_in_the_palisade_shortens_their_way() {
+    use crate::traffic::walk::Place;
+    use glam::{DVec2, Vec3Swizzles};
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    bread_without(&mut s, [5]);
+    let send = |s: &mut Stream, at: [f64; 2]| {
+        let to = Place::Ground(at);
+        let resident = who(s, 5);
+        s.execute(Action::Send { resident, to }).map(drop)
+    };
+    let (within, beyond) = ([125., 30.], [110., 30.]);
+    send(&mut s, within).unwrap();
+    step_until(&mut s, |t| stands(t, 5));
+    // What cannot be reached is refused, and changes nothing.
+    let before = told(&mut s);
+    for (what, at) in [("the river", [102., -78.]), ("a wall", [138., -22.])] {
+        assert!(on_foot(&mut s, 5, at).is_none(), "{what}");
+        assert!(send(&mut s, at).is_err(), "{what}");
+    }
+    let round = on_foot(&mut s, 5, beyond).unwrap();
+    assert_eq!(told(&mut s), before);
+    assert!(round > 100., "round the end of the palisade: {round}");
+    s.execute(action(
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    ))
+    .unwrap();
+    let through = on_foot(&mut s, 5, beyond).unwrap();
+    assert!(through < round - 20., "{through} of {round}");
+    s.execute(action(json!({"op":"undo_layout"}))).unwrap();
+    assert_eq!(on_foot(&mut s, 5, beyond), Some(round));
+    // They go the way that was shown, off every road.
+    send(&mut s, beyond).unwrap();
+    let start = s.cache.traffic().unwrap().tick;
+    step_until(&mut s, |t| stands(t, 5));
+    let t = s.cache.traffic().unwrap();
+    let at = t.agents[5].at().unwrap().xz();
+    assert!(at.distance(DVec2::from(beyond)) < 0.5, "{at}");
+    // 2 m/s at 60 ticks a second, and a few steps to set out.
+    assert!((t.tick - start) as f64 <= round * 30. + 600.);
+}
+
+#[test]
+fn someone_whose_way_is_cut_stops_and_goes_on_once_it_opens() {
+    use crate::traffic::walk::{Phase, Place};
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    bread_without(&mut s, 0..6);
+    step_until(&mut s, |t| t.agents.iter().all(|a| a.at().is_none()));
+    // A gate is the only way onto a tongue of land in a bend of the river.
+    let points = [[107, -80], [107, -74], [107, -58]];
+    run(
+        &mut s,
+        json!({"op":"wall","id":"wall1","kit":"palisade","points":points,"openings":[[107,-70]]}),
+    );
+    let seat = 5;
+    let (resident, far) = (who(&mut s, seat), [98., -68.]);
+    let to = Place::Ground(far);
+    s.execute(Action::Send { resident, to }).unwrap();
+    let walk = |s: &mut Stream| {
+        s.cache.traffic().unwrap().agents[seat]
+            .walk
+            .clone()
+            .unwrap()
+    };
+    step_until(&mut s, |t| {
+        t.agents[seat]
+            .at()
+            .is_some_and(|p| p.x < 120. && p.z < -50.)
+    });
+    let gate = |act: &str| json!({"op":"gate_closure","id":"wall1-gate1","action":act});
+    run(&mut s, gate("close"));
+    // With nobody else about, the delivery itself comes to rest.
+    step_until(&mut s, |t| {
+        stands(t, seat) && t.status != TrafficStatus::Running
+    });
+    let cut = walk(&mut s);
+    assert!(cut.barred && cut.to == Some(Place::Ground(far)));
+    assert!(cut.position.unwrap().x > 107.5);
+    // The save knows whom it keeps waiting.
+    run(&mut s, json!({"op":"save_slot","slot":"cut"}));
+    let saved = told(&mut s);
+    run(&mut s, json!({"op":"load_slot","slot":"cut"}));
+    assert_eq!(told(&mut s), saved);
+    run(&mut s, gate("open"));
+    assert!(!walk(&mut s).barred && walk(&mut s).phase != Phase::Stands);
+    let status = s.cache.traffic().unwrap().status;
+    assert_eq!(status, TrafficStatus::Running);
+    step_until(&mut s, |t| stands(t, seat));
+    let at = walk(&mut s).position.unwrap();
+    assert!((at.x - far[0]).hypot(at.z - far[1]) < 0.5, "{at}");
+}
+
 #[test]
 fn a_load_after_an_undo_can_still_undo_every_home() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
@@ -2524,6 +2736,37 @@ fn a_load_after_an_undo_can_still_undo_every_home() {
     }
     assert!(s.execute(Action::UndoLayout {}).is_err());
     assert_eq!(s.cache.people, first);
+}
+
+#[test]
+fn a_load_calls_everyone_what_the_save_does_whatever_the_list_holds() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    // More hands than the houses hold, so some are registered as they are
+    // hired, which a load does again.
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{
+            "crews":[{"home":"plot1","count":40}],
+            "stock":[{"site":"plot1","good":"grain","units":40}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":40}],
+        }}),
+    );
+    // Names that no list has.
+    let ids = s.cache.people.names().into_keys().cloned();
+    let names = ids.enumerate().map(|(n, id)| (id, format!("Stranger {n}")));
+    let names = names.collect();
+    s.cache.people.restore_names(names, 0);
+    let saved = s.cache.listing().unwrap();
+    assert!(saved.iter().any(|p| p.home.is_none()));
+    assert!(saved.iter().all(|p| p.name.starts_with("Stranger ")));
+    run(&mut s, json!({"op":"save_slot","slot":"home"}));
+    run(&mut s, json!({"op":"step","ticks":300}));
+    run(&mut s, json!({"op":"load_slot","slot":"home"}));
+    assert_eq!(s.cache.listing().unwrap(), saved);
 }
 
 #[test]
@@ -2641,8 +2884,32 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     let (0, Some(Batch::Waits { ticks_left })) = stopped else {
         panic!("{stopped:?}")
     };
+    // Bread that lacks meanwhile is traced over the flour to the empty mill.
+    let bakery = (s
+        .cache
+        .traffic()
+        .unwrap()
+        .supply
+        .as_ref()
+        .unwrap()
+        .production[1])
+        .process
+        .site
+        .clone();
+    let mut eats =
+        json!({"op":"set_need","site":bakery,"good":"bread","schedule":{"units":1,"ticks":600}});
+    run(&mut s, eats.clone());
     run(&mut s, json!({"op":"step","ticks":2000}));
     assert_eq!(mill(&mut s), stopped);
+    let trace = s.execute(action(json!({"op":"custody_trace"}))).unwrap();
+    let trace = serde_json::to_value(trace).unwrap();
+    let miss = trace["unmet"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&miss["cause"], &miss["cause_site"], &miss["cause_good"]),
+        (&json!("no_worker"), &json!("plot2"), &json!("flour"))
+    );
+    eats["schedule"] = Value::Null;
+    run(&mut s, eats);
     // They are as far away as the Store when a save and a load come between.
     run(
         &mut s,

@@ -277,11 +277,20 @@ enum Operation {
         request: usize,
         units: u32,
     },
+    SetNeed {
+        site: String,
+        good: String,
+        schedule: Option<traffic::Schedule>,
+    },
     Duty {
         resident: crate::people::PersonId,
         on: bool,
     },
     Send {
+        resident: crate::people::PersonId,
+        to: traffic::walk::Place,
+    },
+    PreviewSend {
         resident: crate::people::PersonId,
         to: traffic::walk::Place,
     },
@@ -432,8 +441,18 @@ impl<'de> Deserialize<'de> for Action {
             Operation::Supply { plan } => Self::Supply { plan },
             Operation::Restock { stock } => Self::Restock { stock },
             Operation::Reorder { request, units } => Self::Reorder { request, units },
+            Operation::SetNeed {
+                site,
+                good,
+                schedule,
+            } => Self::SetNeed {
+                site,
+                good,
+                schedule,
+            },
             Operation::Duty { resident, on } => Self::Duty { resident, on },
             Operation::Send { resident, to } => Self::Send { resident, to },
+            Operation::PreviewSend { resident, to } => Self::PreviewSend { resident, to },
             Operation::SupplyPlan {} => Self::SupplyPlan {},
             Operation::CustodyTrace { since, limit } => Self::CustodyTrace { since, limit },
             Operation::Probe { query } => Self::Probe { query },

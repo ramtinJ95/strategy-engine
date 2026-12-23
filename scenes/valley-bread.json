@@ -1,0 +1,39 @@
+{
+  "crews": [
+    {"home": "store", "count": 2},
+    {"home": "mill", "count": 2},
+    {"home": "bakery", "count": 2}
+  ],
+  "stock": [
+    {"site": "store", "good": "grain", "units": 4},
+    {"site": "bakery", "good": "fuel", "units": 1},
+    {"site": "house", "good": "bread", "units": 5}
+  ],
+  "requests": [
+    {"from": "store", "to": "mill", "good": "grain", "units": 4},
+    {"from": "mill", "to": "bakery", "good": "flour", "units": 2},
+    {"from": "bakery", "to": "store", "good": "bread", "units": 4},
+    {"from": "store", "to": "house", "good": "bread", "units": 2}
+  ],
+  "production": [
+    {
+      "site": "mill",
+      "inputs": [{"good": "grain", "units": 2}],
+      "output": {"good": "flour", "units": 1},
+      "ticks": 300,
+      "batches": 2,
+      "workers": 1
+    },
+    {
+      "site": "bakery",
+      "inputs": [{"good": "flour", "units": 1}, {"good": "fuel", "units": 1}],
+      "output": {"good": "bread", "units": 2},
+      "ticks": 480,
+      "batches": 2,
+      "workers": 1
+    }
+  ],
+  "needs": [
+    {"site": "house", "good": "bread", "schedule": {"units": 1, "ticks": 3600}}
+  ]
+}

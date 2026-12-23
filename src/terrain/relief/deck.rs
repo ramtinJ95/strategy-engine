@@ -895,6 +895,13 @@ impl Deck {
         self.overlap(a, b, reach).is_some()
     }
 
+    /// Whether a place is on this deck, or this near to it.
+    pub(crate) fn under(&self, p: DVec2, reach: f64) -> bool {
+        let along = (self.b - self.a) / self.len();
+        let (u, v) = ((p - self.a).dot(along), (p - self.a).dot(along.perp()));
+        (-reach..=self.len() + reach).contains(&u) && v.abs() <= self.half + reach
+    }
+
     /// The part of a leg from `a` to `b`, as leg parameters, where a body
     /// reaching `reach` to each side of it overlaps the deck's footprint.
     fn overlap(&self, a: DVec2, b: DVec2, reach: f64) -> Option<[f64; 2]> {

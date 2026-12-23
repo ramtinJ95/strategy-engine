@@ -3,11 +3,35 @@
 //! were registered, never where they live or work now. The register is the
 //! truth about a person who exists. Housing is capacity: whoever has no home
 //! moves into a free place before anyone new is registered for it.
-use crate::fingerprint::{Canonical, Section};
+use crate::{
+    fingerprint::{Canonical, Section},
+    generate::Stream,
+};
 use glam::DVec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt, str::FromStr, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt,
+    str::FromStr,
+    sync::{Arc, LazyLock},
+};
+
+/// What people can be called. A placeholder: the game brings its own.
+static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    names(include_str!("../assets/names.json")).unwrap_or_else(|e| panic!("assets/names.json: {e}"))
+});
+
+fn names(json: &str) -> Result<Vec<String>, String> {
+    let names: Vec<String> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let mut seen = HashSet::new();
+    if let Some(bad) = (names.iter()).find(|n| n.is_empty() || n.trim() != *n || !seen.insert(*n)) {
+        return Err(format!("{bad:?} is blank, padded or there twice"));
+    }
+    (!names.is_empty())
+        .then_some(names)
+        .ok_or_else(|| "nobody can be named from an empty list".into())
+}
 
 /// `plot4.2`: the second person registered under plot4. No site id holds a
 /// dot, so the two never read as each other.
@@ -102,9 +126,15 @@ impl From<Written> for Job {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Person {
+    /// What everyone calls them, given once when they are registered. A
+    /// command that renames someone would set this and nothing else. A save
+    /// keeps everyone's apart, as they are when it is written, and nobody has
+    /// one while it is played back.
+    #[serde(skip)]
+    pub name: String,
     pub home: Option<String>,
     pub work: Option<Job>,
 }
@@ -135,6 +165,7 @@ impl At {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 pub struct Listed {
     pub id: PersonId,
+    pub name: String,
     /// Null for hands who found no house.
     pub home: Option<String>,
     pub work: Option<String>,
@@ -144,12 +175,20 @@ pub struct Listed {
     pub at: At,
 }
 
+/// Where someone lived and worked before an edit.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Was {
+    home: Option<String>,
+    work: Option<Job>,
+}
+
 /// Everyone a layout edit changed, as they were. None is someone it
 /// registered. The edit it belongs to keeps it, so whatever can be undone in
 /// the layout can be undone here.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(transparent)]
-pub(crate) struct Moved(BTreeMap<PersonId, Option<Person>>);
+pub(crate) struct Moved(BTreeMap<PersonId, Option<Was>>);
 
 impl Moved {
     /// Crews were hired since: an undo gives nobody their old work back.
@@ -172,11 +211,68 @@ impl People {
         self.0.iter().filter(|(_, p)| !p.away())
     }
 
+    /// The one answer to what a person is called.
+    pub(crate) fn name(&self, id: &PersonId) -> Option<&str> {
+        self.0.get(id).map(|p| p.name.as_str())
+    }
+
+    /// A name for someone new from `list`. The seed and their id say where
+    /// in it to start, and the first name that nobody registered has is
+    /// theirs, so nobody is ever renamed for them. Once every name is given
+    /// the list goes round again as "Alda 2", then "Alda 3".
+    fn pick(&self, list: &[String], id: &PersonId, seed: u32) -> String {
+        let taken: HashSet<&str> = self.0.values().map(|p| p.name.as_str()).collect();
+        let start = Stream::named(seed, &id.to_string()).pick(list.len() as u32) as usize;
+        (start..)
+            .map(
+                |at| match ((at - start) / list.len(), &list[at % list.len()]) {
+                    (0, name) => name.clone(),
+                    (round, name) => format!("{name} {}", round + 1),
+                },
+            )
+            .find(|name| !taken.contains(name.as_str()))
+            .expect("more rounds than people")
+    }
+
+    /// The record of a person, made and named if they are new.
+    fn register(&mut self, id: &PersonId, seed: u32) -> &mut Person {
+        if !self.0.contains_key(id) {
+            let person = Person {
+                name: self.pick(&NAMES, id, seed),
+                home: None,
+                work: None,
+            };
+            self.0.insert(id.clone(), person);
+        }
+        self.0.get_mut(id).expect("registered")
+    }
+
+    /// What everyone registered is called, for a save.
+    pub(crate) fn names(&self) -> BTreeMap<&PersonId, &str> {
+        (self.0.iter())
+            .map(|(id, p)| (id, p.name.as_str()))
+            .collect()
+    }
+
+    /// Call everyone what a save says, whatever the list holds by now. Only
+    /// whom it has no name for, as from before people had any, is given one.
+    pub(crate) fn restore_names(&mut self, mut saved: BTreeMap<PersonId, String>, seed: u32) {
+        for (id, person) in &mut self.0 {
+            person.name = saved.remove(id).unwrap_or_default();
+        }
+        let nameless = self.0.iter().filter(|(_, p)| p.name.is_empty());
+        for id in nameless.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            let name = self.pick(&NAMES, &id, seed);
+            self.0.get_mut(&id).expect("registered").name = name;
+        }
+    }
+
     /// Follow the layout: `sites` holds every building and how many people
     /// it has room for. Whoever loses their house keeps their work, and the
     /// other way round. Free places go to those without a home, whoever
-    /// works before whoever is away, and then to new people.
-    pub(crate) fn settle(&mut self, sites: &BTreeMap<&str, u16>) {
+    /// works before whoever is away, and then to new people. `seed` is the
+    /// valley's, for their names.
+    pub(crate) fn settle(&mut self, sites: &BTreeMap<&str, u16>, seed: u32) {
         let mut living: BTreeMap<String, u16> = BTreeMap::new();
         for person in self.0.values_mut() {
             (person.work).take_if(|job| !sites.contains_key(job.site.as_str()));
@@ -201,7 +297,7 @@ impl People {
                         .find(|id| !self.0.contains_key(id))
                         .expect("fewer people than numbers")
                 });
-                self.0.entry(id).or_default().home = Some(site.into());
+                self.register(&id, seed).home = Some(site.into());
             }
         }
     }
@@ -215,20 +311,35 @@ impl People {
 
     /// Settle after a layout edit, and say what `undo` needs to take it
     /// back. `refitted` are the buildings it gave another use.
-    pub(crate) fn edit(&mut self, sites: &BTreeMap<&str, u16>, refitted: &[&str]) -> Moved {
-        let before = self.0.clone();
+    pub(crate) fn edit(
+        &mut self,
+        sites: &BTreeMap<&str, u16>,
+        refitted: &[&str],
+        seed: u32,
+    ) -> Moved {
+        let mut before = self.0.clone();
         self.lapse(refitted);
-        self.settle(sites);
+        self.settle(sites, seed);
         let moved = (self.0.iter())
-            .filter(|(id, now)| before.get(id) != Some(now))
-            .map(|(id, _)| (id.clone(), before.get(id).cloned()));
+            .map(|(id, now)| (id, now, before.remove(id)))
+            .filter(|(_, now, was)| was.as_ref() != Some(now))
+            .map(|(id, _, was)| {
+                let was = was.map(|Person { home, work, .. }| Was { home, work });
+                (id.clone(), was)
+            });
         Moved(moved.collect())
     }
 
     /// Take the last edit back: everyone lives where they lived before it.
     /// Work given since then stays, and so does whoever has it, unless the
     /// building was for that work only since the edit.
-    pub(crate) fn undo(&mut self, moved: Moved, sites: &BTreeMap<&str, u16>, refitted: &[&str]) {
+    pub(crate) fn undo(
+        &mut self,
+        moved: Moved,
+        sites: &BTreeMap<&str, u16>,
+        refitted: &[&str],
+        seed: u32,
+    ) {
         self.lapse(refitted);
         for (id, was) in moved.0 {
             let Some(person) = self.0.get_mut(&id) else {
@@ -242,7 +353,7 @@ impl People {
                 self.0.remove(&id);
             }
         }
-        self.settle(sites);
+        self.settle(sites, seed);
     }
 
     /// Fill each crew, in seat order: first whoever has that job already and
@@ -254,6 +365,7 @@ impl People {
     pub(crate) fn hire(
         &mut self,
         crews: &[(Job, u16)],
+        seed: u32,
         mut far: impl FnMut(&str, &str) -> Option<f64>,
     ) -> Vec<PersonId> {
         let mut far = |home: &str, site: &str| {
@@ -304,7 +416,7 @@ impl People {
                 let id = PersonId::new(site, n);
                 let taken = |p: &Person| p.home.is_some() || !free.contains_key(&id);
                 if !self.0.get(&id).is_some_and(taken) {
-                    self.0.entry(id.clone()).or_default();
+                    self.register(&id, seed);
                     free.remove(&id);
                     crew.push(id);
                 }
@@ -321,7 +433,8 @@ impl People {
     }
 }
 
-crate::fingerprint::record!(Person: home, work);
+crate::fingerprint::record!(Person: home, work; skip name);
+crate::fingerprint::record!(Was: home, work);
 
 impl Canonical for Job {
     fn feed(&self, out: &mut Section) {
@@ -367,25 +480,25 @@ mod tests {
     fn a_crew_is_filled_by_the_way_to_work_and_then_from_outside() {
         let id = |s: &str| s.parse::<PersonId>().unwrap();
         let mut people = People::default();
-        people.settle(&[("a", 1), ("b", 2), ("mill", 0)].into());
+        people.settle(&[("a", 1), ("b", 2), ("mill", 0)].into(), 7);
         let far = |from: &str, _: &str| (from != "a").then_some(5.);
         // Nobody walks to work from a. The third hand has no house.
-        let three = people.hire(&[crew(None, 3)], far);
+        let three = people.hire(&[crew(None, 3)], 7, far);
         assert_eq!(three, ["b.1", "b.2", "mill.1"].map(id));
         assert_eq!(people.iter().count(), 4);
         // Whoever works there stays, and hands who leave can come back.
-        assert_eq!(people.hire(&[crew(None, 1)], far), [id("b.1")]);
+        assert_eq!(people.hire(&[crew(None, 1)], 7, far), [id("b.1")]);
         assert_eq!(people.get(&id("mill.1")), None);
-        assert_eq!(people.hire(&[crew(None, 3)], far), three);
+        assert_eq!(people.hire(&[crew(None, 3)], 7, far), three);
         // One of them makes something, and has that job again among carriers.
         let jobs = [crew(Some("flour"), 1), crew(None, 2)];
-        people.hire(&[], far);
-        let seats = people.hire(&jobs, far);
-        assert_eq!(people.hire(&jobs, far), seats);
+        people.hire(&[], 7, far);
+        let seats = people.hire(&jobs, 7, far);
+        assert_eq!(people.hire(&jobs, 7, far), seats);
         let turned = [jobs[1].clone(), jobs[0].clone()];
-        assert_eq!(people.hire(&turned, far)[2], seats[0]);
+        assert_eq!(people.hire(&turned, 7, far)[2], seats[0]);
         // Without a way from home somebody else has to do it.
-        assert_ne!(people.hire(&jobs, |_, _| None)[0], seats[0]);
+        assert_ne!(people.hire(&jobs, 7, |_, _| None)[0], seats[0]);
         for bad in ["b", "b.0", "b.01", "b.+1", ".1", "b c.1"] {
             assert!(bad.parse::<PersonId>().is_err(), "{bad}");
         }
@@ -416,29 +529,68 @@ mod tests {
         let home = |people: &People, s: &str| people.get(&id(s)).and_then(|p| p.home.clone());
         let far = |_: &str, _: &str| Some(1.);
         let mut people = People::default();
-        people.settle(&[("a", 1), ("b", 1), ("mill", 0)].into());
-        assert_eq!(people.hire(&[crew(None, 2)], far), ["a.1", "b.1"].map(id));
-        assert_eq!(people.hire(&[crew(None, 1)], far), [id("a.1")]);
-        let mut edits = vec![people.edit(&[("b", 1), ("mill", 0)].into(), &[])];
+        people.settle(&[("a", 1), ("b", 1), ("mill", 0)].into(), 7);
+        assert_eq!(
+            people.hire(&[crew(None, 2)], 7, far),
+            ["a.1", "b.1"].map(id)
+        );
+        assert_eq!(people.hire(&[crew(None, 1)], 7, far), [id("a.1")]);
+        let mut edits = vec![people.edit(&[("b", 1), ("mill", 0)].into(), &[], 7)];
         let without_a = people.clone();
-        edits.push(people.edit(&[("mill", 0)].into(), &[]));
+        edits.push(people.edit(&[("mill", 0)].into(), &[], 7));
         // One place for two: a.1 has work. Then b.1, then somebody new.
-        edits.push(people.edit(&[("c", 1), ("mill", 0)].into(), &[]));
+        edits.push(people.edit(&[("c", 1), ("mill", 0)].into(), &[], 7));
         assert_eq!(home(&people, "a.1").as_deref(), Some("c"));
-        let built_d = people.edit(&[("c", 1), ("d", 2), ("mill", 0)].into(), &[]);
+        let built_d = people.edit(&[("c", 1), ("d", 2), ("mill", 0)].into(), &[], 7);
         assert_eq!(home(&people, "b.1").as_deref(), Some("d"));
         assert_eq!(home(&people, "d.1").as_deref(), Some("d"));
         // Whoever was hired since keeps the job when their house is undone.
-        assert_eq!(people.hire(&[crew(None, 3)], far).len(), 3);
-        people.undo(built_d, &[("c", 1), ("mill", 0)].into(), &[]);
+        assert_eq!(people.hire(&[crew(None, 3)], 7, far).len(), 3);
+        people.undo(built_d, &[("c", 1), ("mill", 0)].into(), &[], 7);
         assert_eq!(home(&people, "d.1"), None);
         assert!(people.get(&id("d.1")).is_some_and(|p| p.work.is_some()));
         // Nobody else is left over, and everyone is back where they lived.
-        assert_eq!(people.hire(&[crew(None, 1)], far), [id("a.1")]);
+        assert_eq!(people.hire(&[crew(None, 1)], 7, far), [id("a.1")]);
         edits.iter_mut().for_each(Moved::forget_work);
-        people.undo(edits.pop().unwrap(), &[("mill", 0)].into(), &[]);
-        people.undo(edits.pop().unwrap(), &[("b", 1), ("mill", 0)].into(), &[]);
+        people.undo(edits.pop().unwrap(), &[("mill", 0)].into(), &[], 7);
+        people.undo(
+            edits.pop().unwrap(),
+            &[("b", 1), ("mill", 0)].into(),
+            &[],
+            7,
+        );
         assert_eq!(home(&people, "b.1").as_deref(), Some("b"));
         assert_eq!(people.get(&id("a.1")), without_a.get(&id("a.1")));
+    }
+
+    #[test]
+    fn nobody_shares_a_name_and_a_new_neighbour_renames_nobody() {
+        let sites = |houses: &[&'static str]| houses.iter().map(|&id| (id, 9)).collect();
+        let settled = |seed| {
+            let mut people = People::default();
+            people.settle(&sites(&["a", "b", "c"]), seed);
+            people
+        };
+        let mut people = settled(7);
+        assert_eq!(people, settled(7));
+        assert_ne!(people, settled(8));
+        let first = people.clone();
+        assert!(
+            first
+                .names()
+                .values()
+                .all(|n| NAMES.iter().any(|name| name == n))
+        );
+        people.settle(&sites(&["a", "aa", "b", "c"]), 7);
+        assert!((first.0.iter()).all(|(id, p)| people.name(id) == Some(&p.name)));
+        // More people than names: the list goes round again.
+        let few = ["Ada", "Bo"].map(String::from);
+        for n in 1..=5 {
+            let id = PersonId::new("d", n);
+            let name = people.pick(&few, &id, 7);
+            people.register(&id, 7).name = name;
+        }
+        let names: HashSet<_> = people.names().into_values().collect();
+        assert_eq!(names.len(), people.0.len());
     }
 }

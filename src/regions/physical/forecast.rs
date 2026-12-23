@@ -25,6 +25,7 @@ use std::{
 };
 
 pub(in crate::regions) mod live;
+mod open;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +64,8 @@ struct Map<'a> {
     /// What this layout's yards keep clear of, and those worked out so far.
     clear: Option<Clearance<'a>>,
     yards: BTreeMap<Key, Vec<Placed>>,
+    /// The ground under people who climb this much, as far as anyone asked.
+    survey: Option<(f64, super::ground::Survey<'a>)>,
 }
 
 impl Forecast {
@@ -91,8 +94,9 @@ impl Forecast {
 pub(in crate::regions) enum Request {
     Solo(Forecast),
     Traffic(Vec<Flow>),
-    /// With the rule that loads the first crews and everyone it can hire.
-    Supply(SupplyPlan, Box<crate::script::Slot>, People),
+    /// With the rule that loads the first crews, everyone it can hire and the
+    /// valley's seed, for the names of those who come from outside.
+    Supply(SupplyPlan, Box<crate::script::Slot>, People, u32),
 }
 
 impl Request {
@@ -146,8 +150,8 @@ impl Request {
     ) -> Result<Prepared, String> {
         let mut map = Map::new(sim, store, nav, revision, Owners([0; 64]));
         let mut hired = None;
-        let answer = self.compile(&mut map, |map, t, mut people| {
-            hire(map, t, &mut people)?;
+        let answer = self.compile(&mut map, |map, t, mut people, seed| {
+            hire(map, t, &mut people, seed)?;
             hired = Some(Box::new(people));
             Ok(())
         });
@@ -163,7 +167,7 @@ impl Request {
     pub(super) fn compile<'a, M: Setup>(
         self,
         map: &mut M,
-        staff: impl FnOnce(&mut M, &mut Traffic, People) -> Result<(), String>,
+        staff: impl FnOnce(&mut M, &mut Traffic, People, u32) -> Result<(), String>,
     ) -> Result<Trial, String>
     where
         for<'m> &'m mut M: Reads<'a>,
@@ -195,9 +199,9 @@ impl Request {
                 Traffic::start_on(flows, |from, to, width| profiles.leg(from, to, width))
                     .map(Trial::Traffic)
             }
-            Self::Supply(plan, mut slot, people) => {
+            Self::Supply(plan, mut slot, people, seed) => {
                 let mut traffic = Traffic::supply_on(plan, || Profiles::new(map))?;
-                staff(map, &mut traffic, people)?;
+                staff(map, &mut traffic, people, seed)?;
                 slot.open(&mut traffic)?;
                 Ok(Trial::Traffic(traffic))
             }
@@ -207,11 +211,11 @@ impl Request {
 
 /// Give a delivery its people. Whoever lives nearest by road is asked first,
 /// and those whose work is at a building set out for it.
-fn hire(map: &mut Map, t: &mut Traffic, people: &mut People) -> Result<(), String> {
+fn hire(map: &mut Map, t: &mut Traffic, people: &mut People, seed: u32) -> Result<(), String> {
     use crate::network::Routing;
     let nav = map.nav;
     let mut ways = BTreeMap::new();
-    let seats = people.hire(&t.crews(), |from, to| {
+    let seats = people.hire(&t.crews(), seed, |from, to| {
         *(ways.entry((from.to_owned(), to.to_owned()))).or_insert_with(|| {
             let way = nav.route(from, to).ok()?;
             Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
@@ -317,6 +321,7 @@ impl<'a> Map<'a> {
             owners,
             clear: None,
             yards: BTreeMap::new(),
+            survey: None,
         }
     }
 
@@ -486,13 +491,25 @@ impl Reads<'static> for &mut Map<'_> {
             .collect())
     }
     fn between(
-        &self,
+        &mut self,
         from: &str,
         to: &str,
         width: f64,
     ) -> Result<Vec<(RoutePoint<'static>, crate::routes::Ribbon)>, String> {
-        self.nav
-            .between_with(from, to, width, |p, native| (p, native))
+        let [start, end] = self.nav.doors(from, to)?;
+        let gaits = &crate::kit::villagers::VILLAGERS.gaits;
+        let gait = if width > crate::traffic::WIDTH {
+            &gaits.laden
+        } else {
+            &gaits.crew
+        };
+        let spot = |path: &[RoutePoint]| open::Spot {
+            road: path.last().map(|p| p.at),
+            open: None,
+        };
+        let way = self.seek(spot(&start), spot(&end), gait, &[])?;
+        let way = way.map_err(|_| format!("no road connection from {from} to {to}"))?;
+        Ok(self.lay(&start, &way, &end))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'static>, String> {
         if let Some(id) = level

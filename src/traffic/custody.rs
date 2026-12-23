@@ -358,10 +358,20 @@ pub struct Trace<'a> {
     pub requests: Vec<Balance>,
     pub active: Vec<Row<'a>>,
     pub events: Vec<Row<'a>>,
+    /// What sites were to use up and did not have, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmet: Vec<super::needs::MissRow<'a>>,
+    /// How many before those are not listed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unmet_dropped: u64,
     /// The latest orders the delivery took, oldest first. Only a streamed
     /// session keeps who gave them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub orders: Vec<Ordered<'a>>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// An order that a delivery took, on the tick it took it.
@@ -397,6 +407,9 @@ pub struct Row<'a> {
     /// Who has that seat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub person: Option<&'a crate::people::PersonId>,
+    /// What they are called. The valley that has them fills it in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<&'a str>,
     /// Null only for active tickets whose last transition predates the ring.
     pub sequence: Option<u64>,
     pub source: &'a str,
@@ -445,6 +458,7 @@ impl Traffic {
             Row {
                 event,
                 person: self.agents[event.resident].person.as_ref(),
+                name: None,
                 sequence,
                 source: &r.demand.from,
                 source_bin: r.source,
@@ -460,6 +474,7 @@ impl Traffic {
             || c.events.len().saturating_sub(limit),
             |s| s.saturating_sub(c.oldest).min(c.events.len() as u64) as usize,
         );
+        let (unmet_dropped, unmet) = board.miss_rows(limit);
         let mut last = vec![None; c.active.len()];
         let mut events = Vec::new();
         for (i, &e) in c.events.iter().enumerate() {
@@ -489,6 +504,8 @@ impl Traffic {
                 .map(|&e| row(e, last[e.resident]))
                 .collect(),
             events,
+            unmet,
+            unmet_dropped,
             orders: Vec::new(),
         })
     }

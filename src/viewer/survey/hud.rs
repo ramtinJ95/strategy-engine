@@ -181,6 +181,11 @@ impl Survey {
                 format!("{} is held up · Send them elsewhere", self.carrier_name(id))
             }
             _ if let Some(waits) = waits => waits,
+            TrafficStatus::Running | TrafficStatus::Complete
+                if let Some(short) = self.shortfall() =>
+            {
+                short
+            }
             _ if !missing.is_empty() => String::new(),
             TrafficStatus::Running => return,
             TrafficStatus::Shortage => t
@@ -200,7 +205,8 @@ impl Survey {
             TrafficStatus::Stalled => "Delivery blocked".into(),
             TrafficStatus::Complete => "Delivery complete".into(),
         };
-        let color = if t.status == TrafficStatus::Complete {
+        let runs_on = self.time_runs_on();
+        let color = if t.status == TrafficStatus::Complete && self.shortfall().is_none() {
             ACCENT
         } else {
             GOLD
@@ -218,13 +224,18 @@ impl Survey {
                 .corner_radius(6)
                 .inner_margin(10)
                 .show(ui, |ui| {
+                    // Beside a selection card as tall as the scene.
+                    ui.set_max_width(rect.width() - CARD_WIDTH - 3. * MARGIN - 20.);
                     if !text.is_empty() {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.colored_label(color, text);
                             if ui.button("Orders").clicked() {
                                 self.toggle(Drawer::Scenario);
                             }
                         });
+                    }
+                    if let Some(why) = runs_on {
+                        ui.colored_label(MUTED, why);
                     }
                     // Their card has the way back to work.
                     for (site, name, id) in missing.into_iter().filter(|_| !held_up) {
@@ -508,8 +519,10 @@ impl Survey {
                     if let Some(t) = self.live.cache.delivery() {
                         self.playback.traffic_status(ui, t, self.live.committing());
                         if self.hud.drawer != Some(Drawer::Scenario) {
-                            let enabled = !self.busy() && !self.live.preparing();
-                            self.playback.supply_controls(ui, &mut self.live, enabled);
+                            let enabled = !self.busy() && self.live.idle();
+                            let names = self.names();
+                            self.playback
+                                .supply_controls(ui, &mut self.live, enabled, &names);
                         }
                     }
                 },
@@ -605,7 +618,7 @@ impl Survey {
                         ui.heading("Scenes");
                         switch = scenes.and_then(|s| s.menu(ui, self.ready()));
                         if let Some(error) = &self.live.error {
-                            ui.colored_label(GOLD, error);
+                            ui.colored_label(GOLD, self.with_names(error));
                         }
                     }
                     Drawer::Overlays => {
@@ -627,7 +640,7 @@ impl Survey {
                         ui.set_min_height(216.);
                         ui.heading("Scenario");
                         if self.entrances.len() >= 2 {
-                            ui.add_enabled_ui(!self.busy() && !self.live.preparing(), |ui| {
+                            ui.add_enabled_ui(!self.busy() && self.live.idle(), |ui| {
                                 self.delivery_controls(ui)
                             });
                         }
@@ -643,7 +656,7 @@ impl Survey {
                         }
                         ui.add_enabled_ui(!self.busy(), |ui| self.save_controls(ui));
                         if let Some(error) = &self.live.error {
-                            ui.colored_label(GOLD, error);
+                            ui.colored_label(GOLD, self.with_names(error));
                         }
                     }
                 },

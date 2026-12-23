@@ -604,6 +604,13 @@ pub enum Action {
         request: usize,
         units: u32,
     },
+    /// Let a site use up a good on a schedule from now on, or no longer with
+    /// a null schedule. What it does not find on its tick goes on record.
+    SetNeed {
+        site: String,
+        good: String,
+        schedule: Option<traffic::Schedule>,
+    },
     /// Take a carrier off the job at any point of a trip, or put them back
     /// to work. They bring a load they carry back to where it came from.
     Duty {
@@ -613,6 +620,12 @@ pub enum Action {
     /// Send a carrier who is off the job to a place, where they wait beside
     /// the road until they are sent on or put back to work.
     Send {
+        resident: PersonId,
+        to: traffic::walk::Place,
+    },
+    /// The way they would take there, by the same order given to a copy of
+    /// the delivery, or why they would not go.
+    PreviewSend {
         resident: PersonId,
         to: traffic::walk::Place,
     },
@@ -860,13 +873,16 @@ pub enum Reply<'a> {
         removed: Vec<String>,
     },
     Broken(Broken),
+    SendPreview(Box<traffic::walk::Outlook>),
     Duty {
         resident: PersonId,
+        name: String,
         #[serde(flatten)]
         duty: traffic::recall::Duty,
     },
     Send {
         resident: PersonId,
+        name: String,
         #[serde(flatten)]
         sent: traffic::walk::Sent,
     },
@@ -1239,7 +1255,8 @@ impl Cache {
         let Some(nav) = self.worker.navigation.as_deref() else {
             return Ok(());
         };
-        self.people.settle(&Self::housing(nav, self.source.0.seed)?);
+        let seed = self.source.0.seed;
+        self.people.settle(&Self::housing(nav, seed)?, seed);
         Ok(())
     }
 
@@ -1263,7 +1280,7 @@ impl Cache {
         person: &Person,
         seat: Option<(&traffic::Traffic, usize)>,
     ) -> Result<Listed, String> {
-        let Person { home, work } = person.clone();
+        let Person { name, home, work } = person.clone();
         let (work, makes) = work.map(|job| (job.site, job.makes)).unzip();
         let at = match seat {
             Some((t, seat)) => t.whereabouts(seat)?,
@@ -1271,6 +1288,7 @@ impl Cache {
         };
         Ok(Listed {
             id: id.clone(),
+            name,
             home,
             work,
             makes: makes.flatten(),
@@ -1294,6 +1312,16 @@ impl Cache {
             Trial::Traffic(t) => Some(t),
             Trial::Solo(_) => None,
         }
+    }
+
+    /// What to call a person wherever a player reads of them.
+    pub(crate) fn name(&self, id: &PersonId) -> Option<&str> {
+        self.people.name(id)
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn names(&self) -> impl Iterator<Item = (String, String)> {
+        (self.people.names().into_iter()).map(|(id, name)| (id.to_string(), name.into()))
     }
 
     pub(crate) fn person(&self, id: &PersonId) -> Result<Listed, String> {
@@ -1523,6 +1551,7 @@ impl Cache {
                     plan,
                     Box::new(self.slot.again()?),
                     self.people.clone(),
+                    self.source.0.seed,
                 );
                 self.worker.start(self.revision, request)
             }
@@ -1543,7 +1572,11 @@ impl Cache {
                 let Action::Duty { resident, .. } = action else {
                     unreachable!("the answer to a duty order")
                 };
-                Reply::Duty { resident, duty }
+                Reply::Duty {
+                    name: self.name(&resident).expect("a carrier").into(),
+                    resident,
+                    duty,
+                }
             }
             physical::Update::Send(p, sent) => {
                 self.prepared = Some(p);
@@ -1551,7 +1584,11 @@ impl Cache {
                 let Action::Send { resident, .. } = action else {
                     unreachable!("the answer to a send order")
                 };
-                Reply::Send { resident, sent }
+                Reply::Send {
+                    name: self.name(&resident).expect("a carrier").into(),
+                    resident,
+                    sent,
+                }
             }
             physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::RoadPreview {
@@ -1571,6 +1608,7 @@ impl Cache {
                 Reply::RoadWidthPreview { id, width, refusal }
             }
             physical::Update::WallPreview(p) => Reply::WallPreview(p),
+            physical::Update::SendPreview(p) => Reply::SendPreview(p),
             physical::Update::Undone {
                 id,
                 navigation,
@@ -1745,8 +1783,8 @@ impl Cache {
         prepared: Option<physical::Prepared>,
         action: Action,
     ) {
-        let housing =
-            Self::housing(&navigation, self.source.0.seed).expect("the kit this valley opened on");
+        let seed = self.source.0.seed;
+        let housing = Self::housing(&navigation, seed).expect("the kit this valley opened on");
         let before = self.worker.navigation.as_deref();
         let refitted: Vec<_> = (navigation.paths.iter())
             .filter(|(id, now)| {
@@ -1759,10 +1797,10 @@ impl Cache {
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
             let (_, moved) = self.edits.pop().expect("undo of a published layout");
-            self.people.undo(moved, &housing, &refitted);
+            self.people.undo(moved, &housing, &refitted, seed);
         } else {
-            self.edits
-                .push((action, self.people.edit(&housing, &refitted)));
+            let moved = self.people.edit(&housing, &refitted, seed);
+            self.edits.push((action, moved));
         }
         self.worker.navigation = Some(navigation);
     }
@@ -2028,7 +2066,8 @@ impl Cache {
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
             | Action::Duty { .. }
-            | Action::Send { .. } => {
+            | Action::Send { .. }
+            | Action::PreviewSend { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()
@@ -2050,7 +2089,12 @@ impl Cache {
                 }
                 let start = Action::Supply { plan: plan.clone() };
                 let slot = self.slot.again()?;
-                let request = physical::Request::Supply(plan, Box::new(slot), self.people.clone());
+                let request = physical::Request::Supply(
+                    plan,
+                    Box::new(slot),
+                    self.people.clone(),
+                    self.source.0.seed,
+                );
                 return self.start_trial(start, request);
             }
             Action::Restock { stock } => {
@@ -2067,6 +2111,26 @@ impl Cache {
                 }
                 self.supply_trial()?.reorder(request, units)?;
                 self.ordered(&Action::Reorder { request, units });
+                return Ok(Reply::Traffic(self.traffic()?));
+            }
+            Action::SetNeed {
+                site,
+                good,
+                schedule,
+            } => {
+                if !self.navigation_enabled {
+                    return Err("set_need requires --regions --navigation".into());
+                }
+                let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
+                    return Err("start a supply trial first".into());
+                };
+                let nav = self.worker.navigation()?;
+                t.set_need(&site, &good, schedule, &|id| nav.stands(id))?;
+                self.ordered(&Action::SetNeed {
+                    site,
+                    good,
+                    schedule,
+                });
                 return Ok(Reply::Traffic(self.traffic()?));
             }
             Action::SupplyPlan {} => {

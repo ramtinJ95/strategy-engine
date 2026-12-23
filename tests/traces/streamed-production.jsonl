@@ -27,7 +27,6 @@
 {"op":"advance","frames":10}
 {"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
-{"op":"key","key":"P"}
 {"op":"wait_for","until":{"state":"working","id":"plot3"},"max_frames":1800}
 {"op":"settle"}
 {"op":"capture"}
