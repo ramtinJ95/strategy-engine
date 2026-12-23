@@ -2772,6 +2772,21 @@ fn an_undo_gives_a_house_back_its_goods_order_and_need() {
         run(&mut s, undo.clone());
         assert_eq!(part(&mut s), was);
     }
+    // Without a road nothing brings what it is set to use up: not its old order.
+    run(
+        &mut s,
+        json!({"op":"connect_site","id":"plot8","connected":false}),
+    );
+    run(
+        &mut s,
+        json!({"op":"set_need","site":"plot8","good":"bread","schedule":{"units":1,"ticks":60}}),
+    );
+    run(&mut s, json!({"op":"step","ticks":61}));
+    let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+    let misses = board.miss_rows(usize::MAX).1;
+    let miss = misses.iter().rfind(|m| m.site == "plot8").unwrap();
+    assert_eq!((miss.order, miss.stopped), (None, None));
+    run(&mut s, undo.clone());
     // A delivery that began without it has nothing to give back.
     run(&mut s, vacate);
     run(&mut s, json!({"op":"start_work"}));

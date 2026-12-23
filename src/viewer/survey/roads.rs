@@ -427,8 +427,14 @@ impl Survey {
             }
         } else if let Some(note) = self.wall_outcome() {
             note
-        } else if roads.vacancy.is_some() && self.live.last_vacated {
-            "Building vacated · Plot kept".into()
+        } else if let Some(at) = (roads.vacancy.as_ref()).filter(|_| self.live.last_vacated) {
+            let board = (self.live.cache.delivery()).and_then(|t| t.supply.as_deref());
+            let mut orders = board.iter().flat_map(|b| &b.requests);
+            if orders.any(|r| r.closed && r.demand.to == at.id) {
+                "Building vacated · Its goods, needs and orders went with it".into()
+            } else {
+                "Building vacated · Plot kept".into()
+            }
         } else {
             return self.delivery_notice(ui, rect);
         };
@@ -1011,7 +1017,14 @@ impl Survey {
                         if *connected { "Connect" } else { "Disconnect" },
                         self.site_name(id),
                         match preview.reaches {
-                            _ if !connected => "Path goes · Carriers cannot come".to_owned(),
+                            _ if !connected => {
+                                let part = self.live.cache.delivery();
+                                let loses = part.is_some_and(|t| t.references_site(id));
+                                let loses = if loses { super::LOSES } else { "" };
+                                format!("Path goes · Carriers cannot come\n{loses}")
+                                    .trim_end()
+                                    .to_owned()
+                            }
                             n => format!("Path to the road · Reaches {n} building{}", plural(n)),
                         }
                     )),

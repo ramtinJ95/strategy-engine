@@ -54,7 +54,9 @@ pub(super) fn package_name(path: &Path) -> String {
 }
 
 /// What starting work again costs.
-const AGAIN: &str = "Discards stock, needs and counts";
+const AGAIN: &str = "Discards stock, needs and counts · Everyone goes back to work";
+/// What a building in the delivery loses when no road or no building is left.
+const LOSES: &str = "Its goods, needs and orders go with it";
 
 impl Stage for Survey {
     fn environment(&self) -> crate::Environment {

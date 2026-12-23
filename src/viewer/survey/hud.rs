@@ -31,22 +31,22 @@ impl Hud {
     /// A button that asks before it acts; true once confirmed. The row keeps
     /// its place, and a second click in the same spot cancels.
     pub(super) fn ask(&mut self, ui: &mut Ui, ask: Ask, open: &str, why: &str, yes: &str) -> bool {
-        ui.horizontal(|ui| {
+        let sure = ui.horizontal(|ui| {
             if self.asking != Some(ask) {
                 if ui.button(open).clicked() {
                     self.asking = Some(ask);
                 }
-                ui.colored_label(MUTED, why);
                 return false;
             }
             let keep = ui.button("Keep playing").clicked();
-            let sure = ui.button(yes).on_hover_text(why).clicked();
+            let sure = ui.button(yes).clicked();
             if keep || sure {
                 self.asking = None;
             }
             sure
-        })
-        .inner
+        });
+        ui.colored_label(MUTED, why);
+        sure.inner
     }
 }
 
@@ -203,13 +203,21 @@ impl Survey {
                     })
                 })
                 .or_else(|| self.shortfall())
+                .or_else(|| {
+                    let row = t.supply.as_deref()?.waits(t.tick)?;
+                    let why = super::needs::cause(&row, true, |id| self.site_name(id));
+                    let site = self.site_name(row.site);
+                    Some(format!("{site} waits for {} · {why}", row.good))
+                })
                 .unwrap_or_else(|| "Delivery short of supplies".into()),
             TrafficStatus::Stalled => "Delivery blocked".into(),
+            TrafficStatus::Complete if let Some(unserved) = self.unserved() => unserved,
             // Time runs on after it, so this one goes once the player knows.
             TrafficStatus::Complete if self.live.result_seen => return,
             TrafficStatus::Complete => "Delivery complete".into(),
         };
-        let color = if t.status == TrafficStatus::Complete && self.shortfall().is_none() {
+        let well = self.shortfall().is_none() && self.unserved().is_none();
+        let color = if t.status == TrafficStatus::Complete && well {
             ACCENT
         } else {
             GOLD

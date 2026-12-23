@@ -130,7 +130,12 @@ impl Survey {
             0 => String::new(),
             n => format!("{n} on order · "),
         };
-        let why = cause(&row, true, |id| self.site_name(id));
+        let why = match row.order {
+            None if row.cause_site == need.site && row.cause == Cause::NothingComing => {
+                "no order brings any".into()
+            }
+            _ => cause(&row, true, |id| self.site_name(id)),
+        };
         Some((
             format!("short of {} · {ordered}{why}", need.good),
             row.order,
@@ -147,6 +152,16 @@ impl Survey {
             uses.any(|(u, _, _, short)| short && u.good == n.good)
         };
         board.needs.iter().filter(short).collect()
+    }
+
+    /// How many use up a good that no order brings them.
+    pub(super) fn unserved(&self) -> Option<String> {
+        let good = &self.board()?.unserved().next()?.good;
+        let of = |n: &&Use| n.good == *good;
+        Some(match self.board()?.unserved().filter(of).count() {
+            1 => format!("1 building uses up {good} · No order brings any"),
+            n => format!("{n} buildings use up {good} · No order brings any"),
+        })
     }
 
     /// Who is short and what the first of them waits for. Several short of
@@ -192,19 +207,33 @@ impl Survey {
             let keeps = role.keeps.join(" and ");
             ui.colored_label(Color32::WHITE, format!("Keeps {keeps}"));
         }
-        if let Some(good) = crate::roles::unsupplied(id, &self.live.cache.roles()) {
+        let unsupplied = crate::roles::unsupplied(id, &self.live.cache.roles());
+        if let Some(good) = unsupplied {
             let why = format!("No other building makes {} or has any", good.id);
             ui.colored_label(GOLD, why);
         }
         let idle = role.makes.is_none() && role.keeps.is_empty() && role.uses.is_empty();
-        let Some(t) = self.live.cache.delivery() else {
+        let Some(board) = self.board() else {
             return false;
         };
+        // A need the player set gives it no work. What it keeps, or uses up
+        // though nobody makes it, is all the part it can have.
+        let part = (board.production.iter()).any(|job| job.process.site == id)
+            || (board.requests.iter())
+                .any(|r| !r.closed && (r.demand.from == id || r.demand.to == id))
+            || !role.keeps.is_empty()
+                && (board.stock.iter()).any(|bin| bin.site == id && bin.units != 0)
+            || unsupplied.is_some() && board.uses(id).next().is_some();
         let reaches = self.live.roads.reaches.get(id).is_some_and(|&n| n > 0);
-        if idle || !reaches || t.references_site(id) {
+        if idle || !reaches || part {
             return false;
         }
-        ui.colored_label(GOLD, "Not part of the work under way");
+        // Work may well start again without a store: others are nearer.
+        let why = match role.keeps.is_empty() {
+            true => "Not part of the work under way",
+            false => "No order brings or takes anything here",
+        };
+        ui.colored_label(GOLD, why);
         true
     }
 
