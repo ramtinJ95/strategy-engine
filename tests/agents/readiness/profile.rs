@@ -305,7 +305,7 @@ fn profile_delivery_from_town_and_the_lodge_road() {
     let [convoy] = road.as_slice() else {
         panic!("expected one road checkpoint")
     };
-    camera(convoy, [361.48, -2047.06], 46);
+    camera(convoy, [361.48, -2047.06], 47);
     let last = town.last().unwrap();
     assert_eq!(
         census(convoy["census"].clone(), VIEWER_WORKERS),

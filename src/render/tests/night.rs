@@ -201,7 +201,9 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
     let c = queue_camera([320, 200]).resolve().unwrap();
     let target = r.target(c.size);
     let floor = s.world.height_bounds()[0];
+    // Smoke casts nothing, and is paler in the faint light than any ground.
     let mut frame = Frame::default();
+    frame.effects.set(effects::Effect::Wind, false);
     for minute in [330, 1080] {
         low_sun(&mut s, minute, None);
         s.prepare_frame(&mut frame, c, floor);
@@ -220,7 +222,7 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
             exposure: frame.exposure,
             air: frame.air,
             lamps: frame.lamps,
-            seconds: frame.seconds,
+            effects: frame.effects,
             ..Frame::default()
         };
         control.light.direct = glam::Vec3::Y * 1e-20;

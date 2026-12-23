@@ -4,7 +4,7 @@ use super::visibility::{Buildings, Chunk, Room};
 use crate::{
     Part, Snapshot, World,
     geometry::{Cast, Paint, RoomWall, Shape, finish, ground},
-    kit::parts::{Light, parts},
+    kit::parts::Light,
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
