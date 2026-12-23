@@ -1652,7 +1652,7 @@ fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
     for line in include_str!("../../../tests/traces/live-people.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         // The last order is for somebody without work.
-        refused |= line.contains("plot5.1");
+        refused |= line.contains("plot6.1");
         assert_eq!(f.view.editor_error.is_some(), refused, "{line}");
         assert!(
             !f.view.labels.iter().any(|l| l.0.contains("plot12.")),
@@ -1690,7 +1690,7 @@ fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
                 assert!(!says("plot") && !f.view.labels.iter().any(|l| l.0.contains(" plot")));
             }
             7 => {
-                let idle = census[0].iter().find(|p| p.id.to_string() == "plot5.1");
+                let idle = census[0].iter().find(|p| p.id.to_string() == "plot6.1");
                 let idle = &idle.unwrap().name;
                 assert!(says(idle));
                 assert!(f.view.refusal.as_ref().unwrap().starts_with(idle));
