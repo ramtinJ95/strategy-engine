@@ -344,7 +344,18 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     let cancel = r#"{"op":"control","control":"cancel_wait"}"#;
     for line in [
         r#"{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":800}"#,
+        r#"{"op":"control","control":"hold","quantity":"mist","value":150}"#,
         r#"{"op":"control","control":"save","slot":"slot1"}"#,
+    ] {
+        driver.frame(act(line)).unwrap();
+    }
+    let clock = |driver: &Driver| driver.viewer.mode.shown().environment();
+    let saved = clock(&driver);
+    assert!(saved.progresses());
+    for line in [
+        r#"{"op":"control","control":"set_time","minute":1320}"#,
+        r#"{"op":"control","control":"set_day_length","minutes":null}"#,
+        r#"{"op":"control","control":"hold","quantity":"mist","value":null}"#,
         turn,
         r#"{"op":"settle"}"#,
         r#"{"op":"key","key":"F4"}"#,
@@ -360,10 +371,14 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     // Accepting it is the last thing the valley does.
     driver.frame(act(load)).unwrap();
     let held = state(&mut driver);
+    let night = clock(&driver);
     assert_eq!(held.1, 1);
     for line in [
         turn,
         r#"{"op":"control","control":"save","slot":"slot2"}"#,
+        r#"{"op":"control","control":"set_time","minute":600}"#,
+        r#"{"op":"control","control":"set_day_length","minutes":60}"#,
+        r#"{"op":"control","control":"hold","quantity":"haze","value":300}"#,
         r#"{"op":"stage_valley","rainfall_mm_day":10}"#,
         r#"{"op":"click","label":"Preview valley"}"#,
         r#"{"op":"scene","scene":"terrace"}"#,
@@ -374,6 +389,7 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     driver.frame(act(r#"{"op":"advance","frames":3}"#)).unwrap();
     assert!(driver.viewer.gate().is_err(), "loaded too soon to tell");
     assert_eq!(state(&mut driver), held);
+    assert_eq!(clock(&driver), night);
 
     // Cancelled, the valley goes on from there and takes edits again.
     driver.frame(act(cancel)).unwrap();
@@ -392,6 +408,7 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     assert!(!f.view.playing && f.view.editor_error.is_none());
     let landed = state(&mut driver);
     assert!(landed.0 < held.0 && landed.1 == 0, "{landed:?}");
+    assert_eq!(clock(&driver), saved);
 }
 
 #[test]

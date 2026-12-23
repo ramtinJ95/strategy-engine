@@ -1777,25 +1777,37 @@ fn daylight_changes_the_paused_image_once() {
     let reset = reopened.frame(click("Reset layout")).unwrap();
     assert_eq!(reset.world.unwrap().environment.minute(), 1320);
     // An exact time is typed in, and only counts once it is complete.
-    let field = reopened.control("Time value", Widget::numeric).unwrap();
-    let at = field.rect.center();
-    for events in [
-        vec![Event::PointerMoved(at)],
-        vec![super::tests::button(at, true)],
-        vec![super::tests::button(at, false)],
+    // One the command refuses changes nothing and says why.
+    let mut last = reopened.viewer.mode.shown().environment();
+    for (name, text, minute) in [
+        ("Exposure", "300", None),
+        ("Day length", "7", None),
+        ("Time", "1200:00", None),
+        ("Time", "17:30", Some(1050)),
     ] {
-        reopened.paint(events).unwrap();
-    }
-    reopened.paint(vec![Event::Text("17:30".into())]).unwrap();
-    let typing = reopened.frame(Action::Observe {}).unwrap();
-    assert_eq!(typing.world.unwrap().environment.minute(), 1320);
-    let typed = reopened
-        .frame(Action::Key {
+        let field = format!("{name} value");
+        let at = reopened.control(&field, Widget::numeric).unwrap();
+        let at = at.rect.center();
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![super::tests::button(at, true)],
+            vec![super::tests::button(at, false)],
+            vec![Event::Text(text.into())],
+        ] {
+            reopened.paint(events).unwrap();
+        }
+        assert_eq!(reopened.viewer.mode.shown().environment(), last, "{text}");
+        let enter = Action::Key {
             key: "Enter".into(),
             hold: 0,
-        })
-        .unwrap();
-    assert_eq!(typed.world.unwrap().environment.minute(), 1050);
+        };
+        let f = reopened.frame(enter).unwrap();
+        assert_eq!(f.view.editor_error.is_some(), minute.is_none(), "{text}");
+        if let Some(minute) = minute {
+            last.set_minute(minute).unwrap();
+        }
+        assert_eq!(reopened.viewer.mode.shown().environment(), last, "{text}");
+    }
 }
 
 #[test]

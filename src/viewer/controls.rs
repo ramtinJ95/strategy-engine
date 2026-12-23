@@ -561,6 +561,7 @@ fn set(key: Key, value: Option<u16>) -> Control {
 pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui, u16) + use<> {
     let state = stage.environment();
     let mut change = None;
+    let mut unread = None;
     let mut clock = None;
     ui.add_enabled_ui(!stage.busy(), |ui| {
         // One line for each row, or two in a narrow sidebar.
@@ -579,7 +580,10 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
         let right = egui::Layout::right_to_left(egui::Align::Center);
         for dial in state.dials() {
             let mut value = dial.value;
-            let mut typed = dial.value;
+            let mut dragged = dial.value;
+            // What was typed goes to the command as it is, which refuses in
+            // its own words what it can't take. The field would clamp it.
+            let typed = std::cell::Cell::new(None);
             let mut moved = false;
             let mut entered = false;
             let mut name = None;
@@ -602,14 +606,17 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                 }
                 cell(ui, reading, right, &mut |ui| {
                     let [least, most] = dial.range;
-                    let field = egui::DragValue::new(&mut typed)
+                    let field = egui::DragValue::new(&mut dragged)
                         .range(least..=most)
                         // A saved value out of range stays as it is.
                         .clamp_existing_to_range(false)
                         // Half a typed time is no time to jump to.
                         .update_while_editing(false)
                         .custom_formatter(|_, _| dial.text())
-                        .custom_parser(|text| dial.read(text).map(f64::from));
+                        .custom_parser(|text| {
+                            typed.set(Some(dial.read(text)));
+                            None
+                        });
                     let field = ui
                         .add(field)
                         .on_hover_text("Click to type a value, or drag");
@@ -658,16 +665,21 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                     }
                 });
             }
-            for value in [moved.then_some(value), entered.then_some(typed)] {
-                let value = value.map(|v| dial.snap(v));
-                if value.is_some_and(|v| v != dial.value) {
-                    change = Some((dial.key, value));
-                }
+            let picked = [moved.then_some(value), entered.then_some(dragged)];
+            let picked = picked.into_iter().flatten().map(|v| dial.snap(v));
+            let typed = typed.take().transpose().unwrap_or_else(|words| {
+                unread = Some(words);
+                None
+            });
+            if let Some(value) = picked.chain(typed).rfind(|v| *v != dial.value) {
+                change = Some((dial.key, Some(value)));
             }
         }
     });
     if let Some((key, value)) = change {
         run(stage, set(key, value));
+    } else if unread.is_some() {
+        stage.report(unread);
     }
     // A single step is handled below the panel. Refresh just the clock's
     // text in place, without replaying input or drawing twice.

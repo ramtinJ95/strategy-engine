@@ -121,7 +121,7 @@ impl Held {
     fn set(&mut self, quantity: Quantity, value: Option<u16>) -> Result<(), String> {
         let Row { name, range, .. } = &QUANTITIES[quantity as usize];
         if value.is_some_and(|v| !(range[0]..=range[1]).contains(&v)) {
-            return Err(format!("{name} takes {} to {} %", range[0], range[1]));
+            return Err(takes(name, *range));
         }
         self.0[quantity as usize] = value;
         Ok(())
@@ -151,6 +151,10 @@ impl JsonSchema for Held {
     fn json_schema(out: &mut schemars::SchemaGenerator) -> schemars::Schema {
         BTreeMap::<Quantity, u16>::json_schema(out)
     }
+}
+
+fn takes(name: &str, [least, most]: [u16; 2]) -> String {
+    format!("{name} takes {least} to {most} %")
 }
 
 /// A civil minute as a clock shows it.
@@ -208,20 +212,25 @@ impl Dial {
         }
     }
 
-    /// The value a player typed, with or without the unit.
-    pub fn read(&self, text: &str) -> Option<u16> {
+    /// The value a player typed, with or without the unit. Whether the dial
+    /// takes it is for its command to say.
+    pub fn read(&self, text: &str) -> Result<u16, String> {
         let text = text.trim().trim_end_matches(self.unit).trim();
-        match text.split_once(':') {
-            Some((hour, minute)) if self.key == Key::Time => {
-                let [hour, minute]: [u16; 2] = [hour.parse().ok()?, minute.parse().ok()?];
-                (hour < 24 && minute < 60).then_some(60 * hour + minute)
-            }
+        let value = if self.key == Key::Time {
             // A bare number is an hour.
-            None if self.key == Key::Time => {
-                text.parse().ok().filter(|h| *h < 24).map(|h: u16| 60 * h)
-            }
-            _ => text.parse().ok(),
-        }
+            let (hour, minute) = text.split_once(':').unwrap_or((text, "0"));
+            let part = |text: &str, end: u16| text.parse::<u16>().ok().filter(|n| *n < end);
+            part(hour, 24)
+                .zip(part(minute, 60))
+                .map(|(hour, minute)| 60 * hour + minute)
+        } else {
+            text.parse().ok()
+        };
+        value.ok_or_else(|| match self.key {
+            Key::Time => RANGE_ERROR.to_owned(),
+            Key::DayLength => Environment::day_lengths(),
+            Key::Quantity(_) => takes(self.name, self.range),
+        })
     }
 }
 
@@ -445,6 +454,12 @@ impl Environment {
         (shortest..=longest).contains(&minutes) && 1440 % minutes == 0
     }
 
+    /// The lengths a player can pick, in words.
+    fn day_lengths() -> String {
+        let [shortest, longest] = Self::DAY_LENGTHS;
+        format!("a day lasts {shortest} to {longest} minutes that divide 1440 evenly")
+    }
+
     /// The day length nearest to `minutes` that the clock can keep.
     pub(crate) fn nearest_day(minutes: u16) -> u16 {
         let lengths = (0..=Self::DAY_LENGTHS[1]).filter(|&m| Self::even_day(m));
@@ -465,10 +480,17 @@ impl Environment {
             }
             return Ok(());
         };
+        // Running on keeps the exact rate, which a saved plan may have
+        // outside the lengths a player can pick.
+        let length = self.day_length();
+        if let Some(p) = self.progression.as_mut().filter(|_| m == length) {
+            p.stopped = false;
+            return Ok(());
+        }
         if !Self::even_day(m) {
-            let [shortest, longest] = Self::DAY_LENGTHS;
             return Err(format!(
-                "a day lasts {shortest} to {longest} minutes that divide 1440 evenly; the nearest to {m} is {}",
+                "{}; the nearest to {m} is {}",
+                Self::day_lengths(),
                 Self::nearest_day(m)
             ));
         }
@@ -995,6 +1017,18 @@ fn a_held_quantity_stays_while_the_clock_moves_the_others() {
         (e.minute(), e.progresses(), e.day_length()),
         (300, false, 96)
     );
+    // A saved real-time day is longer than a player can pick, and still
+    // runs again as it was. A plan with only a minute stands at it.
+    let old = r#"{"minute":600,"progression":{"rate":1}}"#;
+    let mut e: Environment = serde_json::from_str(old).unwrap();
+    let real_time = e;
+    for _ in 0..2 {
+        let switched = e.dials().find(|d| d.key == Key::DayLength).unwrap();
+        e.set_day_length(switched.switched()).unwrap();
+    }
+    assert_eq!(e, real_time);
+    let e: Environment = serde_json::from_str(r#"{"minute":600}"#).unwrap();
+    assert_eq!((e.minute(), e.progresses()), (600, false));
 }
 
 #[test]
