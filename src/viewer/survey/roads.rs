@@ -489,7 +489,7 @@ impl Survey {
             .request_repaint_after(std::time::Duration::from_secs_f64((left - 0.35).max(0.)));
     }
 
-    pub(super) fn blocker(&self, reason: &str) -> String {
+    pub(in crate::viewer) fn blocker(&self, reason: &str) -> String {
         if let Some(why) = reason.strip_prefix("cannot undo: ") {
             return format!("Not undone · {}", self.blocker(why));
         }

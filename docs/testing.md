@@ -188,7 +188,9 @@ before opening the PR. A click on a label alone doesn't prove it worked.
 Send one action per line. Start with `{"op":"observe"}` to find visible
 `labels`, then check `selected`, `editor_error` and the relevant world or
 trial fields in the replies. Each input action replies with the frame
-after its effect lands, so captions and controls match the world.
+after its effect lands, so captions and controls match the world. In the
+live valley a refused action also has `refusal`: what the player reads, with
+names where `editor_error` has ids.
 
 | Action | Use |
 | --- | --- |

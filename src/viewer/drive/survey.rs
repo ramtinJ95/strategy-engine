@@ -1499,14 +1499,12 @@ fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
     let (mut shot, mut census) = (0, Vec::new());
     // What a player reads of plot12.1 all along.
     let mut name = String::new();
+    let mut refused = false;
     for line in include_str!("../../../tests/traces/live-people.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         // The last order is for somebody without work.
-        assert_eq!(
-            f.view.editor_error.is_some(),
-            line.contains("plot4.1") || shot == 6 && f.view.png_base64.is_some(),
-            "{line}"
-        );
+        refused |= line.contains("plot5.1");
+        assert_eq!(f.view.editor_error.is_some(), refused, "{line}");
         assert!(
             !f.view.labels.iter().any(|l| l.0.contains("plot12.")),
             "{line}"
@@ -1537,10 +1535,16 @@ fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
             6 => {
                 let row = |l: &str| l.contains(&name) && l.contains("Store[0] → Watermill[1]");
                 assert!(f.view.labels.iter().any(|l| row(&l.0)));
+                // They were sent to a house that is gone by now.
+                let sent = |l: &str| l.contains("send") && l.contains(&name);
+                assert!(f.view.labels.iter().any(|l| sent(&l.0)));
+                assert!(!says("plot") && !f.view.labels.iter().any(|l| l.0.contains(" plot")));
             }
             7 => {
-                let idle = census[0].iter().find(|p| p.id.to_string() == "plot4.1");
-                assert!(says(&idle.unwrap().name));
+                let idle = census[0].iter().find(|p| p.id.to_string() == "plot5.1");
+                let idle = &idle.unwrap().name;
+                assert!(says(idle));
+                assert!(f.view.refusal.as_ref().unwrap().starts_with(idle));
             }
             _ => unreachable!(),
         }

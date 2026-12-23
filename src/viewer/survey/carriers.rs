@@ -54,7 +54,7 @@ impl Survey {
     pub(super) fn names(&self) -> Names {
         let sites = (self.entrances.iter()).map(|id| (id.clone(), self.site_name(id)));
         let people = self.live.cache.names();
-        Names(sites.chain(people).collect())
+        Names(Some(sites.chain(people).collect()))
     }
 
     /// An engine text about people, with their names for their ids.

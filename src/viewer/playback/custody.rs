@@ -5,14 +5,20 @@ use crate::traffic::{
 };
 use crate::viewer::hud::CUSTODY;
 
-/// What the player calls buildings and people, by id. Where nothing has a
-/// name of its own, as on a map from a file, the id is what they read.
+/// What the player calls buildings and people, by id. None on a map from a
+/// file, where nothing has a name of its own and the id is what they read.
 #[derive(Default)]
-pub(in crate::viewer) struct Names(pub std::collections::BTreeMap<String, String>);
+pub(in crate::viewer) struct Names(pub Option<std::collections::BTreeMap<String, String>>);
 
 impl Names {
     pub fn of<'a>(&'a self, id: &'a str) -> &'a str {
-        self.0.get(id).map_or(id, String::as_str)
+        let Some(names) = &self.0 else {
+            return id;
+        };
+        // An old order can name a building that was vacated since.
+        names
+            .get(id)
+            .map_or("a building that is gone", String::as_str)
     }
 }
 
@@ -95,7 +101,10 @@ pub(in crate::viewer) fn facts(of: &impl serde::Serialize, names: &Names) -> Str
                     out.push(name);
                     words(value, names, out);
                 }
-                serde_json::Value::String(text) => out.push(format!("{name} {}", names.of(text))),
+                serde_json::Value::String(id) if name == "site" || name == "resident" => {
+                    out.push(format!("{name} {}", names.of(id)));
+                }
+                serde_json::Value::String(text) => out.push(format!("{name} {text}")),
                 value => out.push(format!("{name} {value}")),
             }
         }
@@ -158,8 +167,10 @@ fn rows(ui: &mut Ui, title: &str, rows: &[Row<'_>], follow_latest: bool, names: 
                 };
                 let previous = holder_label(&row.previous);
                 let next = holder_label(&row.next);
-                let who = (row.person).map_or_else(|| format!("R{}", e.resident), ToString::to_string);
-                let who = names.of(&who);
+                let who = row.person.map_or_else(
+                    || format!("R{}", e.resident),
+                    |id| names.of(&id.to_string()).to_owned(),
+                );
                 let label = format!(
                     "#{seq} · t{} · {who} · {}/{}/{} · {} {} · {}[{}] → {}[{}] · {stage} · {previous} → {next}",
                     e.tick, ticket.request, ticket.unit, ticket.attempt,
