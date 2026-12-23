@@ -43,6 +43,29 @@ impl Leg {
         let (from, to, width) = self.endpoints();
         Self::between(map, from, to, width)
     }
+
+    /// The leg from one distance along it to another.
+    fn between_places(&self, from: f64, to: f64) -> Vec<DVec3> {
+        let inner = (self.offsets.iter().zip(&self.forecast.points))
+            .filter(|(at, _)| from < **at && **at < to)
+            .map(|(_, &p)| p);
+        (std::iter::once(self.point(from).0).chain(inner))
+            .chain([self.point(to).0])
+            .collect()
+    }
+}
+
+/// Ground a carrier still needs from before an edit.
+pub(crate) enum Kept {
+    /// Between the road and where they stand beside it.
+    Aside { road: DVec3, side: DVec3 },
+    /// Along a leg, by the middle of a body of this size.
+    Leg { line: Vec<DVec3>, size: DVec3 },
+}
+
+/// Why an edit has to wait for a carrier on a way it would take.
+pub(crate) fn on_old_route(id: usize) -> String {
+    format!("carrier {id} is still on the old route there")
 }
 
 type Resolve<'a> = dyn FnMut(&Leg, Option<&str>) -> Result<Arc<Leg>, String> + 'a;
@@ -285,15 +308,51 @@ impl Traffic {
         None
     }
 
+    /// What carriers at work have yet to walk of a way planned before the
+    /// last edit, each just as it was swept then: nothing that stood there
+    /// at the time is in it. Whoever walks alone is planned anew by every
+    /// edit, see [`Traffic::rewalk`].
+    pub(crate) fn kept_ways(&self) -> Vec<(usize, Kept)> {
+        let mut kept = Vec::new();
+        for (id, member, a) in self.members() {
+            if a.position.is_none() || a.alone().is_some() {
+                continue;
+            }
+            let lane = &self.lanes[a.lane];
+            let leg = lane.leg_for(a);
+            if let Some(side) = a.recall.as_ref().and_then(|r| r.side()) {
+                let road = leg.sample(a.elapsed).0;
+                kept.push((id, Kept::Aside { road, side }));
+            }
+            if a.tail.is_none() {
+                continue;
+            }
+            let trip = &leg.forecast;
+            let walked = trip.goal(a.elapsed).min(trip.distance);
+            let stand = lane.stands(a, member);
+            // What they tow comes after them over the same ground.
+            let cart = stand.as_ref().and_then(|s| s.cart.as_ref());
+            let reach = cart.map_or(0., |c| f64::from(c.reach));
+            let [from, to] = if a.withdrawn() {
+                [0., walked + reach]
+            } else {
+                // Behind its door it has all of the way before it.
+                let seen = stand.map_or(0., |s| s.walked.min(walked));
+                [seen - reach, trip.distance]
+            };
+            let line = leg.between_places(from.max(0.), to.min(trip.distance));
+            let size = trip.size;
+            kept.push((id, Kept::Leg { line, size }));
+        }
+        kept
+    }
+
     pub(crate) fn check_retained_paths(&self, area: crate::spatial::Rect) -> Result<(), String> {
         let keep_clear = area.expanded(crate::routes::PATH_RADIUS);
-        if self
-            .retained_carrier(|a, b| keep_clear.cuts(a, b))
-            .is_some()
-        {
-            return Err("building would block a carrier still on the old route".into());
+        match self.retained_carrier(|a, b| keep_clear.cuts(a, b)) {
+            Some(id) => Err(on_old_route(id)),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Refuse to bring anything down on a carrier or what it tows.

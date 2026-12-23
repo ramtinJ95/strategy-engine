@@ -481,7 +481,8 @@ pub(crate) enum Width {
 
 /// Check that every part falls as rubble the kit describes.
 pub(crate) fn check_rubble(parts: &Parts, rubble: &BTreeMap<String, Rubble>) -> Result<(), String> {
-    if let Some(name) = parts.names().find(|n| !rubble.contains_key(parts.falls(n))) {
+    let unknown = |n: &&str| parts.falls(n).is_some_and(|r| !rubble.contains_key(r));
+    if let Some(name) = parts.names().find(unknown) {
         return Err(format!("part {name} falls as unknown rubble"));
     }
     for (name, r) in rubble {

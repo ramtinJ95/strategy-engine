@@ -935,6 +935,19 @@ is refused. A house wall takes its side of the roof with it and opens the room
 to rain, sun and anyone; its rubble stays off the way to the door, and it is
 not moved or refitted until the break is undone. Lifting the roof only hides it.
 
+What is set out beside a building or a street breaks the same way: click a
+stall, barrel, sign, well or lamp post. `assets/props.json` gives each prop its `parts`,
+the rubble they fall as (`nothing` for water) and the `yards` that list them; a
+part that rests on `wall` hangs from the wall it is set out at and falls with
+it. The shapes and lights are in `assets/parts.json`, each `of` one part. A prop
+takes one shape at its `size`, more of them `with` it, or both: a stack is
+three of the same barrel, so it adds no draw. Its id is its building's and its
+own, as `plot1/stall`. Where it stands is worked out from
+the roads and buildings around it, so only its damage is saved. Its rubble stays
+clear of roads, doorsteps and whatever stands beside it. An edit that would set
+a prop on ground a carrier still needs from the old layout is refused, by the
+carrier's name; what stood there before refuses nothing.
+
 The drive controls `lay_wall`, `fit_gate`, `remove_wall`, `gate` and `break`
 (`id`, `part`) make the same edits. In `--regions --navigation`,
 `preview_wall` takes an `edit`: a `wall` with one to three points, a
@@ -986,6 +999,18 @@ jq -se '[.[] | select(.png_base64)] | length == 6 and
   (.[3].roads.last_break.dropped | contains(["roof_front","loft"])) and
   .[4].traffic.tick > .[3].traffic.tick and
   .[5].roads.last_break == null' target/ruin.jsonl
+```
+
+The props trace breaks a post of the store's stall, then the wall its sign
+hangs on; the barrels beside it stay, and an undo restores each. A stall and
+a stack of barrels left broken do not stop the delivery that passes them.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-props.jsonl > target/props.jsonl
+jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 5 and
+  .[1].roads.last_break.dropped == ["canopy"] and
+  .[2].roads.last_break.dropped == ["roof_right","store_sign/bracket","store_sign/board"] and
+  .[3].roads.last_break == null and .[4].traffic.tick > .[3].traffic.tick)' target/props.jsonl
 ```
 
 ### Close the gate during a streamed delivery
@@ -1279,8 +1304,8 @@ with `at:[x,y,z]` and optional horizontal `drift` per metre of fall.
 
 ### Break a building in a resident session
 
-`break` takes a part out of a building or wall piece and replies with what
-came down with it. The damage is part of the plan that `inspect` returns.
+`break` takes a part out of a building, a wall piece or a prop such as
+`hut/flowers` and replies with what came down with it. The damage is part of the plan that `inspect` returns.
 Compare the cover over the back of the room before and after:
 
 ```sh

@@ -13,6 +13,7 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     f32::consts::{PI, TAU},
+    ops::Range,
     sync::LazyLock,
 };
 
@@ -123,6 +124,9 @@ pub(crate) struct Light {
     pub out: Option<[f32; 3]>,
     /// Civil minutes it burns from and until.
     pub hours: [u16; 2],
+    /// The part of a prop it goes out with, as an element's `of`.
+    #[serde(default)]
+    pub of: Option<String>,
 }
 
 impl Light {
@@ -196,6 +200,9 @@ struct Element {
     #[serde(flatten)]
     shape: Shape,
     finish: Surface,
+    /// The part of a prop it belongs to, by the name assets/props.json gives
+    /// it; a prop of one part needs none.
+    of: Option<String>,
 }
 
 /// Solid boxes stay boxes for collision; curved work becomes triangles.
@@ -211,6 +218,8 @@ pub(crate) struct PartId(pub u16);
 pub(crate) struct Parts {
     names: Vec<String>,
     prims: Vec<Vec<Prim>>,
+    /// The runs of each recipe that draw one named part, in order.
+    runs: Vec<Vec<(Option<String>, Range<usize>)>>,
     lights: Vec<Vec<Light>>,
 }
 
@@ -230,16 +239,27 @@ impl Parts {
         let mut parts = Self {
             names: Vec::new(),
             prims: Vec::new(),
+            runs: Vec::new(),
             lights: Vec::new(),
         };
         for (name, items) in recipes {
             let (mut prims, mut lights) = (Vec::new(), Vec::new());
+            let mut runs: Vec<(Option<String>, Range<usize>)> = Vec::new();
             for item in items {
-                match item {
-                    Item::Light { light } => light.check().map(|()| lights.push(light)),
-                    Item::Element(e) => e.shape.emit(e.finish, &mut prims),
+                let start = prims.len();
+                let e = match item {
+                    Item::Light { light } => {
+                        light.check().map_err(|m| format!("{name}: {m}"))?;
+                        lights.push(light);
+                        continue;
+                    }
+                    Item::Element(e) => e,
+                };
+                (e.shape.emit(e.finish, &mut prims)).map_err(|m| format!("{name}: {m}"))?;
+                match runs.last_mut().filter(|(of, _)| *of == e.of) {
+                    Some((_, run)) => run.end = prims.len(),
+                    None => runs.push((e.of, start..prims.len())),
                 }
-                .map_err(|m| format!("{name}: {m}"))?;
             }
             if prims.is_empty() {
                 return Err(format!("{name} needs at least one element"));
@@ -266,6 +286,7 @@ impl Parts {
             }
             parts.names.push(name);
             parts.prims.push(prims);
+            parts.runs.push(runs);
             parts.lights.push(lights);
         }
         if parts.find("block").is_none() {
@@ -286,6 +307,11 @@ impl Parts {
 
     pub(crate) fn prims(&self, id: PartId) -> &[Prim] {
         &self.prims[usize::from(id.0)]
+    }
+
+    /// The runs of its shapes that draw one named part each.
+    pub(crate) fn runs(&self, id: PartId) -> &[(Option<String>, Range<usize>)] {
+        &self.runs[usize::from(id.0)]
     }
 
     pub(crate) fn lights(&self, id: PartId) -> &[Light] {

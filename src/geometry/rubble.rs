@@ -8,7 +8,7 @@ use crate::{
     spatial::Bounds,
     support::Parts,
 };
-use glam::{DVec2, Vec2, Vec3, Vec3Swizzles};
+use glam::{DVec2, DVec3, Vec2, Vec3, Vec3Swizzles};
 use std::{collections::BTreeMap, ops::Range};
 
 /// Chunks this low stop nobody. Every moving body clears them, also on a
@@ -29,7 +29,16 @@ const CELL: f32 = 0.15;
 /// What a sheet of a piece, such as its tiles, counts as thick.
 const SHEET: f32 = 0.08;
 
+/// What falls this far or farther onto something broad stays lying on it.
+const DROP: f32 = 0.3;
+/// How narrow such a thing may be, and how far in from its edge a fragment's
+/// middle lies on it: this far, or an eighth of what is narrow.
+const LEDGE: f64 = 0.25;
+const RIM: f64 = 0.08;
+
 type Drawn = (Shape, Paint);
+/// The plan of something that stands, and the heights it reaches between.
+type Standing = (Bounds, [f32; 2]);
 
 /// The part names each piece of a kit draws, with every option fitted.
 pub(crate) fn drawn_parts(kit: &Kit) -> [(Piece, Vec<&str>); 3] {
@@ -97,8 +106,7 @@ struct Heap {
 }
 
 impl Heap {
-    fn new(half: Vec2, verge: f32) -> Self {
-        let reach = half + verge;
+    fn new(reach: Vec2) -> Self {
         let count = (reach * 2. / CELL).ceil().as_uvec2();
         Self {
             reach,
@@ -192,6 +200,29 @@ impl Fallen {
     }
 }
 
+fn standing(ends: [DVec3; 2]) -> Standing {
+    let plan = crate::routes::projection(ends);
+    (plan, ends.map(|end| end.y as f32))
+}
+
+/// Every place in `area` where a fragment turned one of these ways comes to
+/// rest, with where its middle then is.
+fn free_places(
+    [from, to]: [Vec2; 2],
+    turns: [[Vec3; 3]; 2],
+    settle: impl Fn(Vec2, [Vec3; 3]) -> Option<Vec3>,
+) -> Vec<(Vec3, [Vec3; 3])> {
+    const EVERY: f32 = 0.1;
+    let count = ((to - from) / EVERY).ceil().max(Vec2::ONE).as_uvec2();
+    let first = (from + to - (count - 1).as_vec2() * EVERY) * 0.5;
+    let places = (0..count.x * count.y)
+        .map(|i| first + Vec2::new((i % count.x) as f32, (i / count.x) as f32) * EVERY);
+    places
+        .flat_map(|at| turns.map(|axes| settle(at, axes).map(|center| (center, axes))))
+        .flatten()
+        .collect()
+}
+
 /// The ground a wreck lies on, about the middle of its plot.
 pub(super) struct Lot<'a> {
     parts: &'a Parts,
@@ -211,6 +242,9 @@ pub(super) struct Lot<'a> {
     local: bool,
     /// How far past the plot what fell may lie too high to walk over.
     verge: f32,
+    /// The ground that everything that falls must lie on, about the middle
+    /// of the plot, where other things may stand close by.
+    room: Option<[Vec2; 2]>,
 }
 
 impl<'a> Lot<'a> {
@@ -227,6 +261,7 @@ impl<'a> Lot<'a> {
             ringed: piece == Piece::Tower,
             local: false,
             verge: VERGE,
+            room: None,
         }
     }
 
@@ -256,6 +291,36 @@ impl<'a> Lot<'a> {
             ringed: true,
             local: true,
             verge: EAVES,
+            room: None,
+        }
+    }
+
+    /// A prop, whose fragments stay in the room it was set out with.
+    pub fn prop(
+        site: &Site,
+        prop: crate::kit::dressing::KitProp,
+        land: impl Fn(DVec2) -> f32 + 'a,
+    ) -> Self {
+        Self {
+            parts: &prop.kit().parts,
+            rubble: &crate::kit::dressing::DRESSING.rubble,
+            half: site.size.as_vec2() * 0.5,
+            ground: Box::new(move |p| land(p.as_dvec2())),
+            axis: 0,
+            at: 0.,
+            open: None,
+            ringed: true,
+            local: true,
+            verge: 0.,
+            room: Some(prop.room()),
+        }
+    }
+
+    /// Half the ground rubble may heap up on, about the middle of the plot.
+    fn reach(&self) -> Vec2 {
+        match self.room {
+            Some([lo, hi]) => lo.abs().max(hi.abs()),
+            None => self.half + self.verge,
         }
     }
 
@@ -274,10 +339,51 @@ impl<'a> Lot<'a> {
         }
         let [lo, hi] = Model::extent(pieces.iter().map(|p| p.0)).map(|p| p.as_vec3());
         let out = (0.4 * hi.y).min(1.5);
+        let [from, to] = self.room.unwrap_or([-self.half, self.half]);
         [
-            (lo.xz() - out).clamp(-self.half, self.half),
-            (hi.xz() + out).clamp(-self.half, self.half),
+            (lo.xz() - out).clamp(from, to),
+            (hi.xz() + out).clamp(from, to),
         ]
+    }
+
+    /// Where the middle of a fragment with this turned half size comes to
+    /// rest at a place of its room, over whatever `still` stands there, when
+    /// it falls from `base`. None where it would lie inside something or
+    /// reach out of the room.
+    fn rest(
+        &self,
+        [from, to]: [Vec2; 2],
+        at: Vec2,
+        half: Vec3,
+        base: f32,
+        lies: f32,
+        still: &[Standing],
+    ) -> Option<f32> {
+        let plan = half.xz();
+        if (at - plan).cmplt(from).any() || (at + plan).cmpgt(to).any() {
+            return None;
+        }
+        let ground = (self.ground)(at);
+        let under = (still.iter())
+            .filter(|(b, [_, top])| {
+                let wide = (b.max - b.min).min_element();
+                let on = b.expanded(-RIM.min(wide / 8.)).contains(at.as_dvec2());
+                wide >= LEDGE && top + DROP <= base && on
+            })
+            .fold(ground, |y, (_, [_, top])| y.max(*top));
+        let top = if under > ground {
+            under + half.y * 2.
+        } else {
+            ground + (lies + half.y * 0.7).max(half.y * 1.7)
+        };
+        let ends = [at - plan, at + plan].map(|p| p.as_dvec2());
+        let fragment = Bounds {
+            min: ends[0],
+            max: ends[1],
+        };
+        let meets =
+            |(b, [low, high]): &Standing| *low < top && *high > under + 0.02 && b.crowds(fragment);
+        (!still.iter().any(meets)).then_some(top - half.y)
     }
 }
 
@@ -332,8 +438,8 @@ impl Model {
                     let start = self.pieces.len();
                     self.keep(&whole, span.range.clone());
                     self.mark(span.name, start);
-                } else {
-                    let rubble = &lot.rubble[lot.parts.falls(span.name)];
+                } else if let Some(falls) = lot.parts.falls(span.name) {
+                    let rubble = &lot.rubble[falls];
                     let pieces = &whole.pieces[span.range.clone()];
                     // A part drawn in several runs falls as one.
                     match fallen.iter_mut().find(|f| f.1 == span.name) {
@@ -352,14 +458,23 @@ impl Model {
         }
         // Chunks lie clear of whatever still stands on the ground, and
         // against the torn ends.
-        let still = self.standing_blocks(|p| (lot.ground)(p.as_vec2()));
+        let still = match lot.room {
+            // The parts of a prop are small: each is one thing to fall on or
+            // beside, however many pieces draw it.
+            Some(_) => {
+                let runs = self.spans.iter().map(|s| &self.pieces[s.range.clone()]);
+                runs.map(|run| standing(Self::extent(run.iter().map(|p| p.0))))
+                    .collect()
+            }
+            None => self.standing_blocks(|p| (lot.ground)(p.as_vec2())),
+        };
         for (part, name, pieces, rubble) in &fallen {
             if rubble.ragged > 0. && lot.parts.founded(name) {
                 let mut dice = Dice::new(name, site.center);
                 self.section(*part, |m| m.stumps(lot, rubble, pieces, &mut dice));
             }
         }
-        let mut heap = Heap::new(lot.half, lot.verge);
+        let mut heap = Heap::new(lot.reach());
         for (_, name, pieces, rubble) in fallen {
             let mut dice = Dice::new(name, site.center);
             self.section(Part::Rubble, |m| {
@@ -454,7 +569,7 @@ impl Model {
         lot: &Lot,
         rubble: &Rubble,
         pieces: &[Drawn],
-        still: &[(Bounds, f32)],
+        still: &[Standing],
         heap: &mut Heap,
         dice: &mut Dice,
     ) {
@@ -462,6 +577,7 @@ impl Model {
         if fallen.volume == 0. {
             return;
         }
+        let before = self.pieces.len();
         let (axis, half) = (lot.axis, lot.half);
         let [from, to] = lot.fall(pieces);
         // Nothing falls through a wall that stands higher than it did.
@@ -469,12 +585,15 @@ impl Model {
             let [lo, hi] = Self::extent(pieces.iter().map(|p| p.0));
             ([lo.xz(), hi.xz()], lo.y as f32)
         };
-        let high = still.iter().filter(|(_, top)| *top > base + 0.5);
+        // What a prop holds overhead is no wall, nor in the way on the ground.
+        let down = |low: f32| lot.room.is_none() || low <= DROP;
+        let high = (still.iter()).filter(|(_, [low, top])| *top > base + 0.5 && down(*low));
         let walls: Vec<&Bounds> = high.map(|(b, _)| b).filter(|_| lot.local).collect();
         let taken = |p: Vec2| {
             let p = p.as_dvec2();
             let from = p.clamp(lo, hi);
-            still.iter().any(|(b, _)| b.contains(p)) || walls.iter().any(|b| b.cuts(from, p))
+            (still.iter()).any(|(b, [low, _])| down(*low) && b.contains(p))
+                || walls.iter().any(|b| b.cuts(from, p))
         };
         let clear = |p: Vec2| match rubble.way {
             0. => f32::INFINITY,
@@ -517,7 +636,11 @@ impl Model {
                 );
             }
         }
-        let [long, high, deep] = rubble.chunk;
+        let mut chunk = Vec3::from(rubble.chunk);
+        if let Some([from, to]) = lot.room {
+            chunk.x = chunk.x.min((to - from).max_element() * 0.7);
+        }
+        let [long, high, deep] = chunk.to_array();
         // Enough to hide the core, and a few that rolled off.
         let layers = covered * 2.2 / (long * deep);
         let count = |volume: f32| volume / (long * high * deep);
@@ -535,30 +658,30 @@ impl Model {
                     out[axis] = rubble.spread;
                 }
             }
-            for _ in 0..16 {
-                let reach = (to - from) * 0.5 + out;
-                let at = (from + to) * 0.5 + Vec2::new(dice.within(reach.x), dice.within(reach.y));
+            // Where the middle of the fragment comes to rest at a place, if
+            // it may lie there.
+            let settle = |at: Vec2, axes: [Vec3; 3]| {
                 let lies = heap.at(at);
-                let (s, c) = (dice.roll() * std::f32::consts::TAU).sin_cos();
-                // Loose pieces tip on a heap and lie flat on the ground.
-                let tip = if lies > 0.15 { 0.45 } else { 0.08 };
-                let up = Vec3::new(dice.within(tip), 1., dice.within(tip)).normalize();
-                let along = up.cross(Vec3::new(-s, 0., c)).normalize();
-                let axes = [
-                    along * (long * 0.5),
-                    up * (high * 0.5),
-                    along.cross(up) * (deep * 0.5),
-                ];
                 let reach: Vec3 = axes.iter().map(|a| a.abs()).sum();
                 let plan = reach.xz();
+                if let Some(room) = lot.room {
+                    if walls.iter().any(|b| {
+                        let to = at.as_dvec2();
+                        b.cuts(to.clamp(lo, hi), to)
+                    }) {
+                        return None;
+                    }
+                    let y = lot.rest(room, at, reach, base, lies, still)?;
+                    return Some(Vec3::new(at.x, y, at.y));
+                }
                 let by = f64::from(plan.min_element()) * 0.6;
                 let near = |b: &Bounds| b.expanded(by).contains(at.as_dvec2());
                 if still.iter().any(|(b, _)| near(b)) || taken(at) {
-                    continue;
+                    return None;
                 }
                 let past = lot.aside(at) - plan[axis];
                 if rubble.way > 0. && past < TRACK * 0.5 {
-                    continue;
+                    return None;
                 }
                 // Half sunk among the others, or most of it on the ground.
                 let mut top = (lies + reach.y * 0.7).max(reach.y * 1.7);
@@ -566,19 +689,58 @@ impl Model {
                 // Off the edge of a floor it would hang too high over the lane.
                 let edge = at + at.signum() * plan;
                 if lot.local && !beside && ground(at) > ground(edge) + 0.1 {
-                    continue;
+                    return None;
                 }
                 if !beside || past < rubble.way * 0.5 {
                     top = top.min(LOW);
                 }
-                self.oriented_block(
-                    Vec3::new(at.x, ground(at) + top - reach.y, at.y),
-                    axes[0],
-                    axes[1],
-                    axes[2],
-                    paint,
-                );
-                break;
+                Some(Vec3::new(at.x, ground(at) + top - reach.y, at.y))
+            };
+            let mut found = None;
+            for _ in 0..16 {
+                let reach = (to - from) * 0.5 + out;
+                let at = (from + to) * 0.5 + Vec2::new(dice.within(reach.x), dice.within(reach.y));
+                let (s, c) = (dice.roll() * std::f32::consts::TAU).sin_cos();
+                // Loose pieces tip on a heap and lie flat on the ground.
+                let tip = if heap.at(at) > 0.15 { 0.45 } else { 0.08 };
+                let up = Vec3::new(dice.within(tip), 1., dice.within(tip)).normalize();
+                let along = up.cross(Vec3::new(-s, 0., c)).normalize();
+                let axes = [
+                    along * (long * 0.5),
+                    up * (high * 0.5),
+                    along.cross(up) * (deep * 0.5),
+                ];
+                if let Some(center) = settle(at, axes) {
+                    found = Some((center, axes));
+                    break;
+                }
+            }
+            // Nothing that fell may vanish. What found no place by chance
+            // goes to one there is, whole or in smaller pieces.
+            if found.is_none() && (lot.room.is_some() || self.pieces.len() == before) {
+                let area = lot.room.unwrap_or([from - lot.verge, to + lot.verge]);
+                found = [1., 0.6, 0.35].into_iter().find_map(|part| {
+                    let x = Vec3::X * (long * part * 0.5);
+                    let y = Vec3::Y * (high * 0.5);
+                    let z = Vec3::Z * (deep * part * 0.5);
+                    let free = free_places(area, [[x, y, z], [x.zyx(), y, z.zyx()]], settle);
+                    // Spread over them all, not heaped on the nearest.
+                    let turn = (f32::from(n) * 0.618).fract();
+                    (free.get((turn * free.len() as f32) as usize)).copied()
+                });
+                // With no ground left at all it lies on whatever stands there.
+                found = found.or_else(|| {
+                    let at = (area[0] + area[1]) * 0.5;
+                    let over = |(b, [low, _]): &&Standing| down(*low) && b.contains(at.as_dvec2());
+                    let tops = still.iter().filter(over).map(|(_, y)| y[1]);
+                    let center = at.extend(tops.fold(ground(at), f32::max) + high * 0.5);
+                    let half = (area[1] - area[0]).min(Vec2::new(long, deep)) * 0.5;
+                    let axes = [Vec3::X * half.x, Vec3::Y * high * 0.5, Vec3::Z * half.y];
+                    Some((center.xzy(), axes))
+                });
+            }
+            if let Some((center, axes)) = found {
+                self.oriented_block(center, axes[0], axes[1], axes[2], paint);
             }
         }
     }
@@ -589,8 +751,8 @@ impl Model {
         blocks.map(|(plan, _)| plan).collect()
     }
 
-    /// The same, each with the height it reaches.
-    fn standing_blocks(&self, ground: impl Fn(DVec2) -> f32) -> Vec<(Bounds, f32)> {
+    /// The same, each with the heights it reaches between.
+    fn standing_blocks(&self, ground: impl Fn(DVec2) -> f32) -> Vec<Standing> {
         let head = BODY_CLEARANCE + crate::traffic::BODY.y;
         (self.pieces.iter())
             .map(|&(shape, _)| Self::extent(std::iter::once(shape)))
@@ -598,7 +760,7 @@ impl Model {
                 let y = f64::from(ground((lo.xz() + hi.xz()) * 0.5));
                 hi.y > y + BODY_CLEARANCE && lo.y < y + head
             })
-            .map(|ends| (crate::routes::projection(ends), ends[1].y as f32))
+            .map(standing)
             .collect()
     }
 }
@@ -620,6 +782,7 @@ impl Site {
     fn held(&self) -> Option<&'static Parts> {
         match &self.barrier {
             Some(barrier) => Some(barrier.kit.kit().parts(barrier.piece)),
+            None if let Some(prop) = self.dressing() => Some(&prop.parts),
             None if self.door.is_some() => crate::kit::kit().ok().map(|kit| &kit.parts),
             None => None,
         }
@@ -632,7 +795,8 @@ impl Site {
         whole
     }
 
-    /// Every part this site has when whole, and whether it still stands.
+    /// Every part this site has when whole, and whether it still stands, but
+    /// for those that would leave nothing: they are no part to a player.
     fn parts(&self) -> Vec<(Part, &'static str, bool)> {
         let Some(held) = self.held() else {
             return Vec::new();
@@ -645,11 +809,26 @@ impl Site {
         };
         let mut parts: Vec<(Part, &'static str, bool)> = Vec::new();
         for span in &whole.spans {
-            if parts.iter().all(|(_, name, _)| *name != span.name) {
+            let falls = held.falls(span.name).is_some();
+            if falls && parts.iter().all(|(_, name, _)| *name != span.name) {
                 parts.push((part(span), span.name, held.stands(span.name, &self.broken)));
             }
         }
         parts
+    }
+
+    /// The kit entry of a prop set out beside a building or a street.
+    pub(crate) fn dressing(&self) -> Option<&'static crate::kit::dressing::Prop> {
+        match self.prop {
+            Some(crate::Prop::Kit(prop)) => Some(prop.kit()),
+            _ => None,
+        }
+    }
+
+    /// Whether a part its kit names is up, for whatever rests on it.
+    pub(crate) fn holds(&self, part: &str) -> bool {
+        self.held()
+            .is_some_and(|held| held.stands(part, &self.broken))
     }
 
     /// The parts of this site that stand, by the names its kit gives them.
@@ -765,6 +944,8 @@ fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
                 let mut hit = site.clone();
                 let dropped = hit.break_part(part).unwrap();
                 hit.validate_damage().unwrap();
+                let lies = rubble(&Model::build("", &hit, 0., 0.));
+                assert!(!lies.is_empty(), "{kit} {id}: {part} vanishes");
                 match (site.piece().unwrap(), part) {
                     // The arch needs both of its sides; the far side stands.
                     (Piece::Opening, "jamb_a" | "post_a") => {
@@ -830,6 +1011,8 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
             let mut hit = site.clone();
             let dropped = hit.break_part(part).unwrap();
             hit.validate_damage().unwrap();
+            let lies = rubble(&Model::build("", &hit, 0., 0.));
+            assert!(!lies.is_empty(), "{name}: {part} vanishes");
             let fell = |part: &str| dropped.iter().any(|p| p == part);
             // The door's lantern falls with its wall, the fire with its hearth.
             if part == "wall_front" || part == "hearth" {
@@ -877,6 +1060,57 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
                 near.count()
             };
             assert!(bars(&hit) <= bars(&site), "{name}: {part} bars the door");
+        }
+    }
+}
+
+/// The extents of what lies there as rubble.
+#[cfg(test)]
+fn rubble(model: &Model) -> Vec<[DVec3; 2]> {
+    let heaps = model.sections.iter().filter(|s| s.part == Part::Rubble);
+    let pieces = heaps.flat_map(|s| &model.pieces[s.range.clone()]);
+    pieces
+        .map(|p| Model::extent(std::iter::once(p.0)))
+        .collect()
+}
+
+#[test]
+fn every_part_of_a_prop_comes_to_lie_in_its_room_and_in_nothing_that_stands() {
+    use crate::kit::dressing::{DRESSING, KitProp};
+    for name in DRESSING.props.keys() {
+        // Hardly any room, and all a prop may take.
+        for room in [[0, 0, 0, 10], [50; 4]] {
+            let prop = KitProp::find(name).with_room(room);
+            let [w, _, d] = prop.kit().size.map(f64::from);
+            let mut site = Site::new([0.; 2], [w, d], None);
+            site.prop = Some(crate::Prop::Kit(prop));
+            let up = site.standing_parts();
+            assert!(!up.is_empty() && !up.contains(&"water"), "{name} {up:?}");
+            for part in up {
+                let mut hit = site.clone();
+                hit.break_part(part).unwrap();
+                let model = Model::build("", &hit, 0., 0.);
+                let fell = rubble(&model);
+                assert!(!fell.is_empty(), "{name}: {part} vanishes");
+                let [from, to] = prop.room().map(|p| p.as_dvec2());
+                let stands = (model.spans.iter())
+                    .map(|s| Model::extent(model.pieces[s.range.clone()].iter().map(|p| p.0)))
+                    .collect::<Vec<_>>();
+                for [lo, hi] in fell {
+                    let inside = lo.xz().cmpge(from - 0.02) & hi.xz().cmple(to + 0.02);
+                    assert!(inside.all(), "{name}: {part} at {lo}..{hi} of {room:?}");
+                    let middle = (lo + hi) * 0.5;
+                    let within = |[a, b]: &[DVec3; 2]| (middle.cmpgt(*a) & middle.cmplt(*b)).all();
+                    assert!(!stands.iter().any(within), "{name}: {part} in what stands");
+                    let perched = |[a, b]: &[DVec3; 2]| {
+                        let top = b.y;
+                        let narrow = (b.xz() - a.xz()).min_element() < LEDGE;
+                        let [m, a, b] = [middle, *a, *b].map(|p| p.xz());
+                        narrow && (lo.y - top).abs() < 0.1 && (m.cmpgt(a) & m.cmplt(b)).all()
+                    };
+                    assert!(!stands.iter().any(perched), "{name}: {part} on a post");
+                }
+            }
         }
     }
 }

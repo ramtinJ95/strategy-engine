@@ -383,6 +383,9 @@ impl Survey {
         if self.is_barrier(id) {
             return self.barrier_controls(ui, id);
         }
+        if self.is_prop(id) {
+            return self.prop_controls(ui, id);
+        }
         self.card_title(ui, self.site_name(id));
         let Some(site) = self.live.cache.loaded_site(id) else {
             ui.label("Outside the loaded area");
@@ -404,7 +407,7 @@ impl Survey {
         let role = self.live.role(id);
         let mut action = None;
         let mut control = None;
-        let mut falling = None;
+        let mut falling = Vec::new();
         let mut moving = false;
         let mut cancel = false;
         let mut rotate = None;
@@ -491,7 +494,8 @@ impl Survey {
                             },
                         });
                     }
-                    (control, falling) = super::barriers::break_menu(ui, id, site);
+                    (control, falling) =
+                        super::barriers::break_menu(ui, &self.live.cache, id, site);
                 });
                 if let Some(reason) = reason {
                     ui.colored_label(
@@ -832,11 +836,14 @@ impl Survey {
             }
             if !clicked && !dragging {
                 self.hovered = id.filter(|id| {
-                    self.entrances.contains(id) || self.is_barrier(id) || self.exhibit(id).is_some()
+                    self.entrances.contains(id)
+                        || self.is_barrier(id)
+                        || self.is_prop(id)
+                        || self.exhibit(id).is_some()
                 });
-                if (self.hovered.as_ref())
-                    .is_some_and(|id| self.is_barrier(id) || self.exhibit(id).is_some())
-                {
+                if (self.hovered.as_ref()).is_some_and(|id| {
+                    self.is_barrier(id) || self.is_prop(id) || self.exhibit(id).is_some()
+                }) {
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 } else if (self.hovered.as_ref())
                     .is_some_and(|id| self.can_move(id) && self.whole(id))

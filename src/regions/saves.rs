@@ -232,6 +232,9 @@ impl Cache {
         ] {
             layout.blob(&part.map_err(|e| e.to_string())?);
         }
+        if !nav.props.is_empty() {
+            layout.blob(&serde_json::to_vec(&nav.props).map_err(|e| e.to_string())?);
+        }
         for (id, door) in &nav.paths {
             let road = serde_json::to_vec(&door.road).map_err(|e| e.to_string())?;
             id.feed(&mut layout);

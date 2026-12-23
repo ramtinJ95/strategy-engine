@@ -99,6 +99,13 @@ impl Laid {
         }
     }
 
+    /// Stand the crossings' lamps.
+    pub fn light(&self, clear: &mut crate::dressing::Clearance<'_>) {
+        if let Some(field) = &self.ground {
+            clear.decks(field, &self.legs);
+        }
+    }
+
     pub fn decks(&self) -> &[Deck] {
         self.ground.as_ref().map_or(&[], |f| &f.decks)
     }
@@ -146,6 +153,9 @@ const REACH: f64 = 3.;
 pub struct Navigation {
     pub(super) laid: Arc<Laid>,
     pub(crate) graph: Network<'static>,
+    /// Where the streets meet as they are laid. What is closed or barred for
+    /// now changes the graph, not these.
+    junctions: Vec<DVec2>,
     pub(crate) inputs: Inputs,
     road_ids: Vec<String>,
     pub(super) bench: Option<crate::Bench>,
@@ -153,6 +163,9 @@ pub struct Navigation {
     /// Every piece whose state can bar a road over it: the openings, and
     /// whatever is damaged.
     pub(super) passages: BTreeMap<String, std::sync::Arc<Site>>,
+    /// What is broken of the props set out beside buildings and streets,
+    /// wherever this layout puts them.
+    pub(super) props: crate::dressing::Damage,
     pub(super) paths: BTreeMap<String, Entrance>,
     /// Roads that keep their line whatever is built beside them.
     pub(super) pinned: BTreeSet<String>,
@@ -296,6 +309,8 @@ impl Navigation {
             terrace: None,
             spans: Vec::new(),
         };
+        let laid = Network::build_bounded(&inputs, |_| GROUND, limit).map_err(|e| e.to_string())?;
+        let junctions = laid.junctions();
         let build = |roads| {
             let mut active = Inputs {
                 roads,
@@ -305,7 +320,11 @@ impl Navigation {
             active.cut_barred(passages.values().map(|g| g.as_ref()));
             Network::build_bounded(&active, |_| GROUND, limit).map_err(|e| e.to_string())
         };
-        let full = build(inputs.roads.clone())?;
+        let full = if passages.is_empty() {
+            laid
+        } else {
+            build(inputs.roads.clone())?
+        };
         if closed.is_some() || !passages.is_empty() {
             self.check_refits(&full, &paths)?;
         }
@@ -316,12 +335,15 @@ impl Navigation {
         } else {
             full
         };
-        // A building's damage goes with the building.
+        // A building's damage goes with the building, and its yard's too.
         passages.retain(|id, site| site.defence() || paths.contains_key(id));
+        let mut props = self.props.clone();
+        props.retain(|id, _| crate::dressing::host(id).is_none_or(|of| paths.contains_key(of)));
         let mut pinned = self.pinned.clone();
         pinned.retain(|id| road_ids.binary_search(id).is_ok());
         Ok(Self {
             graph,
+            junctions,
             inputs,
             road_ids,
             pinned,
@@ -330,7 +352,26 @@ impl Navigation {
             paths,
             closed,
             passages,
+            props,
         })
+    }
+
+    /// What props keep clear of, from the whole package rather than one
+    /// region of it, so a neighbour region's door counts without loading it.
+    pub(super) fn clearance(&self) -> crate::dressing::Clearance<'_> {
+        let mut clear = crate::dressing::Clearance::default();
+        clear.junctions(&self.junctions);
+        self.laid.light(&mut clear);
+        for (_, road) in self.roads() {
+            clear.road(road);
+        }
+        for entrance in self.paths.values() {
+            clear.door(entrance.line);
+            if let Some(path) = &entrance.road {
+                clear.path(path);
+            }
+        }
+        clear
     }
 
     /// Every opening, by id.
@@ -744,6 +785,8 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
         paths: entrances,
         closed: None,
         passages: BTreeMap::new(),
+        props: BTreeMap::new(),
+        junctions: graph.junctions(),
         graph,
     }))
 }

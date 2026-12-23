@@ -581,6 +581,7 @@ pub(super) fn kind(site: &Site) -> &'static str {
         (None, Some(Prop::Oak), _) => "Oak",
         (None, Some(Prop::Fir), _) => "Fir",
         (None, Some(Prop::Boulder), _) => "Boulder",
+        (None, Some(Prop::Kit(prop)), _) => &prop.kit().name,
         (None, None, Some(_)) => "Building",
         (None, None, None) => "Plot",
     }

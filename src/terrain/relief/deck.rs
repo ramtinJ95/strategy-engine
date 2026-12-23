@@ -568,6 +568,15 @@ pub(crate) const BENT_FOOT: f64 = 0.1;
 pub(crate) const BENT_INSET: f64 = 0.15;
 /// How deep a bent post is sunk into the bed.
 const BURIAL: f64 = 0.2;
+/// The slab over each pier of a parapet.
+pub(crate) const PIER_LID: f64 = 0.1;
+
+/// How far tread `k` of a flight, from the top, stands over its level: the
+/// first is the last course of the landing above it.
+pub(crate) fn lip(k: usize) -> f64 {
+    if k == 0 { 0.04 } else { 0. }
+}
+
 /// The bent's cap: its depth, and its drop below the deck's underside.
 pub(crate) const BENT_CAP: f64 = 0.1;
 
@@ -702,20 +711,67 @@ impl Deck {
     }
 
     /// Where lamps stand on the kerbs, `inset` along the deck from its ends:
-    /// a pair at each, or one at each of a deck too short to need more.
-    pub(crate) fn corners(&self, inset: f64) -> impl Iterator<Item = glam::DVec3> {
+    /// a pair at each, or one at each of a deck too short to need more. Each
+    /// foot is on top of what is built there.
+    pub(crate) fn corners(
+        &self,
+        inset: f64,
+        field: &Field,
+        legs: &[([DVec2; 2], f64)],
+    ) -> impl Iterator<Item = glam::DVec3> {
         const SHORT: f64 = 8.;
-        let (length, side) = (self.len(), self.half - self.kerb() * 0.5);
+        let stone = match &self.kit().form {
+            Form::Steps(_) => self.cheek(),
+            _ => self.kerb(),
+        };
+        let (length, side) = (self.len(), self.half - stone * 0.5);
         let along = (self.b - self.a) / length;
-        let at = |s: f64, side: f64| {
+        let runs = match &self.kit().form {
+            Form::Arch(arch) => {
+                let margin = arch.wall.kit().pier[0] * 0.5;
+                self.guarded(field, legs, margin)
+            }
+            _ => Default::default(),
+        };
+        let at = move |s: f64, side: f64| {
             let p = self.a + along * s + along.perp() * side;
-            glam::DVec3::new(p.x, self.top(s), p.y)
+            let run = runs[usize::from(side > 0.)].iter();
+            glam::DVec3::new(p.x, self.kerb_top(s, run), p.y)
         };
         let far = length - inset;
         let pairs = (length > SHORT).then(|| [at(inset, side), at(far, -side)]);
         [at(inset, -side), at(far, side)]
             .into_iter()
             .chain(pairs.into_iter().flatten())
+    }
+
+    /// The top of the kerb, cheek or parapet `s` metres from the `a` end, on
+    /// a side guarded along `runs`.
+    fn kerb_top<'r>(&self, s: f64, mut runs: impl Iterator<Item = &'r [f64; 2]>) -> f64 {
+        match &self.kit().form {
+            Form::Span(_) => self.top(s),
+            Form::Steps(steps) => {
+                let on = |[from, to]: [f64; 2]| (from.min(to)..=from.max(to)).contains(&s);
+                let mut treads = self.treads().zip(0..);
+                let tread = treads.find(|((edges, _), _)| on(*edges));
+                let level = tread.map_or(self.top(s), |((_, level), k)| level + lip(k));
+                level + steps.cheek
+            }
+            Form::Arch(arch) => {
+                let [size, tall] = arch.wall.kit().pier;
+                let run = runs.find(|[lo, hi]| hi - lo >= 2. * size && (*lo..=*hi).contains(&s));
+                let rise = run.map_or(0.02, |[lo, hi]| {
+                    let pier = s - lo <= size || hi - s <= size;
+                    arch.parapet + if pier { tall + PIER_LID } else { 0. }
+                });
+                self.top(s) + rise
+            }
+        }
+    }
+
+    /// The width of the stone cheeks beside a flight's treads.
+    pub(crate) fn cheek(&self) -> f64 {
+        self.kerb() * 0.75
     }
 
     pub(crate) fn kerb(&self) -> f64 {

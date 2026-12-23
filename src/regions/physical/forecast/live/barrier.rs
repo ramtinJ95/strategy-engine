@@ -11,7 +11,7 @@ use crate::{
     barrier::seat::Seat, motion::Reads, regions::WallEdit, terrain::stands_clear, wall::line_of,
 };
 use glam::DVec2;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The longest arm plus a tower and a parcel: every piece of a line lies
 /// this close to its tower.
@@ -264,14 +264,24 @@ impl Map<'_> {
             added,
             removed,
             broken: None,
+            prop: None,
         })
     }
 
     /// Take one part out of a wall piece or a building. The plot stays;
     /// what rested on the part comes down with it.
     fn plan_break(&mut self, id: &str, part: &str) -> Result<Planned, String> {
+        if crate::dressing::is_prop(id) {
+            return self.plan_prop_break(id, part);
+        }
         let mut site = (self.site(id)?).ok_or_else(|| format!("no building or wall piece {id}"))?;
-        let dropped = site.break_part(part)?;
+        let whole = site.clone();
+        let mut dropped = site.break_part(part)?;
+        if site.door.is_some() {
+            let yard = self.yard(owner(self.sim.side, site.center))?;
+            let yard = yard.iter().map(|(id, prop)| (id, prop));
+            dropped.extend(crate::dressing::dropped(id, [&whole, &site], yard));
+        }
         let baked = self.store.baked_owner(id).map_err(|e| e.to_string())?;
         let mut passages = self.nav.passages.clone();
         passages.insert(id.into(), Arc::new(site.clone()));
@@ -295,7 +305,40 @@ impl Map<'_> {
                 part: part.into(),
                 dropped,
             }),
+            prop: None,
         })
+    }
+
+    /// Take one part out of a prop. Its place follows from the layout, so
+    /// only what is broken of it is new.
+    fn plan_prop_break(&mut self, id: &str, part: &str) -> Result<Planned, String> {
+        let site = (self.prop(id)?).ok_or_else(|| crate::dressing::unknown(id))?;
+        let (dropped, broken) = crate::dressing::break_part(&site, part)?;
+        let mut planned = Planned::nothing(id, &self.nav.passages);
+        planned.prop = Some((id.into(), broken));
+        planned.broken = Some(super::Broken {
+            part: part.into(),
+            dropped,
+        });
+        Ok(planned)
+    }
+
+    /// A prop where the layout puts it, if it does.
+    fn prop(&mut self, id: &str) -> Result<Option<crate::Site>, String> {
+        let keys = match crate::dressing::host(id) {
+            Some(host) => Vec::from_iter(self.store.site_owner(host).map_err(|e| e.to_string())?),
+            None => {
+                let clear = self.nav.clearance();
+                let keys = clear.public().map(|(at, _)| owner(self.sim.side, at));
+                BTreeSet::from_iter(keys).into_iter().collect()
+            }
+        };
+        for key in keys {
+            if let Some((_, site)) = self.yard(key)?.iter().find(|(name, _)| name == id) {
+                return Ok(Some(site.plan.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether a new piece's id names anything else: a site anywhere in
