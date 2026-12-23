@@ -31,6 +31,8 @@ pub(super) struct Report {
     on: bool,
     volume: u8,
     output: String,
+    /// Samples that were no number and were left out. More than 0 is a bug.
+    faults: u32,
     levels_db: BTreeMap<&'static str, Option<f32>>,
 }
 
@@ -75,11 +77,13 @@ impl Sound {
         (self.speaker.as_ref()).map_or(super::speaker::NO_OUTPUT, Speaker::says)
     }
 
-    pub fn report(&self, levels: &Levels) -> Report {
+    /// `faults` are those of the mix that a script listens to.
+    pub fn report(&self, levels: &Levels, faults: u32) -> Report {
         Report {
             on: self.on,
             volume: self.volume,
             output: self.output().to_owned(),
+            faults,
             levels_db: levels.report(),
         }
     }
@@ -121,7 +125,12 @@ impl Sound {
             if ui.checkbox(&mut on, "Sound").changed() {
                 change = Some(Control::Sound { on });
             }
-            ui.label(egui::RichText::new(self.output()).color(MUTED))
+            let mut says = self.output().to_owned();
+            let faults = self.speaker.as_ref().map_or(0, Speaker::faults);
+            if faults > 0 {
+                says += &format!(", {faults} samples left out");
+            }
+            ui.label(egui::RichText::new(says).color(MUTED))
                 .on_hover_text("Turn sound off and on to look for a device again");
         });
         if let Some(control) = change {

@@ -8,9 +8,9 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use std::sync::{
-    Arc,
-    atomic::{AtomicU8, Ordering::Relaxed},
-    mpsc::{self, Receiver, Sender},
+    Arc, Mutex,
+    atomic::{AtomicU8, AtomicU32, Ordering::Relaxed},
+    mpsc::{self, Sender},
 };
 
 /// What the panel and a reply say where nothing can play.
@@ -28,11 +28,19 @@ const PLAYS: u8 = 2;
 /// What to play, and the share of it that is let through.
 type Heard = (Levels, f32);
 
+/// What the window and the device tell each other.
+#[derive(Default)]
+struct Shared {
+    /// Only the latest, so nothing piles up while a device sleeps.
+    next: Mutex<Option<Heard>>,
+    state: AtomicU8,
+    faults: AtomicU32,
+}
+
 pub(super) struct Speaker {
-    levels: Sender<Heard>,
+    shared: Arc<Shared>,
     sent: Option<Heard>,
     end: Sender<()>,
-    state: Arc<AtomicU8>,
 }
 
 impl Speaker {
@@ -44,34 +52,33 @@ impl Speaker {
     /// Hold what `open` returns until this speaker goes or it is lost, which
     /// it says by the sender it is given.
     fn with<S>(
-        open: impl FnOnce(Receiver<Heard>, Sender<()>) -> Result<S, cpal::Error> + Send + 'static,
+        open: impl FnOnce(Arc<Shared>, Sender<()>) -> Result<S, cpal::Error> + Send + 'static,
     ) -> Self {
-        let (levels, heard) = mpsc::channel();
         let (end, ended) = mpsc::channel();
-        let state = Arc::new(AtomicU8::new(OPENING));
-        let (lost, now) = (end.clone(), state.clone());
+        let shared = Arc::<Shared>::default();
+        shared.state.store(OPENING, Relaxed);
+        let (lost, now) = (end.clone(), shared.clone());
         let run = move || {
-            match open(heard, lost) {
+            match open(now.clone(), lost) {
                 Ok(_held) => {
-                    now.store(PLAYS, Relaxed);
+                    now.state.store(PLAYS, Relaxed);
                     let _ = ended.recv();
                 }
                 Err(e) => eprintln!("{NO_OUTPUT}: {e}"),
             }
-            now.store(LOST, Relaxed);
+            now.state.store(LOST, Relaxed);
         };
         if let Err(e) = std::thread::Builder::new()
             .name("speaker".into())
             .spawn(run)
         {
             eprintln!("{NO_OUTPUT}: {e}");
-            state.store(LOST, Relaxed);
+            shared.state.store(LOST, Relaxed);
         }
         Self {
-            levels,
+            shared,
             sent: None,
             end,
-            state,
         }
     }
 
@@ -79,18 +86,24 @@ impl Speaker {
         let heard = (levels, master);
         if self.sent.as_ref() != Some(&heard) {
             // Nobody listens once the device is lost, and the panel says so.
-            let _ = self.levels.send(heard.clone());
+            let mut next = self.shared.next.lock().expect("no holder panics");
+            *next = Some(heard.clone());
+            drop(next);
             self.sent = Some(heard);
         }
     }
 
     /// Whether it plays, or may yet.
     pub fn sounds(&self) -> bool {
-        self.state.load(Relaxed) != LOST
+        self.shared.state.load(Relaxed) != LOST
     }
 
     pub fn says(&self) -> &'static str {
-        SAYS[usize::from(self.state.load(Relaxed))]
+        SAYS[usize::from(self.shared.state.load(Relaxed))]
+    }
+
+    pub fn faults(&self) -> u32 {
+        self.shared.faults.load(Relaxed)
     }
 }
 
@@ -100,7 +113,7 @@ impl Drop for Speaker {
     }
 }
 
-fn stream(heard: Receiver<Heard>, lost: Sender<()>) -> Result<cpal::Stream, cpal::Error> {
+fn stream(shared: Arc<Shared>, lost: Sender<()>) -> Result<cpal::Stream, cpal::Error> {
     let device = (cpal::default_host().default_output_device())
         .ok_or(cpal::Error::from(ErrorKind::DeviceNotAvailable))?;
     let config = device.default_output_config()?;
@@ -111,7 +124,7 @@ fn stream(heard: Receiver<Heard>, lost: Sender<()>) -> Result<cpal::Stream, cpal
         SampleFormat::I32 => play::<i32>,
         _ => return Err(ErrorKind::UnsupportedConfig.into()),
     };
-    let stream = build(&device, config.into(), heard, lost)?;
+    let stream = build(&device, config.into(), shared, lost)?;
     stream.play()?;
     Ok(stream)
 }
@@ -119,7 +132,7 @@ fn stream(heard: Receiver<Heard>, lost: Sender<()>) -> Result<cpal::Stream, cpal
 fn play<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
-    heard: Receiver<Heard>,
+    shared: Arc<Shared>,
     lost: Sender<()>,
 ) -> Result<cpal::Stream, cpal::Error> {
     let mut mix = Mix::new(config.sample_rate);
@@ -127,11 +140,13 @@ fn play<T: SizedSample + FromSample<f32>>(
     let mut one = Vec::new();
     let channels = usize::from(config.channels);
     let fill = move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
-        while let Ok(next) = heard.try_recv() {
+        // The device never waits for the window; it looks again next time.
+        if let Some(next) = shared.next.try_lock().ok().and_then(|mut n| n.take()) {
             now = next;
         }
         one.resize(out.len() / channels, 0.);
         mix.fill(&now.0, now.1, &mut one);
+        shared.faults.store(mix.faults(), Relaxed);
         for (all, sample) in out.chunks_mut(channels).zip(&one) {
             all.fill(T::from_sample(*sample));
         }
@@ -157,9 +172,9 @@ fn a_lost_device_is_said_and_looked_for_again() {
         }
     };
     let (give, take) = mpsc::channel();
-    let speaker = Speaker::with(move |heard, lost| {
+    let speaker = Speaker::with(move |shared, lost| {
         give.send(lost).unwrap();
-        Ok(heard)
+        Ok(shared)
     });
     until(&speaker, "Plays on this computer");
     let mut sound = super::sound::Sound::with(speaker);

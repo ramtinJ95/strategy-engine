@@ -1277,7 +1277,8 @@ tail -1 target/bridge.jsonl | jq -r .wav_base64 | base64 -d > target/bridge.wav
 
 `sound.levels_db` is each source's level in dB below full output, before the
 volume, and null where it is silent. The mix turns very loud water down as a
-whole, so the falls stay clear of the output's ceiling. As controls:
+whole, so the falls stay clear of the output's ceiling. `sound.faults` counts samples that
+were no number and were left out; it should be 0. As controls:
 
 ```json
 {"op":"control","control":"sound","on":false}

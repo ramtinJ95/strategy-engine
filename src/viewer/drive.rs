@@ -1017,7 +1017,7 @@ impl Driver {
                 },
                 minute: v.mode.shown().environment().minute(),
                 environment: v.mode.shown().environment().report(),
-                sound: v.sound.report(&v.mode.shown().levels()),
+                sound: v.sound.report(&v.mode.shown().levels(), self.mix.faults()),
                 playing,
                 speed: match &v.mode {
                     Mode::Edit(w) => w.playback.rate(),

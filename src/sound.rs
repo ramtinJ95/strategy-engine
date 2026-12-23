@@ -27,6 +27,9 @@ const SLEW: f32 = 0.5;
 /// The loudness the whole mix nears but never passes, as a share of full
 /// output. Peaks of noise reach about four times as high.
 const ROOM: f32 = 0.3;
+/// The highest pitch a voice makes, as a share of the sample rate. Its filter
+/// is steady only below half of it.
+const TOP: f32 = 0.45;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -177,21 +180,27 @@ struct Voice {
 }
 
 impl Voice {
-    fn new(seed: u32, slot: u32, [low, high]: [f32; 2], rate: f32) -> Self {
+    /// The part of a band that this rate can carry, if it can carry any.
+    fn new(seed: u32, slot: u32, [low, full]: [f32; 2], rate: f32) -> Option<Self> {
+        let high = full.min(rate * TOP);
+        if low >= high {
+            return None;
+        }
         let mid = (low * high).sqrt();
         let alpha = (TAU * mid / rate).sin() * (high - low) / (2. * mid);
         let back = [-2. * (TAU * mid / rate).cos(), 1. - alpha].map(|a| a / (1. + alpha));
         // White noise of ±1 has a power of 1/3, spread to half the rate. Two
-        // passes let through a quarter of pi of the filter's width.
-        let through = TAU / 8. * (high - low) / (rate / 2.) / 3.;
-        Self {
+        // passes let through a quarter of pi of the filter's width. A band
+        // that is cut short keeps the loudness of the part that is left.
+        let through = TAU / 8. * (full - low) / (rate / 2.) / 3.;
+        Some(Self {
             noise: Stream::new(seed, slot),
             feed: alpha / (1. + alpha),
             back,
             memory: [[0.; 4]; 2],
             lift: through.sqrt().recip(),
             gain: 0.,
-        }
+        })
     }
 
     fn next(&mut self) -> f32 {
@@ -209,9 +218,11 @@ impl Voice {
 pub(crate) struct Mix {
     rate: u32,
     sample: u64,
-    river: Vec<Voice>,
+    /// A voice for each band, but for those the rate can't carry.
+    river: Vec<Option<Voice>>,
     swell: Vec<f32>,
     master: f32,
+    faults: u32,
 }
 
 impl Mix {
@@ -229,7 +240,13 @@ impl Mix {
                 .map(|_| roll.pick(1000) as f32 / 1000.)
                 .collect(),
             master: 0.,
+            faults: 0,
         }
+    }
+
+    /// How many samples of a voice were no number, and were left out.
+    pub fn faults(&self) -> u32 {
+        self.faults
     }
 
     pub fn rate(&self) -> u32 {
@@ -241,6 +258,7 @@ impl Mix {
         let step = SLEW * samples as f32 / self.rate as f32;
         let toward = |from: f32, to: f32| from + (to - from).clamp(-step, step);
         for (i, voice) in self.river.iter_mut().enumerate() {
+            let Some(voice) = voice else { continue };
             voice.gain = toward(voice.gain, levels.river.get(i).copied().unwrap_or(0.));
         }
         self.master = toward(self.master, master);
@@ -262,9 +280,17 @@ impl Mix {
             let breath = 1. + swell.depth * wave / swell.seconds.len() as f32;
             let (mut sum, mut power) = (0., 0.);
             for (i, voice) in self.river.iter_mut().enumerate() {
+                let Some(voice) = voice else { continue };
                 let to = levels.river.get(i).copied().unwrap_or(0.);
                 voice.gain = toward(voice.gain, to);
-                sum += voice.next() * voice.gain;
+                let sound = voice.next() * voice.gain;
+                if !sound.is_finite() {
+                    // One bad number would stay in the filter for good.
+                    (voice.memory, voice.gain) = Default::default();
+                    self.faults = self.faults.saturating_add(1);
+                    continue;
+                }
+                sum += sound;
                 power += voice.gain * voice.gain;
             }
             self.master = toward(self.master, master);
@@ -320,11 +346,24 @@ fn a_jump_of_the_camera_is_heard_as_a_fade_and_the_same_way_each_time() {
     let loudest = |s: &[f32]| s.iter().fold(0f32, |m, s| m.max(s.abs()));
     let jump = |s: &[f32]| s.windows(2).fold(0f32, |m, p| m.max((p[1] - p[0]).abs()));
     assert!(loudest(&stays) > 0.1 && jump(&leaves) <= jump(&stays));
-    // Water far louder than the output can play keeps the shape of its noise.
-    let mut loud = vec![0.; 3 * rate as usize];
-    let flood = Levels { river: vec![2.; 4] };
-    Mix::new(rate).fill(&flood, 1., &mut loud);
-    assert!(loud.iter().filter(|s| s.abs() > 0.9).count() < loud.len() / 100);
+    // Water far louder than the output can play keeps the shape of its noise,
+    // also on a device too slow for the higher bands.
+    let even = |level| Levels {
+        river: vec![level; 4],
+    };
+    for rate in [rate, 8000, 4000] {
+        let mut mix = Mix::new(rate);
+        let mut loud = vec![0.; 3 * rate as usize];
+        mix.fill(&even(2.), 1., &mut loud);
+        assert!(loud.iter().all(|s| s.is_finite()) && mix.faults() == 0);
+        let high = loud.iter().filter(|s| s.abs() > 0.9).count();
+        assert!(loudest(&loud) > 0.3 && high < loud.len() / 100, "{rate}");
+        // A level that is no number is silent and counted, and then over.
+        mix.fill(&even(f32::NAN), 1., &mut loud);
+        assert!(loud.iter().all(|s| *s == 0.) && mix.faults() > 0);
+        mix.fill(&even(2.), 1., &mut loud);
+        assert!(loudest(&loud) > 0.3, "{rate}");
+    }
     // Ten milliseconds on it has hardly changed; within a second it is gone.
     let at = rate as usize;
     let off = |i: usize| (stays[i] - leaves[i]).abs();

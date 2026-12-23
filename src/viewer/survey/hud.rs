@@ -518,6 +518,8 @@ impl Survey {
                 rect.height(),
                 |ui| match drawer {
                     Drawer::Clock => {
+                        // All its rows fit the window at its first size.
+                        ui.spacing_mut().item_spacing.y = 4.;
                         let _refresh = controls::environment(ui, self);
                         sound.rows(ui);
                     }
