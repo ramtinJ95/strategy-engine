@@ -51,6 +51,45 @@ struct Facade<'a> {
     joins: &'a [[f32; 2]],
 }
 
+/// The kit parts on each side of a building, seen from before its door:
+/// front, back, left and right.
+type Sides = [&'static str; 4];
+const WALLS: Sides = ["wall_front", "wall_back", "wall_left", "wall_right"];
+pub(super) const ROOFS: Sides = ["roof_front", "roof_back", "roof_left", "roof_right"];
+const WHEELS: Sides = ["wheel_front", "wheel_back", "wheel_left", "wheel_right"];
+const WINGS: Sides = ["wing_front", "wing_back", "wing_left", "wing_right"];
+const WING_ROOFS: Sides = [
+    "wing_roof_front",
+    "wing_roof_back",
+    "wing_roof_left",
+    "wing_roof_right",
+];
+pub(super) const STACKS: Sides = ["stack_front", "stack_back", "stack_left", "stack_right"];
+/// What sits astride a ridge along the front, and one running back from it.
+const TURRETS: [&str; 2] = ["turret", "turret_deep"];
+
+/// Every part a building can draw, for its kit to say what holds it up.
+pub(crate) fn building_parts() -> Vec<&'static str> {
+    let sides = [WALLS, ROOFS, WHEELS, WINGS, WING_ROOFS, STACKS]
+        .into_iter()
+        .flatten();
+    let rest = [
+        "door_a", "door_b", "hearth", "chimney", "ridge", "loft", "post_a", "post_b", "canopy",
+    ];
+    sides.chain(rest).chain(TURRETS).collect()
+}
+
+/// The name for the side `n` faces, for a door facing `front`.
+pub(super) fn on_side(names: Sides, front: Vec3, n: Vec3) -> &'static str {
+    let along = n.dot(front);
+    names[match UP.cross(front).dot(n) {
+        _ if along > 0.5 => 0,
+        _ if along < -0.5 => 1,
+        right if right < 0. => 2,
+        _ => 3,
+    }]
+}
+
 pub(super) struct RoofFrame {
     pub eaves: Vec3,
     pub axis: Vec3,
@@ -64,6 +103,33 @@ pub(super) struct RoofFrame {
     /// How far the roof runs past its gable or hip ends at -axis and
     /// +axis. An end that meets another range's wall stops there.
     pub ends: [f32; 2],
+}
+
+impl RoofFrame {
+    /// Half the ridge of a hipped roof, however much its landmark needs.
+    fn hip_ridge(&self, kit: &BuildingKit, landmark: Option<Landmark>) -> f32 {
+        let end = self.depth * 0.5 * (1. - kit.hip.ridge_fraction);
+        (self.width * 0.5 - end).max(self.seat(landmark))
+    }
+
+    /// How high over the eaves the roof lies at an offset from its middle,
+    /// and the way the face there looks out.
+    pub(super) fn face_at(&self, kit: &BuildingKit, at: Vec3) -> (f32, Vec3) {
+        let across = self.axis.cross(UP);
+        let (u, v) = (at.dot(self.axis), at.dot(across));
+        let half = self.width * 0.5;
+        let slope = 1. - v.abs() / (self.depth * 0.5);
+        let end = match self.form {
+            Roof::Hip => (half - u.abs()) / (half - self.hip_ridge(kit, None)),
+            _ => f32::INFINITY,
+        };
+        let out = if end < slope {
+            self.axis * u.signum()
+        } else {
+            across * v.signum()
+        };
+        (self.rise * slope.min(end).max(0.), out)
+    }
 }
 
 /// A body's roof frame, as `house` builds it at `c` facing `front`.
@@ -208,6 +274,7 @@ impl Model {
             for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                 let (length, across) = if n.x == 0. { (w, d) } else { (d, w) };
                 let entrance = n.dot(front) > 0.;
+                let start = m.pieces.len();
                 let joins: Vec<_> = wings.iter().filter_map(|wing| wing.join(n)).collect();
                 let line = if fitted && entrance {
                     entry
@@ -248,14 +315,19 @@ impl Model {
                 if wheel_end.is_some() || site.loading_bay() {
                     m.loft_bays(n, length, across, site, &joins);
                 }
+                m.mark(on_side(WALLS, front, n), start);
             }
             if let Some((rotor, end)) = site.rotor() {
-                m.waterwheel(end, width, depth, wall, rotor);
+                m.span(on_side(WHEELS, front, end), |m| {
+                    m.waterwheel(end, width, depth, wall, rotor);
+                });
             } else if site.loading_bay() {
                 m.loading_canopy(front, width, depth);
             }
             for wing in &wings {
-                m.wing_walls(wing, kit, plaster);
+                m.span(on_side(WINGS, front, wing.out), |m| {
+                    m.wing_walls(wing, kit, plaster);
+                });
             }
         });
         let t = UP.cross(front);
@@ -263,8 +335,8 @@ impl Model {
             // The very same line and half depth as the jambs, head and stop.
             let back = entry - front * (DOOR_FRAME * 0.5);
             // Each section is one rigid leaf, including its hardware.
-            for sign in [-1., 1.] {
-                self.section(Part::Door, |m| {
+            for (sign, leaf) in [(-1., "door_a"), (1., "door_b")] {
+                self.named(Part::Door, leaf, |m| {
                     m.inward_leaf(
                         kit,
                         grid,
@@ -276,7 +348,7 @@ impl Model {
                 });
             }
         } else {
-            self.section(Part::Door, |m| {
+            self.named(Part::Door, "door_a", |m| {
                 m.leaf(kit, legacy(), front, t, opening, site)
             });
         }
@@ -284,7 +356,7 @@ impl Model {
         if let Some(back) = hearth {
             // Same order and query part. The renderer can retain the
             // hearth as a shadow caster independently of the furniture.
-            self.section(Part::Interior, |m| m.hearth(back, front, wall));
+            self.named(Part::Interior, "hearth", |m| m.hearth(back, front, wall));
             if w.min(d) >= 4.5 {
                 self.section(Part::Interior, |m| m.table(c + UP * FLOOR, front, fitted));
             }
@@ -293,22 +365,27 @@ impl Model {
         let roof = |m: &mut Self| {
             let frame = body_roof(site, kit, c, front, plaster);
             let rise = frame.rise;
-            m.roof(&frame, kit, site.landmark, tile);
+            m.roof(&frame, kit, site.landmark, tile, Some(front));
             // The wings' roofs lift with the body's.
             for wing in &wings {
-                m.wing_roof(wing, kit, plaster, tile);
+                m.span(on_side(WING_ROOFS, front, wing.out), |m| {
+                    m.wing_roof(wing, kit, plaster, tile);
+                });
             }
             #[cfg(test)]
             {
                 m.shell_end = m.pieces.len();
             }
             if let Some(landmark) = site.landmark {
-                m.landmark(landmark, &frame, site, tile);
+                let deep = frame.axis.dot(front).abs() > 0.5;
+                m.span(TURRETS[usize::from(deep)], |m| {
+                    m.landmark(landmark, &frame, site, tile)
+                });
             }
             if site.watermill() {
-                m.mill_roof(&frame, tile);
+                m.mill_roof(&frame, front, tile);
             } else if site.bakery() {
-                m.oven_stacks(&frame, front);
+                m.oven_stacks(&frame, kit, front);
             } else if let Some(back) = hearth
                 && site.landmark.is_none()
             {
@@ -319,7 +396,9 @@ impl Model {
                     Vec3::new(1., height * 0.5, 1.),
                 );
                 let chimney = crate::kit::parts::parts().id(&kit.chimney);
-                m.place(kit, chimney, frame, [STONE, plaster]);
+                m.span("chimney", |m| {
+                    m.place(kit, chimney, frame, [STONE, plaster])
+                });
             }
         };
         if form != Roof::Open {
@@ -340,7 +419,14 @@ impl Model {
         kit: &BuildingKit,
         landmark: Option<Landmark>,
         tile: Paint,
+        // Where the door faces, to name each face by the wall it rests on.
+        front: Option<Vec3>,
     ) {
+        let face = |m: &mut Self, n: Vec3, start: usize| {
+            if let Some(front) = front {
+                m.mark(on_side(ROOFS, front, n), start);
+            }
+        };
         let RoofFrame {
             axis,
             eaves,
@@ -364,9 +450,12 @@ impl Model {
             let x = axis * (half + 0.23);
             let reach = run + 0.25;
             for sign in [-1., 1.] {
+                let start = self.pieces.len();
                 let edge = eaves + across * sign * reach - UP * 0.15;
                 self.quad([ridge - x, ridge + x, edge + x, edge - x], tile);
                 self.block(edge, beam(width + 0.52, 0.16, 0.15), timber);
+                face(self, across * sign, start);
+                let start = self.pieces.len();
                 let end = eaves + axis * sign * width * 0.5;
                 let base = end - UP * 0.15;
                 self.triangle(
@@ -383,8 +472,13 @@ impl Model {
                     let foot = tip + across * z * reach - UP * (rise + 0.15);
                     self.quad([foot, tip, tip - UP * 0.17, foot - UP * 0.17], timber);
                 }
+                face(self, axis * sign, start);
             }
+            let start = self.pieces.len();
             self.block(ridge, beam(width + 0.5, 0.16, 0.21), timber);
+            if front.is_some() {
+                self.mark("ridge", start);
+            }
             return;
         }
 
@@ -397,7 +491,7 @@ impl Model {
         let hip = form == Roof::Hip;
         let inner = axis * if hip { half } else { half - 0.04 };
         let peak = if hip {
-            axis * (half - run * (1. - kit.hip.ridge_fraction)).max(frame.seat(landmark))
+            axis * frame.hip_ridge(kit, landmark)
         } else {
             inner
         };
@@ -416,6 +510,7 @@ impl Model {
             m.quad([a - down, b - down, c - down, d - down], timber);
         };
         for sign in [-1., 1.] {
+            let start = self.pieces.len();
             let side = spring + across * sign * run;
             let edge = rim + across * sign * reach;
             self.quad(
@@ -432,7 +527,9 @@ impl Model {
                 ],
             );
             apron(self, side - inner, side + inner);
+            face(self, across * sign, start);
 
+            let start = self.pieces.len();
             let base = spring + inner * sign;
             let end = rim + corner(sign);
             let tip = ridge + peak * sign;
@@ -442,6 +539,7 @@ impl Model {
             if hip {
                 self.triangle([a, b, tip], tile);
                 skirt(self, [a, b, end + across * reach, end - across * reach]);
+                face(self, axis * sign, start);
                 continue;
             }
 
@@ -466,6 +564,7 @@ impl Model {
                 // soffits share the long mitres with the eave strips.
                 skirt(self, [tip, heel, end + out * reach, ridge + corner(sign)]);
             }
+            face(self, axis * sign, start);
         }
     }
 

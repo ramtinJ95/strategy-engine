@@ -1,6 +1,10 @@
 //! Roof assemblies live in the parent roof section: the same parts are
 //! visible, selectable, solid and shadow-casting. No separate icon pass.
-use super::{Model, Paint, STONE, TIMBER, Vec3, house::RoofFrame, painted};
+use super::{
+    Model, Paint, STONE, TIMBER, Vec3,
+    house::{RoofFrame, STACKS, on_side},
+    painted,
+};
 use crate::Landmark;
 
 const UP: Vec3 = Vec3::Y;
@@ -8,6 +12,12 @@ const UP: Vec3 = Vec3::Y;
 impl RoofFrame {
     fn stack_offset(&self) -> f32 {
         (self.width * 0.24).min(1.6)
+    }
+
+    /// How far under the ridge something `half` as wide astride it must
+    /// start to meet both slopes, a little under their tiles.
+    fn bite(&self, half: f32) -> f32 {
+        (self.rise * half / (self.depth * 0.5) + 0.12).min(self.rise)
     }
 
     /// Minimum half-ridge: clear both 82 cm shafts, the framed lantern
@@ -24,30 +34,57 @@ impl RoofFrame {
 
 impl Model {
     // Stagger the ovens on both door axes so the two stacks read
-    // from all four sides. The feet sit inside even the 4 m plan.
-    pub(super) fn oven_stacks(&mut self, roof: &RoofFrame, front: Vec3) {
+    // from all four sides. The feet sit inside even the 4 m plan. Each
+    // stands on the roof face under it, its foot cut in steps to the tiles, so
+    // that nothing hangs into the room.
+    pub(super) fn oven_stacks(
+        &mut self,
+        roof: &RoofFrame,
+        kit: &crate::kit::BuildingKit,
+        front: Vec3,
+    ) {
+        const STEPS: u8 = 6;
         let along = UP.cross(front);
         let brick = painted("stone", [147, 106, 79]);
         let fireclay = painted("stone", [174, 107, 72]);
         let coping = painted("stone", [184, 162, 133]);
         let soot = painted("plain", [45, 37, 33]);
         for sign in [-1., 1.] {
-            let foot = roof.eaves + (along * 0.9 - front * 0.62) * sign;
+            let start = self.pieces.len();
+            let at = (along * 0.9 - front * 0.62) * sign;
+            let foot = roof.eaves + at;
             let h = roof.rise + 1.0 + sign * 0.17;
             let mut course = |y, w, height, paint| {
                 self.block(foot + UP * y, Vec3::new(w, height, w), paint);
             };
-            course(h * 0.5, 0.91, h, brick);
-            course(roof.rise * 0.5, 1.16, roof.rise, brick);
+            course((roof.rise + h) * 0.5, 0.91, h - roof.rise + 0.1, brick);
             course(roof.rise + 0.02, 1.05, 0.2, coping);
             course(h - 0.21, 1.01, 0.17, fireclay);
             course(h, 1.15, 0.23, coping);
+            // The foot steps down the slope with the tiles under it.
+            let out = roof.face_at(kit, at).1;
+            let (deep, wide) = (1.16 / f32::from(STEPS), UP.cross(out).abs() * 1.16);
+            for step in 0..STEPS {
+                let mid = out * ((f32::from(step) + 0.5) * deep - 0.58);
+                let low = [-0.5, 0.5]
+                    .into_iter()
+                    .flat_map(|x| [-0.5, 0.5].map(|z| wide * x + out * (deep * z)))
+                    .map(|corner| roof.face_at(kit, at + mid + corner).0)
+                    .fold(roof.rise, f32::min)
+                    - 0.06;
+                self.block(
+                    foot + mid + UP * ((low + roof.rise) * 0.5),
+                    wide + out.abs() * deep + UP * (roof.rise - low),
+                    brick,
+                );
+            }
             for side in [-1., 1.] {
                 let root = foot + UP * h + along * (side * 0.26);
                 self.block(root + UP * 0.39, Vec3::new(0.39, 0.64, 0.39), brick);
                 self.block(root + UP * 0.68, Vec3::new(0.48, 0.14, 0.48), fireclay);
                 self.block(root + UP * 0.75, Vec3::new(0.31, 0.03, 0.31), soot);
             }
+            self.mark(on_side(STACKS, front, roof.face_at(kit, at).1), start);
         }
     }
 
@@ -72,11 +109,12 @@ impl Model {
                 self.sails(end, roof);
             }
             Landmark::TwinStacks => {
+                let low = roof.bite(0.41);
                 for side in [-1., 1.] {
                     let foot = ridge + axis * (side * roof.stack_offset());
                     self.block(
-                        foot + UP * ((1.93 - rise) * 0.5),
-                        Vec3::new(0.82, 1.93 + rise, 0.82),
+                        foot + UP * ((1.93 - low) * 0.5),
+                        Vec3::new(0.82, 1.93 + low, 0.82),
                         painted("stone", [172, 73, 45]),
                     );
                     self.block(foot + UP * 1.48, Vec3::new(0.92, 0.17, 0.92), STONE);
@@ -127,14 +165,8 @@ impl Model {
     }
 
     fn lantern(&mut self, ridge: Vec3, roof: &RoofFrame, cap: Paint, peak: f32) {
-        self.tower(
-            ridge - UP * roof.rise,
-            roof.rise + 1.18,
-            1.21,
-            peak,
-            cap,
-            roof,
-        );
+        let low = roof.bite(0.9);
+        self.tower(ridge - UP * low, low + 1.18, 1.21, peak, cap, roof);
         for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
             let t = n.cross(UP);
             let edge = ridge + n * 0.9;

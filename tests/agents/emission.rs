@@ -31,7 +31,7 @@ fn emission_fixture_does_not_change_the_plan_route_forecast_or_trial() {
 
     for (path, reason) in [
         ("scenes", "expected regular file"),
-        ("scenes/support.json", "up to 256 bytes"),
+        ("scenes/river.jsonl", "up to 256 bytes"),
         ("scenes/workshop.json", "unknown field `sites`"),
     ] {
         let out = Command::new(ENGINE)

@@ -414,6 +414,9 @@ pub(crate) struct BuildingKit {
     pub hip: Hip,
     /// Full lip from the wall; town plots must fit the old planting line.
     pub town_eave_lip: f32,
+    /// What holds up each part of a building, whatever its archetype.
+    pub parts: crate::support::Parts,
+    pub rubble: std::collections::BTreeMap<String, crate::barrier::Rubble>,
     rotors: std::collections::BTreeMap<String, Rotor>,
     house: Building,
     mill: Building,
@@ -462,6 +465,8 @@ impl BuildingKit {
         if !(1.0..=1.04).contains(&kit.door.width) || !(2.1..=2.28).contains(&kit.door.head) {
             return Err("door needs width 1..1.04 m and head 2.1..2.28 m".into());
         }
+        kit.parts.check(&crate::geometry::building_parts())?;
+        crate::barrier::check_rubble(&kit.parts, &kit.rubble)?;
         for (name, bay) in [("window", &kit.window), ("slit", &kit.slit)] {
             if !(0.25..=0.95).contains(&bay.width)
                 || !(0.4..=1.8).contains(&bay.sill)

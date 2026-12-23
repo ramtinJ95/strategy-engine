@@ -3,7 +3,7 @@
 //! size comes from the kit and every verdict from the storage owner.
 use super::{
     Camera, GOLD, INK, MUTED, Rect, Survey, Ui,
-    controls::Control,
+    controls::{Control, Stage as _},
     egui,
     preview::{self, BLOCKED, CLEAR},
 };
@@ -72,6 +72,40 @@ fn line_name(line: &str) -> String {
     }
 }
 
+/// Every standing part of a site to break, with what comes down with it: the
+/// break clicked, and the parts of the entry under the cursor.
+pub(super) fn break_menu(
+    ui: &mut Ui,
+    id: &str,
+    site: &Site,
+) -> (Option<Control>, Option<(String, Vec<String>)>) {
+    let (mut control, mut falling) = (None, None);
+    ui.add_enabled_ui(!site.standing_parts().is_empty(), |ui| {
+        ui.menu_button("Break", |ui| {
+            for (part, dropped) in site.breakable() {
+                let name = title(&site.part_called(part));
+                let label = match dropped.as_slice() {
+                    [] => name,
+                    dropped => format!("{name} · brings down {}", part_list(site, dropped)),
+                };
+                let entry = ui.button(label);
+                if entry.hovered() {
+                    let falls = dropped.into_iter().chain([part.into()]);
+                    falling = Some((id.to_owned(), falls.collect()));
+                }
+                if entry.clicked() {
+                    control = Some(Control::Break {
+                        id: id.into(),
+                        part: part.into(),
+                    });
+                    ui.close();
+                }
+            }
+        });
+    });
+    (control, falling)
+}
+
 impl Survey {
     /// A piece by the line it stands in, so a gate keeps its name when
     /// another wall goes up or comes down.
@@ -124,7 +158,7 @@ impl Survey {
             };
             return Some(format!(
                 "{} · {} broken{also}{moved}",
-                self.barrier_name(&broken.id),
+                self.site_name(&broken.id),
                 title(&site.part_called(&broken.part)),
             ));
         }
@@ -161,7 +195,6 @@ impl Survey {
         let (is_gate, closed) = (site.gate(), site.gate_closed());
         let hung = !is_gate || site.can_close();
         let state = state(&site).map_or_else(String::new, |s| format!(" · {s}"));
-        let parts = site.breakable();
         ui.colored_label(MUTED, format!("{}{state}", title(kit)));
         let line = line_of(id).0;
         let shut = |id: &str| self.live.roads.gates.get(id) == Some(&true);
@@ -211,41 +244,23 @@ impl Survey {
         });
         ui.horizontal(|ui| {
             control = super::controls::roof_button(ui, self, id).or(control.take());
-            ui.add_enabled_ui(!parts.is_empty(), |ui| {
-                ui.menu_button("Break", |ui| {
-                    for (part, dropped) in &parts {
-                        let name = title(&site.part_called(part));
-                        let label = match dropped.as_slice() {
-                            [] => name,
-                            dropped => {
-                                format!("{name} · brings down {}", part_list(&site, dropped))
-                            }
-                        };
-                        let entry = ui.button(label);
-                        if entry.hovered() {
-                            let falls = dropped.iter().cloned().chain([(*part).into()]);
-                            falling = Some((id.to_owned(), falls.collect()));
-                        }
-                        if entry.clicked() {
-                            control = Some(Control::Break {
-                                id: id.into(),
-                                part: (*part).into(),
-                            });
-                            ui.close();
-                        }
-                    }
-                });
-            });
+            let (broken, aimed) = break_menu(ui, id, &site);
+            (control, falling) = (broken.or(control.take()), aimed);
             if ui.button("Focus").clicked() {
                 control = Some(Control::Focus { id: id.into() });
             }
         });
-        if self.falling != falling {
-            self.falling = falling;
-            ui.ctx().request_repaint();
-        }
+        self.aim_break(ui, falling);
         if let Some(control) = control {
             self.control(control);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Show on the model what the menu entry under the cursor brings down.
+    pub(super) fn aim_break(&mut self, ui: &Ui, falling: Option<(String, Vec<String>)>) {
+        if self.falling != falling {
+            self.falling = falling;
             ui.ctx().request_repaint();
         }
     }
@@ -621,6 +636,8 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         "A delivery needs this way"
     } else if has("is broken and cannot be laid again") {
         "The wall is broken here · Remove the broken piece first"
+    } else if has("is broken and cannot be built anew") {
+        "The building is broken · Undo the break or vacate it first"
     } else {
         return None;
     };
