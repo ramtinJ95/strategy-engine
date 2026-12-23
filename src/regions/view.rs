@@ -1329,7 +1329,7 @@ impl Cache {
     }
 
     pub(crate) fn prepare_frame(&self, frame: &mut Frame, camera: Camera) {
-        frame.prepare(self.environment.sample(false));
+        frame.prepare(self.environment.sample());
         if let Some(t) = self.delivery() {
             // Coverage guarantees all on-camera pages. A distant pin can
             // still be in flight; never wait for it to present this view.
@@ -1402,7 +1402,7 @@ impl Cache {
         // Coverage follows the light that draws this frame. A below-datum
         // receiver or a low sun can extend the shadow footprint. Trim
         // speculative prefetch, never coverage or the two-ring limit.
-        let sun = self.environment.sample(false).light.direction;
+        let sun = self.environment.sample().light.direction;
         let area = super::Area::view(camera, &self.window, sun);
         let reach = DVec2::splat(super::Area::limit(camera, &self.window));
         let limit = super::Area::around(at, [reach; 2]);

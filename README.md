@@ -22,7 +22,7 @@ cargo run --release --locked -- --viewer
 The first launch of each build prepares the [river](scenes/river.jsonl)
 in the user cache. Damaged packages rebuild automatically.
 Six carriers start the grain → flour → bread run. The top strip shows
-store stock, time of day and the compass. Click the clock for light presets,
+store stock, time of day and the compass. Click the clock for the time, light and air,
 **Pause** (Space or P) to stop, **Step** (N) for one tick, or **Home** to
 return to the settlement. At a shortage, open **Orders** to add fuel and
 resume play. **Scenario** holds the full order controls.

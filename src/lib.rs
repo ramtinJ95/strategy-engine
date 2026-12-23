@@ -87,12 +87,14 @@ pub enum Command {
     /// Let a day last this many minutes at normal speed, or stop the clock
     /// with null. Only the light changes, never the trial.
     SetDayLength {
+        #[serde(default, deserialize_with = "environment::read_day")]
         minutes: Option<u16>,
     },
     /// Hold one part of the light or air at a value in percent, or let it
     /// follow the clock again with null.
     Hold {
         quantity: Quantity,
+        #[serde(default, deserialize_with = "environment::read_share")]
         value: Option<u16>,
     },
     /// Replace the entire preset on a resident map that opted in.
@@ -1656,8 +1658,7 @@ impl Settle {
 impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
         // Resolve light once, before traffic decides which casters to submit.
-        let warm_dusk = self.emission.as_ref().is_some_and(|e| e.warm_dusk);
-        frame.prepare(self.world.environment.sample(warm_dusk));
+        frame.prepare(self.world.environment.sample());
         match &self.trial {
             Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), render::Load::EMPTY),
             Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),

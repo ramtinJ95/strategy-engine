@@ -214,11 +214,11 @@ fn strip(panel: egui::Panel, ui: &mut Ui, height: f32, draw: impl FnOnce(&mut Ui
 
 fn clock(minute: u16) -> String {
     let light = match minute {
-        360..480 => "Dawn",
-        480..720 => "Morning",
-        720..780 => "Noon",
-        780..1020 => "Afternoon",
-        1020..1200 => "Dusk",
+        330..480 => "Dawn",
+        480..690 => "Morning",
+        690..750 => "Noon",
+        750..960 => "Afternoon",
+        960..1110 => "Dusk",
         _ => "Night",
     };
     format!("{} · {light}", hour(minute))
@@ -326,11 +326,26 @@ impl Survey {
             ui.scope_builder(egui::UiBuilder::new().max_rect(stock), |ui| self.stock(ui));
             let center = Rect::from_center_size(r.center(), egui::vec2(342., r.height()));
             ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
-                let label = CLOCK.label(&clock(self.environment().minute()));
+                let now = self.environment();
+                let mut label = egui::text::LayoutJob::default();
+                let line =
+                    |size, color| egui::TextFormat::simple(egui::FontId::proportional(size), color);
+                let text = ui.visuals().text_color();
+                let hour = CLOCK.label(&clock(now.minute()));
+                label.append(&hour, 0., line(hud::BODY, text));
+                // What a player set aside from the running clock, so a dark
+                // noon explains itself with the panel closed.
+                let aside = now.aside();
+                if let Some(aside) = &aside {
+                    label.append(&format!("\n{aside}"), 0., line(hud::SMALL, ACCENT));
+                }
+                label.halign = egui::Align::Center;
+                let height = if aside.is_some() { 44. } else { 34. };
+                let button = egui::Button::new(label);
                 if ui
                     .add_sized(
-                        [152., 34.],
-                        egui::Button::new(label).selected(self.hud.drawer == Some(Drawer::Clock)),
+                        [152., height],
+                        button.selected(self.hud.drawer == Some(Drawer::Clock)),
                     )
                     .on_hover_text(CLOCK.label("Time, light and air"))
                     .clicked()

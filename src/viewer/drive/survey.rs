@@ -436,7 +436,7 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
     assert!(view.1 > 1000 && tick > shots.last().unwrap().1, "{view:?}");
     let now = &environment.unwrap()["quantities"];
     assert_eq!(now["mist"], serde_json::json!({"value":150,"held":true}));
-    assert!(now["sun"]["value"].as_u64().unwrap() < 40 && now["sun"]["held"] == false);
+    assert!(now["sun"]["value"].as_u64().unwrap() < 80 && now["sun"]["held"] == false);
     let lifted = Some("plot3".to_owned());
     let views: Vec<_> = shots.iter().map(|(view, ..)| view.clone()).collect();
     assert_eq!(

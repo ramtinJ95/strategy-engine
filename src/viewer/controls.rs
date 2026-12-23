@@ -41,11 +41,15 @@ pub enum Control {
     },
     /// Let a day last this many minutes at normal speed, or stop the shown
     /// scene's clock with null. Deliveries never notice.
-    SetDayLength { minutes: Option<u16> },
+    SetDayLength {
+        #[serde(default, deserialize_with = "crate::environment::read_day")]
+        minutes: Option<u16>,
+    },
     /// Hold one part of the shown scene's light or air at a value in
     /// percent, or let it follow the clock again with null.
     Hold {
         quantity: Quantity,
+        #[serde(default, deserialize_with = "crate::environment::read_share")]
         value: Option<u16>,
     },
     /// Select a site by ID, or clear the selection with null.
@@ -543,7 +547,7 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
         // One line for each row, or two in a narrow sidebar.
         let width = ui.available_width();
         let gap = ui.spacing().item_spacing.x;
-        let [reading, switch] = [58., 48.];
+        let [reading, switch] = [66., 48.];
         let rest = width - reading - switch - 2. * gap;
         let wide = rest > 200.;
         let cell = |ui: &mut Ui, width: f32, layout, draw: &mut dyn FnMut(&mut Ui)| {
@@ -556,7 +560,9 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
         let right = egui::Layout::right_to_left(egui::Align::Center);
         for dial in state.dials() {
             let mut value = dial.value;
+            let mut typed = dial.value;
             let mut moved = false;
+            let mut entered = false;
             let mut name = None;
             let mut slide = |ui: &mut Ui, name: Option<egui::Id>, width: f32| {
                 ui.spacing_mut().slider_width = width;
@@ -576,10 +582,29 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                     slide(ui, name, rest - label - gap);
                 }
                 cell(ui, reading, right, &mut |ui| {
-                    let slot = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
-                    let text = ui.label(dial.text());
-                    if dial.key == Key::Time {
-                        clock = Some((slot, text.rect));
+                    let [least, most] = dial.range;
+                    let field = egui::DragValue::new(&mut typed)
+                        .range(least..=most)
+                        // A saved value out of range stays as it is.
+                        .clamp_existing_to_range(false)
+                        // Half a typed time is no time to jump to.
+                        .update_while_editing(false)
+                        .custom_formatter(|_, _| dial.text())
+                        .custom_parser(|text| dial.read(text).map(f64::from));
+                    let field = ui
+                        .add(field)
+                        .on_hover_text("Click to type a value, or drag");
+                    entered = field.changed();
+                    let label = format!("{} value", dial.name);
+                    field.widget_info(|| {
+                        let mut info = egui::WidgetInfo::drag_value(ui.is_enabled(), 0.);
+                        info.value = Some(dial.value.into());
+                        info.label = Some(label.clone());
+                        info
+                    });
+                    if dial.key == Key::Time && !field.has_focus() {
+                        let slots = [(); 2].map(|_| ui.painter().add(egui::Shape::Noop));
+                        clock = Some((slots, field.rect));
                     }
                 });
                 let Some(word) = dial.hold else { return };
@@ -597,9 +622,28 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
             if !wide {
                 slide(ui, name, width);
             }
-            let value = dial.snap(value);
-            if moved && value != dial.value {
-                change = Some((dial.key, Some(value)));
+            if !dial.marks.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().button_padding.x = 5.;
+                    for &(name, mark) in dial.marks {
+                        let button = egui::Button::selectable(dial.value == mark, name);
+                        let button = ui.add(button);
+                        let hover = crate::environment::Dial {
+                            value: mark,
+                            ..dial
+                        }
+                        .text();
+                        if button.on_hover_text(hover).clicked() {
+                            change = Some((dial.key, Some(mark)));
+                        }
+                    }
+                });
+            }
+            for value in [moved.then_some(value), entered.then_some(typed)] {
+                let value = value.map(|v| dial.snap(v));
+                if value.is_some_and(|v| v != dial.value) {
+                    change = Some((dial.key, value));
+                }
             }
         }
     });
@@ -609,17 +653,20 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
     // A single step is handled below the panel. Refresh just the clock's
     // text in place, without replaying input or drawing twice.
     move |ui, minute| {
-        if let Some((slot, rect)) = clock
+        if let Some(([under, over], rect)) = clock
             && minute != state.minute()
             && ui.is_rect_visible(rect)
         {
-            let font = egui::TextStyle::Body.resolve(ui.style());
+            let font = egui::TextStyle::Button.resolve(ui.style());
             let color = ui.visuals().text_color();
             let text = ui
                 .painter()
                 .layout_no_wrap(crate::environment::hour(minute), font, color);
-            ui.painter()
-                .set(slot, egui::Shape::galley(rect.min, text, color));
+            let fill = ui.visuals().widgets.inactive.weak_bg_fill;
+            let at = rect.center() - text.size() / 2.;
+            let cover = egui::Shape::rect_filled(rect, 2., fill);
+            ui.painter().set(under, cover);
+            ui.painter().set(over, egui::Shape::galley(at, text, color));
         }
     }
 }

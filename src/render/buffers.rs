@@ -698,7 +698,7 @@ fn daylight_emission_uses_the_low_byte_on_a_moving_quad() {
     .unwrap();
     let target = r.target(c.size);
     let mut frame = super::Frame::default();
-    frame.prepare(crate::Environment::new(1320).unwrap().sample(false));
+    frame.prepare(crate::Environment::new(1320).unwrap().sample());
     // One black quad. Moving all four vertices sets first_moving to zero
     // so project() adds bit 8 to the finish, without changing its pigment.
     let mut draw = |finish, moving| {

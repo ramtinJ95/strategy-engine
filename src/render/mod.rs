@@ -256,7 +256,7 @@ pub(crate) struct Frame {
 
 impl Default for Frame {
     fn default() -> Self {
-        let noon = crate::Environment::default().sample(false);
+        let noon = crate::Environment::default().sample();
         Self {
             light: noon.light,
             exposure: noon.exposure,

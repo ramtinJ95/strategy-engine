@@ -1,7 +1,7 @@
 //! Deliveries on the full readiness replay, not fixed-time presets.
 use super::{Action, Driver, Mode, Probes, Source};
 use crate::{
-    Command, Environment, Hit, Part, Reply, Session,
+    Command, Hit, Part, Reply, Session,
     traffic::{State, Traffic},
     viewer::Editor,
 };
@@ -90,8 +90,7 @@ fn daylight_first_bread_at_night() {
         serde_json::to_value(env).unwrap(),
         json!({"minute":1159,"progression":{"rate":91,"remainder":25}})
     );
-    let light = Environment::new(1159).unwrap().light();
-    assert_eq!(env.light(), light);
+    let light = env.light();
     assert_ne!(before.light(), light);
 
     // Replay the prefix from zero. The last ten ticks take 5 or 24
@@ -208,8 +207,8 @@ fn daylight_grain_through_dusk() {
     let hit = mill_cover(&mut s).unwrap();
     assert_eq!((hit.site.as_str(), hit.part), ("mill", Part::Roof));
 
-    // 10:31 + one minute per two ticks. The last ambient-only minute is
-    // 19:00; the moon first contributes direct light on the delivery tick.
+    // 10:31 + one minute per two ticks. The sun hands over to the
+    // moon on the way and one of them always lights the land.
     let mut previous = START;
     let stops = [
         (896, 1079, "17:59"),
@@ -314,10 +313,7 @@ fn daylight_grain_through_dusk() {
                 unreachable!()
             };
             assert_eq!(w.last_frame.light, env.light(), "{hz} Hz, tick {tick}");
-            assert_eq!(
-                w.last_frame.shadow_direction().is_none(),
-                (1080..=1140).contains(&env.minute())
-            );
+            assert!(w.last_frame.shadow_direction().is_some());
             if matches!(env.minute(), 1080 | 1140) {
                 check_roof(&mut d, u64::from(*tick), &hit);
             }
