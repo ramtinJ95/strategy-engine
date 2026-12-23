@@ -133,14 +133,14 @@ pub(super) fn falling(
     rect: Rect,
     camera: Camera,
     model: &crate::geometry::Model,
-    parts: &[String],
+    parts: &[&str],
 ) {
     let shapes = |range: &std::ops::Range<usize>| {
         let pieces = model.pieces[range.clone()].iter();
         pieces.map(|(shape, _)| *shape).collect::<Vec<_>>()
     };
     let hulls: Vec<_> = (model.spans.iter())
-        .filter(|s| parts.iter().any(|name| name == s.name))
+        .filter(|s| parts.contains(&s.name))
         .map(|s| silhouette(rect, camera, model, shapes(&s.range).into_iter()))
         .collect();
     for hull in &hulls {

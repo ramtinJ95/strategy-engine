@@ -68,6 +68,7 @@ impl Section {
             world.sites.iter().map(|(id, site)| (id, &site.plan)),
             world.environment.weather,
             world.relief.as_ref().and_then(|field| field.bench),
+            &world.props,
         )
     }
 
@@ -77,6 +78,7 @@ impl Section {
             plan.sites.iter(),
             plan.environment.weather,
             plan.bench,
+            &plan.props,
         )
     }
 
@@ -85,6 +87,7 @@ impl Section {
         sites: impl Iterator<Item = (&'a String, &'a Site)>,
         weather: Option<crate::Weather>,
         bench: Option<crate::Bench>,
+        props: &crate::dressing::Damage,
     ) -> Self {
         let mut section = Self::new("plan");
         plan.feed(&mut section);
@@ -116,6 +119,11 @@ impl Section {
                 "rotor.v1".feed(&mut section);
                 rotor.feed(&mut section);
             }
+        }
+        for (id, broken) in props {
+            id.feed(&mut section);
+            "broken".feed(&mut section);
+            broken.as_slice().feed(&mut section);
         }
         if let Some(weather) = weather {
             "weather.v1".feed(&mut section);
@@ -326,8 +334,8 @@ impl Canonical for DVec3 {
 // A resolved input hashes like its assembled world: the wrappers for spans,
 // relief and placed sites feed only their authored fields. Cover ownership
 // steers later editor rebuilds; the placed sites already hash every prop.
-record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip bench, cover);
-record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip cover, graded, streamed_decks);
+record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip props, bench, cover);
+record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip props, cover, graded, streamed_decks);
 impl Canonical for Relief {
     fn feed(&self, out: &mut Section) {
         let Relief {
@@ -547,7 +555,19 @@ tags!(crate::kit::Mount { End = 0 });
 tags!(SpanOrientation { EastWest = 0, NorthSouth = 1 });
 tags!(Side { North = 0, East = 1, South = 2, West = 3 });
 tags!(Landmark { Sails = 0, TwinStacks = 1, Lantern = 2 });
-tags!(Prop { Oak = 0, Fir = 1, Boulder = 2 });
+impl Canonical for Prop {
+    fn feed(&self, out: &mut Section) {
+        match self {
+            Self::Oak => 0u8.feed(out),
+            Self::Fir => 1u8.feed(out),
+            Self::Boulder => 2u8.feed(out),
+            Self::Kit(prop) => {
+                3u8.feed(out);
+                prop.kit().name.feed(out);
+            }
+        }
+    }
+}
 tags!(Archetype { House = 0, Mill = 1, Store = 2, Watermill = 3, Bakery = 4 });
 tags!(Roof { Gable = 0, Hip = 1, Open = 2 });
 tags!(CrownClearance { Setback = 0, Model = 1 });
@@ -556,7 +576,7 @@ tags!(Finish { Lime = 0, Ochre = 1, Sage = 2, Chalk = 3, Tile = 4, Clay = 5, Sla
     Timber = 7, Stone = 8, Oak = 9, Brass = 10, Plank = 11, Glass = 12, Ember = 13 });
 tags!(Part { Floor = 0, Wall = 1, Roof = 2, Door = 3, Interior = 4, Basin = 5, Trunk = 6,
     Foliage = 7, Rock = 8, Relief = 9, Terrace = 10, Span = 11, Stairs = 12,
-    Rubble = 13 });
+    Rubble = 13, Prop = 14 });
 
 impl Canonical for Road {
     fn feed(&self, out: &mut Section) {

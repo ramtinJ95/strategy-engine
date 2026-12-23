@@ -333,7 +333,7 @@ mod tests {
         let preview = |session: &mut Session| {
             let edit = crate::candidate::CandidateEdit::Site {
                 id: "rock2".into(),
-                site: rock.clone(),
+                site: rock.clone().into(),
             };
             let route = Command::CandidateRoute {
                 edit,

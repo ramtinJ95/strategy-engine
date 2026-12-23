@@ -2,8 +2,8 @@
 //! owner stages every plot, compiles the delivery against all of them at
 //! once and publishes all or none, with a single inverse.
 use super::{
-    Arc, Cost, DoorPath, Map, Navigation, Owners, Plot, Prepared, RoadClosure, Simulation, Stage,
-    Store, Trial, Undo, Update, migrate, owner,
+    Arc, DoorPath, Map, Navigation, Owners, Plot, Prepared, RoadClosure, Simulation, Stage, Store,
+    Trial, Undo, Update, migrate, owner,
 };
 use crate::regions::Key;
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +21,8 @@ pub(super) struct Planned {
     pub added: Vec<String>,
     pub removed: Vec<String>,
     pub broken: Option<super::Broken>,
+    /// A prop and everything broken of it after the edit.
+    pub prop: Option<(String, Vec<String>)>,
 }
 
 impl Planned {
@@ -39,6 +41,7 @@ impl Planned {
             added: Vec::new(),
             removed: Vec::new(),
             broken: None,
+            prop: None,
         }
     }
 }
@@ -141,23 +144,16 @@ fn check(
     doors: &mut Vec<DoorPath>,
 ) -> Result<(Navigation, RoadClosure), String> {
     let nav = stage.nav;
-    let next = nav.rebuild_with(
+    let mut next = nav.rebuild_with(
         nav.layout(),
         nav.paths.clone(),
         nav.closed.clone(),
         planned.passages.clone(),
     )?;
+    next.props.extend(planned.prop.clone());
     let standing: Vec<&crate::Site> = planned.standing().collect();
-    let mut map = Map {
-        sim,
-        store,
-        nav: &next,
-        revision: stage.revision,
-        cost: Cost::default(),
-        owners: prepared
-            .as_ref()
-            .map_or(Owners([0; 64]), |p| (*p.owners).clone()),
-    };
+    let owners = (prepared.as_ref()).map_or(Owners([0; 64]), |p| (*p.owners).clone());
+    let mut map = Map::new(sim, store, &next, stage.revision, owners);
     // A loaded cart must still reach every door beside the new plots.
     for (name, entry) in &next.paths {
         let near = standing
@@ -184,7 +180,8 @@ fn check(
         }
     }
     let mut report = RoadClosure::new(planned.id.clone(), false);
-    migrate(&mut map, prepared, &mut report, nav);
+    migrate(&mut map, prepared, &mut report, nav)
+        .map_err(|e| format!("cannot edit {}: {e}", planned.id))?;
     if let Some(no) = report.stranded.first() {
         return Err(format!("cannot edit {}: {}", planned.id, no.error));
     }

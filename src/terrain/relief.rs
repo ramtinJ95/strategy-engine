@@ -10,7 +10,7 @@ mod retain;
 pub use deck::DeckPlan;
 #[cfg(feature = "viewer")]
 pub(crate) use deck::kit_names as crossing_kits;
-pub(crate) use deck::{Arch, BENT_CAP, BENT_FOOT, Deck, Decks, Form, Ground, Steps};
+pub(crate) use deck::{Arch, BENT_CAP, BENT_FOOT, Deck, Decks, Form, Ground, PIER_LID, Steps, lip};
 pub(crate) use earthwork::CART_GRADE;
 pub use earthwork::Earthwork;
 pub(crate) use earthwork::Mover;

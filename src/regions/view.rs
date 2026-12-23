@@ -969,7 +969,8 @@ impl Live {
         // Every yard keeps clear of the new roads, paths and doorsteps.
         let clear = super::clearance(&self.cache.worker, &self.cache.baked);
         for resident in self.cache.window.residents.values_mut() {
-            resident.dressing = resident.chunk.dress(renderer, &clear)?;
+            resident.props = resident.chunk.props(&clear, &self.cache.worker);
+            resident.dressing = renderer.dressing_page(&resident.props)?;
             uploaded += resident.dressing.as_ref().map_or(0, super::Page::bytes);
         }
         if let Some(bytes) = bytes {
@@ -1187,8 +1188,10 @@ impl Live {
                 false
             }
             Reply::Broken(broken) => {
+                // No region changed under a prop: only the yards are anew.
+                let yard = crate::dressing::is_prop(&broken.id);
                 self.roads.last_break = Some(broken);
-                false
+                yard
             }
             Reply::Road(report) | Reply::RoadClosure(report) => {
                 if added && report.stranded.is_empty() {
@@ -1287,8 +1290,8 @@ impl Cache {
     pub(crate) fn visible_model(&self, id: &str) -> Option<&crate::geometry::Model> {
         self.window
             .drawn()
-            .find_map(|r| r.chunk.sites.get(id))
-            .filter(|s| s.door.is_some() || s.defence())
+            .find_map(|r| r.site(id))
+            .filter(|s| s.door.is_some() || s.defence() || s.dressing().is_some())
             .map(|s| s.model.as_ref())
     }
 
@@ -1311,11 +1314,23 @@ impl Cache {
         nav.facing(site.center, door.or(site.door)?)
     }
 
+    /// What comes down beside a building once it has lost `part` as well.
+    pub(crate) fn dropped_beside(&self, id: &str, part: &str) -> Vec<String> {
+        let mut residents = self.window.residents.values();
+        let Some(resident) = residents.find(|r| r.chunk.sites.contains_key(id)) else {
+            return Vec::new();
+        };
+        let was = &resident.chunk.sites[id].plan;
+        let mut now = was.clone();
+        now.broken.push(part.into());
+        crate::dressing::dropped(id, [was, &now], resident.props.iter())
+    }
+
     pub(crate) fn loaded_site(&self, id: &str) -> Option<&crate::Site> {
         self.window
             .residents
             .values()
-            .find_map(|r| r.chunk.sites.get(id))
+            .find_map(|r| r.site(id))
             .map(|s| &s.plan)
     }
 
@@ -1407,7 +1422,7 @@ impl Cache {
     }
 
     fn site_before(&self, ray: crate::geometry::Cast, cutaway: Option<&str>) -> Option<String> {
-        let sites = self.window.drawn().flat_map(|r| r.chunk.sites.iter());
+        let sites = self.window.drawn().flat_map(super::Resident::sites);
         crate::render::pick_sites(sites, ray, cutaway).map(|(id, _)| id)
     }
 

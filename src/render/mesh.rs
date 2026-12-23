@@ -4,6 +4,7 @@ use super::visibility::{Buildings, Chunk, Room};
 use crate::{
     Part, Snapshot, World,
     geometry::{Cast, Paint, RoomWall, Shape, finish, ground},
+    kit::parts::{Light, parts},
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -58,7 +59,7 @@ pub(super) struct Lit {
     /// The walls of the building it is in, which stop it where they stand.
     /// Their tops are heights in the world here.
     pub walls: std::sync::Arc<[RoomWall]>,
-    pub light: &'static crate::kit::parts::Light,
+    pub light: &'static Light,
 }
 
 /// How a placement moves: the hub and rate, then the axle and phase.
@@ -723,14 +724,7 @@ impl<'a> Mesh<'a> {
         {
             // A deck's sides stay open wherever an admitted leg meets them.
             // Only a decked world is admitted with its graph.
-            let legs: Vec<_> = (scene.walked_legs())
-                .expect("a decked world was admitted with its graph")
-                .into_iter()
-                .map(|(leg, ribbon)| {
-                    let widest = crate::traffic::bodies(ribbon).fold(0., f64::max);
-                    (leg, widest)
-                })
-                .collect();
+            let legs = scene.walked_bodies();
             for deck in field.decks.iter() {
                 self.deck(deck, field, &legs, |_| true);
             }
@@ -757,26 +751,42 @@ impl<'a> Mesh<'a> {
 
     /// Yard props ride with the ribbons that they keep clear of, so they
     /// are rebuilt whenever a road, path or plot changes. Each is one
-    /// instance of its shared part, culled with its 16 m cell.
-    pub(crate) fn with_dressing(mut self, props: &[crate::dressing::Placed]) -> Self {
-        let parts = crate::kit::parts::parts();
-        for p in props {
-            let [r, g, b] = p.placed;
-            let axes = [0, 1, 2].map(|i| p.units[i] * p.half[i]);
-            let pose = Block {
-                center: p.center.to_array(),
-                paint: [r, g, b, finish::PLASTER],
-                axes: axes.map(|a| a.to_array()),
-            };
-            let reach = parts.reach(p.part);
-            let extent = (0..3)
-                .map(|i| (p.units[i] * (p.half[i] + reach[i])).abs())
-                .sum::<Vec3>()
-                .as_dvec3();
-            let center = p.center.as_dvec3();
-            let bounds = [center - extent, center + extent];
-            self.shine(p.part, p.center, p.units, p.half, &Default::default());
-            self.push_placed(p.part, pose, [0; 4], Motion::default(), bounds);
+    /// instance of its shared part, culled with its 16 m cell; a broken one
+    /// is drawn by the piece.
+    pub(crate) fn with_dressing<'p>(
+        mut self,
+        props: impl Iterator<Item = &'p crate::PlacedSite>,
+    ) -> Self {
+        let unit = crate::kit::parts::parts().id("block");
+        for site in props {
+            let model = &site.model;
+            for p in &model.placements {
+                // A light goes out with the part it burns in.
+                let on = |l: &Light| l.of.as_deref().is_none_or(|of| site.holds(of));
+                let at = (p.center, p.units, p.half);
+                self.shine(p.part, at, &Default::default(), on);
+            }
+            for (i, &(shape, paint)) in model.pieces.iter().enumerate() {
+                let (part, axes, center, [paint, wall]) = match (placement_at(model, i), shape) {
+                    (Some(p), _) if p.pieces.start != i => continue,
+                    (Some(p), _) => {
+                        let axes = [0, 1, 2].map(|k| p.units[k] * p.half[k]);
+                        (p.part, axes, p.center, p.slots)
+                    }
+                    (None, Shape::Block { center, axes }) => (unit, axes, center, [paint, [0; 4]]),
+                    (None, Shape::Triangle(points)) => {
+                        let face = points.map(|p| self.vertex(p, paint));
+                        self.indices.extend(face);
+                        continue;
+                    }
+                };
+                let pose = Block {
+                    center: center.to_array(),
+                    paint,
+                    axes: axes.map(|a| a.to_array()),
+                };
+                self.push_placed(part, pose, wall, Motion::default(), model.bounds);
+            }
         }
         self.group_placements();
         self
@@ -1223,25 +1233,23 @@ impl<'a> Mesh<'a> {
         };
         self.shine(
             placement.part,
-            placement.center,
-            placement.units,
-            half,
+            (placement.center, placement.units, half),
             &walls,
+            |_| true,
         );
         self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
     }
 
-    /// Light the scene with whatever lights a part placed here carries.
+    /// Light the scene with those lights of a part placed here that are `on`.
     fn shine(
         &mut self,
         part: crate::kit::parts::PartId,
-        center: Vec3,
-        units: [Vec3; 3],
-        half: Vec3,
+        (center, units, half): (Vec3, [Vec3; 3], Vec3),
         walls: &std::sync::Arc<[RoomWall]>,
+        on: impl Fn(&Light) -> bool,
     ) {
         let turn = |v: Vec3| units[0] * v.x + units[1] * v.y + units[2] * v.z;
-        for light in crate::kit::parts::parts().lights(part) {
+        for light in (parts().lights(part).iter()).filter(|l| on(l)) {
             let c = light.corner();
             let at = center + turn(c.anchor * half + c.offset);
             // Any even spread over the lamps of a street will do.
@@ -1638,7 +1646,7 @@ impl<'a> Mesh<'a> {
             Vec3::new(p.x as f32, y as f32, p.y as f32)
         };
         let half = deck.half as f32;
-        let wall = (deck.kerb() * 0.75) as f32;
+        let wall = deck.cheek() as f32;
         let low = deck.top(0.).min(deck.top(deck.len()));
         let foot = low - 0.35;
         let mut solid =
@@ -1661,8 +1669,7 @@ impl<'a> Mesh<'a> {
         let inner = half - wall;
         for (k, (_, level)) in deck.treads().enumerate() {
             let from = k as f64 * tread;
-            // The top tread is the last course of the landing above it.
-            let level = if k == 0 { level + 0.04 } else { level };
+            let level = level + crate::terrain::lip(k);
             let [r, g, b, finish] = kit.tread_paint();
             let shade = |c: u8| c.saturating_add_signed(((k * 7) % 3) as i8 * 4 - 4);
             let slab = 0.05;
@@ -2084,7 +2091,7 @@ impl<'a> Mesh<'a> {
                     let cap = strip(inner, inner + size + proud);
                     let top = kit.parapet + tall;
                     stone(self, [s, s + size], post, [-0.6, top], wall.pier_paint());
-                    let slab = [top, top + 0.1];
+                    let slab = [top, top + crate::terrain::PIER_LID];
                     let lid = [s - proud, s + size + proud];
                     stone(self, lid, cap, slab, wall.cope_paint());
                 }

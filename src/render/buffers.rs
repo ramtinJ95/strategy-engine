@@ -385,6 +385,8 @@ struct Plot {
 struct Ribbons {
     auto: bool,
     roads: BTreeMap<String, crate::Road>,
+    /// What is broken of the props drawn on the same page.
+    props: crate::dressing::Damage,
     plots: Vec<Plot>,
     can_pack: bool,
     surface: Surface,
@@ -417,6 +419,7 @@ impl Ribbons {
     fn matches(&self, world: &World) -> bool {
         self.auto == world.auto_roads
             && self.roads == world.roads
+            && self.props == world.props
             && Self::plots(world).eq(self.plots.iter().cloned())
     }
 }
@@ -696,7 +699,7 @@ impl Renderer {
             let terrain_bytes = ground.bytes();
             let base = ground
                 .with_ribbons(&snapshot)
-                .with_dressing(&crate::dressing::resident(&snapshot));
+                .with_dressing(crate::dressing::resident(&snapshot).iter().map(|(_, p)| p));
             if base.bytes() <= 64 * 1024 {
                 debug_assert!(
                     base.sections.is_empty() && base.chunks.is_empty() && base.wet.is_empty()
@@ -729,7 +732,7 @@ impl Renderer {
             ..Mesh::default()
         }
         .with_ribbons(&snapshot)
-        .with_dressing(&crate::dressing::resident(&snapshot));
+        .with_dressing(crate::dressing::resident(&snapshot).iter().map(|(_, p)| p));
         let roads = (!mesh.indices.is_empty() || !mesh.blocks.placed.is_empty())
             .then(|| self.page(mesh))
             .transpose()?;
@@ -781,6 +784,7 @@ impl Renderer {
                 can_pack,
                 auto: world.auto_roads,
                 roads: world.roads.clone(),
+                props: world.props.clone(),
                 plots: Ribbons::plots(world).collect(),
                 surface,
             })
@@ -920,12 +924,13 @@ impl Renderer {
     /// site edit elsewhere can replace them without reloading the region.
     pub(crate) fn dressing_page(
         &self,
-        props: &[crate::dressing::Placed],
+        props: &BTreeMap<String, crate::PlacedSite>,
     ) -> Result<Option<Page>, String> {
         if props.is_empty() {
             return Ok(None);
         }
-        self.page(Mesh::default().with_dressing(props)).map(Some)
+        self.page(Mesh::default().with_dressing(props.values()))
+            .map(Some)
     }
 
     pub(crate) fn region_pages(

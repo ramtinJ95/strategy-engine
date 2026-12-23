@@ -74,6 +74,16 @@ impl crate::Snapshot<'_> {
     pub(crate) fn walked_legs(&self) -> Result<Vec<WalkedLeg>, String> {
         walked_legs(self, self.paths.values().flatten())
     }
+
+    /// The same legs of a decked world, each with its widest body.
+    pub(crate) fn walked_bodies(&self) -> Vec<([DVec2; 2], f64)> {
+        let widest = |ribbon| crate::traffic::bodies(ribbon).fold(0., f64::max);
+        (self.walked_legs())
+            .expect("a decked world was admitted with its graph")
+            .into_iter()
+            .map(|(leg, ribbon)| (leg, widest(ribbon)))
+            .collect()
+    }
 }
 
 pub(crate) type WalkedLeg = ([DVec2; 2], crate::routes::Ribbon);
