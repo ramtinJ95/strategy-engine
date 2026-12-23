@@ -11,7 +11,6 @@
 {"op":"control","control":"select","id":"plot4"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"click","label":"Order +1 bread"}
 {"op":"control","control":"select","id":null}
 {"op":"key","key":"F4"}
 {"op":"key","key":"F7"}
@@ -37,6 +36,10 @@
 {"op":"settle"}
 {"op":"control","control":"select","id":null}
 {"op":"wait_for","until":{"state":"short","id":"plot4"},"max_frames":3600}
+{"op":"control","control":"select","id":"plot4"}
+{"op":"settle"}
+{"op":"click","label":"Order +1 bread"}
+{"op":"control","control":"select","id":null}
 {"op":"control","control":"drawer","panel":"scenario"}
 {"op":"settle"}
 {"op":"click","label":"Add 1 fuel"}
