@@ -980,6 +980,18 @@ jq -se '[.[] | select(.png_base64)] | length == 6 and
   .[5].roads.last_break == null' target/ruin.jsonl
 ```
 
+The props trace breaks a post of the store's stall, then the wall its sign
+hangs on; the barrels beside it stay, and an undo restores each. A stall and
+a stack of barrels left broken do not stop the delivery that passes them.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-props.jsonl > target/props.jsonl
+jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 5 and
+  .[1].roads.last_break.dropped == ["canopy"] and
+  .[2].roads.last_break.dropped == ["roof_right","store_sign/bracket","store_sign/board"] and
+  .[3].roads.last_break == null and .[4].traffic.tick > .[3].traffic.tick)' target/props.jsonl
+```
+
 ### Close the gate during a streamed delivery
 
 Open **Live valley** without a file. Click the gate and choose **Close gate**: it

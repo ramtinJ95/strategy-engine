@@ -855,6 +855,27 @@ mod tests {
     }
 
     #[test]
+    fn a_stall_keeps_the_rain_off_until_a_post_goes() {
+        let mut session = run(include_str!("../scenes/terrace.jsonl"));
+        let props = resident(&session.world.snapshot());
+        let (id, stall) = props.iter().find(|p| p.0 == "store/stall").unwrap();
+        let [min, max] = stall.model.bounds;
+        // Over the goods, under the canopy.
+        let at = [
+            stall.center.x,
+            min.y + (max.y - min.y) * 0.6,
+            stall.center.y,
+        ];
+        let cover = |s: &crate::Session| s.world.shelter(at, [0.; 2]).unwrap();
+        assert_eq!(&cover(&session).unwrap().site, id);
+        let post = format!(r#"{{"op":"break","id":"{id}","part":"post_a"}}"#);
+        session
+            .execute(serde_json::from_str(&post).unwrap())
+            .unwrap();
+        assert!(cover(&session).is_none_or(|hit| hit.site != *id));
+    }
+
+    #[test]
     fn street_junctions_hold_wells_on_dry_open_ground() {
         let session = run(include_str!("../scenes/readiness.jsonl"));
         let world = &session.world;

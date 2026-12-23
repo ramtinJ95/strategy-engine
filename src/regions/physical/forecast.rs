@@ -306,6 +306,26 @@ impl<'a> Map<'a> {
         .collect()
     }
 
+    /// First contact with each prop in the way of a cast.
+    fn meet_props(
+        &mut self,
+        cast: Cast,
+        mut emit: impl FnMut(Key, f64, Hit),
+    ) -> Result<(), String> {
+        let reach = cast.any_way();
+        let near = self.yards_near(|Bounds { min, max }| {
+            reach.reaches([
+                DVec3::new(min.x, f64::NEG_INFINITY, min.y),
+                DVec3::new(max.x, f64::INFINITY, max.y),
+            ])
+        });
+        for key in near {
+            let props = self.yard(key)?.iter().map(|(id, prop)| (id, prop));
+            cast.sweep_sites(props, |time, hit| emit(key, time, hit));
+        }
+        Ok(())
+    }
+
     /// Refuse a layout whose yards stand in the way of a carrier still on
     /// the old one. They keep clear of every way of their own layout.
     fn check_yards(&mut self, t: &Traffic) -> Result<(), String> {
@@ -445,27 +465,41 @@ impl Reads<'static> for &mut Map<'_> {
                 break impacts.into_iter().next().map(|i| (i.owner, i.time, i.hit));
             }
         };
-        let reach = cast.any_way();
-        let near = self.yards_near(|Bounds { min, max }| {
-            reach.reaches([
-                DVec3::new(min.x, f64::NEG_INFINITY, min.y),
-                DVec3::new(max.x, f64::INFINITY, max.y),
-            ])
-        });
-        for key in near {
-            let props = self.yard(key)?.iter().map(|(id, prop)| (id, prop));
-            cast.sweep_sites(props, |time, hit| {
-                let sooner = |(_, t, old): &(Key, f64, Hit)| {
-                    contact_order((time, &hit.site), (*t, &old.site)).is_lt()
-                };
-                if first.as_ref().is_none_or(sooner) {
-                    first = Some((key, time, hit));
-                }
-            });
-        }
+        self.meet_props(cast, |key, time, hit| {
+            let sooner = |(_, t, old): &(Key, f64, Hit)| {
+                contact_order((time, &hit.site), (*t, &old.site)).is_lt()
+            };
+            if first.as_ref().is_none_or(sooner) {
+                first = Some((key, time, hit));
+            }
+        })?;
         Ok(first.map(|(owner, time, hit)| {
             self.cost.owner = Some(owner);
             (time, hit)
         }))
     }
+}
+
+/// Add the props in the way of a finished probe to what else it met.
+pub(in crate::regions) fn probe_props(
+    sim: &mut Simulation,
+    store: &Store,
+    nav: &Navigation,
+    revision: i64,
+    [from, to, size]: [[f64; 3]; 3],
+    impacts: &mut Vec<super::Impact>,
+) -> Result<(), String> {
+    let cast = Cast::checked(from, to, size)?;
+    let mut map = Map::new(sim, store, nav, revision, Owners([0; 64]));
+    map.meet_props(cast, |owner, time, hit| {
+        impacts.push(super::Impact {
+            time,
+            owner,
+            tile_rank: [0; 2],
+            hit,
+        });
+    })?;
+    // Stable: everything else keeps its order.
+    impacts.sort_by(|a, b| contact_order((a.time, &a.hit.site), (b.time, &b.hit.site)));
+    Ok(())
 }

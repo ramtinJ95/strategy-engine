@@ -722,7 +722,7 @@ impl Model {
                     let x = Vec3::X * (long * part * 0.5);
                     let y = Vec3::Y * (high * 0.5);
                     let z = Vec3::Z * (deep * part * 0.5);
-                    let free = free_places(area, [[x, y, z], [x.zyx(), y, z.zyx()]], &settle);
+                    let free = free_places(area, [[x, y, z], [x.zyx(), y, z.zyx()]], settle);
                     // Spread over them all, not heaped on the nearest.
                     let turn = (f32::from(n) * 0.618).fract();
                     (free.get((turn * free.len() as f32) as usize)).copied()

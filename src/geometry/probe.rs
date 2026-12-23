@@ -356,16 +356,30 @@ impl World {
         to: [f64; 3],
         size: [f64; 3],
     ) -> Result<Option<Hit>, String> {
-        let cast = Cast::checked(from, to, size)?;
-        Ok(self.sweep_cast(cast).map(|(_, hit)| hit))
+        Ok(self.first_met(Cast::checked(from, to, size)?))
+    }
+
+    /// The first contact with anything that stands here: the ground, the
+    /// sites and the props set out beside them.
+    fn first_met(&self, cast: Cast) -> Option<Hit> {
+        let mut first = self.sweep_cast(cast);
+        let props = crate::dressing::resident(&self.snapshot());
+        cast.sweep_sites(props.iter().map(|(id, prop)| (id, prop)), |time, hit| {
+            let sooner =
+                |(t, old): &(f64, Hit)| contact_order((time, &hit.site), (*t, &old.site)).is_lt();
+            if first.as_ref().is_none_or(sooner) {
+                first = Some((time, hit));
+            }
+        });
+        first.map(|(_, hit)| hit)
     }
 
     pub fn shelter(&self, at: [f64; 3], drift: [f64; 2]) -> Result<Option<Hit>, String> {
         if !drift.iter().all(|n| (-10.0..=10.).contains(n)) {
             return Err("rain drift must be within +/-10 m per metre of fall".into());
         }
-        let [cover] = self.trace([Cast::rain(point(at)?, DVec3::new(drift[0], 0., drift[1]))]);
-        Ok(cover)
+        let rain = Cast::rain(point(at)?, DVec3::new(drift[0], 0., drift[1]));
+        Ok(self.first_met(rain))
     }
 
     pub(crate) fn entry_line(&self, id: &str, center_y: f64) -> Result<(DVec3, DVec3), String> {

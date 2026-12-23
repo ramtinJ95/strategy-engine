@@ -1238,6 +1238,38 @@ fn live_breach_opens_a_way_for_a_delivery_and_undo_mends_the_gate() {
 }
 
 #[test]
+#[ignore = "props broken by their menus beside a delivery; requires a wgpu adapter"]
+fn live_props_break_by_their_parts_and_a_delivery_goes_on() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-props.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let broken = f.view.roads.unwrap().last_break.as_ref();
+        match shot {
+            1 | 4 => assert!(broken.is_none()),
+            2 => assert_eq!(broken.unwrap().dropped, ["canopy"]),
+            // The sign that hung on the wall goes with it.
+            3 => assert_eq!(
+                broken.unwrap().dropped,
+                ["roof_right", "store_sign/bracket", "store_sign/board"]
+            ),
+            // Both ends of the delivery have a broken prop beside the door.
+            5 => {
+                let supply = f.traffic.unwrap().supply.as_ref().unwrap();
+                assert!(supply.production.iter().any(|job| job.due.is_some()));
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 5);
+}
+
+#[test]
 #[ignore = "a carrier picked and followed at speed; requires a wgpu adapter"]
 fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
