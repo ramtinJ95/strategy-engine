@@ -258,6 +258,7 @@ impl Model {
                 for i in 0..stacks {
                     let from = i as f32 * STONE - half[across];
                     let torn = top * (0.35 + 0.55 * dice.roll());
+                    let mut kept: Vec<[Vec3; 2]> = Vec::new();
                     for course in 0..(torn / COURSE).ceil() as i32 {
                         let y = course as f32 * COURSE;
                         let in_by = most * (1. - y / torn).sqrt() * (0.55 + 0.45 * dice.roll());
@@ -278,8 +279,17 @@ impl Model {
                         for ([a, b], paint) in &blocks {
                             let a = a.max(Vec3::new(lo.x, foot, lo.y));
                             let b = b.min(Vec3::new(hi.x, y + COURSE, hi.y));
-                            if (b - a).min_element() > 0.02 {
+                            // Trim whose wall was torn away behind it fell too.
+                            let rests = |[c, d]: &[Vec3; 2]| {
+                                a.xz().cmplt(d.xz()).all()
+                                    && c.xz().cmplt(b.xz()).all()
+                                    && d.y >= a.y - 0.02
+                            };
+                            if (b - a).min_element() > 0.02
+                                && (course == 0 || kept.iter().any(rests))
+                            {
                                 self.block((a + b) * 0.5, b - a, *paint);
+                                kept.push([a, b]);
                             }
                         }
                     }
