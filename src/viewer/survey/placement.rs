@@ -411,11 +411,7 @@ impl Survey {
             let enabled = self.can_move(id);
             let connected = !site.disconnected;
             let whole = self.whole(id);
-            let part = self.live.cache.delivery();
-            let loses = match part.is_some_and(|t| t.references_site(id)) {
-                true => super::LOSES,
-                false => "",
-            };
+            let loses = self.loses(id);
             if let Some(state) = super::barriers::state(site) {
                 ui.colored_label(GOLD, state);
             }
@@ -468,7 +464,7 @@ impl Survey {
                     if ui
                         .add_enabled(reason.is_none(), egui::Button::new(VACATE.label("Vacate")))
                         .on_hover_text(format!(
-                            "{} or {} · Remove building and keep the plot\n{loses}",
+                            "{} or {} · Remove building and keep the plot{loses}",
                             VACATE.name(),
                             BACK.name()
                         ))

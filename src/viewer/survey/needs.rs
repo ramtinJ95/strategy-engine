@@ -176,6 +176,15 @@ impl Survey {
         })
     }
 
+    /// What a building loses with its road, its role or itself, as a line of
+    /// its own, if the delivery has to do with it.
+    pub(super) fn loses(&self, id: &str) -> &'static str {
+        match (self.live.cache.delivery()).is_some_and(|t| t.references_site(id)) {
+            true => "\nIts goods, needs and orders go with it",
+            false => "",
+        }
+    }
+
     /// What a building does by its role, and why it does not. Returns whether
     /// it could have a part in the work under way and has none.
     pub(super) fn work_card(&self, ui: &mut Ui, id: &str) -> bool {
@@ -216,14 +225,17 @@ impl Survey {
         let Some(board) = self.board() else {
             return false;
         };
-        // A need the player set gives it no work. What it keeps, or uses up
-        // though nobody makes it, is all the part it can have.
-        let part = (board.production.iter()).any(|job| job.process.site == id)
-            || (board.requests.iter())
-                .any(|r| !r.closed && (r.demand.from == id || r.demand.to == id))
-            || !role.keeps.is_empty()
-                && (board.stock.iter()).any(|bin| bin.site == id && bin.units != 0)
-            || unsupplied.is_some() && board.uses(id).next().is_some();
+        // A need the player set gives nobody work: who makes something has a
+        // process. What another keeps, or uses up though nobody makes it, is
+        // all the part it can have.
+        let part = if role.makes.is_some() {
+            (board.production.iter()).any(|job| job.process.site == id)
+        } else {
+            (board.requests.iter()).any(|r| !r.closed && (r.demand.from == id || r.demand.to == id))
+                || !role.keeps.is_empty()
+                    && (board.stock.iter()).any(|bin| bin.site == id && bin.units != 0)
+                || unsupplied.is_some_and(|good| board.uses(id).any(|u| u.0.good == good.id))
+        };
         let reaches = self.live.roads.reaches.get(id).is_some_and(|&n| n > 0);
         if idle || !reaches || part {
             return false;

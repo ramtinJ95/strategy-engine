@@ -1018,12 +1018,7 @@ impl Survey {
                         self.site_name(id),
                         match preview.reaches {
                             _ if !connected => {
-                                let part = self.live.cache.delivery();
-                                let loses = part.is_some_and(|t| t.references_site(id));
-                                let loses = if loses { super::LOSES } else { "" };
-                                format!("Path goes · Carriers cannot come\n{loses}")
-                                    .trim_end()
-                                    .to_owned()
+                                format!("Path goes · Carriers cannot come{}", self.loses(id))
                             }
                             n => format!("Path to the road · Reaches {n} building{}", plural(n)),
                         }
@@ -1032,7 +1027,8 @@ impl Survey {
                         let was = self.live.role(&fit.id);
                         was.filter(|was| *was != site.role()).map(|was| {
                             let was = &was.entry().name;
-                            format!("{was} becomes {}\n{}", role.name, role.purpose)
+                            let loses = self.loses(&fit.id);
+                            format!("{was} becomes {}\n{}{loses}", role.name, role.purpose)
                         })
                     }
                     _ => None,
