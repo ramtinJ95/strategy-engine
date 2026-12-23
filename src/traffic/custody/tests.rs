@@ -400,7 +400,7 @@ fn reassign_before_pickup_keeps_the_carrier_and_delivers_both_orders() {
     assert_eq!(order.released.request, 0);
     let new = order.reserved.unwrap();
     let t = trial(&mut s);
-    assert_eq!(t.resident(1).unwrap().to, "bakery");
+    assert_eq!(t.resident(1).unwrap().to, Some("bakery"));
     let board = t.supply.as_ref().unwrap();
     assert_eq!((board.stock[0].units, board.stock[2].units), (1, 0));
     t.advance(3600).unwrap();

@@ -629,6 +629,13 @@ pub enum Action {
         resident: PersonId,
         to: traffic::walk::Place,
     },
+    /// Put somebody new of a kind on the ground at a point, [x,z], or as near
+    /// to it as there is room. They belong to no house and no crew, and can
+    /// be sent anywhere their kind can walk.
+    PutPerson {
+        kind: crate::Kind,
+        at: [f64; 2],
+    },
     /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
     /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
@@ -883,6 +890,12 @@ pub enum Reply<'a> {
         resident: PersonId,
         #[serde(flatten)]
         sent: traffic::walk::Sent,
+    },
+    /// Who was put on the ground, and where they stand.
+    PersonPut {
+        resident: PersonId,
+        kind: crate::Kind,
+        at: [f64; 2],
     },
     Capture(Box<Capture>),
     #[serde(untagged)]
@@ -1289,13 +1302,22 @@ impl Cache {
         person: &Person,
         seat: Option<(&traffic::Traffic, usize)>,
     ) -> Result<Listed, String> {
-        let Person { home, work } = person.clone();
+        let Person {
+            kind,
+            home,
+            work,
+            out,
+        } = person.clone();
         let at = match seat {
             Some((t, seat)) => t.whereabouts(seat)?,
-            None => At::Site((home.clone().or(work.clone())).expect("someone who is here")),
+            None => match (home.clone().or(work.clone()), out) {
+                (Some(site), _) => At::Site(site),
+                (None, on) => At::Ground(on.expect("someone who is here").at),
+            },
         };
         Ok(Listed {
             id: id.clone(),
+            kind,
             home,
             work,
             at,
@@ -1572,6 +1594,20 @@ impl Cache {
                     unreachable!("the answer to a send order")
                 };
                 Reply::Send { resident, sent }
+            }
+            physical::Update::Put(mut p, at) => {
+                let Action::PutPerson { kind, .. } = action else {
+                    unreachable!("the answer to putting somebody down")
+                };
+                let at = [at.x, at.z];
+                let resident = self.people.put(kind, at);
+                let Trial::Traffic(t) = &mut p.trial else {
+                    unreachable!("a trial with people")
+                };
+                t.introduce(resident.clone());
+                self.prepared = Some(p);
+                self.ordered(&action);
+                Reply::PersonPut { resident, kind, at }
             }
             physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::RoadPreview {
@@ -2040,6 +2076,7 @@ impl Cache {
             | Action::Break { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
+            | Action::PutPerson { .. }
             | Action::PreviewSend { .. } => {
                 let update = self
                     .request_live(action)?

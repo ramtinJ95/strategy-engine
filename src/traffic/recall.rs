@@ -335,8 +335,8 @@ impl Traffic {
     /// any sooner, it would come round onto them. None if the leg ends first.
     fn past_the_last(&self, id: usize) -> Option<u64> {
         let (_, member, a) = self.members().nth(id)?;
-        let leg = self.lanes[a.lane].leg_for(a);
-        let lane = &self.lanes[a.lane];
+        let lane = &self.lanes[a.lane?];
+        let leg = lane.leg_for(a);
         let Some(turn) = (leg.trails.iter())
             .filter_map(|t| member.shafts(t.most).from)
             .find_map(|before| lane.turning(before))
@@ -357,7 +357,7 @@ impl Traffic {
         mut roadside: impl FnMut(DVec3, DVec2) -> Option<DVec3>,
     ) -> Option<(u64, DVec3)> {
         let a = &self.agents[id];
-        let leg = self.lanes[a.lane].leg_for(a);
+        let leg = self.lanes[a.lane?].leg_for(a);
         let room = gap(leg.forecast.size).x + 0.01;
         let apart = |p: DVec3, q: DVec2| (p.xz() - q).abs().max_element() >= room;
         let taken: Vec<_> = (self.agents.iter())
@@ -402,6 +402,13 @@ impl Traffic {
     ) -> Result<Duty, String> {
         let custody = self.custody.as_ref().ok_or("start a supply trial first")?;
         let a = (self.agents.get(id)).ok_or_else(|| format!("unknown resident {id}"))?;
+        let lane = (a.lane).ok_or_else(|| {
+            if a.kind.carries() {
+                format!("{} has no work here", a.who(id))
+            } else {
+                format!("{} is a {} and carries nothing", a.who(id), a.kind)
+            }
+        })?;
         if a.off != on {
             return Err(if on {
                 "This carrier is at work already"
@@ -442,7 +449,7 @@ impl Traffic {
                             ways.roadside(road, side).filter(|_| free(side))
                         })
                     } else {
-                        Some((from, self.lanes[a.lane].leg_for(a).sample(from).0))
+                        Some((from, self.lanes[lane].leg_for(a).sample(from).0))
                     }
                 })
             };
@@ -457,8 +464,7 @@ impl Traffic {
             self.reassign(id, None)?;
             (Outcome::Unreserved, None)
         };
-        let lane = self.agents[id].lane;
-        let first = self.agents.partition_point(|b| b.lane < lane);
+        let first = (self.agents.iter().position(|b| b.lane == Some(lane))).expect("their crew");
         let crew = usize::from(self.lanes[lane].flow.count);
         let order = Agent::next_to_leave(&self.agents[first..first + crew]);
         let a = &mut self.agents[id];

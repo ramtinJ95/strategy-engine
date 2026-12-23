@@ -788,6 +788,17 @@ impl Survey {
                 return;
             }
             let at = pixel(pos);
+            if let Some(kind) = self.putting {
+                response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                if clicked && let Some(at) = self.live.cache.ground_pick(camera, at.as_dvec2()) {
+                    self.control(Control::PutPerson {
+                        kind,
+                        at: [at.x, at.z],
+                    });
+                    response.ctx.request_repaint();
+                }
+                return;
+            }
             if let Some(carrier) = self.sending() {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 let carrier = self.person(carrier).expect("a picked carrier").clone();

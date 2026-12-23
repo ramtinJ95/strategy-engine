@@ -1009,7 +1009,8 @@ impl Live {
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
             | Action::Duty { .. }
-            | Action::Send { .. } => {
+            | Action::Send { .. }
+            | Action::PutPerson { .. } => {
                 self.pending = Some(self.cache.request_live(action)?);
                 self.clear_feedback();
             }

@@ -309,6 +309,9 @@ impl Stage for Survey {
         self.ordered = true;
         Ok(())
     }
+    fn put_person(&mut self, kind: crate::Kind, at: [f64; 2]) -> Result<(), String> {
+        self.live.after_preview(Action::PutPerson { kind, at })
+    }
     fn aim_send(
         &mut self,
         resident: PersonId,
@@ -404,6 +407,8 @@ pub(super) struct Survey {
     carrier: Option<PersonId>,
     /// Whom the next click on the map sends somewhere, while still picked.
     sending: Option<PersonId>,
+    /// The kind the next click puts on the ground.
+    putting: Option<crate::Kind>,
     /// Their order is on its way. A refusal leaves the tool in hand.
     ordered: bool,
     refitting: bool,
@@ -524,6 +529,7 @@ impl Survey {
             selected: None,
             carrier: None,
             sending: None,
+            putting: None,
             ordered: false,
             refitting: false,
             hovered: None,
@@ -878,6 +884,7 @@ impl Survey {
             if let Some(why) = self.time_runs_on() {
                 ui.colored_label(MUTED, why);
             }
+            self.put_buttons(ui);
             ui.separator();
             if self.hud.ask(
                 ui,

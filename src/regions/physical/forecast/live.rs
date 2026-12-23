@@ -61,6 +61,8 @@ pub(in crate::regions) enum Update {
     Duty(Prepared, crate::traffic::recall::Duty),
     /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, crate::traffic::walk::Sent),
+    /// The delivery with somebody new on the ground, and where.
+    Put(Prepared, glam::DVec3),
     /// The way someone would take, or why they would not.
     SendPreview(Box<crate::traffic::walk::Outlook>),
     Preview(Box<SitePreview>),
@@ -733,7 +735,10 @@ pub(in crate::regions) fn prepare(
             },
         )));
     }
-    if matches!(action, Action::Duty { .. } | Action::Send { .. }) {
+    if matches!(
+        action,
+        Action::Duty { .. } | Action::Send { .. } | Action::PutPerson { .. }
+    ) {
         if sim.revision != revision {
             return Err("stale physical read".into());
         }
@@ -747,24 +752,27 @@ pub(in crate::regions) fn prepare(
             t.seat(id)
                 .ok_or_else(|| format!("{id} carries nothing in this delivery"))
         };
-        let (mut duty, mut sent) = (None, None);
-        match action {
+        // Each says what became of it once the trial is whole again.
+        let done: Box<dyn FnOnce(Prepared) -> Update> = match action {
             Action::Duty { resident, on } => {
-                duty = Some(t.duty(seat(t, &resident)?, on, &mut map)?)
+                let duty = t.duty(seat(t, &resident)?, on, &mut map)?;
+                Box::new(|p| Update::Duty(p, duty))
             }
             Action::Send { resident, to } => {
-                sent = Some(t.send(seat(t, &resident)?, to, &mut map)?)
+                let sent = t.send(seat(t, &resident)?, to, &mut map)?;
+                Box::new(|p| Update::Send(p, sent))
             }
-            _ => unreachable!("an order to a carrier"),
-        }
+            Action::PutPerson { kind, at } => {
+                let at = t.put(kind, at, &mut map)?;
+                Box::new(move |p| Update::Put(p, at))
+            }
+            _ => unreachable!("an order to one person"),
+        };
         if map.cost.visits == super::VISITS {
             return Err("forecast exceeds page budget".into());
         }
         prepared.owners = map.owners.into();
-        return Ok(match (duty, sent) {
-            (Some(duty), _) => Update::Duty(prepared, duty),
-            (_, sent) => Update::Send(prepared, sent.expect("one order")),
-        });
+        return Ok(done(prepared));
     }
     if let Action::PreviewRoadWidth { id, width } = action {
         let edit = Action::RoadWidth {

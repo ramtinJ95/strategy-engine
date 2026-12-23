@@ -64,7 +64,15 @@ fn raw_traffic_jams_but_a_reserved_stair_alternates_and_keeps_cargo() {
         }
         step(&mut s, 1);
     }
-    assert_eq!(order, [(0, false), (1, false), (0, true), (1, true)]);
+    assert_eq!(
+        order,
+        [
+            (Some(0), false),
+            (Some(1), false),
+            (Some(0), true),
+            (Some(1), true)
+        ]
+    );
     let t = s.traffic().unwrap();
     assert_eq!(t.status, TrafficStatus::Complete);
     assert_eq!(t.census().supply.unwrap().delivered, 6);

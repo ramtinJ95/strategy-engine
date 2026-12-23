@@ -532,7 +532,7 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     // walker is drawn moving in one tick, and how often one came or went.
     let walk = |s: &mut Session, frame: &mut Frame| {
         let n = s.traffic().unwrap().agents.len();
-        let outfit = |id: usize| crate::kit::villagers::VILLAGERS.roll_outfit(id);
+        let outfit = |id: usize| crate::Kind::default().roll_outfit(id);
         assert_eq!((0..n).map(outfit).collect::<HashSet<_>>().len(), n);
         // Where the simulation lets residents out and takes them in.
         let mut doors = Vec::new();

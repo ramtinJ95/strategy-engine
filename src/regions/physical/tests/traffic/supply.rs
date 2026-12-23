@@ -1966,7 +1966,7 @@ fn a_carrier_taken_off_anywhere_on_the_way_never_stops_the_delivery() {
                 if near(&t) {
                     return Some(format!("{id} at {tick}: two in one place at {}", t.tick));
                 }
-                if t.carts(t.agents[id].lane) > 1 {
+                if t.carts(t.agents[id].lane.unwrap()) > 1 {
                     return Some(format!("{id} at {tick}: two carts at {}", t.tick));
                 }
             }

@@ -11,9 +11,16 @@ use crate::traffic::{
     recall::Phase,
     walk::{self, Place},
 };
-use crate::{At, Listed, PersonId};
+use crate::{At, Kind, Listed, PersonId};
 use glam::Vec2;
 use serde::Serialize;
+
+/// A word at the start of a line.
+fn capital(word: &str) -> String {
+    let mut rest = word.chars();
+    let first = rest.next().map(|c| c.to_uppercase().to_string());
+    first.unwrap_or_default() + rest.as_str()
+}
 
 /// The picked carrier in a driver reply.
 #[derive(Serialize)]
@@ -46,7 +53,30 @@ impl Survey {
 
     pub(super) fn carrier_name(&self, seat: usize) -> String {
         let agent = (self.live.cache.delivery()).and_then(|t| t.agents.get(seat));
-        agent.map_or("Carrier".into(), |a| format!("Carrier {}", a.who(seat)))
+        agent.map_or("Carrier".into(), |a| match a.lane {
+            Some(_) => format!("Carrier {}", a.who(seat)),
+            // Their id says what they are.
+            None => capital(&a.who(seat)),
+        })
+    }
+
+    /// A button for each kind there is: the next click on the ground puts one
+    /// of them there.
+    pub(super) fn put_buttons(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.colored_label(MUTED, "Put on the ground");
+            for kind in Kind::all() {
+                let on = self.putting == Some(kind);
+                let button = egui::Button::new(capital(kind.name())).selected(on);
+                if (ui.add(button))
+                    .on_hover_text("Then click the ground")
+                    .clicked()
+                {
+                    self.stop_sending();
+                    self.putting = (!on).then_some(kind);
+                }
+            }
+        });
     }
 
     pub fn household(&self) -> Option<Household> {
@@ -115,7 +145,8 @@ impl Survey {
     /// in hand.
     pub(super) fn stop_sending(&mut self) -> bool {
         self.live.roads.send_preview = None;
-        self.sending.take().is_some()
+        let putting = self.putting.take().is_some();
+        self.sending.take().is_some() || putting
     }
 
     /// The place a click there names: a building, or a point of the ground.
@@ -192,7 +223,8 @@ impl Survey {
     /// What there is to say of the way someone would take.
     pub(super) fn send_text(&self, aim: &crate::regions::view::SendAim) -> String {
         use super::controls::Stage;
-        let who = format!("Carrier {}", aim.way.resident);
+        let seat = (self.live.cache.delivery()).and_then(|t| t.seat(&aim.way.resident));
+        let who = seat.map_or_else(|| aim.way.resident.to_string(), |s| self.carrier_name(s));
         if !aim.found {
             return format!("{who}\nLooking for a way…");
         }
@@ -230,6 +262,7 @@ impl Survey {
     fn carrier_facts(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let mut facts = self.errand(id)?;
         let person = self.live.cache.person(self.person(id)?).ok()?;
+        facts.insert(0, ("Kind", capital(person.kind.name())));
         let site = |id: Option<String>| id.map(|id| self.site_name(&id));
         facts.push(("Home", site(person.home).unwrap_or("No house".into())));
         facts.push(("Works at", site(person.work).unwrap_or("Nowhere".into())));
@@ -255,6 +288,8 @@ impl Survey {
         let t = self.live.cache.delivery()?;
         let r = t.resident(id).ok()?;
         let site = |id: &str| self.site_name(id);
+        // Whoever is on no crew comes from nowhere in particular.
+        let end = |id: Option<&str>| id.map_or("nowhere".into(), site);
         let place = |to: &Place| self.place_name(to);
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));
@@ -265,11 +300,12 @@ impl Survey {
         if let Some(walk) = r.agent.walk.as_deref()
             && walk.phase != walk::Phase::Pending
         {
-            let to = (walk.to.as_ref()).map_or_else(|| site(r.from), place);
+            let to = (walk.to.as_ref()).map_or_else(|| end(r.from), place);
             let still = walk.phase == walk::Phase::Stands;
             let now = match walk.waits_for {
                 _ if walk.barred && still => format!("Stopped · No way to {to}"),
                 _ if walk.barred => format!("Steps aside · No way to {to}"),
+                _ if still && walk.to.is_none() => "Stands here".into(),
                 _ if still => format!("Waits by {to}"),
                 _ if let Some(who) = stuck => {
                     format!("Held up by {} · Send them elsewhere", name(who))
@@ -281,13 +317,21 @@ impl Survey {
             let then = match (off, walk.waits_for) {
                 _ if walk.barred => "Goes on once a way opens".into(),
                 (_, Some(_)) => format!("Walks to {to}"),
+                _ if r.from.is_none() => "Waits there to be sent".into(),
                 (true, _) => "Off the job".into(),
                 (false, _) => "Back to work".into(),
             };
             return Some(vec![
                 ("Now", now),
                 ("Then", then),
-                ("Carries", "Nothing".into()),
+                (
+                    "Carries",
+                    if r.agent.kind.carries() {
+                        "Nothing".into()
+                    } else {
+                        "Nothing · Cannot carry".into()
+                    },
+                ),
             ]);
         }
         let now = match state {
@@ -301,7 +345,7 @@ impl Survey {
                     }
                     Phase::Aside { .. } => "Turns back".into(),
                     _ if state == State::Waiting => "Waits for the way back to clear".into(),
-                    _ => format!("Takes the load back to {}", site(r.to)),
+                    _ => format!("Takes the load back to {}", end(r.to)),
                 }
             }
             State::Idle => {
@@ -311,7 +355,7 @@ impl Survey {
                     TrafficStatus::Shortage => "Nothing left to carry",
                     _ => "Waits for the next load",
                 };
-                format!("At {} · {why}", site(r.from))
+                format!("At {} · {why}", end(r.from))
             }
             State::Queued if r.held => "Told to wait before setting out".into(),
             State::Queued if let Some(who) = r.yield_walker => {
@@ -319,14 +363,14 @@ impl Survey {
             }
             State::Queued if r.yield_to.is_some() => "Lets another crew through first".into(),
             State::Queued => "About to set out".into(),
-            State::Walking if r.returning => format!("Walks back to {}", site(r.to)),
-            State::Walking => format!("Walks to {}", site(r.to)),
+            State::Walking if r.returning => format!("Walks back to {}", end(r.to)),
+            State::Walking => format!("Walks to {}", end(r.to)),
             State::Waiting if let Some(who) = stuck => {
                 format!("Held up by {} · Send them elsewhere", name(who))
             }
             State::Waiting => "Waits for the one ahead".into(),
             State::Blocked => "Stopped · The way is blocked".into(),
-            State::Arrived => format!("At {} · Waits for the rest of the crew", site(r.to)),
+            State::Arrived => format!("At {} · Waits for the rest of the crew", end(r.to)),
         };
         let mut facts = vec![("Now", now)];
         if let Some(walk) = &r.agent.walk {
@@ -345,7 +389,7 @@ impl Survey {
         };
         facts.push(("Carries", load));
         if state != State::Idle {
-            facts.push(("Way", format!("{} to {}", site(r.from), site(r.to))));
+            facts.push(("Way", format!("{} to {}", end(r.from), end(r.to))));
         }
         if let Some(order) = order {
             let d = &order.demand;
@@ -378,9 +422,9 @@ impl Survey {
                 }
             });
         let following = self.navigation.leading();
-        let off = (self.live.cache.delivery())
-            .and_then(|t| t.resident(id).ok())
-            .is_some_and(|r| r.agent.off);
+        let (off, crew) = (self.live.cache.delivery())
+            .and_then(|t| t.agents.get(id))
+            .map_or((false, false), |a| (a.off, a.lane.is_some()));
         ui.horizontal(|ui| {
             let button = egui::Button::new("Follow").selected(following);
             if ui
@@ -400,7 +444,7 @@ impl Survey {
                     "They bring back what they carry and take no more loads",
                 )
             };
-            if ui.button(label).on_hover_text(hint).clicked() {
+            if crew && ui.button(label).on_hover_text(hint).clicked() {
                 self.control(Control::Duty {
                     carrier: person.clone(),
                     on: off,

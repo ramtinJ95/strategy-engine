@@ -68,6 +68,7 @@ impl Cache {
                     | Action::Convoy { .. }
                     | Action::Duty { .. }
                     | Action::Send { .. }
+                    | Action::PutPerson { .. }
             )
         })
     }

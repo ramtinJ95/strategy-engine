@@ -64,7 +64,7 @@ struct Map<'a> {
     clear: Option<Clearance<'a>>,
     yards: BTreeMap<Key, Vec<Placed>>,
     /// The ground under people who climb this much, as far as anyone asked.
-    survey: Option<(f64, super::ground::Survey<'a>)>,
+    survey: Vec<(f64, super::ground::Survey<'a>)>,
 }
 
 impl Forecast {
@@ -283,7 +283,7 @@ impl<'a> Map<'a> {
             owners,
             clear: None,
             yards: BTreeMap::new(),
-            survey: None,
+            survey: Vec::new(),
         }
     }
 

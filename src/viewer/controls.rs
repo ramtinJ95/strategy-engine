@@ -150,6 +150,8 @@ pub enum Control {
         carrier: PersonId,
         to: crate::traffic::walk::Place,
     },
+    /// Put somebody new of a kind on the ground at a point, [x,z].
+    PutPerson { kind: crate::Kind, at: [f64; 2] },
     /// Turn all sound on or off, in every scene.
     Sound { on: bool },
     /// Set how loud all sound is, in percent.
@@ -288,6 +290,9 @@ pub(super) trait Stage {
     fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
         Err("taking a carrier off the job requires the live valley".into())
     }
+    fn put_person(&mut self, _kind: crate::Kind, _at: [f64; 2]) -> Result<(), String> {
+        Err("putting people on the ground requires the live valley".into())
+    }
     fn set_need(
         &mut self,
         _site: String,
@@ -424,6 +429,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Reorder { request, units } => stage.reorder(request, units)?,
         Control::Send { carrier, to } => stage.send(carrier, to)?,
         Control::AimSend { carrier, to } => stage.aim_send(carrier, to)?,
+        Control::PutPerson { kind, at } => stage.put_person(kind, at)?,
         // The viewer owns the sound, whatever scene it shows.
         Control::Sound { .. } | Control::Volume { .. } => {
             return Err("sound is set on the viewer".into());

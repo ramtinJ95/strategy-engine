@@ -124,7 +124,7 @@ impl Checkpoint {
                 .agents
                 .iter()
                 .map(|a| Walker {
-                    lane: a.lane,
+                    lane: a.lane.expect("a crew"),
                     release: a.release,
                     state: a.state,
                     position: a.position,
@@ -247,9 +247,9 @@ impl Checkpoint {
             {
                 let invalid = || format!("invalid checkpoint at resident {id}");
                 if leg.shuttle.is_some() {
-                    a.release = lane.agent(a.lane, local).release;
+                    a.release = lane.agent(w.lane, local).release;
                 }
-                if w.lane != a.lane
+                if Some(w.lane) != a.lane
                     || (w.state == State::Idle) != (local >= usize::from(lane.active))
                     || w.release != a.release
                     || w.elapsed > lane.leg.forecast.tick

@@ -629,7 +629,7 @@ impl Traffic {
         let custody = self.custody.as_mut().expect("supply trial");
         let released = custody.reservation(resident)?;
         let agent = &mut self.agents[resident];
-        let crew = agent.lane;
+        let crew = agent.lane.expect("whoever has a ticket is on a crew");
         let lane = &mut self.lanes[crew];
         let source = board.requests[released.request].source;
 

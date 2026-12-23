@@ -878,6 +878,29 @@ impl Motion {
         Self::start_on(read, route, speed, width, height, source).map(Self::into_forecast)
     }
 
+    /// The walk of someone who came from nowhere and stands: over, and just
+    /// long enough to have a heading.
+    pub(crate) fn standing(at: DVec3, speed: f64, size: DVec3) -> Self {
+        let points = vec![at - DVec3::Z * 0.01, at];
+        let distance = points[0].distance(at);
+        Self {
+            tick: (distance * f64::from(TICK_HZ) / speed).ceil() as u64,
+            speed,
+            size,
+            between: None,
+            ribbons: vec![Ribbon::Graded; points.len()],
+            points,
+            position: at,
+            level: None,
+            levels: Levels::default(),
+            distance,
+            status: MotionStatus::Arrived,
+            next: 2,
+            leg_start: 0.,
+            stop: None,
+        }
+    }
+
     pub(crate) fn into_forecast(self) -> Self {
         let mut trip = self;
         if trip.moving() {
@@ -905,6 +928,7 @@ impl Motion {
 
     pub(crate) fn pose(&self, world: &World) -> crate::render::Walker {
         crate::render::Walker::pose(
+            Default::default(),
             0,
             self.position,
             self.size,

@@ -118,8 +118,10 @@ impl Work {
         let batch = |agents: &mut [Agent]| {
             let mut work = Self::default();
             for a in agents {
-                let Some(task) = &mut a.task else { continue };
-                task.update(&lanes[a.lane], tick, a.arrived_at, a.position.is_some());
+                let Some((task, lane)) = a.task.as_mut().zip(a.lane) else {
+                    continue;
+                };
+                task.update(&lanes[lane], tick, a.arrived_at, a.position.is_some());
                 work.assigned += 1;
                 work.preparing += usize::from(task.phase == Phase::Preparing);
                 work.working += usize::from(task.phase == Phase::Working);
@@ -166,8 +168,9 @@ pub struct Resident<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub yield_walker: Option<usize>,
     pub carrying: bool,
-    pub from: &'a str,
-    pub to: &'a str,
+    /// Null for someone on no crew, who is out on the ground for good.
+    pub from: Option<&'a str>,
+    pub to: Option<&'a str>,
     pub agent: &'a Agent,
     pub order: Option<&'a Order>,
 }

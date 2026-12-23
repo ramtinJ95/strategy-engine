@@ -5,6 +5,7 @@ use crate::{
     Part, Snapshot, World,
     geometry::{Cast, Paint, RoomWall, Shape, finish, ground},
     kit::parts::Light,
+    kit::villagers::Kind,
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -445,6 +446,7 @@ fn pack_foot(forward: f64, lateral: f64, y: f64) -> u32 {
 
 impl Walker {
     pub(crate) fn pose(
+        kind: Kind,
         id: usize,
         position: DVec3,
         size: DVec3,
@@ -456,7 +458,7 @@ impl Walker {
             center: position.as_vec3().to_array(),
             size: [size.x, size.y].map(|v| (v * 10_000.).round() as u16),
             forward: [heading.x, heading.z].map(|v| (v * 32767.).round() as i16),
-            outfit: crate::kit::villagers::VILLAGERS.roll_outfit(id),
+            outfit: kind.roll_outfit(id),
             // At a turn an anchor can already be on the next segment.
             // A loaded walk also has wider foot spacing, not a wider body.
             feet: [pose.left, pose.right].map(|foot| {
@@ -2284,7 +2286,14 @@ mod tests {
                 planted: true,
             },
         };
-        let walker = Walker::pose(0, center, DVec3::new(0.6, 2., 0.6), forward, pose);
+        let walker = Walker::pose(
+            Kind::default(),
+            0,
+            center,
+            DVec3::new(0.6, 2., 0.6),
+            forward,
+            pose,
+        );
         // 32767 / sqrt(2) = 23169.768 before rounding to signed normalised i16.
         assert_eq!(walker.forward, [23170, -23170]);
 

@@ -40,7 +40,7 @@ fn the_same_four_carriers_deliver_twelve_and_never_haul_on_the_way_home() {
             carrying += u32::from(r.carrying);
             if r.returning {
                 assert!(!r.carrying);
-                assert_eq!((r.from, r.to), ("mill", "bakery"));
+                assert_eq!((r.from, r.to), (Some("mill"), Some("bakery")));
                 assert_eq!(task.phase, Phase::Returning);
                 assert_eq!(units, 12 * u64::from(r.trip));
             }

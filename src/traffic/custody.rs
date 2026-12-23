@@ -115,6 +115,14 @@ impl Snapshot {
 }
 
 impl Custody {
+    /// There are this many people now. Whoever comes or goes has no load.
+    pub(super) fn resize(&mut self, residents: usize) {
+        let mut active = std::mem::take(&mut self.active).into_vec();
+        debug_assert!(active.iter().skip(residents).all(Option::is_none));
+        active.resize(residents, None);
+        self.active = active.into_boxed_slice();
+    }
+
     pub(super) fn tickets(&self, range: std::ops::Range<usize>) -> Vec<Ticket> {
         self.active[range]
             .iter()

@@ -823,7 +823,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
                 let mut bread = t
                     .agents
                     .iter()
-                    .filter(|a| a.lane == 2)
+                    .filter(|a| a.lane == Some(2))
                     .filter_map(|a| a.position);
                 let a = key(s.side, bread.next().unwrap());
                 let b = key(s.side, bread.next().unwrap());
@@ -876,7 +876,7 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
         let bread: Vec<_> = t
             .agents
             .iter()
-            .filter(|a| a.lane == 2)
+            .filter(|a| a.lane == Some(2))
             .map(|a| a.position.map(|p| key(s.side, p)))
             .collect();
         if away && line.contains("observe") {
@@ -964,7 +964,15 @@ fn streamed_bridge_carries_flour_and_reports_a_stranded_load() {
                     (4, "bread")
                 };
                 let carrier = &t.agents[agent];
-                assert_eq!(t.supply.as_ref().unwrap().bins(carrier.lane).1.good, good);
+                assert_eq!(
+                    t.supply
+                        .as_ref()
+                        .unwrap()
+                        .bins(carrier.lane.unwrap())
+                        .1
+                        .good,
+                    good
+                );
                 let p = carrier.position.unwrap();
                 let water = world.water(p.xz());
                 assert!(water.discharge_lps > 0. && p.y > water.surface_elevation.unwrap());
