@@ -53,11 +53,14 @@ pub(super) struct Turn {
 // Places by number: the stations of the roads, the two ends, then the cells.
 type Id = u32;
 
+/// Something of each cell in a region, once the search came there.
+type Page<T> = Option<Box<[T]>>;
+
 /// The cost to a place and where it was come to from, by region.
 struct Known {
     side: i32,
     roads: Vec<(f64, Id)>,
-    cells: Vec<Option<Box<[(f64, Id)]>>>,
+    cells: Vec<Page<(f64, Id)>>,
 }
 
 const UNKNOWN: (f64, Id) = (f64::INFINITY, Id::MAX);
@@ -149,7 +152,7 @@ impl Closed {
 /// The stations and cells that one search reached.
 struct Part {
     roads: HashSet<[u64; 2]>,
-    cells: Vec<Option<Box<[bool]>>>,
+    cells: Vec<Page<bool>>,
     side: i32,
 }
 
@@ -237,12 +240,13 @@ impl<'a> Map<'a> {
         let body = Body { size, lift };
         if !(self.sim.tracts.as_ref()).is_some_and(|t| t.serve(body, self.revision)) {
             // What this search still needs is worked out anew.
-            self.survey = None;
+            self.survey.clear();
             self.sim.tracts = Some(Tracts::new(body, self.revision));
         }
-        let mut survey = match self.survey.take() {
-            Some((of, survey)) if of == gait.slope => survey,
-            _ => {
+        let known = self.survey.iter().position(|s| s.0 == gait.slope);
+        let mut survey = match known {
+            Some(i) => self.survey.swap_remove(i).1,
+            None => {
                 let yards = self.yards_near(|_| true);
                 let yard = (self.clear().kept(), self.nav.props.clone());
                 let (side, decks) = (self.sim.side, self.decks());
@@ -251,7 +255,7 @@ impl<'a> Map<'a> {
         };
         survey.pass(&[]);
         let answer = ask(&mut survey, &mut *self.sim);
-        self.survey = Some((gait.slope, survey));
+        self.survey.push((gait.slope, survey));
         answer
     }
 

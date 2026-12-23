@@ -88,9 +88,11 @@ const ANSWERS: &[(&str, &[(&str, &str)])] = &[
     ("Way", Way::FIELDS),
 ];
 
-/// Someone who lives or works here.
+/// Someone who lives or works here, or is out on the ground.
 struct Person {
     id: String,
+    /// What they are, by its name in the kit.
+    kind: String,
     home: Option<String>,
     work: Option<String>,
     /// The good they make there, unless they carry.
@@ -144,6 +146,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             let people = valley.people.iter().map(|(id, p)| {
                 let person = Person {
                     id: id.to_string(),
+                    kind: p.kind.to_string(),
                     home: p.home.clone(),
                     work: p.work.as_ref().map(|job| job.site.clone()),
                     makes: p.work.as_ref().and_then(|job| job.makes.clone()),
@@ -436,6 +439,7 @@ facts!(Tick {
 });
 facts!(Person {
     id: String,
+    kind: String,
     home: Option<String>,
     work: Option<String>,
     makes: Option<String>,

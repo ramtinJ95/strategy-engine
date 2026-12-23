@@ -925,6 +925,37 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-open-ground.jsonl > targ
 jq -c '.roads.send_preview.way | select(.) | {to, refusal}' target/open-ground.jsonl
 ```
 
+### Put somebody of another kind on the ground
+
+A kind of actor is an entry of `kinds` in `assets/villagers.json`: a body, its
+colours, a gait (the steepest slope and the price of open ground) and what it
+`can` do. `carry` is asked before someone joins a crew, `work` before they make
+something at a building, `home` before they get a house and `see` before anyone
+asks what they see. Nothing asks `strike` yet. The first entry is the villager.
+
+Under **Scenario**, **Put on the ground** and a click put one there. Before the
+click a ring shows where they would stand, or a cross and why not; Escape or
+closing the panel puts the tool down. People stand 2.5 m apart, so that another
+one can always pass between them. They are picked, followed and sent like a
+carrier off the job, with or without a delivery, and stay out when one ends or
+another starts. **Remove** on their card takes them away. An order to do what
+their kind cannot is refused, and changes nothing. Undo covers the layout, not
+them.
+
+```json
+{"op":"control","control":"put_person","kind":"stranger","at":[110,30]}
+{"op":"control","control":"send","carrier":"stranger#1","to":{"ground":[112,14]}}
+{"op":"control","control":"remove_person","carrier":"stranger#1"}
+```
+
+`aim_put` takes the fields of `put_person` and only previews: once settled,
+`roads.put_preview.landing` holds the `spot` or the `refusal`.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-actor-kinds.jsonl > target/actor-kinds.jsonl
+jq -c '.traffic.agents[]? | select(.kind) | [.person, .walk.phase, .walk.position]' target/actor-kinds.jsonl | uniq
+```
+
 ### Find who lives and works in the streamed valley
 
 Everyone has an id for good, such as `plot4.2`: the second person registered
@@ -1654,18 +1685,25 @@ return {
   states `every`, at least 60 ticks, and hears of each tick that divides by it,
   with the minute of the day. Ticks are the delivery's own and start at 0 with
   each; without a delivery nothing is heard.
-- **Questions:** `stock`; `people`, everyone by id with home, work and what
-  they make there; `person`,
+- **Questions:** `stock`; `people`, everyone by id with kind, home, work and
+  what they make there, also those only out on the ground; `person`,
   where someone is and what they are doing; `way`, how many metres someone (or
   anyone from the door of a building) would walk to a building or a point, or
-  why they cannot, by the search that draws the player's preview.
+  why they cannot, by the search that draws the player's preview. The first
+  answer without a way is dear: it goes through all the land they can reach.
+  That is kept until the layout changes, so the next ones cost next to nothing.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
   tick. `duty` takes someone off the job or puts them back, and `send` sends
   whoever is off it. While a rule thinks, the clock stands and the view goes
   on; from half a second the clock says so. What the player orders meanwhile
-  comes after the rule's orders, so it wins. The custody list (**F4**, then **F7**) and `custody_trace` name the script and the
-  event behind each; the player's have no `by`.
+  comes after the rule's orders, so it wins. A notice says whom a script took
+  off, sent or put back, and their card says who told them. The custody list
+  (**F4**, then **F7**) and `custody_trace` name the script and the event
+  behind each order; the player's have no `by`.
+- **When a script stops,** nobody it took off goes back by themselves. A notice
+  names each with a button to their card, until they are back at work or the
+  player sends them on.
 
 ```sh
 STRATEGY_DRIVE_HZ=4 target/release/strategy-engine --drive < tests/traces/live-rules.jsonl > target/live-rules.jsonl

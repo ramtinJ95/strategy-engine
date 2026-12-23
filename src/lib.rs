@@ -50,6 +50,7 @@ pub use generate::{
 };
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
+pub use kit::villagers::Kind;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
 pub use network::RoutePoint;
@@ -1729,7 +1730,9 @@ impl Session {
         let seconds = self.trial.as_ref().map_or(0., Trial::seconds);
         frame.seconds = (seconds % render::MOTION_PERIOD) as f32;
         match &self.trial {
-            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), render::Load::EMPTY),
+            Some(Trial::Solo(m)) => {
+                frame.push(m.pose(&self.world), Default::default(), render::Load::EMPTY)
+            }
             Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),
             None => {}
         }

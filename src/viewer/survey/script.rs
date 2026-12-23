@@ -300,7 +300,7 @@ impl Survey {
         let Some(t) = self.live.cache.delivery() else {
             return Vec::new();
         };
-        let off = t.agents.iter().filter(|a| a.off);
+        let off = (t.agents.iter()).filter(|a| a.off && a.lane.is_some());
         off.filter_map(|a| {
             let id = a.person.as_ref()?;
             let mut orders = self.live.cache.orders().rev();

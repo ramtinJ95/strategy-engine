@@ -3,7 +3,7 @@
 //! that, and takes too long for a frame.
 use super::{Given, Map, Navigation, Prepared, Stage, carrier_order};
 use crate::{
-    At, PersonId, Trial,
+    At, Kind, PersonId, Trial,
     motion::End,
     people::People,
     regions::{Action, Cache},
@@ -97,7 +97,8 @@ impl<'a> Valley<'a> {
                 Some(seat) => t.doing(seat)?,
                 None => Doing::Home,
             },
-            off: agent.is_some_and(|a| a.off),
+            // Whoever is on no crew has no job to be off.
+            off: agent.is_some_and(|a| a.off && a.lane.is_some()),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),
                 _ => None,
@@ -107,23 +108,28 @@ impl<'a> Valley<'a> {
 
     /// How far someone would walk to a place, from where they are now or from
     /// the door of a building, by the search that shows the player the way
-    /// before a click. Or why they would not get there.
+    /// before a click. Or why they would not get there. From a building it is
+    /// the way of the kind that lives in them.
     pub fn way(&self, from: &str, to: &Place) -> Result<Result<f64, String>, String> {
-        let (start, others) = match from.parse::<PersonId>() {
+        let (kind, start, others) = match from.parse::<PersonId>() {
             Ok(id) => {
                 let person =
                     (self.people.get(&id)).ok_or_else(|| format!("nobody here is {id}"))?;
                 match self.traffic.seat(&id) {
-                    Some(seat) => (self.leaves(seat)?, self.traffic.claims(seat)),
+                    Some(seat) => (person.kind, self.leaves(seat)?, self.traffic.claims(seat)),
                     None => {
                         let work = person.work.as_ref().map(|job| &job.site);
-                        let site = person.home.as_ref().or(work);
-                        let site = site.expect("someone who is here").clone();
-                        (End::Door(site), self.everyone())
+                        let start = match (person.home.as_ref().or(work), &person.out) {
+                            (Some(site), _) => End::Door(site.clone()),
+                            (None, out) => out.as_ref().expect("someone who is here").at.clone(),
+                        };
+                        (person.kind, start, self.everyone())
                     }
                 }
             }
-            Err(_) if self.nav.stands(from) => (End::Door(from.into()), self.everyone()),
+            Err(_) if self.nav.stands(from) => {
+                (Kind::default(), End::Door(from.into()), self.everyone())
+            }
             Err(_) => return Err(format!("{from} is neither a person nor a building here")),
         };
         let Some(land) = &self.land else {
@@ -134,11 +140,11 @@ impl<'a> Valley<'a> {
         // was looked at.
         let owners = map.owners.clone();
         map.cost = Default::default();
-        let far = (map.stop(to, &others)).and_then(|goal| {
+        let far = (map.stop(kind, to, &others)).and_then(|goal| {
             if goal == start {
                 return Ok(0.);
             }
-            Ok(map.way(&start, &goal, &others)?.metres())
+            Ok(map.way(kind, &start, &goal, &others)?.metres())
         });
         map.owners = owners;
         Ok(far)
@@ -160,7 +166,7 @@ impl<'a> Valley<'a> {
         };
         // On the road with the crew, or still on the path of a door.
         let r = t.resident(seat)?;
-        let door = [r.from, r.to].into_iter().find(|id| {
+        let door = [r.from, r.to].into_iter().flatten().find(|id| {
             let path = (self.nav.paths.get(*id)).and_then(|door| door.road.as_ref());
             path.is_some_and(|path| {
                 routes::closest(at, path).distance(at) < 1e-3

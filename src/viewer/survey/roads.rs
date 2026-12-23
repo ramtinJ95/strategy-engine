@@ -368,7 +368,7 @@ impl Survey {
             offer_undo = false;
             note.clone()
         } else if roads.undone.is_some() {
-            "Last change undone".into()
+            format!("Undone · {}", roads.undone_edit.unwrap_or("Last change"))
         } else if let Some(fit) = &roads.last_refit {
             format!(
                 "{} changed · Door {}{}",
@@ -865,6 +865,27 @@ impl Survey {
                     let bounds = Rect::from_center_size(center, egui::Vec2::splat(24.));
                     // In place of the card of what is under the pointer.
                     hint = Some((bounds, self.send_text(aim), color));
+                }
+            }
+            if let Some(aim) = &roads.put_preview {
+                let refused = aim.landing.refusal.is_some();
+                let color = match (refused, aim.found) {
+                    (true, _) => super::preview::BLOCKED,
+                    (_, false) => GOLD,
+                    _ => super::preview::CLEAR,
+                };
+                let spot = aim.landing.spot.unwrap_or(aim.landing.at);
+                let there = self.live.cache.ground_line(&[spot.into()], 0.).pop();
+                if let Some(center) = there.and_then(&at) {
+                    if refused {
+                        super::preview::cross(p, center);
+                    } else {
+                        p.circle_stroke(center, 9., egui::Stroke::new(6., INK));
+                        p.circle_stroke(center, 9., egui::Stroke::new(3., color));
+                    }
+                    let bounds = Rect::from_center_size(center, egui::Vec2::splat(24.));
+                    let text = format!("{}\n{} cancel", self.put_text(aim), CANCEL.name());
+                    hint = Some((bounds, text, color));
                 }
             }
             if let Some(preview) = &roads.preview {

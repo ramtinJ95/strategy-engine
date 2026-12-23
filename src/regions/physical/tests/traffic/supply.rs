@@ -1898,7 +1898,7 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
 }
 
 /// What a rule was told once of a shut gate it is told again, and no longer
-/// once the gate is open.
+/// once the gate is open. The same goes for whoever is only out on the ground.
 #[cfg(feature = "luau-dispatch")]
 #[test]
 fn a_script_finds_a_way_again_once_a_gate_opens() {
@@ -1910,11 +1910,17 @@ fn a_script_finds_a_way_again_once_a_gate_opens() {
     s.execute(action(json!({"op":"wall","id":"wall1","kit":"palisade",
         "points":points,"openings":[[107,-70]]})))
         .unwrap();
+    s.execute(action(
+        json!({"op":"put_person","kind":"stranger","at":[125,30]}),
+    ))
+    .unwrap();
     s.cache.apply_rule(crate::dispatch::Draft::fixture(
         "return { version = 1, every = 60, tick = function(event, ask, order)
             local asked, lost = 0, 0
             for _, one in ask.people() do
-                if asked < 5 then
+                local out = one.kind == 'stranger'
+                if out and ask.person(one.id).off then return end
+                if out or asked < 4 then
                     asked += 1
                     if ask.way(one.id, 98, -68).refusal then lost += 1 end
                 end
@@ -1929,8 +1935,10 @@ fn a_script_finds_a_way_again_once_a_gate_opens() {
         s.execute(Action::Step { ticks: 120 }).unwrap();
         let orders = s.cache.orders().rev().filter(|o| o.by.is_some()).take(2);
         for told in orders {
-            let units = lost + 1;
-            assert_eq!(told.order, &Action::Reorder { request: 0, units });
+            let Action::Reorder { units, .. } = told.order else {
+                panic!("{:?}", told.order);
+            };
+            assert_eq!(*units, lost + 1, "{lost} of them have no way");
         }
     }
 }
@@ -2083,7 +2091,7 @@ fn a_carrier_taken_off_anywhere_on_the_way_never_stops_the_delivery() {
                 if near(&t) {
                     return Some(format!("{id} at {tick}: two in one place at {}", t.tick));
                 }
-                if t.carts(t.agents[id].lane) > 1 {
+                if t.carts(t.agents[id].lane.unwrap()) > 1 {
                     return Some(format!("{id} at {tick}: two carts at {}", t.tick));
                 }
             }
@@ -2945,6 +2953,92 @@ fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
     run(&mut s, json!({"op":"undo_layout"}));
     run(&mut s, json!({"op":"undo_layout"}));
     assert_eq!(s.cache.people, first);
+}
+
+#[test]
+fn someone_of_a_kind_that_carries_nothing_stays_out_whatever_is_delivered() {
+    use crate::traffic::walk::Place;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let id: crate::PersonId = "stranger#1".parse().unwrap();
+    let at = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        t.agents[t.seat(&id).unwrap()].at().unwrap()
+    };
+    let settled = s.cache.people.clone();
+    run(&mut s, json!({"op":"save_slot","slot":"before"}));
+    // Nobody delivers anything, and they walk all the same.
+    let put = json!({"op":"put_person","kind":"stranger","at":[110,30]});
+    run(&mut s, put);
+    let far = [112., 14.];
+    let (resident, to) = (id.clone(), Place::Ground(far));
+    s.execute(Action::Send { resident, to }).unwrap();
+    run(&mut s, json!({"op":"step","ticks":300}));
+    let first = at(&mut s);
+    assert!((first.z - 30.).abs() > 3., "{first}");
+    // A delivery finds them there, and leaves them there. They walk on.
+    bread_without(&mut s, []);
+    let crews = s.cache.traffic().unwrap().agents.len() - 1;
+    let second = at(&mut s);
+    assert!(second.z <= first.z + 0.1, "{first} {second}");
+    let before = told(&mut s);
+    for on in [true, false] {
+        let duty = json!({"op":"duty","resident":id,"on":on});
+        assert!(s.execute(action(duty)).is_err());
+    }
+    assert_eq!(told(&mut s), before);
+    run(&mut s, json!({"op":"clear_motion"}));
+    assert_eq!(s.cache.traffic().unwrap().agents.len(), 1);
+    assert!(at(&mut s).distance(second) < 0.1);
+    run(&mut s, json!({"op":"save_slot","slot":"out"}));
+    let saved = (at(&mut s), s.cache.people.clone());
+    let arrive = |s: &mut Stream| {
+        step_until(s, |t| stands(t, 0));
+        at(s)
+    };
+    let end = arrive(&mut s);
+    assert!((end.x - far[0]).hypot(end.z - far[1]) < 0.5, "{end}");
+    run(&mut s, json!({"op":"load_slot","slot":"out"}));
+    assert_eq!((at(&mut s), s.cache.people.clone()), saved);
+    assert_eq!(arrive(&mut s), end);
+    // Whoever lives here stays, and the last one out takes the trial along.
+    let settler = settled.iter().next().unwrap().0.clone();
+    let remove = |id: &crate::PersonId| json!({"op":"remove_person","resident":id});
+    assert!(s.execute(action(remove(&settler))).is_err());
+    run(&mut s, remove(&id));
+    assert!(s.cache.people.get(&id).is_none() && s.cache.traffic().is_err());
+    // A save from before they came knows nothing of them.
+    run(&mut s, json!({"op":"load_slot","slot":"before"}));
+    assert_eq!(s.cache.people, settled);
+    assert!(crews > 0);
+}
+
+#[test]
+fn whoever_stands_in_a_crowd_can_leave_it_and_a_blocked_way_names_who_blocks_it() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    // In the open, and with the palisade at their back.
+    for (at, count) in [([110., 30.], 16), ([117., -3.], 9)] {
+        let mut crowd = Vec::new();
+        for _ in 0..count {
+            let kind = "stranger".parse().unwrap();
+            match s.execute(Action::PutPerson { kind, at }).unwrap() {
+                Reply::PersonPut { resident, .. } => crowd.push(resident),
+                _ => panic!("another reply"),
+            }
+        }
+        for resident in crowd {
+            let to = crate::traffic::walk::Place::Ground([112., 14.]);
+            let who = resident.to_string();
+            match s.execute(Action::PreviewSend { resident, to }).unwrap() {
+                Reply::SendPreview(way) => assert_eq!(way.refusal, None, "{who}"),
+                _ => panic!("another reply"),
+            }
+        }
+    }
 }
 
 #[test]
