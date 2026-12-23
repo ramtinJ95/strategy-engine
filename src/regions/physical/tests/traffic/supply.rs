@@ -980,11 +980,13 @@ fn custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads() {
         assert_eq!(s.cache.worker.stats.reads, before);
         assert_eq!(s.cache.worker.requests, 0);
 
-        // Only the streamed session has a log to list the order from.
+        // Only the streamed session has a log to list the order from, and
+        // people to do the work.
         let trace = json!({"op":"custody_trace","limit":3});
         let want = r.execute(serde_json::from_value(trace.clone()).unwrap());
         let got = s.execute(action(trace)).unwrap();
-        let mut got = serde_json::to_value(got).unwrap();
+        let got = anonymous(serde_json::to_string(&got).unwrap());
+        let mut got: Value = serde_json::from_str(&got).unwrap();
         let orders = got.as_object_mut().unwrap().remove("orders").unwrap();
         assert_eq!(orders.as_array().unwrap().len(), 1);
         assert_eq!(got, serde_json::to_value(want.unwrap()).unwrap());
