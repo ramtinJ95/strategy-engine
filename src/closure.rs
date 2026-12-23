@@ -169,6 +169,9 @@ impl RoadClosure {
         if gate.gate_closed() == closed {
             return Err(format!("gate {id} is already in that position"));
         }
+        if closed && !gate.can_close() {
+            return Err(format!("the leaves of gate {id} are off their hinges"));
+        }
         Ok(Self::new(id, closed))
     }
 

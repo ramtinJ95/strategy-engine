@@ -1877,6 +1877,142 @@ fn a_gate_on_the_streamed_cart_ramp_turns_a_delivery_up_the_stairs() {
 }
 
 #[test]
+fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
+    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: serde_json::Value| {
+        let reply = s.execute(serde_json::from_value(line).unwrap())?;
+        Ok::<_, String>(serde_json::to_value(&reply).unwrap())
+    };
+    let gate = |action| json!({"op":"gate_closure","id":"wall1-gate1","action":action});
+    let wreck = |id, part| json!({"op":"break","id":id,"part":part});
+    let road = json!({"op":"road","id":"breach","points":[[136,-4],[139.5,-4],[139.5,2],[136,2]]});
+    for id in ["plot8", "plot9"] {
+        run(&mut s, json!({"op":"vacate_site","id":id})).unwrap();
+    }
+    let wall = json!({"op":"wall","id":"wall1","points":[[128,-1],[132,-1],[144,-1]],
+        "openings":[[136,-1]]});
+    run(&mut s, wall).unwrap();
+    let supply = json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":1}],
+        "stock":[{"site":"plot1","good":"grain","units":1}],
+        "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]}});
+    run(&mut s, supply).unwrap();
+    // While the wall stands its gate is the only way.
+    run(&mut s, road.clone()).unwrap_err();
+    let shut = run(&mut s, gate("close")).unwrap();
+    assert_ne!(shut["stranded"], json!([]));
+    // Only what rested on the broken part comes down, as the preview says.
+    let edit = wreck("wall1-b1", "wall");
+    let seen = run(&mut s, json!({"op":"preview_wall","edit":edit})).unwrap();
+    assert_eq!(seen["refusal"], json!(null));
+    let broken = run(&mut s, edit.clone()).unwrap();
+    assert_eq!(broken["dropped"].as_array().unwrap().len(), 2);
+    assert_eq!(seen["dropped"], broken["dropped"]);
+    run(&mut s, edit).unwrap_err();
+    run(&mut s, road.clone()).unwrap();
+    let undo = |s: &mut Stream| run(s, json!({"op":"undo_layout"}));
+    // Shut the gate on the road ahead of the grain.
+    let (mut closed, mut through, mut delivered) = (false, false, false);
+    for _ in 0..600 {
+        let t = run(&mut s, json!({"op":"step","ticks":15})).unwrap();
+        let census = run(&mut s, json!({"op":"census"})).unwrap();
+        delivered = census["supply"]["delivered"] == 1;
+        if delivered {
+            break;
+        }
+        let at = &t["agents"][0]["position"];
+        let Ok([x, _, z]) = serde_json::from_value::<[f64; 3]>(at.clone()) else {
+            continue;
+        };
+        if !closed && census["supply"]["carried"] == 1 && z < 12. {
+            let report = run(&mut s, gate("close")).unwrap();
+            assert_eq!(report["rerouted"][0]["ids"], json!([0]));
+            closed = true;
+        }
+        // On its way through, the wall cannot come back in front of it.
+        if closed && !through && (x - 139.5).abs() < 0.5 && z < 1.5 {
+            undo(&mut s).unwrap();
+            undo(&mut s).unwrap();
+            undo(&mut s).unwrap_err();
+            through = true;
+        }
+    }
+    assert!(closed && through && delivered);
+    undo(&mut s).unwrap();
+    run(&mut s, road.clone()).unwrap_err();
+    run(&mut s, wreck("wall1-b1", "wall")).unwrap();
+    run(&mut s, road).unwrap();
+    run(&mut s, gate("close")).unwrap();
+    // A gate that loses a leaf stands open for good, until that is undone.
+    run(&mut s, wreck("wall1-gate1", "leaf_a")).unwrap();
+    run(&mut s, gate("close")).unwrap_err();
+    undo(&mut s).unwrap();
+    run(&mut s, gate("close")).unwrap_err();
+    run(&mut s, gate("open")).unwrap();
+}
+
+#[test]
+fn a_road_that_a_wreck_buries_carries_nobody_until_that_is_undone() {
+    use crate::network::Routing;
+    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: serde_json::Value| {
+        let reply = s.execute(serde_json::from_value(line).unwrap()).unwrap();
+        serde_json::to_value(&reply).unwrap()
+    };
+    let open = |s: &Stream| s.navigation().unwrap().route("plot1", "plot2").is_ok();
+    for id in ["plot8", "plot9", "plot10", "plot11", "plot12"] {
+        run(&mut s, json!({"op":"vacate_site","id":id}));
+    }
+    run(
+        &mut s,
+        json!({"op":"wall","id":"wall1","kit":"palisade",
+            "points":[[124,-1],[130,-1],[146,-1]],"openings":[[136,-1]]}),
+    );
+    // Between its posts the tower lets a road through, under its deck.
+    run(&mut s, json!({"op":"break","id":"wall1","part":"stakes"}));
+    let road = json!([[136, -5], [130, -5], [130, 3], [136, 3]]);
+    run(&mut s, json!({"op":"road","id":"under","points":road}));
+    run(
+        &mut s,
+        json!({"op":"gate_closure","id":"wall1-gate1","action":"close"}),
+    );
+    assert!(open(&s));
+    run(&mut s, json!({"op":"break","id":"wall1","part":"frame"}));
+    assert!(!open(&s));
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert!(open(&s));
+    // With a free road round the end the frame may fall, but not on the
+    // way of a carrier who has turned off towards it.
+    let round = json!([[136, -5], [121.5, -5], [121.5, 3], [136, 3]]);
+    run(&mut s, json!({"op":"road","id":"round","points":round}));
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":1}],
+            "stock":[{"site":"plot1","good":"grain","units":1}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]}}),
+    );
+    let fell = || serde_json::from_value(json!({"op":"break","id":"wall1","part":"frame"}));
+    let (mut held, mut fallen) = (false, false);
+    for _ in 0..600 {
+        let t = run(&mut s, json!({"op":"step","ticks":15}));
+        let at = &t["agents"][0]["position"];
+        let Ok([x, _, z]) = serde_json::from_value::<[f64; 3]>(at.clone()) else {
+            continue;
+        };
+        if (x - 130.).abs() < 0.1 && (1.5..2.8).contains(&z) {
+            s.execute(fell().unwrap()).unwrap_err();
+            held = true;
+        } else if held && z < -4.8 {
+            s.execute(fell().unwrap()).unwrap();
+            fallen = true;
+            break;
+        }
+    }
+    assert!(held && fallen);
+}
+
+#[test]
 fn a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go() {
     let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();

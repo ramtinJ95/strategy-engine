@@ -30,7 +30,9 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     same(&mut s, &mut r, gate("watch-gate2", "close")).unwrap();
     same(&mut s, &mut r, gate("watch-gate1", "close")).unwrap();
     let nav = s.navigation().unwrap();
-    assert!(nav.gates["watch-gate2"].gate_closed() && !nav.gates["watch-gate1"].gate_closed());
+    assert!(
+        nav.passages["watch-gate2"].gate_closed() && !nav.passages["watch-gate1"].gate_closed()
+    );
     step(&mut s, &mut r, 1400);
     same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
     assert_eq!(
@@ -48,7 +50,7 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     assert!(
         s.navigation()
             .unwrap()
-            .gates
+            .passages
             .values()
             .all(|gate| gate.gate_closed())
     );
@@ -1355,6 +1357,84 @@ fn a_loaded_save_is_the_saved_moment_and_plays_on_to_the_same_end() {
     fresh.cache.saves = Some(slots.0.join("saves"));
     back(&mut fresh);
     assert_eq!(std::fs::read(&pkg.0).unwrap(), package);
+}
+
+#[test]
+fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, cmds: Vec<Value>| {
+        for cmd in cmds {
+            s.execute(action(cmd)).unwrap();
+        }
+    };
+    let wreck = |id, part| json!({"op":"break","id":id,"part":part});
+    let road = |id, points| json!({"op":"road","id":id,"points":points});
+    let step = |ticks: u32| json!({"op":"step","ticks":ticks});
+    for id in ["plot8", "plot9", "plot10", "plot11", "plot12"] {
+        run(&mut s, vec![json!({"op":"vacate_site","id":id})]);
+    }
+    run(
+        &mut s,
+        vec![
+            json!({"op":"wall","id":"wall1","kit":"palisade",
+                "points":[[124,-1],[130,-1],[146,-1]],"openings":[[136,-1]]}),
+            wreck("wall1", "stakes"),
+            road("under", json!([[136, -5], [130, -5], [130, 3], [136, 3]])),
+            road(
+                "round",
+                json!([[136, -5], [121.5, -5], [121.5, 3], [136, 3]]),
+            ),
+            json!({"op":"gate_closure","id":"wall1-gate1","action":"close"}),
+            json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":2}],
+                "stock":[{"site":"plot1","good":"grain","units":2}],
+                "requests":[{"from":"plot1","to":"plot2","good":"grain","units":2}]}}),
+            // The delivery loses its short way while it is on the road.
+            step(60),
+            wreck("wall1", "frame"),
+            step(60),
+        ],
+    );
+    // Every broken piece as it lies, and the way past it.
+    let ruins = |s: &mut Stream| {
+        use crate::network::Routing;
+        let nav = s.navigation().unwrap();
+        let lies = |(id, site): (&String, &std::sync::Arc<crate::Site>)| {
+            let model = crate::geometry::Model::build(id, site, 0., 0.);
+            (site.broken.clone(), model.pieces)
+        };
+        let broken = nav
+            .passages
+            .iter()
+            .filter(|(_, site)| !site.broken.is_empty());
+        let pieces: Vec<_> = broken.map(lies).collect();
+        let route = nav.route("plot1", "plot2").unwrap();
+        (pieces, route.iter().map(|p| p.at).collect::<Vec<_>>())
+    };
+    let (saved, lies) = (told(&mut s), ruins(&mut s));
+    assert_eq!(lies.0[0].0, ["frame", "stakes"]);
+    assert!(lies.1.iter().any(|p| p.x == 121.5));
+    run(&mut s, vec![json!({"op":"save_slot","slot":"breach"})]);
+
+    let rest = || {
+        vec![
+            wreck("wall1-gate1", "leaf_a"),
+            json!({"op":"undo_layout"}),
+            wreck("wall1-b1", "stakes"),
+            json!({"op":"remove_barrier","id":"wall1-b1"}),
+            step(3600),
+            step(3600),
+        ]
+    };
+    run(&mut s, rest());
+    let end = told(&mut s);
+    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+    run(&mut s, vec![json!({"op":"load_slot","slot":"breach"})]);
+    assert_eq!((told(&mut s), ruins(&mut s)), (saved, lies));
+    run(&mut s, rest());
+    assert_eq!(told(&mut s), end);
 }
 
 #[test]

@@ -4,6 +4,7 @@ use super::{Model, TIMBER};
 use crate::{
     Part, PlacedSite, Reply, Session, Site, Trial, World,
     fingerprint::{Canonical, Section},
+    support::{Link, standing},
 };
 use arrayvec::ArrayVec;
 use glam::Vec3;
@@ -223,27 +224,28 @@ impl Model {
         model
     }
 
-    // One topological pass. A resting block can catch a fall but is
-    // no longer a parent in the authored graph.
+    // The kits' support rule. A resting block can catch a fall but is no
+    // longer a parent in the authored graph.
     fn loss(&self, id: &str) -> Result<(usize, ArrayVec<usize, MAX_GROUPS>), &'static str> {
-        let mut target = None;
-        let mut lost = 0u32;
-        let mut falling = ArrayVec::new();
-        for (i, slot) in self.slots.iter().enumerate() {
-            if slot.group.id == id {
-                if !slot.state.attached() {
-                    return Err("support group is no longer attached");
-                }
-                target = Some(i);
-            } else if slot.state.attached() {
-                if slot.group.root || slot.parents & !lost != 0 {
-                    continue;
-                }
-                falling.push(i);
-            }
-            lost |= 1 << i;
+        let target = (self.slots.iter())
+            .position(|s| s.group.id == id)
+            .ok_or("unknown support group")?;
+        if !self.slots[target].state.attached() {
+            return Err("support group is no longer attached");
         }
-        Ok((target.ok_or("unknown support group")?, falling))
+        let links: ArrayVec<Link, MAX_GROUPS> = (self.slots.iter())
+            .map(|s| Link {
+                root: s.group.root,
+                on: s.parents,
+                needs: 1,
+            })
+            .collect();
+        let attached = |i: &usize| *i != target && self.slots[*i].state.attached();
+        let slots = 0..self.slots.len();
+        let gone = (slots.clone().filter(|i| !attached(i))).fold(0, |mask, i| mask | 1 << i);
+        let up = standing(&links, gone);
+        let falling = slots.filter(|i| attached(i) && up & (1 << i) == 0);
+        Ok((target, falling.collect()))
     }
 
     // With no rotation the downward swept box only needs one XZ test

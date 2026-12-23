@@ -85,6 +85,8 @@ pub enum Control {
         #[serde(default)]
         line: bool,
     },
+    /// Break one standing part of a site, by the name its kit gives it.
+    Break { id: String, part: String },
     /// Save the live valley under a slot name, over what the slot held:
     /// its layout edits, delivery, stock and clock. The plan is not written.
     Save { slot: String },
@@ -119,6 +121,10 @@ pub(super) enum WallEdit {
     Closure {
         id: String,
         action: crate::ClosureAction,
+    },
+    Break {
+        id: String,
+        part: String,
     },
 }
 
@@ -293,6 +299,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         })?,
         Control::FitGate { wall, at } => stage.wall(WallEdit::Fit { wall, at })?,
         Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
+        Control::Break { id, part } => stage.wall(WallEdit::Break { id, part })?,
         Control::Save { slot } => stage.save(&slot)?,
         Control::Load { slot } => stage.load(&slot)?,
         // The viewer takes it while there is a wait, before any stage.

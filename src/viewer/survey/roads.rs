@@ -486,9 +486,12 @@ impl Survey {
     }
 
     pub(super) fn blocker(&self, reason: &str) -> String {
+        if let Some(why) = reason.strip_prefix("cannot undo: ") {
+            return format!("Not undone · {}", self.blocker(why));
+        }
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
         let reason = named.map_or(reason, |(_, why)| why);
-        if let Some(words) = super::barriers::refusal(reason, |id| self.site_name(id)) {
+        if let Some(words) = super::barriers::refusal(reason, &|id| self.site_name(id)) {
             return words;
         }
         if let Some(id) = reason.strip_prefix("road would cross site ") {
@@ -557,7 +560,11 @@ impl Survey {
             _ if reason.contains("walking footprint meets a deck") => {
                 "Meets the bridge off its ends"
             }
-            _ if reason.contains("to clear the crossing") => "Carrier in the way · Try again soon",
+            _ if reason.contains("to clear the crossing")
+                || reason.ends_with("to clear the gate") =>
+            {
+                "Carrier in the way · Try again soon"
+            }
             _ if reason.contains("cart road exceeds 10% grade") => "Too steep for carts",
             "door steps overlap the road" => "Steps on the road · Move back",
             _ if reason.contains("the race of site") => "Too close to the millrace",
@@ -652,6 +659,9 @@ impl Survey {
                         self.cutaway.as_ref() == Some(id),
                         true,
                     );
+                    if let Some((_, parts)) = self.falling.as_ref().filter(|(of, _)| of == id) {
+                        super::preview::falling(p, rect, camera, model, parts);
+                    }
                 }
                 if let Some(id) = &self.hovered
                     && let Some(model) = self.live.cache.visible_model(id)
@@ -668,14 +678,11 @@ impl Survey {
                         subject = bounds;
                     }
                     let name = self.site_name(id);
+                    let state = (self.live.cache.loaded_site(id)).and_then(super::barriers::state);
                     let status = if self.live.locked.is_some() {
                         "Click for details"
-                    } else if let Some(closed) = roads.gates.get(id) {
-                        if *closed {
-                            "Closed · Click for options"
-                        } else {
-                            "Open · Click for options"
-                        }
+                    } else if let Some(state) = state {
+                        &format!("{state} · Click for options")
                     } else if self.is_barrier(id) {
                         "Click for options"
                     } else if self.can_move(id) {
