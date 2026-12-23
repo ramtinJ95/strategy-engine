@@ -2951,6 +2951,24 @@ fn a_group_under_way_gets_there_when_the_delivery_changes_meanwhile() {
     run(&mut s, json!({"op":"load_slot","slot":"out"}));
     assert_eq!(places(&mut s, &group), after);
     assert_eq!(stops(&mut s, &group), end);
+    // Not saved while they go on from a delivery that a script loaded.
+    let to = crate::traffic::walk::Place::Ground([110., -20.]);
+    let resident = group[0].clone();
+    s.execute(Action::Send { resident, to }).unwrap();
+    bread_without(&mut s, []);
+    let crate::Trial::Traffic(t) = &mut s.cache.prepared.as_mut().unwrap().trial else {
+        panic!("a delivery")
+    };
+    t.supply.as_mut().unwrap().scripted = true;
+    run(&mut s, json!({"op":"clear_motion"}));
+    let save = json!({"op":"save_slot","slot":"out"});
+    assert!(s.execute(action(save.clone())).is_err());
+    // Once everyone is there, the next delivery is saved without it.
+    let end = stops(&mut s, &group);
+    bread_without(&mut s, []);
+    run(&mut s, save);
+    run(&mut s, json!({"op":"load_slot","slot":"out"}));
+    assert_eq!(places(&mut s, &group), end);
 }
 
 #[test]
