@@ -18,6 +18,7 @@ mod space;
 mod stand;
 use stand::Member;
 mod supply;
+pub mod walk;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
 pub(crate) use supply::{Dispatcher, MAX_BINS, Refusal, SupplyMap, Tryout};
 mod work;
@@ -35,10 +36,10 @@ pub use work::{Assignment, Order, Phase, Resident, Work};
 
 pub const MAX_AGENTS: usize = 16_384;
 pub const MAX_FLOWS: usize = 256;
-const SPEED: f64 = 2.;
+pub(crate) const SPEED: f64 = 2.;
 pub(crate) const WIDTH: f64 = 0.6;
 pub(crate) const LOADED_WIDTH: f64 = 0.8;
-const HEIGHT: f64 = 1.8;
+pub(crate) const HEIGHT: f64 = 1.8;
 /// The body every resident is drawn with; load recipes are authored on it.
 pub(crate) const BODY: DVec3 = DVec3::new(WIDTH, HEIGHT, WIDTH);
 // Keep one tick of travel per body in reserve, including at a corner.
@@ -153,6 +154,9 @@ struct Lane {
     delivery: Option<supply::Delivery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     yield_to: Option<usize>,
+    /// Someone walking alone whom they let through first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    yield_walker: Option<usize>,
     held: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     detour: Option<Box<control::Detour>>,
@@ -207,6 +211,7 @@ impl Lane {
             active: flow.count,
             delivery: None,
             yield_to: None,
+            yield_walker: None,
             flow,
             level_names: Vec::new(),
             leg,
@@ -251,6 +256,7 @@ impl Lane {
             tail: None,
             off: false,
             recall: None,
+            walk: None,
         }
     }
 
@@ -289,16 +295,16 @@ impl Lane {
     }
 
     fn start_leg(&mut self, agents: &mut [Agent], tick: u64, keep_roster: bool) {
-        self.yield_to = None;
+        (self.yield_to, self.yield_walker) = (None, None);
         self.started_at = tick;
         self.arrived = 0;
         self.ready_at = 0;
         let mut set_off = 0;
         for (i, a) in agents.iter_mut().enumerate() {
-            // Whoever is off the job stays home and holds nobody up.
+            // Whoever is off the job or away holds nobody up.
             let place = if keep_roster {
                 i
-            } else if a.off {
+            } else if a.away() {
                 usize::from(self.active)
             } else {
                 set_off += 1;
@@ -306,6 +312,7 @@ impl Lane {
             };
             let mut next = self.agent(a.lane, place);
             next.off = a.off;
+            next.walk = a.walk.take();
             if keep_roster {
                 next.state = if a.state == State::Arrived {
                     State::Queued
@@ -542,6 +549,23 @@ impl Leg {
                 hit.site, hit.part
             ));
         }
+        Ok(Self::compiled(forecast))
+    }
+
+    /// A way for someone alone, with nothing to carry.
+    pub(crate) fn walk<'a>(
+        read: impl crate::motion::Reads<'a>,
+        route: Route,
+        source: crate::motion::Between<'_, 'a>,
+    ) -> Result<Arc<Self>, String> {
+        let forecast = Motion::forecast_on(read, route, SPEED, WIDTH, HEIGHT, source)?;
+        if let MotionStatus::Blocked { hit } = &forecast.status {
+            return Err(format!("the way there is blocked by {}", hit.site));
+        }
+        Ok(Self::compiled(forecast))
+    }
+
+    fn compiled(forecast: Motion) -> Arc<Self> {
         let mut offsets = vec![0.];
         let start = forecast.points[0];
         let mut bounds = (start, start);
@@ -558,7 +582,7 @@ impl Leg {
             trails: Vec::new(),
         };
         leg.trails = leg.trails();
-        Ok(Arc::new(leg))
+        Arc::new(leg)
     }
 
     // One trail per stretch of a vehicle's road kind.
@@ -784,6 +808,9 @@ pub struct Agent {
     /// On the way back with their load.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recall: Option<Box<recall::Recall>>,
+    /// Out alone, or about to be. The crew sees them idle at home.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub walk: Option<Box<walk::Walk>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -1016,6 +1043,7 @@ impl Traffic {
             returning: !idle && lane.returning,
             held: !idle && lane.held,
             yield_to: if idle { None } else { lane.yield_to },
+            yield_walker: if idle { None } else { lane.yield_walker },
             carrying: lane.carrying(agent),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
@@ -1268,6 +1296,8 @@ impl Traffic {
         self.tick = tick;
         if self.supply.is_none() {
             self.turn_shuttles();
+        } else {
+            self.set_out();
         }
         let (arrived, progress, mask) = if self.arrived == self.agents.len() {
             (0, false, 0)
@@ -1281,10 +1311,19 @@ impl Traffic {
         }
         if self.supply.is_some() {
             self.take_back();
+            self.walked();
         }
         if let Some(board) = &mut self.supply {
             self.workers_last_tick = mask.count_ones();
             self.status = board.settle(&mut self.lanes, arrived, progress);
+            // Nobody moves, yet someone has not got where they were sent.
+            if self.status != TrafficStatus::Running && self.agents.iter().any(Agent::under_way) {
+                self.status = if self.agents.iter().any(Agent::hesitates) {
+                    TrafficStatus::Running
+                } else {
+                    TrafficStatus::Stalled
+                };
+            }
             self.custody
                 .as_mut()
                 .expect("supply trial")
@@ -1342,6 +1381,7 @@ impl Traffic {
         // Keep the doorway while queued or waiting for the rest of the crew.
         // Ask for the next metre before a seam, not after the actor crosses.
         let mut pins = Vec::new();
+        pins.extend(self.walkers().map(|(_, _, at)| at.xz().to_array()));
         for a in &self.agents {
             if a.state == State::Idle {
                 continue;
@@ -1454,7 +1494,10 @@ impl Traffic {
                 continue;
             }
             let Some(ground) = footing(p) else { continue };
-            let pose = stand.pose(lane.leg_for(a), ground, a.next);
+            let pose = match a.alone() {
+                Some(walk) => stand.pose(&walk.way.leg, ground, walk.next),
+                None => stand.pose(lane.leg_for(a), ground, a.next),
+            };
             output.push(Walker::pose(id, p, BODY, stand.facing, pose), held);
         }
     }
@@ -1478,6 +1521,13 @@ fn move_agents(
         let mut order = Agent::next_to_leave(group.agents);
         for (local, a) in group.agents.iter_mut().enumerate() {
             let i = offset + local;
+            if let Some(walk) = &mut a.walk {
+                progress |= walk.step(|p| grid.occupied(i, p, size));
+                if walk.position.is_some() {
+                    grid.set(i, walk.position, size);
+                    continue;
+                }
+            }
             if matches!(a.state, State::Idle | State::Arrived | State::Blocked) {
                 continue;
             }
@@ -1487,7 +1537,7 @@ fn move_agents(
                 grid.set(i, a.position, size);
                 continue;
             }
-            if lane.held || lane.yield_to.is_some() {
+            if lane.held || lane.waits() {
                 a.wait_ticks = tick.saturating_sub(a.release + a.elapsed);
                 // A held crew can still receive orders, even if the group it
                 // yields to has hit an obstacle. Yielding alone is not progress.

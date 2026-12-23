@@ -266,11 +266,17 @@ impl Stage for Survey {
         let resident = carrier;
         self.live.execute(Action::Duty { resident, on })
     }
+    fn send(&mut self, carrier: usize, to: crate::traffic::walk::Place) -> Result<(), String> {
+        self.sending = None;
+        let resident = carrier;
+        self.live.execute(Action::Send { resident, to })
+    }
     fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
         Survey::apply_script(self, script)
     }
     fn set_selected(&mut self, id: Option<String>) {
         self.carrier = None;
+        self.sending = None;
         self.navigation.release();
         self.live.roads.selected = None;
         self.refitting = false;
@@ -348,6 +354,10 @@ pub(super) struct Survey {
     /// The picked carrier, by their delivery and their number in it. Never
     /// beside a selected site or road. Read it through `carrier()`.
     carrier: Option<(u64, usize)>,
+    /// Whom the next click on the map sends somewhere, while still picked.
+    sending: Option<usize>,
+    /// The pointer is where nobody can be sent.
+    nowhere: bool,
     refitting: bool,
     pub(super) hovered: Option<String>,
     hovered_carrier: Option<usize>,
@@ -464,6 +474,8 @@ impl Survey {
             last_frame: Frame::default(),
             selected: None,
             carrier: None,
+            sending: None,
+            nowhere: false,
             refitting: false,
             hovered: None,
             hovered_carrier: None,
