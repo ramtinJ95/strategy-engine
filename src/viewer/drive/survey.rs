@@ -1677,7 +1677,7 @@ fn live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery() {
         }
         shot += 1;
         let on_ground = f.traffic.as_ref().map_or(0, |t| {
-            (t.agents.iter().filter(|a| a.walk.is_some())).count()
+            (t.agents.iter().filter(|a| a.lane.is_none())).count()
         });
         match shot {
             1 => assert_eq!(on_ground, 0),
@@ -1689,7 +1689,7 @@ fn live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery() {
             5 => {
                 let t = f.traffic.as_ref().unwrap();
                 let walk = |a: &&crate::traffic::Agent| {
-                    a.walk.as_ref().is_some_and(|w| w.phase == Phase::Walks)
+                    a.lane.is_none() && a.walk.as_ref().is_some_and(|w| w.phase == Phase::Walks)
                 };
                 assert!(t.agents.iter().filter(walk).count() >= 2);
             }
