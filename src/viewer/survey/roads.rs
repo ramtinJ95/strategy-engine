@@ -360,6 +360,9 @@ impl Survey {
         let note = if let Some(error) = &self.live.error {
             offer_undo = false;
             self.blocker(error)
+        } else if let Some(note) = &self.live.note {
+            offer_undo = false;
+            note.clone()
         } else if roads.undone.is_some() {
             "Last change undone".into()
         } else if let Some(fit) = &roads.last_refit {

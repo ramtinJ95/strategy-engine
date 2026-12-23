@@ -98,6 +98,15 @@ pub enum Control {
         #[serde(default)]
         line: bool,
     },
+    /// Save the live valley under a slot name, over what the slot held:
+    /// its layout edits, delivery, stock and clock. The plan is not written.
+    Save { slot: String },
+    /// Put back a valley saved on this plan, paused. It is built beside the
+    /// running one, which stays as it is if the save cannot be taken.
+    Load { slot: String },
+    /// Stop waiting for the save being loaded or the scene being opened,
+    /// and stay in the shown one. The only control taken while either is.
+    CancelWait {},
     /// Open or close one gate.
     Gate {
         id: String,
@@ -179,6 +188,10 @@ pub(super) trait Stage {
     fn elevation(&self, id: &str) -> f32;
     /// The scene's delivery or walk, when one is loaded.
     fn trial(&self) -> Option<&Trial>;
+    /// Whether playing would move the scene's clock on.
+    fn advances(&self) -> bool {
+        self.trial().is_some_and(|t| t.clock().1)
+    }
     fn tunnel(&self, _id: &str) -> bool {
         false
     }
@@ -203,6 +216,12 @@ pub(super) trait Stage {
     }
     fn wall(&mut self, _edit: WallEdit) -> Result<(), String> {
         Err("wall edits require the live valley".into())
+    }
+    fn save(&mut self, _slot: &str) -> Result<(), String> {
+        Err("saves require the live valley".into())
+    }
+    fn load(&mut self, _slot: &str) -> Result<(), String> {
+        Err("saves require the live valley".into())
     }
     fn site_name(&self, id: &str) -> String {
         id.to_owned()
@@ -296,6 +315,10 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         })?,
         Control::FitGate { wall, at } => stage.wall(WallEdit::Fit { wall, at })?,
         Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
+        Control::Save { slot } => stage.save(&slot)?,
+        Control::Load { slot } => stage.load(&slot)?,
+        // The viewer takes it while there is a wait, before any stage.
+        Control::CancelWait {} => return Err("nothing is loading or opening".into()),
         Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,
     }
     Ok(None)
@@ -541,7 +564,9 @@ fn set(key: Key, value: Option<u16>) -> Control {
 /// dial the environment describes, whatever it is.
 pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui, u16) + use<> {
     let state = stage.environment();
+    let advances = stage.advances();
     let mut change = None;
+    let mut unread = None;
     let mut clock = None;
     ui.add_enabled_ui(!stage.busy(), |ui| {
         // One line for each row, or two in a narrow sidebar.
@@ -560,7 +585,10 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
         let right = egui::Layout::right_to_left(egui::Align::Center);
         for dial in state.dials() {
             let mut value = dial.value;
-            let mut typed = dial.value;
+            let mut dragged = dial.value;
+            // What was typed goes to the command as it is, which refuses in
+            // its own words what it can't take. The field would clamp it.
+            let typed = std::cell::Cell::new(None);
             let mut moved = false;
             let mut entered = false;
             let mut name = None;
@@ -583,14 +611,17 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                 }
                 cell(ui, reading, right, &mut |ui| {
                     let [least, most] = dial.range;
-                    let field = egui::DragValue::new(&mut typed)
+                    let field = egui::DragValue::new(&mut dragged)
                         .range(least..=most)
                         // A saved value out of range stays as it is.
                         .clamp_existing_to_range(false)
                         // Half a typed time is no time to jump to.
                         .update_while_editing(false)
                         .custom_formatter(|_, _| dial.text())
-                        .custom_parser(|text| dial.read(text).map(f64::from));
+                        .custom_parser(|text| {
+                            typed.set(Some(dial.read(text)));
+                            None
+                        });
                     let field = ui
                         .add(field)
                         .on_hover_text("Click to type a value, or drag");
@@ -608,12 +639,18 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                     }
                 });
                 let Some(word) = dial.hold else { return };
-                let button = egui::Button::selectable(dial.held, word);
-                let button = ui.add_sized([switch, 24.], button);
+                // The day can't run by itself, so its switch promises nothing
+                // where no delivery or walk moves it.
+                let stands = dial.key == Key::DayLength && !advances;
+                let held = dial.held || stands;
+                let button = egui::Button::selectable(held, word).min_size([switch, 24.].into());
+                let button = ui.add_enabled(!stands, button).on_disabled_hover_text(
+                    "Time passes with a delivery or a walk; none is under way",
+                );
                 let label = format!("{word} {}", dial.name);
                 button.widget_info(|| {
                     let role = egui::Role::Button;
-                    egui::WidgetInfo::selected(role, ui.is_enabled(), dial.held, &label)
+                    egui::WidgetInfo::selected(role, button.enabled(), held, &label)
                 });
                 if button.clicked() {
                     change = Some((dial.key, dial.switched()));
@@ -639,16 +676,21 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                     }
                 });
             }
-            for value in [moved.then_some(value), entered.then_some(typed)] {
-                let value = value.map(|v| dial.snap(v));
-                if value.is_some_and(|v| v != dial.value) {
-                    change = Some((dial.key, value));
-                }
+            let picked = [moved.then_some(value), entered.then_some(dragged)];
+            let picked = picked.into_iter().flatten().map(|v| dial.snap(v));
+            let typed = typed.take().transpose().unwrap_or_else(|words| {
+                unread = Some(words);
+                None
+            });
+            if let Some(value) = picked.chain(typed).rfind(|v| *v != dial.value) {
+                change = Some((dial.key, Some(value)));
             }
         }
     });
     if let Some((key, value)) = change {
         run(stage, set(key, value));
+    } else if unread.is_some() {
+        stage.report(unread);
     }
     // A single step is handled below the panel. Refresh just the clock's
     // text in place, without replaying input or drawing twice.

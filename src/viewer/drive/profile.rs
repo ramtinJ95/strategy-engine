@@ -128,7 +128,10 @@ fn profile_preserves_frames_captures_and_fingerprints() {
                     assert_eq!(samples[0]["ticks"], json!([1, 1]));
                     assert_eq!(samples[1]["ticks"], Value::Null);
                 } else {
-                    assert_eq!(serial, 23); // Two key taps and five clicks; each paints three times.
+                    // A key tap paints three times and a set value twice.
+                    let taps = trace.matches(r#""op":"key""#).count();
+                    let sets = trace.matches(r#""op":"set""#).count();
+                    assert_eq!(serial, 2 + 3 * taps as u64 + 2 * sets as u64);
                     assert!(samples.iter().all(|s| s["ticks"] == Value::Null));
                 }
                 assert_eq!(

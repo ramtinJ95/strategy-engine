@@ -19,7 +19,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub(in crate::regions) mod live;
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Forecast {
     #[serde(deserialize_with = "crate::regions::decode::route")]

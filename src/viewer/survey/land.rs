@@ -117,7 +117,14 @@ impl Survey {
         Ok(())
     }
 
-    /// Show another session: its doors, roads and regions replace these.
+    /// Whether the land is no longer the one this valley opened with.
+    pub(super) fn land_edited(&self) -> bool {
+        let land = self.live.cache.land.map(Inputs::of);
+        self.valley
+            .as_ref()
+            .is_some_and(|valley| land != Some(valley.original))
+    }
+
     fn take_live(&mut self, live: Live) -> Live {
         let pass = crate::generate::PASS;
         if live.roads.lines.get(pass) != self.live.roads.lines.get(pass) {
@@ -125,6 +132,11 @@ impl Survey {
             // the dry pass. Show the player where it went.
             self.navigation = super::Navigation::survey(&live, live.entrances().len() >= 2);
         }
+        self.show_live(live)
+    }
+
+    /// Show another session: its doors, roads and regions replace these.
+    pub(super) fn show_live(&mut self, live: Live) -> Live {
         let previous = std::mem::replace(&mut self.live, live);
         self.live.entrances_changed = true;
         self.scene_dirty = true;

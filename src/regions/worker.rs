@@ -23,6 +23,7 @@ enum Job {
     Stop,
     Load(Key),
     Probe(i64, Probe),
+    Copy(std::path::PathBuf, SyncSender<Result<(), String>>),
     Prepare(i64, Request, Arc<super::Navigation>, SyncSender<Setup>),
     Live(
         i64,
@@ -131,6 +132,9 @@ impl Worker {
                             if let Err(e) = sim.start(&store, revision, probe) {
                                 let _ = answer.send((Err(e.to_string()), sim.stats));
                             }
+                        }
+                        Some(Job::Copy(path, reply)) => {
+                            let _ = reply.send(store.copy(&path).map_err(|e| e.to_string()));
                         }
                         Some(Job::Prepare(revision, request, nav, reply)) => {
                             let result = request.run(&mut sim, &store, &nav, revision);
@@ -320,6 +324,16 @@ impl Worker {
         let (tx, rx) = mpsc::sync_channel(1);
         self.jobs
             .try_send(job(nav, tx))
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+
+    /// Copy the package as saved to a new file. The worker holds the only
+    /// connection to it, so nothing else can.
+    pub fn copy(&self, path: std::path::PathBuf) -> Result<Receiver<Result<(), String>>, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.jobs
+            .try_send(Job::Copy(path, tx))
             .map_err(|e| e.to_string())?;
         Ok(rx)
     }
