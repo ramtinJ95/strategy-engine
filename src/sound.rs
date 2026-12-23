@@ -293,3 +293,30 @@ pub(crate) fn wav(rate: u32, samples: &[f32]) -> Vec<u8> {
     out.extend(whole.flat_map(i16::to_le_bytes));
     out
 }
+
+#[test]
+fn a_jump_of_the_camera_is_heard_as_a_fade_and_the_same_way_each_time() {
+    let near = Levels {
+        river: vec![0.2, 0.2, 0.1, 0.1],
+    };
+    let away = Levels::default();
+    let rate = 48_000;
+    let play = |then: &Levels| {
+        let mut mix = Mix::new(rate);
+        let mut out = vec![0.; 3 * rate as usize];
+        let (first, rest) = out.split_at_mut(rate as usize);
+        mix.fill(&near, 0.8, first);
+        mix.fill(then, 0.8, rest);
+        out
+    };
+    let (stays, leaves) = (play(&near), play(&away));
+    assert!(leaves == play(&away));
+    let loudest = |s: &[f32]| s.iter().fold(0f32, |m, s| m.max(s.abs()));
+    let jump = |s: &[f32]| s.windows(2).fold(0f32, |m, p| m.max((p[1] - p[0]).abs()));
+    assert!(loudest(&stays) > 0.1 && jump(&leaves) <= jump(&stays));
+    // Ten milliseconds on it has hardly changed; within a second it is gone.
+    let at = rate as usize;
+    let off = |i: usize| (stays[i] - leaves[i]).abs();
+    assert!((at..at + 480).all(|i| off(i) < 0.05));
+    assert_eq!(loudest(&leaves[2 * at..]), 0.);
+}

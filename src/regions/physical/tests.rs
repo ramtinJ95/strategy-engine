@@ -2164,3 +2164,36 @@ fn a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go() {
     focus(&mut s, [136, -48]);
     assert_eq!(flow(&mut s), before);
 }
+
+#[test]
+#[cfg(feature = "viewer")]
+fn the_river_is_heard_less_from_afar_and_more_where_it_runs_faster() {
+    use crate::sound::Levels;
+    let valley = |seed, release_lps| {
+        Package::with(include_str!("../../../scenes/river.jsonl"), |recipe| {
+            recipe.seed = seed;
+            recipe.hydrology.as_mut().unwrap().spillway.release_lps = release_lps;
+        })
+    };
+    let heard = |pkg: &Package, ears: &[DVec3]| {
+        let cache = crate::regions::Cache::open(&pkg.0, None).unwrap();
+        let water = &cache.overview().water;
+        let level = |&ear| Levels::at(ear, water, 1.).report()["river"].unwrap();
+        ears.iter().map(level).collect::<Vec<f32>>()
+    };
+    for seed in [73, 45] {
+        // From just over the bridge up to where the whole valley shows.
+        let ears = [5., 20., 80., 240.].map(|up| DVec3::new(126., up, -69.));
+        let full = heard(&valley(seed, 1450), &ears);
+        assert!(full.is_sorted_by(|a, b| *a > b + 1.), "{seed}: {full:?}");
+        assert!(
+            (-40.0..-5.).contains(&full[0]) && full[3] > -70.,
+            "{full:?}"
+        );
+        // The same bed with a third of the water, which runs slower.
+        let low = heard(&valley(seed, 480), &ears);
+        for (low, full) in low.iter().zip(&full) {
+            assert!((2.0..12.).contains(&(full - low)), "{seed}: {low} {full}");
+        }
+    }
+}

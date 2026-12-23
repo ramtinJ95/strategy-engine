@@ -16,6 +16,7 @@ mod recording;
 pub(crate) use recording::Recorder;
 mod scenes;
 mod sound;
+mod speaker;
 pub use scenes::BuiltinScene;
 mod survey;
 use survey::Survey;
@@ -1475,6 +1476,9 @@ impl eframe::App for Viewer {
                 GOLD,
             );
             return;
+        }
+        if self.screenshot.is_none() {
+            self.sound.play(self.mode.shown().levels());
         }
         if matches!(&self.mode, Mode::Survey(s) if !s.ready()) {
             return;

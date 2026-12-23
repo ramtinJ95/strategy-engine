@@ -1,17 +1,17 @@
 //! The viewer's own sound switches, the same in every scene. What there is to
 //! hear follows from the shown scene; see [`crate::sound`].
-use super::{Control, MUTED, Ui, egui};
+use super::{Control, MUTED, Ui, egui, speaker::Speaker};
 use crate::sound::Levels;
 use serde::Serialize;
 use std::collections::BTreeMap;
-
-/// What the panel and a reply say where nothing can play.
-const NO_OUTPUT: &str = "No sound output";
 
 pub(super) struct Sound {
     on: bool,
     /// In percent.
     volume: u8,
+    /// Opened by the first frame of a window that has sound on. A script
+    /// asks for samples instead.
+    speaker: Option<Speaker>,
 }
 
 impl Default for Sound {
@@ -19,6 +19,7 @@ impl Default for Sound {
         Self {
             on: true,
             volume: 80,
+            speaker: None,
         }
     }
 }
@@ -38,7 +39,13 @@ impl Sound {
     /// come here.
     pub fn set(&mut self, control: &Control) -> Result<bool, String> {
         match *control {
-            Control::Sound { on } => self.on = on,
+            Control::Sound { on } => {
+                // Turned on again, it looks for a lost device once more.
+                if on && !self.on {
+                    self.speaker.take_if(|s| !s.sounds());
+                }
+                self.on = on;
+            }
             Control::Volume { percent } if percent > 100 => {
                 return Err("volume takes 0 to 100 %".into());
             }
@@ -53,8 +60,19 @@ impl Sound {
         f32::from(u8::from(self.on) * self.volume) / 100.
     }
 
-    pub fn output(&self) -> &str {
-        NO_OUTPUT
+    /// Let the window's device play this from now on.
+    pub fn play(&mut self, levels: Levels) {
+        let master = self.master();
+        if self.on && self.speaker.is_none() {
+            self.speaker = Some(Speaker::open());
+        }
+        if let Some(speaker) = &mut self.speaker {
+            speaker.play(levels, master);
+        }
+    }
+
+    pub fn output(&self) -> &'static str {
+        (self.speaker.as_ref()).map_or(super::speaker::NO_OUTPUT, Speaker::says)
     }
 
     pub fn report(&self, levels: &Levels) -> Report {
@@ -64,6 +82,19 @@ impl Sound {
             output: self.output().to_owned(),
             levels_db: levels.report(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with(speaker: Speaker) -> Self {
+        Self {
+            speaker: Some(speaker),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub fn speaker(&self) -> Option<&Speaker> {
+        self.speaker.as_ref()
     }
 
     /// The rows under the time and light panel.
@@ -81,7 +112,8 @@ impl Sound {
                 change = Some(Control::Volume { percent });
             }
         });
-        ui.label(egui::RichText::new(self.output()).color(MUTED));
+        ui.label(egui::RichText::new(self.output()).color(MUTED))
+            .on_hover_text("Turn sound off and on to look for a device again");
         if let Some(control) = change {
             self.set(&control).expect("the slider keeps to its range");
         }
