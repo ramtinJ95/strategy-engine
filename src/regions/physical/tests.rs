@@ -1980,6 +1980,15 @@ fn a_sign_falls_with_the_wall_it_hangs_on_and_a_stall_loses_what_a_post_held() {
     run(&mut s, wreck("plot1/stall", "canopy")).unwrap_err();
     run(&mut s, undo).unwrap();
     run(&mut s, wreck("plot1/stall", "canopy")).unwrap();
+    // A well at a junction and a lamp on a crossing are no building's.
+    let world = pkg.resident().world;
+    let props = crate::dressing::resident(&world.snapshot());
+    for (kind, part, falls) in [("well", "beam", "bucket"), ("lamp_post", "post", "lantern")] {
+        let of = format!("commons/{kind}_");
+        let (id, _) = props.iter().find(|p| p.0.starts_with(&of)).unwrap();
+        let fell = run(&mut s, wreck(id, part)).unwrap();
+        assert_eq!(fell["dropped"], json!([falls]), "{id}");
+    }
 }
 
 #[test]

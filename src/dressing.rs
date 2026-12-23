@@ -269,6 +269,13 @@ impl<'a> Clearance<'a> {
         }
     }
 
+    /// Every place that sets out a prop of no building: the junctions and
+    /// the feet of the crossings' lamps. Its region holds the prop.
+    pub(crate) fn public(&self) -> impl Iterator<Item = DVec2> {
+        let feet = self.lamps.iter().map(|(foot, _)| foot.xz());
+        self.junctions.iter().copied().chain(feet)
+    }
+
     pub(crate) fn path(&mut self, path: &'a [DVec2]) {
         self.ribbons.push((Cow::Borrowed(path), PATH_RADIUS));
     }

@@ -328,8 +328,8 @@ impl Map<'_> {
         let keys = match crate::dressing::host(id) {
             Some(host) => Vec::from_iter(self.store.site_owner(host).map_err(|e| e.to_string())?),
             None => {
-                let junctions = self.nav.clearance().junctions;
-                let keys = junctions.iter().map(|at| owner(self.sim.side, *at));
+                let clear = self.nav.clearance();
+                let keys = clear.public().map(|at| owner(self.sim.side, at));
                 BTreeSet::from_iter(keys).into_iter().collect()
             }
         };
