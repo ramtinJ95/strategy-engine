@@ -90,8 +90,8 @@ fn the_loaded_round_trip_and_overhead_walker_use_separate_streets() {
     let flow = &scene()[5]["flows"][1];
     let alone = send(&mut s, json!({"op":"traffic","flows":[flow]}));
     assert_eq!(alone["lanes"][0]["forecast"], start["lanes"][1]["forecast"]);
-    let end = send(&mut s, json!({"op":"step","ticks":1200}));
-    assert_eq!(end["tick"], 960);
+    let end = send(&mut s, json!({"op":"step","ticks":960}));
+    assert_eq!(end["status"], "complete");
     assert_eq!(deck["agents"][1]["arrived_at"], 960);
     assert_eq!(deck["agents"][1]["wait_ticks"], 0);
 }

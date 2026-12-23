@@ -57,10 +57,10 @@ fn preparation_gates_the_queue_and_arrival_starts_personal_work() {
     step(&mut s, 3000);
     let t = s.traffic().unwrap();
     assert_eq!(t.status, TrafficStatus::Complete);
-    assert_eq!(t.tick, 2337);
     assert_eq!(t.work.unwrap().units_done, 84);
     let mut batch = shift();
     step(&mut batch, 3600);
+    step(&mut batch, 1200);
     assert_eq!(
         serde_json::to_value(t).unwrap(),
         serde_json::to_value(batch.traffic()).unwrap()

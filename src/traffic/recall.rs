@@ -315,7 +315,6 @@ pub(crate) fn roadside<'a>(
 impl Traffic {
     /// An order with stock to load that nobody at work takes from there, and
     /// how much of it waits.
-    #[cfg(feature = "viewer")]
     pub(crate) fn unstaffed(&self) -> Option<(&super::Demand, u32)> {
         let board = self.supply.as_ref()?;
         let mut people = self.agents.as_slice();

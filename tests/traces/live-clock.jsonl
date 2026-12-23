@@ -1,0 +1,62 @@
+{"op":"settle"}
+{"op":"control","control":"speed","rate":0}
+{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"settle"}
+{"op":"click","label":"Clear…"}
+{"op":"click","label":"End delivery"}
+{"op":"settle"}
+{"op":"advance","frames":20}
+{"op":"capture"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":100}
+{"op":"capture"}
+{"op":"click","label":"Make bread"}
+{"op":"settle"}
+{"op":"advance","frames":20}
+{"op":"capture"}
+{"op":"control","control":"save","slot":"slot1"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
+{"op":"advance","frames":50}
+{"op":"capture"}
+{"op":"click","label":"Add 1 fuel"}
+{"op":"wait_for","until":{"state":"complete"},"max_frames":3600}
+{"op":"advance","frames":50}
+{"op":"control","control":"drawer","panel":null}
+{"op":"advance","frames":1}
+{"op":"capture"}
+{"op":"control","control":"save","slot":"slot2"}
+{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"settle"}
+{"op":"click","label":"Restock +1"}
+{"op":"control","control":"duty","carrier":"plot12.1","on":false}
+{"op":"settle"}
+{"op":"control","control":"duty","carrier":"plot12.2","on":false}
+{"op":"settle"}
+{"op":"click","label":"Order +1"}
+{"op":"control","control":"drawer","panel":null}
+{"op":"advance","frames":50}
+{"op":"capture"}
+{"op":"key","key":"N"}
+{"op":"advance","frames":20}
+{"op":"capture"}
+{"op":"control","control":"load","slot":"slot2"}
+{"op":"settle"}
+{"op":"advance","frames":20}
+{"op":"capture"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":20}
+{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"settle"}
+{"op":"click","label":"Clear…"}
+{"op":"click","label":"End delivery"}
+{"op":"settle"}
+{"op":"advance","frames":50}
+{"op":"capture"}
+{"op":"control","control":"save","slot":"slot3"}
+{"op":"control","control":"load","slot":"slot1"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"load","slot":"slot3"}
+{"op":"settle"}
+{"op":"capture"}

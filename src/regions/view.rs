@@ -216,6 +216,8 @@ pub(crate) struct Live {
     pub last_vacated: bool,
     /// What just happened to the whole session, until the next edit.
     pub note: Option<String>,
+    /// The player has looked at the result of the delivery, now complete.
+    pub result_seen: bool,
     pub error: Option<String>,
     /// Why nothing here may be edited, in a player's words. Only the light
     /// changes then.
@@ -267,6 +269,7 @@ impl Live {
             removed: Vec::new(),
             last_vacated: false,
             note: None,
+            result_seen: false,
             roads: Roads {
                 width: 2. * crate::routes::ROAD_RADIUS,
                 ..Default::default()

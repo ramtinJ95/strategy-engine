@@ -852,11 +852,6 @@ pub(crate) fn check_roof_lift(id: &str, site: Option<&Site>) -> Result<(), Strin
     Ok(())
 }
 
-fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
-    check_step_ticks(ticks)?;
-    trial.ok_or_else(|| "start a travel or traffic trial first".into())
-}
-
 impl Trial {
     fn check_destination_move(&self, id: &str, from: DVec2, to: DVec2) -> Result<(), String> {
         if from != to
@@ -868,17 +863,35 @@ impl Trial {
         Ok(())
     }
 
-    fn clock(&self) -> (u64, bool) {
+    fn tick(&self) -> u64 {
         match self {
-            Self::Solo(m) => (m.tick, m.moving()),
-            Self::Traffic(t) => (t.tick, t.moving()),
+            Self::Solo(m) => m.tick,
+            Self::Traffic(t) => t.tick,
+        }
+    }
+
+    /// Whether a load is under way or there is work to do.
+    fn busy(&self) -> bool {
+        match self {
+            Self::Solo(m) => m.moving(),
+            Self::Traffic(t) => t.busy(),
+        }
+    }
+
+    /// How far a step of `ticks` moved the time of day: as far as the delivery
+    /// got before it refused a tick, or all the way. A walk that is over
+    /// holds nothing up.
+    fn passed(&self, before: u64, ticks: u32, refused: bool) -> u32 {
+        match self {
+            Self::Solo(_) if !refused => ticks,
+            _ => (self.tick() - before) as u32,
         }
     }
 
     /// What the surface clock reads in any capture of this tick, so one tick
     /// is one picture however it was reached and shown.
     fn seconds(&self) -> f64 {
-        self.clock().0 as f64 / f64::from(TICK_HZ)
+        self.tick() as f64 / f64::from(TICK_HZ)
     }
 
     fn advance(
@@ -1743,10 +1756,10 @@ impl Session {
             .ok_or("start a travel or traffic trial first")?;
         // Count the accepted prefix even if production refuses the next
         // tick. Traffic commits its tick only after dispatch succeeds.
-        let before = trial.clock().0;
+        let before = trial.tick();
         let result = trial.advance(ticks, compact, &mut self.dispatcher);
-        let accepted = (trial.clock().0 - before) as u32;
-        self.world.environment.advance(accepted);
+        let passed = trial.passed(before, ticks, result.is_err());
+        self.world.environment.advance(passed);
         Ok(match result? {
             Some(census) => Reply::Census(census),
             None => trial.reply(),

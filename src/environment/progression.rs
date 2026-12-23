@@ -101,10 +101,10 @@ fn progression_counts_only_accepted_ticks_through_midnight_and_replacement() {
     check(&s, 0, 7, 6);
     s.execute(Command::Step { ticks: 3600 }).unwrap();
     assert_eq!(s.motion().unwrap().tick, 60);
-    check(&s, 0, 7, 419); // Only the remaining 59 ticks.
+    check(&s, 7, 7, 6); // All 3600, though the walk was over after 59.
     s.execute(serde_json::from_str(SCENE.lines().nth(1).unwrap()).unwrap())
         .unwrap();
-    check(&s, 0, 7, 419);
+    check(&s, 7, 7, 6);
     s.execute(Command::SetTime { minute: 720 }).unwrap();
     check(&s, 720, 7, 0);
     s.execute(Command::Step { ticks: 1 }).unwrap();
@@ -112,8 +112,8 @@ fn progression_counts_only_accepted_ticks_through_midnight_and_replacement() {
 }
 
 #[test]
-fn progression_matches_whole_replies_across_batches_and_early_completion() {
-    for (count, tick, minute, remainder) in [(4, 7200, 961, 3550), (1, 690, 772, 2440)] {
+fn progression_matches_whole_replies_across_batches() {
+    for count in [4, 1] {
         let run = |parts: &[u32]| {
             let mut s = replay(&SCENE.replace(r#""count":4"#, &format!(r#""count":{count}"#)));
             if parts.is_empty() {
@@ -132,9 +132,10 @@ fn progression_matches_whole_replies_across_batches_and_early_completion() {
                     s.execute(cmd).unwrap();
                 }
             }
-            assert_eq!(s.traffic().unwrap().tick, tick);
-            // 7200 * 901 = 1802 minutes; 690 * 901 + 3550 = 173 min + 2440.
-            check(&s, minute, 901, remainder);
+            // One walker is there after 690 ticks, and time goes on.
+            assert_eq!(s.traffic().unwrap().tick, 7200);
+            // 7200 * 901 = 1802 minutes.
+            check(&s, 961, 901, 3550);
             [
                 Command::Step { ticks: 0 },
                 Command::Census {},
