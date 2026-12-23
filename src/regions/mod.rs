@@ -312,6 +312,11 @@ pub struct SitePreview {
     pub reaches: usize,
 }
 
+/// Why a damaged building is neither moved nor refitted.
+pub(crate) fn built_anew(id: &str) -> String {
+    format!("{id} is broken and cannot be built anew")
+}
+
 /// A part broken out of a standing site.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Broken {

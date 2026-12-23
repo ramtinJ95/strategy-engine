@@ -251,7 +251,7 @@ impl Navigation {
         roads: BTreeMap<String, Road>,
         paths: BTreeMap<String, Entrance>,
         closed: Option<String>,
-        passages: BTreeMap<String, std::sync::Arc<Site>>,
+        mut passages: BTreeMap<String, std::sync::Arc<Site>>,
     ) -> std::result::Result<Self, String> {
         // The 32-point limit in the package header is for the immutable
         // bake. For live strokes, charge the actual graph using its bounded
@@ -316,6 +316,8 @@ impl Navigation {
         } else {
             full
         };
+        // A building's damage goes with the building.
+        passages.retain(|id, site| site.defence() || paths.contains_key(id));
         let mut pinned = self.pinned.clone();
         pinned.retain(|id| road_ids.binary_search(id).is_ok());
         Ok(Self {

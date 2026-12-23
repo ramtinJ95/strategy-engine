@@ -982,10 +982,35 @@ fn live_placement_tracks_the_pointer_and_commits_the_gesture() {
     let mut doors = Vec::new();
     let mut blocked = false;
     let mut refitted = false;
+    // Where the building stands while it is broken, and whether a drag of it
+    // was refused.
+    let mut broken = None;
+    let mut held = false;
+    let stands = |driver: &Driver| {
+        let crate::viewer::Mode::Survey(s) = &driver.viewer.mode else {
+            unreachable!("the built-in valley")
+        };
+        s.live.cache.loaded_site("site1").unwrap().center
+    };
     for line in include_str!("../../../tests/traces/live-placement.jsonl").lines() {
-        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
-        assert!(f.view.editor_error.is_none(), "{line}");
+        let action = serde_json::from_str(line).unwrap();
+        match &action {
+            Action::Control(crate::viewer::Control::Break { .. }) => broken = Some(stands(&driver)),
+            Action::Key { .. } => {
+                if let Some(center) = broken.take() {
+                    assert_eq!(stands(&driver), center, "a broken building moved");
+                }
+            }
+            _ => {}
+        }
+        let f = driver.frame(action).unwrap();
         let roads = f.view.roads.unwrap();
+        if broken.is_some() {
+            assert!(roads.tool.is_none() && roads.preview.is_none());
+            held |= f.view.editor_error.is_some();
+            continue;
+        }
+        assert!(f.view.editor_error.is_none(), "{line}");
         if f.view.png_base64.is_none() {
             continue;
         }
@@ -1021,7 +1046,7 @@ fn live_placement_tracks_the_pointer_and_commits_the_gesture() {
             assert!(fit.size.iter().all(|v| *v < 5.));
         }
     }
-    assert!(blocked && refitted);
+    assert!(blocked && refitted && held);
     assert!(doors.starts_with(&[crate::Side::West, crate::Side::North]));
     let final_frame = driver.frame(Action::Observe {}).unwrap();
     let roads = final_frame.view.roads.unwrap();

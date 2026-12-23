@@ -39,7 +39,6 @@ pub(super) fn expanded(site: &PlacedSite, detail: trees::Detail, diameter: f32) 
     let start = model.pieces.len();
     model.sections.push(Section {
         part: wood,
-        name: "",
         range: 0..start,
     });
     let (leaves, pieces) = parts.next().unwrap();
@@ -100,7 +99,6 @@ pub(super) fn expanded(site: &PlacedSite, detail: trees::Detail, diameter: f32) 
     }
     model.sections.push(Section {
         part: leaves,
-        name: "",
         range: start..model.pieces.len(),
     });
     model.bounds = site.model.bounds;

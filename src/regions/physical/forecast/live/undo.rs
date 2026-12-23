@@ -14,6 +14,8 @@ pub(in crate::regions) struct Undo {
     plots: Plots,
     /// Regions the edit changed beyond the id's own building or gate.
     dirty: Vec<Key>,
+    /// The edit only broke a part, so its undo puts up nothing elsewhere.
+    pub(super) damage: bool,
     revision: i64,
 }
 
@@ -42,6 +44,7 @@ impl Undo {
             navigation: nav.clone(),
             plots: vec![(id.clone(), store.plots.get(id).cloned())],
             dirty: Vec::new(),
+            damage: false,
             revision,
         })
     }
@@ -59,6 +62,7 @@ impl Undo {
             navigation: nav.clone(),
             plots,
             dirty,
+            damage: false,
             revision,
         }
     }
@@ -82,9 +86,9 @@ impl Undo {
         if revision != edit.revision || revision != sim.revision {
             return Err("Cannot undo across a saved map change".into());
         }
-        let id = edit.id.clone();
+        let (id, damage) = (edit.id.clone(), edit.damage);
         let target = edit.navigation.clone();
-        let site = current.paths.contains_key(&id) || target.paths.contains_key(&id);
+        let site = !damage && (current.paths.contains_key(&id) || target.paths.contains_key(&id));
         if let Some(p) = &prepared {
             let Trial::Traffic(t) = &p.trial else {
                 return Err("Finish the walk first".into());
@@ -180,6 +184,7 @@ impl Undo {
                         foundation: Some(base),
                         ..
                     }) = plot
+                        && !damage
                     {
                         for pad in base.footprints(site.entrance().expect("building")) {
                             t.check_retained_paths(pad).map_err(blocked)?;

@@ -911,15 +911,18 @@ panels up to `slope`, bending at the middle, and leaves the ground by at most
 fitted or drawn.
 Decks, stairs and retaining walls stay clear of every piece.
 
-**Break** lists the parts of a piece that still stand and what each would
-bring down; hovering one tints it and those on the wall. `parts` in the kit
+**Break** on a building or a wall piece lists the parts that still stand and
+what each would bring down; hovering one tints it and those. `parts` in the kit
+(`assets/barriers.json`, `assets/buildings.json`)
 gives a part its `name` (and which `end` it is at), what it rests `on`, how many
 of those it `needs`, and the `rubble` it `falls` as. The volume that fell heaps
 up against what still stands, whose torn ends reach in by `ragged`; `way` is the
 width it leaves open, with nothing on the track down its middle. A breached
 panel lets a road through, a fallen tower does not, and a gate that lost a leaf
 stands open. A break that would leave a delivery no way, or fall on a carrier,
-is refused.
+is refused. A house wall takes its side of the roof with it and opens the room
+to rain, sun and anyone; its rubble stays off the way to the door, and it is
+not moved or refitted until the break is undone. Lifting the roof only hides it.
 
 The drive controls `lay_wall`, `fit_gate`, `remove_wall`, `gate` and `break`
 (`id`, `part`) make the same edits. In `--regions --navigation`,
@@ -957,6 +960,21 @@ jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | lengt
   .[3].roads.last_edit.rerouted[0].ids == [0,1] and
   .[4].roads.gates["wall1-gate1"] and (.[5].roads.gates["wall1-gate1"] | not) and
   .[6].roads.gates["wall1-gate1"])' target/breach.jsonl
+```
+
+The ruin trace lifts the roof of a house, then breaks its back wall from the
+card and the front wall of the mill during a delivery. Lifting a roof breaks
+nothing; a broken house cannot be moved. Carriers go on through the mill's
+door, and two undos mend both.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-ruin.jsonl > target/ruin.jsonl
+jq -se '[.[] | select(.png_base64)] | length == 6 and
+  .[1].cutaway == "plot5" and .[1].roads.last_break == null and
+  (.[2].editor_error | contains("plot5 is broken")) and
+  (.[3].roads.last_break.dropped | contains(["roof_front","loft"])) and
+  .[4].traffic.tick > .[3].traffic.tick and
+  .[5].roads.last_break == null' target/ruin.jsonl
 ```
 
 ### Close the gate during a streamed delivery
@@ -1228,17 +1246,22 @@ with `at:[x,y,z]` and optional horizontal `drift` per metre of fall.
 } | "$bin" | jq 'select(.result=="doorway") | [.hit.part,.vertical.part,.driven.part]'
 ```
 
-### Check support without removing a part
+### Break a building in a resident session
 
-Only the isolated [support rig](../scenes/support.json) and
-[removable roof](../scenes/support-roof.json) exercise structural loss today.
-Open either with `"$bin" --support-fixture scenes/support.json` (or
-`scenes/support-roof.json`), not `map`; `remove_support` only works in this mode.
-`support` with `without` previews losing a slot. A group stays attached if
-any parent still supports it. `remove_support` changes the physical assembly:
-a dependent beam can settle into the path, or a removed roof can expose the
-room. Check `forecast` and `shelter` after damage. Milestone A will move
-these controls into the default world.
+`break` takes a part out of a building or wall piece and replies with what
+came down with it. The damage is part of the plan that `inspect` returns.
+Compare the cover over the back of the room before and after:
+
+```sh
+{
+  echo '{"op":"site","id":"hut","center":[0,0],"size":[7,6],"door":"south",
+    "wall_height":3,"roof_rise":2.5,"construction":{"roof":"gable","front_bay":"window",
+    "side_bay":"window","plaster":"lime","tile":"tile"}}' | jq -c .
+  echo '{"op":"shelter","at":[-2,2.4,-1.5]}'
+  echo '{"op":"break","id":"hut","part":"wall_back"}'
+  echo '{"op":"shelter","at":[-2,2.4,-1.5]}'
+} | "$bin" | jq -c 'select(.result != "applied") | .dropped // .cover.part'
+```
 
 ## Saves and slots
 

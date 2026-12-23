@@ -1394,6 +1394,7 @@ fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
             // The delivery loses its short way while it is on the road.
             step(60),
             wreck("wall1", "frame"),
+            wreck("plot2", "wall_left"),
             step(60),
         ],
     );
@@ -1414,7 +1415,8 @@ fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
         (pieces, route.iter().map(|p| p.at).collect::<Vec<_>>())
     };
     let (saved, lies) = (told(&mut s), ruins(&mut s));
-    assert_eq!(lies.0[0].0, ["frame", "stakes"]);
+    assert_eq!(lies.0[0].0, ["wall_left"]);
+    assert_eq!(lies.0[1].0, ["frame", "stakes"]);
     assert!(lies.1.iter().any(|p| p.x == 121.5));
     run(&mut s, vec![json!({"op":"save_slot","slot":"breach"})]);
 

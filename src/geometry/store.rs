@@ -20,9 +20,12 @@ impl Model {
         let jamb = n * (depth * 0.5);
         let reach = Site::LOADING_REACH as f32;
         let rail = jamb + n * (reach - 0.42);
+        let start = self.pieces.len();
         self.block(rail + UP * 2.48, size(span, 0.2, 0.23), TIMBER);
         self.block(jamb + UP * 2.89, size(span, 0.23, 0.25), TIMBER);
-        for side in [-1., 1.] {
+        self.mark("canopy", start);
+        for (side, post) in [(-1., "post_a"), (1., "post_b")] {
+            let start = self.pieces.len();
             let foot = rail + t * (side * (span * 0.5 - 0.4));
             self.block(foot + UP * 0.18, size(0.39, 0.36, 0.39), STONE);
             self.block(foot + UP * 0.37, size(0.44, 0.1, 0.44), STONE);
@@ -33,7 +36,9 @@ impl Model {
             let knee = foot + UP * 1.85;
             self.brace(knee, foot + UP * 2.48 - t * side * 0.68, n, 0.15, TIMBER);
             self.brace(knee, foot + UP * 2.86 - n * 1.03, t, 0.15, TIMBER);
+            self.mark(post, start);
         }
+        let start = self.pieces.len();
         let slope = n * (reach - 0.06) - UP * 0.49;
         let top = jamb + UP * 3.09;
         for i in 0..=6 {
@@ -65,5 +70,6 @@ impl Model {
             size(span + 0.2, 0.17, 0.11),
             TIMBER,
         );
+        self.mark("canopy", start);
     }
 }

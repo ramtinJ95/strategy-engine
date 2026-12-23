@@ -141,3 +141,44 @@ fn furniture_is_a_real_obstruction_beyond_the_open_door() {
         Part::Roof
     );
 }
+
+#[test]
+fn a_cutaway_only_hides_the_roof_and_a_break_lets_the_rain_and_a_body_in() {
+    let mut s = Session::default();
+    let mut send = |line: &str| {
+        let reply = s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        serde_json::to_value(reply).unwrap()
+    };
+    send(
+        r#"{"op":"site","id":"b","center":[0,0],"size":[7,6],"door":"south",
+        "wall_height":3,"roof_rise":2.5,"construction":{"roof":"gable","front_bay":"window",
+        "side_bay":"window","plaster":"lime","tile":"tile"}}"#,
+    );
+    let rain = r#"{"op":"shelter","at":[-2,2.4,-1.5]}"#;
+    let front = r#"{"op":"shelter","at":[-2,2.4,1.5]}"#;
+    let through = r#"{"op":"sweep","from":[-2,2.2,-5],"to":[-2,2.2,-1],"size":[0.5,0.5,0.5]}"#;
+    let pick = |cut: &str| {
+        format!(
+            r#"{{"op":"pick","camera":{{"tilt":76,"yaw":0,"span":16,"size":[640,448]}},"pixel":[240,150],"cutaway":{cut}}}"#
+        )
+    };
+    assert_eq!(send(&pick("null"))["part"], "roof");
+    assert_ne!(send(&pick(r#""b""#))["part"], "roof");
+    assert_eq!(send(rain)["cover"]["part"], "roof");
+    assert_eq!(send(through)["hit"]["part"], "wall");
+
+    let broken = send(r#"{"op":"break","id":"b","part":"wall_back"}"#);
+    assert_eq!(broken["dropped"], serde_json::json!(["roof_back"]));
+    assert_ne!(send(&pick("null"))["part"], "roof");
+    assert!(send(rain)["cover"].is_null());
+    assert_eq!(send(front)["cover"]["part"], "roof");
+    assert!(send(through)["hit"].is_null());
+    // The damage is part of the plan, so a map brings it back.
+    let plan = serde_json::to_string(&s.world).unwrap();
+    let mut copy = Session::default();
+    let map = serde_json::from_str(&plan).unwrap();
+    copy.execute(Command::Map { plan: map }).unwrap();
+    assert_eq!(serde_json::to_string(&copy.world).unwrap(), plan);
+    let again = serde_json::from_str(r#"{"op":"break","id":"b","part":"wall_back"}"#).unwrap();
+    assert!(copy.execute(again).is_err());
+}

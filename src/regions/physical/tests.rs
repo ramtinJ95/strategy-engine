@@ -1952,6 +1952,52 @@ fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
 }
 
 #[test]
+fn a_broken_building_still_takes_its_delivery_and_is_moved_only_once_mended() {
+    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: serde_json::Value| {
+        let reply = s.execute(serde_json::from_value(line).unwrap())?;
+        Ok::<_, String>(serde_json::to_value(&reply).unwrap())
+    };
+    let wreck = |id, part| json!({"op":"break","id":id,"part":part});
+    let undo = json!({"op":"undo_layout"});
+    let aside = json!({"op":"move_site","id":"plot9","center":[127,-1]});
+    run(&mut s, wreck("plot9", "wall_back")).unwrap();
+    run(&mut s, aside.clone()).unwrap_err();
+    run(&mut s, undo.clone()).unwrap();
+    run(&mut s, aside).unwrap();
+    // Only what stands can break.
+    run(&mut s, wreck("nowhere", "wall_back")).unwrap_err();
+
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":1}],
+            "stock":[{"site":"plot1","good":"grain","units":1}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]}}),
+    )
+    .unwrap();
+    // While the grain is on its way the mill loses its front, which comes
+    // back and goes again although the mill is in use.
+    let (mut broken, mut delivered) = (false, false);
+    for _ in 0..600 {
+        run(&mut s, json!({"op":"step","ticks":15})).unwrap();
+        let census = run(&mut s, json!({"op":"census"})).unwrap();
+        delivered = census["supply"]["delivered"] == 1;
+        if delivered {
+            break;
+        }
+        if !broken && census["supply"]["carried"] == 1 {
+            let fell = run(&mut s, wreck("plot2", "wall_front")).unwrap();
+            assert!(fell["dropped"].to_string().contains("roof_front"));
+            run(&mut s, undo.clone()).unwrap();
+            run(&mut s, wreck("plot2", "wall_front")).unwrap();
+            broken = true;
+        }
+    }
+    assert!(broken && delivered);
+}
+
+#[test]
 fn a_road_that_a_wreck_buries_carries_nobody_until_that_is_undone() {
     use crate::network::Routing;
     let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
