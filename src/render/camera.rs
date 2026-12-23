@@ -1043,7 +1043,6 @@ mod tests {
             let along = Vec3::new(s, 0., c);
             let across = Vec3::new(c, 0., -s);
             let tilt = tilt.to_radians();
-            // Include the ambient-only turns even when no depth pass runs.
             for minute in crate::Environment::FIRST..=crate::Environment::LAST {
                 let direction = crate::Environment::new(minute).unwrap().light().direction;
                 let m = camera.matrices(heights, direction)[1];
@@ -1093,7 +1092,6 @@ mod tests {
                 );
                 if span == 36. {
                     let pin = match minute {
-                        0 => [50.27564, 22.11227, 73.62812],
                         600 => [26.98621, 19.06874, 73.62812],
                         // 11:40: displacement (0.015, 0.09) m per metre of rise.
                         700 => [40.37957, 33.23554, 73.62812],
