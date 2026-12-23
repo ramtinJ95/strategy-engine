@@ -17,6 +17,8 @@ pub enum ScenePass {
     Shadow,
     /// The sky map's still geometry, kept between redraws while it holds.
     SkyStill,
+    /// The still geometry seen along the leaning rain, kept the same way.
+    RainStill,
     /// A copy of the still map with this frame's movers over it.
     SkyMovers,
     Camera,
@@ -25,9 +27,10 @@ pub enum ScenePass {
 
 impl ScenePass {
     /// In encoding order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Shadow,
         Self::SkyStill,
+        Self::RainStill,
         Self::SkyMovers,
         Self::Camera,
         Self::Water,
@@ -37,6 +40,7 @@ impl ScenePass {
         match self {
             Self::Shadow => "shadow",
             Self::SkyStill => "sky_still",
+            Self::RainStill => "rain_still",
             Self::SkyMovers => "sky_movers",
             Self::Camera => "camera",
             Self::Water => "water",

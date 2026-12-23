@@ -24,6 +24,12 @@ struct Scene {
     // How hard it rains, how wet open ground is, and how far the still sky
     // map can be trusted to say what stands over a spot.
     rain: vec4f,
+    // Where the wind goes, east and south in metres a second, and the share
+    // by which gusts change it. Read it through wind_at.
+    wind: vec4f,
+    // How the rain leans, east and south per metre of fall, and the height
+    // at which `leaning` moves nothing.
+    lean: vec4f,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -35,8 +41,10 @@ struct Scene {
 // top-down view (Renderer::sky_frame).
 @group(0) @binding(7) var sky_map: texture_depth_2d;
 @group(0) @binding(8) var<uniform> sky: Scene;
-// The same map without what moves: where rain falling straight down lands.
+// The same map without what moves.
 @group(0) @binding(10) var sky_still: texture_depth_2d;
+// That again as the leaning rain sees it: where each drop lands.
+@group(0) @binding(11) var rain_map: texture_depth_2d;
 
 // Mirror render::lamps: the lights that burn in this view, and a grid over
 // the sky pass's square whose cells list those that reach them.
@@ -82,6 +90,95 @@ fn effect(flag: u32) -> bool {
 
 fn clip(projection: Projection, p: vec3f) -> vec4f {
     return vec4f((projection.columns * vec4f(p, 1.)).xyz, 1.);
+}
+
+fn hash(p: vec2f) -> f32 {
+    var q = fract(vec3f(p.xyx) * vec3f(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+fn noise(p: vec2f) -> f32 {
+    let a = floor(p);
+    let b = smoothstep(vec2f(0.), vec2f(1.), fract(p));
+    return mix(mix(hash(a), hash(a + vec2f(1,0)), b.x),
+               mix(hash(a + vec2f(0,1)), hash(a + 1.), b.x), b.y);
+}
+
+// Whether any wind blows in this picture.
+fn windy() -> bool {
+    return effect(512u) && any(scene.wind.xy != vec2f(0.));
+}
+
+// A wave of -1 to 1 running downwind over the ground, `metres` from crest to
+// crest, that passes a place `turns` times in render::MOTION_PERIOD. It only
+// ever runs along the two nearest of eight set directions, by how near each
+// is. So when the wind turns or drops nothing jumps, however far out or late
+// it is: neither place nor time is multiplied by the wind.
+fn wave(at: vec2f, metres: f32, turns: f32, seconds: f32) -> f32 {
+    const EIGHTH = 0.7853982;
+    const FULL = 6.2831853;
+    let turn = atan2(scene.wind.y, scene.wind.x) / EIGHTH;
+    // Bent crests, or the ground looks combed.
+    let phase = 0.7 * noise(at * 1.1 / metres + turns) - fract(turns * seconds / 1024.);
+    var sum = 0.;
+    for (var i = 0.; i < 2.; i += 1.) {
+        let way = floor(turn) + i;
+        let along = dot(at, vec2f(cos(way * EIGHTH), sin(way * EIGHTH))) / metres;
+        sum += (1. - abs(turn - way)) * sin(FULL * (fract(along) + phase));
+    }
+    return sum;
+}
+
+// What a gust makes of the wind at a place in the world, as a share of it.
+fn gust(at: vec2f, seconds: f32) -> f32 {
+    return scene.wind.z * (0.6 * wave(at, 34., 230., seconds) + 0.4 * wave(at, 13., 560., seconds));
+}
+
+// The one wind that all that moves in it reads: east and south, in metres a
+// second. Ask only where it is `windy`.
+fn wind_at(at: vec2f) -> vec2f {
+    return scene.wind.xy * (1. + gust(at, scene.seconds));
+}
+
+// Where a point lies on the rain map: all that one drop would pass on its way
+// down is at one place there, at its own height.
+fn leaning(p: vec3f) -> vec3f {
+    let q = p.xz + scene.lean.xy * (p.y - scene.lean.z);
+    return vec3f(q.x, p.y, q.y);
+}
+
+// A tall thing rooted at `root` bends downwind, the more the higher, and
+// swings back and forth at its own time.
+fn sway(p: vec3f, root: vec3f) -> vec3f {
+    if !windy() {
+        return p;
+    }
+    let high = max(p.y - root.y, 0.);
+    let bend = high * high / (high + 4.);
+    let own = hash(root.xz * 0.37) + hash(root.zx * 0.21);
+    let swing = sin(6.2831853 * (fract(370. * scene.seconds / 1024.) + own));
+    let flutter = sin(6.2831853 * (fract(1130. * scene.seconds / 1024.) + own)
+        + dot(p, vec3f(1.7, 0.9, 1.3)));
+    let blow = wind_at(root.xz);
+    let push = blow * (bend * 0.009 * (1. + 0.6 * swing) + min(high, 3.) * 0.004 * flutter);
+    return p + vec3f(push.x, 0., push.y);
+}
+
+// What hangs swings from its top edge, `drop` metres above the point, and
+// flutters as the wind runs along it.
+fn hung(p: vec3f, drop: f32) -> vec3f {
+    if drop <= 0. || !windy() {
+        return p;
+    }
+    let blow = wind_at(p.xz);
+    let run = dot(p, vec3f(2.9, 0., 2.3));
+    let beat = 0.4 * sin(6.2831853 * fract(1010. * scene.seconds / 1024.) + run)
+        + 0.25 * sin(6.2831853 * fract(2370. * scene.seconds / 1024.) - 1.9 * run);
+    let push = blow * (0.08 + 0.08 * beat);
+    // Never longer than it is: far out it also comes up.
+    let far = push / sqrt(1. + dot(push, push));
+    return p + vec3f(far.x, 1. - sqrt(1. - dot(far, far)), far.y) * drop;
 }
 
 struct Light {
@@ -259,13 +356,18 @@ fn tree_vertex(t: Tree) -> Vertex {
     return Vertex(p,unpack4x8unorm(select(f.w,t.form0.w,(k.w & 1u)!=0u)));
 }
 
+// The trunk stands on its beam's lower end.
+fn swaying(t: Tree, p: vec3f) -> vec3f {
+    return relative(sway(p, t.root.xyz - vec3f(0., t.branch.x, 0.)));
+}
+
 @vertex fn tree_shadow(t: Tree) -> @builtin(position) vec4f {
-    return clip(scene.light, relative(tree_vertex(t).world));
+    return clip(scene.light, swaying(t, tree_vertex(t).world));
 }
 
 @vertex fn tree_project(t: Tree) -> Surface {
     let v = tree_vertex(t);
-    let p = relative(v.world);
+    let p = swaying(t, v.world);
     let finish = u32(round(v.paint.a*255.));
     return Surface(clip(scene.view, p),p,v.paint.rgb,vec2f(0.),finish,vec2f(0.));
 }
@@ -372,6 +474,8 @@ struct PartCorner {
     @location(8) anchor: vec3f,
     @location(9) offset: vec3f,
     @location(10) paint: vec4f,
+    // The height it hangs from, in the same measure.
+    @location(11) hangs: vec2f,
 }
 
 // Rotate v about the unit axis a by the angle with cosine c and sine s.
@@ -379,12 +483,30 @@ fn about(v: vec3f, a: vec3f, c: f32, s: f32) -> vec3f {
     return v * c + cross(a, v) * s + a * dot(a, v) * (1. - c);
 }
 
+// The angle a board hanging from a hinge has in the wind: across it, it leans
+// and swings; along it, it only rocks.
+fn swung(hinge: vec3f, along: vec3f) -> f32 {
+    if !windy() {
+        return 0.;
+    }
+    let out = cross(along, vec3f(0., 1., 0.));
+    let blow = wind_at(hinge.xz);
+    let own = hash(hinge.xz * 0.37);
+    let beat = sin(6.2831853 * (fract(610. * scene.seconds / 1024.) + own));
+    return clamp(dot(blow, out.xz) * (0.05 + 0.03 * beat) + length(blow) * 0.008 * beat, -0.9, 0.9);
+}
+
+// About its hub, by the clock, or by the wind if its phase is below 0.
 // Rates are whole turns per wrap of the clock, so the pose never jumps.
 // Reduce the angle before the trigonometry, which is only accurate near 0.
 fn turned(t: Placed) -> Block {
     let full = 6.2831853;
-    let angle = t.spin.w * scene.seconds + t.axle.w;
-    let turn = angle - full * floor(angle / full);
+    var turn = t.spin.w * scene.seconds + t.axle.w;
+    if t.axle.w < 0. {
+        turn = -swung(t.spin.xyz, t.axle.xyz);
+    } else {
+        turn -= full * floor(turn / full);
+    }
     let c = cos(turn);
     let s = sin(turn);
     let hub = t.spin.xyz;
@@ -396,7 +518,8 @@ fn turned(t: Placed) -> Block {
 fn part_corner(b: Block, v: PartCorner) -> vec3f {
     let p = b.center + b.x * v.anchor.x + b.y * v.anchor.y + b.z * v.anchor.z
         + normalize(b.x) * v.offset.x + normalize(b.y) * v.offset.y + normalize(b.z) * v.offset.z;
-    return relative(p);
+    let drop = length(b.y) * (v.hangs.x - v.anchor.y) + v.hangs.y - v.offset.y;
+    return relative(hung(p, drop));
 }
 
 @vertex fn part_shadow(t: Placed, v: PartCorner) -> @builtin(position) vec4f {
@@ -426,6 +549,8 @@ struct Body {
     @location(5) heading: vec2f,
     @location(6) outfit: u32,
     @location(7) feet: vec2u,
+    // How far cloth has come below what it hangs from, as a share of height.
+    @location(8) hangs: vec2f,
 }
 
 fn foot(word: u32) -> vec3f {
@@ -456,7 +581,7 @@ fn pose(b: Body) -> vec3f {
         p.z += b.ankle_arm.y * (left.x - right.x) * 0.25;
     }
     let offset = side * p.x + f * p.z;
-    return b.center + vec3f(offset.x, p.y, offset.y);
+    return hung(b.center + vec3f(offset.x, p.y, offset.y), b.hangs.x * size.y);
 }
 
 @vertex fn body_shadow(b: Body) -> @builtin(position) vec4f {
@@ -511,19 +636,6 @@ fn place(r: Rigid) -> vec3f {
 
 @vertex fn rigid_project(r: Rigid, @builtin(vertex_index) index: u32) -> Surface {
     return dressed(relative(place(r)), r.paint, r.outfit, index);
-}
-
-fn hash(p: vec2f) -> f32 {
-    var q = fract(vec3f(p.xyx) * vec3f(0.1031, 0.1030, 0.0973));
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.x + q.y) * q.z);
-}
-
-fn noise(p: vec2f) -> f32 {
-    let a = floor(p);
-    let b = smoothstep(vec2f(0.), vec2f(1.), fract(p));
-    return mix(mix(hash(a), hash(a + vec2f(1,0)), b.x),
-               mix(hash(a + vec2f(0,1)), hash(a + 1.), b.x), b.y);
 }
 
 // Noise at `cells` lattice cells per metre, faded to its mean before a
@@ -658,7 +770,20 @@ fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Wate
     rgb = mix(rgb, WATER_CREST, crest * CREST_STRENGTH + agitation * (1. - near) * 0.12);
     rgb = mix(rgb, WATER_SHEEN, (1. - agitation) * SHEEN_STRENGTH);
     let bump = (relief.rgb * 255. - 128.) * vec3f(vec2f(0.25 + 0.75 * agitation), 1.);
-    return Water(min(rgb, vec3f(1.)), normalize(m.u * bump.x + m.v * bump.y + n * bump.z));
+    var normal = normalize(m.u * bump.x + m.v * bump.y + n * bump.z);
+    if windy() {
+        // The wind raises its own waves, whatever the current does under
+        // them, and a gust darkens the water as it crosses it.
+        let blow = wind_at(world) / 8.;
+        let force = length(blow);
+        let fine = 1. - smoothstep(0.12, 0.45, footprint);
+        let swell = wave(world, 2.7, 700., scene.seconds) * (1. - smoothstep(0.4, 1.2, footprint))
+            + 0.6 * wave(world, 1.1, 1240., scene.seconds) * fine;
+        rgb *= 1. + 0.14 * force * swell - 0.12 * force * gust(world, scene.seconds);
+        rgb = mix(rgb, WATER_CREST, 0.35 * fine * force * smoothstep(0.9, 1.5, swell));
+        normal = normalize(normal + vec3f(blow.x, 0., blow.y) * (0.22 * swell));
+    }
+    return Water(min(rgb, vec3f(1.)), normal);
 }
 
 // A small contact-hardening filter in light space. Work in metres: the fitted
@@ -939,12 +1064,12 @@ fn rained_on(p: vec3f, n: vec3f) -> f32 {
     var open = 0.;
     for (var i = 0u; i < 5u; i++) {
         let at = q + taps[i];
-        let c = clip(sky.light, vec3f(at.x, p.y + dot(slope, taps[i]) + CLEAR, at.y));
+        let c = clip(sky.light, leaning(vec3f(at.x, p.y + dot(slope, taps[i]) + CLEAR, at.y)));
         let uv = c.xy * vec2f(0.5, -0.5) + 0.5;
         if any(uv < vec2f(0.)) || any(uv > vec2f(1.)) {
             return 1.;
         }
-        open += textureSampleCompareLevel(sky_still, shadow_sampler, uv, c.z);
+        open += textureSampleCompareLevel(rain_map, shadow_sampler, uv, c.z);
     }
     return mix(1., open * 0.2, scene.rain.z);
 }
@@ -1258,6 +1383,14 @@ fn tone_map(rgb: vec3f) -> vec3f {
             let exposure = 1. - normal.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
             bare = smoothstep(0.15,0.37,exposure);
             rgb = mix(rgb, stone, bare);
+        }
+        if windy() {
+            // Grass shows its pale side where it bends: in broad fronts as
+            // gusts cross it, and in ripples of its own from close by.
+            let force = length(scene.wind.xy) / 8.;
+            let ripple = wave(p.xz, 2.3, 1300., scene.seconds) * (1. - smoothstep(0.12, 0.4, footprint));
+            let bent = force * (gust(p.xz, scene.seconds) + 0.35 * ripple);
+            rgb += vec3f(0.13, 0.12, 0.05) * bent * (1. - bare);
         }
     } else if material == WATER {
         // Water surface: ripples, current streaks and foam.

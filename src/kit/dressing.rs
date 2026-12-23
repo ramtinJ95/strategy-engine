@@ -31,7 +31,19 @@ struct Item {
     with: Vec<Fitted>,
     #[serde(default)]
     hangs: f32,
+    swings: Option<Swings>,
     parts: Parts,
+}
+
+/// A part of a prop that the wind swings about a hinge, all of it as one.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Swings {
+    of: String,
+    /// A point of the hinge, in metres from the middle of the prop's foot.
+    at: [f32; 3],
+    /// The way the hinge runs, level.
+    along: [f32; 2],
 }
 
 /// One more recipe in a prop, between two corners in metres from the middle
@@ -55,6 +67,15 @@ pub(crate) struct Fitting {
     pub center: Vec3,
     pub half: Vec3,
     pub placed: Paint,
+    /// What the wind swings it about, if it does.
+    pub hinge: Option<Hinge>,
+}
+
+/// A level hinge, about the middle of a prop's foot.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hinge {
+    pub at: Vec3,
+    pub along: Vec3,
 }
 
 /// The runs of a prop's shapes, by the part of it each belongs to.
@@ -94,9 +115,20 @@ impl Item {
         let placed = [r, g, b, finish::PLASTER];
         let (mut fittings, mut runs) = (Vec::new(), Runs::new());
         let mut start = 0;
-        let mut fit = |fitting: Fitting, of: Option<&str>| {
+        let hinge = (self.swings.as_ref()).map(|s| Hinge {
+            at: s.at.into(),
+            along: Vec3::new(s.along[0], 0., s.along[1]).normalize_or_zero(),
+        });
+        if hinge.is_some_and(|h| h.along == Vec3::ZERO) {
+            return Err("swings about a hinge that runs nowhere".into());
+        }
+        let (mut swinging, mut mixed) = (0, false);
+        let mut fit = |mut fitting: Fitting, of: Option<&str>| {
+            let (mut swings, mut still) = (false, false);
             for (part, run) in parts().runs(fitting.part) {
                 let of = of.or(part.as_deref()).unwrap_or(only);
+                let moves = self.swings.as_ref().is_some_and(|s| s.of == of);
+                (swings, still) = (swings || moves, still || !moves);
                 let end = start + run.len();
                 match runs.last_mut().filter(|(last, _)| last == of) {
                     Some((_, run)) => run.end = end,
@@ -104,6 +136,9 @@ impl Item {
                 }
                 start = end;
             }
+            mixed |= swings && still;
+            fitting.hinge = hinge.filter(|_| swings);
+            swinging += usize::from(swings);
             fittings.push(fitting);
         };
         if let Some(part) = &self.part {
@@ -113,6 +148,7 @@ impl Item {
                 center: Vec3::Y * half.y,
                 half,
                 placed,
+                hinge: None,
             };
             fit(fitting, None);
         }
@@ -128,8 +164,15 @@ impl Item {
                 center: (from + to) * 0.5,
                 half: (to - from) * 0.5,
                 placed: with.finish.map_or(placed, Finish::paint),
+                hinge: None,
             };
             fit(fitting, Some(&with.of));
+        }
+        if hinge.is_some() && swinging == 0 {
+            return Err("swings an unknown part".into());
+        }
+        if mixed {
+            return Err("swings a part whose recipe also draws one that stays".into());
         }
         Ok((fittings, runs))
     }

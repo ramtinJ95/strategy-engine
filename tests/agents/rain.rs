@@ -2,8 +2,8 @@ use super::*;
 
 const ROOF: &str = r#"{"op":"rain_sample","at":[-11,1,1]}"#;
 const STREET: &str = r#"{"op":"rain_sample","at":[0,1,-3.45]}"#;
-const EAST_WEST: &str = r#"{"op":"rain_sample","at":[-6,1,1]}
-{"op":"rain_sample","at":[-18,1,1]}"#;
+const EAST_WEST: &str = r#"{"op":"rain_sample","at":[-7,1,1]}
+{"op":"rain_sample","at":[-17,1,1]}"#;
 
 fn courtyard() -> Value {
     let mut plan: Value =
@@ -24,11 +24,11 @@ fn reversing_wind_moves_the_bakery_rain_shadow_but_not_explicit_shelter_rays() {
     let input = format!(
         r#"{map}
 {EAST_WEST}
-{{"op":"shelter","at":[-6,1,1]}}
-{{"op":"shelter","at":[-6,1,1],"drift":[1,0]}}
+{{"op":"shelter","at":[-7,1,1]}}
+{{"op":"shelter","at":[-7,1,1],"drift":[0.5,0]}}
 {{"op":"set_weather","weather":{{"seed":7,"wind_cm_s":[-800,0],"rain_permille":1000}}}}
 {EAST_WEST}
-{{"op":"shelter","at":[-6,1,1],"drift":[1,0]}}"#
+{{"op":"shelter","at":[-7,1,1],"drift":[0.5,0]}}"#
     );
     let r = run(engine(), &input, true);
     for (lee, windward) in [(1, 2), (7, 6)] {

@@ -749,7 +749,17 @@ impl Driver {
                     }
                 }
             }
-            Action::Capture {} => png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?),
+            Action::Capture {} => {
+                if self.viewer.off_tick() {
+                    self.viewer.at_tick = true;
+                    self.viewer.recording.aside = true;
+                    let painted = self.paint(vec![]);
+                    self.viewer.at_tick = false;
+                    self.viewer.recording.aside = false;
+                    painted?;
+                }
+                png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?);
+            }
             Action::StageValley {
                 seed,
                 peak,
@@ -1773,6 +1783,12 @@ fn the_wings_slider_regenerates_through_the_generate_command() {
 #[ignore = "paused daylight controls; requires a wgpu adapter"]
 fn daylight_changes_the_paused_image_once() {
     let mut driver = Driver::new(Some(Path::new("scenes/walk.jsonl"))).unwrap();
+    // Smoking chimneys are never idle.
+    let still = r#"{"op":"control","control":"effect","effect":"wind","on":false}"#;
+    driver
+        .execute(serde_json::from_str(still).unwrap())
+        .unwrap();
+    driver.execute(Action::Advance { frames: 1 }).unwrap();
     let scene = |d: &Driver| {
         let v = &d.viewer;
         v.renderer
@@ -1796,7 +1812,7 @@ fn daylight_changes_the_paused_image_once() {
         driver.paint(vec![set_value(node, minute.into())]).unwrap();
         let stats = driver.viewer.stats;
         assert!(stats.draw_calls > 0);
-        assert_eq!(stats.dynamic_upload_bytes, 2 * 208 + 32);
+        assert_eq!(stats.dynamic_upload_bytes, 2 * 240 + 32);
         assert_eq!(
             stats.estimated_renderer_bytes,
             initial.estimated_renderer_bytes
@@ -2034,6 +2050,10 @@ fn daylight_progression_follows_accepted_ticks_not_paints() {
     };
     for hz in [30, 144] {
         let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), hz).unwrap();
+        // Smoking chimneys are never idle.
+        let still = r#"{"op":"control","control":"effect","effect":"wind","on":false}"#;
+        d.execute(serde_json::from_str(still).unwrap()).unwrap();
+        d.execute(Action::Advance { frames: 1 }).unwrap();
         let initial = d.frame(Action::Observe {}).unwrap();
         let start = initial.world.unwrap().environment;
         let upload = serde_json::to_value(initial.view.stats.last_upload).unwrap();
@@ -2059,7 +2079,7 @@ fn daylight_progression_follows_accepted_ticks_not_paints() {
             assert_eq!(serde_json::to_value(stats.last_upload).unwrap(), upload);
             if tick > (frame - 1) * 60 / hz {
                 assert!(stats.draw_calls > 0);
-                assert_eq!(stats.dynamic_upload_bytes, 2 * 208 + 32);
+                assert_eq!(stats.dynamic_upload_bytes, 2 * 240 + 32);
                 draws += 1;
             } else {
                 assert_eq!((stats.draw_calls, stats.dynamic_upload_bytes), (0, 0));
@@ -2570,7 +2590,7 @@ fn replace_and_restore_a_town_shift() {
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
                 assert!(f.view.camera.unwrap().span > 175.);
-                assert!(f.view.stats.draw_calls <= 72, "{:?}", f.view.stats);
+                assert!(f.view.stats.draw_calls <= 75, "{:?}", f.view.stats);
             }
             _ => {}
         }
@@ -2652,7 +2672,7 @@ fn measure(
         );
         assert_eq!(
             driver.viewer.stats.dynamic_upload_bytes,
-            2 * 208 + visible * 32
+            2 * 240 + visible * 32
         );
     }
     let report = |mut samples: Vec<Duration>| {

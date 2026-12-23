@@ -8,6 +8,7 @@
 //! pieces for picking, probes, shelter and support; the renderer draws
 //! the same recipe once per placement from one shared mesh.
 use super::Finish;
+use crate::geometry::Placement;
 use glam::Vec3;
 use serde::Deserialize;
 use std::{
@@ -164,6 +165,30 @@ impl Light {
     }
 }
 
+/// Smoke a part lets out, such as a chimney's, while the fire it serves
+/// burns.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Smoke {
+    at: [Coordinate; 3],
+    /// Metres across the flue.
+    pub width: f32,
+    /// The part whose light is that fire. Once it is broken on its site,
+    /// there is no smoke.
+    of: String,
+    #[serde(skip)]
+    pub fire: PartId,
+    /// When that burns.
+    #[serde(skip)]
+    pub hours: [u16; 2],
+}
+
+impl Smoke {
+    pub(crate) fn corner(&self) -> Corner {
+        Corner::new(self.at)
+    }
+}
+
 /// A shared part fixed to a larger piece of a kit, which says what `at` is
 /// measured from.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -192,6 +217,7 @@ impl Fitting {
 #[serde(untagged)]
 enum Item {
     Light { light: Light },
+    Smoke { smoke: Smoke },
     Element(Element),
 }
 
@@ -200,6 +226,10 @@ struct Element {
     #[serde(flatten)]
     shape: Shape,
     finish: Surface,
+    /// The height cloth hangs from: what is below flutters in the wind, the
+    /// more the lower.
+    #[serde(default)]
+    hangs: Option<Coordinate>,
     /// The part of a prop it belongs to, by the name assets/props.json gives
     /// it; a prop of one part needs none.
     of: Option<String>,
@@ -212,15 +242,18 @@ pub(crate) enum Prim {
     Triangle([Corner; 3], Surface),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct PartId(pub u16);
 
 pub(crate) struct Parts {
     names: Vec<String>,
     prims: Vec<Vec<Prim>>,
+    /// For each of those, the height it hangs from as cloth, if it does.
+    hangs: Vec<Vec<Option<Coordinate>>>,
     /// The runs of each recipe that draw one named part, in order.
     runs: Vec<Vec<(Option<String>, Range<usize>)>>,
     lights: Vec<Vec<Light>>,
+    smokes: Vec<Vec<Smoke>>,
 }
 
 static PARTS: LazyLock<Result<Parts, String>> =
@@ -239,11 +272,14 @@ impl Parts {
         let mut parts = Self {
             names: Vec::new(),
             prims: Vec::new(),
+            hangs: Vec::new(),
             runs: Vec::new(),
             lights: Vec::new(),
+            smokes: Vec::new(),
         };
         for (name, items) in recipes {
-            let (mut prims, mut lights) = (Vec::new(), Vec::new());
+            let (mut prims, mut lights, mut smokes) = (Vec::new(), Vec::new(), Vec::new());
+            let mut hangs = Vec::new();
             let mut runs: Vec<(Option<String>, Range<usize>)> = Vec::new();
             for item in items {
                 let start = prims.len();
@@ -253,9 +289,17 @@ impl Parts {
                         lights.push(light);
                         continue;
                     }
+                    Item::Smoke { smoke } if smoke.width > 0. => {
+                        smokes.push(smoke);
+                        continue;
+                    }
+                    Item::Smoke { .. } => {
+                        return Err(format!("{name}: smoke needs a flue with a width"));
+                    }
                     Item::Element(e) => e,
                 };
                 (e.shape.emit(e.finish, &mut prims)).map_err(|m| format!("{name}: {m}"))?;
+                hangs.resize(prims.len(), e.hangs);
                 match runs.last_mut().filter(|(of, _)| *of == e.of) {
                     Some((_, run)) => run.end = prims.len(),
                     None => runs.push((e.of, start..prims.len())),
@@ -270,6 +314,7 @@ impl Parts {
                 .iter()
                 .flat_map(Prim::corners)
                 .chain(lights.iter().map(Light::corner))
+                .chain(smokes.iter().map(Smoke::corner))
                 .any(|c| c.anchor.abs().max_element() > 1. || c.offset.abs().max_element() > 1.)
             {
                 return Err(format!(
@@ -286,8 +331,17 @@ impl Parts {
             }
             parts.names.push(name);
             parts.prims.push(prims);
+            parts.hangs.push(hangs);
             parts.runs.push(runs);
             parts.lights.push(lights);
+            parts.smokes.push(smokes);
+        }
+        for smoke in parts.smokes.iter_mut().flatten() {
+            let fire = parts.names.iter().position(|n| *n == smoke.of);
+            let Some((fire, light)) = fire.and_then(|i| Some((i, parts.lights[i].first()?))) else {
+                return Err(format!("smoke of {}, which is no light", smoke.of));
+            };
+            (smoke.fire, smoke.hours) = (PartId(fire as u16), light.hours);
         }
         if parts.find("block").is_none() {
             return Err("block, the unit box rotors and blocks instance, is missing".into());
@@ -309,6 +363,11 @@ impl Parts {
         &self.prims[usize::from(id.0)]
     }
 
+    /// The height each of its prims hangs from as cloth, if it does.
+    pub(crate) fn hangs(&self, id: PartId) -> &[Option<Coordinate>] {
+        &self.hangs[usize::from(id.0)]
+    }
+
     /// The runs of its shapes that draw one named part each.
     pub(crate) fn runs(&self, id: PartId) -> &[(Option<String>, Range<usize>)] {
         &self.runs[usize::from(id.0)]
@@ -316,6 +375,20 @@ impl Parts {
 
     pub(crate) fn lights(&self, id: PartId) -> &[Light] {
         &self.lights[usize::from(id.0)]
+    }
+
+    /// The smoke of a part placed beside these, each with its fire among
+    /// them, or none if the part holds that itself. Only fires that stand
+    /// smoke.
+    pub(crate) fn smokes<'a, 'b>(
+        &'a self,
+        id: PartId,
+        beside: &'b [Placement],
+    ) -> impl Iterator<Item = (&'a Smoke, Option<&'b Placement>)> {
+        self.smokes[usize::from(id.0)].iter().filter_map(move |s| {
+            let fire = beside.iter().find(|p| p.part == s.fire);
+            (s.fire == id || fire.is_some()).then_some((s, fire.filter(|_| s.fire != id)))
+        })
     }
 
     /// Every light a part carries, once each.
@@ -355,6 +428,19 @@ impl Parts {
             .iter()
             .flat_map(Prim::corners)
             .fold(Vec3::ZERO, |m, c| m.max(c.offset.abs()))
+    }
+
+    /// How far the cloth of a part hangs below its edge at most, `half` its half
+    /// height. No wind moves any of it farther than that.
+    pub(crate) fn drop(&self, id: PartId, half: f32) -> f32 {
+        let hanging = self.prims(id).iter().zip(self.hangs(id));
+        hanging
+            .filter_map(|(prim, hang)| {
+                let top = (*hang)?;
+                let below = |c: Corner| half * (top[0] - c.anchor.y) + top[1] - c.offset.y;
+                Some(prim.corners().map(below).fold(0., f32::max))
+            })
+            .fold(0., f32::max)
     }
 }
 

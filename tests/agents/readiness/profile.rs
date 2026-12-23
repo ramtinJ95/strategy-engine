@@ -247,23 +247,22 @@ fn camera(frame: &Value, target: [f64; 2], walkers: u64) {
 #[ignore = "offscreen 16,384-resident delivery and convoy; run in release with a wgpu adapter"]
 fn profile_delivery_from_town_and_the_lodge_road() {
     let dir = revision(PLAN);
-    let (town, samples) = record(&dir, TOWN, 1, 108, 1393, &[360, 12610]);
+    let (town, samples) = record(&dir, TOWN, 1, 108, 1392, &[360, 12610]);
     // P; advance; F6, Night, F6; advance; pause and 9 idle paints. Each
-    // key and click paints once more after its input lands.
-    // The prepared walker frame for the culled walkers changes on 42
-    // of the final 340 advancing paints in town, all 340 on the road.
-    // This depends on paths, cameras and ten ticks per paint, not frame time.
+    // key paints once more after its input lands; captures are not counted.
+    // All of the final 340 advancing paints redraw the scene: chimneys
+    // smoke in view of the town, walkers move on the road.
     check_paints(
         &samples,
         0,
         &[
             (3, false),
             (36, true),
-            (9, false),
+            (8, false),
             (1225, true),
             (12, false),
         ],
-        42,
+        340,
     );
     let (road, samples) = record(&dir, ROAD, 13, 1095, 1438, &[12610]);
     check_paints(&samples, 9210, &[(3, false), (340, true)], 340);
@@ -306,7 +305,7 @@ fn profile_delivery_from_town_and_the_lodge_road() {
     let [convoy] = road.as_slice() else {
         panic!("expected one road checkpoint")
     };
-    camera(convoy, [361.48, -2047.06], 46);
+    camera(convoy, [361.48, -2047.06], 47);
     let last = town.last().unwrap();
     assert_eq!(
         census(convoy["census"].clone(), VIEWER_WORKERS),

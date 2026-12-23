@@ -47,6 +47,15 @@ impl Chunk {
     }
 }
 
+/// A view that also takes in what stands up to this many metres outside it.
+pub(super) fn widened(view: Mat4, metres: f32) -> Mat4 {
+    let [x, y, z] = [0, 1, 2].map(|i| metres * view.row(i).truncate().length());
+    let deep = 1. / (1. + 2. * z);
+    Mat4::from_translation(Vec3::new(0., 0., z * deep))
+        * Mat4::from_scale(Vec3::new(1. / (1. + x), 1. / (1. + y), deep))
+        * view
+}
+
 fn without_roof(range: Range<u32>, hidden: Option<&Range<u32>>, emit: &mut impl FnMut(Range<u32>)) {
     if let Some(roof) = hidden
         && range.start < roof.end

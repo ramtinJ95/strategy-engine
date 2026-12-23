@@ -719,9 +719,8 @@ impl Survey {
         }
     }
 
-    /// Whether the last drawn view runs the surface clock.
-    pub fn surface_moves(&self) -> bool {
-        self.last_frame.surface_moves
+    pub fn last_frame(&self) -> &Frame {
+        &self.last_frame
     }
 
     /// The surface clock the last drawn view used.

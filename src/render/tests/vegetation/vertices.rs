@@ -438,7 +438,7 @@ fn corners(@builtin(global_invocation_id) id: vec3u) {
         let c = copies[id.x];
         let copy = Vertex(bitcast<vec3f>(c.xyz), unpack4x8unorm(c.w));
         let body = Body(vec3f(0.,0.25,0.), vec4f(1.), vec2f(0.), vec3f(1.25,0.,-1.5),
-                        vec2u(10000u,20000u), vec2f(1.,0.), 0u, vec2u(0u));
+                        vec2u(10000u,20000u), vec2f(1.,0.), 0u, vec2u(0u), vec2f(0.));
         let sun = lighting();
         output[id.x] = Corner(v.world, pack4x8unorm(v.paint),
             s.relative, pack4x8unorm(vec4f(s.pigment,0.)), s.finish_flags,

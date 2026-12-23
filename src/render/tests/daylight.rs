@@ -99,7 +99,7 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
         let stats = r.draw(&g, c, &target, None, frame);
         assert_eq!(
             stats.dynamic_upload_bytes,
-            2 * 208 + 32 * frame.len() as u64
+            2 * 240 + 32 * frame.len() as u64
         );
         r.readback(&target.output).unwrap()
     };
@@ -358,6 +358,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
         // Sun shadows only: the sky dims the ground at every wall foot.
         let mut frame = Frame::default().open_sky();
+        frame.effects.set(effects::Effect::Wind, false);
         frame.prepare(world.environment.sample());
         let [empty, actual] = [&bare, &buildings].map(|g| {
             r.draw(g, cam, &target, None, &frame);
@@ -550,10 +551,12 @@ fn daylight_edge_receivers_keep_the_unfitted_shadows() {
 fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usize {
     let c = super::buildings::stops([960, 600])[1];
     let target = r.target(c.size);
-    let frame = Frame {
+    let mut frame = Frame {
         light: crate::Environment::new(minute).unwrap().light(),
         ..Default::default()
     };
+    // The probe writes measurements as colours: no smoke may blend over them.
+    frame.effects.set(effects::Effect::Wind, false);
     // Keep the actual eye projection, shadow comparison and MSAA resolve.
     // Red reports visibility and green reports receiver coverage.
     let shader = include_str!("../settlement.wgsl");

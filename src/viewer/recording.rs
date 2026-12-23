@@ -64,6 +64,9 @@ pub(crate) struct Recorder {
     pub serial: u64,
     pub overrun: u64,
     pub initial_geometry_bytes: Option<u64>,
+    /// The paint under way is a capture's own, which no player sees: not
+    /// counted and not recorded.
+    pub aside: bool,
     samples: VecDeque<Sample>,
     current: Sample,
     clock: Option<fn() -> Instant>,
@@ -89,13 +92,13 @@ impl Recorder {
     }
 
     pub(super) fn survey_paint(&mut self, status: &crate::regions::view::Status) {
-        if let Some(tracker) = &mut self.survey {
+        if let Some(tracker) = self.survey.as_mut().filter(|_| !self.aside) {
             self.current.streaming = Some(tracker.paint(status));
         }
     }
 
     pub fn active_serial(&self) -> Option<u64> {
-        self.clock.map(|_| self.serial)
+        self.clock.filter(|_| !self.aside).map(|_| self.serial)
     }
 
     pub(super) fn uploads(&mut self) -> Option<&mut UploadBytes> {
@@ -123,7 +126,7 @@ impl Recorder {
     }
 
     pub fn begin(&mut self) {
-        self.serial += 1;
+        self.serial += u64::from(!self.aside);
         self.last = self.clock.map(|now| now());
     }
 
@@ -152,7 +155,8 @@ impl Recorder {
         self.lap(|p| &mut p.scene_ns);
         // Only a fresh draw reaches here; sum its writes across layout reruns.
         if let Some(bytes) = self.uploads() {
-            bytes.dynamic += result.dynamic_upload_bytes + result.lamp_upload_bytes;
+            bytes.dynamic +=
+                result.dynamic_upload_bytes + result.lamp_upload_bytes + result.smoke_upload_bytes;
         }
         result
     }
@@ -163,6 +167,9 @@ impl Recorder {
         }
         self.lap(|p| &mut p.ui_ns);
         let mut sample = std::mem::take(&mut self.current);
+        if self.aside {
+            return;
+        }
         sample.serial = self.serial;
         sample.ticks = ticks;
         sample.gpu = gpu;

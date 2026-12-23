@@ -68,6 +68,10 @@ fn profile_uploads_separate_initial_geometry_and_cached_ui() {
     // compares the exact tessellated bytes at the renderer boundary.
     for (scene, most) in [("town", 4_200_000), ("supply", 200_000)] {
         let mut d = driver(Path::new(&format!("scenes/{scene}.jsonl")));
+        // Smoking chimneys are never idle.
+        let still = json!({"op":"control","control":"effect","effect":"wind","on":false});
+        d.execute(serde_json::from_value(still).unwrap()).unwrap();
+        d.execute(Action::Advance { frames: 1 }).unwrap();
         assert_eq!(
             read(&mut d),
             json!({"result":"profile_read","overrun":0,"samples":[]})
@@ -124,7 +128,7 @@ fn profile_uploads_separate_initial_geometry_and_cached_ui() {
             // The lamps are as they were.
             assert_eq!(
                 stepped["samples"][0]["upload_bytes"]["dynamic"],
-                2 * 208 + 32
+                2 * 240 + 32
             );
             assert_eq!(stepped["samples"][1]["upload_bytes"]["dynamic"], 0);
             check_totals(&stepped);

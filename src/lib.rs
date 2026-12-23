@@ -872,6 +872,12 @@ impl Trial {
         }
     }
 
+    /// What the surface clock reads in any capture of this tick, so one tick
+    /// is one picture however it was reached and shown.
+    fn seconds(&self) -> f64 {
+        self.clock().0 as f64 / f64::from(TICK_HZ)
+    }
+
     fn advance(
         &mut self,
         ticks: u32,
@@ -909,7 +915,6 @@ pub struct Session {
     closed_road: Option<String>,
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
-    wear: Option<Vec<u8>>,
     recorder: Option<Box<journal::Recorder>>,
     dispatcher: traffic::Dispatcher,
 }
@@ -1663,43 +1668,33 @@ impl World {
 }
 
 /// What an edit invalidates once committed: every edit ends the running
-/// trial; a replaced map also drops the road closure and replaced ground
-/// drops the worn paths painted on it. A road bed or a rotor's race is
-/// ground: placing, replacing or removing one re-digs the land, and so
-/// does new water for a race, so each drops wear too.
+/// trial, and a replaced map also drops the road closure.
 #[derive(Clone, Copy)]
 struct Settle {
     closure: bool,
-    wear: bool,
 }
 
 impl Settle {
     /// `None` for commands that are not edits of the world.
-    fn of(command: &Command, world: &World) -> Option<Self> {
-        let bed = |id: &str| world.roads.get(id).is_some_and(Road::shapes_ground);
-        // A site with a race digs it: replacing or removing one moves ground.
-        let race = |id: &str| world.sites.get(id).is_some_and(PlacedSite::shapes_ground);
-        let (closure, wear) = match command {
-            Command::Generate { .. } | Command::Map { .. } | Command::Reset {} => (true, true),
-            Command::Relief { .. } | Command::Terrain { .. } => (false, true),
-            Command::Road { id, earthwork, .. } => (false, earthwork.is_some() || bed(id)),
-            Command::NativeRoad { id, .. } | Command::Remove { id } => (false, bed(id) || race(id)),
-            Command::Site { id, site } => (
-                false,
-                race(id) || site.rotor().is_some_and(|(r, _)| r.race.is_some()),
-            ),
-            Command::Vary { id, .. } | Command::Break { id, .. } => (false, race(id)),
-            // Races follow the river they are cut from.
-            Command::Hydrology { .. } => {
-                (false, world.sites.values().any(PlacedSite::shapes_ground))
-            }
-            Command::MoveStairs { .. }
+    fn of(command: &Command) -> Option<Self> {
+        let closure = match command {
+            Command::Generate { .. } | Command::Map { .. } | Command::Reset {} => true,
+            Command::Relief { .. }
+            | Command::Terrain { .. }
+            | Command::Road { .. }
+            | Command::NativeRoad { .. }
+            | Command::Remove { .. }
+            | Command::Site { .. }
+            | Command::Vary { .. }
+            | Command::Break { .. }
+            | Command::Hydrology { .. }
+            | Command::MoveStairs { .. }
             | Command::Wall { .. }
             | Command::FitOpening { .. }
-            | Command::ClearMotion {} => (false, false),
+            | Command::ClearMotion {} => false,
             _ => return None,
         };
-        Some(Self { closure, wear })
+        Some(Self { closure })
     }
 }
 
@@ -1715,6 +1710,8 @@ impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
         // Resolve light once, before traffic decides which casters to submit.
         frame.prepare(self.world.environment.sample());
+        let seconds = self.trial.as_ref().map_or(0., Trial::seconds);
+        frame.seconds = (seconds % render::MOTION_PERIOD) as f32;
         match &self.trial {
             Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), render::Load::EMPTY),
             Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),
@@ -1769,7 +1766,7 @@ impl Session {
     ///
     /// The session rule: an edit is built and admitted in full before it
     /// touches anything else in the session. Only a committed edit settles
-    /// what it invalidates (closure, wear, the running trial), so a refused
+    /// what it invalidates (closure, the running trial), so a refused
     /// command leaves the whole session exactly as it was.
     pub(crate) fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
         // A stroke is the hydrology edit it makes.
@@ -1787,7 +1784,7 @@ impl Session {
             }
             command => command,
         };
-        let Some(settle) = Settle::of(&command, &self.world) else {
+        let Some(settle) = Settle::of(&command) else {
             return self.apply_edit(command);
         };
         let generated = matches!(command, Command::Generate { .. });
@@ -1849,9 +1846,6 @@ impl Session {
     fn settle(&mut self, settle: Settle) {
         if settle.closure {
             self.closed_road = None;
-        }
-        if settle.wear {
-            self.clear_wear();
         }
         self.end_trial();
     }
@@ -2316,9 +2310,7 @@ impl Session {
                 self.prepare_frame(&mut frame, camera, world.height_bounds()[0]);
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
-                    None => self
-                        .renderer
-                        .insert(render::Renderer::for_capture(self.wear.as_deref())?),
+                    None => self.renderer.insert(render::Renderer::new()?),
                 };
                 return renderer
                     .capture(world, camera, cutaway, &frame)
