@@ -612,6 +612,7 @@ impl Survey {
         self.hovered = None;
         self.hovered_carrier = None;
         self.live.roads.hovered = None;
+        self.nowhere = false;
         if self.hud.hidden {
             // An edit nobody can see must not start or land.
             if cancel {
@@ -781,7 +782,10 @@ impl Survey {
                         response.ctx.request_repaint();
                     }
                     Some(Place::Site(id)) => self.hovered = Some(id),
-                    _ => self.live.roads.hovered = self.pick_road(camera, at.as_dvec2()),
+                    Some(Place::Road(at)) => {
+                        self.live.roads.hovered = self.road_under(at.into());
+                    }
+                    None => self.nowhere = true,
                 }
                 return;
             }

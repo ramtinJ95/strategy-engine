@@ -356,6 +356,8 @@ pub(super) struct Survey {
     carrier: Option<(u64, usize)>,
     /// Whom the next click on the map sends somewhere, while still picked.
     sending: Option<usize>,
+    /// The pointer is where nobody can be sent.
+    nowhere: bool,
     refitting: bool,
     pub(super) hovered: Option<String>,
     hovered_carrier: Option<usize>,
@@ -471,6 +473,7 @@ impl Survey {
             selected: None,
             carrier: None,
             sending: None,
+            nowhere: false,
             refitting: false,
             hovered: None,
             hovered_carrier: None,

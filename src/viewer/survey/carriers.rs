@@ -35,8 +35,7 @@ impl Survey {
         self.sending.filter(|&id| self.carrier() == Some(id))
     }
 
-    /// The place a click there names: a building, or the ground for the road
-    /// that is on it.
+    /// The place a click there names: a building, or a point of a road.
     pub(super) fn place_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<Place> {
         let cache = &self.live.cache;
         let site = cache.pick_site(camera, pixel, self.cutaway.as_deref());
@@ -44,6 +43,7 @@ impl Survey {
             return Some(Place::Site(id));
         }
         let ground = cache.ground_pick(camera, pixel)?;
+        self.road_under(glam::dvec2(ground.x, ground.z))?;
         Some(Place::Road([ground.x, ground.z]))
     }
 
@@ -119,6 +119,9 @@ impl Survey {
         // A building may be gone since. Its road is not.
         let place = |to: &Place| match to {
             Place::Site(id) if self.entrances.contains(id) => site(id),
+            Place::Road(at) if let Some(road) = self.road_under((*at).into()) => {
+                self.road_name(&road)
+            }
             _ => "the road".into(),
         };
         let state = r.agent.state;
@@ -129,15 +132,21 @@ impl Survey {
         {
             let home = || format!("{}, home", site(r.from));
             let to = walk.to.as_ref().map_or_else(home, place);
-            let now = match walk.phase {
-                walk::Phase::Stands => format!("Waits by {to}"),
-                walk::Phase::Waits => "Lets others off the road first".into(),
-                _ => format!("Walks to {to}"),
+            let still = walk.phase == walk::Phase::Stands;
+            let now = match walk.waits_for {
+                _ if still => format!("Waits by {to}"),
+                _ if !self.playback.playing() => format!("Walks to {to} · Press Play"),
+                Some(who) => format!("Lets {} by", name(who)),
+                None => format!("Walks to {to}"),
             };
-            let then = if off { "Off the job" } else { "Back to work" };
+            let then = match (off, walk.waits_for) {
+                (_, Some(_)) => format!("Walks to {to}"),
+                (true, _) => "Off the job".into(),
+                (false, _) => "Back to work".into(),
+            };
             return Some(vec![
                 ("Now", now),
-                ("Then", then.into()),
+                ("Then", then),
                 ("Carries", "Nothing".into()),
             ]);
         }
@@ -162,6 +171,9 @@ impl Survey {
                 _ => "At home · Waits for the next load".into(),
             },
             State::Queued if r.held => "Told to wait before setting out".into(),
+            State::Queued if let Some(who) = r.yield_walker => {
+                format!("Lets {} by first", name(who))
+            }
             State::Queued if r.yield_to.is_some() => "Lets another crew through first".into(),
             State::Queued => "About to set out".into(),
             State::Walking if r.returning => format!("Walks home to {}", site(r.to)),

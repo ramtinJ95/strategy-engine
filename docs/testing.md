@@ -890,14 +890,15 @@ walks home. After the hand-off they only walk home. They take no load until
 waits. As a control: `{"op":"control","control":"duty","carrier":0,"on":false}`.
 
 **Send**, then a click on a building or a road, sends a carrier who is off the
-job there. They bring back what they hold first, let those who asked for the
-road before them through, and wait beside the road at the place. **Send**
+job there. They bring back what they hold first, step aside for whoever comes
+the other way, and wait beside the road at the place. **Send**
 again takes them elsewhere from wherever they are, and **Back to work** walks
 them home to their crew. An edit that would take their spot or their way is
 refused. As a control, with a building's ID or a point [x,z] of a road:
 `{"op":"control","control":"send","carrier":0,"to":{"site":"plot2"}}` or
 `"to":{"road":[136,-5]}`. The agent's `walk` in the reply holds its `phase`
-(`pending`, `waits`, `walks` or `stands`), where they go and their position.
+(`pending`, `waits`, `walks` or `stands`), whom they let by (`waits_for`),
+where they go and their position.
 
 ### Draw a wall and fit a gate in the streamed valley
 

@@ -40,7 +40,11 @@ enum Dock {
 impl Survey {
     pub(super) fn pick_road(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<String> {
         let ground = self.live.cache.ground_pick(camera, pixel)?;
-        let at = glam::dvec2(ground.x, ground.z);
+        self.road_under(glam::dvec2(ground.x, ground.z))
+    }
+
+    /// The road this point is on.
+    pub(super) fn road_under(&self, at: glam::DVec2) -> Option<String> {
         self.live
             .roads
             .lines
@@ -758,6 +762,13 @@ impl Survey {
                         None => format!("{name} · {state}"),
                     };
                     hint = Some((at, text));
+                }
+                if self.nowhere
+                    && send.is_some()
+                    && let Some(pos) = p.ctx().pointer_hover_pos()
+                {
+                    let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
+                    hint = Some((at, "No road here\nClick a building or a road".into()));
                 }
                 if let Some(id) = self.hovered_carrier
                     && let Some(pos) = p.ctx().pointer_hover_pos()
