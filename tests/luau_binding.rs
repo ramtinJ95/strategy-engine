@@ -80,10 +80,9 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
             .collect()
     };
     let end = |f: &Value| {
-        (
-            f["traffic"]["tick"].clone(),
-            f["traffic"]["supply"]["stock"].clone(),
-        )
+        let requests = f["traffic"]["supply"]["requests"].as_array().unwrap();
+        let delivered = requests.iter().map(|r| r["delivered"].as_u64().unwrap());
+        (f["traffic"]["tick"].clone(), delivered.sum::<u64>())
     };
     let shortage = r#"{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}"#;
     let built_in = play(shortage);
@@ -136,12 +135,13 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     // they are back. Then the script orders what it lacks.
     let frames = play(include_str!("traces/live-needs.jsonl"));
     assert!(frames.iter().all(|f| f["editor_error"].is_null()));
-    let lacks = frames.last().unwrap()["unmet"]["latest"]
-        .as_array()
-        .unwrap();
+    let mut lacks = (frames.iter())
+        .filter_map(|f| f["unmet"]["latest"].as_array())
+        .flatten();
+    let lack = lacks.find(|l| l["site"] == "plot4").unwrap();
     assert_eq!(
-        (&lacks[0]["site"], &lacks[0]["order"], &lacks[0]["cause"]),
-        (&json!("plot4"), &json!(3), &json!("no_carrier"))
+        (&lack["order"], &lack["cause"]),
+        (&json!(3), &json!("no_carrier"))
     );
     let orders = frames.last().unwrap()["script"]["orders"]
         .as_array()
@@ -160,8 +160,16 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     let ordered = |f: &Value| f["traffic"]["supply"]["requests"][3]["units"].as_u64();
     let before = ordered(&frames[clicked - 1]).unwrap();
     assert_eq!(ordered(&frames[clicked]), Some(before + 1));
-    let delivered = |f: &Value| f["traffic"]["supply"]["requests"][3]["delivered"].as_u64();
-    assert!(delivered(frames.last().unwrap()) > Some(2));
+    // The next loaves go to those who have had none yet.
+    let delivered = |to: &str| {
+        let requests = &frames.last().unwrap()["traffic"]["supply"]["requests"];
+        let mut requests = requests.as_array().unwrap().iter();
+        requests
+            .find(|r| r["to"] == to && r["good"] == "bread")
+            .unwrap()["delivered"]
+            .as_u64()
+    };
+    assert!(delivered("plot4") == Some(2) && delivered("plot5") > Some(0));
 }
 
 /// The built viewer, offscreen.
