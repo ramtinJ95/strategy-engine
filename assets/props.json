@@ -89,9 +89,18 @@
         "bucket": { "name": "bucket", "on": ["beam"], "falls": "staves" },
         "roof": { "name": "roof", "on": ["post_a", "post_b"], "needs": 2, "falls": "boards" }
       }
+    },
+    "lamp_post": {
+      "name": "lamp post", "part": "lamp post", "size": [0.3, 2.7, 0.3], "placed": [150, 143, 128],
+      "parts": {
+        "foot": { "name": "foot", "falls": "stones" },
+        "post": { "name": "post", "on": ["foot"], "falls": "boards" },
+        "lantern": { "name": "lantern", "on": ["post"], "falls": "sticks" }
+      }
     }
   },
   "rubble": {
+    "sticks": { "chunk": [0.28, 0.05, 0.08], "bulk": 0.8, "most": 5, "height": 0.15, "way": 0, "spread": 0.2 },
     "staves": { "chunk": [0.5, 0.05, 0.13], "bulk": 0.3, "most": 9, "height": 0.2, "way": 0, "spread": 0.25 },
     "boards": { "chunk": [0.8, 0.06, 0.16], "bulk": 0.8, "most": 7, "height": 0.2, "way": 0, "spread": 0.2 },
     "panel": { "chunk": [0.45, 0.05, 0.3], "bulk": 1, "most": 4, "height": 0.2, "way": 0, "spread": 0.2 },
@@ -103,9 +112,9 @@
   "commons": ["well"],
   "yards": {
     "house": [["flowers"], ["woodpile", "barrel"], ["barrel"]],
-    "store": [["store_sign"], ["stall"], ["apples", "cabbages", "barrels"], ["turnips", "barrel"]],
-    "bakery": [["bakery_sign"], ["flowers"], ["woodpile", "woodpile"], ["barrel"]],
-    "mill": [["mill_sign"], ["barrel"], ["barrels", "turnips"]],
-    "watermill": [["barrels"], ["apples", "flowers"]]
+    "store": [["store_sign"], ["stall", "lamp_post"], ["apples", "cabbages", "barrels"], ["turnips", "barrel"]],
+    "bakery": [["bakery_sign"], ["flowers", "lamp_post"], ["woodpile", "woodpile"], ["barrel"]],
+    "mill": [["mill_sign"], ["barrel", "lamp_post"], ["barrels", "turnips"]],
+    "watermill": [["barrels", "lamp_post"], ["apples", "flowers"]]
   }
 }

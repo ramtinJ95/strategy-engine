@@ -116,6 +116,95 @@ enum Shape {
     Drum(Drum),
 }
 
+/// A light a part carries, such as the candle behind a pane or the flame
+/// in a lantern. Wherever the part is placed, the renderer lights the scene
+/// around it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Light {
+    at: [Coordinate; 3],
+    /// sRGB.
+    color: [u8; 3],
+    /// Linear light a metre away.
+    pub strength: f32,
+    /// Metres at which nothing of it is left.
+    pub reach: f32,
+    /// The frame axis it shines along; all around when absent.
+    #[serde(default)]
+    pub out: Option<[f32; 3]>,
+    /// Civil minutes it burns from and until.
+    pub hours: [u16; 2],
+    /// The part of a prop it goes out with, as an element's `of`.
+    #[serde(default)]
+    pub of: Option<String>,
+}
+
+impl Light {
+    /// The farthest a light may reach, which bounds how many share a spot.
+    const FARTHEST: f32 = 16.;
+
+    pub(crate) fn corner(&self) -> Corner {
+        Corner::new(self.at)
+    }
+
+    /// Its colour in linear light.
+    pub(crate) fn color(&self) -> Vec3 {
+        let linear = |c: u8| {
+            let c = f32::from(c) / 255.;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        Vec3::from(self.color.map(linear))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let unit = self.out.is_none_or(|o| Vec3::from(o).is_normalized());
+        let hours = self.hours.iter().all(|m| *m <= crate::Environment::LAST);
+        if self.strength > 0. && self.reach > 0. && self.reach <= Self::FARTHEST && unit && hours {
+            Ok(())
+        } else {
+            Err(format!(
+                "a light needs a strength, a reach up to {} m, a unit direction and civil minutes",
+                Self::FARTHEST
+            ))
+        }
+    }
+}
+
+/// A shared part fixed to a larger piece of a kit, which says what `at` is
+/// measured from.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Fitting {
+    pub part: String,
+    /// Metres along each axis of its frame.
+    pub size: [f32; 3],
+    pub at: [f32; 3],
+}
+
+impl Fitting {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let Some(part) = parts().find(&self.part) else {
+            return Err(format!("holds an unknown part {}", self.part));
+        };
+        let half = Vec3::from(self.size) * 0.5;
+        if half.min_element() <= 0. || !parts().fits(part, half) {
+            return Err(format!("is too small for part {}", self.part));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Item {
+    Light { light: Light },
+    Element(Element),
+}
+
 #[derive(Debug, Deserialize)]
 struct Element {
     #[serde(flatten)]
@@ -141,6 +230,7 @@ pub(crate) struct Parts {
     prims: Vec<Vec<Prim>>,
     /// The runs of each recipe that draw one named part, in order.
     runs: Vec<Vec<(Option<String>, Range<usize>)>>,
+    lights: Vec<Vec<Light>>,
 }
 
 static PARTS: LazyLock<Result<Parts, String>> =
@@ -154,34 +244,42 @@ pub(crate) fn parts() -> &'static Parts {
 
 impl Parts {
     pub(crate) fn load(json: &str) -> Result<Self, String> {
-        let recipes: BTreeMap<String, Vec<Element>> =
+        let recipes: BTreeMap<String, Vec<Item>> =
             serde_json::from_str(json).map_err(|e| e.to_string())?;
         let mut parts = Self {
             names: Vec::new(),
             prims: Vec::new(),
             runs: Vec::new(),
+            lights: Vec::new(),
         };
-        for (name, elements) in recipes {
-            if elements.is_empty() {
-                return Err(format!("{name} needs at least one element"));
-            }
-            let mut prims = Vec::new();
+        for (name, items) in recipes {
+            let (mut prims, mut lights) = (Vec::new(), Vec::new());
             let mut runs: Vec<(Option<String>, Range<usize>)> = Vec::new();
-            for e in elements {
+            for item in items {
                 let start = prims.len();
-                e.shape
-                    .emit(e.finish, &mut prims)
-                    .map_err(|m| format!("{name}: {m}"))?;
+                let e = match item {
+                    Item::Light { light } => {
+                        light.check().map_err(|m| format!("{name}: {m}"))?;
+                        lights.push(light);
+                        continue;
+                    }
+                    Item::Element(e) => e,
+                };
+                (e.shape.emit(e.finish, &mut prims)).map_err(|m| format!("{name}: {m}"))?;
                 match runs.last_mut().filter(|(of, _)| *of == e.of) {
                     Some((_, run)) => run.end = prims.len(),
                     None => runs.push((e.of, start..prims.len())),
                 }
+            }
+            if prims.is_empty() {
+                return Err(format!("{name} needs at least one element"));
             }
             // Anchors stay inside the frame so a sweep can bound a
             // placement from its half-extents and the largest offset.
             if prims
                 .iter()
                 .flat_map(Prim::corners)
+                .chain(lights.iter().map(Light::corner))
                 .any(|c| c.anchor.abs().max_element() > 1. || c.offset.abs().max_element() > 1.)
             {
                 return Err(format!(
@@ -199,6 +297,7 @@ impl Parts {
             parts.names.push(name);
             parts.prims.push(prims);
             parts.runs.push(runs);
+            parts.lights.push(lights);
         }
         if parts.find("block").is_none() {
             return Err("block, the unit box rotors and blocks instance, is missing".into());
@@ -223,6 +322,15 @@ impl Parts {
     /// The runs of its shapes that draw one named part each.
     pub(crate) fn runs(&self, id: PartId) -> &[(Option<String>, Range<usize>)] {
         &self.runs[usize::from(id.0)]
+    }
+
+    pub(crate) fn lights(&self, id: PartId) -> &[Light] {
+        &self.lights[usize::from(id.0)]
+    }
+
+    /// Every light a part carries, once each.
+    pub(crate) fn kinds_of_light(&self) -> impl Iterator<Item = &Light> {
+        self.lights.iter().flatten()
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -440,6 +548,10 @@ mod tests {
             &turned("1e38"),
             r#"{"block": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0.1]]], "finish": "placed"}]}"#,
             r#"{"p": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "placed"}]}"#,
+            &turned("0.5").replace(
+                "[{\"drum\"",
+                r#"[{"light": {"at": [[0,0],[0,0],[0,0]], "color": [255,180,90], "strength": 1, "reach": 90, "hours": [0,60]}}, {"drum""#,
+            ),
         ] {
             assert!(Parts::load(bad).is_err(), "{bad}");
         }

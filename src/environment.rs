@@ -38,6 +38,7 @@ pub struct Environment {
 pub enum Quantity {
     Sun,
     Sky,
+    Lamps,
     Exposure,
     Mist,
     Haze,
@@ -60,7 +61,7 @@ struct Row {
 
 /// Every quantity, in the order of `Quantity`. A row here is all the panel,
 /// the commands and the saved plan need to know about a new one.
-const QUANTITIES: [Row; 5] = [
+const QUANTITIES: [Row; 6] = [
     Row {
         quantity: Quantity::Sun,
         name: "Sun and moon",
@@ -72,6 +73,12 @@ const QUANTITIES: [Row; 5] = [
         name: "Sky light",
         hint: "Light from the whole sky, which fills the shadows",
         range: [0, 150],
+    },
+    Row {
+        quantity: Quantity::Lamps,
+        name: "Lamps",
+        hint: "How many kinds of light burn: lanterns by night, windows until bedtime, hearths by day too",
+        range: [0, 200],
     },
     Row {
         quantity: Quantity::Exposure,
@@ -378,6 +385,32 @@ impl Canonical for Environment {
 // Rain falls at 8 m/s. Use the same units as the horizontal wind components.
 const RAIN_FALL_CM_S: f64 = 800.;
 
+/// How the lamps burn now: each through its own hours, or all at one level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Lamps {
+    time: f32,
+    held: Option<f32>,
+}
+
+impl Lamps {
+    /// Minutes over which a town lights up, one lamp after another, and
+    /// those a single lamp takes to reach full strength.
+    const SPREAD: f32 = 40.;
+    const KINDLE: f32 = 4.;
+
+    /// Strength of a lamp lit from one civil minute until another, where 1
+    /// is full. Its `lead` in 0..1 places it among those of the same hours.
+    pub fn level(self, [from, until]: [u16; 2], lead: f32) -> f32 {
+        if let Some(held) = self.held {
+            return held;
+        }
+        let day = |minutes: f32| minutes.rem_euclid(1440.);
+        let since = day(self.time - f32::from(from) - lead * Self::SPREAD);
+        let left = day(f32::from(until) - f32::from(from)) - since;
+        (since.min(left) / Self::KINDLE).clamp(0., 1.)
+    }
+}
+
 /// Derived inputs for one instant, independent of any camera or renderer.
 #[derive(Clone, Copy)]
 pub(crate) struct Snapshot {
@@ -385,6 +418,7 @@ pub(crate) struct Snapshot {
     /// Linear scale of the whole picture.
     pub exposure: f32,
     pub air: Air,
+    pub lamps: Lamps,
     /// East and south travel in metres per metre of fall.
     rain_drift: [f64; 2],
 }
@@ -633,6 +667,10 @@ impl Environment {
                 mist: Air::VALLEY.mist * share(Quantity::Mist).unwrap_or_else(|| clock.mist()),
                 ..Air::VALLEY
             },
+            lamps: Lamps {
+                time: self.time(),
+                held: share(Quantity::Lamps),
+            },
             rain_drift: wind.map(|v| f64::from(v) / RAIN_FALL_CM_S),
         }
     }
@@ -644,6 +682,16 @@ impl Environment {
             let share = match row.quantity {
                 Quantity::Sun => luminance(light.direct) / luminance(Light::NOON.direct),
                 Quantity::Sky => luminance(light.ambient) / luminance(Light::NOON.ambient),
+                // How many kinds of light burn, as each keeps its hours.
+                Quantity::Lamps => {
+                    let now = Lamps {
+                        time: self.time(),
+                        held: None,
+                    };
+                    let kinds = || crate::kit::parts::parts().kinds_of_light();
+                    let burn: f32 = kinds().map(|l| now.level(l.hours, 0.5)).sum();
+                    burn / kinds().count().max(1) as f32
+                }
                 Quantity::Exposure => light.exposure(),
                 Quantity::Mist => light.mist(),
                 Quantity::Haze => 1.,

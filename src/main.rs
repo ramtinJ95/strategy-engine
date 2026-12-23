@@ -663,13 +663,6 @@ fn main() -> io::Result<ExitCode> {
     }
     let mut session = Session::default();
     if let [flag, file] = args.as_slice()
-        && flag == "--emission-fixture"
-        && !file.starts_with('-')
-    {
-        session
-            .load_emission_fixture_file(file.as_ref())
-            .map_err(io::Error::other)?;
-    } else if let [flag, file] = args.as_slice()
         && flag == "--wear-fixture"
         && !file.starts_with('-')
     {
@@ -693,7 +686,6 @@ fn main() -> io::Result<ExitCode> {
             "       strategy-engine --apply-dispatch FILE.luau (runs adjacent FILE.jsonl, then stdin)"
         );
         eprintln!("       strategy-engine --rain-fixture 0|1");
-        eprintln!("       strategy-engine --emission-fixture FILE.json");
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");

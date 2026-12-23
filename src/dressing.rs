@@ -102,7 +102,7 @@ pub(crate) fn validate(id: &str, broken: &[String]) -> Result<(), String> {
     let kind = match host(id) {
         // The second of its kind in a yard has a number.
         Some(_) => name.split('-').next(),
-        None => (DRESSING.commons.iter())
+        None => (DRESSING.props.keys())
             .find(|kind| {
                 name.strip_prefix(&***kind)
                     .is_some_and(|at| at.starts_with('_'))
@@ -205,6 +205,8 @@ pub(crate) struct Clearance<'a> {
     pub sites: Vec<(&'a str, Rect)>,
     /// Street junctions that may each hold a common, in position order.
     pub junctions: Vec<DVec2>,
+    /// Feet of the lamps on every crossing, and the prop each is.
+    lamps: Vec<(glam::DVec3, &'static str)>,
 }
 
 impl<'a> Clearance<'a> {
@@ -252,6 +254,17 @@ impl<'a> Clearance<'a> {
         for at in network.junctions() {
             if self.junctions.iter().all(|j| j.distance(at) >= APART) {
                 self.junctions.push(at);
+            }
+        }
+    }
+
+    /// The lamps at the corners of each deck or flight whose kit has them.
+    pub(crate) fn decks(&mut self, decks: &[crate::terrain::Deck]) {
+        for deck in decks {
+            if let Some(name) = &deck.kit().lamp {
+                let inset = f64::from(DRESSING.props[name].size[0]);
+                self.lamps
+                    .extend(deck.corners(inset).map(|foot| (foot, &**name)));
             }
         }
     }
@@ -321,19 +334,16 @@ fn swing((door, start): (DVec2, DVec2)) -> Rect {
 }
 
 /// The parts a building raises outside its own walls, up to the height of
-/// the tallest prop: a landing, canopy posts, a wheel, low eaves, whatever
-/// stands out of its walls by more than `proud`. Each
+/// the tallest prop its yard may hold: a landing, canopy posts, a wheel, low
+/// eaves, whatever stands out of its walls by more than `proud`. Each
 /// keeps its heights above the floor, so that only props that reach them
 /// avoid it.
 /// Door leaves are left to [`swing`]. All lie in the plot's own frame.
 fn low_parts(site: &PlacedSite, floor: f32, proud: f64) -> Vec<(Bounds, [f64; 2])> {
     let floor = f64::from(floor);
-    let top = floor
-        + DRESSING
-            .props
-            .values()
-            .map(crate::kit::dressing::Prop::top)
-            .fold(0., f64::max);
+    let props = DRESSING.yards.get(&site.role()).into_iter().flatten();
+    let tall = props.flatten().map(|name| DRESSING.props[name].top());
+    let top = floor + tall.fold(0., f64::max);
     // A yard is laid out once, for the whole building: what breaks later
     // moves nothing beside it.
     let model = if site.broken.is_empty() {
@@ -553,6 +563,7 @@ pub(crate) fn region_props<'s>(
     let holds = |at| region(at).contains(middle);
     let floor = |c| grid.height(c) as f32;
     commons(&clear, Some(grid), holds, floor, damage, &mut props);
+    lamps(&clear, holds, damage, &mut props);
     props
 }
 
@@ -611,6 +622,23 @@ pub(crate) fn commons(
     }
 }
 
+/// Stand the crossings' lamps whose feet the caller holds. A deck has no
+/// free ground beside it, so what falls of one stays on the kerb under it.
+pub(crate) fn lamps(
+    clear: &Clearance,
+    holds: impl Fn(DVec2) -> bool,
+    damage: &Damage,
+    out: &mut Vec<Placed>,
+) {
+    for (foot, name) in clear.lamps.iter().filter(|(foot, _)| holds(foot.xz())) {
+        let id = format!("{COMMONS}/{name}_{:.1}_{:.1}", foot.x, foot.z);
+        let broken = damage.get(&id).cloned().unwrap_or_default();
+        let prop = KitProp::find(name);
+        let plan = plan(prop, foot.xz(), 0., broken);
+        out.push(placed(id, prop, plan, foot.y as f32, |_| false));
+    }
+}
+
 /// The resident world's yards, from the same snapshot that paints its
 /// ribbons. Buildings standing on a span deck carry no yard; one under a
 /// deck stands on the ground it is supported by.
@@ -628,6 +656,9 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
     }
     if let Some(terrace) = world.terrace {
         clear.flight(terrace.flight());
+    }
+    if let Some(field) = &world.relief {
+        clear.decks(&field.decks);
     }
     for (id, site) in &world.sites {
         clear.site(id, site);
@@ -652,6 +683,7 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
         damage,
         &mut out,
     );
+    lamps(&clear, |_| true, damage, &mut out);
     out
 }
 
@@ -839,12 +871,24 @@ mod tests {
         let world = &session.world;
         let site = &world.sites["supply"];
         let floor = floor(world, site).unwrap();
-        let parts = low_parts(site, floor, GAP);
+        // Everything the house hangs out below its main eaves.
+        let base = f64::from(floor);
+        let parts: Vec<_> = (site.model)
+            .outside(site.parcel(GAP), &[crate::Part::Door])
+            .filter(|[lo, hi]| hi.y > base + LIFT && lo.y < base + 3.)
+            .map(|[lo, hi]| {
+                let plan = Bounds {
+                    min: lo.xz(),
+                    max: hi.xz(),
+                };
+                (plan, [lo.y - base])
+            })
+            .collect();
         let props = resident(&world.snapshot());
         let mut sheltered = 0;
         for p in &props {
             let top = p.1.model.bounds[1].y - f64::from(floor);
-            for (part, [low, _]) in &parts {
+            for (part, [low]) in &parts {
                 if part.overlaps(footprint(p)) {
                     assert!(*low >= top, "{} reaches into a part {low} m up", p.0);
                     sheltered += 1;

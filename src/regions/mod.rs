@@ -903,6 +903,7 @@ fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
     for path in &baked.paths {
         clear.path(path);
     }
+    clear.decks(worker.laid.decks());
     clear
 }
 

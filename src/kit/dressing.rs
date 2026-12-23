@@ -148,6 +148,10 @@ impl DressingKit {
             let mut draws: Vec<&str> = runs.map(|(of, _)| of.as_deref().unwrap_or(only)).collect();
             draws.extend(hung.then_some(WALL));
             held.check(&draws).map_err(|e| format!("{name}: {e}"))?;
+            let mut goes = (parts().lights(part).iter()).filter_map(|l| l.of.as_deref());
+            if let Some(of) = goes.find(|of| !held.names().any(|n| n == *of)) {
+                return Err(format!("{name}: a light burns in an unknown part {of}"));
+            }
             check_rubble(&held, &source.rubble).map_err(|e| format!("{name}: {e}"))?;
             if hung != (item.hangs > 0.) {
                 return Err(format!("{name} hangs if and only if it rests on a wall"));

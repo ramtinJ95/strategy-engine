@@ -1,0 +1,16 @@
+{"op":"control","control":"set_day_length","minutes":null}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"set_time","minute":0}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"hold","quantity":"lamps","value":0}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"hold","quantity":"lamps","value":null}
+{"op":"control","control":"go_to","place":"Bridge"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"hold","quantity":"lamps","value":0}
+{"op":"settle"}
+{"op":"capture"}

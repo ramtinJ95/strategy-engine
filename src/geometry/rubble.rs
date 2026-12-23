@@ -931,6 +931,7 @@ impl Site {
 
 #[test]
 fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
+    let lanterns = |s: &Site| Model::build("", s, 0., 0.).placements.len();
     for kit in crate::barrier::kit_names() {
         let arms = [[-20, 0], [0, 0], [20, 0]];
         let pieces = crate::wall::lay(kit, None, "w", &arms, &[[10, 0]]).unwrap();
@@ -951,6 +952,11 @@ fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
                         let up = hit.standing_parts();
                         assert!(up.contains(&"leaf_b") && !up.contains(&"vault"));
                         assert!(!bars(&hit), "{kit} {id} {part}");
+                        // Its lanterns fell with it, and the far side's hang on.
+                        assert_eq!(lanterns(&hit) * 2, lanterns(&site));
+                    }
+                    (Piece::Opening, "leaf_a") => {
+                        assert!(!bars(&hit) && lanterns(&hit) == lanterns(&site));
                     }
                     (Piece::Opening, _) => assert!(!bars(&hit), "{kit} {id} {part}"),
                     // A breached panel is a way through, a fallen tower a heap.
@@ -993,6 +999,13 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
             })
         };
         assert_eq!(dry(&site), [7, 7], "{name}");
+        let lights = |site: &Site| {
+            let placed = Model::build("", site, 0., 0.).placements;
+            let parts = crate::kit::parts::parts();
+            (placed.iter())
+                .filter(|p| !parts.lights(p.part).is_empty())
+                .count()
+        };
         for &part in &up {
             let mut hit = site.clone();
             let dropped = hit.break_part(part).unwrap();
@@ -1000,6 +1013,28 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
             let lies = rubble(&Model::build("", &hit, 0., 0.));
             assert!(!lies.is_empty(), "{name}: {part} vanishes");
             let fell = |part: &str| dropped.iter().any(|p| p == part);
+            // The door's lantern falls with its wall, the fire with its hearth.
+            if part == "wall_front" || part == "hearth" {
+                assert!(lights(&hit) < lights(&site), "{name}: {part}");
+            }
+            // Light inside meets a wall every way out, and gets past only
+            // those that fell: a wing gone leaves the wall behind it.
+            let (walls, middle) = (hit.room_walls(), hit.body().center.as_vec2());
+            for k in 0..64 {
+                let way = Vec2::from_angle(k as f32 * 0.098 + 0.01) * 20.;
+                let mut met = walls.iter().filter(|w| {
+                    let [a, e] = [w.ends[0] - middle, w.ends[1] - w.ends[0]];
+                    let turn = way.perp_dot(e);
+                    let [ray, along] = [a.perp_dot(e) / turn, a.perp_dot(way) / turn];
+                    ray > 0. && (0. ..=1.).contains(&along)
+                });
+                let kept = met.any(|w| w.up || part.starts_with("wall_"));
+                assert!(kept, "{name}: {part}, way {k}");
+            }
+            let down = walls.iter().any(|w| !w.up);
+            let wall =
+                part.starts_with("wall_") || part.starts_with("wing_") && !part.contains("roof");
+            assert_eq!(down, wall, "{name}: {part}");
             if part == "wall_back" {
                 assert!(
                     fell("roof_back") && !fell("roof_front"),

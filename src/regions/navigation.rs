@@ -344,6 +344,7 @@ impl Navigation {
     pub(super) fn clearance(&self) -> crate::dressing::Clearance<'_> {
         let mut clear = crate::dressing::Clearance::default();
         clear.junctions(&self.graph);
+        clear.decks(self.laid.decks());
         for (_, road) in self.roads() {
             clear.road(road);
         }

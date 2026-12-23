@@ -150,6 +150,7 @@ fn daylight_ambient_only_keeps_the_stair_boot_at_the_top_edge() {
         light: frame.light,
         exposure: frame.exposure,
         air: frame.air,
+        lamps: frame.lamps,
         ..Frame::default()
     };
     r.draw(&g, c, &target, None, &control);
@@ -218,6 +219,7 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
             light: frame.light,
             exposure: frame.exposure,
             air: frame.air,
+            lamps: frame.lamps,
             ..Frame::default()
         };
         control.light.direct = glam::Vec3::Y * 1e-20;
@@ -307,6 +309,8 @@ fn daylight_moon_contrast() {
         let g = r.upload(&s.world, None).unwrap();
         let mut frame = Frame::default();
         s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
+        // The moon's own contrast, which lamps soften.
+        frame.effects.set(effects::Effect::Lamps, false);
         let render = |renderer: &mut Renderer| {
             renderer.draw(&g, c, &target, None, &frame);
             renderer.readback(&target.output).unwrap()

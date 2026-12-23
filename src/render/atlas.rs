@@ -115,7 +115,9 @@ fn parse(source: &str) -> Result<Vec<Finish>, String> {
 pub(super) fn check_code(code: u8) {
     let index = usize::from(code);
     assert!(
-        index < finish::BUILTINS.len() || FINISHES.as_ref().is_ok_and(|f| index < f.len()),
+        code == finish::GLOW
+            || index < finish::BUILTINS.len()
+            || FINISHES.as_ref().is_ok_and(|f| index < f.len()),
         "invalid mesh finish byte {code}"
     );
 }
@@ -331,7 +333,8 @@ mod tests {
             assert_eq!(code, i as u8);
             assert_eq!(finish_code(name).unwrap(), i as u8);
         }
-        // All module-scope constants in the shader are built-in finish bytes.
+        // All module-scope constants in the shader are built-in finish bytes,
+        // but for the sizes of the grid of lamps.
         // Check the declarations, not a second list of shader special cases.
         let shader = gpu::naga::front::wgsl::parse_str(include_str!("settlement.wgsl")).unwrap();
         for (_, constant) in shader.constants.iter() {
@@ -341,6 +344,14 @@ mod tests {
             else {
                 panic!("{name} must be a finish byte");
             };
+            if let Some(size) = match name {
+                "LAMP_GRID" => Some(crate::render::lamps::GRID),
+                "LAMP_CELL" => Some(crate::render::lamps::CELL),
+                _ => None,
+            } {
+                assert_eq!(code as usize, size, "{name}");
+                continue;
+            }
             let &(expected, builtin) = finish::BUILTINS
                 .get(code as usize)
                 .unwrap_or_else(|| panic!("unknown shader finish {name} = {code}"));
