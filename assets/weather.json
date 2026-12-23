@@ -4,8 +4,8 @@
     {"minute": 480, "cloud": 0, "rain": 0, "wind": 22, "wind_from": 245, "gusts": 30},
     {"minute": 780, "cloud": 0, "rain": 0, "wind": 38, "wind_from": 235, "gusts": 40},
     {"minute": 900, "cloud": 80, "rain": 0, "wind": 60, "wind_from": 230, "gusts": 60},
-    {"minute": 930, "cloud": 100, "rain": 60, "wind": 72, "wind_from": 235, "gusts": 65},
-    {"minute": 990, "cloud": 100, "rain": 100, "wind": 78, "wind_from": 245, "gusts": 60},
+    {"minute": 930, "cloud": 100, "rain": 60, "wind": 64, "wind_from": 235, "gusts": 65},
+    {"minute": 990, "cloud": 100, "rain": 100, "wind": 68, "wind_from": 245, "gusts": 60},
     {"minute": 1050, "cloud": 85, "rain": 40, "wind": 55, "wind_from": 260, "gusts": 50},
     {"minute": 1080, "cloud": 60, "rain": 0, "wind": 40, "wind_from": 265, "gusts": 40},
     {"minute": 1260, "cloud": 35, "rain": 0, "wind": 18, "wind_from": 260, "gusts": 25}

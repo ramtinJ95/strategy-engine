@@ -826,6 +826,11 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
                 .filter(|p| !parts.lights(p.part).is_empty())
                 .count()
         };
+        let smokes = |site: &Site| {
+            let placed = Model::build("", site, 0., 0.).placements;
+            let parts = crate::kit::parts::parts();
+            placed.iter().any(|p| !parts.smokes(p.part).is_empty())
+        };
         for &part in &up {
             let mut hit = site.clone();
             let dropped = hit.break_part(part).unwrap();
@@ -835,6 +840,10 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
             if part == "wall_front" || part == "hearth" {
                 assert!(lights(&hit) < lights(&site), "{name}: {part}");
             }
+            assert!(
+                part != "hearth" || !smokes(&hit),
+                "{name}: smoke of no fire"
+            );
             // Light inside meets a wall every way out, and gets past only
             // those that fell: a wing gone leaves the wall behind it.
             let (walls, middle) = (hit.room_walls(), hit.body().center.as_vec2());

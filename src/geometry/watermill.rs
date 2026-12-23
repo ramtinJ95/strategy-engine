@@ -254,7 +254,13 @@ impl Model {
     }
 
     /// What the mill adds to its roof, each part named by what it stands on.
-    pub(super) fn mill_roof(&mut self, frame: &RoofFrame, door: Vec3, tile: Paint) {
+    pub(super) fn mill_roof(
+        &mut self,
+        frame: &RoofFrame,
+        kit: &crate::kit::BuildingKit,
+        door: Vec3,
+        tile: Paint,
+    ) {
         let RoofFrame {
             axis,
             eaves,
@@ -322,12 +328,13 @@ impl Model {
         let flue = eaves - front * (run - 0.55);
         self.block(flue + UP * (rise * 0.5), size(0.68, rise, 0.66), STONE);
         self.block(flue + UP * (rise - 0.16), size(0.82, 0.16, 0.8), ASHLAR);
-        self.block(
-            flue + UP * (rise + 0.17),
-            size(0.5, 0.38, 0.5),
-            [151, 73, 43, finish::STONE],
+        let pot = (
+            flue + UP * (rise + 0.21),
+            [axis, UP, front],
+            Vec3::new(0.325, 0.23, 0.325),
         );
-        self.block(flue + UP * (rise + 0.38), size(0.65, 0.12, 0.65), TIMBER);
+        let part = crate::kit::parts::parts().id("flue pot");
+        self.place(kit, part, pot, [[151, 73, 43, finish::STONE]; 2]);
         self.block(flue + UP * (rise + 0.45), size(0.4, 0.04, 0.4), IRON);
         self.mark("chimney", start);
 

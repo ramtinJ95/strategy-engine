@@ -37,7 +37,8 @@ fn drop_light(p: vec3f) -> vec3f {
 
 @vertex fn streak(@builtin(vertex_index) corner: u32,
                   @builtin(instance_index) drop: u32) -> Streak {
-    // Metres a second. A drop crosses the air in a time that divides
+    // Metres a second (environment::RAIN_FALL). A drop crosses the air in a
+    // time that divides
     // render::MOTION_PERIOD, as the square's side is a power of two.
     const SPEED = 16.;
     let rows = transpose(scene.view.columns);
@@ -72,14 +73,16 @@ fn drop_light(p: vec3f) -> vec3f {
     var lean = scene.lean.xy;
     let lands = ground - lean * (floor_y - scene.lean.z);
     if windy() {
-        lean *= 1. + gust(lands + scene.origin, scene.seconds - fract(clock) * turn);
+        lean *= 1. + 0.5 * gust(lands + scene.origin, scene.seconds - fract(clock) * turn);
     }
     let path = vec3f(-lean.x, 1., -lean.y);
     let up = high * (1. - fract(clock));
     let at = array(vec2f(-1., 0.), vec2f(1., 0.), vec2f(1., 1.),
                    vec2f(-1., 0.), vec2f(1., 1.), vec2f(-1., 1.))[corner];
     let foot = vec3f(lands.x, floor_y, lands.y) + path * up;
-    let p = foot + normalize(across) * (at.x * span * 0.0007)
+    // As wide to the eye whichever way it leans.
+    let side = normalize(cross(path, eye));
+    let p = foot + side * (at.x * span * 0.0007)
         + normalize(path) * (at.y * min(span * 0.028, 1.6));
     let key = lighting();
     let day = key.ambient * 1.15 + key.direct * 0.25;

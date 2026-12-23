@@ -160,6 +160,27 @@ impl Light {
     }
 }
 
+/// Smoke a part lets out, such as a chimney's, while the fire it serves
+/// burns.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Smoke {
+    at: [Coordinate; 3],
+    /// Metres across the flue.
+    pub width: f32,
+    /// The part whose light is that fire.
+    of: String,
+    /// When that burns.
+    #[serde(skip)]
+    pub hours: [u16; 2],
+}
+
+impl Smoke {
+    pub(crate) fn corner(&self) -> Corner {
+        Corner::new(self.at)
+    }
+}
+
 /// A shared part fixed to a larger piece of a kit, which says what `at` is
 /// measured from.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -188,6 +209,7 @@ impl Fitting {
 #[serde(untagged)]
 enum Item {
     Light { light: Light },
+    Smoke { smoke: Smoke },
     Element(Element),
 }
 
@@ -196,6 +218,10 @@ struct Element {
     #[serde(flatten)]
     shape: Shape,
     finish: Surface,
+    /// The height it hangs from, if it hangs: what is below swings and
+    /// flutters in the wind, the more the lower.
+    #[serde(default)]
+    hangs: Option<Coordinate>,
 }
 
 /// Solid boxes stay boxes for collision; curved work becomes triangles.
@@ -211,7 +237,10 @@ pub(crate) struct PartId(pub u16);
 pub(crate) struct Parts {
     names: Vec<String>,
     prims: Vec<Vec<Prim>>,
+    /// For each of those, the height it hangs from.
+    hangs: Vec<Vec<Option<Coordinate>>>,
     lights: Vec<Vec<Light>>,
+    smokes: Vec<Vec<Smoke>>,
 }
 
 static PARTS: LazyLock<Result<Parts, String>> =
@@ -230,14 +259,26 @@ impl Parts {
         let mut parts = Self {
             names: Vec::new(),
             prims: Vec::new(),
+            hangs: Vec::new(),
             lights: Vec::new(),
+            smokes: Vec::new(),
         };
         for (name, items) in recipes {
-            let (mut prims, mut lights) = (Vec::new(), Vec::new());
+            let (mut prims, mut lights, mut smokes) = (Vec::new(), Vec::new(), Vec::new());
+            let mut hangs = Vec::new();
             for item in items {
                 match item {
                     Item::Light { light } => light.check().map(|()| lights.push(light)),
-                    Item::Element(e) => e.shape.emit(e.finish, &mut prims),
+                    Item::Smoke { smoke } if smoke.width > 0. => {
+                        smokes.push(smoke);
+                        Ok(())
+                    }
+                    Item::Smoke { .. } => Err("smoke needs a flue with a width".into()),
+                    Item::Element(e) => {
+                        let made = e.shape.emit(e.finish, &mut prims);
+                        hangs.resize(prims.len(), e.hangs);
+                        made
+                    }
                 }
                 .map_err(|m| format!("{name}: {m}"))?;
             }
@@ -250,6 +291,7 @@ impl Parts {
                 .iter()
                 .flat_map(Prim::corners)
                 .chain(lights.iter().map(Light::corner))
+                .chain(smokes.iter().map(Smoke::corner))
                 .any(|c| c.anchor.abs().max_element() > 1. || c.offset.abs().max_element() > 1.)
             {
                 return Err(format!(
@@ -266,7 +308,16 @@ impl Parts {
             }
             parts.names.push(name);
             parts.prims.push(prims);
+            parts.hangs.push(hangs);
             parts.lights.push(lights);
+            parts.smokes.push(smokes);
+        }
+        for smoke in parts.smokes.iter_mut().flatten() {
+            let fire = parts.names.iter().position(|n| *n == smoke.of);
+            let Some(light) = fire.and_then(|i| parts.lights[i].first()) else {
+                return Err(format!("smoke of {}, which is no light", smoke.of));
+            };
+            smoke.hours = light.hours;
         }
         if parts.find("block").is_none() {
             return Err("block, the unit box rotors and blocks instance, is missing".into());
@@ -288,8 +339,17 @@ impl Parts {
         &self.prims[usize::from(id.0)]
     }
 
+    /// The height each of its prims hangs from, if it hangs.
+    pub(crate) fn hangs(&self, id: PartId) -> &[Option<[f32; 2]>] {
+        &self.hangs[usize::from(id.0)]
+    }
+
     pub(crate) fn lights(&self, id: PartId) -> &[Light] {
         &self.lights[usize::from(id.0)]
+    }
+
+    pub(crate) fn smokes(&self, id: PartId) -> &[Smoke] {
+        &self.smokes[usize::from(id.0)]
     }
 
     /// Every light a part carries, once each.

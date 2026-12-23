@@ -11,7 +11,13 @@ impl Site {
 }
 
 impl Model {
-    pub(super) fn loading_canopy(&mut self, n: Vec3, width: f32, depth: f32) {
+    pub(super) fn loading_canopy(
+        &mut self,
+        kit: &crate::kit::BuildingKit,
+        n: Vec3,
+        width: f32,
+        depth: f32,
+    ) {
         let t = UP.cross(n);
         let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
         let oak = painted("timber", [133, 87, 54]);
@@ -70,6 +76,15 @@ impl Model {
             size(span + 0.2, 0.17, 0.11),
             TIMBER,
         );
+        // Striped cloth hangs from the fascia.
+        let hem = (
+            top + slope - UP * 0.27,
+            [t, UP, n],
+            Vec3::new(span * 0.5 + 0.08, 0.13, 0.02),
+        );
+        let part = crate::kit::parts::parts().id("valance");
+        let dyes = [[156, 58, 44], [231, 217, 186]].map(|dye| painted("plain", dye));
+        self.place(kit, part, hem, dyes);
         self.mark("canopy", start);
     }
 }

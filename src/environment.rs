@@ -692,7 +692,7 @@ impl Canonical for Environment {
 }
 
 // Metres a second.
-const RAIN_FALL: f32 = 8.;
+const RAIN_FALL: f32 = 16.;
 
 /// How the ground lies after some weather: how wet it is in the open, in
 /// thousandths, and how the rain that last fell on it leaned.
@@ -1648,4 +1648,30 @@ fn rain_soaks_the_ground_and_it_dries_however_the_clock_gets_there() {
     e.hold(Quantity::Rain, None).unwrap();
     assert_eq!(sky(e).rain, 0.);
     assert!(sky(e).wet > 0.99, "{}", sky(e).wet);
+}
+
+#[test]
+fn a_held_wind_blows_as_named_and_dry_ground_keeps_the_slant_of_its_last_rain() {
+    let mut e = Environment::new(1040).unwrap();
+    e.set_weather(Some(Weather::following("afternoon shower").unwrap()));
+    let shower = e.sample();
+    assert!(shower.sky.rain > 0. && shower.wind.velocity.length() > 2.);
+    let slant = shower.wind.velocity / RAIN_FALL;
+    assert!(shower.sky.lean.distance(slant) < 0.02);
+    for (from, way) in [(270, Vec2::X), (0, Vec2::Y), (90, -Vec2::X)] {
+        e.hold(Quantity::Wind, Some(100)).unwrap();
+        e.hold(Quantity::WindFrom, Some(from)).unwrap();
+        let blown = e.sample().wind.velocity;
+        assert!(blown.distance(way * Wind::FULL) < 0.01, "{from}: {blown}");
+    }
+    // What the shower left dry in the lee of a wall stays so when the wind
+    // turns, for it falls no more.
+    e.hold(Quantity::Wind, None).unwrap();
+    e.hold(Quantity::WindFrom, None).unwrap();
+    e.set_minute(1200).unwrap();
+    let after = e.sample();
+    assert!(after.sky.rain == 0. && after.sky.wet > 0.);
+    let left = after.sky.lean;
+    e.hold(Quantity::WindFrom, Some(70)).unwrap();
+    assert!(left != Vec2::ZERO && left.dot(e.sample().wind.velocity) < 0.);
 }

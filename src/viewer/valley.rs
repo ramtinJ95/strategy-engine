@@ -513,7 +513,6 @@ impl Workbench {
                     world: world.clone(),
                     closed_road: editor.session.closed_road.clone(),
                     trial: editor.session.trial.clone(),
-                    wear: editor.session.wear.clone(),
                     ..Session::default()
                 });
                 let (tx, result) = mpsc::channel();

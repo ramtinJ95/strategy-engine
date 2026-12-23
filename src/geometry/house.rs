@@ -372,7 +372,7 @@ impl Model {
                     m.waterwheel(end, width, depth, wall, rotor);
                 });
             } else if site.loading_bay() {
-                m.loading_canopy(front, width, depth);
+                m.loading_canopy(kit, front, width, depth);
             }
             for wing in &wings {
                 m.span(on_side(WINGS, front, wing.out), |m| {
@@ -435,7 +435,7 @@ impl Model {
                 });
             }
             if site.watermill() {
-                m.mill_roof(&frame, front, tile);
+                m.mill_roof(&frame, kit, front, tile);
             } else if site.bakery() {
                 m.oven_stacks(&frame, kit, front);
             } else if let Some(back) = hearth

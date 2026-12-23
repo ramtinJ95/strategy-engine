@@ -99,7 +99,7 @@ pub const EFFECTS: [Row; 10] = [
     },
     Row {
         effect: Effect::Wind,
-        label: "Wind",
+        label: "Wind and smoke",
         flag: 512,
         skips: Skips::Branch(&[ScenePass::Shadow, ScenePass::Camera, ScenePass::Water]),
     },

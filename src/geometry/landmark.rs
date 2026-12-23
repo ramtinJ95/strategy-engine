@@ -80,8 +80,13 @@ impl Model {
             }
             for side in [-1., 1.] {
                 let root = foot + UP * h + along * (side * 0.26);
-                self.block(root + UP * 0.39, Vec3::new(0.39, 0.64, 0.39), brick);
-                self.block(root + UP * 0.68, Vec3::new(0.48, 0.14, 0.48), fireclay);
+                let pot = (
+                    root + UP * 0.41,
+                    [Vec3::X, UP, Vec3::Z],
+                    Vec3::new(0.24, 0.34, 0.24),
+                );
+                let part = crate::kit::parts::parts().id("oven pot");
+                self.place(kit, part, pot, [brick, fireclay]);
                 self.block(root + UP * 0.75, Vec3::new(0.31, 0.03, 0.31), soot);
             }
             self.mark(on_side(STACKS, front, roof.face_at(kit, at).1), start);

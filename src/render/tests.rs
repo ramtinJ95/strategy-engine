@@ -5,7 +5,6 @@ mod night;
 mod vegetation;
 mod walkers;
 mod water;
-mod wear;
 use super::*;
 use crate::{Landscape, Recipe};
 
@@ -823,7 +822,7 @@ fn water_vertices_carry_the_solved_current() {
     }
     .build()
     .unwrap();
-    let mesh = Mesh::ground(&world, false);
+    let mesh = Mesh::ground(&world);
     let (mut corners, mut fastest) = (0, 0f32);
     for v in &mesh.vertices {
         let Some(carried) = mesh::water_current(v.paint) else {
@@ -855,7 +854,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
     session
         .execute(serde_json::from_str(include_str!("../../scenes/readiness.jsonl").trim()).unwrap())
         .unwrap();
-    let mesh = Mesh::ground(&session.world, false);
+    let mesh = Mesh::ground(&session.world);
     let water = buffers::Water::of(&mesh);
     let heights = session.world.height_bounds();
     let view = |target| {
@@ -895,7 +894,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
     }
     .build()
     .unwrap();
-    let mesh = Mesh::ground(&world, false);
+    let mesh = Mesh::ground(&world);
     let water = buffers::Water::of(&mesh);
     let close = Camera {
         target: [54.845768, 1.8888321],
@@ -1281,7 +1280,7 @@ fn rotors_turn_with_the_current_under_their_buckets() {
     }
     .build()
     .unwrap();
-    let (at, water) = Mesh::ground(&world, false)
+    let (at, water) = Mesh::ground(&world)
         .vertices
         .iter()
         .filter(|v| mesh::water_current(v.paint).is_some())

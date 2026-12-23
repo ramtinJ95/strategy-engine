@@ -161,8 +161,24 @@ fn sway(p: vec3f, root: vec3f) -> vec3f {
     let flutter = sin(6.2831853 * (fract(1130. * scene.seconds / 1024.) + own)
         + dot(p, vec3f(1.7, 0.9, 1.3)));
     let blow = wind_at(root.xz);
-    let push = blow * (bend * 0.0055 * (1. + 0.6 * swing) + min(high, 3.) * 0.0022 * flutter);
+    let push = blow * (bend * 0.009 * (1. + 0.6 * swing) + min(high, 3.) * 0.004 * flutter);
     return p + vec3f(push.x, 0., push.y);
+}
+
+// What hangs swings from its top edge, `drop` metres above the point, and
+// flutters as the wind runs along it.
+fn hung(p: vec3f, drop: f32) -> vec3f {
+    if drop <= 0. || !windy() {
+        return p;
+    }
+    let blow = wind_at(p.xz);
+    let run = dot(p, vec3f(2.9, 0., 2.3));
+    let beat = 0.4 * sin(6.2831853 * fract(1010. * scene.seconds / 1024.) + run)
+        + 0.25 * sin(6.2831853 * fract(2370. * scene.seconds / 1024.) - 1.9 * run);
+    let push = blow * (0.08 + 0.08 * beat);
+    // Never longer than it is: far out it also comes up.
+    let far = push / sqrt(1. + dot(push, push));
+    return p + vec3f(far.x, 1. - sqrt(1. - dot(far, far)), far.y) * drop;
 }
 
 struct Light {
@@ -458,6 +474,8 @@ struct PartCorner {
     @location(8) anchor: vec3f,
     @location(9) offset: vec3f,
     @location(10) paint: vec4f,
+    // The height it hangs from, in the same measure.
+    @location(11) hangs: vec2f,
 }
 
 // Rotate v about the unit axis a by the angle with cosine c and sine s.
@@ -482,7 +500,8 @@ fn turned(t: Placed) -> Block {
 fn part_corner(b: Block, v: PartCorner) -> vec3f {
     let p = b.center + b.x * v.anchor.x + b.y * v.anchor.y + b.z * v.anchor.z
         + normalize(b.x) * v.offset.x + normalize(b.y) * v.offset.y + normalize(b.z) * v.offset.z;
-    return relative(p);
+    let drop = length(b.y) * (v.hangs.x - v.anchor.y) + v.hangs.y - v.offset.y;
+    return relative(hung(p, drop));
 }
 
 @vertex fn part_shadow(t: Placed, v: PartCorner) -> @builtin(position) vec4f {
@@ -512,6 +531,8 @@ struct Body {
     @location(5) heading: vec2f,
     @location(6) outfit: u32,
     @location(7) feet: vec2u,
+    // How far cloth has come below what it hangs from, as a share of height.
+    @location(8) hangs: vec2f,
 }
 
 fn foot(word: u32) -> vec3f {
@@ -542,7 +563,7 @@ fn pose(b: Body) -> vec3f {
         p.z += b.ankle_arm.y * (left.x - right.x) * 0.25;
     }
     let offset = side * p.x + f * p.z;
-    return b.center + vec3f(offset.x, p.y, offset.y);
+    return hung(b.center + vec3f(offset.x, p.y, offset.y), b.hangs.x * size.y);
 }
 
 @vertex fn body_shadow(b: Body) -> @builtin(position) vec4f {

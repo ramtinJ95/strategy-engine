@@ -11,6 +11,7 @@ mod mesh;
 pub(crate) use mesh::BLOCK_FACES;
 mod multisample;
 mod rain;
+mod smoke;
 #[cfg(test)]
 mod tests;
 // The renderer times its passes in every build; only the viewer reads them.
@@ -19,7 +20,6 @@ pub(crate) mod timestamps;
 mod trees;
 mod visibility;
 mod water;
-mod wear;
 
 use crate::{
     Part, World,
@@ -316,16 +316,20 @@ impl Frame {
 
     #[cfg(feature = "viewer")]
     /// Run the surface clock only while something it animates can be in the
-    /// camera's view (wind, rain, a turning rotor, or a current whose surface is drawn),
+    /// camera's view (wind, smoke, rain, a turning rotor, or a current whose surface is drawn),
     /// so every other view keeps comparing equal and reusing its last
     /// image. Set effects first.
     pub(crate) fn set_clock(&mut self, scene: &impl Scene, camera: Camera, seconds: f64) {
         let surface = self.effects.on(effects::Effect::Water);
         let raining = self.sky.rain > 0. && self.effects.on(effects::Effect::Rain);
-        let blowing =
-            self.wind.velocity != glam::Vec2::ZERO && self.effects.on(effects::Effect::Wind);
-        self.surface_moves =
-            blowing || raining || scene.animated_in(camera.view(scene.height_bounds()), surface);
+        let airy = self.effects.on(effects::Effect::Wind);
+        let blowing = airy && self.wind.velocity != glam::Vec2::ZERO;
+        let view = camera.view(scene.height_bounds());
+        let mut flues = scene.pages().flat_map(|p| &p.flues);
+        self.surface_moves = blowing
+            || raining
+            || scene.animated_in(view, surface)
+            || airy && flues.any(|f| f.level(self.lamps, view) > 0.);
         self.seconds = if self.surface_moves {
             (seconds % MOTION_PERIOD) as f32
         } else {
@@ -425,6 +429,8 @@ enum Input {
     Water,
     /// Streaks blended the same way, placed by the shader alone.
     Rain,
+    /// Puffs of smoke, blended and placed likewise.
+    Smoke,
 }
 
 /// What each scene pass draws. The passes themselves are `ScenePass`.
@@ -507,6 +513,7 @@ pub(crate) struct Renderer {
     color: Pass,
     water: Batch,
     rain: Batch,
+    smoke: smoke::Smoke,
     shadow: gpu::TextureView,
     sky_map: gpu::TextureView,
     sky_still: gpu::TextureView,
@@ -532,8 +539,6 @@ pub(crate) struct Renderer {
     tree_draws: [Vec<trees::Submission>; 2],
     instances: gpu::Buffer,
     cart_poses: gpu::Buffer,
-    wear_bytes: u64,
-    wear_upload: u64,
     /// GPU time of each scene pass, where the device offers timestamps.
     passes: timestamps::Passes,
     /// Samples per pixel of every camera and water target and pipeline.
@@ -742,9 +747,12 @@ fn pipeline(
         (true, Input::Trees) => "tree_shadow",
         (false, Input::Trees) => "tree_project",
         (false, Input::Rain) => "streak",
-        (true, Input::Water | Input::Rain) => unreachable!("they cast no sun shadow"),
+        (false, Input::Smoke) => "puff",
+        (true, Input::Water | Input::Rain | Input::Smoke) => {
+            unreachable!("they cast no sun shadow")
+        }
     };
-    let blended = matches!(input, Input::Water | Input::Rain);
+    let blended = matches!(input, Input::Water | Input::Rain | Input::Smoke);
     let targets = [Some(gpu::ColorTargetState {
         format: COLOR,
         blend: blended.then_some(water::BLEND),
@@ -765,7 +773,7 @@ fn pipeline(
         Some(gpu::VertexBufferLayout {
             array_stride: size_of::<mesh::PartVertex>() as u64,
             step_mode: gpu::VertexStepMode::Vertex,
-            attributes: &gpu::vertex_attr_array![8=>Float32x3,9=>Float32x3,10=>Unorm8x4],
+            attributes: &gpu::vertex_attr_array![8=>Float32x3,9=>Float32x3,10=>Unorm8x4,11=>Float32x2],
         }),
     ];
     let scene_layout = [Some(gpu::VertexBufferLayout {
@@ -777,7 +785,7 @@ fn pipeline(
         Some(gpu::VertexBufferLayout {
             array_stride: size_of::<BodyVertex>() as u64,
             step_mode: gpu::VertexStepMode::Vertex,
-            attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x2],
+            attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x2,8=>Float32x2],
         }),
         Some(gpu::VertexBufferLayout {
             array_stride: size_of::<Walker>() as u64,
@@ -818,7 +826,7 @@ fn pipeline(
                 Input::Trees => &tree_layout,
                 Input::Walkers => &body_layout,
                 Input::Rigid => &rigid_layout,
-                Input::Rain => &[],
+                Input::Rain | Input::Smoke => &[],
             },
         },
         primitive: Default::default(),
@@ -846,6 +854,7 @@ fn pipeline(
             entry_point: Some(match input {
                 Input::Water => "shade_water",
                 Input::Rain => "shade_rain",
+                Input::Smoke => "shade_smoke",
                 _ => "shade",
             }),
             compilation_options: Default::default(),
@@ -871,14 +880,6 @@ impl Renderer {
     }
 
     fn offscreen(optional: gpu::Features) -> Result<Self, String> {
-        Self::open_offscreen(optional, None)
-    }
-
-    pub(crate) fn for_capture(wear: Option<&[u8]>) -> Result<Self, String> {
-        Self::open_offscreen(gpu::Features::empty(), wear)
-    }
-
-    fn open_offscreen(optional: gpu::Features, wear: Option<&[u8]>) -> Result<Self, String> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .map_err(|e| format!("no offscreen adapter: {e}"))?;
@@ -890,18 +891,7 @@ impl Renderer {
             .map_err(|e| format!("cannot open GPU device: {e}"))?;
         let backend = format!("{:?}", adapter.get_info().backend);
         let msaa = Multisample::choose(&adapter, &device);
-        if wear.is_none() {
-            return Self::with_device(device, queue, backend, msaa);
-        }
-        Self::build(
-            device,
-            queue,
-            backend,
-            msaa,
-            gpu::include_wgsl!("settlement.wgsl"),
-            SHADOW_SIDE,
-            wear,
-        )
+        Self::with_device(device, queue, backend, msaa)
     }
 
     pub fn with_device(
@@ -927,18 +917,6 @@ impl Renderer {
         msaa: Multisample,
         source: gpu::ShaderModuleDescriptor<'_>,
         shadow_side: u32,
-    ) -> Result<Self, String> {
-        Self::build(device, queue, backend, msaa, source, shadow_side, None)
-    }
-
-    fn build(
-        device: gpu::Device,
-        queue: gpu::Queue,
-        backend: String,
-        msaa: Multisample,
-        source: gpu::ShaderModuleDescriptor<'_>,
-        shadow_side: u32,
-        wear: Option<&[u8]>,
     ) -> Result<Self, String> {
         let (paint, atlas) = atlas::upload(&device, &queue)?;
         let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
@@ -1049,29 +1027,12 @@ impl Renderer {
             contents: bytemuck::cast_slice(crate::geometry::nature::DIRECTIONS.as_slice()),
             usage: gpu::BufferUsages::UNIFORM,
         });
-        let fixture = wear.map(|contents| {
-            let mask = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                label: Some("wear mask"),
-                contents,
-                usage: gpu::BufferUsages::STORAGE,
-            });
-            let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
-                label: Some("fixed wear"),
-                source: gpu::ShaderSource::Wgsl(wear::shader().into()),
-            });
-            (mask, module)
-        });
-        let wear_bytes = fixture.as_ref().map_or(0, |(mask, _)| mask.size());
         // A depth-only pass draws through the shadow entries from its own
         // frame; the sky pass shares the sun's pipelines.
         let make_pass = |light: bool, scene: &gpu::Buffer, shared: Option<&Pass>| {
             let batch = |input, shared: Option<&Batch>| {
-                let worn = fixture
-                    .as_ref()
-                    .filter(|_| !light && matches!(input, Input::Static));
-                let module = worn.map_or(&shader, |(_, module)| module);
                 let pipeline = shared.map_or_else(
-                    || pipeline(&device, module, light, input, msaa.samples),
+                    || pipeline(&device, &shader, light, input, msaa.samples),
                     |b| b.pipeline.clone(),
                 );
                 let mut bindings = vec![gpu::BindGroupEntry {
@@ -1080,12 +1041,6 @@ impl Renderer {
                 }];
                 if !light {
                     bindings.extend(entries.iter().cloned());
-                }
-                if let Some((buffer, _)) = worn {
-                    bindings.push(gpu::BindGroupEntry {
-                        binding: 6,
-                        resource: buffer.as_entire_binding(),
-                    });
                 }
                 if matches!(input, Input::Trees) {
                     bindings.push(gpu::BindGroupEntry {
@@ -1115,6 +1070,7 @@ impl Renderer {
         let color = make_pass(false, &uniform, None);
         let water = water::batch(&device, &uniform, &entries, msaa.samples);
         let rain = rain::batch(&device, &uniform, &entries, msaa.samples);
+        let smoke = smoke::Smoke::new(&device, &uniform, msaa.samples);
         let cube = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("shared building cube"),
             contents: bytemuck::cast_slice(&*mesh::CUBE),
@@ -1153,14 +1109,13 @@ impl Renderer {
             #[cfg(test)]
             tree_draws: Default::default(),
             instances,
-            wear_bytes,
-            wear_upload: wear_bytes,
             sun,
             sky,
             leaning,
             color,
             water,
             rain,
+            smoke,
             shadow,
             sky_map,
             sky_still,
@@ -1276,7 +1231,6 @@ impl Renderer {
             scene_index_bytes,
             atlas: self.atlas,
             estimated_renderer_bytes: attachments
-                + self.wear_bytes
                 + self.atlas.estimated_resident_bytes
                 + scene_vertex_bytes
                 + scene_index_bytes
@@ -1284,6 +1238,7 @@ impl Renderer {
                 + self.sky_frame.size()
                 + self.rain_frame.size()
                 + self.lamplight.buffer.size()
+                + self.smoke.flues.size()
                 + self.template.size()
                 + self.cube.size()
                 + size_of_val(&*crate::geometry::nature::DIRECTIONS) as u64
@@ -1315,9 +1270,6 @@ impl Renderer {
             self.cart_poses = Self::pose_buffer(&self.device, cart_bytes.next_power_of_two());
         }
         let mut stats = self.resident_stats(geometry, Some(target));
-        if self.wear_bytes != 0 {
-            stats.last_upload.wear_bytes = Some(std::mem::take(&mut self.wear_upload));
-        }
         if !frame.walkers.is_empty() {
             let bytes = bytemuck::cast_slice(&frame.walkers);
             self.queue.write_buffer(&self.instances, 0, bytes);
@@ -1425,13 +1377,23 @@ impl Renderer {
         // Water is drawn in its own pass after every solid surface, so the
         // solid pass keeps its samples for it and the water pass resolves.
         // Only when some water can be in view; otherwise it is culled anyway.
-        // Rain falls in the same pass, in front of all of it.
+        // Smoke and rain are drawn in the same pass, in front of all of it.
         let drops = if mapped {
             rain::drops(weather.rain, camera.span)
         } else {
             0
         };
+        let puffs = if drawn.on(effects::Effect::Wind) {
+            let flues = geometry.pages().flat_map(|p| &p.flues);
+            let shown = flues.filter(|f| cutaway != Some(&*f.site));
+            let (puffs, bytes) = (self.smoke).write(&self.queue, shown, frame.lamps, view, origin);
+            stats.dynamic_upload_bytes += bytes;
+            puffs
+        } else {
+            0
+        };
         let wet = drops > 0
+            || puffs > 0
             || geometry.pages().any(|p| {
                 #[cfg(test)]
                 if frame.dry {
@@ -1852,6 +1814,11 @@ impl Renderer {
                     pass.draw_indexed(range, 0, first..first + 1);
                 });
             }
+            if puffs > 0 {
+                self.smoke.bind(&mut pass, &mut stats);
+                stats.record(6, puffs);
+                pass.draw(0..6, 0..puffs);
+            }
             if drops > 0 {
                 self.rain.bind(&mut pass, &mut stats);
                 stats.record(6, drops);
@@ -1970,8 +1937,8 @@ fn validate_shader_without_an_adapter() {
     };
     for source in [
         include_str!("settlement.wgsl"),
-        &wear::shader(),
         &rain::shader(),
+        &smoke::shader(),
         &water::shader(4),
         &water::shader(multisample::PREFERRED),
     ] {

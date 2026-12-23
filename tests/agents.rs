@@ -26,8 +26,6 @@ mod rain;
 mod readiness;
 #[path = "agents/stacked.rs"]
 mod stacked;
-#[path = "agents/wear.rs"]
-mod wear;
 #[path = "agents/weather.rs"]
 mod weather;
 #[path = "agents/working_street.rs"]

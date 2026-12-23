@@ -13,8 +13,6 @@ use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct StaticUpload {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wear_bytes: Option<u64>,
     pub terrain_bytes: u64,
     pub ribbon_bytes: u64,
     pub site_bytes: u64,
@@ -38,6 +36,7 @@ pub(crate) struct Page {
     pub(super) water_run: Range<u32>,
     pub(super) kind: Kind,
     pub(super) lights: Box<[super::mesh::Lit]>,
+    pub(super) flues: Box<[super::smoke::Flue]>,
     /// Unique in this process. A page never changes after upload, so a
     /// different list of serials is a different resident scene.
     pub(super) serial: u64,
@@ -690,9 +689,8 @@ impl Renderer {
         upload: &mut StaticUpload,
     ) -> Result<Surface, String> {
         let snapshot = world.snapshot();
-        let wear = self.wear_bytes != 0;
         if can_pack {
-            let ground = Mesh::ground(world, wear);
+            let ground = Mesh::ground(world);
             let terrain_bytes = ground.bytes();
             let base = ground
                 .with_ribbons(&snapshot)
@@ -705,6 +703,7 @@ impl Renderer {
                 blocks.placed = base.blocks.placed;
                 blocks.placed_bounds = base.blocks.placed_bounds;
                 blocks.lights = base.blocks.lights;
+                blocks.flues = base.blocks.flues;
                 return Ok(Surface::Packed {
                     base: Mesh {
                         vertices: base.vertices,
@@ -720,16 +719,13 @@ impl Renderer {
             if let Some(Surface::Separate { ground, .. }) = previous.map(|g| &g.ribbons.surface) {
                 ground.clone()
             } else {
-                let page = self.page(Mesh::ground(world, wear))?;
+                let page = self.page(Mesh::ground(world))?;
                 upload.terrain_bytes = page.bytes();
                 Arc::new(page)
             };
-        let mesh = Mesh {
-            wear: wear.then_some(0),
-            ..Mesh::default()
-        }
-        .with_ribbons(&snapshot)
-        .with_dressing(&crate::dressing::resident(&snapshot));
+        let mesh = Mesh::default()
+            .with_ribbons(&snapshot)
+            .with_dressing(&crate::dressing::resident(&snapshot));
         let roads = (!mesh.indices.is_empty() || !mesh.blocks.placed.is_empty())
             .then(|| self.page(mesh))
             .transpose()?;
@@ -848,6 +844,7 @@ impl Renderer {
                             mesh.blocks.placed = base.blocks.placed.clone();
                             mesh.blocks.placed_bounds = base.blocks.placed_bounds.clone();
                             mesh.blocks.lights = base.blocks.lights.clone();
+                            mesh.blocks.flues = base.blocks.flues.clone();
                             self.page(carry(
                                 mesh.with_sites::<REFERENCE>(&mut group),
                                 before,
@@ -974,6 +971,7 @@ impl Renderer {
             blocks: None,
             serial: next_serial(),
             lights: Box::default(),
+            flues: Box::default(),
             vertices: self
                 .device
                 .create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -1087,6 +1085,7 @@ impl Renderer {
             vertices,
             serial: next_serial(),
             lights: mesh.blocks.lights.into(),
+            flues: mesh.blocks.flues.into(),
             #[cfg(any(test, feature = "viewer"))]
             water,
             count: mesh.indices.len() as u32,

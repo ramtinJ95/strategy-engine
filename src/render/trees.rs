@@ -281,6 +281,8 @@ impl Stand {
             trees.push(*site.model.form.as_deref().unwrap());
             trees.len()
         });
+        // As far as a gale bends a crown (`sway` in settlement.wgsl).
+        let chunks = chunks.into_iter().map(|c| c.loose(1.5)).collect();
         Self { trees, chunks }
     }
 }

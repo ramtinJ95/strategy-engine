@@ -134,6 +134,9 @@ pub(super) struct PartVertex {
     pub(super) anchor: [f32; 3],
     pub(super) offset: [f32; 3],
     paint: Paint,
+    /// The height it hangs from, a fraction and metres like the others.
+    /// What stands is never below it.
+    hangs: [f32; 2],
 }
 
 pub(super) const PLACED_SLOT: u8 = 255;
@@ -155,13 +158,15 @@ impl PartMeshes {
         let mut meshes = Self::default();
         for id in 0..parts().len() {
             let start = meshes.indices.len() as u32;
-            for prim in parts().prims(PartId(id as u16)) {
+            let id = PartId(id as u16);
+            for (prim, hangs) in parts().prims(id).iter().zip(parts().hangs(id)) {
                 let base = meshes.vertices.len() as u32;
                 let mut push = |c: Corner, paint| {
                     meshes.vertices.push(PartVertex {
                         anchor: c.anchor.to_array(),
                         offset: c.offset.to_array(),
                         paint,
+                        hangs: hangs.unwrap_or([0., -1000.]),
                     })
                 };
                 match *prim {
@@ -226,6 +231,8 @@ pub(super) struct Blocks {
     pub placed_bounds: Vec<[DVec3; 2]>,
     /// The lights those placements carry.
     pub lights: Vec<Lit>,
+    /// The flues they carry.
+    pub flues: Vec<super::smoke::Flue>,
     /// Placements in each site's roof, which the eye hides with the roof.
     pub placed_roofs: std::collections::BTreeMap<String, Vec<u32>>,
     pub chunks: Vec<Chunk>,
@@ -294,7 +301,8 @@ pub(super) struct BodyVertex {
     vertex: Vertex,
     ankle: f32,
     arm: f32,
-    // Height and depth of the hub a wheel turns about; zero elsewhere.
+    // Height and depth of the hub a wheel turns about; on a body, how far
+    // cloth has come below what it hangs from. Zero elsewhere.
     hub: [f32; 2],
 }
 
@@ -461,7 +469,6 @@ pub(super) fn chunks<'a>(
 #[derive(Default)]
 pub(super) struct Mesh<'a> {
     pub blocks: Blocks,
-    pub wear: Option<u8>,
     pub vertices: Vec<Vertex>,
     pub moving_vertices: u32,
     // Both section and visibility ranges address this index stream.
@@ -534,16 +541,9 @@ impl<'a> Mesh<'a> {
         mesh
     }
 
-    pub fn ground(world: &'a World, wear: bool) -> Self {
+    pub fn ground(world: &'a World) -> Self {
         let mut mesh = Self::base_ground(world);
-        if wear {
-            for v in &mut mesh.vertices {
-                v.paint[3] = Self::tag(0, v.paint[3]);
-            }
-            mesh.wear = Some(0);
-        }
-        for (i, (id, span)) in world.spans.iter().enumerate() {
-            mesh.wear = wear.then_some(1 + i as u8);
+        for (id, span) in world.spans.iter() {
             let start = mesh.indices.len();
             mesh.span(id, *span, world.spans.links(id));
             // Include the painted landing ribbons and their round caps.
@@ -658,9 +658,6 @@ impl<'a> Mesh<'a> {
             .map(|r| (r, PATH_RADIUS, 0.012, PATH));
         for (road, radius, offset, paint) in roads.chain(paths) {
             let level = road.owner(scene.world);
-            self.wear = self
-                .wear
-                .map(|_| super::wear::level(scene.world, level).unwrap());
             if let crate::Road::Native { native_width, .. } = road {
                 let field = scene.world.relief.as_ref().expect("native road on relief");
                 field
@@ -712,12 +709,6 @@ impl<'a> Mesh<'a> {
                     .push(([a, b], radius, y, paint));
             }
         }
-        // Decks belong to the ground level and wear with it.
-        if scene.world.relief.is_some() {
-            self.wear = self
-                .wear
-                .map(|_| super::wear::level(scene.world, crate::terrain::GROUND).unwrap());
-        }
         if let Some(field) = &scene.world.relief
             && !field.decks.is_empty()
         {
@@ -739,9 +730,6 @@ impl<'a> Mesh<'a> {
             self.retaining(field, |_| true);
         }
         for (id, lines) in lifted {
-            self.wear = self
-                .wear
-                .map(|_| super::wear::level(scene.world, id).unwrap());
             let start = self.indices.len();
             for (edge, radius, y, paint) in lines {
                 self.ribbon(&edge, radius as f32, y, paint);
@@ -775,7 +763,7 @@ impl<'a> Mesh<'a> {
                 .as_dvec3();
             let center = p.center.as_dvec3();
             let bounds = [center - extent, center + extent];
-            self.shine(p.part, p.center, p.units, p.half, &Default::default());
+            self.shine("", p.part, p.center, p.units, p.half, &Default::default());
             self.push_placed(p.part, pose, [0; 4], Motion::default(), bounds);
         }
         self.group_placements();
@@ -944,10 +932,7 @@ impl<'a> Mesh<'a> {
         if let Some(f) = span.flight() {
             self.stairs(f, span.height, finish::STONE);
         }
-        let deck = self.wear;
-        self.wear = deck.map(|_| 0);
         self.crossing(links.ground, 0.02);
-        self.wear = deck;
         for grade in links.grades() {
             self.crossing(grade, span.top() as f32 + 0.02);
         }
@@ -1028,13 +1013,6 @@ impl<'a> Mesh<'a> {
                 [193, 175, 139, tread]
             };
             self.quad(top, surface);
-            // Treads and vertical faces are both stone. Only the top
-            // belongs to the walking surface beyond the closed rim.
-            if let Some(level @ 1..) = self.wear {
-                for v in self.vertices.last_chunk_mut::<4>().unwrap() {
-                    v.paint[3] = 128 + (level - 1) * 8 + finish::STONE;
-                }
-            }
             self.quad([a - h, b - h, b, a], stone);
             for (south, north) in [(a, nw), (b, ne)] {
                 self.quad([south - h, north - h, north, south], stone);
@@ -1222,6 +1200,7 @@ impl<'a> Mesh<'a> {
             std::sync::Arc::default()
         };
         self.shine(
+            id,
             placement.part,
             placement.center,
             placement.units,
@@ -1231,9 +1210,11 @@ impl<'a> Mesh<'a> {
         self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
     }
 
-    /// Light the scene with whatever lights a part placed here carries.
+    /// Light the scene with whatever lights a part placed here carries, and
+    /// let its flues smoke.
     fn shine(
         &mut self,
+        site: &str,
         part: crate::kit::parts::PartId,
         center: Vec3,
         units: [Vec3; 3],
@@ -1241,11 +1222,24 @@ impl<'a> Mesh<'a> {
         walls: &std::sync::Arc<[RoomWall]>,
     ) {
         let turn = |v: Vec3| units[0] * v.x + units[1] * v.y + units[2] * v.z;
-        for light in crate::kit::parts::parts().lights(part) {
-            let c = light.corner();
+        let place = |c: crate::kit::parts::Corner| {
             let at = center + turn(c.anchor * half + c.offset);
             // Any even spread over the lamps of a street will do.
             let lead = (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.);
+            (at, lead)
+        };
+        for smoke in crate::kit::parts::parts().smokes(part) {
+            let (at, lead) = place(smoke.corner());
+            let site = site.into();
+            self.blocks.flues.push(super::smoke::Flue {
+                site,
+                at,
+                lead,
+                smoke,
+            });
+        }
+        for light in crate::kit::parts::parts().lights(part) {
+            let (at, lead) = place(light.corner());
             self.blocks.lights.push(Lit {
                 at,
                 out: light.out.map_or(Vec3::ZERO, |o| turn(o.into())),
@@ -1409,24 +1403,8 @@ impl<'a> Mesh<'a> {
         recent[i]
     }
 
-    // The atlas reserves bit 7. Only tag walk surfaces during their own
-    // emission, never sites, water or vertical faces. See worn_surface.
-    fn tag(level: u8, code: u8) -> u8 {
-        match (level, code) {
-            (0, finish::PLAIN) => 128,
-            (0, finish::GRASS) => 133,
-            (0, finish::DIRT) => 134,
-            (0, finish::SCREE) => 135,
-            (1.., finish::GRASS | finish::DIRT) => 128 + (level - 1) * 8 + code,
-            _ => code,
-        }
-    }
-
-    fn vertex(&mut self, point: Vec3, mut paint: Paint) -> u32 {
+    fn vertex(&mut self, point: Vec3, paint: Paint) -> u32 {
         super::atlas::check_code(paint[3]);
-        if let Some(level) = self.wear {
-            paint[3] = Self::tag(level, paint[3]);
-        }
         let index = self.vertices.len() as u32;
         self.vertices.push(Vertex {
             position: point.to_array(),
@@ -2390,7 +2368,7 @@ mod tests {
             })
             .unwrap();
         check_lifted_paint(&session.world, |[x, y, z]| [z, y, x]);
-        let ground = Mesh::ground(&session.world, false);
+        let ground = Mesh::ground(&session.world);
         let base = Mesh::base_ground(&session.world);
         for v in &ground.vertices[base.vertices.len()..] {
             assert!(
@@ -2545,7 +2523,7 @@ mod tests {
             spans: crate::terrain::Spans::new([("shelf".into(), shelf)].into(), None).unwrap(),
             ..World::default()
         };
-        let mesh = Mesh::ground(&world, false);
+        let mesh = Mesh::ground(&world);
         assert_eq!(mesh.moving_vertices, 0);
         for paint in [
             [148, 135, 118, finish::ROCK],
@@ -2676,7 +2654,7 @@ mod tests {
         }
         .build()
         .unwrap();
-        let mesh = Mesh::ground(&world, false);
+        let mesh = Mesh::ground(&world);
         let field = world.relief.as_ref().unwrap();
         let mut seen = std::collections::BTreeMap::new();
         // The base plane occupies the first two triangles.
