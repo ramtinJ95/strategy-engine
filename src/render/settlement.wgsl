@@ -787,8 +787,8 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     const EAVE = 1.1;
     // How wide the light itself is, for the soft edges.
     const SIZE = 1.;
-    // Metres between samples: less than a barrel is wide.
-    const STEP = 0.35;
+    // Metres between samples: about as wide as a barrel.
+    const STEP = 0.5;
     let way = at - p;
     let run = length(way.xz);
     if lamps.mapped == 0u || run < 0.3 {
@@ -831,6 +831,10 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
             over_lamp = 0.;
             continue;
         }
+        // Under the cover `p` itself stands under, the first metre is free.
+        if !open && part * run <= EAVE {
+            continue;
+        }
         // How far the ray is from open sky on its nearer side.
         var deep = EAVE;
         for (var s = -1.; s < 2.; s += 2.) {
@@ -858,6 +862,10 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
             here = under * first;
             last *= first;
         }
+        // Dark whether the sky opens again before the lamp or not.
+        if last > 0.98 {
+            return 0.;
+        }
         between = max(between, here);
         over_lamp = max(over_lamp, last);
     }
@@ -875,7 +883,7 @@ struct Lamplight {
 // Every lamp that reaches `p`, whose face looks along `n` and whose painted
 // relief is lit along `normal`.
 fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
-    const FAINT = 0.012;
+    const FAINT = 0.02;
     var sum = Lamplight(vec3f(0.), vec3f(0.), vec3f(0.));
     let uv = clip(sky.light, p).xy * vec2f(0.5, -0.5) + 0.5;
     if !effect(128u) || lamps.count == 0u || any(uv < vec2f(0.)) || any(uv >= vec2f(1.)) {

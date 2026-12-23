@@ -11,10 +11,10 @@ use serde::Serialize;
 
 /// Cells along a side of the grid, which covers the sky pass's square.
 /// Mirrored by LAMP_GRID in settlement.wgsl.
-const GRID: usize = 40;
+pub(super) const GRID: usize = 40;
 /// Lights one cell can hold: the strongest there. Mirrored by LAMP_CELL in
 /// settlement.wgsl.
-const CELL: usize = 32;
+pub(super) const CELL: usize = 32;
 /// Lights drawn at once: the nearest to the middle of the view. An index
 /// fits a byte, and the last value marks an empty place.
 const MOST: usize = 255;
@@ -161,6 +161,8 @@ impl Lamplight {
         let Buffer { lights, cells, .. } = &mut data;
         stats.crowd = fill(&lights[..stats.drawn as usize], sky, cells) as u32;
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&data));
+        #[cfg(test)]
+        super::submitted_bytes(size_of::<Buffer>());
         (stats, size_of::<Buffer>() as u64)
     }
 }
