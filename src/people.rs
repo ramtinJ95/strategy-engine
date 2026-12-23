@@ -71,12 +71,35 @@ impl Canonical for PersonId {
 
 /// What someone's work is: at which site, and what they make there.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "Written")]
 pub(crate) struct Job {
     pub site: String,
     /// The good a process there turns out. None for whoever carries.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub makes: Option<String>,
+}
+
+/// A job as a save holds it. Before anyone but carriers had work, it was
+/// the site alone.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Written {
+    Site(String),
+    Job {
+        site: String,
+        #[serde(default)]
+        makes: Option<String>,
+    },
+}
+
+impl From<Written> for Job {
+    fn from(written: Written) -> Self {
+        let (site, makes) = match written {
+            Written::Site(site) => (site, None),
+            Written::Job { site, makes } => (site, makes),
+        };
+        Self { site, makes }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -183,9 +206,18 @@ impl People {
         }
     }
 
-    /// Settle after a layout edit, and say what `undo` needs to take it back.
-    pub(crate) fn edit(&mut self, sites: &BTreeMap<&str, u16>) -> Moved {
+    /// Whoever worked at a building that was for another use has no work.
+    fn lapse(&mut self, refitted: &[&str]) {
+        for person in self.0.values_mut() {
+            (person.work).take_if(|job| refitted.contains(&job.site.as_str()));
+        }
+    }
+
+    /// Settle after a layout edit, and say what `undo` needs to take it
+    /// back. `refitted` are the buildings it gave another use.
+    pub(crate) fn edit(&mut self, sites: &BTreeMap<&str, u16>, refitted: &[&str]) -> Moved {
         let before = self.0.clone();
+        self.lapse(refitted);
         self.settle(sites);
         let moved = (self.0.iter())
             .filter(|(id, now)| before.get(id) != Some(now))
@@ -194,8 +226,10 @@ impl People {
     }
 
     /// Take the last edit back: everyone lives where they lived before it.
-    /// Work given since then stays, and so does whoever has it.
-    pub(crate) fn undo(&mut self, moved: Moved, sites: &BTreeMap<&str, u16>) {
+    /// Work given since then stays, and so does whoever has it, unless the
+    /// building was for that work only since the edit.
+    pub(crate) fn undo(&mut self, moved: Moved, sites: &BTreeMap<&str, u16>, refitted: &[&str]) {
+        self.lapse(refitted);
         for (id, was) in moved.0 {
             let Some(person) = self.0.get_mut(&id) else {
                 continue;
@@ -287,8 +321,18 @@ impl People {
     }
 }
 
-crate::fingerprint::record!(Job: site, makes);
 crate::fingerprint::record!(Person: home, work);
+
+impl Canonical for Job {
+    fn feed(&self, out: &mut Section) {
+        self.site.feed(out);
+        // Optional: a carrier's job reads as it did when it was a site.
+        if let Some(good) = &self.makes {
+            "makes.v1".feed(out);
+            good.feed(out);
+        }
+    }
+}
 
 impl Canonical for People {
     fn feed(&self, out: &mut Section) {
@@ -348,6 +392,25 @@ mod tests {
     }
 
     #[test]
+    fn a_save_from_when_work_was_a_site_holds_the_same_carriers() {
+        let old = r#"{"a.1":{"home":"a","work":"mill"},"b.1":{"home":"b","work":null}}"#;
+        let people: People = serde_json::from_str(old).unwrap();
+        let carrier = people.get(&"a.1".parse().unwrap()).unwrap();
+        assert_eq!(carrier.work, Some(crew(None, 1).0));
+        // The outcome such a save was written with is still what they make.
+        let digest = |feed: &dyn Fn(&mut Section)| {
+            let mut out = Section::new("person");
+            feed(&mut out);
+            out.finish()
+        };
+        let then = digest(&|out| {
+            Some("a".to_owned()).feed(out);
+            Some("mill".to_owned()).feed(out);
+        });
+        assert_eq!(digest(&|out| carrier.feed(out)), then);
+    }
+
+    #[test]
     fn a_free_place_goes_to_the_homeless_first_and_undo_gives_it_back() {
         let id = |s: &str| s.parse::<PersonId>().unwrap();
         let home = |people: &People, s: &str| people.get(&id(s)).and_then(|p| p.home.clone());
@@ -356,25 +419,25 @@ mod tests {
         people.settle(&[("a", 1), ("b", 1), ("mill", 0)].into());
         assert_eq!(people.hire(&[crew(None, 2)], far), ["a.1", "b.1"].map(id));
         assert_eq!(people.hire(&[crew(None, 1)], far), [id("a.1")]);
-        let mut edits = vec![people.edit(&[("b", 1), ("mill", 0)].into())];
+        let mut edits = vec![people.edit(&[("b", 1), ("mill", 0)].into(), &[])];
         let without_a = people.clone();
-        edits.push(people.edit(&[("mill", 0)].into()));
+        edits.push(people.edit(&[("mill", 0)].into(), &[]));
         // One place for two: a.1 has work. Then b.1, then somebody new.
-        edits.push(people.edit(&[("c", 1), ("mill", 0)].into()));
+        edits.push(people.edit(&[("c", 1), ("mill", 0)].into(), &[]));
         assert_eq!(home(&people, "a.1").as_deref(), Some("c"));
-        let built_d = people.edit(&[("c", 1), ("d", 2), ("mill", 0)].into());
+        let built_d = people.edit(&[("c", 1), ("d", 2), ("mill", 0)].into(), &[]);
         assert_eq!(home(&people, "b.1").as_deref(), Some("d"));
         assert_eq!(home(&people, "d.1").as_deref(), Some("d"));
         // Whoever was hired since keeps the job when their house is undone.
         assert_eq!(people.hire(&[crew(None, 3)], far).len(), 3);
-        people.undo(built_d, &[("c", 1), ("mill", 0)].into());
+        people.undo(built_d, &[("c", 1), ("mill", 0)].into(), &[]);
         assert_eq!(home(&people, "d.1"), None);
         assert!(people.get(&id("d.1")).is_some_and(|p| p.work.is_some()));
         // Nobody else is left over, and everyone is back where they lived.
         assert_eq!(people.hire(&[crew(None, 1)], far), [id("a.1")]);
         edits.iter_mut().for_each(Moved::forget_work);
-        people.undo(edits.pop().unwrap(), &[("mill", 0)].into());
-        people.undo(edits.pop().unwrap(), &[("b", 1), ("mill", 0)].into());
+        people.undo(edits.pop().unwrap(), &[("mill", 0)].into(), &[]);
+        people.undo(edits.pop().unwrap(), &[("b", 1), ("mill", 0)].into(), &[]);
         assert_eq!(home(&people, "b.1").as_deref(), Some("b"));
         assert_eq!(people.get(&id("a.1")), without_a.get(&id("a.1")));
     }

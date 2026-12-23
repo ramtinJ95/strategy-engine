@@ -1747,13 +1747,22 @@ impl Cache {
     ) {
         let housing =
             Self::housing(&navigation, self.source.0.seed).expect("the kit this valley opened on");
+        let before = self.worker.navigation.as_deref();
+        let refitted: Vec<_> = (navigation.paths.iter())
+            .filter(|(id, now)| {
+                let was = before.and_then(|nav| nav.paths.get(*id));
+                was.is_some_and(|was| was.role != now.role)
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
         self.prepared = prepared;
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
             let (_, moved) = self.edits.pop().expect("undo of a published layout");
-            self.people.undo(moved, &housing);
+            self.people.undo(moved, &housing, &refitted);
         } else {
-            self.edits.push((action, self.people.edit(&housing)));
+            self.edits
+                .push((action, self.people.edit(&housing, &refitted)));
         }
         self.worker.navigation = Some(navigation);
     }

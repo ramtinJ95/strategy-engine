@@ -2672,4 +2672,20 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     assert_eq!(s.cache.person(&id).unwrap().makes.as_deref(), Some("flour"));
     s.execute(bread(1)).unwrap();
     assert_eq!(who(&mut s, seat), id);
+    // Between deliveries the mill becomes a house: nobody works there until
+    // that is undone, and then the same person does.
+    run(&mut s, json!({"op":"clear_motion"}));
+    let employed = s.cache.people.clone();
+    let hands = |s: &Stream| {
+        let list = s.cache.listing().unwrap();
+        (list.iter().filter(|p| p.work.as_deref() == Some("plot2"))).count()
+    };
+    assert!(hands(&s) > 0);
+    run(
+        &mut s,
+        json!({"op":"refit_site","id":"plot2","role":"house"}),
+    );
+    assert_eq!(hands(&s), 0);
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert_eq!(s.cache.people, employed);
 }
