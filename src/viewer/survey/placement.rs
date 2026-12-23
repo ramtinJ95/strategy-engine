@@ -803,6 +803,10 @@ impl Survey {
             let offset = site.center - glam::dvec2(grab.x, grab.z);
             self.begin_move(id, offset);
         }
+        // A start that was refused leaves nothing in hand to aim.
+        if self.live.roads.tool.is_none() {
+            return;
+        }
         let pos = response
             .hover_pos()
             .or_else(|| response.interact_pointer_pos())
@@ -866,21 +870,22 @@ impl Survey {
             }) => turn = self.live.cache.restood(id, center.into()),
             _ => {}
         }
-        let mut edit = match roads.tool.as_ref().expect("active placement") {
-            SiteTool::Place { id, role, .. } => SiteEdit::PlaceSite {
+        let mut edit = match roads.tool.as_ref() {
+            Some(SiteTool::Place { id, role, .. }) => SiteEdit::PlaceSite {
                 id: id.clone(),
                 role: *role,
                 center,
                 door,
                 turn,
             },
-            SiteTool::Move { id, .. } => SiteEdit::MoveSite {
+            Some(SiteTool::Move { id, .. }) => SiteEdit::MoveSite {
                 id: id.clone(),
                 center,
                 door,
                 turn,
             },
-            SiteTool::Wall { .. } | SiteTool::Gate { .. } => unreachable!("not a building"),
+            // No building in hand.
+            Some(SiteTool::Wall { .. } | SiteTool::Gate { .. }) | None => return Ok(()),
         };
         self.live
             .execute(Action::PreviewSite { edit: edit.clone() })?;

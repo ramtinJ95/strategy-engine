@@ -981,10 +981,19 @@ fn live_placement_tracks_the_pointer_and_commits_the_gesture() {
     let mut doors = Vec::new();
     let mut blocked = false;
     let mut refitted = false;
+    let mut held = false;
     for line in include_str!("../../../tests/traces/live-placement.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
-        assert!(f.view.editor_error.is_none(), "{line}");
         let roads = f.view.roads.unwrap();
+        // A broken building stays where it is, whoever drags it.
+        if roads.last_break.is_some() && f.view.editor_error.is_some() {
+            let words = f.view.editor_error.unwrap();
+            assert!(words.starts_with("The building is broken"), "{words}");
+            assert!(roads.tool.is_none() && roads.preview.is_none());
+            held = true;
+            continue;
+        }
+        assert!(f.view.editor_error.is_none(), "{line}");
         if f.view.png_base64.is_none() {
             continue;
         }
@@ -1020,7 +1029,7 @@ fn live_placement_tracks_the_pointer_and_commits_the_gesture() {
             assert!(fit.size.iter().all(|v| *v < 5.));
         }
     }
-    assert!(blocked && refitted);
+    assert!(blocked && refitted && held);
     assert!(doors.starts_with(&[crate::Side::West, crate::Side::North]));
     let final_frame = driver.frame(Action::Observe {}).unwrap();
     let roads = final_frame.view.roads.unwrap();
