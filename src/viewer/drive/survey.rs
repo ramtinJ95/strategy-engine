@@ -764,7 +764,7 @@ fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
             }
             5 => assert_eq!((cargo.delivered, t.census().returning), (2, 2)),
             6 => {
-                assert!(!frame.view.playing && s.pins.is_empty());
+                assert!(frame.view.playing && s.pins.is_empty());
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
                 let (_, target) = t.supply.as_ref().unwrap().bins(0);
                 assert_eq!((target.site.as_str(), target.units), ("plot2", 2));
