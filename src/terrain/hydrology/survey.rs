@@ -170,7 +170,7 @@ fn final_throat_refits_share_one_profile_and_leave_room_for_the_edit() {
         // One visit short inside the refit: don't hide exhaustion behind
         // the first throat refusal or grant a fresh profile allowance.
         let mut short = Work::new(graph.half);
-        short.total_visits = 6912 * 208 - expected[3] + 1;
+        short.total_visits = 6912 * 192 - expected[3] + 1;
         assert_eq!(
             graph
                 .fit_course(course, 1450, seed, height, &mut short)
