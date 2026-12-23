@@ -258,7 +258,7 @@ impl Draft {
             let supply = t.supply.as_ref().ok_or("no supply to order for")?;
             let board = board.get_or_insert_with(|| supply.clone());
             if let Ok(orders) = &mut given {
-                match (api::ORDERS[order].run)(board, args) {
+                match (api::ORDERS[order].run)(board, t.tick, args) {
                     Ok(action) => orders.push(action),
                     Err(why) => given = Err(why),
                 }

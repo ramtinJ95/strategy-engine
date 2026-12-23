@@ -568,6 +568,7 @@ impl Survey {
             }
         }
         if !self.refitting && staged.is_none() && !linking {
+            control = self.needs_card(ui, id).or(control.take());
             ui.collapsing("Details", |ui| {
                 controls::details(ui, self, id, site);
                 ui.horizontal(|ui| {

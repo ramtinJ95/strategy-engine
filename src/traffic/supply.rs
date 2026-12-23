@@ -3,6 +3,7 @@
 pub(super) mod checkpoint;
 #[cfg(test)]
 mod fingerprint_tests;
+pub(crate) mod needs;
 mod production;
 #[cfg(test)]
 mod retry;
@@ -12,6 +13,8 @@ use super::{
 };
 use crate::script::{Arrival, News};
 use arrayvec::ArrayVec;
+use needs::{MISSES, Miss, Taken};
+pub use needs::{Need, Schedule, Use};
 pub use production::{Amount, Process, Station};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -54,6 +57,9 @@ pub struct SupplyPlan {
     pub requests: Vec<Demand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub production: Vec<Process>,
+    /// What sites use up, whether or not anything brings it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<Need>,
 }
 
 fn reserve_routes() -> bool {
@@ -142,8 +148,9 @@ impl Tryout {
                 }
             }
         }
-        for request in 0..board.requests.len() {
-            let _refused = script.hear(&self.0, &self.0.arrival(request, 1), true)?;
+        let arrivals = (0..board.requests.len()).map(|request| self.0.arrival(request, 1));
+        for news in arrivals.chain(self.0.if_unmet().map(News::UnmetNeed)) {
+            let _refused = script.hear(&self.0, &news, true)?;
         }
         script.decided = false;
         Ok(())
@@ -172,8 +179,9 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-// Two endpoints per request, eight inputs + one output per station.
-pub(crate) const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1);
+// Two endpoints per request, eight inputs + one output per station, one
+// per need.
+pub(crate) const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1 + 1);
 
 // Only numeric counters change before all crews agree. Keep this scratch
 // on the stack, not in the trial, its clones or its fingerprint.
@@ -184,6 +192,7 @@ struct Candidate {
     next_due: Option<u64>,
     pending_output: u32,
     total: u32,
+    taken: Taken,
 }
 
 impl Candidate {
@@ -199,10 +208,11 @@ impl Candidate {
             next_due: None,
             pending_output: board.pending_output,
             total: board.total,
+            taken: Taken::new(),
         }
     }
 
-    fn publish(self, board: &mut Supply) {
+    fn publish(self, tick: u64, board: &mut Supply) {
         for (bin, units) in board.stock.iter_mut().zip(self.free) {
             bin.units = units;
         }
@@ -215,6 +225,7 @@ impl Candidate {
         board.next_due = self.next_due;
         board.pending_output = self.pending_output;
         board.total = self.total;
+        board.record_needs(tick, &self.taken);
     }
 }
 
@@ -232,6 +243,16 @@ pub struct Supply {
     pub requests: Vec<Request>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub production: Vec<Station>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<Use>,
+    /// The first tick that a need is due on.
+    #[serde(skip)]
+    next_need: Option<u64>,
+    /// The latest lacks, oldest first, and how many older ones are gone.
+    #[serde(skip)]
+    pub(crate) misses: ArrayVec<Miss, MISSES>,
+    #[serde(skip)]
+    pub(crate) misses_dropped: u64,
     #[serde(skip)]
     next_due: Option<u64>,
     #[serde(skip)]
@@ -308,6 +329,10 @@ impl Supply {
             stock,
             requests,
             production,
+            needs,
+            next_need,
+            misses,
+            misses_dropped,
             next_due,
             pending_output,
             choices,
@@ -369,6 +394,14 @@ impl Supply {
         production.feed(stations);
         next_due.feed(stations);
         pending_output.feed(stations);
+        // A delivery without needs is what it was before there were any.
+        if !needs.is_empty() {
+            "needs.v1".feed(stations);
+            needs.feed(stations);
+            next_need.feed(stations);
+            misses.as_slice().feed(stations);
+            misses_dropped.feed(stations);
+        }
     }
 }
 
@@ -435,9 +468,13 @@ impl Traffic {
             stock: initial,
             requests: demands,
             production: processes,
+            needs,
         } = plan;
         if processes.len() > MAX_FLOWS {
             return Err(format!("at most {MAX_FLOWS} production jobs"));
+        }
+        if needs.len() > MAX_FLOWS {
+            return Err(format!("at most {MAX_FLOWS} needs"));
         }
         if !(1..=MAX_FLOWS).contains(&crews.len())
             || !(1..=MAX_FLOWS).contains(&demands.len())
@@ -516,6 +553,10 @@ impl Traffic {
             right_of_way,
             initial_stock: Vec::new(),
             production,
+            needs: Vec::new(),
+            next_need: None,
+            misses: ArrayVec::new(),
+            misses_dropped: 0,
             pending_output,
             next_due: None,
             stock,
@@ -528,6 +569,20 @@ impl Traffic {
             rule_refusals: VecDeque::new(),
             arrived: ArrayVec::new(),
         });
+        for need in needs {
+            let Need {
+                site,
+                good,
+                schedule,
+            } = need;
+            if !map.building(&site)? {
+                return Err(format!("no building at {site} to use up {good}"));
+            }
+            if (board.needs.iter()).any(|n| n.site == site && n.good == good) {
+                return Err(format!("{site} uses up {good} twice"));
+            }
+            board.set_need(0, &site, &good, Some(schedule))?;
+        }
         for item in &initial {
             board.add_stock(item)?;
         }
@@ -670,6 +725,15 @@ impl Traffic {
                 })
                 .collect(),
             stock: board.stock.clone(),
+            needs: (board.needs.iter())
+                .filter_map(|n| {
+                    Some(Need {
+                        site: n.site.clone(),
+                        good: n.good.clone(),
+                        schedule: n.schedule?,
+                    })
+                })
+                .collect(),
             requests: board
                 .requests
                 .iter()
@@ -739,8 +803,9 @@ impl Traffic {
 
     /// What the last tick brought that a script may want to hear.
     pub(crate) fn news(&self) -> impl Iterator<Item = News> {
-        (self.supply.iter().flat_map(|board| &board.arrived))
-            .map(|&(request, units)| self.arrival(request, units))
+        let arrived = self.supply.iter().flat_map(|board| &board.arrived);
+        let arrived = arrived.map(|&(request, units)| self.arrival(request, units));
+        self.unmet().map(News::UnmetNeed).chain(arrived)
     }
 
     fn dispatch_with(
@@ -749,11 +814,11 @@ impl Traffic {
         mut rule: impl FnMut(&Job<'_>) -> Result<u32, Reason>,
     ) -> Result<(), Refusal> {
         let board = self.supply.as_ref().expect("supply trial");
-        if !board.wake && board.next_due != Some(tick) {
+        if !board.wake && board.next_due != Some(tick) && board.next_need != Some(tick) {
             return Ok(());
         }
         let mut candidate = Candidate::new(board);
-        candidate.produce(tick, &board.production);
+        candidate.produce(tick, &board.production, &board.needs);
         let mut loads = [None; MAX_FLOWS];
         let mut people = self.agents.as_slice();
         for (crew, lane) in self.lanes.iter().enumerate() {
@@ -779,7 +844,7 @@ impl Traffic {
         // No more rule calls. Publish production and claims before any
         // crew turns, reroutes or receives a ticket.
         let board = self.supply.as_mut().expect("supply trial");
-        candidate.publish(board);
+        candidate.publish(tick, board);
         let mut offset = 0;
         let mut rerouted = false;
         let mut changed = false;
@@ -876,9 +941,9 @@ impl Supply {
         (&self.stock[r.source], &self.stock[r.target])
     }
 
-    /// Whether the last tick brought anything.
-    pub(super) fn news(&self) -> bool {
-        !self.arrived.is_empty()
+    /// Whether there is news of this tick, the last one played.
+    pub(super) fn news(&self, tick: u64) -> bool {
+        !self.arrived.is_empty() || self.missed_on(tick)
     }
 
     /// The units of a good at a site that no crew has claimed, if the plan
@@ -984,6 +1049,7 @@ impl Supply {
                     .sum::<u64>();
             s.produced += u64::from(job.finished) * u64::from(job.process.output.units);
         }
+        s.consumed += self.needs.iter().map(|n| n.used).sum::<u64>();
         for r in &self.requests {
             s.delivered += u64::from(r.delivered);
             s.unclaimed += u64::from(r.unclaimed);

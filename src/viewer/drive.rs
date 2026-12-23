@@ -67,6 +67,14 @@ pub enum Milestone {
         agents: Vec<usize>,
         road: String,
     },
+    /// A site went without what it uses up, and still lacks it.
+    Short {
+        id: String,
+    },
+    /// It had all it uses up the last time.
+    Fed {
+        id: String,
+    },
     Shortage,
     Complete,
 }
@@ -124,6 +132,13 @@ impl Milestone {
                 }
                 together
             }
+            Self::Short { id } => {
+                (t.supply.as_ref()).is_some_and(|b| b.uses(id).any(|(.., short)| short))
+            }
+            Self::Fed { id } => t.supply.as_ref().is_some_and(|b| {
+                let mut uses = b.uses(id).peekable();
+                uses.peek().is_some() && uses.all(|(n, ..)| n.met != 0 && !n.lacked)
+            }),
             Self::Shortage => t.status == TrafficStatus::Shortage,
             Self::Complete => t.status == TrafficStatus::Complete,
         })
@@ -353,6 +368,9 @@ struct View<'a> {
     /// The live valley's crew rule, and the last script it refused.
     #[serde(skip_serializing_if = "Option::is_none")]
     script: Option<super::survey::ScriptState<'a>>,
+    /// What the live valley's sites were to use up and did not have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unmet: Option<super::survey::Unmet<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1038,6 +1056,10 @@ impl Driver {
                     Mode::Survey(s) => Some(s.script_state()),
                     Mode::Edit(_) => None,
                 },
+                unmet: match &v.mode {
+                    Mode::Survey(s) => s.unmet(),
+                    Mode::Edit(_) => None,
+                },
                 recipe: edit.and_then(|w| w.editor.recipe),
                 valley: match &v.mode {
                     Mode::Edit(w) => w.editor.valley.as_ref().map(|valley| {
@@ -1500,6 +1522,7 @@ fn view_without_a_slot_omits_saved() {
         saved: None,
         slot: None,
         script: None,
+        unmet: None,
         recipe: None,
         valley: None,
         copied_text: None,

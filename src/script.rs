@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The scripts that come with the game, by name.
-pub(crate) const LIBRARY: [(&str, &str); 3] = [
+pub(crate) const LIBRARY: [(&str, &str); 4] = [
     (
         "full_loads",
         include_str!("../assets/scripts/full-loads.luau"),
@@ -25,6 +25,10 @@ pub(crate) const LIBRARY: [(&str, &str); 3] = [
         "keep_stocked",
         include_str!("../assets/scripts/keep-stocked.luau"),
     ),
+    (
+        "feed_the_short",
+        include_str!("../assets/scripts/feed-the-short.luau"),
+    ),
 ];
 
 /// A rule to apply.
@@ -34,7 +38,7 @@ pub enum Script {
     /// The rule compiled into the engine. It needs no checker.
     BuiltIn,
     /// A script that comes with the game: `full_loads`,
-    /// `one_carrier` or `keep_stocked`.
+    /// `one_carrier`, `keep_stocked` or `feed_the_short`.
     Named(String),
     /// The text of a script.
     Source(String),
@@ -69,11 +73,36 @@ pub struct Arrival {
     pub units: u32,
 }
 
+/// Units that a site was to use up and did not have.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnmetNeed {
+    pub tick: u64,
+    pub site: String,
+    pub good: String,
+    /// How many lacked.
+    pub units: u32,
+    /// How many are ordered to the site and not yet there.
+    pub coming: u32,
+    /// The request that brings the good there, if any does.
+    pub request: Option<usize>,
+}
+
 /// What happened on a tick that a script can hear.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum News {
     Arrival(Arrival),
+    UnmetNeed(UnmetNeed),
+}
+
+impl News {
+    pub fn tick(&self) -> u64 {
+        match self {
+            Self::Arrival(on) => on.tick,
+            Self::UnmetNeed(on) => on.tick,
+        }
+    }
 }
 
 /// The script that gave an order, and the news it gave it on. The player's

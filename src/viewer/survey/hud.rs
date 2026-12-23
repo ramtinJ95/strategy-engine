@@ -166,7 +166,11 @@ impl Survey {
                 super::carriers::name(id)
             ),
             _ if let Some(waits) = waits => waits,
-            TrafficStatus::Running => return,
+            TrafficStatus::Running => match self.shortfall() {
+                Some(short) => short,
+                None => return,
+            },
+            TrafficStatus::Complete if let Some(short) = self.shortfall() => short,
             TrafficStatus::Shortage => t
                 .supply
                 .as_ref()
@@ -184,7 +188,8 @@ impl Survey {
             TrafficStatus::Stalled => "Delivery blocked".into(),
             TrafficStatus::Complete => "Delivery complete".into(),
         };
-        let color = if t.status == TrafficStatus::Complete {
+        let runs_on = self.time_runs_on();
+        let color = if t.status == TrafficStatus::Complete && self.shortfall().is_none() {
             ACCENT
         } else {
             GOLD
@@ -208,6 +213,9 @@ impl Survey {
                             self.toggle(Drawer::Scenario);
                         }
                     });
+                    if let Some(why) = runs_on {
+                        ui.colored_label(MUTED, why);
+                    }
                 });
         });
         self.hud.panels.push(shown.response.rect);

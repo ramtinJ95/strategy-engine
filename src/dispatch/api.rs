@@ -4,8 +4,8 @@
 use super::vm::Value;
 use crate::{
     regions::Action,
-    script::{Arrival, News},
-    traffic::{Job, Supply, Traffic},
+    script::{Arrival, News, UnmetNeed},
+    traffic::{Job, Schedule, Supply, Traffic},
 };
 use arrayvec::ArrayVec;
 use std::ffi::CStr;
@@ -34,8 +34,8 @@ pub(super) struct Host<F> {
 type Question = fn(&Traffic, &[Value<'_>]) -> Result<Value<'static>, String>;
 
 /// Tries the order on a copy of the board: the orders of one event are all
-/// known to be good before the first is taken.
-type Order = fn(&mut Supply, &[Value<'_>]) -> Result<Action, String>;
+/// known to be good before the first is taken. It gets the tick too.
+type Order = fn(&mut Supply, u64, &[Value<'_>]) -> Result<Action, String>;
 
 pub(super) const LOAD: &CStr = c"load";
 
@@ -52,6 +52,12 @@ pub(super) const HANDLERS: &[Handler] = &[
         fields: Arrival::FIELDS,
         signature: "(event: Arrival, ask: Ask, order: Order) -> ()",
     },
+    Handler {
+        name: c"unmet_need",
+        facts: "UnmetNeed",
+        fields: UnmetNeed::FIELDS,
+        signature: "(event: UnmetNeed, ask: Ask, order: Order) -> ()",
+    },
 ];
 
 pub(super) const QUESTIONS: &[Host<Question>] = &[Host {
@@ -67,23 +73,50 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[Host {
     },
 }];
 
-pub(super) const ORDERS: &[Host<Order>] = &[Host {
-    name: "reorder",
-    signature: "(request: number, units: number) -> ()",
-    run: |board, args| {
-        let [Value::Number(request), Value::Number(units)] = *args else {
-            return Err("reorder takes a request and units".into());
-        };
-        let (request, units) = (whole(request)? as usize, whole(units)?);
-        board.reorder(request, units)?;
-        Ok(Action::Reorder { request, units })
+pub(super) const ORDERS: &[Host<Order>] = &[
+    Host {
+        name: "reorder",
+        signature: "(request: number, units: number) -> ()",
+        run: |board, _, args| {
+            let [Value::Number(request), Value::Number(units)] = *args else {
+                return Err("reorder takes a request and units".into());
+            };
+            let (request, units) = (whole(request)? as usize, whole(units)?);
+            board.reorder(request, units)?;
+            Ok(Action::Reorder { request, units })
+        },
     },
-}];
+    // No units end the need.
+    Host {
+        name: "set_need",
+        signature: "(site: string, good: string, units: number, ticks: number) -> ()",
+        run: |board, tick, args| {
+            let [
+                Value::Text(site),
+                Value::Text(good),
+                Value::Number(units),
+                Value::Number(ticks),
+            ] = *args
+            else {
+                return Err("set_need takes a site, a good, units and ticks".into());
+            };
+            let (units, ticks) = (whole(units)?, whole(ticks)?);
+            let schedule = (units != 0).then_some(Schedule { units, ticks });
+            board.set_need(tick, site, good, schedule)?;
+            Ok(Action::SetNeed {
+                site: site.into(),
+                good: good.into(),
+                schedule,
+            })
+        },
+    },
+];
 
 /// The handler for a kind of news, and what it is told.
 pub(super) fn told(news: &News) -> (&'static CStr, Facts<'_>) {
     match news {
         News::Arrival(arrival) => (c"arrival", arrival.facts()),
+        News::UnmetNeed(need) => (c"unmet_need", need.facts()),
     }
 }
 
@@ -154,6 +187,7 @@ fact! {
     bool: "boolean", |on| Value::Flag(*on);
     &str: "string", |text| Value::Text(text);
     String: "string", |text| Value::Text(text);
+    Option<usize>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(n as f64));
 }
 
 /// Name and type the fields of a record that a handler is given.
@@ -191,4 +225,12 @@ facts!(Arrival {
     site: String,
     good: String,
     units: u32,
+});
+facts!(UnmetNeed {
+    tick: u64,
+    site: String,
+    good: String,
+    units: u32,
+    coming: u32,
+    request: Option<usize>,
 });

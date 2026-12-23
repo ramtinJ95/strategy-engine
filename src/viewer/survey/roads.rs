@@ -705,9 +705,10 @@ impl Survey {
                                 .production
                                 .iter()
                                 .find(|job| &job.process.site == id)?;
-                            job.missing(&board.stock)
+                            Some(job.missing(&board.stock)?.good.as_str())
                         })
-                        .map_or_else(String::new, |item| format!("Needs {} · ", item.good));
+                        .or_else(|| self.short_of(id))
+                        .map_or_else(String::new, |good| format!("Needs {good} · "));
                     let stock: String = board
                         .into_iter()
                         .flat_map(|board| &board.stock)

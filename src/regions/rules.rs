@@ -62,6 +62,7 @@ impl Cache {
                 o.order,
                 Action::Restock { .. }
                     | Action::Reorder { .. }
+                    | Action::SetNeed { .. }
                     | Action::Convoy { .. }
                     | Action::Duty { .. }
                     | Action::Send { .. }

@@ -171,6 +171,9 @@ impl Survey {
         if self.live.roads.gates.get(id) == Some(&true) {
             return Some(Sign::Closed);
         }
+        if let Some(good) = self.short_of(id) {
+            return Some(Sign::Short(good.to_owned()));
+        }
         let t = self.live.cache.delivery()?;
         let board = (t.supply.as_ref()).filter(|_| t.status == TrafficStatus::Shortage)?;
         let mut jobs = board.production.iter().filter(|j| j.process.site == id);

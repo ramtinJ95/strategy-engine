@@ -924,7 +924,10 @@ impl Live {
                 self.roads.draft = None;
                 self.clear_feedback();
             }
-            Action::Step { .. } | Action::Restock { .. } | Action::Reorder { .. } => {
+            Action::Step { .. }
+            | Action::Restock { .. }
+            | Action::Reorder { .. }
+            | Action::SetNeed { .. } => {
                 self.cache.execute(action, None)?;
             }
             _ => return Err("unsupported viewer action".into()),

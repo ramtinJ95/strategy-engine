@@ -603,6 +603,13 @@ pub enum Action {
         request: usize,
         units: u32,
     },
+    /// Let a site use up a good on a schedule from now on, or no longer with
+    /// a null schedule. What it does not find on its tick goes on record.
+    SetNeed {
+        site: String,
+        good: String,
+        schedule: Option<traffic::Schedule>,
+    },
     /// Take a carrier off the job at any point of a trip, or put them back
     /// to work. They bring a load they carry back to where it came from.
     Duty {
@@ -1938,6 +1945,25 @@ impl Cache {
                 }
                 self.supply_trial()?.reorder(request, units)?;
                 self.ordered(&Action::Reorder { request, units });
+                return Ok(Reply::Traffic(self.traffic()?));
+            }
+            Action::SetNeed {
+                site,
+                good,
+                schedule,
+            } => {
+                if !self.navigation_enabled {
+                    return Err("set_need requires --regions --navigation".into());
+                }
+                if !self.worker.navigation()?.paths.contains_key(&site) {
+                    return Err(format!("no building at {site} to use up {good}"));
+                }
+                self.supply_trial()?.set_need(&site, &good, schedule)?;
+                self.ordered(&Action::SetNeed {
+                    site,
+                    good,
+                    schedule,
+                });
                 return Ok(Reply::Traffic(self.traffic()?));
             }
             Action::SupplyPlan {} => {

@@ -19,7 +19,11 @@ mod stand;
 use stand::Member;
 mod supply;
 pub mod walk;
-pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
+pub(crate) use supply::needs;
+pub use supply::{
+    Amount, Crew, Demand, Need, Process, Schedule, Station, Stock, Supply, SupplyPlan,
+    SupplyTotals, Use,
+};
 pub(crate) use supply::{Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
 mod work;
 use crate::{
@@ -1153,8 +1157,10 @@ impl Traffic {
         result
     }
 
+    /// Whether time runs. A site that uses goods up keeps it running when the
+    /// work itself is done, short or stuck, which `status` tells.
     pub fn moving(&self) -> bool {
-        self.status == TrafficStatus::Running
+        self.status == TrafficStatus::Running || self.supply.as_ref().is_some_and(|b| b.in_use())
     }
 
     // Even an idle depot can hold stock or an outstanding request. Removing
@@ -1280,7 +1286,7 @@ impl Traffic {
             }
             self.update(self.tick + 1, parallel, rule)?;
             // What the rule orders on this news counts from the next tick.
-            if rule.listens() && self.supply.as_ref().is_some_and(|b| b.news()) {
+            if rule.listens() && self.supply.as_ref().is_some_and(|b| b.news(self.tick)) {
                 break;
             }
         }
