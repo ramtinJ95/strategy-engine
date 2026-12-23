@@ -3,7 +3,7 @@
 **Current focus: Milestone A — Playable Riverside Valley.**
 We start building [*A siege on the river*](design.md) when **one siege day runs in the default valley with every rule in Luau**. People with homes and day jobs feed a household. Some are called from work to the gate. A second kind of actor crosses open ground and breaks a wall. The survivors stand down and repair it. The engine supplies the mechanisms as general parts and data. The rules of the day are a reference script, not game content.
 
-The valley can already be read, shaped, lit, rained on, breached, saved and given one scripted delivery rule (see [Built](#built-the-valley-so-far)). It runs six carriers, who are seats in a crew and not people. Nothing in it eats, builds, sees or attacks. Milestone A builds those mechanisms. Work that only improves the picture waits until the day runs (see [Finish](#finish-after-the-first-siege-day)).
+The valley can already be read, shaped, lit, rained on, breached, saved and given one scripted delivery rule (see [Built](#built-the-valley-so-far)). It runs six carriers, who are seats in a crew and not people. One house eats; nothing builds, sees or attacks. Milestone A builds those mechanisms. Work that only improves the picture waits until the day runs (see [Finish](#finish-after-the-first-siege-day)).
 
 | Part | Status | Goal |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 - [ ] **Staffed work:** A process runs only while the workers its role names are at the site. Taking a worker away stops the output and shows why.
   - *Not started.* Default valley: the mill and the bakery produce with nobody inside.
 - [ ] **Needs and consumption:** Any site can use up goods on a schedule set by data or by script. Record an unmet need with its tick, site and good, so that a missing meal traces back to the delivery that failed.
-  - *Not started.* Default valley: nothing is eaten, and a delivery ends when the store is full.
+  - *Partly.* Default valley: a house keeps bread and eats it on a schedule that its card, `--drive` or a script can set. Pips over the roof show what it has, and a gold ring that it went short. The custody list names the tick, the site, the good, the order that should have brought it and what that waited for. A script hears it and can reorder. Missing: needs of a person, and an order for a house that no request serves.
 
 **Exit check:** Take the miller off work in the default valley. Flour stops, a household's bread runs out, and the custody list traces the missing loaf to that order. Put the miller back. The same person resumes the same job.
 
@@ -93,7 +93,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 **To build:**
 - [x] **Scripts in live valley play:** Select, edit and **Apply** a dispatch script during live play on the streamed valley in the default viewer, not only in a draft session opened on a `.luau` file. Done (#385): in the default valley the Scenario panel's **Crew script…** picks a script, edits its text and applies it between two ticks of the delivery. The default build makes the strict checker beside the engine, so it needs clang. In `tests/traces/live-script.jsonl` the built-in rule loads the crews until Apply and `one_carrier` after it; a script that fails the strict check is refused with the reason, and the carriers walk on by the rule before it.
 - [ ] **Typed API for rules:** Scripts receive events (tick, arrival, unmet need, sighting, strike), ask queries (persons, stock, routes, sight) and issue the same typed commands as the player. Keep fixed budgets and strict checks at load.
-  - *Partly.* Default valley: a strict Luau module hears each load that comes in, asks the stock of a good at a site and reorders by the player's command; the custody list names the script and the event. Missing: events for ticks, unmet needs, sightings and strikes, queries for persons, routes and sight, and the other commands.
+  - *Partly.* Default valley: a strict Luau module hears each load that comes in, asks the stock of a good at a site and reorders by the player's command. It hears a need that is not met, and can set what a site uses up. The custody list names the script and the event. Missing: events for ticks, sightings and strikes, queries for persons, routes and sight, and the other commands.
 - [ ] **Save & reload live valley state:** Reopen the same seed and authored plan revision with live changes to buildings, roads, closures and damage. Restore persons, jobs, deliveries, stock, needs, sightings, weather and time without overwriting the source plan. Take snapshots, so that a save still loads after a rule or an engine change.
   - *Partly.* Default valley: named slots save and load buildings, roads, walls, breaches, closures, the delivery under way, stock and the clock, on the plan revision and seed the save names. Missing: snapshots. A save is a command log replayed on load, so an older save refuses to load after a rule change, and a save is refused while a script is in force.
 - [ ] **Applied script in saves:** Record the exact applied script with the save so a reload restores the same rule. Owner decision: how a published revision records its script.

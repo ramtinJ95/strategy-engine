@@ -131,6 +131,29 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     }));
     let at = |o: Option<&Value>| o.unwrap()["tick"].as_u64().unwrap();
     assert!(at(orders.first()) < failed && failed < at(orders.last()));
+
+    // A house goes short while the carriers are off the job, and is fed once
+    // they are back. Then the script orders what it lacks.
+    let frames = play(include_str!("traces/live-needs.jsonl"));
+    assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+    let lacks = frames.last().unwrap()["unmet"]["latest"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        (&lacks[0]["site"], &lacks[0]["order"], &lacks[0]["cause"]),
+        (&json!("plot4"), &json!(3), &json!("no_carrier"))
+    );
+    let orders = frames.last().unwrap()["script"]["orders"]
+        .as_array()
+        .unwrap();
+    let heard = |o: &&Value| o["by"]["on"]["unmet_need"]["site"] == "plot4";
+    let order = orders.iter().find(heard).expect("an order for the house");
+    assert_eq!(
+        order["order"],
+        json!({"op":"reorder","request":3,"units":1})
+    );
+    let delivered = |f: &Value| f["traffic"]["supply"]["requests"][3]["delivered"].as_u64();
+    assert!(delivered(frames.last().unwrap()) > Some(2));
 }
 
 /// The built viewer, offscreen.

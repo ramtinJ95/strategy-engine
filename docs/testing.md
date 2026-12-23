@@ -119,16 +119,15 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-away.jsonl > target/live
 jq -se '[.[] | select(.png_base64)] | length == 5 and
   ([.[1:4][] | .regions.requested[0] < -144] | all) and
   .[2].traffic.status == "shortage" and .[3].traffic.status == "complete" and
-  (.[3].traffic.supply.stock[] | select(.site == "plot1" and .good == "bread")
-    | .units == 4) and .[4].regions.requested == .[0].regions.requested' target/live-away.jsonl
+  .[3].traffic.supply.requests[2].delivered == 4 and .[4].regions.requested == .[0].regions.requested' target/live-away.jsonl
 ```
 
 The trace clicks the overview on the western ridge and never brings the
 camera back until the order is done. Regions around the pass are evicted;
 the carriers' and the working bakery's regions stay pinned, so grain, flour
 and bread keep moving across the seam and the clock never pauses for
-streaming. When the bakery runs out of fuel, **Orders → Add 1 fuel** and
-**Space** resume it from the same distant view.
+streaming. When the bakery runs out of fuel, **Orders → Add 1 fuel** gets
+it going again from the same distant view.
 
 The native viewer bakes the bundled `scenes/river.jsonl` with navigation.
 Only the immutable package is cached, never session edits. Its directory
@@ -202,7 +201,7 @@ after its effect lands, so captions and controls match the world.
 | `{"op":"control","control":"cancel_wait"}` | Stop waiting for a loading save or an opening scene and stay in the shown one, as **Esc** does. An error in the reply's `editor_error` when nothing is waited for. |
 | `{"op":"control","control":"home"}` | Return to the starting view and close the open drawer. |
 | `{"op":"click_map","at":[-150,-150]}` | Click the survey overview at a world location in metres. If hidden, the driver clicks **Map** before and after the jump. It zooms the map out first when the point is outside its view. |
-| `{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}` | Run ordinary display frames until the carrier reaches a loaded door. Also accepts `carrying` or `returning` (units), `working` (site id), `walking` or `on_deck` (agent), `hauling_on` (agent and road), `across_seam` or `together` (two agents), `returning_on` (agents and road), `shortage`, or `complete`. Fails if paused or the deadline (1–3,600 frames) expires. |
+| `{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}` | Run ordinary display frames until the carrier reaches a loaded door. Also accepts `carrying` or `returning` (units), `working` (site id), `walking` or `on_deck` (agent), `hauling_on` (agent and road), `across_seam` or `together` (two agents), `returning_on` (agents and road), `short` or `fed` (the id of a site that uses up goods), `shortage`, or `complete`. Fails if paused or the deadline (1–3,600 frames) expires. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels: the scene, or text that isn't a control. Equal endpoints click. |
 | `{"op":"scroll","at":[680,325],"delta":180}` | Zoom over the scene or scroll the inspector. |
 | `{"op":"advance","frames":60}` | Run 1–1,200 display frames. Read the trial tick rather than assuming it advanced. |
@@ -640,12 +639,13 @@ Check `regions.pins` against `regions.resident`, then watch both carriers
 deliver and return empty. This is a dry road, not a river crossing.
 
 With three connected buildings, choose **Scenario → Make bread**.
-The [production plan](../scenes/production.jsonl) now uses the selected
-store, mill and bakery (by default `plot1`, `plot2` and `plot3`). Press **P**.
-Six carriers move grain through the gate, flour across the bridge and bread back.
+The [bread plan](../scenes/valley-bread.json) now uses the selected
+store, mill and bakery (by default `plot1`, `plot2` and `plot3`) and the first
+house (`plot4`). Press **P**. Six carriers move grain through the gate, flour
+across the bridge, bread back and some of it on to the house, which
+[eats it](#let-a-building-use-up-goods).
 Open **F4** and press **F7** to see who has each load. At a shortage click
-**Orders → Add 1 fuel** and
-press **P** again.
+**Orders → Add 1 fuel**; the clock runs on meanwhile.
 
 Run the [bread trace](../tests/traces/streamed-production.jsonl) at 10 display
 frames per second. In capture 6 the distant bakery is working without any
@@ -660,7 +660,7 @@ jq -se 'all(.[]; .editor_error == null) and
    .[5].regions.requested[0] < -144 and (.[5].regions.pins | length) == 1 and
    (.[6].regions.pins | length) >= 2 and
    .[-1].traffic.status == "complete" and .[-1].regions.pins == [] and
-   any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/bread.jsonl
+   .[-1].traffic.supply.requests[2].delivered == 4)' target/bread.jsonl
 ```
 
 ### Preview a building edit
@@ -1055,7 +1055,7 @@ jq -se 'all(.[]; .editor_error == null) and
    (.[2].regions.pins | length) >= 2 and .[3].roads.gates["watch-gate1"] and
    (.[4].roads.gates["watch-gate1"] | not) and .[4].roads.last_edit.past_fork[0].ids == [0,1] and
    .[-1].traffic.status == "complete" and
-   any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/closure.jsonl
+   .[-1].traffic.supply.requests[2].delivered == 4)' target/closure.jsonl
 ```
 
 On the navigation package, compare the route to the mill with the gate
@@ -1455,6 +1455,37 @@ delivery has run. The valley changes only after the result matches the save.
 Another seed, changed land or a save that no longer plays out the same is
 refused with the reason, and the running valley stays as it is.
 
+## Let a building use up goods
+
+A site can use up any good on a schedule: so many units, every so many ticks.
+What it has it takes, and what lacks goes on record. Nothing is ordered by
+itself; that is for you or a script. Time runs on for as long as any site uses
+up goods, also when the work is done or short, and the notice says so.
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-needs.jsonl > target/live-needs.jsonl
+jq -c '[.traffic.tick, .traffic.status, .unmet.latest[-1]]' target/live-needs.jsonl | uniq
+```
+
+The trace takes the store's carriers off the job until the house has eaten its
+bread, reads the lack on the roof, on the card and in the custody list, and
+puts them back. Then `feed_the_short` orders the next loaf.
+
+- **On the map:** a pip over the roof for each unit, up to five. When the site
+  went short the empty pip has a gold ring and the name says what it needs,
+  until enough of it is there again.
+- **On the card:** the schedule, with **Less**, **More**, **How often** and
+  **Stop**, and **Use up…** for another good of the delivery.
+- **In the custody list:** each lack with its tick, site and good, the request
+  that should have brought it, the request where the goods stood still, and why.
+  A delivery keeps the latest 256 and says how many came before them. A site
+  can use up several goods, at most 256 needs in a delivery.
+
+As a control: `{"op":"control","control":"set_need","site":"plot4","good":"bread","schedule":{"units":1,"ticks":3600}}`,
+with a null `schedule` to end it. A `--regions --navigation` session takes
+`set_need` with the same fields, and a script `order.set_need(site, good, units, ticks)`,
+where 0 units end it. A supply plan lists its own under `needs`.
+
 ## Apply a script during live play
 
 A script decides how many units each crew loads, or hears of each load that
@@ -1506,6 +1537,9 @@ return {
   order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
   64 of them for each question or order; a 1 MiB heap and 16 KiB of text.
+- **Events:** `arrival` is a load that came in, `unmet_need` a good that a site
+  was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
+  answers the second with a reorder.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
   tick. The custody list (**F4**, then **F7**) and `custody_trace` name the script and the
