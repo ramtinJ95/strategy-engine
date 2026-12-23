@@ -35,6 +35,9 @@ pub struct Recall {
     /// How far they had come when they left the file.
     #[serde(skip)]
     pub(super) from: u64,
+    /// Whether someone out alone still comes up behind them, by the tick.
+    #[serde(skip)]
+    pub(super) trailed: bool,
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -98,6 +101,7 @@ impl Recall {
             phase,
             order: 0,
             from: 0,
+            trailed: false,
         })
     }
 
@@ -175,8 +179,8 @@ impl Agent {
         last: Option<Option<u64>>,
         occupied: impl Fn(DVec3) -> bool,
     ) -> bool {
-        let behind = last.is_some_and(|at| at < Some(self.elapsed));
         let recall = self.recall.as_deref_mut().expect("withdrawn");
+        let behind = recall.trailed || last.is_some_and(|at| at < Some(self.elapsed));
         let next_to_road =
             matches!(recall.phase, Phase::Aside { stepped, .. } if stepped >= HANDOVER);
         let step = match recall.phase {
@@ -379,12 +383,14 @@ impl Traffic {
         })
     }
 
-    /// Whether someone of the same crew still comes up behind on the way out.
+    /// Whether someone still comes up behind on the way out, of the same crew
+    /// or alone.
     pub(crate) fn followed(&self, id: usize) -> bool {
         let a = &self.agents[id];
         (self.agents.iter().filter(|b| b.lane == a.lane))
             .filter_map(Agent::coming)
             .any(|at| at < Some(a.elapsed))
+            || self.trailed(id)
     }
 
     /// Take a carrier off the job, wherever they are on a trip, or put them

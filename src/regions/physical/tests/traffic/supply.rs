@@ -1941,9 +1941,7 @@ fn everyone_sent_at_once_gets_there_about_as_fast_as_alone() {
         s.execute(Action::Duty { resident, on }).unwrap();
     }
     // Whoever was out already brings their load home first.
-    while (s.cache.traffic().unwrap().agents.iter()).any(|a| a.at().is_some()) {
-        s.execute(Action::Step { ticks: 60 }).unwrap();
-    }
+    step_until(&mut s, |t| t.agents.iter().all(|a| a.at().is_none()));
     let home = s.cache.prepared.clone();
     // When each of them stands still, and how long each was kept waiting.
     let mut go = |who: &[usize], to: &dyn Fn(usize) -> Place| {
@@ -2001,6 +1999,17 @@ fn bread_without(s: &mut Stream, off: impl IntoIterator<Item = usize>) {
     }
 }
 
+/// Step until this holds, within a few minutes of the valley's clock.
+fn step_until(s: &mut Stream, done: impl Fn(&crate::traffic::Traffic) -> bool) {
+    for _ in 0..400 {
+        if done(s.cache.traffic().unwrap()) {
+            return;
+        }
+        s.execute(Action::Step { ticks: 60 }).unwrap();
+    }
+    panic!("not within 24000 ticks");
+}
+
 fn stands(t: &crate::traffic::Traffic, id: usize) -> bool {
     use crate::traffic::walk::Phase;
     (t.agents[id].walk.as_ref()).is_some_and(|w| w.phase == Phase::Stands)
@@ -2013,9 +2022,7 @@ fn people_called_to_one_place_from_all_sides_all_get_there() {
     let mut s = pkg.stream();
     bread_without(&mut s, 0..6);
     // Whoever was out already brings their load home first.
-    while (s.cache.traffic().unwrap().agents.iter()).any(|a| a.at().is_some()) {
-        s.execute(Action::Step { ticks: 60 }).unwrap();
-    }
+    step_until(&mut s, |t| t.agents.iter().all(|a| a.at().is_none()));
     let home = s.cache.prepared.clone();
     let mut call = |places: &[[f64; 2]]| {
         for (resident, &at) in places.iter().enumerate() {
@@ -2023,9 +2030,7 @@ fn people_called_to_one_place_from_all_sides_all_get_there() {
             s.execute(Action::Send { resident, to }).unwrap();
         }
         let start = s.cache.traffic().unwrap().tick;
-        while s.cache.traffic().unwrap().moving() {
-            s.execute(Action::Step { ticks: 60 }).unwrap();
-        }
+        step_until(&mut s, |t| !t.moving());
         let t = s.cache.traffic().unwrap();
         let there = (0..places.len()).all(|id| stands(t, id));
         assert!(there, "{places:?} {:?}", t.status);
@@ -2079,12 +2084,7 @@ fn people_sent_against_a_working_crew_never_block_it() {
         for (resident, to) in pair.into_iter().zip([Place::Road(from), store.clone()]) {
             s.execute(Action::Send { resident, to }).unwrap();
         }
-        while !pair
-            .iter()
-            .all(|&id| stands(s.cache.traffic().unwrap(), id))
-        {
-            s.execute(Action::Step { ticks: 60 }).unwrap();
-        }
+        step_until(&mut s, |t| pair.iter().all(|&id| stands(t, id)));
         // When a crew at work comes close, on the way there or back.
         let mut t = s.cache.traffic().unwrap().clone();
         let mut close = Vec::new();
@@ -2170,4 +2170,157 @@ fn an_order_for_later_changes_nothing_about_who_carries_a_load_home() {
         sent.advance(1).unwrap();
     }
     assert!(out > 600, "only {out} ticks on the way home");
+}
+
+#[test]
+fn whoever_turns_round_first_lets_those_behind_them_by() {
+    use crate::traffic::{Traffic, walk::Place};
+    use rayon::prelude::*;
+    const BUDGET: u64 = 12_000;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let (crew, alone) = (4, 5);
+    let duty = |resident, on| Action::Duty { resident, on };
+    let send = |resident, to: &Place| Action::Send {
+        resident,
+        to: to.clone(),
+    };
+    let [store, bakery] = ["plot1", "plot3"].map(|id| Place::Site(id.into()));
+    let stairs = s
+        .navigation()
+        .unwrap()
+        .roads()
+        .find(|(id, _)| *id == "stairs");
+    let stairs = stairs.expect("a flight of stairs").1.to_vec();
+    bread_without(&mut s, [alone]);
+    // The last loaf goes over the bridge and up to the Store with nobody
+    // else about, and nothing in the oven.
+    let begin = s.cache.prepared.clone();
+    let loaded = |t: &Traffic, id| {
+        let r = t.resident(id).unwrap();
+        r.carrying && r.agent.position.is_some()
+    };
+    let mut last = s.cache.traffic().unwrap().clone();
+    let (mut leaves, mut was) = (0, false);
+    while last.moving() && last.tick < 60_000 {
+        last.advance(1).unwrap();
+        let is = loaded(&last, crew);
+        if is && !was {
+            leaves = last.tick;
+        }
+        was = is;
+    }
+    assert!(leaves > 0 && !last.moving(), "at work until {}", last.tick);
+    // The clock stands once nobody moves.
+    let to = |s: &mut Stream, tick: u64| {
+        while let t = s.cache.traffic().unwrap()
+            && t.tick < tick
+            && t.moving()
+        {
+            let ticks = (tick - t.tick).min(3000) as u32;
+            s.execute(Action::Step { ticks }).unwrap();
+        }
+    };
+    // All along the way the first of the two gets each of these orders.
+    let mut turned = Vec::new();
+    let mut turn = |s: &mut Stream, first: usize, second: usize, orders: &[Action], case: &str| {
+        let on_the_way = |t: &Traffic| {
+            let walks = |w: &crate::traffic::walk::Walk| w.position.is_some();
+            loaded(t, first) || t.agents[first].walk.as_deref().is_some_and(walks)
+        };
+        let from = s.cache.traffic().unwrap().tick;
+        for i in 1.. {
+            to(s, from + 180 * i);
+            let t = s.cache.traffic().unwrap();
+            if !on_the_way(t) || stands(t, first) {
+                assert!(i > 3, "{case}: only {i} places");
+                break;
+            }
+            let before = s.cache.prepared.clone();
+            for order in orders {
+                s.execute(order.clone()).unwrap();
+                let t = s.cache.traffic().unwrap().clone();
+                turned.push((format!("{case}, {order:?}"), [first, second], t));
+                s.cache.prepared = before.clone();
+            }
+        }
+    };
+    let back = [send(alone, &bakery), duty(alone, true)];
+    to(&mut s, leaves - 100);
+    let start = s.cache.prepared.clone();
+    // Someone alone comes up behind the loaf,
+    for behind in [90, 150, 240] {
+        s.cache.prepared = start.clone();
+        to(&mut s, leaves + behind);
+        s.execute(send(alone, &store)).unwrap();
+        turn(
+            &mut s,
+            crew,
+            alone,
+            &[duty(crew, false)],
+            "alone behind the crew",
+        );
+    }
+    // or goes before it.
+    s.cache.prepared = start.clone();
+    s.execute(send(alone, &store)).unwrap();
+    to(&mut s, leaves + 1);
+    turn(&mut s, alone, crew, &back, "the crew behind");
+    // Two alone, over the bridge and up the stairs.
+    s.cache.prepared = start;
+    to(&mut s, last.tick);
+    s.execute(duty(crew, false)).unwrap();
+    // Their far end, as seen from the bridge.
+    let top = stairs.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    let top = Place::Road([top.x, top.y]);
+    s.execute(send(alone, &top)).unwrap();
+    s.execute(Action::Step { ticks: 100 }).unwrap();
+    s.execute(send(crew, &top)).unwrap();
+    s.execute(Action::Step { ticks: 1 }).unwrap();
+    turn(&mut s, alone, crew, &back, "alone behind another");
+    // Someone alone behind the first cart of flour, with all the crews out.
+    s.cache.prepared = begin;
+    let foot = [127., -54.];
+    s.execute(send(alone, &Place::Road(foot))).unwrap();
+    let past = |t: &Traffic, id: usize| {
+        loaded(t, id) && t.agents[id].at().is_some_and(|p| p.z < foot[1] - 1.)
+    };
+    step_until(&mut s, |t| [2, 3].iter().any(|&id| past(t, id)));
+    let t = s.cache.traffic().unwrap();
+    let cart = [2, 3].into_iter().find(|&id| past(t, id)).unwrap();
+    s.execute(send(alone, &bakery)).unwrap();
+    let off = [duty(cart, false)];
+    turn(&mut s, cart, alone, &off, "alone behind the cart");
+
+    let bad: Vec<_> = (turned.par_iter())
+        .filter_map(|(case, pair, start)| {
+            let mut t = start.clone();
+            // Each is where they were sent, or home.
+            let arrived = |t: &Traffic| {
+                pair.iter().all(|&id| {
+                    let sent = t.agents[id].walk.is_some();
+                    sent && stands(t, id) || !sent && t.agents[id].at().is_none()
+                })
+            };
+            while !arrived(&t) && t.moving() && t.tick < start.tick + BUDGET {
+                t.advance(1).unwrap();
+            }
+            let there = arrived(&t);
+            let delivered = pair[0] != alone
+                || t.supply.as_ref().unwrap().stock[0].units
+                    == last.supply.as_ref().unwrap().stock[0].units;
+            (!there || !delivered).then(|| {
+                let at = |t: &Traffic| pair.map(|id| t.agents[id].at());
+                format!(
+                    "{case}: {:?} at {} -> {:?} {:?} at {}",
+                    at(start),
+                    start.tick,
+                    t.status,
+                    at(&t),
+                    t.tick
+                )
+            })
+        })
+        .collect();
+    assert!(bad.is_empty(), "{} of {} {bad:#?}", bad.len(), turned.len());
 }

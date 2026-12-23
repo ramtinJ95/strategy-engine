@@ -72,10 +72,15 @@ impl Canonical for &Walk {
             asked,
             then,
             stuck,
+            former,
         } = self;
         (*phase as u8).feed(out);
         position.feed(out);
-        for end in [Some(from), Some(goal), then.as_ref().map(|n| &n.goal)] {
+        for end in [
+            Some(from),
+            Some(goal),
+            then.as_ref().map(|_| self.last_goal()),
+        ] {
             end.is_some().feed(out);
             if let Some(end) = end {
                 end.feed(out);
@@ -93,12 +98,20 @@ impl Canonical for &Walk {
         waits_for.feed(out);
         asked.feed(out);
         stuck.feed(out);
+        for old in former.iter() {
+            old.at.feed(out);
+        }
     }
 }
 
 impl Canonical for &Recall {
     fn feed(&self, out: &mut Section) {
-        let Recall { phase, order, from } = self;
+        let Recall {
+            phase,
+            order,
+            from,
+            trailed: _, // Looked up again before every tick.
+        } = self;
         match phase {
             Leaving::On { turn, side } => {
                 0u8.feed(out);
