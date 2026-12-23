@@ -1,16 +1,110 @@
-//! Only host-generated, strictly checked modules. No libraries, bytecode input or host functions.
+//! A rules module in a VM of its own: no libraries, no bytecode input, a heap
+//! cap, and the host functions that `api` lists. Each call starts the module
+//! afresh, so a script remembers nothing from one call to the next.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use arrayvec::ArrayVec;
 use mlua_sys as lua;
 #[cfg(test)]
 mod tests;
 
 use std::alloc::{Layout, alloc, dealloc, realloc};
-use std::ffi::{c_char, c_void};
-use std::ptr::{NonNull, null_mut};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ptr::{NonNull, null, null_mut};
+
+/// What passes between a script and the engine. Same layout as in vm.cpp.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Raw {
+    kind: u32,
+    number: f64,
+    text: *const c_char,
+    len: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Value<'a> {
+    Nil,
+    Number(f64),
+    Text(&'a str),
+    Flag(bool),
+    Function,
+    /// A table, or text that is not UTF-8.
+    Other,
+    /// Only from the engine: raises this reason in the script.
+    Refused(&'a str),
+}
+
+impl Value<'_> {
+    fn raw(self) -> Raw {
+        let (kind, number, text) = match self {
+            Self::Nil => (0, 0., ""),
+            Self::Number(n) => (1, n, ""),
+            Self::Text(text) => (2, 0., text),
+            Self::Flag(on) => (3, f64::from(u8::from(on)), ""),
+            Self::Function => (4, 0., ""),
+            Self::Other => (5, 0., ""),
+            Self::Refused(why) => (6, 0., why),
+        };
+        Raw {
+            kind,
+            number,
+            text: text.as_ptr().cast(),
+            len: text.len(),
+        }
+    }
+}
+
+impl Raw {
+    /// # Safety
+    /// `text` holds `len` bytes for as long as `'a` when `kind` is text.
+    unsafe fn value<'a>(self) -> Value<'a> {
+        match self.kind {
+            0 => Value::Nil,
+            1 => Value::Number(self.number),
+            2 => {
+                // SAFETY: by the contract above.
+                let bytes = unsafe { std::slice::from_raw_parts(self.text.cast(), self.len) };
+                std::str::from_utf8(bytes).map_or(Value::Other, Value::Text)
+            }
+            3 => Value::Flag(self.number != 0.),
+            4 => Value::Function,
+            _ => Value::Other,
+        }
+    }
+}
+
+/// Same layout as in vm.cpp, which says what each field is.
+#[repr(C)]
+struct Call {
+    fuel: u64,
+    host_steps: u64,
+    handler: *const c_char,
+    facts: *const Raw,
+    fact_values: usize,
+    hosts: *const Raw,
+    questions: usize,
+    orders: usize,
+    answer: unsafe extern "C" fn(*mut c_void, usize, *const Raw, usize, *mut Raw),
+    context: *mut c_void,
+    result: Raw,
+    collect: bool,
+}
+
+// vm.cpp has no header to take these from.
+const _: () = assert!(
+    lua::LUA_REGISTRYINDEX == -1_002_000
+        && lua::LUA_GLOBALSINDEX == lua::LUA_REGISTRYINDEX - 2
+        && lua::LUA_GCCOLLECT == 2
+        && lua::LUA_TBOOLEAN == 1
+        && lua::LUA_TNUMBER == 3
+        && lua::LUA_TSTRING == 5
+        && lua::LUA_TTABLE == 6
+        && lua::LUA_TFUNCTION == 7
+);
 
 #[link(name = "dispatch_vm", kind = "static")]
-// SAFETY: signatures match vm.cpp. The compiler boundary is noexcept.
+// SAFETY: signatures match vm.cpp. Both are noexcept.
 unsafe extern "C" {
     // Same pointer type as mlua_sys::luau_compile_; recheck on upgrades.
     #[expect(
@@ -22,13 +116,84 @@ unsafe extern "C" {
         text: *const c_char,
         len: usize,
         options: *mut lua::lua_CompileOptions,
-    ) -> bool;
+    ) -> c_int;
+    fn dispatch_call(state: *mut lua::lua_State, call: *mut Call) -> c_int;
 }
 
-// SAFETY: the C++ step hook can throw, but is installed only under lua_pcall.
+// SAFETY: the C++ step hook can throw, but is installed only under lua_cpcall.
 unsafe extern "C-unwind" {
     fn dispatch_step(state: *mut lua::lua_State, debug: *mut lua::lua_Debug);
 }
+
+/// What a script asks of the engine during a call: a host function by its
+/// place in the list, with its arguments.
+pub(super) type Answer<'a> = dyn FnMut(usize, &[Value<'_>]) -> Result<Value<'static>, String> + 'a;
+
+struct Context<'a, 'b> {
+    answer: &'a mut Answer<'b>,
+    /// Keeps the last reason while vm.cpp copies it.
+    refused: String,
+}
+
+/// # Safety
+/// vm.cpp calls it during `dispatch_call`, with the context of that call and
+/// `count` values from the script's stack. A panic here aborts.
+unsafe extern "C" fn answer(
+    context: *mut c_void,
+    row: usize,
+    args: *const Raw,
+    count: usize,
+    reply: *mut Raw,
+) {
+    // SAFETY: by the contract above; the context is borrowed for the call.
+    let (context, raw) = unsafe {
+        let args: &[Raw] = if count == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(args, count)
+        };
+        (&mut *context.cast::<Context>(), args)
+    };
+    let mut args = [Value::Nil; 4];
+    for (arg, raw) in args.iter_mut().zip(raw) {
+        // SAFETY: the text is on the script's stack until this returns.
+        *arg = unsafe { raw.value() };
+    }
+    let value = match (context.answer)(row, &args[..count.min(4)]) {
+        Ok(value) => value,
+        Err(why) => {
+            context.refused = why;
+            Value::Refused(&context.refused)
+        }
+    };
+    // SAFETY: vm.cpp passes a live reply.
+    unsafe { *reply = value.raw() };
+}
+
+/// One call of a handler.
+pub(super) struct Ask<'a> {
+    pub handler: &'a CStr,
+    /// The table it is given: names and values by turns.
+    pub facts: &'a [Value<'a>],
+    /// The names of the host functions it may use: the questions, then the
+    /// orders. With neither it is given only the facts.
+    pub questions: &'a [&'a str],
+    pub orders: &'a [&'a str],
+}
+
+/// The steps left of a budget, and the memory to give back first.
+pub(super) struct Budget {
+    pub steps: u64,
+    /// Collect what earlier calls left, so that how much memory a call has
+    /// does not depend on what ran before this budget.
+    pub collect: bool,
+}
+
+/// What one host function costs, as it may look through all of a delivery.
+pub(super) const HOST_STEPS: u64 = 64;
+
+const MEMORY: &str = "VM memory";
+const STEPS: &str = "step budget";
 
 pub fn version() -> Option<&'static str> {
     lua::luau_version()
@@ -37,7 +202,7 @@ pub fn version() -> Option<&'static str> {
 struct Heap {
     cap: usize,
     live: usize,
-    peak: usize,
+    #[cfg(test)]
     requests: usize,
     #[cfg(test)]
     fail_at: Option<usize>,
@@ -49,7 +214,7 @@ impl Heap {
         Self {
             cap,
             live: 0,
-            peak: 0,
+            #[cfg(test)]
             requests: 0,
             #[cfg(test)]
             fail_at: None,
@@ -77,6 +242,7 @@ unsafe extern "C" fn reserve(
     let Some(next) = heap.live.checked_sub(old).and_then(|n| n.checked_add(new)) else {
         return heap.deny();
     };
+    #[cfg(test)]
     if new != 0 {
         heap.requests = heap.requests.wrapping_add(1);
     }
@@ -112,7 +278,6 @@ unsafe extern "C" fn reserve(
     };
     if !result.is_null() || new == 0 {
         heap.live = next;
-        heap.peak = heap.peak.max(next);
     } else {
         return heap.deny();
     }
@@ -142,11 +307,11 @@ impl Drop for Vm {
 }
 
 impl Vm {
-    pub(super) fn load(cap: usize, text: &str) -> Result<Self, &'static str> {
+    pub(super) fn load(cap: usize, text: &str) -> Result<Self, String> {
         Self::load_with_heap(Heap::new(cap), text)
     }
 
-    fn load_with_heap(heap: Heap, text: &str) -> Result<Self, &'static str> {
+    fn load_with_heap(heap: Heap, text: &str) -> Result<Self, String> {
         let heap = NonNull::from(Box::leak(Box::new(heap)));
         // SAFETY: reserve cannot panic. The heap outlives protected bootstrap,
         // partial-state cleanup on OOM, and the final close on success.
@@ -154,107 +319,129 @@ impl Vm {
         let Some(state) = NonNull::new(ptr) else {
             // SAFETY: bootstrap failed and cleaned up. No live VM holds ud.
             unsafe { drop(Box::from_raw(heap.as_ptr())) }
-            return Err("VM memory");
+            return Err(MEMORY.into());
         };
         let mut vm = Self { state, heap };
         // Instruction budgets depend on the bytecode emitted at these levels.
         let mut options = lua::lua_CompileOptions::default();
         options.optimizationLevel = 1;
         options.debugLevel = 1;
-        // Pin the shim inputs independently of the instruction count.
-        #[cfg(test)]
-        assert_eq!((options.optimizationLevel, options.debugLevel), (1, 1));
-        // SAFETY: fresh state with stack space for one chunk. The shim
-        // borrows options only during compilation and catches compiler
-        // exceptions; luau_load protects deserialization.
+        // SAFETY: fresh state. The shim borrows options only during
+        // compilation, catches compiler exceptions and loads under a
+        // protected call.
         unsafe {
             lua::lua_gc(ptr, lua::LUA_GCSTOP, 0);
-            if !dispatch_load(ptr, text.as_ptr().cast(), text.len(), &mut options) {
-                // luau_load returns 1 for both syntax errors and OOM.
-                // The callback has returned and vm still owns the heap.
-                return Err(if heap.as_ref().denied {
-                    "VM memory"
-                } else {
-                    "load"
-                });
+            let status = dispatch_load(ptr, text.as_ptr().cast(), text.len(), &mut options);
+            // luau_load gives the same status for bad syntax and for OOM.
+            if status != lua::LUA_OK && heap.as_ref().denied {
+                return Err(MEMORY.into());
             }
+            vm.settle(status)?;
             (*lua::lua_callbacks(ptr)).debugstep = Some(dispatch_step);
             lua::lua_singlestep(ptr, 1);
-        }
-        vm.run(0, 1024)?;
-        // SAFETY: the protected call returned, so its entire result list
-        // is on the stack. Keep the sole function rooted at slot one.
-        if !unsafe { lua::lua_gettop(ptr) == 1 && lua::lua_type(ptr, 1) == lua::LUA_TFUNCTION } {
-            return Err("expected function");
         }
         Ok(vm)
     }
 
-    fn run(&mut self, args: i32, budget: u32) -> Result<(), &'static str> {
+    /// Take the message a failed call left.
+    fn settle(&mut self, status: c_int) -> Result<(), String> {
         let l = self.state.as_ptr();
-        let mut fuel = u64::from(budget);
-        // SAFETY: callers push exactly one function and args values. The
-        // C++ hook borrows fuel only during this synchronous protected call.
-        let status = unsafe {
-            lua::lua_setthreaddata(l, std::ptr::from_mut(&mut fuel).cast());
-            let status = lua::lua_pcall(l, args, lua::LUA_MULTRET, 0);
-            lua::lua_setthreaddata(l, null_mut());
-            status
-        };
-        if fuel == u64::MAX {
-            Err("step budget")
-        } else if status == lua::LUA_ERRMEM {
-            Err("VM memory")
-        } else if status != lua::LUA_OK {
-            Err("VM call")
-        } else {
-            Ok(())
+        // SAFETY: no active call. Only a string is read, so nothing is
+        // converted or allocated.
+        unsafe {
+            let result = if status == lua::LUA_OK {
+                Ok(())
+            } else if status == lua::LUA_ERRMEM {
+                Err(MEMORY.into())
+            } else if lua::lua_gettop(l) > 0 && lua::lua_type(l, -1) == lua::LUA_TSTRING {
+                let mut len = 0;
+                let text = lua::lua_tolstring(l, -1, &mut len);
+                let text = std::slice::from_raw_parts(text.cast(), len);
+                // "line:4: ..." is how Luau names a place in the chunk "line".
+                let text = String::from_utf8_lossy(text);
+                Err(match text.strip_prefix("line:") {
+                    Some(rest) => format!("line {rest}"),
+                    None => text.into_owned(),
+                })
+            } else {
+                Err("it stopped with an error".into())
+            };
+            lua::lua_settop(l, 0);
+            result
         }
+    }
+
+    /// Visit each entry of the table that the module returns.
+    pub(super) fn entries(
+        &mut self,
+        budget: &mut Budget,
+        answer: &mut Answer<'_>,
+    ) -> Result<(), String> {
+        self.enter(null(), &[], &[], [0, 0], budget, answer)
+            .map(drop)
+    }
+
+    /// Call a handler that the module declares. The number it returned, if
+    /// that is all it returned.
+    pub(super) fn call(
+        &mut self,
+        ask: &Ask<'_>,
+        budget: &mut Budget,
+        answer: &mut Answer<'_>,
+    ) -> Result<Option<f64>, String> {
+        let facts: ArrayVec<Raw, 32> = ask.facts.iter().map(|v| v.raw()).collect();
+        let hosts: ArrayVec<Raw, 32> = (ask.questions.iter().chain(ask.orders))
+            .map(|name| Value::Text(name).raw())
+            .collect();
+        let split = [ask.questions.len(), ask.orders.len()];
+        self.enter(ask.handler.as_ptr(), &facts, &hosts, split, budget, answer)
+    }
+
+    fn enter(
+        &mut self,
+        handler: *const c_char,
+        facts: &[Raw],
+        hosts: &[Raw],
+        [questions, orders]: [usize; 2],
+        budget: &mut Budget,
+        reply: &mut Answer<'_>,
+    ) -> Result<Option<f64>, String> {
+        let mut context = Context {
+            answer: reply,
+            refused: String::new(),
+        };
+        let mut call = Call {
+            fuel: budget.steps,
+            host_steps: HOST_STEPS,
+            handler,
+            facts: facts.as_ptr(),
+            fact_values: facts.len(),
+            hosts: hosts.as_ptr(),
+            questions,
+            orders,
+            answer,
+            context: std::ptr::from_mut(&mut context).cast(),
+            result: Value::Nil.raw(),
+            collect: budget.collect,
+        };
+        // SAFETY: no active call. The VM borrows the call, its slices and the
+        // context only until the protected call returns.
+        let status = unsafe { dispatch_call(self.state.as_ptr(), &mut call) };
+        budget.collect = false;
+        if call.fuel == u64::MAX {
+            budget.steps = 0;
+            // SAFETY: no active call; drops the error value.
+            unsafe { lua::lua_settop(self.state.as_ptr(), 0) };
+            return Err(STEPS.into());
+        }
+        budget.steps = call.fuel;
+        self.settle(status)?;
+        Ok((call.result.kind == 1).then_some(call.result.number))
     }
 
     #[cfg(test)]
-    fn peak(&self) -> usize {
-        // SAFETY: private accessor between calls; the box is live through Drop.
-        unsafe { self.heap.as_ref().peak }
-    }
-
-    pub(super) fn requests(&self) -> usize {
+    fn requests(&self) -> usize {
         // SAFETY: no active call; the allocator is idle until the next &mut operation.
         unsafe { self.heap.as_ref().requests }
-    }
-
-    pub(super) fn call(
-        &mut self,
-        args: [f64; 8],
-        last: bool,
-        budget: u32,
-    ) -> Result<f64, &'static str> {
-        let l = self.state.as_ptr();
-        // SAFETY: outside pcall, only slot one (the function) is in use.
-        // Ten more slots fit in the base frame (LUA_MINSTACK = 20), so
-        // lua_checkstack need not grow it. These pushes run no script.
-        unsafe {
-            if lua::lua_checkstack(l, 10) == 0 {
-                return Err("VM stack");
-            }
-            lua::lua_pushvalue(l, 1);
-            for n in args {
-                lua::lua_pushnumber(l, n);
-            }
-            lua::lua_pushboolean(l, last.into());
-        }
-        let status = self.run(9, budget);
-        // SAFETY: pcall preserves slot one. Inspect exactly one actual
-        // number without coercion, then pop all results or the error.
-        unsafe {
-            let result = status.and_then(|()| {
-                if lua::lua_gettop(l) != 2 || lua::lua_type(l, 2) != lua::LUA_TNUMBER {
-                    return Err("expected one number");
-                }
-                Ok(lua::lua_tonumber(l, 2))
-            });
-            lua::lua_settop(l, 1);
-            result
-        }
     }
 }

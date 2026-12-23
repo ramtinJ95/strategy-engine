@@ -186,7 +186,7 @@ fn fingerprint_tracks_each_supply_field() {
             choices ["supply"] => v[0][0] = 1,
             wake ["supply"] => *v = !*v,
             total ["supply"] => *v += 1,
-            ; skip refuse_crew, scripted, rule_failures
+            ; skip refuse_crew, scripted, rule_failures, rule_refusals, arrived
         }),
     );
     p.check(

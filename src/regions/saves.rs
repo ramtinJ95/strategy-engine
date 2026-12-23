@@ -15,6 +15,8 @@ use crate::{
     fingerprint::{Canonical, Section},
     people::{Moved, People},
     scenario,
+    script::Giver,
+    traffic::custody::Ordered,
 };
 use glam::DVec2;
 use schemars::JsonSchema;
@@ -39,6 +41,9 @@ pub(super) struct Played {
     people: People,
     start: Action,
     orders: Vec<(u64, Action)>,
+    /// Who gave an order, by its place in `orders`, unless the player did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    givers: BTreeMap<usize, Giver>,
 }
 
 impl Played {
@@ -48,11 +53,23 @@ impl Played {
             people: people.clone(),
             start,
             orders: Vec::new(),
+            givers: BTreeMap::new(),
         }
     }
 
-    pub fn order(&mut self, tick: u64, order: Action) {
+    pub fn order(&mut self, tick: u64, order: Action, by: Option<Giver>) {
+        if let Some(by) = by {
+            self.givers.insert(self.orders.len(), by);
+        }
         self.orders.push((tick, order));
+    }
+
+    pub fn orders(&self) -> impl DoubleEndedIterator<Item = Ordered<'_>> {
+        (self.orders.iter().enumerate()).map(|(n, (tick, order))| Ordered {
+            tick: *tick,
+            order,
+            by: self.givers.get(&n),
+        })
     }
 }
 
@@ -160,9 +177,12 @@ fn play<S: Retake>(
     }
     if let Some(Delivery { tick, played }) = delivery {
         next.take(played.start)?;
-        for (at, order) in played.orders {
+        for (n, (at, order)) in played.orders.into_iter().enumerate() {
             play_to(next, at)?;
-            next.take(order)?;
+            next.as_mut().giver = played.givers.get(&n).cloned();
+            let taken = next.take(order);
+            next.as_mut().giver = None;
+            taken?;
         }
         play_to(next, tick)?;
     }

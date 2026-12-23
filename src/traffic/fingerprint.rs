@@ -302,8 +302,8 @@ impl Traffic {
                 super::Dispatcher::Native => {}
                 #[cfg(feature = "luau-dispatch")]
                 super::Dispatcher::Luau(draft) => {
-                    "dispatch.v1".feed(&mut initializer);
-                    draft.identity().feed(&mut initializer);
+                    "rules".feed(&mut initializer);
+                    draft.source().feed(&mut initializer);
                 }
             }
         }

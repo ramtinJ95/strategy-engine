@@ -358,6 +358,20 @@ pub struct Trace<'a> {
     pub requests: Vec<Balance>,
     pub active: Vec<Row<'a>>,
     pub events: Vec<Row<'a>>,
+    /// The latest orders the delivery took, oldest first. Only a streamed
+    /// session keeps who gave them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub orders: Vec<Ordered<'a>>,
+}
+
+/// An order that a delivery took, on the tick it took it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Ordered<'a> {
+    pub tick: u64,
+    pub order: &'a crate::regions::Action,
+    /// The script that gave it. The player's orders have none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<&'a crate::script::Giver>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -475,6 +489,7 @@ impl Traffic {
                 .map(|&e| row(e, last[e.resident]))
                 .collect(),
             events,
+            orders: Vec::new(),
         })
     }
 }

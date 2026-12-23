@@ -1,13 +1,23 @@
-//! The crew rule of the live valley: pick or edit a script, and apply it.
+//! The rule of the live valley: pick or edit a script, and apply it.
 //! The check runs off the frame thread while play goes on; a frame then
 //! switches rules between two ticks, or says why not. Text in the editor
 //! is only text until then.
+use super::super::playback::custody::facts;
 use super::{GOLD, MUTED, Survey, Ui, controls::Control};
 use crate::viewer::{egui, hud::SMALL};
-use crate::{Rule, Script, script, traffic::Dispatcher, viewer::controls::Stage};
+use crate::{
+    Rule, Script,
+    regions::Action,
+    script::{self, News},
+    traffic::{Dispatcher, custody::Ordered},
+    viewer::controls::Stage,
+};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
+
+/// How tall the text may stand in the panel before it scrolls.
+const EDITOR: f32 = 190.;
 
 /// A script that was not applied, and what is wrong with it.
 #[derive(JsonSchema, Serialize)]
@@ -16,14 +26,21 @@ pub(in crate::viewer) struct Refused {
     reason: String,
 }
 
-/// The crew rule, for the offscreen driver.
+/// The rule, for the offscreen driver.
 #[derive(Serialize)]
 pub(in crate::viewer) struct State<'a> {
     running: Rule,
     /// Whether a script is being checked.
     checking: bool,
-    /// The last script that failed at a decision, and why, until another
-    /// rule is applied. The rule before it runs again.
+    /// The latest orders that scripts gave in this delivery, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    orders: Vec<Ordered<'a>>,
+    /// The last orders of the running script that the engine refused, and
+    /// why. It took none of them, and the script goes on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order_refused: Option<&'a script::Refused>,
+    /// The last script that failed, at what and why, until another rule is
+    /// applied or a delivery starts. The rule before it runs again.
     #[serde(skip_serializing_if = "Option::is_none")]
     failed: Option<&'a script::Failure>,
     /// The last script asked for, when it was not applied.
@@ -43,6 +60,8 @@ pub(super) struct Scripts {
     refused: Option<Refused>,
     /// The failure the player was last told of.
     told: Option<script::Failure>,
+    /// Why orders were refused, as the player was last told.
+    told_refusal: Option<String>,
 }
 
 impl Default for Scripts {
@@ -52,6 +71,7 @@ impl Default for Scripts {
             checking: None,
             refused: None,
             told: None,
+            told_refusal: None,
         }
     }
 }
@@ -62,6 +82,7 @@ fn label(name: &str) -> &str {
         "built_in" => "Built-in rule",
         "full_loads" => "Full loads",
         "one_carrier" => "One carrier",
+        "keep_stocked" => "Keep stocked",
         "edited" => "Edited script",
         other => other,
     }
@@ -71,15 +92,8 @@ fn label(name: &str) -> &str {
 fn explain(reason: &str) -> &str {
     match reason {
         "expected --!strict" => "The first line must be --!strict",
-        "expected a scalar DispatchV1 return or guard" => {
-            "Use only lines of “if … then return … end” and one last “return …”"
-        }
-        "missing final return" => "The last line must be “return …”",
-        "strict type check failed" => "The type check failed: a load is a number, a test is not",
-        "step budget" => "Too many steps for one decision",
-        "dispatch call budget" => "Too many decisions in one tick",
-        "VM memory" | "dispatch allocated" => "It needs too much memory",
-        "VM call" => "It stopped with an error",
+        "step budget" => "Too many steps in one tick · Does a loop never end?",
+        "VM memory" => "It needs too much memory",
         "expected one number" | "expected a u32 load" => "A load must be one whole number",
         "load exceeds stock, demand or crew capacity" => {
             "It asks for more than the crew, the stock or the order has"
@@ -95,6 +109,13 @@ impl Survey {
         State {
             running: self.live.cache.rule(),
             checking: self.scripts.checking.is_some(),
+            orders: {
+                let given = self.live.cache.orders().rev().filter(|o| o.by.is_some());
+                let mut latest: Vec<_> = given.take(8).collect();
+                latest.reverse();
+                latest
+            },
+            order_refused: self.live.cache.order_refused(),
             failed: self.live.cache.rule_failed(),
             refused: self.scripts.refused.as_ref(),
             unavailable: script::unavailable(),
@@ -159,8 +180,18 @@ impl Survey {
         }
     }
 
-    /// Tell the player once when a script failed and another rule went on.
-    pub(super) fn tell_failure(&mut self) {
+    /// Tell the player once when a script failed and another rule went on,
+    /// or when the engine refuses its orders, once for each reason in turn.
+    pub(super) fn tell_trouble(&mut self) {
+        let refused = self.live.cache.order_refused();
+        let why = refused.map(|r| &r.reason);
+        if why != self.scripts.told_refusal.as_ref() {
+            self.scripts.told_refusal = why.cloned();
+            if let Some(why) = &self.scripts.told_refusal {
+                let name = self.live.cache.rule().name;
+                self.note(format!("{} · Order refused · {why}", label(&name)));
+            }
+        }
         let failed = self.live.cache.rule_failed();
         if failed == self.scripts.told.as_ref() {
             return;
@@ -176,9 +207,24 @@ impl Survey {
         }
     }
 
+    /// An order as the player would say it.
+    fn command(&self, order: &Action) -> String {
+        if let Action::Reorder { request, units } = order
+            && let Some(board) = self.live.cache.delivery().and_then(|t| t.supply.as_ref())
+            && let Some(r) = board.requests.get(*request)
+        {
+            let site = self.site_name(&r.demand.to);
+            return format!("{units} more {} to {site}", r.demand.good);
+        }
+        facts(order)
+    }
+
     pub(super) fn script_panel(&mut self, ui: &mut Ui) {
         ui.heading("Crew script");
-        ui.colored_label(MUTED, "How many units a crew takes on its next trip");
+        ui.colored_label(
+            MUTED,
+            "What crews take, and what is ordered when a load comes in",
+        );
         let running = self.live.cache.rule();
         ui.label(match running.tick {
             Some(tick) => format!("Running: {} · since tick {tick}", label(&running.name)),
@@ -194,16 +240,32 @@ impl Survey {
             }
         });
         let title = ui.colored_label(MUTED, "Script text");
-        let editor = egui::TextEdit::multiline(&mut self.scripts.text)
-            .code_editor()
-            .font(egui::FontId::monospace(SMALL))
-            .desired_rows(7)
-            .desired_width(f32::INFINITY);
-        ui.add(editor).labelled_by(title.id);
-        ui.colored_label(
-            MUTED,
-            "crew  capacity  request  source  target  free  unclaimed  delivered  last_eligible",
-        );
+        egui::ScrollArea::vertical()
+            .id_salt("script text")
+            .max_height(EDITOR)
+            .show(ui, |ui| {
+                let editor = egui::TextEdit::multiline(&mut self.scripts.text)
+                    .code_editor()
+                    .font(egui::FontId::monospace(SMALL))
+                    .desired_rows(7)
+                    .desired_width(f32::INFINITY);
+                ui.add(editor).labelled_by(title.id);
+            });
+        if let Some(api) = script::api() {
+            ui.collapsing("What a script can use", |ui| {
+                ui.colored_label(
+                    MUTED,
+                    "No library: no math, string, table, os, print or error",
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("script api")
+                    .max_height(EDITOR)
+                    .show(ui, |ui| {
+                        let text = egui::RichText::new(api).monospace().size(SMALL);
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+            });
+        }
         let missing = script::unavailable();
         let checking = self.checking_script();
         let mut apply = None;
@@ -234,6 +296,17 @@ impl Survey {
                 format!("{name} failed at tick {} · {why}", failed.tick),
             );
             ui.colored_label(MUTED, "Crews went on with the rule before it");
+        }
+        if let Some(order) = self.live.cache.orders().rev().find(|o| o.by.is_some()) {
+            let command = self.command(order.order);
+            ui.label(format!("Last order: {command} · tick {}", order.tick));
+        }
+        if let Some(refused) = self.live.cache.order_refused() {
+            let News::Arrival(on) = &refused.by.on;
+            ui.colored_label(
+                GOLD,
+                format!("Order refused at tick {} · {}", on.tick, refused.reason),
+            );
         }
         if let Some(script) = apply {
             self.control(Control::ApplyScript { script });

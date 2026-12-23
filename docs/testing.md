@@ -1477,12 +1477,13 @@ refused with the reason, and the running valley stays as it is.
 
 ## Apply a script during live play
 
-A script can decide how many units each crew loads. `cargo build` makes the
-strict type checker, `dispatch-check`, beside the engine; it is C++ and needs
-clang. `cargo run` alone builds only the engine: without the checker the
-valley plays by the built-in rule and the panel says what is missing. An
-engine copied elsewhere needs `dispatch-check` copied with it, or its absolute
-path in `STRATEGY_DISPATCH_CHECK`.
+A script decides how many units each crew loads, or hears of each load that
+comes in and orders more, or both. `cargo build` makes the strict type
+checker, `dispatch-check`, beside the engine; it is C++ and needs clang.
+`cargo run` alone builds only the engine: without the checker the valley plays
+by the built-in rule and the panel says what is missing. An engine copied
+elsewhere needs `dispatch-check` copied with it, or its absolute path in
+`STRATEGY_DISPATCH_CHECK`.
 
 ```sh
 cargo build --locked --release
@@ -1500,16 +1501,56 @@ rule. A `--regions --navigation` session takes `apply_script` with the same
 `script`. The reply's `script.running` holds the exact text applied, its
 identity and the tick it took over at.
 
+### Write a rules module
+
+A script returns one table: `version = 1` and the handlers it wants. The panel
+lists every handler, question and order with its types under **What a script
+can use**; they come from the rows in [`src/dispatch/api.rs`](../src/dispatch/api.rs).
+[`keep-stocked.luau`](../assets/scripts/keep-stocked.luau) uses one of each:
+
+```lua
+--!strict
+return {
+	version = 1,
+	arrival = function(event, ask, order)
+		if ask.stock(event.site, event.good) < 2 then
+			order.reorder(event.request, 1)
+		end
+	end,
+}
+```
+
+- **Language:** all of strict Luau, but no library: no clock, randomness, files
+  or `math`. The module starts afresh for each call, so it keeps nothing
+  between ticks. Don't loop over a table keyed by tables or functions: its
+  order isn't fixed, so a replay could decide otherwise.
+- **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
+  64 of them for each question or order; a 1 MiB heap and 16 KiB of text.
+- **Orders** are the player's commands and go into the same log. The orders
+  given on one event are taken together or not at all, and hold from the next
+  tick. The custody list (**F4**, then **F7**) and `custody_trace` name the script and the
+  event behind each; the player's have no `by`.
+
+```sh
+STRATEGY_DRIVE_HZ=4 target/release/strategy-engine --drive < tests/traces/live-rules.jsonl > target/live-rules.jsonl
+jq -c '[.traffic.tick, .script.running.name, .script.orders, .script.failed.reason, .script.refused.reason]' target/live-rules.jsonl | uniq
+```
+
+This trace applies `keep_stocked` and finds its order in the custody list,
+then a script with a type error, which is refused, then one that never ends.
+
 Before it is applied, a script is asked once for every crew on the jobs on
-offer, so `return 0` or `return 5` is refused there. One that fails later, at
-a decision of the delivery, hands that same decision to the last rule that
-decided, and play goes on. The viewer says so once, the panel keeps the reason
-until the next Apply, and `script.failed` holds the name, tick, crew and
-reason.
+offer and told of one arrival for each request, so `return 0` is refused
+there. One that fails later hands that same decision or event to the last rule
+that worked, and play goes on. The viewer says so once, the panel keeps the
+reason until the next Apply or delivery, and `script.failed` holds the name,
+tick, reason and what it failed at. An order that the engine refuses is no
+failure: the script stays, and a notice, the panel and `script.order_refused`
+say why.
 
 Saves refuse while a script is applied, and once one has loaded a crew in the
-delivery: they have no place for it yet. A script that never loaded a crew
-leaves the delivery as it was, so it can be saved on the built-in rule.
+delivery: they have no place for it yet. A script that only gave orders leaves
+them in the log, so the delivery can be saved on the built-in rule.
 
 ## Apply a local dispatch draft
 
@@ -1527,8 +1568,8 @@ target/draft/debug/strategy-engine --apply-dispatch "$draft/street.luau"
 
 The engine checks the script, runs the adjacent `street.jsonl` to tick 360
 and waits for stdin. In another editor replace the printed directory's
-`street.luau` with two lines: `--!strict` then `return 1`. Nothing watches
-the file. Send these lines to the running process:
+`street.luau` with [`one-carrier.luau`](../assets/scripts/one-carrier.luau).
+Nothing watches the file. Send these lines to the running process:
 
 ```jsonl
 {"op":"apply_dispatch"}
@@ -1540,10 +1581,9 @@ next trip. With that build, `--viewer` and `--drive` also accept the
 `.luau` path. **Apply dispatch** pauses playback. A rejected edit reports
 why and keeps the previous rule; a successful edit switches between ticks.
 
-[DispatchV1](../src/dispatch.rs) decides how many units to load. Use scalar
-guards (`if … then return … end`) and a final return. Stay within available
-stock, unclaimed demand and crew capacity. The VM has an instruction budget
-and a 1 MiB heap cap. Scripts aren't general Luau modules.
+A draft is a [rules module](#write-a-rules-module) with only the `load`
+handler: a resident scene has no command log for a script's orders. Stay
+within available stock, unclaimed demand and crew capacity.
 
 **Only when upgrading Luau:** the [checker version test](../tests/luau_binding.rs)
 relies on a source check. Compare `VM`, `Compiler`, `Ast`, `Bytecode`,

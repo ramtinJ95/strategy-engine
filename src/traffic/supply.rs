@@ -10,11 +10,12 @@ use super::{
     Cargo, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, State, Traffic, TrafficStatus, WIDTH,
     custody::Reassignment,
 };
+use crate::script::{Arrival, News};
 use arrayvec::ArrayVec;
 pub use production::{Amount, Process, Station};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -85,43 +86,24 @@ pub(super) struct Delivery {
     credited: u16,
 }
 
-/// One eligible request, after all earlier crews' reservations this tick.
+/// One eligible request, after all earlier crews' reservations this tick:
+/// what a rule decides a load from.
 #[derive(Debug, PartialEq, Eq)]
-struct DispatchRow {
-    crew: usize,
-    capacity: u16,
-    request: usize,
-    source: usize,
-    target: usize,
-    free: u32,
-    unclaimed: u32,
-    delivered: u32,
-    last_eligible: bool,
+pub(crate) struct Job<'a> {
+    pub crew: usize,
+    pub capacity: u16,
+    pub request: usize,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub good: &'a str,
+    pub free: u32,
+    pub unclaimed: u32,
+    pub delivered: u32,
+    pub last_eligible: bool,
 }
 
-#[cfg(feature = "luau-dispatch")]
-impl DispatchRow {
-    fn ask(
-        &self,
-        script: &mut crate::dispatch::Draft,
-        calls: &mut u32,
-    ) -> Result<u32, &'static str> {
-        script.decide(
-            [
-                self.crew as f64,
-                self.capacity.into(),
-                self.request as f64,
-                self.source as f64,
-                self.target as f64,
-                self.free.into(),
-                self.unclaimed.into(),
-                self.delivered.into(),
-            ],
-            self.last_eligible,
-            calls,
-        )
-    }
-}
+/// Why a rule's decision did not stand.
+pub(crate) type Reason = std::borrow::Cow<'static, str>;
 
 /// A rule lives on its session, never in cloneable traffic, a save, or the
 /// worker pool. Only the serial decision loop borrows it.
@@ -133,44 +115,49 @@ pub(crate) enum Dispatcher {
     Luau(Box<crate::dispatch::Draft>),
 }
 
-/// The jobs a delivery had on offer at one tick. A rule can be tried on
-/// them on any thread; nothing is loaded.
-pub(crate) struct Tryout {
-    board: Box<Supply>,
-    crews: Vec<u16>,
-}
+/// A delivery as it stood at one tick. A rule can be tried on it on any
+/// thread; nothing is loaded or ordered.
+pub(crate) struct Tryout(Box<Traffic>);
 
 #[cfg(feature = "luau-dispatch")]
 impl Tryout {
     /// Ask a script what each crew would take now, busy or not, by the
     /// checks a decision makes. A job still waiting for its goods is offered
-    /// as if they had come.
-    pub(crate) fn ask(&self, script: &mut crate::dispatch::Draft) -> Result<(), &'static str> {
-        let mut offer = Candidate::new(&self.board);
-        for (r, left) in self.board.requests.iter().zip(&offer.unclaimed) {
+    /// as if they had come. Then tell it of a unit come in for each request.
+    pub(crate) fn ask(&self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
+        let Some(board) = &self.0.supply else {
+            return Ok(());
+        };
+        let mut offer = Candidate::new(board);
+        for (r, left) in board.requests.iter().zip(&offer.unclaimed) {
             if offer.free[r.source] == 0 {
                 offer.free[r.source] = *left;
             }
         }
-        for (crew, &count) in self.crews.iter().enumerate() {
-            let mut calls = crate::dispatch::CALLS_PER_TICK;
-            if count == 0 {
-                continue;
+        if script.loads() {
+            for (crew, &count) in self.0.hands().iter().enumerate() {
+                script.begin_loads();
+                if count != 0 {
+                    board.choose_load(crew, count, &offer, |job| script.decide(job))?;
+                }
             }
-            (self.board).choose_load(crew, count, &offer, |row| row.ask(script, &mut calls))?;
         }
+        for request in 0..board.requests.len() {
+            let _refused = script.hear(&self.0, &self.0.arrival(request, 1), true)?;
+        }
+        script.decided = false;
         Ok(())
     }
 }
 
-fn native_load(row: &DispatchRow) -> u32 {
+fn native_load(row: &Job<'_>) -> u32 {
     row.free.min(row.unclaimed).min(u32::from(row.capacity))
 }
 
 #[derive(Debug)]
 pub(crate) struct Refusal {
     pub crew: usize,
-    pub reason: &'static str,
+    pub reason: Reason,
 }
 
 impl From<Refusal> for String {
@@ -261,6 +248,12 @@ pub struct Supply {
     /// Scripts that failed at a decision, which the rule before them made.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) rule_failures: Vec<crate::script::Failure>,
+    /// The latest orders of a script that the engine refused.
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub(crate) rule_refusals: VecDeque<crate::script::Refused>,
+    /// The request and units of each load credited on the last tick.
+    #[serde(skip)]
+    arrived: ArrayVec<(usize, u32), MAX_FLOWS>,
 }
 
 crate::fingerprint::record!(Delivery: request, credited);
@@ -323,6 +316,9 @@ impl Supply {
             // How the loads came to be decided, not what they are.
             scripted: _,
             rule_failures: _,
+            rule_refusals: _,
+            // Gone before the next tick begins.
+            arrived: _,
         } = self;
 
         right_of_way.feed(initializer);
@@ -529,6 +525,8 @@ impl Traffic {
             total: 0,
             scripted: false,
             rule_failures: Vec::new(),
+            rule_refusals: VecDeque::new(),
+            arrived: ArrayVec::new(),
         });
         for item in &initial {
             board.add_stock(item)?;
@@ -549,18 +547,8 @@ impl Traffic {
     }
 
     pub(crate) fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
-        if units == 0 {
-            return Err("reorder needs positive units".into());
-        }
         let board = self.supply.as_mut().ok_or("start a supply trial first")?;
-        let r = board.requests.get_mut(request).ok_or("unknown request")?;
-        r.demand.units = r
-            .demand
-            .units
-            .checked_add(units)
-            .ok_or("too many units requested")?;
-        r.unclaimed += units;
-        board.wake = true;
+        board.reorder(request, units)?;
         self.status = TrafficStatus::Running;
         Ok(())
     }
@@ -695,23 +683,30 @@ impl Traffic {
 
     pub(super) fn dispatch(&mut self, tick: u64, rule: &mut Dispatcher) -> Result<(), Refusal> {
         #[cfg(feature = "luau-dispatch")]
-        let mut calls = crate::dispatch::CALLS_PER_TICK;
+        let mut asked = false;
+        #[cfg(feature = "luau-dispatch")]
+        if let Dispatcher::Luau(script) = rule {
+            script.begin_loads();
+        }
         #[cfg(test)]
         let refuse = self.supply.as_ref().unwrap().refuse_crew;
         self.dispatch_with(tick, |row| {
             #[cfg(test)]
             if Some(row.crew) == refuse {
-                return Err("rule refused");
+                return Err("rule refused".into());
             }
             match rule {
-                Dispatcher::Native => Ok(native_load(row)),
                 #[cfg(feature = "luau-dispatch")]
-                Dispatcher::Luau(script) => row.ask(script, &mut calls),
+                Dispatcher::Luau(script) if script.loads() => {
+                    asked = true;
+                    script.decide(row)
+                }
+                _ => Ok(native_load(row)),
             }
         })?;
         #[cfg(feature = "luau-dispatch")]
         if let Dispatcher::Luau(script) = rule
-            && calls < crate::dispatch::CALLS_PER_TICK
+            && asked
         {
             script.decided = true;
             self.supply.as_mut().expect("supply trial").scripted = true;
@@ -726,18 +721,32 @@ impl Traffic {
             .collect()
     }
 
-    /// The jobs on offer now, to try a rule on away from the delivery.
-    pub(crate) fn tryout(&self) -> Option<Tryout> {
-        Some(Tryout {
-            board: self.supply.clone()?,
-            crews: self.hands(),
+    /// The delivery now, to try a rule on away from it.
+    pub(crate) fn tryout(&self) -> Tryout {
+        Tryout(Box::new(self.clone()))
+    }
+
+    fn arrival(&self, request: usize, units: u32) -> News {
+        let demand = &self.supply.as_ref().expect("supply trial").requests[request].demand;
+        News::Arrival(Arrival {
+            tick: self.tick,
+            request,
+            site: demand.to.clone(),
+            good: demand.good.clone(),
+            units,
         })
+    }
+
+    /// What the last tick brought that a script may want to hear.
+    pub(crate) fn news(&self) -> impl Iterator<Item = News> {
+        (self.supply.iter().flat_map(|board| &board.arrived))
+            .map(|&(request, units)| self.arrival(request, units))
     }
 
     fn dispatch_with(
         &mut self,
         tick: u64,
-        mut rule: impl FnMut(&DispatchRow) -> Result<u32, &'static str>,
+        mut rule: impl FnMut(&Job<'_>) -> Result<u32, Reason>,
     ) -> Result<(), Refusal> {
         let board = self.supply.as_ref().expect("supply trial");
         if !board.wake && board.next_due != Some(tick) {
@@ -823,8 +832,8 @@ impl Supply {
         crew: usize,
         capacity: u16,
         candidate: &Candidate,
-        mut rule: impl FnMut(&DispatchRow) -> Result<u32, &'static str>,
-    ) -> Result<Option<(usize, u32)>, &'static str> {
+        mut rule: impl FnMut(&Job<'_>) -> Result<u32, Reason>,
+    ) -> Result<Option<(usize, u32)>, Reason> {
         let mut eligible = self.choices[crew]
             .iter()
             .copied()
@@ -835,12 +844,13 @@ impl Supply {
             .peekable();
         while let Some(request) = eligible.next() {
             let r = &self.requests[request];
-            let row = DispatchRow {
+            let row = Job {
                 crew,
                 capacity,
                 request,
-                source: r.source,
-                target: r.target,
+                from: &r.demand.from,
+                to: &r.demand.to,
+                good: &r.demand.good,
                 free: candidate.free[r.source],
                 unclaimed: candidate.unclaimed[request],
                 delivered: r.delivered,
@@ -848,13 +858,13 @@ impl Supply {
             };
             let take = rule(&row)?;
             if take > row.free || take > row.unclaimed || take > u32::from(capacity) {
-                return Err("load exceeds stock, demand or crew capacity");
+                return Err("load exceeds stock, demand or crew capacity".into());
             }
             if take != 0 {
                 return Ok(Some((request, take)));
             }
             if row.last_eligible {
-                return Err("cannot skip the last eligible request");
+                return Err("cannot skip the last eligible request".into());
             }
         }
         Ok(None)
@@ -864,6 +874,34 @@ impl Supply {
     pub(crate) fn bins(&self, request: usize) -> (&Stock, &Stock) {
         let r = &self.requests[request];
         (&self.stock[r.source], &self.stock[r.target])
+    }
+
+    /// Whether the last tick brought anything.
+    pub(super) fn news(&self) -> bool {
+        !self.arrived.is_empty()
+    }
+
+    /// The units of a good at a site that no crew has claimed, if the plan
+    /// brings it there or takes it from there.
+    #[cfg(feature = "luau-dispatch")]
+    pub(crate) fn held(&self, site: &str, good: &str) -> Option<u32> {
+        let bin = |s: &&Stock| s.site == site && s.good == good;
+        self.stock.iter().find(bin).map(|s| s.units)
+    }
+
+    pub(crate) fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
+        if units == 0 {
+            return Err("reorder needs positive units".into());
+        }
+        let r = self.requests.get_mut(request).ok_or("unknown request")?;
+        r.demand.units = r
+            .demand
+            .units
+            .checked_add(units)
+            .ok_or("too many units requested")?;
+        r.unclaimed += units;
+        self.wake = true;
+        Ok(())
     }
 
     fn add_stock(&mut self, item: &Stock) -> Result<usize, String> {
@@ -888,6 +926,7 @@ impl Supply {
         arrivals: usize,
         progress: bool,
     ) -> TrafficStatus {
+        self.arrived.clear();
         if arrivals != 0 {
             // Only the delta is new inventory. Arrived carriers can wait
             // many ticks for the rest of the crew to reach this door.
@@ -899,6 +938,9 @@ impl Supply {
                 r.delivered += n;
                 self.stock[r.target].units += n;
                 d.credited = l.arrived;
+                if n != 0 {
+                    self.arrived.push((d.request, n));
+                }
             }
         }
         if progress || self.next_due.is_some() {
@@ -989,12 +1031,13 @@ mod tests {
             }
             assert_eq!(
                 *row,
-                DispatchRow {
+                Job {
                     crew: 0,
                     capacity: 3,
                     request: 1,
-                    source: 2,
-                    target: 3,
+                    from: "mill",
+                    to: "bakery",
+                    good: "grain",
                     free: 5,
                     unclaimed: 5,
                     delivered: 0,
@@ -1063,7 +1106,7 @@ mod tests {
                     let left = 3 - row.crew as u32;
                     assert_eq!((row.request, row.free, row.unclaimed), (1, left, left));
                     if row.crew == failing {
-                        decision
+                        decision.map_err(Reason::from)
                     } else {
                         Ok(native_load(row))
                     }
@@ -1119,7 +1162,9 @@ mod tests {
         assert!(t.lanes[0].returning);
         t.tick += 1;
         let control = t.clone();
-        let refusal = t.dispatch_with(t.tick, |_| Err("refused")).unwrap_err();
+        let refusal = t
+            .dispatch_with(t.tick, |_| Err("refused".into()))
+            .unwrap_err();
         assert_eq!(refusal.to_string(), "crew 0: refused");
         t.assert_same_state(&control);
 
@@ -1138,7 +1183,7 @@ mod tests {
     #[test]
     fn invalid_load_never_reserves_or_assigns() {
         let (world, mut t) = ready();
-        let reject = |mut trial: Traffic, rule: fn(&DispatchRow) -> u32| {
+        let reject = |mut trial: Traffic, rule: fn(&Job<'_>) -> u32| {
             let before = trial.clone();
             assert!(
                 trial

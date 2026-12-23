@@ -236,15 +236,25 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
     );
     let resident_supply = run(&format!("{generate}\n{supply}"), "1", false);
     let (_, expected) = resident_supply.split_once('\n').unwrap();
+    // The trace is last. Only the streamed session has a log to list the
+    // two orders from, and people to do the work.
     const PERSON: &str = ",\"person\":\"";
-    for workers in ["1", "4"] {
-        // Only a streamed valley has people to do the work.
-        let got = run(supply, workers, true);
-        assert!(got.contains(PERSON));
-        let mut parts = got.split(PERSON);
+    let split = |replies: &str| {
+        let mut parts = replies.trim_end().split(PERSON);
         let mut anonymous = parts.next().unwrap().to_owned();
         parts.for_each(|p| anonymous.push_str(p.split_once('"').unwrap().1));
-        assert_eq!(anonymous, expected);
+        let (rest, trace) = anonymous.rsplit_once('\n').unwrap();
+        let trace: Value = serde_json::from_str(trace).unwrap();
+        (rest.to_owned(), trace)
+    };
+    let expected = split(expected);
+    for workers in ["1", "4"] {
+        let got = run(supply, workers, true);
+        assert!(got.contains(PERSON));
+        let (rest, mut trace) = split(&got);
+        let orders = trace.as_object_mut().unwrap().remove("orders").unwrap();
+        assert_eq!(orders.as_array().unwrap().len(), 2);
+        assert_eq!((rest, trace), expected);
     }
 }
 
