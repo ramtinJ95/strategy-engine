@@ -61,7 +61,7 @@ impl Survey {
 
     /// The one answer to what the player calls a person: what they do here,
     /// or what they are if they are only out on the ground, and their name.
-    fn carrier_called(&self, id: &PersonId) -> String {
+    pub(super) fn carrier_called(&self, id: &PersonId) -> String {
         if let Some(kind) = self.live.cache.out_as(id) {
             return format!("{} {}", capital(kind.name()), self.person_name(id));
         }
@@ -510,6 +510,10 @@ impl Survey {
                     ui.end_row();
                 }
             });
+        let sight = self.sight_button(ui, crate::regions::Viewer::Person(person.clone()));
+        if let Some(control) = sight {
+            self.control(control);
+        }
         let following = self.navigation.leading();
         let (off, crew) = (self.live.cache.delivery())
             .and_then(|t| t.agents.get(id))

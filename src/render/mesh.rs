@@ -3,7 +3,7 @@
 use super::visibility::{Buildings, Chunk, Room};
 use crate::{
     Part, Snapshot, World,
-    geometry::{Cast, Paint, RoomWall, Shape, finish, ground},
+    geometry::{Cast, Paint, PartFrame, RoomWall, Shape, finish, ground, in_units, socket},
     kit::parts::Light,
     kit::villagers::Kind,
     routes::{PATH_RADIUS, ROAD_RADIUS},
@@ -241,24 +241,6 @@ fn placement_at(
         .placements
         .get(i)
         .filter(|p| p.pieces.contains(&piece))
-}
-
-/// Where a part is placed: its middle, its axes and its half size.
-type PartFrame = (Vec3, [Vec3; 3], Vec3);
-
-fn turned(units: [Vec3; 3], v: Vec3) -> Vec3 {
-    units[0] * v.x + units[1] * v.y + units[2] * v.z
-}
-
-/// A spot of a part in the world, and what sets it apart from the like of it
-/// on other parts, in 0..1.
-fn socket((center, units, half): PartFrame, c: crate::kit::parts::Corner) -> (Vec3, f32) {
-    let at = center + turned(units, c.anchor * half + c.offset);
-    // Any even spread over the lamps of a street will do.
-    (
-        at,
-        (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.),
-    )
 }
 
 #[derive(Default)]
@@ -810,8 +792,8 @@ impl<'a> Mesh<'a> {
                         if let Some((f, hinge)) = fittings.next().and_then(|f| Some((f, f.hinge?)))
                         {
                             motion = Motion::hinged(
-                                p.center + turned(p.units, hinge.at - f.center),
-                                turned(p.units, hinge.along),
+                                p.center + in_units(p.units, hinge.at - f.center),
+                                in_units(p.units, hinge.along),
                             );
                         }
                         let axes = [0, 1, 2].map(|k| p.units[k] * p.half[k]);
@@ -1283,7 +1265,9 @@ impl<'a> Mesh<'a> {
             let (at, lead) = socket(frame, light.corner());
             self.blocks.lights.push(Lit {
                 at,
-                out: light.out.map_or(Vec3::ZERO, |o| turned(frame.1, o.into())),
+                out: light
+                    .out
+                    .map_or(Vec3::ZERO, |o| in_units(frame.1, o.into())),
                 lead,
                 walls: walls.clone(),
                 light,

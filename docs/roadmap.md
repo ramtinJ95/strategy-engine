@@ -11,7 +11,7 @@ The valley can already be read, shaped, lit, rained on, breached, saved and give
 | **A1. People with day jobs** | **0 of 4 done** | Persons with a home and a workplace, whose absence stops work and whose needs use up goods |
 | **A2. Work that changes the valley** | **0 of 2 done** | Roles and goods as data; building and repair that take goods and labour |
 | **A3. Bodies off the road** | **0 of 4 done** | Any kind of actor on open ground, able to harm actors and parts, ordered as a group |
-| **A4. Knowing** | **0 of 2 done** | Sight through the real world, and sightings that carry the tick they were seen and the tick they were reported |
+| **A4. Knowing** | **1 of 2 done** | Sight through the real world, and sightings that carry the tick they were seen and the tick they were reported |
 | **A5. Rules in Luau, and saves that survive them** | **1 of 4 done** | Events, queries and commands for scripts; saves that load after a rule changes |
 | **Finish. After the first siege day** | **Deferred** | Painted atlases, HDR, falls and foam, a gorge, planting tools, rain sound |
 | **B. Scale, caves & shipping hardening** | **Deferred** | Generated caves, 16k-inhabitant scale gates, crash-safe regrowth/migration saves, hardware VRAM certification |
@@ -64,7 +64,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 - [ ] **Open-ground movement:** Any actor can cross walkable ground, not only road centre lines. Water, cliffs, walls, closed gates and rubble bar the way, and a breach opens it. One navigation answer serves routes, previews and scripts.
   - *In progress.* `Send` takes any ground in the default valley, or the nearest free spot beside it: the way is drawn before the click, goes round water, steep ground, walls and closed gates, and through a breach. An edit under way sends them round, or stops them until another edit opens a way. Missing: a script cannot ask for a way, and the kit refuses crews and laden carriers open ground, so they keep to roads.
 - [ ] **Actor kinds as data:** An actor is a body with capabilities (carry, work, strike, see) from a kit entry. Run a second kind in the default valley beside the carriers.
-  - *In progress.* A kind is a kit entry: a body, a gait, and whether it can carry or have a house. In the default valley a second kind is put on the ground, picked, sent and removed beside the carriers, takes its own way over open ground, stays out through deliveries and saves, and is refused what it cannot do. Missing: nothing asks yet whether a kind can work a process, strike or see, and a script cannot ask for someone's kind.
+  - *In progress.* A kind is a kit entry: a body, a gait, and whether it can carry, work, see or have a house. In the default valley a second kind is put on the ground, picked, sent and removed beside the carriers, takes its own way over open ground, stays out through deliveries and saves, and is refused what it cannot do. Missing: nobody strikes yet (see Harm), and a script cannot ask for someone's kind (A5).
 - [ ] **Harm:** Actors and parts have a condition. A strike is a typed event from an actor to an actor or to a part. A part that fails breaks by the same support rules as `break`. An actor that falls leaves the job, and the load stays where it fell, on record.
   - *Not started.* Only the player's `break` command damages anything.
 - [ ] **Group orders:** Select several people and give one order (go, hold, stand down). Reject an invalid order before anyone's work changes. Show who left which job.
@@ -77,8 +77,8 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 ### A4. Knowing
 
 **To build:**
-- [ ] **Sight:** Answer what an actor or a tower sees through terrain, parts, crowns, night and weather, and show the answer as an overlay. A breach changes the answer. A roof that the camera lifts does not.
-  - *Not started.* The engine culls what it draws but has no sight query.
+- [x] **Sight:** Answer what an actor or a tower sees through terrain, parts, crowns, night and weather, and show the answer as an overlay. A breach changes the answer. A roof that the camera lifts does not.
+  - *Done (#408).* Default valley: an overlay and a typed question say what a carrier or a tower sees through terrain, standing parts, rubble, decks and leaves, by day, by lamplight, in mist and rain. In `tests/traces/live-sight.jsonl` the view opens past the gate, through a broken palisade panel until undo, and stays the same with a roof lifted and after a load. A script cannot ask yet (A5).
 - [ ] **Dated sightings:** A sighting is a record with the tick it was seen and the tick it was reported. The actor who made it carries it and delivers it on arrival. The map shows the last known place and the age, and tells unseen ground from safe ground.
   - *Not started.*
 

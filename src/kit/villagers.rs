@@ -50,10 +50,7 @@ struct Can {
     /// long one takes.
     #[expect(dead_code, reason = "a place for harm to fill")]
     strike: Option<()>,
-    /// Null until there is sight: it needs a range, a width and the height of
-    /// the eye.
-    #[expect(dead_code, reason = "a place for sight to fill")]
-    see: Option<()>,
+    see: bool,
 }
 
 /// What someone is: an entry of the kit, known by its name.
@@ -93,6 +90,11 @@ impl Kind {
     /// Whether they make things at a building.
     pub(crate) fn works(self) -> bool {
         self.entry().can.work
+    }
+
+    /// Whether anyone can ask what they see.
+    pub(crate) fn sees(self) -> bool {
+        self.entry().can.see
     }
 
     /// Whether they have a home in a house with room.

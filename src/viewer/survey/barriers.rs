@@ -284,6 +284,10 @@ impl Survey {
                 control = Some(Control::Focus { id: id.into() });
             }
         });
+        if site.tower() {
+            let sight = self.sight_button(ui, crate::regions::Viewer::Tower(id.into()));
+            control = sight.or(control);
+        }
         self.aim_break(ui, falling);
         if let Some(control) = control {
             self.control(control);
