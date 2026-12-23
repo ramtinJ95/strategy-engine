@@ -49,8 +49,7 @@ pub(super) struct Approach {
 
 #[derive(Clone)]
 pub(super) struct Entrance {
-    // Keep the shell known to the viewer even after its terrain page leaves.
-    #[cfg(feature = "viewer")]
+    // Known even after its terrain page leaves.
     pub role: crate::Archetype,
     pub(super) side: Side,
     disconnected: bool,
@@ -66,7 +65,6 @@ impl Entrance {
     /// A building's door as its plot has it, with its path if it has one.
     pub(super) fn fitted(site: &Site, road: Option<Road>, owner: super::Key) -> Self {
         Self {
-            #[cfg(feature = "viewer")]
             role: site.role(),
             side: site.door.expect("building"),
             disconnected: site.disconnected,
@@ -712,7 +710,6 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
             entrances.insert(
                 id.into(),
                 Entrance {
-                    #[cfg(feature = "viewer")]
                     role: site.role(),
                     side: door,
                     disconnected: out,

@@ -50,14 +50,14 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
-{"op":"wait_for","until":{"state":"hauling_on","agent":0,"road":"pass"},"max_frames":1800}
+{"op":"wait_for","until":{"state":"hauling_on","agent":"plot12.1","road":"pass"},"max_frames":1800}
 {"op":"key","key":"P"}
 {"op":"control","control":"select","id":"wall2-gate1"}
 {"op":"click","label":"Close gate · carriers detour"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}
-{"op":"wait_for","until":{"state":"on_deck","agent":0},"max_frames":1800}
+{"op":"wait_for","until":{"state":"on_deck","agent":"plot12.1"},"max_frames":1800}
 {"op":"capture"}
 {"op":"click","label":"Reopen gate"}
 {"op":"settle"}

@@ -701,7 +701,10 @@ pub(in crate::regions) fn prepare(
     if let Action::PreviewSend { resident, to } = action {
         let place = to.clone();
         let sent = prepare(
-            Action::Send { resident, to },
+            Action::Send {
+                resident: resident.clone(),
+                to,
+            },
             prepared,
             sim,
             store,
@@ -714,7 +717,7 @@ pub(in crate::regions) fn prepare(
             _ => unreachable!("sent"),
         });
         let way = sent.map(|trial| match trial {
-            Trial::Traffic(t) => t.line_ahead(resident),
+            Trial::Traffic(t) => t.line_ahead(t.seat(&resident).expect("whoever was sent")),
             _ => unreachable!("a delivery"),
         });
         let (points, refusal) = match way {
@@ -740,10 +743,18 @@ pub(in crate::regions) fn prepare(
         };
         let mut map = stage.map(sim, store);
         map.owners = (*prepared.owners).clone();
+        let seat = |t: &crate::traffic::Traffic, id| {
+            t.seat(id)
+                .ok_or_else(|| format!("{id} carries nothing in this delivery"))
+        };
         let (mut duty, mut sent) = (None, None);
         match action {
-            Action::Duty { resident, on } => duty = Some(t.duty(resident, on, &mut map)?),
-            Action::Send { resident, to } => sent = Some(t.send(resident, to, &mut map)?),
+            Action::Duty { resident, on } => {
+                duty = Some(t.duty(seat(t, &resident)?, on, &mut map)?)
+            }
+            Action::Send { resident, to } => {
+                sent = Some(t.send(seat(t, &resident)?, to, &mut map)?)
+            }
             _ => unreachable!("an order to a carrier"),
         }
         if map.cost.visits == super::VISITS {

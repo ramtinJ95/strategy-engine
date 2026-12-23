@@ -7,7 +7,7 @@ use super::{BuiltinScene, Input, Mode, Source, Viewer, WINDOW_SIZE};
 #[cfg(test)]
 use crate::environment::hour;
 use crate::render::timestamps::Probes;
-use crate::{Camera, DrawStats, Motion, TICK_HZ, World, render};
+use crate::{Camera, DrawStats, Motion, PersonId, TICK_HZ, World, render};
 use eframe::{
     egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect},
     egui_wgpu,
@@ -37,24 +37,24 @@ pub enum Milestone {
         units: u32,
     },
     AtDoor {
-        agent: usize,
+        agent: PersonId,
         id: String,
     },
     Working {
         id: String,
     },
     Walking {
-        agent: usize,
+        agent: PersonId,
     },
     Returning {
         units: usize,
     },
     OnDeck {
-        agent: usize,
+        agent: PersonId,
     },
     /// The carrier is out with its load on this road.
     HaulingOn {
-        agent: usize,
+        agent: PersonId,
         road: String,
     },
     /// The carrier stands where they were sent, or has no way left.
@@ -62,13 +62,13 @@ pub enum Milestone {
         agent: usize,
     },
     AcrossSeam {
-        agents: [usize; 2],
+        agents: [PersonId; 2],
     },
     Together {
-        agents: [usize; 2],
+        agents: [PersonId; 2],
     },
     ReturningOn {
-        agents: Vec<usize>,
+        agents: Vec<PersonId>,
         road: String,
     },
     Shortage,
@@ -81,13 +81,14 @@ impl Milestone {
         use glam::Vec3Swizzles;
         let cache = &survey.live.cache;
         let t = cache.delivery().ok_or("wait_for requires a delivery")?;
-        let agent = |i: usize| {
-            t.agents
-                .get(i)
-                .ok_or("unknown carrier")
-                .map(|a| a.position.map(|p| p.xz()))
+        let seat = |id: &PersonId| {
+            t.seat(id)
+                .ok_or_else(|| format!("{id} carries nothing in this delivery"))
         };
-        let on = |i: usize, road: &String| -> Result<bool, String> {
+        let agent = |id: &PersonId| -> Result<_, String> {
+            Ok(t.agents[seat(id)?].position.map(|p| p.xz()))
+        };
+        let on = |i: &PersonId, road: &String| -> Result<bool, String> {
             let line = survey.live.roads.lines.get(road).ok_or("unknown road")?;
             Ok(agent(i)?.is_some_and(|p| crate::routes::closest(p, line).distance(p) < 0.25))
         };
@@ -98,7 +99,7 @@ impl Milestone {
                     .loaded_site(id)
                     .and_then(|s| s.entrance())
                     .ok_or("door not loaded")?;
-                agent(*i)?.is_some_and(|at| {
+                agent(i)?.is_some_and(|at| {
                     let along = (at - door).dot(outside - door) / door.distance_squared(outside);
                     (0.1..0.9).contains(&along) && at.distance(door.lerp(outside, along)) < 0.1
                 })
@@ -109,22 +110,22 @@ impl Milestone {
                     .any(|job| job.process.site == *id && job.due.is_some())
             }),
             Self::Walking { agent: i } => {
-                t.agents.get(*i).ok_or("unknown carrier")?.state == crate::traffic::State::Walking
+                t.agents[seat(i)?].state == crate::traffic::State::Walking
             }
             Self::Returning { units } => t.census().returning >= *units,
-            Self::OnDeck { agent: i } => agent(*i)?.is_some_and(|at| cache.on_deck(at)),
+            Self::OnDeck { agent: i } => agent(i)?.is_some_and(|at| cache.on_deck(at)),
             Self::AcrossSeam { agents: [a, b] } | Self::Together { agents: [a, b] } => {
                 let side = survey.status.as_ref().ok_or("map not ready")?.side;
-                agent(*a)?.zip(agent(*b)?).is_some_and(|(a, b)| {
+                agent(a)?.zip(agent(b)?).is_some_and(|(a, b)| {
                     (crate::regions::owner(side, a) != crate::regions::owner(side, b))
                         == matches!(self, Self::AcrossSeam { .. })
                 })
             }
-            Self::HaulingOn { agent: i, road } => !t.resident(*i)?.returning && on(*i, road)?,
+            Self::HaulingOn { agent: i, road } => !t.resident(seat(i)?)?.returning && on(i, road)?,
             Self::ReturningOn { agents, road } => {
                 let mut together = !agents.is_empty();
-                for &i in agents {
-                    together &= t.resident(i)?.returning && on(i, road)?;
+                for i in agents {
+                    together &= t.resident(seat(i)?)?.returning && on(i, road)?;
                 }
                 together
             }
@@ -351,6 +352,13 @@ struct View<'a> {
     /// The picked carrier of the live valley's delivery.
     #[serde(skip_serializing_if = "Option::is_none")]
     carrier: Option<super::survey::Picked<'a>>,
+    /// Who lives and works in the live valley's selected building.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    household: Option<super::survey::Household>,
+    /// The live valley's census, on inspect: everyone, their home, their
+    /// work and where they are. Whoever has no work is not walked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    people: Option<Vec<crate::Listed>>,
     profiler: bool,
     editor_error: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -650,6 +658,7 @@ impl Driver {
     }
 
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
+        let inspect = matches!(action, Action::Inspect {});
         self.copied = None;
         let size = self.size();
         let scale = self.ctx.zoom_factor();
@@ -1034,6 +1043,14 @@ impl Driver {
                 carrier: match &v.mode {
                     Mode::Survey(s) => s.picked(),
                     Mode::Edit(_) => None,
+                },
+                household: match &v.mode {
+                    Mode::Survey(s) => s.household(),
+                    Mode::Edit(_) => None,
+                },
+                people: match &v.mode {
+                    Mode::Survey(s) if inspect => Some(s.live.cache.listing()?),
+                    _ => None,
                 },
                 profiler: v.profiler.enabled(),
                 editor_error,
@@ -1503,6 +1520,8 @@ fn view_without_a_slot_omits_saved() {
         playing: false,
         speed: 1,
         carrier: None,
+        household: None,
+        people: None,
         profiler: false,
         editor_error: None,
         saved: None,

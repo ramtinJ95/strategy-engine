@@ -64,8 +64,8 @@ pub(crate) enum Kept {
 }
 
 /// Why an edit has to wait for a carrier on a way it would take.
-pub(crate) fn on_old_route(id: usize) -> String {
-    format!("carrier {id} is still on the old route there")
+pub(crate) fn on_old_route(who: &str) -> String {
+    format!("carrier {who} is still on the old route there")
 }
 
 type Resolve<'a> = dyn FnMut(&Leg, Option<&str>) -> Result<Arc<Leg>, String> + 'a;
@@ -350,7 +350,7 @@ impl Traffic {
     pub(crate) fn check_retained_paths(&self, area: crate::spatial::Rect) -> Result<(), String> {
         let keep_clear = area.expanded(crate::routes::PATH_RADIUS);
         match self.retained_carrier(|a, b| keep_clear.cuts(a, b)) {
-            Some(id) => Err(on_old_route(id)),
+            Some(id) => Err(on_old_route(&self.agents[id].who(id))),
             None => Ok(()),
         }
     }
@@ -366,7 +366,7 @@ impl Traffic {
             let p = stand.at;
             let rear = stand.rear().unwrap_or(p);
             if under.contains(p.xz()) || under.cuts(rear.xz(), p.xz()) {
-                return Err(format!("wait for carrier {i} to pass"));
+                return Err(format!("wait for carrier {} to pass", a.who(i)));
             }
         }
         Ok(())
@@ -380,7 +380,8 @@ impl Traffic {
         for deck in decks {
             let meets = |a, b| deck.meets(a, b, crate::routes::PATH_RADIUS);
             if let Some(i) = self.retained_carrier(meets) {
-                return Err(format!("wait for carrier {i} to clear the crossing"));
+                let who = self.agents[i].who(i);
+                return Err(format!("wait for carrier {who} to clear the crossing"));
             }
         }
         Ok(())
@@ -408,7 +409,10 @@ impl Traffic {
                 lane: Some(index),
                 request: lane.delivery.as_ref().map(|d| d.request),
                 returning: lane.returning,
-                error: format!("wait for carrier {i} to clear the gate"),
+                error: format!(
+                    "wait for carrier {} to clear the gate",
+                    self.agents[i].who(i)
+                ),
                 tickets: self
                     .custody
                     .as_ref()
@@ -444,7 +448,7 @@ impl Traffic {
             } else if let Some(i) = turning {
                 Err((
                     lane.returning,
-                    format!("wait for carrier {} to turn back", first + i),
+                    format!("wait for carrier {} to turn back", people[i].who(first + i)),
                 ))
             } else {
                 lane.replan(&mut resolve)

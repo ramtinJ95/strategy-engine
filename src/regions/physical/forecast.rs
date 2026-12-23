@@ -366,7 +366,7 @@ impl<'a> Map<'a> {
                 }
             };
             if !free {
-                return Err(on_old_route(id));
+                return Err(on_old_route(&t.agents[id].who(id)));
             }
         }
         Ok(())

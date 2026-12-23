@@ -161,10 +161,9 @@ impl Survey {
         });
         let text = match t.status {
             // The clock stopped for this, whatever else waits.
-            _ if let Some(id) = t.holds_up() => format!(
-                "{} is held up · Send them elsewhere",
-                super::carriers::name(id)
-            ),
+            _ if let Some(id) = t.holds_up() => {
+                format!("{} is held up · Send them elsewhere", self.carrier_name(id))
+            }
             _ if let Some(waits) = waits => waits,
             TrafficStatus::Running => return,
             TrafficStatus::Shortage => t

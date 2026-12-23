@@ -35,7 +35,7 @@ pub(super) type Mark = (Rect, String, String);
 pub(super) enum Thing {
     Site(String),
     Road(String),
-    Carrier(usize),
+    Carrier(crate::PersonId),
     Ground,
 }
 
@@ -222,13 +222,14 @@ impl Survey {
         let delivery = self.live.cache.delivery();
         if let Some(id) = self.carrier()
             && delivery.is_some_and(|t| t.agents.get(id).is_some_and(|a| !blocked(a)))
+            && let Some(person) = self.person(id)
             && let Some(at) = self.carrier_at(id)
         {
             spots.push(Place {
-                name: super::carriers::name(id),
+                name: self.carrier_name(id),
                 at,
                 span: 32.,
-                thing: Thing::Carrier(id),
+                thing: Thing::Carrier(person.clone()),
                 sign: None,
             });
         }
@@ -241,10 +242,10 @@ impl Survey {
         spots.extend(agents.enumerate().filter_map(|(i, a)| {
             let at = a.position.filter(|_| blocked(a))?;
             Some(Place {
-                name: super::carriers::name(i),
+                name: self.carrier_name(i),
                 at: glam::vec2(at.x as f32, at.z as f32),
                 span: 32.,
-                thing: Thing::Carrier(i),
+                thing: Thing::Carrier(a.person.clone()?),
                 sign: Some(Sign::Blocked),
             })
         }));

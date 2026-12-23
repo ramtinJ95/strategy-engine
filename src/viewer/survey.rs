@@ -12,7 +12,7 @@ mod preview;
 mod roads;
 mod saves;
 mod script;
-pub(super) use carriers::Picked;
+pub(super) use carriers::{Household, Picked};
 pub(super) use saves::Outcome as SlotOutcome;
 pub(super) use script::State as ScriptState;
 
@@ -24,7 +24,7 @@ use super::{
     recording::Recorder,
 };
 use crate::{
-    Archetype, DrawStats, Trial,
+    Archetype, DrawStats, PersonId, Trial,
     environment::Key,
     regions::{
         Action, Cache,
@@ -265,24 +265,25 @@ impl Stage for Survey {
         self.autoplay = false;
         Ok(())
     }
-    fn select_carrier(&mut self, id: usize) -> Result<(), String> {
-        self.pick_carrier(id)
+    fn select_carrier(&mut self, id: PersonId) -> Result<(), String> {
+        self.pick_carrier(id).map(drop)
     }
-    fn follow(&mut self, carrier: Option<usize>) -> Result<(), String> {
+    fn follow(&mut self, carrier: Option<PersonId>) -> Result<(), String> {
         self.follow_carrier(carrier)
     }
-    fn duty(&mut self, carrier: usize, on: bool) -> Result<(), String> {
-        let resident = carrier;
+    fn duty(&mut self, resident: PersonId, on: bool) -> Result<(), String> {
         self.live.execute(Action::Duty { resident, on })
     }
-    fn send(&mut self, carrier: usize, to: crate::traffic::walk::Place) -> Result<(), String> {
-        let resident = carrier;
+    fn send(&mut self, resident: PersonId, to: crate::traffic::walk::Place) -> Result<(), String> {
         self.live.after_preview(Action::Send { resident, to })?;
         self.ordered = true;
         Ok(())
     }
-    fn aim_send(&mut self, carrier: usize, to: crate::traffic::walk::Place) -> Result<(), String> {
-        let resident = carrier;
+    fn aim_send(
+        &mut self,
+        resident: PersonId,
+        to: crate::traffic::walk::Place,
+    ) -> Result<(), String> {
         self.live.execute(Action::PreviewSend { resident, to })
     }
     fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
@@ -369,11 +370,11 @@ pub(super) struct Survey {
     frame: Frame,
     last_frame: Frame,
     selected: Option<String>,
-    /// The picked carrier, by their delivery and their number in it. Never
-    /// beside a selected site or road. Read it through `carrier()`.
-    carrier: Option<(u64, usize)>,
+    /// Who the player picked. Never beside a selected site or road. Read it
+    /// through `carrier()`.
+    carrier: Option<PersonId>,
     /// Whom the next click on the map sends somewhere, while still picked.
-    sending: Option<usize>,
+    sending: Option<PersonId>,
     /// Their order is on its way. A refusal leaves the tool in hand.
     ordered: bool,
     refitting: bool,

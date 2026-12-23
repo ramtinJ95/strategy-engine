@@ -187,7 +187,7 @@ impl Section {
 }
 
 impl Fingerprint {
-    /// Hash the combined domain (prefix, version, "combined"), then each name and 64-character hex digest in order: plan, initializer, clock (includes tick), residents, lanes, supply, production, work, custody.
+    /// Hash the combined domain (prefix, version, "combined"), then each name and 64-character hex digest in order: plan, initializer, clock (includes tick), residents, lanes, supply, production, work, custody, and people where the walkers are somebody.
     pub(crate) fn new(tick: u64, plan: String, parts: impl IntoIterator<Item = Section>) -> Self {
         let mut combined = Section::new("combined");
         let mut sections = BTreeMap::new();

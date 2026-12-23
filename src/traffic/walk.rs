@@ -164,7 +164,6 @@ pub enum Outcome {
 #[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","const":"send"}}}]))]
 pub struct Sent {
     pub tick: u64,
-    pub resident: usize,
     pub to: Place,
     pub outcome: Outcome,
 }
@@ -173,7 +172,7 @@ pub struct Sent {
 /// before it is given.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Outlook {
-    pub resident: usize,
+    pub resident: crate::people::PersonId,
     pub to: Place,
     /// From where they set out to where they stop, on the ground.
     #[schemars(with = "Vec<[f64; 3]>")]
@@ -578,6 +577,11 @@ impl Agent {
         self.off || self.walk.is_some()
     }
 
+    /// What a refusal calls them: who they are, or else their seat.
+    pub(crate) fn who(&self, seat: usize) -> String {
+        (self.person.as_ref()).map_or_else(|| seat.to_string(), ToString::to_string)
+    }
+
     /// Where someone's body is, whatever they are out for.
     pub(crate) fn at(&self) -> Option<DVec3> {
         (self.walk.as_ref()).map_or(self.position, |w| w.position.or(self.position))
@@ -756,7 +760,6 @@ impl Traffic {
         let walk = self.agents[id].walk.as_ref().expect("sent");
         Ok(Sent {
             tick: self.tick,
-            resident: id,
             to,
             outcome: match walk.phase {
                 Phase::Pending => Outcome::HomeFirst,
@@ -1331,7 +1334,7 @@ impl Traffic {
                 && (walk.aside.as_ref()).is_none_or(|aside| aside.back)
                 && self.in_the_way(id, walk, walk.until).is_some()
             {
-                return Err((id, format!("wait for carrier {id} to pass")));
+                return Err((id, format!("wait for carrier {} to pass", a.who(id))));
             }
         }
         self.settle_roads();
@@ -1339,6 +1342,7 @@ impl Traffic {
     }
 
     fn keep(&self, id: usize, old: Walk, ways: &mut impl Ways) -> Result<Walk, String> {
+        let who = self.agents[id].who(id);
         for (end, side) in old.spots() {
             let keeps = match end {
                 End::Beside { road, .. } => {
@@ -1352,7 +1356,7 @@ impl Traffic {
             if !keeps {
                 let there = old.position.is_some_and(|p| p.xz().distance(side) < 1e-6);
                 let verb = if there { "stands" } else { "is to stand" };
-                return Err(format!("carrier {id} {verb} there"));
+                return Err(format!("carrier {who} {verb} there"));
             }
         }
         if let Some(aside) = &old.aside {
@@ -1363,7 +1367,7 @@ impl Traffic {
                 .beside(road.xz(), out, &Claims::default())
                 .is_some_and(same)
             {
-                return Err(format!("carrier {id} stands there"));
+                return Err(format!("carrier {who} stands there"));
             }
         }
         let others = self.claims(id);
@@ -1398,7 +1402,7 @@ impl Traffic {
                 }
                 (walk.elapsed, walk.next) = (0, 1);
             } else {
-                return Err(format!("wait for carrier {id} to pass"));
+                return Err(format!("wait for carrier {who} to pass"));
             }
             if walk.phase == Phase::Walks {
                 walk.until = self.next_room(id, &walk);
@@ -1442,7 +1446,12 @@ impl Traffic {
                 road: walk.way.leg.sample(walk.elapsed).0.xz(),
                 side: aside.side.xz(),
             }),
-            Some(_) => return Err(format!("wait for carrier {id} to pass")),
+            Some(_) => {
+                return Err(format!(
+                    "wait for carrier {} to pass",
+                    self.agents[id].who(id)
+                ));
+            }
             None => None,
         };
         if let Some(end) = stays {

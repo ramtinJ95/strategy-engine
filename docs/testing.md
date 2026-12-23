@@ -202,7 +202,7 @@ after its effect lands, so captions and controls match the world.
 | `{"op":"control","control":"cancel_wait"}` | Stop waiting for a loading save or an opening scene and stay in the shown one, as **Esc** does. An error in the reply's `editor_error` when nothing is waited for. |
 | `{"op":"control","control":"home"}` | Return to the starting view and close the open drawer. |
 | `{"op":"click_map","at":[-150,-150]}` | Click the survey overview at a world location in metres. If hidden, the driver clicks **Map** before and after the jump. It zooms the map out first when the point is outside its view. |
-| `{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}` | Run ordinary display frames until the carrier reaches a loaded door. Also accepts `carrying` or `returning` (units), `working` (site id), `walking`, `on_deck` or `standing` (agent, sent somewhere and there), `hauling_on` (agent and road), `across_seam` or `together` (two agents), `returning_on` (agents and road), `shortage`, or `complete`. Fails if paused or the deadline (1–3,600 frames) expires. |
+| `{"op":"wait_for","until":{"state":"at_door","agent":"plot4.1","id":"plot3"},"max_frames":1100}` | Run ordinary display frames until the carrier with this person id reaches a loaded door. Also accepts `carrying` or `returning` (units), `working` (site id), `walking`, `on_deck` or `standing` (agent, sent somewhere and there), `hauling_on` (agent and road), `across_seam` or `together` (two agents), `returning_on` (agents and road), `shortage`, or `complete`. Fails if paused or the deadline (1–3,600 frames) expires. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels: the scene, or text that isn't a control. Equal endpoints click. |
 | `{"op":"scroll","at":[680,325],"delta":180}` | Zoom over the scene or scroll the inspector. |
 | `{"op":"advance","frames":60}` | Run 1–1,200 display frames. Read the trial tick rather than assuming it advanced. |
@@ -882,7 +882,7 @@ jq -c '[.traffic.tick, .speed, .carrier.name, .carrier.following, .carrier.resid
 ```
 
 As controls: `{"op":"control","control":"speed","rate":4}`, with 0 to pause,
-`select_carrier` with the agent's `id`, and `follow` with `carrier`, or null to
+`select_carrier` with a person's `id`, and `follow` with `carrier`, or null to
 let go. The reply's `carrier` holds the picked carrier's own state.
 
 **Take off the job** works at any point of a trip. A load not yet picked up is
@@ -890,7 +890,7 @@ free for another carrier. One in hand goes back to where it came from: the
 carrier walks on to a spot with room beside the road, lets the others by and
 walks home. After the hand-off they only walk home. They take no load until
 **Back to work**, and an order that nobody at work can carry says that it
-waits. As a control: `{"op":"control","control":"duty","carrier":0,"on":false}`.
+waits. As a control: `{"op":"control","control":"duty","carrier":"plot12.1","on":false}`.
 
 **Send**, then a click on a building or a road, sends a carrier who is off the
 job there. They bring back what they hold first, step aside for whoever comes
@@ -898,10 +898,30 @@ the other way, and wait beside the road at the place. **Send**
 again takes them elsewhere from wherever they are, and **Back to work** walks
 them home to their crew. An edit that would take their spot or their way is
 refused. As a control, with a building's ID or a point [x,z] of a road:
-`{"op":"control","control":"send","carrier":0,"to":{"site":"plot2"}}` or
+`{"op":"control","control":"send","carrier":"plot12.1","to":{"site":"plot2"}}` or
 `"to":{"road":[136,-5]}`. The agent's `walk` in the reply holds its `phase`
 (`pending`, `waits`, `walks` or `stands`), whom they let by (`waits_for`),
 where they go and their position.
+
+### Find who lives and works in the streamed valley
+
+Everyone has an id for good, such as `plot4.2`: the second person registered
+under plot4. It never says where they live or work now. A house holds as many
+people as `household` in `assets/buildings.json` allows, by one roll on the
+valley's seed. A delivery fills its crews with the free people who live
+nearest by road; hands who find no house are registered under their workplace.
+Click a building for who lives and works there, and a carrier for their home
+and workplace. Whoever has no work is listed at home and not walked.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-people.jsonl > target/people.jsonl
+jq -c 'select(.people) | .people[] | select(.work)' target/people.jsonl
+```
+
+`inspect` holds the census in `people`, and every reply the selected building's
+in `household`. In a `--regions --navigation` session, ask `census`, or
+`{"op":"resident","id":"plot12.1"}` for one person; `duty` and `send` take the
+same id.
 
 ### Draw a wall and fit a gate in the streamed valley
 
