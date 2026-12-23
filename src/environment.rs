@@ -669,15 +669,19 @@ impl Environment {
 
     /// Turn the weather on, off or to another kind.
     pub(crate) fn set_weather(&mut self, weather: Option<Weather>) {
-        self.keep_ground();
-        self.weather = weather;
+        self.change_weather(|e| e.weather = weather);
     }
 
-    /// Before the weather changes: under a running clock the ground keeps
-    /// what it has and goes on from there. A standing clock has no later, so
-    /// the ground is at once what the new weather leaves.
-    fn keep_ground(&mut self) {
-        self.soaked = self.progresses().then(|| self.soaked());
+    /// Under a running clock the ground keeps what it has and goes on from
+    /// there, tracked only while that is not what the new weather leaves. A
+    /// standing clock has no later, so the ground is that at once.
+    fn change_weather(&mut self, change: impl FnOnce(&mut Self)) {
+        let ground = self.soaked();
+        change(self);
+        self.soaked = None;
+        if self.progresses() && self.soaked() != ground {
+            self.soaked = Some(ground);
+        }
     }
 
     /// How wet open ground is at this whole minute, in thousandths.
@@ -772,9 +776,10 @@ impl Environment {
         let mut held = self.held;
         held.set(quantity, value)?;
         if let Quantity::Cloud | Quantity::Rain = quantity {
-            self.keep_ground();
+            self.change_weather(|e| e.held = held);
+        } else {
+            self.held = held;
         }
-        self.held = held;
         Ok(())
     }
 
@@ -1432,7 +1437,7 @@ fn rain_soaks_the_ground_and_it_dries_however_the_clock_gets_there() {
     // A running clock leaves the same ground, in steps of any size.
     e.set_minute(720).unwrap();
     e.set_day_length(Some(24)).unwrap();
-    e.keep_ground();
+    e.soaked = Some(e.soaked());
     let rate = u32::from(e.progression.unwrap().rate.get());
     let ticks = 7 * 60 * MINUTE as u32 / rate;
     let mut steps = e;

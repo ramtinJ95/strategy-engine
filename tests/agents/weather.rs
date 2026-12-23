@@ -34,7 +34,9 @@ fn preset_changes_only_the_plan_and_keeps_delivery_and_clock() {
     assert_eq!(
         replies[9]["environment"],
         json!({
-            "minute":599,"progression":{"rate":7,"remainder":301},"weather":storm
+            "minute":599,"progression":{"rate":7,"remainder":301},"weather":storm,
+            // The storm has only begun, over dry ground.
+            "soaked":0
         })
     );
     assert_eq!(replies[12]["tick"], 44);
