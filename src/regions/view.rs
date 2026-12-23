@@ -303,11 +303,8 @@ impl Live {
     /// Every gate and where it stands, loaded or not.
     pub fn gates(&self) -> impl Iterator<Item = (&str, DVec2)> {
         let nav = self.cache.worker.navigation.as_deref();
-        nav.into_iter().flat_map(|nav| {
-            nav.gates
-                .iter()
-                .map(|(id, gate)| (id.as_str(), gate.center))
-        })
+        nav.into_iter()
+            .flat_map(|nav| nav.gates().map(|(id, gate)| (id.as_str(), gate.center)))
     }
 
     pub fn snap(&self, at: DVec2) -> DVec2 {
@@ -322,7 +319,7 @@ impl Live {
         }
         let mut rounded = (at * 10.).round() / 10.;
         // A road passes a gate only dead square: near one, keep to its middle.
-        for gate in nav.gates.values() {
+        for (_, gate) in nav.gates() {
             let axis = gate.line_axis();
             let off = (at - gate.center).abs();
             if off[axis] <= crate::routes::ROAD_RADIUS && off[1 - axis] <= GATE_APPROACH {
@@ -717,8 +714,7 @@ impl Live {
                 .map(|id| (id.clone(), nav.reaches(id)))
                 .collect();
             self.roads.gates = nav
-                .gates
-                .iter()
+                .gates()
                 .map(|(id, gate)| (id.clone(), gate.gate_closed()))
                 .collect();
         }

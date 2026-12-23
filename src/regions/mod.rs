@@ -1600,7 +1600,7 @@ impl Cache {
                 change,
                 dirty,
             } => {
-                let gate = navigation.gates.contains_key(&report.id);
+                let gate = navigation.passages.contains_key(&report.id);
                 if report.stranded.is_empty() {
                     self.edits.extend(edit);
                     self.worker.navigation = Some(navigation);

@@ -891,7 +891,9 @@ fn prepare_layout(
     let mut wings_removed = Vec::new();
     let (id, previous, plot) = match &action {
         Action::GateClosure { id, action } => {
-            let mut plan = (**nav.gates.get(id).ok_or("unknown gate")?).clone();
+            let mut plan = (**(nav.passages.get(id).filter(|site| site.gate()))
+                .ok_or("unknown gate")?)
+            .clone();
             let key = owner(sim.side, plan.center);
             plan.set_gate_closed(matches!(action, crate::ClosureAction::Close));
             // A baked opening's pose is only an override; a laid one is its plot.
@@ -1341,11 +1343,11 @@ fn migrate(
         });
         *owners = map.owners.clone().into();
         if report.closed
-            && let Some(gate) = navigation.gates.get(&report.id)
+            && let Some(gate) = navigation.passages.get(&report.id)
         {
             t.check_gate(gate, report);
         }
-        let previous = nav.gates.get(&report.id).map_or_else(
+        let previous = nav.passages.get(&report.id).map_or_else(
             || nav.closed.as_ref() == Some(&report.id),
             |g| g.gate_closed(),
         );
@@ -1465,11 +1467,16 @@ fn prepare_edit(
             let Plot::Barrier { site: gate, .. } = &store.plots[&id] else {
                 unreachable!("staged gate")
             };
-            let report = RoadClosure::gate(trial, id.clone(), action, &nav.gates[&id])?;
-            let mut gates = nav.gates.clone();
-            gates.insert(id, gate.clone());
+            let report = RoadClosure::gate(trial, id.clone(), action, &nav.passages[&id])?;
+            let mut passages = nav.passages.clone();
+            passages.insert(id, gate.clone());
             (
-                nav.rebuild_with_gates(nav.layout(), nav.paths.clone(), nav.closed.clone(), gates)?,
+                nav.rebuild_with(
+                    nav.layout(),
+                    nav.paths.clone(),
+                    nav.closed.clone(),
+                    passages,
+                )?,
                 report,
                 RoadChange::Closure,
             )

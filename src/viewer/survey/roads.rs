@@ -483,6 +483,9 @@ impl Survey {
     }
 
     pub(super) fn blocker(&self, reason: &str) -> String {
+        if let Some(why) = reason.strip_prefix("cannot undo: ") {
+            return format!("Not undone · {}", self.blocker(why));
+        }
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
         let reason = named.map_or(reason, |(_, why)| why);
         if let Some(words) = super::barriers::refusal(reason, &|id| self.site_name(id)) {
@@ -554,7 +557,14 @@ impl Survey {
             _ if reason.contains("walking footprint meets a deck") => {
                 "Meets the bridge off its ends"
             }
-            _ if reason.contains("to clear the crossing") => "Carrier in the way · Try again soon",
+            _ if reason.contains("to clear the crossing")
+                || reason.ends_with("to clear the gate") =>
+            {
+                "Carrier in the way · Try again soon"
+            }
+            _ if reason.ends_with("a carrier still on the old route") => {
+                "A carrier is still on its way through · Try again soon"
+            }
             _ if reason.contains("cart road exceeds 10% grade") => "Too steep for carts",
             "door steps overlap the road" => "Steps on the road · Move back",
             _ if reason.contains("the race of site") => "Too close to the millrace",

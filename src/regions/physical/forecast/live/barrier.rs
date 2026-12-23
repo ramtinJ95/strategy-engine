@@ -195,7 +195,7 @@ impl Map<'_> {
                     let post = crate::wall::post(kit, at)?;
                     world.check_plot(id, &post)?;
                     self.check_ground(header, id, &post)?;
-                    return Ok(Planned::nothing(id, &self.nav.gates));
+                    return Ok(Planned::nothing(id, &self.nav.passages));
                 }
                 world.wall(kit, top, id.into(), points, openings)?;
             }
@@ -224,7 +224,7 @@ impl Map<'_> {
             .collect();
         let mut plots: Plots = Vec::new();
         let (mut added, mut removed) = (Vec::new(), Vec::new());
-        let mut gates = self.nav.gates.clone();
+        let mut passages = self.nav.passages.clone();
         for name in before.keys().chain(after.keys().copied()) {
             if plots.iter().any(|(done, _)| done == name) {
                 continue;
@@ -237,16 +237,16 @@ impl Map<'_> {
                         return Err(format!("{name} is already in use"));
                     }
                     self.check_ground(header, name, new)?;
-                    if new.gate() {
-                        gates.insert(name.clone(), Arc::new((*new).clone()));
+                    if new.gate() || !new.broken.is_empty() {
+                        passages.insert(name.clone(), Arc::new((*new).clone()));
                     } else {
-                        gates.remove(name);
+                        passages.remove(name);
                     }
                     added.push(name.clone());
                     Some(Plot::barrier(name, (*new).clone(), baked))
                 }
                 (Some(_), None) => {
-                    gates.remove(name);
+                    passages.remove(name);
                     removed.push(name.clone());
                     baked.map(|_| Plot::Vacant)
                 }
@@ -260,7 +260,7 @@ impl Map<'_> {
         Ok(Planned {
             id: id.into(),
             plots,
-            gates,
+            passages,
             added,
             removed,
             broken: None,
@@ -273,14 +273,12 @@ impl Map<'_> {
         let mut site = self.standing(id)?;
         let dropped = site.break_part(part)?;
         let baked = self.store.baked_owner(id).map_err(|e| e.to_string())?;
-        let mut gates = self.nav.gates.clone();
-        if site.gate() {
-            gates.insert(id.into(), Arc::new(site.clone()));
-        }
+        let mut passages = self.nav.passages.clone();
+        passages.insert(id.into(), Arc::new(site.clone()));
         Ok(Planned {
             id: id.into(),
             plots: vec![(id.into(), Some(Plot::barrier(id, site, baked)))],
-            gates,
+            passages,
             added: Vec::new(),
             removed: Vec::new(),
             broken: Some(super::Broken {

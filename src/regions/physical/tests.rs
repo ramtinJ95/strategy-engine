@@ -1910,6 +1910,7 @@ fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
     assert_eq!(seen["dropped"], broken["dropped"]);
     run(&mut s, edit).unwrap_err();
     run(&mut s, road.clone()).unwrap();
+    let undo = |s: &mut Stream| run(s, json!({"op":"undo_layout"}));
     // Shut the gate on the road ahead of the grain.
     let (mut closed, mut through, mut delivered) = (false, false, false);
     for _ in 0..600 {
@@ -1928,20 +1929,58 @@ fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
             assert_eq!(report["rerouted"][0]["ids"], json!([0]));
             closed = true;
         }
-        through |= (x - 139.5).abs() < 0.5 && (z + 1.).abs() < 1.;
+        // On its way through, the wall cannot come back in front of it.
+        if closed && !through && (x - 139.5).abs() < 0.5 && z < 1.5 {
+            undo(&mut s).unwrap();
+            undo(&mut s).unwrap();
+            undo(&mut s).unwrap_err();
+            through = true;
+        }
     }
     assert!(closed && through && delivered);
+    undo(&mut s).unwrap();
+    run(&mut s, road.clone()).unwrap_err();
+    run(&mut s, wreck("wall1-b1", "wall")).unwrap();
+    run(&mut s, road).unwrap();
+    run(&mut s, gate("close")).unwrap();
     // A gate that loses a leaf stands open for good, until that is undone.
     run(&mut s, wreck("wall1-gate1", "leaf_a")).unwrap();
     run(&mut s, gate("close")).unwrap_err();
-    run(&mut s, json!({"op":"undo_layout"})).unwrap();
+    undo(&mut s).unwrap();
     run(&mut s, gate("close")).unwrap_err();
     run(&mut s, gate("open")).unwrap();
-    for _ in ["reopened", "closed", "road", "break"] {
-        run(&mut s, json!({"op":"undo_layout"})).unwrap();
+}
+
+#[test]
+fn a_road_that_a_wreck_buries_carries_nobody_until_that_is_undone() {
+    use crate::network::Routing;
+    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: serde_json::Value| {
+        s.execute(serde_json::from_value(line).unwrap()).unwrap();
+    };
+    let open = |s: &Stream| s.navigation().unwrap().route("plot1", "plot2").is_ok();
+    for id in ["plot8", "plot9"] {
+        run(&mut s, json!({"op":"vacate_site","id":id}));
     }
-    run(&mut s, road).unwrap_err();
-    run(&mut s, wreck("wall1-b1", "wall")).unwrap();
+    run(
+        &mut s,
+        json!({"op":"wall","id":"wall1","kit":"palisade",
+            "points":[[146,-1],[140,-1],[128,-1]],"openings":[[136,-1]]}),
+    );
+    // Between its posts the tower lets a road through, under its deck.
+    run(&mut s, json!({"op":"break","id":"wall1","part":"stakes"}));
+    let road = json!([[136, -4.5], [140, -4.5], [140, 2.5], [136, 2.5]]);
+    run(&mut s, json!({"op":"road","id":"under","points":road}));
+    run(
+        &mut s,
+        json!({"op":"gate_closure","id":"wall1-gate1","action":"close"}),
+    );
+    assert!(open(&s));
+    run(&mut s, json!({"op":"break","id":"wall1","part":"frame"}));
+    assert!(!open(&s));
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert!(open(&s));
 }
 
 #[test]

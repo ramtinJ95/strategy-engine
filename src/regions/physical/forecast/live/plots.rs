@@ -16,8 +16,8 @@ pub(in crate::regions) type Plots = Vec<(String, Option<Plot>)>;
 pub(super) struct Planned {
     pub id: String,
     pub plots: Plots,
-    /// Every opening after the edit, by id.
-    pub gates: BTreeMap<String, Arc<crate::Site>>,
+    /// Every piece that can bar a road after the edit, by id.
+    pub passages: BTreeMap<String, Arc<crate::Site>>,
     pub added: Vec<String>,
     pub removed: Vec<String>,
     pub broken: Option<super::Broken>,
@@ -31,11 +31,11 @@ impl Planned {
     }
 
     /// An edit that is not whole yet and lays nothing.
-    pub(super) fn nothing(id: &str, gates: &BTreeMap<String, Arc<crate::Site>>) -> Self {
+    pub(super) fn nothing(id: &str, passages: &BTreeMap<String, Arc<crate::Site>>) -> Self {
         Self {
             id: id.into(),
             plots: Vec::new(),
-            gates: gates.clone(),
+            passages: passages.clone(),
             added: Vec::new(),
             removed: Vec::new(),
             broken: None,
@@ -95,6 +95,18 @@ impl Store {
     }
 }
 
+/// Whether a site that an edit or its undo puts up leaves the carriers still
+/// on an old route their way. An open gate admits the road they are on, and
+/// damage stops them only where something still stands or lies.
+pub(super) fn keeps_clear(t: &crate::traffic::Traffic, site: &crate::Site) -> Result<(), String> {
+    let blocked = match site.wreckage() {
+        Some(left) => left.into_iter().map(Into::into).collect(),
+        None if site.gate() && !site.gate_closed() => Vec::new(),
+        None => vec![site.padded(0.)],
+    };
+    (blocked.into_iter()).try_for_each(|area| t.check_retained_paths(area))
+}
+
 /// Compile the delivery and the nearby doors against the staged plots.
 /// Every door looked at is reported, also when it is the one that refuses.
 fn check(
@@ -106,11 +118,11 @@ fn check(
     doors: &mut Vec<DoorPath>,
 ) -> Result<(Navigation, RoadClosure), String> {
     let nav = stage.nav;
-    let next = nav.rebuild_with_gates(
+    let next = nav.rebuild_with(
         nav.layout(),
         nav.paths.clone(),
         nav.closed.clone(),
-        planned.gates.clone(),
+        planned.passages.clone(),
     )?;
     let standing: Vec<&crate::Site> = planned.standing().collect();
     if let Some(Prepared {
@@ -119,16 +131,7 @@ fn check(
     }) = &prepared
     {
         for site in &standing {
-            // An open gate admits the road its carriers are on, and damage
-            // stops them only where something still stands or lies.
-            let blocked = match site.wreckage() {
-                Some(left) => left.into_iter().map(Into::into).collect(),
-                None if site.gate() && !site.gate_closed() => Vec::new(),
-                None => vec![site.padded(0.)],
-            };
-            for area in blocked {
-                t.check_retained_paths(area)?;
-            }
+            keeps_clear(t, site)?;
             if planned.broken.is_some() {
                 t.check_fall(site.parcel(0.).bounds())
                     .map_err(|e| format!("cannot break {}: {e}", planned.id))?;

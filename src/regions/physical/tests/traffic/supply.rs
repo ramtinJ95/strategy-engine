@@ -30,7 +30,9 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     same(&mut s, &mut r, gate("watch-gate2", "close")).unwrap();
     same(&mut s, &mut r, gate("watch-gate1", "close")).unwrap();
     let nav = s.navigation().unwrap();
-    assert!(nav.gates["watch-gate2"].gate_closed() && !nav.gates["watch-gate1"].gate_closed());
+    assert!(
+        nav.passages["watch-gate2"].gate_closed() && !nav.passages["watch-gate1"].gate_closed()
+    );
     step(&mut s, &mut r, 1400);
     same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
     assert_eq!(
@@ -48,7 +50,7 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     assert!(
         s.navigation()
             .unwrap()
-            .gates
+            .passages
             .values()
             .all(|gate| gate.gate_closed())
     );

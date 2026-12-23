@@ -94,7 +94,7 @@ impl Map<'_> {
             {
                 return Err(format!("building would cover a junction of road {name}"));
             }
-            if (nav.gates.values()).any(|gate| gate.obstructs(&old, radius)) {
+            if nav.gates().any(|(_, gate)| gate.obstructs(&old, radius)) {
                 return Err(format!("building would move road {name} out of its gate"));
             }
             let blocked = || format!("no way round the building for road {name}");
