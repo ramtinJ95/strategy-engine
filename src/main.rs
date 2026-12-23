@@ -185,7 +185,7 @@ struct ErrorReply<'a> {
 #[cfg(feature = "viewer")]
 const VIEWER_USAGE: &str = "strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] [--screenshot FILE.png]";
 #[cfg(feature = "viewer")]
-const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [--rain-fixture 0|1] [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] (rain excludes .sqlite and --slot) or --drive --schema";
+const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] or --drive --schema";
 #[cfg(feature = "viewer")]
 const SLOT_USAGE: &str = "--slot: DIR, REV and SLOT must not start with '-'";
 
@@ -221,57 +221,6 @@ fn viewer_error(args: &[String], error: String) -> io::Result<ExitCode> {
     }
 }
 
-// Keep the fixture in the host, not in a session that can be saved or restored.
-fn rain_fixture(args: &mut Vec<String>) -> Result<Option<bool>, &'static str> {
-    let Some(i) = args.iter().position(|s| s == "--rain-fixture") else {
-        return Ok(None);
-    };
-    let raining = match args.get(i + 1).map(String::as_str) {
-        Some("0") => false,
-        Some("1") => true,
-        _ => return Err("--rain-fixture requires 0 or 1"),
-    };
-    let drive = args[..i] == ["--drive"] || args[..i] == ["--drive", "--compact"];
-    let allowed = match &args[i + 2..] {
-        [] => i == 0 || drive,
-        [scene] => drive && !scene.starts_with('-') && !scene.ends_with(".sqlite"),
-        _ => false,
-    };
-    if !allowed {
-        return Err("--rain-fixture is only for a standalone session or resident --drive");
-    }
-    args.drain(i..i + 2);
-    Ok(Some(raining))
-}
-
-// Try ordinary commands first: no second parse on the normal path and
-// no changes to either schema or to other malformed-command diagnostics.
-fn rain_query(
-    line: &str,
-    fixture: Option<bool>,
-    error: String,
-) -> Result<([f64; 3], bool), String> {
-    #[derive(Deserialize)]
-    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-    enum Probe {
-        RainSample { at: [f64; 3] },
-    }
-    // Operation also accepts a one-element sequence. Reject all tagged
-    // arrays before the fixture check or the private Probe decoder.
-    if line.trim_start().starts_with('[') {
-        return Err(match query_tag(line) {
-            Some(Query::RainSample) => "rain_sample requires a JSON object".into(),
-            _ => error,
-        });
-    }
-    if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| tag.op == "rain_sample") {
-        return Err(error);
-    }
-    let raining = fixture.ok_or("rain_sample requires --rain-fixture 0 or 1")?;
-    let Probe::RainSample { at } = serde_json::from_str(line).map_err(|e| e.to_string())?;
-    Ok((at, raining))
-}
-
 #[cfg(any(feature = "viewer", feature = "luau-dispatch"))]
 fn refused_draft(reason: impl std::fmt::Display) -> ExitCode {
     eprintln!("{reason}");
@@ -290,28 +239,8 @@ fn scene_error(path: Option<&std::path::Path>, reason: String) -> io::Result<Exi
     }
 }
 
-#[cfg(feature = "viewer")]
-fn drive_probe(
-    line: &str,
-    rain: Option<bool>,
-    error: serde_json::Error,
-) -> Result<([f64; 3], bool), String> {
-    rain_query(
-        line,
-        rain,
-        resident_query_error(line, error, QuerySource::Viewer),
-    )
-}
-
 fn main() -> io::Result<ExitCode> {
-    let mut args: Vec<_> = std::env::args().skip(1).collect();
-    let rain = match rain_fixture(&mut args) {
-        Ok(rain) => rain,
-        Err(e) => {
-            eprintln!("{e}");
-            return Ok(ExitCode::from(2));
-        }
-    };
+    let args: Vec<_> = std::env::args().skip(1).collect();
     if let [flag, source, file] = args.as_slice()
         && flag == "--import-crossing"
     {
@@ -418,12 +347,6 @@ fn main() -> io::Result<ExitCode> {
             eprintln!("usage: {DRIVE_USAGE}\n       {SLOT_USAGE}");
             return Ok(ExitCode::from(2));
         };
-        // The existing rain probe requires a resident scene.
-        let input = if rain.is_some() && rest.is_empty() {
-            strategy_engine::viewer::Input::Terrace
-        } else {
-            input
-        };
         let mut driver = match Driver::from_input(input) {
             Ok(driver) => driver,
             Err(error) => return viewer_error(rest, error),
@@ -431,13 +354,7 @@ fn main() -> io::Result<ExitCode> {
         return lines(|line, out| {
             let action = match serde_json::from_str(line) {
                 Ok(action) => action,
-                Err(error) => {
-                    let (at, raining) = drive_probe(line, rain, error)?;
-                    return Ok(serde_json::to_writer(
-                        out,
-                        &driver.rain_sample(at, raining)?,
-                    ));
-                }
+                Err(error) => return Err(resident_query_error(line, error, QuerySource::Viewer)),
             };
             let summary = compact && !matches!(action, Action::Inspect {});
             let reply = driver.execute(action)?;
@@ -685,7 +602,6 @@ fn main() -> io::Result<ExitCode> {
         eprintln!(
             "       strategy-engine --apply-dispatch FILE.luau (runs adjacent FILE.jsonl, then stdin)"
         );
-        eprintln!("       strategy-engine --rain-fixture 0|1");
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");
@@ -703,16 +619,7 @@ fn main() -> io::Result<ExitCode> {
     }
 
     lines(|line, out| {
-        let cmd = match serde_json::from_str(line).map_err(|e| e.to_string()) {
-            Ok(cmd) => cmd,
-            Err(error) => {
-                let (at, raining) = rain_query(line, rain, error)?;
-                return Ok(serde_json::to_writer(
-                    out,
-                    &session.rain_sample(at, raining)?,
-                ));
-            }
-        };
+        let cmd = serde_json::from_str(line).map_err(|e| e.to_string())?;
         session
             .execute(cmd)
             .map(|reply| serde_json::to_writer(out, &reply))
@@ -753,7 +660,6 @@ enum Query {
     CustodyTrace,
     CandidateRoute,
     CandidateImpact,
-    RainSample,
     #[serde(other)]
     Other,
 }
@@ -1016,23 +922,6 @@ fn responses<T>(
 mod tests {
     use super::*;
     use test_alloc::{LIVE, PEAK};
-
-    #[cfg(feature = "viewer")]
-    #[test]
-    fn drive_rain_fixture_preserves_resident_query_errors() {
-        use strategy_engine::viewer::drive::Action;
-        for flag in ["0", "1"] {
-            let mut args = vec!["--drive".into(), "--rain-fixture".into(), flag.into()];
-            let rain = rain_fixture(&mut args).unwrap();
-            assert_eq!(rain, Some(flag == "1"));
-            let line = r#"{"op":"fingerprint","unexpected":true}"#;
-            let error = serde_json::from_str::<Action>(line).unwrap_err();
-            assert_eq!(
-                drive_probe(line, rain, error).unwrap_err(),
-                "fingerprint unsupported outside a resident session"
-            );
-        }
-    }
 
     #[test]
     fn navigation_refuses_resident_candidate_routes() {

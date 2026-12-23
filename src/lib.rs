@@ -255,6 +255,10 @@ pub enum Command {
         #[serde(default)]
         drift: [f64; 2],
     },
+    /// Whether the rain falling now, slanted by the wind, reaches [x,y,z].
+    RainSample {
+        at: [f64; 3],
+    },
     /// Test a straight entry and cover just inside a building. Dimensions in metres.
     Doorway {
         id: String,
@@ -984,6 +988,7 @@ pub enum Reply<'a> {
     Shelter {
         cover: Option<Hit>,
     },
+    RainSample(RainSample),
     Doorway(Box<Doorway>),
     Motion(&'a Motion),
     Traffic(&'a Traffic),
@@ -1969,12 +1974,10 @@ impl Session {
                 return Ok(Reply::Applied);
             }
             Command::SetWeather { weather } => {
-                let preset = world
-                    .environment
-                    .weather
-                    .as_mut()
-                    .ok_or("set_weather requires a map with environment.weather")?;
-                *preset = weather;
+                if world.environment.weather.is_none() {
+                    return Err("set_weather requires a map with environment.weather".into());
+                }
+                world.environment.set_weather(Some(weather));
                 return Ok(Reply::Applied);
             }
             Command::Relief { plan } => {
@@ -2160,6 +2163,7 @@ impl Session {
                     cover: world.shelter(at, drift)?,
                 });
             }
+            Command::RainSample { at } => return world.rain_sample(at).map(Reply::RainSample),
             Command::Doorway { id, width, height } => {
                 return Ok(Reply::Doorway(Box::new(world.doorway(&id, width, height)?)));
             }

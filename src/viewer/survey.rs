@@ -399,6 +399,8 @@ impl Survey {
         survey.live.execute(Action::SetDayLength {
             minutes: Some(crate::Environment::DAY_LENGTH),
         })?;
+        let sky = &mut survey.live.cache.environment;
+        sky.set_weather(Some(crate::Weather::following("afternoon shower")?));
         // Dispatch before the first focus so actor pins participate in it.
         survey.live.execute(Action::Step { ticks: 1 })?;
         survey.autoplay = true;

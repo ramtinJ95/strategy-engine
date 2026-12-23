@@ -373,6 +373,86 @@ fn live_lamps_light_the_town_and_the_bridge_by_night_only() {
 }
 
 #[test]
+#[ignore = "rain in the live valley; requires a wgpu adapter"]
+fn live_rain_wets_the_open_ground_and_a_room_only_once_its_roof_is_broken() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut act = |line: &str| {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        f.view.png_base64.is_some().then(|| {
+            let v = &driver.viewer;
+            let output = &v.surface.as_ref().unwrap().0.output;
+            v.renderer.readback(output).unwrap()
+        })
+    };
+    // House 5 from close by, its roof lifted, under a sky that stays grey.
+    for line in [
+        r#"{"op":"key","key":"P"}"#,
+        r#"{"op":"control","control":"set_day_length","minutes":null}"#,
+        r#"{"op":"control","control":"set_time","minute":720}"#,
+        r#"{"op":"control","control":"hold","quantity":"cloud","value":100}"#,
+        r#"{"op":"control","control":"hold","quantity":"rain","value":0}"#,
+        r#"{"op":"control","control":"go_to","place":"House 5"}"#,
+        r#"{"op":"settle"}"#,
+        r#"{"op":"scroll","at":[580,370],"delta":200}"#,
+        r#"{"op":"control","control":"cutaway","id":"plot8"}"#,
+    ] {
+        act(line);
+    }
+    // The shares of the scene and of the table in the front of the room that
+    // are darker for being wet.
+    const WIDE: usize = 1160;
+    let dry_and_wet = |act: &mut dyn FnMut(&str) -> Option<Vec<u8>>| {
+        [0, 100].map(|wet| {
+            act(&format!(
+                r#"{{"op":"control","control":"hold","quantity":"wet","value":{wet}}}"#
+            ));
+            act(r#"{"op":"settle"}"#);
+            act(r#"{"op":"capture"}"#).unwrap()
+        })
+    };
+    let darkened = |act: &mut dyn FnMut(&str) -> Option<Vec<u8>>| {
+        let [dry, wet] = dry_and_wet(act);
+        let darker = |x: usize, y: usize| {
+            let at = (y * WIDE + x) * 4 + 1;
+            wet[at].saturating_add(6) < dry[at]
+        };
+        let share = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+            let all = xs.len() * ys.len();
+            let dark = ys.flat_map(|y| xs.clone().map(move |x| (x, y)));
+            dark.filter(|&(x, y)| darker(x, y)).count() as f32 / all as f32
+        };
+        (
+            share(0..WIDE, 0..dry.len() / 4 / WIDE),
+            share(552..628, 260..284),
+        )
+    };
+    let whole = darkened(&mut act);
+    act(r#"{"op":"control","control":"break","id":"plot8","part":"roof_front"}"#);
+    act(r#"{"op":"settle"}"#);
+    let broken = darkened(&mut act);
+    println!("whole {whole:?}, broken {broken:?}");
+    assert!(whole.0 > 0.2 && whole.1 < 0.02, "{whole:?}");
+    assert!(broken.1 > 0.3, "{broken:?}");
+    // By night the lamps show in the wet stone: at the stairs some of it is
+    // much brighter than dry, though the most is darker.
+    for line in [
+        r#"{"op":"control","control":"set_time","minute":1140}"#,
+        r#"{"op":"control","control":"go_to","place":"Stairs"}"#,
+    ] {
+        act(line);
+    }
+    let [dry, wet] = dry_and_wet(&mut act);
+    let pixels = || dry.chunks(4).zip(wet.chunks(4));
+    let mirrors = pixels()
+        .filter(|(d, w)| w[1] > d[1].saturating_add(25))
+        .count();
+    let darker = pixels().filter(|(d, w)| w[1] < d[1]).count();
+    println!("{mirrors} mirror, {darker} darker of {}", pixels().count());
+    assert!(mirrors > 1500 && darker > 10 * mirrors);
+}
+
+#[test]
 #[ignore = "built-in live valley and a save; requires a wgpu adapter"]
 fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
