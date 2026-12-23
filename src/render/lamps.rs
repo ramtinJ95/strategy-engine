@@ -18,6 +18,9 @@ const CELL: usize = 16;
 /// fits a byte, and the last value marks an empty place.
 const MOST: usize = 255;
 const NONE: u8 = 255;
+/// How far behind its wall a light with a side still shows, as a share of
+/// the distance to it. Mirrored in settlement.wgsl.
+const BEHIND: f32 = 0.15;
 
 /// One light, relative to the frame's origin. Mirrors Lamp in
 /// settlement.wgsl.
@@ -160,7 +163,12 @@ fn fill(lights: &[Record], sky: Mat4, cells: &mut [[u8; CELL]; GRID * GRID]) {
             for column in span(at.x) {
                 let low = Vec2::new(column as f32, row as f32) * side;
                 let gap = (at - at.clamp(low, low + side)).length();
-                if gap < light.reach {
+                // The furthest the cell gets to the side it shines to.
+                let out = Vec3::from(light.out).xz();
+                let ahead = ((low - at) * out)
+                    .max((low + side - at) * out)
+                    .element_sum();
+                if gap < light.reach && ahead >= -BEHIND * light.reach {
                     let power = Vec3::from(light.light).max_element() / (gap * gap + 1.);
                     lists[row * GRID + column].push((power, i as u8));
                 }
@@ -183,27 +191,31 @@ fn a_view_draws_its_nearest_burning_lamps_within_the_budget() {
     let parts = crate::kit::parts::parts();
     let light = &parts.lights(parts.id("lamp post"))[0];
     // Far more posts than the budget, over more ground than the view.
-    let street: Vec<_> = (0..900)
+    let street: Vec<_> = (0..8100)
         .map(|i| Lit {
-            at: Vec3::new((i % 30 * 6) as f32 + 5000., 3., (i / 30 * 6) as f32),
+            at: Vec3::new((i % 90 * 4) as f32 + 5000., 3., (i / 90 * 4) as f32),
             out: Vec3::ZERO,
             lead: (i % 7) as f32 / 7.,
             light,
         })
         .collect();
     let camera = super::Camera {
-        target: [5080., 80.],
+        target: [5180., 180.],
         span: 72.,
         ..Default::default()
     };
-    let origin = [5080., 80.];
+    let origin = [5180., 180.];
     let sky = camera.sky([0., 10.], origin, super::SKY_SIDE);
     assert!(burning(street.iter(), at(720), sky, origin).is_empty());
     // They light one by one.
     let [some, all] = [1045, 0].map(|m| burning(street.iter(), at(m), sky, origin).len());
     assert!(0 < some && some < all, "{some} of {all}");
     let found = burning(street.iter(), at(0), sky, origin);
-    assert!(found.len() > MOST && found.len() < street.len());
+    assert!(
+        (MOST + 1..street.len()).contains(&found.len()),
+        "{}",
+        found.len()
+    );
     let far = |(lit, _): &(&Lit, f32)| (lit.at.xz() - Vec2::from(origin)).length();
     assert!(far(&found[0]) < far(&found[MOST]));
     // Each light is listed where it shines, unless stronger ones fill the cell.

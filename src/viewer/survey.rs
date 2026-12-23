@@ -641,6 +641,7 @@ impl Survey {
     ) -> DrawStats {
         DrawStats {
             last_static: previous.last_static,
+            lamps: previous.lamps,
             ..renderer.resident_stats(self.live.cache.scene(), target)
         }
     }

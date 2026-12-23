@@ -310,14 +310,19 @@ impl Frame {
     }
 
     pub fn prepare(&mut self, snapshot: crate::environment::Snapshot) {
-        self.light = snapshot.light;
-        self.exposure = snapshot.exposure;
-        self.air = snapshot.air;
-        self.lamps = snapshot.lamps;
+        self.stand_in(snapshot);
         self.walkers.clear();
         self.counts.fill(0);
         self.carts.clear();
         self.cart_counts.fill(0);
+    }
+
+    /// Take on a moment's light and air, and keep who stands in it.
+    pub(crate) fn stand_in(&mut self, snapshot: crate::environment::Snapshot) {
+        self.light = snapshot.light;
+        self.exposure = snapshot.exposure;
+        self.air = snapshot.air;
+        self.lamps = snapshot.lamps;
     }
 
     pub fn push(&mut self, pose: Walker, load: Load) {
@@ -1767,7 +1772,7 @@ impl Renderer {
         Ok(png)
     }
 
-    fn readback(&self, output: &gpu::Texture) -> Result<Vec<u8>, String> {
+    pub(crate) fn readback(&self, output: &gpu::Texture) -> Result<Vec<u8>, String> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let width_bytes = output.width() * 4;
         let stride = width_bytes.next_multiple_of(gpu::COPY_BYTES_PER_ROW_ALIGNMENT);

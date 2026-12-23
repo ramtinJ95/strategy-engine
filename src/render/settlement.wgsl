@@ -52,7 +52,7 @@ struct Lamps {
     mapped: u32,
     pad: vec2u,
     lights: array<Lamp, 255>,
-    cells: array<vec4u, 1600>,
+    cells: array<vec4u, LAMP_GRID * LAMP_GRID>,
 }
 @group(0) @binding(9) var<storage, read> lamps: Lamps;
 
@@ -785,18 +785,22 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     let size = vec2f(textureDimensions(sky_map));
     let range = -1. / rows[2].y;
     let top = rows[2].w * range;
-    let steps = clamp(ceil(run / 0.45), 3., 20.);
+    let steps = clamp(ceil(run / 0.55), 3., 16.);
     let pace = run / steps;
+    // The map is orthographic, so equal steps on the ground are equal there.
+    // A lamp off the map shines unshadowed.
+    let from_uv = clip(sky.light, p).xy * vec2f(0.5, -0.5) + 0.5;
+    let at_uv = clip(sky.light, at).xy * vec2f(0.5, -0.5) + 0.5;
+    if any(at_uv < vec2f(0.)) || any(at_uv >= vec2f(1.)) {
+        return 1.;
+    }
     var open = false;
     var covered = 0.;
     var hidden = 0.;
     for (var i = 0.; i < steps; i += 1.) {
-        let q = p + way * ((i + 0.5) / steps);
-        let uv = clip(sky.light, q).xy * vec2f(0.5, -0.5) + 0.5;
-        if any(uv < vec2f(0.)) || any(uv >= vec2f(1.)) {
-            return 1.;
-        }
-        let over = top - textureLoad(sky_map, vec2i(uv * size), 0) * range - q.y;
+        let part = (i + 0.5) / steps;
+        let texel = vec2i(mix(from_uv, at_uv, part) * size);
+        let over = top - textureLoad(sky_map, texel, 0) * range - (p.y + way.y * part);
         if over > 0.08 {
             covered += pace;
             hidden = max(hidden, smoothstep(0.08, 0.3, over));
@@ -855,22 +859,28 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
         if glows && d2 < 1. {
             sum.own = max(sum.own, lamp.light / strongest * lamp.own * smoothstep(1., 0.6, d2));
         }
+        // A window shines out of its wall, and neither lights nor shows in
+        // the mist behind it.
+        let to_lamp = way * inverseSqrt(max(d2, 1e-4));
+        var side = 1.;
+        if any(lamp.out != vec3f(0.)) {
+            // render::lamps::BEHIND is where this starts.
+            side = smoothstep(-0.15, 0.55, -dot(to_lamp, lamp.out));
+            if side <= 0. {
+                continue;
+            }
+        }
         // The nearest the view ray above this point passes to the lamp.
         let along = max(0., dot(way, eye));
         let aside = length(way - eye * along);
         let edge = max(0., 1. - aside / (lamp.reach * 0.55));
         let ahead = smoothstep(-0.6, 0.4, dot(way, eye));
-        sum.halo += lamp.light * (mist * ahead * edge * edge / (0.25 + aside));
+        sum.halo += lamp.light * (side * mist * ahead * edge * edge / (0.25 + aside));
         if d2 >= reach2 {
             continue;
         }
-        let to_lamp = way * inverseSqrt(max(d2, 1e-4));
         let facing = dot(normal, to_lamp);
-        var side = 1.;
-        if any(lamp.out != vec3f(0.)) {
-            side = smoothstep(-0.15, 0.55, -dot(to_lamp, lamp.out));
-        }
-        if facing <= 0. || side <= 0. {
+        if facing <= 0. {
             continue;
         }
         let rim = 1. - d2 * d2 / (reach2 * reach2);
