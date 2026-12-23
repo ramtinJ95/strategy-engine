@@ -182,6 +182,8 @@ pub struct DrawStats {
     pub dynamic_upload_bytes: u64,
     /// The list of lamps, which goes up again only when it changes.
     pub lamp_upload_bytes: u64,
+    /// The list of smoking flues, likewise.
+    pub smoke_upload_bytes: u64,
     pub scene_vertex_bytes: u64,
     pub scene_index_bytes: u64,
     pub atlas: AtlasStats,
@@ -1385,26 +1387,25 @@ impl Renderer {
         };
         let puffs = if drawn.on(effects::Effect::Wind) {
             let flues = geometry.pages().flat_map(|p| &p.flues);
-            let shown = flues.filter(|f| cutaway != Some(&*f.site));
-            let (puffs, bytes) = (self.smoke).write(&self.queue, shown, frame.lamps, view, origin);
-            stats.dynamic_upload_bytes += bytes;
+            let puffs;
+            (puffs, stats.smoke_upload_bytes) =
+                (self.smoke).write(&self.queue, flues, cutaway, frame.lamps, view, origin);
             puffs
         } else {
             0
         };
-        let wet = drops > 0
-            || puffs > 0
-            || geometry.pages().any(|p| {
-                #[cfg(test)]
-                if frame.dry {
-                    return false;
-                }
-                #[cfg(test)]
-                if geometry.disable_culling() {
-                    return !p.water_run.is_empty();
-                }
-                visibility::any_in_view(&p.chunks, &p.water_run, view)
-            });
+        let water = geometry.pages().any(|p| {
+            #[cfg(test)]
+            if frame.dry {
+                return false;
+            }
+            #[cfg(test)]
+            if geometry.disable_culling() {
+                return !p.water_run.is_empty();
+            }
+            visibility::any_in_view(&p.chunks, &p.water_run, view)
+        });
+        let wet = water || puffs > 0 || drops > 0;
         let attachments = [Some(gpu::RenderPassColorAttachment {
             view: &target.color,
             depth_slice: None,
@@ -1782,40 +1783,42 @@ impl Renderer {
                 ..Default::default()
             });
             stats.passes += 1;
-            // Water is lit by the same code as every solid surface, then
-            // blended over the bed by how much water each view ray crosses.
-            self.water.bind(&mut pass, &mut stats);
-            pass.set_bind_group(1, &target.bed, &[]);
-            stats.bind_group_sets += 1;
-            for page in geometry.pages() {
-                let buffers::Kind::Indexed {
-                    first_moving,
-                    indices,
-                    ..
-                } = &page.kind
-                else {
-                    continue;
-                };
-                let water = page.water_run.clone();
-                let [_, chunks, _] = visibility::around(&page.chunks, &water);
-                #[cfg(test)]
-                let chunks = if geometry.disable_culling() {
-                    &[][..]
-                } else {
-                    chunks
-                };
-                let mut bound = false;
-                visibility::runs(chunks, water, view, 1, |range| {
-                    if !bound {
-                        pass.set_vertex_buffer(0, page.vertices.slice(..));
-                        pass.set_index_buffer(indices.slice(..), gpu::IndexFormat::Uint32);
-                        bound = true;
-                    }
-                    submitted.camera += range.len() as u32 / 3;
-                    stats.record(range.len(), 1);
-                    let first = *first_moving;
-                    pass.draw_indexed(range, 0, first..first + 1);
-                });
+            if water {
+                // Water is lit by the same code as every solid surface, then
+                // blended over the bed by how much water each view ray crosses.
+                self.water.bind(&mut pass, &mut stats);
+                pass.set_bind_group(1, &target.bed, &[]);
+                stats.bind_group_sets += 1;
+                for page in geometry.pages() {
+                    let buffers::Kind::Indexed {
+                        first_moving,
+                        indices,
+                        ..
+                    } = &page.kind
+                    else {
+                        continue;
+                    };
+                    let water = page.water_run.clone();
+                    let [_, chunks, _] = visibility::around(&page.chunks, &water);
+                    #[cfg(test)]
+                    let chunks = if geometry.disable_culling() {
+                        &[][..]
+                    } else {
+                        chunks
+                    };
+                    let mut bound = false;
+                    visibility::runs(chunks, water, view, 1, |range| {
+                        if !bound {
+                            pass.set_vertex_buffer(0, page.vertices.slice(..));
+                            pass.set_index_buffer(indices.slice(..), gpu::IndexFormat::Uint32);
+                            bound = true;
+                        }
+                        submitted.camera += range.len() as u32 / 3;
+                        stats.record(range.len(), 1);
+                        let first = *first_moving;
+                        pass.draw_indexed(range, 0, first..first + 1);
+                    });
+                }
             }
             if puffs > 0 {
                 self.smoke.bind(&mut pass, &mut stats);
@@ -1854,6 +1857,7 @@ impl Renderer {
         let target = self.target(camera.size);
         // A capture reports what it takes to draw it, whatever came before.
         self.lamplight.forget();
+        self.smoke.forget();
         let stats = self.draw(geometry, camera, &target, cutaway.as_deref(), frame);
         Ok(Capture {
             camera,

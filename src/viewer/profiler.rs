@@ -186,7 +186,7 @@ impl Profiler {
             150. + extra,
             format!(
                 "Dynamic {} B  ·  mesh {:.2} MiB",
-                d.dynamic_upload_bytes + d.lamp_upload_bytes,
+                d.dynamic_upload_bytes + d.lamp_upload_bytes + d.smoke_upload_bytes,
                 mib(d.scene_vertex_bytes + d.scene_index_bytes)
             ),
             Color32::WHITE,
@@ -272,6 +272,7 @@ mod tests {
             },
             dynamic_upload_bytes: 144,
             lamp_upload_bytes: 72,
+            smoke_upload_bytes: 32,
             scene_vertex_bytes: 12000,
             scene_index_bytes: 3000,
             atlas: crate::AtlasStats {

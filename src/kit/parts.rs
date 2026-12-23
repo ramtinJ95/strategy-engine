@@ -424,6 +424,19 @@ impl Parts {
             .flat_map(Prim::corners)
             .fold(Vec3::ZERO, |m, c| m.max(c.offset.abs()))
     }
+
+    /// How far below its edge or hinge a part hangs at most, `half` its half
+    /// height. No wind moves any of it farther than that.
+    pub(crate) fn drop(&self, id: PartId, half: f32) -> f32 {
+        let hanging = self.prims(id).iter().zip(self.hangs(id));
+        hanging
+            .filter_map(|(prim, hang)| {
+                let (Hang::Cloth(top) | Hang::Stiff(top)) = (*hang)?;
+                let below = |c: Corner| half * (top[0] - c.anchor.y) + top[1] - c.offset.y;
+                Some(prim.corners().map(below).fold(0., f32::max))
+            })
+            .fold(0., f32::max)
+    }
 }
 
 impl Prim {

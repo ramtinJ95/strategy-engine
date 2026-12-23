@@ -410,7 +410,9 @@ change the release again, undo and reset. Each frame reports
 renderer has uploaded. It rises with the 1900 L/s release and falls back
 after undo. Water moves on the display clock whenever that value is above
 zero, paused or not; the `advance` and `capture` after the reset show the
-surface moving while the land stands still. It then previews and commits
+surface moving while the land stands still. Once a delivery is loaded, every
+`capture`, here or from an agent, shows the water, wind, smoke and rain of its
+tick instead, so one tick is one picture. It then previews and commits
 `{"op":"stage_valley","age":4}` and undoes it. Last, it lays the soil-soak
 heatmap on the ground and previews age 4 again: the frame's `heatmap`
 (`field`, `unit`, `min`, `max`, and `value` at the camera target `at`)
@@ -1242,7 +1244,9 @@ wind, reaches a point, and what stands over it. There is no sound yet.
 One wind moves everything that moves in it: tree crowns, the grass, swells on
 the river, hanging signs and awnings, clothes, chimney smoke and the slant of the
 rain, so a gust crosses them all in turn. Ground in the lee of a wall stays dry
-under slanted rain. A chimney smokes while its hearth burns, 5:00 to 23:30. To
+under slanted rain. A chimney smokes while its hearth burns, 5:00 to 23:30, also
+over a roof lifted off for the camera. Like the river, all this goes on moving in
+the window while the valley is paused; a `capture` shows it as of its tick. To
 compare a calm with a strong wind from the west:
 
 ```json

@@ -115,9 +115,6 @@ fn changing_only_the_page_index_list_changes_no_samples() {
     let g = r.upload(&load("forest"), None).unwrap();
     let target = r.target([960, 600]);
     let coarse = r.trees.each_ref().map(|t| t.coarse);
-    // Smoke uploads its flues once, with the first picture.
-    let mut still = Frame::default();
-    still.effects.set(effects::Effect::Wind, false);
     for span in [
         174., 195., 210., 225., 240., 254.9, 255., 255.1, 275., 313.8, 313.9, 320.,
     ] {
@@ -126,7 +123,7 @@ fn changing_only_the_page_index_list_changes_no_samples() {
             for (tree, n) in r.trees.iter_mut().zip(counts) {
                 tree.coarse = n;
             }
-            let stats = r.draw(&g, cam, &target, None, &still);
+            let stats = r.draw(&g, cam, &target, None, &Frame::default());
             (
                 stats,
                 r.readback(&target.output).unwrap(),

@@ -459,11 +459,9 @@ fn live_wind_moves_the_picture_and_a_calm_leaves_only_the_smoke_of_lit_hearths()
     let mut act = |line: &str| {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
-        f.view.png_base64.is_some().then(|| {
-            let v = &driver.viewer;
-            let output = &v.surface.as_ref().unwrap().0.output;
-            v.renderer.readback(output).unwrap()
-        })
+        let v = &driver.viewer;
+        let output = &v.surface.as_ref().unwrap().0.output;
+        v.renderer.readback(output).unwrap()
     };
     for line in [
         r#"{"op":"key","key":"P"}"#,
@@ -474,7 +472,8 @@ fn live_wind_moves_the_picture_and_a_calm_leaves_only_the_smoke_of_lit_hearths()
     ] {
         act(line);
     }
-    // The share of the picture that differs between two moments.
+    // The share of the paused picture that differs between two moments. A
+    // capture at either is the tick's own picture.
     let mut moved = |wind: u32, minute: u32| {
         act(&format!(
             r#"{{"op":"control","control":"hold","quantity":"wind","value":{wind}}}"#
@@ -483,10 +482,11 @@ fn live_wind_moves_the_picture_and_a_calm_leaves_only_the_smoke_of_lit_hearths()
             r#"{{"op":"control","control":"set_time","minute":{minute}}}"#
         ));
         act(r#"{"op":"settle"}"#);
-        let [a, b] = [0, 1].map(|_| {
-            act(r#"{"op":"advance","frames":6}"#);
-            act(r#"{"op":"capture"}"#).unwrap()
+        let [(a, held), (b, still)] = [0, 1].map(|_| {
+            let shown = act(r#"{"op":"advance","frames":6}"#);
+            (shown, act(r#"{"op":"capture"}"#))
         });
+        assert!(held == still, "two captures of one tick differ");
         let pairs = a.chunks(4).zip(b.chunks(4));
         let changed = pairs.filter(|(a, b)| a[1].abs_diff(b[1]) > 2).count();
         changed as f32 / (a.len() / 4) as f32

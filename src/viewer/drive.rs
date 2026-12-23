@@ -731,7 +731,15 @@ impl Driver {
                     }
                 }
             }
-            Action::Capture {} => png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?),
+            Action::Capture {} => {
+                if self.viewer.off_tick() {
+                    self.viewer.at_tick = true;
+                    let painted = self.paint(vec![]);
+                    self.viewer.at_tick = false;
+                    painted?;
+                }
+                png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?);
+            }
             Action::StageValley {
                 seed,
                 peak,

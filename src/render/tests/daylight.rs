@@ -551,10 +551,12 @@ fn daylight_edge_receivers_keep_the_unfitted_shadows() {
 fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usize {
     let c = super::buildings::stops([960, 600])[1];
     let target = r.target(c.size);
-    let frame = Frame {
+    let mut frame = Frame {
         light: crate::Environment::new(minute).unwrap().light(),
         ..Default::default()
     };
+    // The probe writes measurements as colours: no smoke may blend over them.
+    frame.effects.set(effects::Effect::Wind, false);
     // Keep the actual eye projection, shadow comparison and MSAA resolve.
     // Red reports visibility and green reports receiver coverage.
     let shader = include_str!("../settlement.wgsl");

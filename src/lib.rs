@@ -857,6 +857,12 @@ impl Trial {
         }
     }
 
+    /// What the surface clock reads in any capture of this tick, so one tick
+    /// is one picture however it was reached and shown.
+    fn seconds(&self) -> f64 {
+        self.clock().0 as f64 / f64::from(TICK_HZ)
+    }
+
     fn advance(
         &mut self,
         ticks: u32,
@@ -1665,6 +1671,8 @@ impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
         // Resolve light once, before traffic decides which casters to submit.
         frame.prepare(self.world.environment.sample());
+        let seconds = self.trial.as_ref().map_or(0., Trial::seconds);
+        frame.seconds = (seconds % render::MOTION_PERIOD) as f32;
         match &self.trial {
             Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), render::Load::EMPTY),
             Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),

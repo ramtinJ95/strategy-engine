@@ -951,6 +951,15 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
     let size = [480, 320];
     let target = renderer.target(size);
     let poses = Frame::default();
+    // Crowns, cloth and boards lean out of the bounds they rest in.
+    let gale = Frame {
+        wind: crate::environment::Wind {
+            velocity: glam::Vec2::new(-9., 8.),
+            gusts: 1.,
+        },
+        seconds: 3.,
+        ..Frame::default()
+    };
     for (landscape, side, wet) in [
         (Landscape::Town, 96, false),
         (Landscape::Highlands, 96, false),
@@ -1007,17 +1016,28 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
             }
             .resolve()
             .unwrap();
-            let stats = renderer.draw(&geometry, camera, &target, cutaway, &poses);
-            let clipped = renderer.readback(&target.output).unwrap();
-            geometry.disable_culling = true;
-            let reference = renderer.draw(&geometry, camera, &target, cutaway, &poses);
-            assert!(
-                clipped == renderer.readback(&target.output).unwrap(),
-                "{camera:?}"
-            );
-            geometry.disable_culling = false;
+            let [_, (stats, reference)] = [&gale, &poses].map(|frame| {
+                let stats = renderer.draw(&geometry, camera, &target, cutaway, frame);
+                let clipped = renderer.readback(&target.output).unwrap();
+                geometry.disable_culling = true;
+                let reference = renderer.draw(&geometry, camera, &target, cutaway, frame);
+                assert!(
+                    clipped == renderer.readback(&target.output).unwrap(),
+                    "{camera:?}"
+                );
+                geometry.disable_culling = false;
+                (stats, reference)
+            });
             let last = stats.last_static;
-            assert_eq!(u64::from(last.camera + last.shadow), stats.triangles);
+            // All that is drawn stands still but the smoke, two triangles a puff.
+            let view = camera.view(world.height_bounds());
+            let smoking = (geometry.pages().flat_map(|p| &p.flues))
+                .filter(|f| f.level(poses.lamps, view) > 0.)
+                .count();
+            assert_eq!(
+                u64::from(last.camera + last.shadow) + 2 * u64::from(smoke::PUFFS) * smoking as u64,
+                stats.triangles
+            );
             assert!(stats.triangles <= reference.triangles);
             assert_eq!(stats.scene_vertex_bytes, reference.scene_vertex_bytes);
             let trees: u64 = world

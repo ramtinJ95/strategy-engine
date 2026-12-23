@@ -8,7 +8,44 @@ struct Flue {
     width: f32,
     pad: vec2f,
 }
-@group(0) @binding(12) var<storage, read> flues: array<Flue>;
+// Mirrors Room in render/smoke.rs: half its width, height and depth.
+struct Room {
+    middle: vec3f,
+    width: f32,
+    along: vec2f,
+    height: f32,
+    depth: f32,
+}
+struct Smoking {
+    // The one looked into, with its roof off.
+    room: Room,
+    flues: array<Flue>,
+}
+@group(0) @binding(12) var<storage, read> smoking: Smoking;
+
+// How much of the smoke at p to draw: none where the eye looks through it
+// into the open room, all where it misses the room.
+fn clear_of_room(p: vec3f) -> f32 {
+    let room = smoking.room;
+    if room.width == 0. {
+        return 1.;
+    }
+    let half = vec3f(room.width, room.height, room.depth);
+    let across = vec2f(-room.along.y, room.along.x);
+    let q = p - room.middle;
+    let rows = transpose(scene.view.columns);
+    let sight = normalize(rows[2].xyz);
+    let start = vec3f(dot(q.xz, room.along), q.y, dot(q.xz, across));
+    var way = vec3f(dot(sight.xz, room.along), sight.y, dot(sight.xz, across));
+    way = select(way, vec3f(1e-6), abs(way) < vec3f(1e-6));
+    let a = (-half - start) / way;
+    let b = (half - start) / way;
+    let first = min(a, b);
+    let last = max(a, b);
+    // Metres of the room along the line of sight.
+    let through = min(last.x, min(last.y, last.z)) - max(first.x, max(first.y, first.z));
+    return 1. - smoothstep(0., 1., through);
+}
 
 struct Puff {
     @builtin(position) clip: vec4f,
@@ -16,6 +53,7 @@ struct Puff {
     @location(0) at: vec2f,
     // How much of it is left, then what sets it apart from the others.
     @location(1) @interpolate(flat) own: vec2f,
+    @location(2) p: vec3f,
 }
 
 @vertex fn puff(@builtin(vertex_index) corner: u32,
@@ -23,7 +61,7 @@ struct Puff {
     // Seconds a puff lasts. Divides render::MOTION_PERIOD.
     const LIFE = 8.;
     const PUFFS = 20u;
-    let flue = flues[index / PUFFS];
+    let flue = smoking.flues[index / PUFFS];
     const PERIOD = 1024. / LIFE * f32(PUFFS);
     // Puffs that have left it so far; the oldest is drawn first.
     let sent = (scene.seconds / LIFE + flue.lead * 7.) * f32(PUFFS);
@@ -52,7 +90,7 @@ struct Puff {
                    vec2f(-1., -1.), vec2f(1., 1.), vec2f(-1., 1.))[corner];
     p += (normalize(rows[0].xyz) * at.x + normalize(rows[1].xyz) * at.y) * size;
     let left = smoothstep(0., 0.05, turn) * pow(1. - turn, 1.4) / (1. + thin * age);
-    return Puff(clip(scene.view, p), at, vec2f(flue.level * left, own.x * 40. + own.y));
+    return Puff(clip(scene.view, p), at, vec2f(flue.level * left, own.x * 40. + own.y), p);
 }
 
 @fragment fn shade_smoke(s: Puff) -> @location(0) vec4f {
@@ -67,5 +105,5 @@ struct Puff {
     let key = lighting();
     let sun = 0.4 + 0.6 * dot(n, key.direction);
     let lit = vec3f(0.62, 0.61, 0.6) * (key.ambient * (0.85 + 0.3 * n.y) + key.direct * max(sun, 0.) * 0.55);
-    return vec4f(tone_map(lit * scene.exposure), 0.54 * thick * s.own.x);
+    return vec4f(tone_map(lit * scene.exposure), 0.54 * thick * s.own.x * clear_of_room(s.p));
 }

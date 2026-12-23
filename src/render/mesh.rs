@@ -226,6 +226,24 @@ fn placement_at(
         .filter(|p| p.pieces.contains(&piece))
 }
 
+/// Where a part is placed: its middle, its axes and its half size.
+type PartFrame = (Vec3, [Vec3; 3], Vec3);
+
+fn turned(units: [Vec3; 3], v: Vec3) -> Vec3 {
+    units[0] * v.x + units[1] * v.y + units[2] * v.z
+}
+
+/// A spot of a part in the world, and what sets it apart from the like of it
+/// on other parts, in 0..1.
+fn socket((center, units, half): PartFrame, c: crate::kit::parts::Corner) -> (Vec3, f32) {
+    let at = center + turned(units, c.anchor * half + c.offset);
+    // Any even spread over the lamps of a street will do.
+    (
+        at,
+        (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.),
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Blocks {
     pub poses: Vec<Block>,
@@ -768,13 +786,8 @@ impl<'a> Mesh<'a> {
                 .as_dvec3();
             let center = p.center.as_dvec3();
             let bounds = [center - extent, center + extent];
-            self.shine(
-                "",
-                p.part,
-                (p.center, p.units, p.half),
-                &[],
-                &Default::default(),
-            );
+            let frame = (p.center, p.units, p.half);
+            self.shine(p.part, frame, &Default::default());
             self.push_placed(p.part, pose, [0; 4], Motion::default(), bounds);
         }
         self.group_placements();
@@ -1211,51 +1224,50 @@ impl<'a> Mesh<'a> {
             std::sync::Arc::default()
         };
         let frame = (placement.center, placement.units, half);
-        let beside = &site.model.placements;
-        self.shine(id, placement.part, frame, beside, &walls);
+        self.shine(placement.part, frame, &walls);
+        self.fume((id, site), placement.part, frame);
         self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
     }
 
-    /// Light the scene with whatever lights a part placed here carries, and
-    /// let its flues smoke.
+    /// Light the scene with whatever lights a part placed here carries.
     fn shine(
         &mut self,
-        site: &str,
         part: crate::kit::parts::PartId,
-        frame: (Vec3, [Vec3; 3], Vec3),
-        beside: &[crate::geometry::Placement],
+        frame: PartFrame,
         walls: &std::sync::Arc<[RoomWall]>,
     ) {
+        for light in crate::kit::parts::parts().lights(part) {
+            let (at, lead) = socket(frame, light.corner());
+            self.blocks.lights.push(Lit {
+                at,
+                out: light.out.map_or(Vec3::ZERO, |o| turned(frame.1, o.into())),
+                lead,
+                walls: walls.clone(),
+                light,
+            });
+        }
+    }
+
+    /// Let the flues of a part placed on a site smoke.
+    fn fume(
+        &mut self,
+        (id, site): (&str, &crate::PlacedSite),
+        part: crate::kit::parts::PartId,
+        frame: PartFrame,
+    ) {
         let parts = crate::kit::parts::parts();
-        let turn = |units: [Vec3; 3], v: Vec3| units[0] * v.x + units[1] * v.y + units[2] * v.z;
-        let place = |(center, units, half), c: crate::kit::parts::Corner| {
-            let at: Vec3 = center + turn(units, c.anchor * half + c.offset);
-            // Any even spread over the lamps of a street will do.
-            let lead = (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.);
-            (at, lead)
-        };
-        for (smoke, fire) in parts.smokes(part, beside) {
-            let (at, lead) = place(frame, smoke.corner());
+        for (smoke, fire) in parts.smokes(part, &site.model.placements) {
+            let (at, lead) = socket(frame, smoke.corner());
             // It starts and stops with the light of its fire.
             let fire = fire.map_or(frame, |f| (f.center, f.units, f.half));
-            let (_, lit) = place(fire, parts.lights(smoke.fire)[0].corner());
-            let site = site.into();
+            let (_, lit) = socket(fire, parts.lights(smoke.fire)[0].corner());
             self.blocks.flues.push(super::smoke::Flue {
-                site,
+                site: id.into(),
+                room: super::smoke::Room::of(site),
                 at,
                 lit,
                 lead,
                 smoke,
-            });
-        }
-        for light in parts.lights(part) {
-            let (at, lead) = place(frame, light.corner());
-            self.blocks.lights.push(Lit {
-                at,
-                out: light.out.map_or(Vec3::ZERO, |o| turn(frame.1, o.into())),
-                lead,
-                walls: walls.clone(),
-                light,
             });
         }
     }
@@ -1274,10 +1286,12 @@ impl<'a> Mesh<'a> {
             axle,
             wall,
         };
-        let reach = crate::kit::parts::parts().reach(part);
-        let bounds = placed
-            .sweep(reach)
+        let parts = crate::kit::parts::parts();
+        let [lo, hi] = placed
+            .sweep(parts.reach(part))
             .map_or([lo, hi], |[a, b]| [lo.min(a), hi.max(b)]);
+        let swing = f64::from(parts.drop(part, Vec3::from(block.axes[1]).length()));
+        let bounds = [lo - swing, hi + swing];
         self.blocks.placed.push((part, placed));
         self.blocks.placed_bounds.push(bounds);
     }
