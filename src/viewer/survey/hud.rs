@@ -563,9 +563,13 @@ impl Survey {
     }
 }
 
-/// The live view's frame with only a menu in it, while the scene that owns
-/// the controls is parked.
-pub(in crate::viewer) fn waiting<T>(ui: &mut Ui, menu: impl FnOnce(&mut Ui) -> T) -> Option<T> {
+/// The live view's frame with only a menu in it, where the drawer that
+/// asked was, while the scene that owns the controls is held.
+pub(in crate::viewer) fn waiting<T>(
+    ui: &mut Ui,
+    drawer: Drawer,
+    menu: impl FnOnce(&mut Ui) -> T,
+) -> Option<T> {
     hud::style(ui);
     strip(egui::Panel::top("status"), ui, 66., |_| {});
     strip(egui::Panel::bottom("build dock"), ui, 72., |_| {});
@@ -573,13 +577,17 @@ pub(in crate::viewer) fn waiting<T>(ui: &mut Ui, menu: impl FnOnce(&mut Ui) -> T
     let mut out = None;
     popup(
         ui,
-        Drawer::Scenes,
+        drawer,
         rect.right_bottom(),
         egui::Align2::RIGHT_BOTTOM,
         288.,
         rect.height(),
         |ui| {
-            ui.heading("Scenes");
+            ui.heading(if drawer == Drawer::Scenes {
+                "Scenes"
+            } else {
+                "Scenario"
+            });
             out = Some(menu(ui));
         },
     );

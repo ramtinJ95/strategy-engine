@@ -1,6 +1,7 @@
 //! Named saves of the live valley. A load builds the saved valley off the
-//! frame thread, from its own copy of the land; a frame then shows it in
-//! place of the running one, between two ticks, or says why it cannot.
+//! frame thread, from its own copy of the land. The running one is held from
+//! then on (see `Viewer::gate`): a frame shows the saved one in its place,
+//! or says why it cannot, or the player cancels, and it goes on.
 use super::{MUTED, Survey, Ui, controls::Control, hud::Ask};
 use crate::{
     regions::{SlotReport, view::Live},
@@ -27,14 +28,9 @@ type Built = Result<(Live, SlotReport), String>;
 pub(super) struct Saves {
     /// The slot the panel's buttons act on.
     chosen: usize,
-    loading: Option<mpsc::Receiver<Built>>,
+    /// The slot asked for and the thread that builds it.
+    loading: Option<(String, mpsc::Receiver<Built>)>,
     outcome: Option<Outcome>,
-}
-
-impl Saves {
-    pub fn loading(&self) -> bool {
-        self.loading.is_some()
-    }
 }
 
 /// A slot as the panel names it: `slot2` is Slot 2, any other its own name.
@@ -48,6 +44,11 @@ fn label(slot: &str) -> String {
 impl Survey {
     pub fn slot_outcome(&self) -> Option<&Outcome> {
         self.saves.outcome.as_ref()
+    }
+
+    /// The save being loaded, as the panel names it.
+    pub fn loading(&self) -> Option<String> {
+        Some(label(&self.saves.loading.as_ref()?.0))
     }
 
     /// Why this scene cannot be saved or replaced now.
@@ -75,6 +76,11 @@ impl Survey {
 
     pub(super) fn load(&mut self, slot: &str) -> Result<(), String> {
         self.slots_open()?;
+        // The held session has nothing in flight, so replacing it never
+        // waits for a route check and none lands in the wrong one.
+        if self.live.preparing() {
+            return Err("checking routes".into());
+        }
         let build = self.live.cache.load_slot::<Live>(slot, true)?;
         let (tx, built) = mpsc::channel();
         std::thread::Builder::new()
@@ -83,9 +89,14 @@ impl Survey {
                 let _ = tx.send(build());
             })
             .map_err(|e| format!("Cannot start loading: {e}"))?;
-        self.saves.loading = Some(built);
-        self.note(format!("Loading {}…", label(slot)));
+        self.saves.loading = Some((slot.to_owned(), built));
         Ok(())
+    }
+
+    /// Forget the save being loaded, if there is one: nobody listens when
+    /// its thread is done.
+    pub fn cancel_load(&mut self) -> bool {
+        self.saves.loading.take().is_some()
     }
 
     fn note(&mut self, note: String) {
@@ -94,18 +105,15 @@ impl Survey {
     }
 
     /// Take a finished load on the frame thread, which owns the renderer.
-    /// Frames never wait; only the driver's settle barrier does.
-    pub fn poll_load(&mut self, renderer: &Renderer, wait: Duration) {
-        let Some(built) = &self.saves.loading else {
-            return;
+    /// Frames never wait; only the driver's settle barrier does. Whether the
+    /// load has ended, in the saved valley or in an error over this one.
+    pub fn poll_load(&mut self, renderer: &Renderer, wait: Duration) -> bool {
+        let Some((_, built)) = &self.saves.loading else {
+            return false;
         };
-        // Dropping the running session would wait for its route check.
-        if self.live.preparing() {
-            return;
-        }
         let built = match built.recv_timeout(wait) {
             Ok(built) => built,
-            Err(mpsc::RecvTimeoutError::Timeout) => return,
+            Err(mpsc::RecvTimeoutError::Timeout) => return false,
             Err(mpsc::RecvTimeoutError::Disconnected) => Err("Loading stopped".into()),
         };
         self.saves.loading = None;
@@ -137,6 +145,7 @@ impl Survey {
                 self.live.error = Some(error);
             }
         }
+        true
     }
 
     pub(super) fn save_controls(&mut self, ui: &mut Ui) {

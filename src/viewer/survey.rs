@@ -97,14 +97,7 @@ impl Stage for Survey {
     }
     // A valley edit holds the session, as it does the resident editor.
     fn busy(&self) -> bool {
-        self.saves.loading() || self.valley.as_ref().is_some_and(land::Valley::busy)
-    }
-    fn busy_with(&self) -> &'static str {
-        if self.saves.loading() {
-            "A save is loading. Try again in a moment"
-        } else {
-            "finish the current edit first"
-        }
+        self.valley.as_ref().is_some_and(land::Valley::busy)
     }
     fn site(&self, id: &str) -> Option<&crate::Site> {
         self.live.cache.loaded_site(id)
@@ -495,7 +488,7 @@ impl Survey {
     pub fn ready(&self) -> bool {
         !self.moving
             && self.status.as_ref().is_some_and(|s| s.ready)
-            && !self.saves.loading()
+            && self.loading().is_none()
             && !self.valley.as_ref().is_some_and(land::Valley::solving)
     }
 
@@ -567,8 +560,9 @@ impl Survey {
     ) -> Result<Option<Camera>, String> {
         // Never repeat input or uploads during a layout rerun. If the final
         // viewport changed, schedule a fresh frame before taking a screenshot.
+        // A load accepted earlier in this frame already ends its input.
         let size = [w.max(h.div_ceil(18)), h];
-        if response.ctx.current_pass_index() != 0 {
+        if response.ctx.current_pass_index() != 0 || self.loading().is_some() {
             if size != self.navigation.camera().size {
                 self.moving = true;
                 response.ctx.request_repaint();
@@ -577,7 +571,6 @@ impl Survey {
             return Ok(None);
         }
         self.poll_valley(renderer, std::time::Duration::ZERO);
-        self.poll_load(renderer, std::time::Duration::ZERO);
         self.site_input(response);
         self.navigation.resize(size);
         if std::mem::take(&mut self.unframed) {

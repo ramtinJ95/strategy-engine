@@ -582,13 +582,11 @@ impl Driver {
         Ok(driver)
     }
 
-    /// Wait for a comparison being built, if there is one.
-    fn finish_opening(&mut self) -> Result<(), String> {
-        self.viewer.poll_scene(std::time::Duration::from_secs(60))?;
-        if self.viewer.opening_scene() {
-            return Err("the scene was not built within 60 seconds".into());
-        }
-        Ok(())
+    /// Wait for a comparison being built or a save being loaded, if any.
+    fn finish_waiting(&mut self) -> Result<(), String> {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+        self.viewer.poll(WAIT)?;
+        (self.viewer.gate()).map_err(|_| format!("still not ready after {} s", WAIT.as_secs()))
     }
 
     #[cfg(test)]
@@ -645,7 +643,7 @@ impl Driver {
             }
             Action::Scene { scene } => {
                 self.viewer.select_scene(scene)?;
-                self.finish_opening()?;
+                self.finish_waiting()?;
                 self.paint(vec![])?;
             }
             Action::Control(control) => {
@@ -675,12 +673,11 @@ impl Driver {
                 });
             }
             Action::Settle {} => {
-                self.finish_opening()?;
+                self.finish_waiting()?;
                 // New streamed land bakes off the frame thread; take it first.
                 if let Mode::Survey(s) = &mut self.viewer.mode {
                     let wait = std::time::Duration::from_secs(120);
                     s.poll_valley(&self.viewer.renderer, wait);
-                    s.poll_load(&self.viewer.renderer, wait);
                 }
                 let deadline = std::time::Instant::now() + SETTLE;
                 loop {
@@ -741,9 +738,7 @@ impl Driver {
                     release_lps,
                     paint,
                 };
-                if self.viewer.opening_scene() {
-                    return Err("wait for the scene to open, or cancel it".into());
-                }
+                self.viewer.gate()?;
                 match &mut self.viewer.mode {
                     Mode::Edit(w) => w.stage_valley(draft)?,
                     Mode::Survey(s) => s.stage_valley(draft)?,

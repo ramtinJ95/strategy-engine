@@ -1177,9 +1177,9 @@ impl Viewer {
             ui.ctx().set_zoom_factor(zoom);
         }
         self.recording.lap(|p| &mut p.ui_ns);
-        // The scene being left is parked already: it gets no frame, no input
-        // and no control until the switch succeeds or is cancelled.
-        if let Some(rect) = self.show_opening(ui)? {
+        // The scene being left gets no frame, no input and no control until
+        // the switch or load succeeds, fails or is cancelled.
+        if let Some(rect) = self.show_waiting(ui)? {
             return Ok(rect);
         }
         let shown = !matches!(&self.mode, Mode::Survey(s) if s.interface_hidden());
@@ -1338,7 +1338,7 @@ impl Viewer {
         }
         // Until a scene has drawn, the picture of the one just left stays up.
         let blank = matches!(&self.mode, Mode::Survey(s) if s.displayed.is_none());
-        self.paint_picture(ui, rect, blank.then(|| self.scene()));
+        self.paint_picture(ui, rect, blank.then(|| scenes::opening_text(self.scene())));
         self.recording.lap(|p| &mut p.prepare_ns);
         let render = render_start.map(|t| t.elapsed());
         match &mut self.mode {
