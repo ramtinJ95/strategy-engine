@@ -161,9 +161,13 @@ impl Survey {
         })
     }
 
-    /// What a building does by its role, and why it does not.
-    pub(super) fn work_card(&mut self, ui: &mut Ui, id: &str) -> Option<Control> {
-        let role = self.live.role(id)?.entry();
+    /// What a building does by its role, and why it does not. Returns whether
+    /// it could have a part in the work under way and has none.
+    pub(super) fn work_card(&self, ui: &mut Ui, id: &str) -> bool {
+        let Some(role) = self.live.role(id) else {
+            return false;
+        };
+        let role = role.entry();
         if let Some(makes) = &role.makes {
             let list = |amounts: &[crate::traffic::Amount]| {
                 let each = amounts.iter().map(|a| format!("{} {}", a.units, a.good));
@@ -193,15 +197,15 @@ impl Survey {
             ui.colored_label(GOLD, why);
         }
         let idle = role.makes.is_none() && role.keeps.is_empty() && role.uses.is_empty();
-        let t = self.live.cache.delivery()?;
+        let Some(t) = self.live.cache.delivery() else {
+            return false;
+        };
         let reaches = self.live.roads.reaches.get(id).is_some_and(|&n| n > 0);
         if idle || !reaches || t.references_site(id) {
-            return None;
+            return false;
         }
         ui.colored_label(GOLD, "Not part of the work under way");
-        let (open, yes) = ("Start again…", "Start work again");
-        let sure = (self.hud).ask(ui, super::hud::Ask::Start, open, super::AGAIN, yes);
-        sure.then_some(Control::StartWork {})
+        true
     }
 
     /// What a building uses up, with the controls to change it.

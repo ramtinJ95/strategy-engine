@@ -567,7 +567,12 @@ impl Survey {
             }
         }
         if !self.refitting && staged.is_none() && !linking {
-            control = self.work_card(ui, id).or(control.take());
+            let (open, yes) = ("Start again…", "Start work again");
+            if self.work_card(ui, id)
+                && (self.hud).ask(ui, super::hud::Ask::Start, open, super::AGAIN, yes)
+            {
+                control = Some(Control::StartWork {});
+            }
             control = self.needs_card(ui, id).or(control.take());
             ui.collapsing("Details", |ui| {
                 controls::details(ui, self, id, site);
