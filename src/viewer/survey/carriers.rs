@@ -2,7 +2,7 @@
 //! are going, what they wait for, and a view that stays on them. It all
 //! comes from the delivery's own state; goods and places are its data.
 use super::{MUTED, Survey, Ui, controls::Control, egui};
-use crate::traffic::{Resident, State, TrafficStatus};
+use crate::traffic::{Resident, State, TrafficStatus, recall::Phase};
 use glam::Vec2;
 use serde::Serialize;
 
@@ -97,7 +97,22 @@ impl Survey {
         let site = |id: &str| self.site_name(id);
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));
+        let off = r.agent.off;
         let now = match state {
+            _ if let Some(recall) = r.agent.recall.as_deref()
+                && r.agent.position.is_some() =>
+            {
+                match recall.phase {
+                    Phase::On { .. } => "Walks on to where there is room to turn back".into(),
+                    Phase::Aside { .. } if t.followed(id) => {
+                        "Turns back · Lets the others by".into()
+                    }
+                    Phase::Aside { .. } => "Turns back".into(),
+                    _ if state == State::Waiting => "Waits for the way back to clear".into(),
+                    _ => format!("Takes the load back to {}", site(r.to)),
+                }
+            }
+            State::Idle if off => "At home · Off the job".into(),
             State::Idle => match t.status {
                 TrafficStatus::Complete => "At home · Every order is delivered".into(),
                 TrafficStatus::Shortage => "At home · Nothing left to carry".into(),
@@ -114,6 +129,9 @@ impl Survey {
             State::Arrived => format!("At {} · Waits for the rest of the crew", site(r.to)),
         };
         let mut facts = vec![("Now", now)];
+        if off && state != State::Idle {
+            facts.push(("Then", "Off the job".into()));
+        }
         let load = match order {
             Some(order) if r.carrying => format!("1 {}", order.demand.good),
             _ if r.carrying => "A load".into(),
@@ -157,15 +175,34 @@ impl Survey {
                 }
             });
         let following = self.navigation.leading();
-        let button = egui::Button::new("Follow").selected(following);
-        if ui
-            .add(button)
-            .on_hover_text("Keep the view on them · Moving the view lets go")
-            .clicked()
-        {
-            self.control(Control::Follow {
-                carrier: (!following).then_some(id),
-            });
-        }
+        let off = (self.live.cache.delivery())
+            .and_then(|t| t.resident(id).ok())
+            .is_some_and(|r| r.agent.off);
+        ui.horizontal(|ui| {
+            let button = egui::Button::new("Follow").selected(following);
+            if ui
+                .add(button)
+                .on_hover_text("Keep the view on them · Moving the view lets go")
+                .clicked()
+            {
+                self.control(Control::Follow {
+                    carrier: (!following).then_some(id),
+                });
+            }
+            let (label, hint) = if off {
+                ("Back to work", "They take loads again")
+            } else {
+                (
+                    "Take off the job",
+                    "They bring back what they carry and take no more loads",
+                )
+            };
+            if ui.button(label).on_hover_text(hint).clicked() {
+                self.control(Control::Duty {
+                    carrier: id,
+                    on: off,
+                });
+            }
+        });
     }
 }

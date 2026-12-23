@@ -144,8 +144,9 @@ pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui
 }
 
 impl Survey {
-    /// Running deliveries need no extra HUD. A stopped one should say
-    /// why, even when the camera is nowhere near the blocked station.
+    /// Running deliveries need no extra HUD. A stopped one, or an order
+    /// whose carriers are all off the job, should say why, even when the
+    /// camera is nowhere near.
     pub(super) fn delivery_notice(&mut self, ui: &Ui, rect: Rect) {
         use crate::traffic::TrafficStatus;
         if self.hud.drawer.is_some() {
@@ -154,7 +155,12 @@ impl Survey {
         let Some(t) = self.live.cache.delivery() else {
             return;
         };
+        let waits = t.unstaffed().map(|(order, units)| {
+            let from = self.site_name(&order.from);
+            format!("{units} {} at {from} waits for a carrier", order.good)
+        });
         let text = match t.status {
+            _ if let Some(waits) = waits => waits,
             TrafficStatus::Running => return,
             TrafficStatus::Shortage => t
                 .supply

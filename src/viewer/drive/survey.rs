@@ -1282,10 +1282,17 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
                 assert_eq!(supply.stock.iter().find(bread).unwrap().units, 2);
                 assert!(f.view.speed == 4 && says("At home · Nothing left to carry"));
             }
+            // Taken off on the way, they bring back what they carry.
+            7 => {
+                assert!(says("Back to work") && says("1 grain"));
+                assert!(t.agents[0].recall.is_some());
+            }
+            8 => assert!(says("At home · Off the job")),
+            9 => assert!(says("3 grain at Store waits for a carrier")),
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 6);
+    assert_eq!(shot, 9);
 }
 
 #[test]
