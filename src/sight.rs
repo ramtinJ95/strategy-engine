@@ -26,9 +26,9 @@ pub(crate) mod tune {
     /// Eye level over the feet, and the level of what is looked for.
     pub const EYE: f64 = 1.6;
     pub const BODY: f64 = 1.5;
-    /// How far a lookout keeps from the edge of a tower's top, where the
-    /// parapet stands.
-    pub const PARAPET: f64 = 0.7;
+    /// How far a lookout leans out over the edge of a tower's top, between
+    /// its merlons.
+    pub const LEAN: f64 = 0.1;
     /// A lantern's own frame and bracket cast no shadow this near its flame.
     pub const SOCKET: f64 = 0.4;
 }
@@ -442,7 +442,7 @@ impl Stands {
                     .filter(|s| *tile.owners[usize::from(s.owner)].id == **id)
                     .filter_map(|s| drop.contact(s.shape))
                     .fold(1., f64::min);
-                let step = (DVec2::from(*half) - tune::PARAPET).max(DVec2::ZERO);
+                let step = DVec2::from(*half) + tune::LEAN;
                 (at, sky + (ground - sky) * walk, step)
             }
         };

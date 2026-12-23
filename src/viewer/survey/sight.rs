@@ -18,9 +18,7 @@ use std::{
 };
 
 /// Things that hide less than this many square metres are not outlined.
-const OUTLINED: u32 = 12;
-/// How many cells of one look are painted as one strip.
-const STRIP: usize = 6;
+const OUTLINED: u32 = 60;
 
 struct Watch {
     viewer: Viewer,
@@ -249,10 +247,9 @@ impl Survey {
             rect.min + egui::vec2(at.x, at.y) * size
         };
         p.add(ground(view, rect, on));
-        let line = |ends: [Pos2; 2], stroke| p.line_segment(ends, stroke);
-        for edge in edges(view, on) {
+        for (edge, color) in edges(view, on) {
             if rect.intersects(Rect::from_two_pos(edge[0], edge[1])) {
-                line(edge, Stroke::new(1.5, EDGE));
+                p.line_segment(edge, Stroke::new(2., color));
             }
         }
         for hides in view.blockers.iter().filter(|b| b.cells >= OUTLINED) {
@@ -266,67 +263,70 @@ impl Survey {
             }
         }
         let eye = on(answer.eye.as_vec3());
-        p.circle(eye, 6., SEEN.to_opaque(), Stroke::new(2., super::INK));
+        p.circle(eye, 6., SEEN, Stroke::new(2., super::INK));
     }
 }
 
-/// Seen ground glows, hidden ground lies in shade, and ground only too dark
-/// to make out is blue. Ground too far away is left as it is, outside a line.
-const SEEN: Color32 = Color32::from_rgba_premultiplied(74, 62, 20, 58);
-const HIDDEN: Color32 = Color32::from_rgba_premultiplied(12, 12, 18, 128);
-const DARK: Color32 = Color32::from_rgba_premultiplied(14, 34, 92, 112);
-const EDGE: Color32 = Color32::from_rgb(226, 214, 170);
+/// Seen ground stays as it is, inside a line. Hidden ground lies in shade,
+/// and what is only too dark to make out is blue. Ground too far away lies in
+/// a thinner shade past the last line.
+const SEEN: Color32 = Color32::from_rgb(255, 232, 120);
+const HIDDEN: Color32 = Color32::from_rgba_premultiplied(10, 10, 16, 150);
+const DARK: Color32 = Color32::from_rgba_premultiplied(18, 44, 110, 130);
+const FAR: Color32 = Color32::from_rgba_premultiplied(40, 42, 46, 90);
+const REACH: Color32 = Color32::from_rgb(150, 156, 160);
 const BLOCKER: Color32 = Color32::from_rgb(232, 122, 60);
 
-fn color(look: Look) -> Option<Color32> {
-    match look {
-        Look::Seen => Some(SEEN),
-        Look::Hidden => Some(HIDDEN),
-        Look::Dark => Some(DARK),
-        Look::Far | Look::Unknown => None,
-    }
-}
-
-/// Each run of cells with one look as strips laid on the ground.
+/// Every cell that is not seen, coloured by why.
 fn ground(view: &View, rect: Rect, on: impl Fn(Vec3) -> Pos2) -> egui::Mesh {
+    let rows = view.looks.len() / view.across;
+    let row = view.across + 1;
+    let spots: Vec<Pos2> = (0..row * (rows + 1))
+        .map(|i| on(view.corner([i % row, i / row])))
+        .collect();
     let mut mesh = egui::Mesh::default();
-    for (z, row) in view.looks.chunks(view.across).enumerate() {
-        let mut x = 0;
-        while x < row.len() {
-            let look = row[x];
-            let run = row[x..].iter().take(STRIP).take_while(|l| **l == look);
-            let end = x + run.count();
-            if let Some(color) = color(look) {
-                let corners =
-                    [[x, z], [end, z], [x, z + 1], [end, z + 1]].map(|c| on(view.corner(c)));
-                if rect.intersects(Rect::from_points(&corners)) {
-                    let first = mesh.vertices.len() as u32;
-                    for at in corners {
-                        mesh.colored_vertex(at, color);
-                    }
-                    mesh.add_triangle(first, first + 1, first + 3);
-                    mesh.add_triangle(first, first + 3, first + 2);
-                }
+    for (i, look) in view.looks.iter().enumerate() {
+        let color = match look {
+            Look::Seen | Look::Unknown => continue,
+            Look::Hidden => HIDDEN,
+            Look::Dark => DARK,
+            Look::Far => FAR,
+        };
+        let a = i / view.across * row + i % view.across;
+        let corners = [a, a + 1, a + row, a + row + 1].map(|i| spots[i]);
+        if rect.intersects(Rect::from_points(&corners)) {
+            let first = mesh.vertices.len() as u32;
+            for at in corners {
+                mesh.colored_vertex(at, color);
             }
-            x = end;
+            mesh.add_triangle(first, first + 1, first + 3);
+            mesh.add_triangle(first, first + 3, first + 2);
         }
     }
     mesh
 }
 
-/// The line where what is in reach ends.
-fn edges(view: &View, on: impl Fn(Vec3) -> Pos2) -> Vec<[Pos2; 2]> {
-    let far = |x: usize, z: usize| view.looks[z * view.across + x] == Look::Far;
-    let rows = view.looks.len() / view.across;
+/// The line around what is seen, and the one where the eye's reach ends.
+fn edges(view: &View, on: impl Fn(Vec3) -> Pos2) -> Vec<([Pos2; 2], Color32)> {
+    let line = |a: usize, b: usize| {
+        let [a, b] = [view.looks[a], view.looks[b]];
+        match (a == b, a == Look::Seen || b == Look::Seen) {
+            (true, _) => None,
+            (_, true) => Some(SEEN),
+            _ => (a == Look::Far || b == Look::Far).then_some(REACH),
+        }
+    };
     let mut edges = Vec::new();
-    for z in 0..rows {
-        for x in 0..view.across {
-            if x > 0 && far(x, z) != far(x - 1, z) {
-                edges.push([[x, z], [x, z + 1]].map(|c| on(view.corner(c))));
-            }
-            if z > 0 && far(x, z) != far(x, z - 1) {
-                edges.push([[x, z], [x + 1, z]].map(|c| on(view.corner(c))));
-            }
+    for i in 0..view.looks.len() {
+        let (x, z) = (i % view.across, i / view.across);
+        let mut add = |to: [usize; 2], color| {
+            edges.push(([[x, z], to].map(|c| on(view.corner(c))), color));
+        };
+        if let Some(color) = (x > 0).then(|| line(i, i - 1)).flatten() {
+            add([x, z + 1], color);
+        }
+        if let Some(color) = (z > 0).then(|| line(i, i - view.across)).flatten() {
+            add([x + 1, z], color);
         }
     }
     edges
