@@ -338,6 +338,7 @@ impl Survey {
         ui: &mut Ui,
         recording: &mut Recorder,
         profiler: &mut crate::viewer::Profiler,
+        sound: &mut crate::viewer::sound::Sound,
         scenes: Option<&Scenes>,
     ) -> Option<BuiltinScene> {
         let debug = profiler.enabled();
@@ -517,7 +518,10 @@ impl Survey {
                 rect.height(),
                 |ui| match drawer {
                     Drawer::Clock => {
+                        // All its rows fit the window at its first size.
+                        ui.spacing_mut().item_spacing.y = 4.;
                         let _refresh = controls::environment(ui, self);
+                        sound.rows(ui);
                     }
                     Drawer::Map => {
                         if let Some(place) = self.map_panel(ui) {

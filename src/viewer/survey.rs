@@ -120,6 +120,15 @@ impl Stage for Survey {
     fn trial(&self) -> Option<&Trial> {
         self.live.cache.trial()
     }
+    fn levels(&self) -> crate::sound::Levels {
+        let camera = self.navigation.camera();
+        // The ear hangs over the middle of the picture, higher the more of
+        // the land it shows.
+        let up = camera.target_y + camera.span * crate::sound::EAR;
+        let ear = glam::Vec3::new(camera.target[0], up, camera.target[1]);
+        let water = &self.live.cache.overview().water;
+        crate::sound::Levels::at(ear.as_dvec3(), water, self.environment().river())
+    }
     fn site_name(&self, id: &str) -> String {
         if let Some(kit) = self.exhibit(id) {
             return match self.site(id).filter(|s| s.defence()) {

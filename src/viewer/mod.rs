@@ -15,6 +15,8 @@ mod recording;
 #[cfg(test)]
 pub(crate) use recording::Recorder;
 mod scenes;
+mod sound;
+mod speaker;
 pub use scenes::BuiltinScene;
 mod survey;
 use survey::Survey;
@@ -228,6 +230,7 @@ struct Viewer {
     daylight_panel: bool,
     graphics_panel: bool,
     profiler: Profiler,
+    sound: sound::Sound,
     recording: recording::Recorder,
     stats: crate::DrawStats,
     surface: Option<(Target, egui::TextureId)>,
@@ -1114,6 +1117,7 @@ impl Viewer {
             daylight_panel: false,
             graphics_panel: false,
             profiler: Profiler::default(),
+            sound: sound::Sound::default(),
             recording: recording::Recorder::default(),
             stats: crate::DrawStats::default(),
             surface: None,
@@ -1253,6 +1257,7 @@ impl Viewer {
                 ui,
                 &mut self.recording,
                 &mut self.profiler,
+                &mut self.sound,
                 self.scenes.as_ref(),
             ) {
                 self.select_scene(scene)?;
@@ -1271,6 +1276,7 @@ impl Viewer {
                     .show(ui, |ui| {
                         if self.daylight_panel {
                             clock = Some(controls::environment(ui, self.mode.stage()));
+                            self.sound.rows(ui);
                             ui.separator();
                         }
                         if self.graphics_panel {
@@ -1489,6 +1495,9 @@ impl eframe::App for Viewer {
                 GOLD,
             );
             return;
+        }
+        if self.screenshot.is_none() {
+            self.sound.play(self.mode.shown().levels());
         }
         if matches!(&self.mode, Mode::Survey(s) if !s.ready()) {
             return;

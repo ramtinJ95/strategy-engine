@@ -22,6 +22,8 @@ pub mod scenario;
 mod script;
 #[cfg(feature = "viewer")]
 mod showcase;
+#[cfg(feature = "viewer")]
+mod sound;
 mod spatial;
 mod support;
 mod terrain;

@@ -135,6 +135,13 @@ pub enum Control {
         carrier: usize,
         to: crate::traffic::walk::Place,
     },
+    /// Turn all sound on or off, in every scene.
+    Sound { on: bool },
+    /// Set how loud all sound is, in percent.
+    Volume {
+        #[schemars(range(max = 100))]
+        percent: u8,
+    },
 }
 
 /// A wall edit as the scene's own typed command receives it.
@@ -213,6 +220,10 @@ pub(super) trait Stage {
     fn site(&self, id: &str) -> Option<&Site>;
     /// Height the camera should rest on for a loaded site.
     fn elevation(&self, id: &str) -> f32;
+    /// What can be heard where the camera looks.
+    fn levels(&self) -> crate::sound::Levels {
+        Default::default()
+    }
     /// The scene's delivery or walk, when one is loaded.
     fn trial(&self) -> Option<&Trial>;
     /// Whether playing would move the scene's clock on.
@@ -373,6 +384,10 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Follow { carrier } => stage.follow(carrier)?,
         Control::Duty { carrier, on } => stage.duty(carrier, on)?,
         Control::Send { carrier, to } => stage.send(carrier, to)?,
+        // The viewer owns the sound, whatever scene it shows.
+        Control::Sound { .. } | Control::Volume { .. } => {
+            return Err("sound is set on the viewer".into());
+        }
     }
     Ok(None)
 }

@@ -65,6 +65,7 @@ pub enum Quantity {
     Wind,
     WindFrom,
     Gusts,
+    River,
 }
 
 impl Quantity {
@@ -85,7 +86,7 @@ struct Row {
 
 /// Every quantity, in the order of `Quantity`. A row here is all the panel,
 /// the commands and the saved plan need to know about a new one.
-const QUANTITIES: [Row; 12] = [
+const QUANTITIES: [Row; 13] = [
     Row {
         quantity: Quantity::Sun,
         name: "Sun and moon",
@@ -169,6 +170,13 @@ const QUANTITIES: [Row; 12] = [
         hint: "How much it swells and drops as gusts cross the valley",
         unit: "%",
         range: [0, 100],
+    },
+    Row {
+        quantity: Quantity::River,
+        name: "River sound",
+        hint: "How loud the river is, against what its own water makes",
+        unit: "%",
+        range: [0, 200],
     },
 ];
 
@@ -1124,6 +1132,12 @@ impl Environment {
         }
     }
 
+    /// The river's loudness as a share of what its water makes.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn river(self) -> f32 {
+        self.held.0[Quantity::River as usize].map_or(1., |v| f32::from(v) / 100.)
+    }
+
     /// What each quantity stands at by the clock alone, in table order.
     fn follow(self) -> [u16; QUANTITIES.len()] {
         let light = self.scheduled_light();
@@ -1151,6 +1165,7 @@ impl Environment {
                 Quantity::Wind => wind.share(),
                 Quantity::WindFrom => wind.from().round() % 360. / 100.,
                 Quantity::Gusts => wind.gusts,
+                Quantity::River => 1.,
             };
             (share * 100.).round() as u16
         })
