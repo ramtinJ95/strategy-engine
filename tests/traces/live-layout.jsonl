@@ -1,7 +1,7 @@
 {"op":"settle"}
 {"op":"key","key":"P"}
 {"op":"settle"}
-{"op":"control","control":"select","id":"plot4"}
+{"op":"control","control":"select","id":"plot5"}
 {"op":"click","label":"Role"}
 {"op":"click","label":"Make it a bakery"}
 {"op":"settle"}
@@ -91,7 +91,7 @@
 {"op":"click","label":"End delivery"}
 {"op":"click","label":"Scenario"}
 {"op":"settle"}
-{"op":"control","control":"select","id":"plot4"}
+{"op":"control","control":"select","id":"plot5"}
 {"op":"click","label":"Role"}
 {"op":"click","label":"Make it a house"}
 {"op":"settle"}

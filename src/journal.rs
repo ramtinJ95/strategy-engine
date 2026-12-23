@@ -586,6 +586,11 @@ impl Trace {
         if !start(&self.initializer) {
             return Err("unsupported checkpoint initializer");
         }
+        if let Command::Supply { plan } = &self.initializer
+            && !plan.needs.is_empty()
+        {
+            return Err(compact::NEEDS);
+        }
         Ok(())
     }
 
