@@ -236,8 +236,15 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
     );
     let resident_supply = run(&format!("{generate}\n{supply}"), "1", false);
     let (_, expected) = resident_supply.split_once('\n').unwrap();
+    const PERSON: &str = ",\"person\":\"";
     for workers in ["1", "4"] {
-        assert_eq!(run(supply, workers, true), expected);
+        // Only a streamed valley has people to do the work.
+        let got = run(supply, workers, true);
+        assert!(got.contains(PERSON));
+        let mut parts = got.split(PERSON);
+        let mut anonymous = parts.next().unwrap().to_owned();
+        parts.for_each(|p| anonymous.push_str(p.split_once('"').unwrap().1));
+        assert_eq!(anonymous, expected);
     }
 }
 

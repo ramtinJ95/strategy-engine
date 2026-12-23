@@ -223,7 +223,7 @@ pub struct RefittedSite {
     pub wings_removed: Vec<crate::Side>,
 }
 
-const LAYOUT_HISTORY: usize = 16;
+pub(crate) const LAYOUT_HISTORY: usize = 16;
 
 /// Only edits that fit a building can be staged. The embedded operation
 /// is also the command to submit after inspection, not a cached approval.
@@ -1234,12 +1234,16 @@ impl Cache {
         let Some(nav) = self.worker.navigation.as_deref() else {
             return Ok(());
         };
-        let (kit, seed) = (crate::kit::kit()?, self.source.0.seed);
-        let sites = (nav.paths.iter())
-            .map(|(id, door)| (id.as_str(), kit.household(door.role, seed, id)))
-            .collect();
-        self.people.settle(&sites);
+        self.people.settle(&Self::housing(nav, self.source.0.seed)?);
         Ok(())
+    }
+
+    /// Every building, and how many people it has room for.
+    fn housing(nav: &Navigation, seed: u32) -> Result<BTreeMap<&str, u16>, String> {
+        let kit = crate::kit::kit()?;
+        Ok((nav.paths.iter())
+            .map(|(id, door)| (id.as_str(), kit.household(door.role, seed, id)))
+            .collect())
     }
 
     /// Give the delivery about to start its people.
@@ -1734,15 +1738,18 @@ impl Cache {
         prepared: Option<physical::Prepared>,
         action: Action,
     ) {
-        self.worker.navigation = Some(navigation);
+        let housing =
+            Self::housing(&navigation, self.source.0.seed).expect("the kit this valley opened on");
         self.prepared = prepared;
-        self.settle_people().expect("the kit this valley opened on");
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
+            self.people.undo(&housing);
             self.edits.pop().expect("undo of a published layout");
         } else {
+            self.people.edit(&housing);
             self.edits.push(action);
         }
+        self.worker.navigation = Some(navigation);
     }
 
     /// Note a command the delivery took, on the tick it took it.

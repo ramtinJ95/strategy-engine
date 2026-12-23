@@ -2398,36 +2398,44 @@ fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
-    // A house of this session, where a crew lives next to its work.
-    let house = "site1";
-    let center = s.navigation().unwrap().paths["plot12"].center;
-    let place = json!({"op":"place_site","id":house,"role":"house","center":center});
-    let vacate = json!({"op":"vacate_site","id":house});
-    run(&mut s, json!({"op":"vacate_site","id":"plot12"}));
-    run(&mut s, place.clone());
+    let ids = |list: &[crate::Listed]| list.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
     // The crews are people of the houses, each with one job.
     let settled = s.cache.listing().unwrap();
     bread_without(&mut s, []);
     let before = s.cache.listing().unwrap();
-    let ids = |list: &[crate::Listed]| list.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
     assert_eq!(ids(&before), ids(&settled));
     let carriers = before.iter().filter(|p| p.work.is_some()).count();
     assert_eq!(carriers, s.cache.traffic().unwrap().agents.len());
     let seat = 0;
     let id = who(&mut s, seat);
     let person = s.cache.person(&id).unwrap();
-    assert_eq!(person.home.as_deref(), Some(house));
+    assert_eq!(person.home.as_deref(), Some("plot12"));
     assert_eq!(person.work.as_deref(), Some("plot1"));
-    // Without their house they work on. Nobody else is here because of it.
+    let first = s.cache.people.clone();
+    let center = s.navigation().unwrap().paths["plot12"].center;
+    let vacate = json!({"op":"vacate_site","id":"plot12"});
+    let place = json!({"op":"place_site","id":"site1","role":"house","center":center});
+    // Without their house they work on.
     run(&mut s, vacate);
     let homeless = s.cache.person(&id).unwrap();
     assert_eq!((homeless.home, &homeless.work), (None, &person.work));
     run(&mut s, json!({"op":"step","ticks":900}));
     assert!(s.cache.traffic().unwrap().agents[seat].position.is_some());
-    // The house takes back its own people, and registers no second one.
+    let vacated = s.cache.people.clone();
+    // Another house there takes them in before it registers anyone new.
+    run(&mut s, place.clone());
+    let rebuilt = s.cache.listing().unwrap();
+    for was in &before {
+        let now = rebuilt.iter().find(|p| p.id == was.id).unwrap();
+        let home = was
+            .home
+            .as_deref()
+            .map(|h| if h == "plot12" { "site1" } else { h });
+        assert_eq!((now.home.as_deref(), &now.work), (home, &was.work));
+    }
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert_eq!(s.cache.people, vacated);
     run(&mut s, place);
-    assert_eq!(ids(&s.cache.listing().unwrap()), ids(&before));
-    assert_eq!(s.cache.person(&id).unwrap().home.as_deref(), Some(house));
     // Off the job, over a save and a load, and back at it.
     let duty = |on| json!({"op":"duty","resident":id,"on":on});
     run(&mut s, duty(false));
@@ -2438,4 +2446,8 @@ fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
     assert_eq!(s.cache.listing().unwrap(), saved);
     run(&mut s, duty(true));
     assert_eq!(s.cache.traffic().unwrap().seat(&id), Some(seat));
+    // What was built before the save can still be undone, person by person.
+    run(&mut s, json!({"op":"undo_layout"}));
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert_eq!(s.cache.people, first);
 }
