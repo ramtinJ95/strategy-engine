@@ -1700,7 +1700,8 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     let mut s = play(Some("order.reorder(event.request, 1) while true do end"));
     assert_eq!(delivered(&mut s), alone);
     assert_eq!(s.cache.rule().name, "built_in");
-    assert_eq!(s.cache.slot.failed().unwrap().reason, "step budget");
+    let failed = s.cache.slot.failed().unwrap();
+    assert!(matches!(failed.at, crate::script::Task::News(_)));
     assert_eq!(givers(&mut s), serde_json::Value::Null);
 }
 

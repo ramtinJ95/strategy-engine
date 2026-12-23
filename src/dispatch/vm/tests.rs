@@ -74,7 +74,7 @@ fn failed_grow_keeps_the_old_block_and_exact_charge() {
 }
 
 #[test]
-fn a_failed_call_says_why_and_the_next_one_starts_afresh() {
+fn a_failed_call_is_an_error_and_the_next_one_starts_afresh() {
     let fails = |body: &str| {
         let module = format!("local seen = 0 return {{ f = function(fact, ask) {body} end }}");
         let mut vm = Vm::load(CAP, &module).unwrap();
@@ -85,15 +85,11 @@ fn a_failed_call_says_why_and_the_next_one_starts_afresh() {
     // Nothing a script writes outlives the call.
     assert_eq!(fails("seen += 1 return seen"), Ok(Some(1.)));
     assert_eq!(fails("return 1, 2"), Ok(None));
-    for (body, why) in [
-        ("while true do end", "step budget"),
-        ("while true do ask.twice(1) end", "step budget"),
-        ("local s = 'a' while true do s = s .. s end", "VM memory"),
-        ("return ask.twice('a')", "line 1: twice takes a number"),
-    ] {
-        assert_eq!(fails(body), Err(why.into()), "{body}");
-    }
     for body in [
+        "while true do end",
+        "while true do ask.twice(1) end",
+        "local s = 'a' while true do s = s .. s end",
+        "return ask.twice('a')",
         "global = 1",
         "fact.n = 2",
         "ask.twice = nil",

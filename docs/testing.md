@@ -1502,7 +1502,8 @@ return {
 
 - **Language:** all of strict Luau, but no library: no clock, randomness, files
   or `math`. The module starts afresh for each call, so it keeps nothing
-  between ticks.
+  between ticks. Don't loop over a table keyed by tables or functions: its
+  order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
   64 of them for each question or order; a 1 MiB heap and 16 KiB of text.
 - **Orders** are the player's commands and go into the same log. The orders
