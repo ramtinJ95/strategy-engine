@@ -3,7 +3,9 @@
     { "id": "grain", "name": "Grain" },
     { "id": "flour", "name": "Flour" },
     { "id": "bread", "name": "Bread" },
-    { "id": "fuel", "name": "Fuel" }
+    { "id": "fuel", "name": "Fuel" },
+    { "id": "timber", "name": "Timber" },
+    { "id": "planks", "name": "Planks" }
   ],
   "roles": [
     {
@@ -34,8 +36,8 @@
     {
       "id": "store", "name": "Store", "shape": "store", "group": "Storage",
       "purpose": "Keeps goods under a loading canopy",
-      "keeps": ["grain", "bread"],
-      "stock": [{ "good": "grain", "units": 4 }],
+      "keeps": ["grain", "bread", "timber", "planks"],
+      "stock": [{ "good": "grain", "units": 4 }, { "good": "timber", "units": 4 }],
       "carriers": 2
     },
     {
@@ -47,6 +49,15 @@
         "ticks": 480, "batches": 2, "workers": 1
       },
       "carriers": 2
+    },
+    {
+      "id": "workshop", "name": "Workshop", "shape": "mill", "group": "Production",
+      "purpose": "Saws timber into planks",
+      "makes": {
+        "inputs": [{ "good": "timber", "units": 1 }], "output": { "good": "planks", "units": 2 },
+        "ticks": 600, "batches": 4, "workers": 1
+      },
+      "carriers": 1
     }
   ]
 }
