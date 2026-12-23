@@ -1676,7 +1676,8 @@ impl Cache {
         self.rule()
     }
 
-    /// The last script that failed, until another rule is applied.
+    /// The last script that failed, until another rule is applied or a
+    /// delivery starts.
     #[cfg(feature = "viewer")]
     pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failure> {
         self.slot.failed()

@@ -1523,9 +1523,10 @@ Before it is applied, a script is asked once for every crew on the jobs on
 offer and told of one arrival for each request, so `return 0` is refused
 there. One that fails later hands that same decision or event to the last rule
 that worked, and play goes on. The viewer says so once, the panel keeps the
-reason until the next Apply, and `script.failed` holds the name, tick, reason
-and what it failed at. An order that the engine refuses is no failure: the
-script stays, and the panel and `script.order_refused` say why.
+reason until the next Apply or delivery, and `script.failed` holds the name,
+tick, reason and what it failed at. An order that the engine refuses is no
+failure: the script stays, and a notice, the panel and `script.order_refused`
+say why.
 
 Saves refuse while a script is applied, and once one has loaded a crew in the
 delivery: they have no place for it yet. A script that only gave orders leaves

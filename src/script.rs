@@ -128,7 +128,7 @@ pub(crate) struct Slot {
     before: Dispatcher,
     /// The delivery's tick when `rule` took over.
     since: Option<u64>,
-    /// The last failure, until another rule is applied.
+    /// The last failure, until another rule is applied or a delivery starts.
     failed: Option<Failure>,
     /// The last orders of this script that were refused.
     refused: Option<Refused>,
@@ -192,9 +192,12 @@ impl Slot {
         Ok(())
     }
 
-    /// Take over a delivery that a copy of this slot opened.
+    /// Take over a delivery that a copy of this slot opened. The trouble of
+    /// the one before it is over.
     pub fn opened(&mut self, t: &Traffic) {
         self.since = None;
+        self.failed = None;
+        self.refused = None;
         let Some(board) = &t.supply else { return };
         for failure in &board.rule_failures {
             self.rule = std::mem::take(&mut self.before);

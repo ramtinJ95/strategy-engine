@@ -40,7 +40,7 @@ pub(in crate::viewer) struct State<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     order_refused: Option<&'a script::Refused>,
     /// The last script that failed, at what and why, until another rule is
-    /// applied. The rule before it runs again.
+    /// applied or a delivery starts. The rule before it runs again.
     #[serde(skip_serializing_if = "Option::is_none")]
     failed: Option<&'a script::Failure>,
     /// The last script asked for, when it was not applied.
