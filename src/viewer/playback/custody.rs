@@ -27,7 +27,7 @@ pub(super) fn heading(ui: &mut Ui, traffic: &Traffic, orders: &[Ordered<'_>]) {
         .show(|ui| {
             let trace = traffic.custody_trace(None, None).expect("supply trial");
             ui.heading(format!("Delivery custody · tick {}", trace.tick));
-            ui.label("R = resident · Ticket = request / unit / attempt · Site [bin] · Previous and next holder");
+            ui.label("Who carries · Ticket = request / unit / attempt · Site [bin] · Previous and next holder");
             rows(ui, "Active tickets", &trace.active, false);
             ui.separator();
             if trace.truncated {
@@ -143,9 +143,10 @@ fn rows(ui: &mut Ui, title: &str, rows: &[Row<'_>], follow_latest: bool) {
                 };
                 let previous = holder_label(&row.previous);
                 let next = holder_label(&row.next);
+                let who = (row.person).map_or_else(|| format!("R{}", e.resident), |id| id.to_string());
                 let label = format!(
-                    "#{seq} · t{} · R{} · {}/{}/{} · {} {} · {}[{}] → {}[{}] · {stage} · {previous} → {next}",
-                    e.tick, e.resident, ticket.request, ticket.unit, ticket.attempt,
+                    "#{seq} · t{} · {who} · {}/{}/{} · {} {} · {}[{}] → {}[{}] · {stage} · {previous} → {next}",
+                    e.tick, ticket.request, ticket.unit, ticket.attempt,
                     row.quantity, row.good, row.source, row.source_bin, row.destination,
                     row.destination_bin
                 );
