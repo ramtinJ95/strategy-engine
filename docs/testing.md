@@ -1684,7 +1684,8 @@ return {
   answers the second with a reorder. `tick` is time that has passed: the module
   states `every`, at least 60 ticks, and hears of each tick that divides by it,
   with the minute of the day. Ticks are the delivery's own and start at 0 with
-  each; without a delivery nothing is heard.
+  each. With no delivery they count for whoever is out on the ground; with
+  nobody out either, nothing is heard.
 - **Questions:** `stock`; `people`, everyone by id with kind, home, work and
   what they make there, also those only out on the ground; `person`,
   where someone is and what they are doing; `way`, how many metres someone (or
