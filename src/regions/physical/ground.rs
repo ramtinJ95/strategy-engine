@@ -238,7 +238,7 @@ pub(super) struct Survey<'a> {
     /// place in the land.
     free: Vec<Option<Box<[bool]>>>,
     /// Who stands on it, for the question now asked.
-    others: Vec<DVec2>,
+    others: Vec<(DVec2, f64)>,
 }
 
 impl<'a> Survey<'a> {
@@ -263,9 +263,17 @@ impl<'a> Survey<'a> {
         }
     }
 
-    /// Keep clear of those who stand in these places.
-    pub fn pass(&mut self, others: &[DVec2]) {
-        self.others = others.to_vec();
+    /// Keep clear of those who stand in these places. Whoever is by someone
+    /// already as they set out from here just comes no nearer.
+    pub fn pass(&mut self, others: &[DVec2], from: DVec2) {
+        let far = |p: DVec2| (p - from).abs().max_element();
+        let room = |&p: &DVec2| (p, far(p).min(crate::traffic::walk::PAST));
+        self.others = others.iter().map(room).collect();
+    }
+
+    fn clear(&self, c: IVec2) -> bool {
+        let at = middle(self.side, c);
+        (self.others.iter()).all(|&(p, room)| (p - at).abs().max_element() >= room)
     }
 
     fn inside(&self, key: Key) -> bool {
@@ -371,11 +379,18 @@ impl<'a> Survey<'a> {
             }
             self.free[page] = Some(free);
         }
-        let clear = |at: DVec2| {
-            (self.others.iter()).all(|p| (p - at).abs().max_element() >= crate::traffic::walk::PAST)
-        };
         let free = self.free[page].as_ref().expect("worked out")[at];
-        Ok(free && (self.others.is_empty() || clear(middle(self.side, c))))
+        Ok(free && self.clear(c))
+    }
+
+    /// The cells someone who stands here can set out to.
+    pub fn leaves(&mut self, sim: &mut Simulation, p: DVec2) -> Result<Vec<IVec2>, String> {
+        let others = std::mem::take(&mut self.others);
+        let round = self.round(sim, p);
+        self.others = others;
+        let mut cells = round?.map_or_else(Vec::new, |cells| cells.to_vec());
+        cells.retain(|&c| self.clear(c));
+        Ok(cells)
     }
 
     /// The four cells round a place, if a body fits anywhere between them.

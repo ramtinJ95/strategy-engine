@@ -197,7 +197,6 @@ impl<'a> Map<'a> {
         roads: &Stations,
         [(start, from), (goal, to)]: [(Spot, &[usize]); 2],
         gait: &Gait,
-        others: &[DVec2],
     ) -> Result<bool, String> {
         if !self.keeps_closed() {
             return Ok(false);
@@ -212,7 +211,6 @@ impl<'a> Map<'a> {
         };
         let ((leave, stops), (come, ends)) = (near(start, from), near(goal, to));
         let out = self.ask(gait, |land, sim| {
-            land.pass(others);
             let mut cells = vec![];
             for p in stops {
                 cells.extend(land.round(sim, p)?.into_iter().flatten());
@@ -253,7 +251,7 @@ impl<'a> Map<'a> {
                 Survey::new(self.store, side, decks, gait.slope, yards, yard)
             }
         };
-        survey.pass(&[]);
+        survey.pass(&[], DVec2::ZERO);
         let answer = ask(&mut survey, &mut *self.sim);
         self.survey.push((gait.slope, survey));
         answer
@@ -274,7 +272,7 @@ impl<'a> Map<'a> {
         let on = |spot: Spot, i: usize| spot.road.map_or(&[][..], |_| &roads.on[i][..]);
         let from = on(start, 0);
         let to = on(goal, usize::from(start.road.is_some()));
-        if self.closed(&roads, [(start, from), (goal, to)], gait, others)? {
+        if self.closed(&roads, [(start, from), (goal, to)], gait)? {
             return Ok(Err(Lost::NoWay));
         }
         let n = roads.at.len();
@@ -292,7 +290,7 @@ impl<'a> Map<'a> {
         let keeps = self.keeps_closed();
         let mut shut = false;
         let trail = self.ask(gait, |land, sim| {
-            land.pass(others);
+            land.pass(others, source);
             let open = gait.open.unwrap_or(f64::INFINITY);
             let least = open.min(1.);
             let square = |p: DVec2| cell(side, p - super::super::ground::CELL * 0.5).to_array();
@@ -330,7 +328,7 @@ impl<'a> Map<'a> {
                         return Ok(None);
                     }
                     past = true;
-                    land.pass(&[]);
+                    land.pass(&[], source);
                     for id in known.beside(others, &roads.at) {
                         let cost = known.at(id).0.to_bits();
                         queue.push(Reverse((cost, id, cost)));
@@ -422,7 +420,13 @@ impl<'a> Map<'a> {
                 let Some(here) = place.or(start.open).filter(|_| gait.open.is_some()) else {
                     continue;
                 };
-                for c in land.round(sim, here)?.into_iter().flatten() {
+                let round = if place.is_none() {
+                    land.leaves(sim, here)?
+                } else {
+                    land.round(sim, here)?
+                        .map_or_else(Vec::new, |cells| cells.to_vec())
+                };
+                for c in round {
                     let at = middle(side, c);
                     let (to, cost) = (known.id(c), cost + here.distance(at) * open);
                     reach(&mut known, &mut queue, id, to, at, cost);
@@ -494,7 +498,7 @@ impl<'a> Map<'a> {
             }
             let start = at(trail[i]);
             let far = self.ask(gait, |land, sim| {
-                land.pass(others);
+                land.pass(others, source);
                 let mut far = i + 1;
                 // Nearly always all of it, or as far as the next corner.
                 if land.sees(sim, start, at(trail[end]))? {

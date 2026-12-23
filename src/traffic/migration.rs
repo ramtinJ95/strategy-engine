@@ -308,10 +308,22 @@ impl Traffic {
         None
     }
 
+    /// What everyone on a crew walks along, by their seat.
+    pub(crate) fn crew_legs(&self) -> Vec<Option<Arc<Leg>>> {
+        let leg = |a: &Agent| {
+            let lane = &self.lanes[a.lane?];
+            Some(match a.tail {
+                Some(i) if a.state != State::Arrived => lane.tails[i].leg.clone()?,
+                _ => lane.leg.clone(),
+            })
+        };
+        self.agents.iter().map(leg).collect()
+    }
+
     /// What carriers at work have yet to walk of a way planned before the
     /// last edit, each just as it was swept then: nothing that stood there
-    /// at the time is in it. Whoever walks alone is planned anew by every
-    /// edit, see [`Traffic::rewalk`].
+    /// at the time is in it. The ways of those who walk alone are
+    /// looked at again by every edit, see [`Traffic::rewalk`].
     pub(crate) fn kept_ways(&self) -> Vec<(usize, Kept)> {
         let mut kept = Vec::new();
         for (id, member, a) in self.members() {

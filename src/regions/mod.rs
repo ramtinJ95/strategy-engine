@@ -1939,9 +1939,12 @@ impl Cache {
             Some(people) => self.people.note_as_in(people),
             None => self.people = self.everyone(),
         }
+        let scripted = self.scripted();
         match (prepared.since.take(), &mut self.played) {
             // Walks go on from the trial before, so a save plays both.
-            (Some(tick), Some(played)) => played.order(tick, start, self.giver.clone()),
+            (Some(tick), Some(played)) => {
+                played.go_on(tick, start, self.giver.clone(), scripted);
+            }
             (Some(_), None) => {}
             (None, played) => {
                 *played = Some(saves::Played::new(&self.edits, &self.people, start));

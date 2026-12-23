@@ -3066,6 +3066,139 @@ fn someone_of_a_kind_that_carries_nothing_stays_out_whatever_is_delivered() {
     assert!(crews > 0);
 }
 
+/// Eight people on their way over open ground, all to the point of it where
+/// a ninth stands.
+fn group_to(s: &mut Stream, to: [f64; 2]) -> Vec<crate::PersonId> {
+    let from = (0..8).map(|n| [95. + 5. * f64::from(n % 4), -30. + 4. * f64::from(n / 4)]);
+    let group = Vec::from_iter(from.chain([to]).map(|at| {
+        let kind = "stranger".parse().unwrap();
+        match s.execute(Action::PutPerson { kind, at }).unwrap() {
+            Reply::PersonPut { resident, .. } => resident,
+            _ => panic!("another reply"),
+        }
+    }));
+    for resident in group[..8].iter().cloned() {
+        let to = crate::traffic::walk::Place::Ground(to);
+        s.execute(Action::Send { resident, to }).unwrap();
+    }
+    group
+}
+
+/// Where each of them is.
+fn places(s: &mut Stream, group: &[crate::PersonId]) -> Vec<DVec3> {
+    let t = s.cache.traffic().unwrap();
+    let at = |id| t.agents[t.seat(id).unwrap()].at().unwrap();
+    group.iter().map(at).collect()
+}
+
+/// Where each of them stops, once all of them have.
+fn stops(s: &mut Stream, group: &[crate::PersonId]) -> Vec<DVec3> {
+    step_until(s, |t| group.iter().all(|id| stands(t, t.seat(id).unwrap())));
+    places(s, group)
+}
+
+#[test]
+fn a_group_under_way_gets_there_when_the_delivery_changes_meanwhile() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let to = [112., -50.];
+    let group = group_to(&mut s, to);
+    run(&mut s, json!({"op":"step","ticks":600}));
+    bread_without(&mut s, []);
+    run(&mut s, json!({"op":"step","ticks":120}));
+    let before = places(&mut s, &group);
+    run(&mut s, json!({"op":"clear_motion"}));
+    // They go on from where they are.
+    let after = places(&mut s, &group);
+    assert!(before.iter().zip(&after).all(|(a, b)| a.distance(*b) < 0.1));
+    run(&mut s, json!({"op":"save_slot","slot":"out"}));
+    let end = stops(&mut s, &group);
+    for (n, a) in end.iter().enumerate() {
+        assert!((a.x - to[0]).hypot(a.z - to[1]) < 13., "{a}");
+        assert!(end[..n].iter().all(|b| a.distance(*b) > 2.), "{end:?}");
+    }
+    assert!(after.iter().zip(&end).any(|(a, b)| a.distance(*b) > 1.));
+    // A save plays both deliveries again.
+    run(&mut s, json!({"op":"load_slot","slot":"out"}));
+    assert_eq!(places(&mut s, &group), after);
+    assert_eq!(stops(&mut s, &group), end);
+    // Not saved while they go on from a delivery that a script loaded.
+    let to = crate::traffic::walk::Place::Ground([110., -20.]);
+    let resident = group[0].clone();
+    s.execute(Action::Send { resident, to }).unwrap();
+    bread_without(&mut s, []);
+    let crate::Trial::Traffic(t) = &mut s.cache.prepared.as_mut().unwrap().trial else {
+        panic!("a delivery")
+    };
+    t.supply.as_mut().unwrap().scripted = true;
+    run(&mut s, json!({"op":"clear_motion"}));
+    let save = json!({"op":"save_slot","slot":"out"});
+    assert!(s.execute(action(save.clone())).is_err());
+    // Once everyone is there, the next delivery is saved without it.
+    let end = stops(&mut s, &group);
+    bread_without(&mut s, []);
+    run(&mut s, save);
+    run(&mut s, json!({"op":"load_slot","slot":"out"}));
+    assert_eq!(places(&mut s, &group), end);
+}
+
+#[test]
+fn an_edit_far_from_a_group_under_way_is_taken_and_changes_nothing_for_them() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let ends = [false, true].map(|edits| {
+        let mut s = pkg.stream();
+        let group = group_to(&mut s, [112., -50.]);
+        for n in 0..16 {
+            s.execute(Action::Step { ticks: 60 }).unwrap();
+            if edits {
+                let turn = ["close", "open"][n % 2];
+                let gate = json!({"op":"gate_closure","id":"watch-gate1","action":turn});
+                s.execute(action(gate)).unwrap();
+            }
+        }
+        stops(&mut s, &group)
+    });
+    assert_eq!(ends[0], ends[1]);
+}
+
+#[test]
+fn a_palisade_broken_before_a_group_on_the_march_holds_nobody_up() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let to = [121., 0.];
+    let from = [
+        [100, 18],
+        [104, 22],
+        [98, 24],
+        [92, 20],
+        [96, 30],
+        [104, 30],
+    ];
+    let mut group = Vec::new();
+    for at in from.iter().cycle().take(12) {
+        let (kind, at) = ("stranger".parse().unwrap(), at.map(f64::from));
+        match s.execute(Action::PutPerson { kind, at }).unwrap() {
+            Reply::PersonPut { resident, .. } => group.push(resident),
+            _ => panic!("another reply"),
+        }
+    }
+    for resident in group.clone() {
+        let to = crate::traffic::walk::Place::Ground(to);
+        s.execute(Action::Send { resident, to }).unwrap();
+    }
+    s.execute(Action::Step { ticks: 360 }).unwrap();
+    let stakes = json!({"op":"break","id":"watch2-b3","part":"stakes"});
+    s.execute(action(stakes)).unwrap();
+    for at in stops(&mut s, &group) {
+        assert!((at.x - to[0]).hypot(at.z - to[1]) < 13., "{at}");
+    }
+    let t = s.cache.traffic().unwrap();
+    assert!((t.agents.iter()).all(|a| a.walk.as_ref().is_some_and(|w| !w.barred)));
+}
+
 #[test]
 fn whoever_stands_in_a_crowd_can_leave_it_and_a_blocked_way_names_who_blocks_it() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});

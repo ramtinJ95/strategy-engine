@@ -11,7 +11,7 @@ use crate::{
     script::{Giver, News, Slot},
     traffic::{
         Traffic,
-        walk::{Claims, Place, Ways},
+        walk::{Place, Ways},
     },
 };
 use glam::{DVec2, Vec3Swizzles};
@@ -111,25 +111,25 @@ impl<'a> Valley<'a> {
     /// before a click. Or why they would not get there. From a building it is
     /// the way of the kind that lives in them.
     pub fn way(&self, from: &str, to: &Place) -> Result<Result<f64, String>, String> {
-        let (kind, start, others) = match from.parse::<PersonId>() {
+        // Whoever has no seat has everyone in their way.
+        let nobody = self.traffic.agents.len();
+        let (kind, start, seat) = match from.parse::<PersonId>() {
             Ok(id) => {
                 let person =
                     (self.people.get(&id)).ok_or_else(|| format!("nobody here is {id}"))?;
                 match self.traffic.seat(&id) {
-                    Some(seat) => (person.kind, self.leaves(seat)?, self.traffic.claims(seat)),
+                    Some(seat) => (person.kind, self.leaves(seat)?, seat),
                     None => {
                         let work = person.work.as_ref().map(|job| &job.site);
                         let start = match (person.home.as_ref().or(work), &person.out) {
                             (Some(site), _) => End::Door(site.clone()),
                             (None, out) => out.as_ref().expect("someone who is here").at.clone(),
                         };
-                        (person.kind, start, self.everyone())
+                        (person.kind, start, nobody)
                     }
                 }
             }
-            Err(_) if self.nav.stands(from) => {
-                (Kind::default(), End::Door(from.into()), self.everyone())
-            }
+            Err(_) if self.nav.stands(from) => (Kind::default(), End::Door(from.into()), nobody),
             Err(_) => return Err(format!("{from} is neither a person nor a building here")),
         };
         let Some(land) = &self.land else {
@@ -140,19 +140,15 @@ impl<'a> Valley<'a> {
         // was looked at.
         let owners = map.owners.clone();
         map.cost = Default::default();
-        let far = (map.stop(kind, to, &others)).and_then(|goal| {
+        let far = (map.stop(kind, to, &self.traffic.claims(seat))).and_then(|goal| {
             if goal == start {
                 return Ok(0.);
             }
-            Ok(map.way(kind, &start, &goal, &others)?.metres())
+            let way = (self.traffic).way_of(kind, seat, [&start, &goal], &mut *map)?;
+            Ok(way.metres())
         });
         map.owners = owners;
         Ok(far)
-    }
-
-    /// The ground that everyone in the delivery needs.
-    fn everyone(&self) -> Claims {
-        self.traffic.claims(self.traffic.agents.len())
     }
 
     /// Where someone would set out from now.
