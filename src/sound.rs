@@ -295,9 +295,10 @@ impl Mix {
             }
             self.master = toward(self.master, master);
             // Loud water is turned down as a whole. What few peaks are left
-            // lean on the ceiling instead of breaking through it.
-            let over = power * (self.master / ROOM).powi(2);
-            *out = (sum * breath * self.master / (1. + over).sqrt()).tanh();
+            // lean on the ceiling instead of breaking through it. The volume
+            // comes last, so it does as much at a fall as on calm water.
+            let over = power / (ROOM * ROOM);
+            *out = (sum * breath / (1. + over).sqrt()).tanh() * self.master;
         }
     }
 }
@@ -358,6 +359,13 @@ fn a_jump_of_the_camera_is_heard_as_a_fade_and_the_same_way_each_time() {
         assert!(loud.iter().all(|s| s.is_finite()) && mix.faults() == 0);
         let high = loud.iter().filter(|s| s.abs() > 0.9).count();
         assert!(loudest(&loud) > 0.3 && high < loud.len() / 100, "{rate}");
+        // Volume 0.4 is 8 dB under full volume, however loud the water. Both
+        // volumes are reached by the last second.
+        let mut soft = vec![0.; loud.len()];
+        Mix::new(rate).fill(&even(2.), 0.4, &mut soft);
+        let power = |s: &[f32]| s[2 * rate as usize..].iter().map(|s| s * s).sum::<f32>();
+        let under = 10. * (power(&loud) / power(&soft)).log10();
+        assert!((7.0..9.).contains(&under), "{rate}: {under}");
         // A level that is no number is silent and counted, and then over.
         mix.fill(&even(f32::NAN), 1., &mut loud);
         assert!(loud.iter().all(|s| *s == 0.) && mix.faults() > 0);
