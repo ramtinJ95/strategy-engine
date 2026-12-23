@@ -892,16 +892,34 @@ walks home. After the hand-off they only walk home. They take no load until
 **Back to work**, and an order that nobody at work can carry says that it
 waits. As a control: `{"op":"control","control":"duty","carrier":"plot12.1","on":false}`.
 
-**Send**, then a click on a building or a road, sends a carrier who is off the
-job there. They bring back what they hold first, step aside for whoever comes
-the other way, and wait beside the road at the place. **Send**
-again takes them elsewhere from wherever they are, and **Back to work** walks
-them home to their crew. An edit that would take their spot or their way is
-refused. As a control, with a building's ID or a point [x,z] of a road:
-`{"op":"control","control":"send","carrier":"plot12.1","to":{"site":"plot2"}}` or
-`"to":{"road":[136,-5]}`. The agent's `walk` in the reply holds its `phase`
-(`pending`, `waits`, `walks` or `stands`), whom they let by (`waits_for`),
-where they go and their position.
+**Send**, then a click on a building, a road or open ground, sends a carrier
+who is off the job there. Moving the pointer draws the way they would take and
+its length, or a cross and what bars that spot: water, a steep slope, or
+something in the way. A refused click changes nothing and keeps the tool. They
+bring back what they hold first, step aside for whoever comes the other way,
+and wait at the place. **Send** again takes them elsewhere from wherever they
+are, and **Back to work** walks them home to their crew.
+
+An edit under way looks for a new way at once: a wall or a closed gate sends
+them round, a breach or a new gate lets them through. With no way left they
+stop where they are, and go on once another edit opens one. Only an edit that
+would take the ground they stand on is refused. Crews and laden carriers keep
+to the roads.
+
+As a control, with a building's ID or a point [x,z] of a road or of open ground:
+`{"op":"control","control":"send","carrier":"plot12.1","to":{"site":"plot2"}}`,
+`"to":{"road":[136,-5]}` or `"to":{"ground":[110,30]}`. `aim_send` takes the
+same fields and only previews: once settled, `roads.send_preview` in the reply
+holds the `points` of the way or the `refusal`. The agent's `walk` in the reply
+holds its `phase` (`pending`, `waits`, `walks` or `stands`), whom they let by
+(`waits_for`), where they go, their position, and `barred` when they stopped
+for want of a way. A trace waits for them with
+`{"op":"wait_for","until":{"state":"standing","agent":"plot12.1"},"max_frames":1500}`.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-open-ground.jsonl > target/open-ground.jsonl
+jq -c '.roads.send_preview.way | select(.) | {to, refusal}' target/open-ground.jsonl
+```
 
 ### Find who lives and works in the streamed valley
 
