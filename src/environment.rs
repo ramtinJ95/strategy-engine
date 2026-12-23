@@ -3,7 +3,7 @@ use crate::fingerprint::{Canonical, Section};
 use glam::Vec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
-use std::{collections::BTreeMap, f32::consts::TAU, num::NonZeroU16};
+use std::{collections::BTreeMap, f32::consts::TAU, num::NonZeroU16, sync::LazyLock};
 
 #[cfg(test)]
 mod progression;
@@ -301,69 +301,120 @@ pub struct Weather {
     #[serde(deserialize_with = "read_rain")]
     #[schemars(range(min = 0, max = 1000))]
     rain_permille: u16,
-    /// Clouds and rain come and go with the clock, and `rain_permille` is
-    /// how hard a shower gets. Otherwise it rains that hard all day.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    changes: bool,
+    /// The day of assets/weather.json that clouds and rain follow by the
+    /// clock, where `rain_permille` is how hard its showers get. Omitted, it
+    /// rains that hard all day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    course: Option<Course>,
 }
 
-/// The sky at a minute of a day of changing weather, in percent: how much
-/// of it is covered, and how hard it rains.
+/// The sky at a minute of the day, in percent: how much of it is covered,
+/// and how hard it rains.
+#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct Spell {
     minute: u16,
     cloud: u16,
     rain: u16,
 }
 
-const fn spell(minute: u16, cloud: u16, rain: u16) -> Spell {
-    Spell {
-        minute,
-        cloud,
-        rain,
+/// How the weather goes over a day, by name. Between two spells it runs
+/// evenly from one to the next, and the last leads to the first of the next
+/// day. Without any the sky stays clear.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Course {
+    name: &'static str,
+    spells: &'static [Spell],
+}
+
+static COURSES: LazyLock<BTreeMap<String, Vec<Spell>>> = LazyLock::new(|| {
+    courses(include_str!("../assets/weather.json"))
+        .unwrap_or_else(|e| panic!("assets/weather.json: {e}"))
+});
+
+fn courses(json: &str) -> Result<BTreeMap<String, Vec<Spell>>, String> {
+    let courses: BTreeMap<String, Vec<Spell>> =
+        serde_json::from_str(json).map_err(|e| e.to_string())?;
+    for (name, spells) in &courses {
+        if !spells.is_sorted_by(|a, b| a.minute < b.minute)
+            || spells.iter().any(|s| s.minute > Environment::LAST)
+        {
+            return Err(format!(
+                "{name}: minutes of one day, each later than the last"
+            ));
+        }
+        if spells.iter().any(|s| s.cloud > 100 || s.rain > 100) {
+            return Err(format!("{name}: cloud and rain take 0 to 100 %"));
+        }
+    }
+    Ok(courses)
+}
+
+impl Course {
+    fn find(courses: &'static BTreeMap<String, Vec<Spell>>, name: &str) -> Result<Self, String> {
+        let found = courses.get_key_value(name);
+        found
+            .map(|(name, spells)| Self { name, spells })
+            .ok_or_else(|| {
+                let names: Vec<_> = courses.keys().map(String::as_str).collect();
+                format!(
+                    "no weather is named {name:?}; choose from {}",
+                    names.join(", ")
+                )
+            })
+    }
+
+    /// Shares of the sky covered and of the hardest rain at a civil time.
+    fn at(self, time: f32) -> [f32; 2] {
+        let Some(last) = self.spells.len().checked_sub(1) else {
+            return [0.; 2];
+        };
+        let next = self.spells.iter().position(|s| time < f32::from(s.minute));
+        let next = next.unwrap_or(0);
+        let from = &self.spells[next.checked_sub(1).unwrap_or(last)];
+        let to = &self.spells[next];
+        let since = |end: f32| (end - f32::from(from.minute)).rem_euclid(1440.);
+        // One spell alone lasts all day.
+        let t = since(time) / since(f32::from(to.minute)).max(1.);
+        let mix = |a: u16, b: u16| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) / 100.;
+        [mix(from.cloud, to.cloud), mix(from.rain, to.rain)]
     }
 }
 
-/// A clear morning, and a shower that lets up as the lamps are lit. Between
-/// two entries the weather runs evenly from one to the next, and the last
-/// leads to the first of the next day.
-const DAY: [Spell; 9] = [
-    spell(0, 30, 0),
-    spell(480, 0, 0),
-    spell(780, 0, 0),
-    spell(900, 80, 0),
-    spell(930, 100, 60),
-    spell(990, 100, 100),
-    spell(1050, 85, 40),
-    spell(1080, 60, 0),
-    spell(1260, 35, 0),
-];
+impl Serialize for Course {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(self.name)
+    }
+}
+
+impl<'de> Deserialize<'de> for Course {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        Self::find(&COURSES, &String::deserialize(input)?).map_err(D::Error::custom)
+    }
+}
 
 impl Weather {
-    /// The valley's own.
+    /// Calm weather that follows a course, its showers at their hardest.
     #[cfg(feature = "viewer")]
-    pub(crate) const VALLEY: Self = Self {
-        seed: 0,
-        wind_cm_s: [0; 2],
-        rain_permille: 1000,
-        changes: true,
-    };
+    pub(crate) fn following(course: &str) -> Result<Self, String> {
+        Ok(Self {
+            seed: 0,
+            wind_cm_s: [0; 2],
+            rain_permille: 1000,
+            course: Some(Course::find(&COURSES, course)?),
+        })
+    }
 
     /// Shares of the sky covered and of the hardest rain at a civil time.
     fn at(self, time: f32) -> [f32; 2] {
         let height = f32::from(self.rain_permille) / 1000.;
-        if !self.changes {
+        let Some(course) = self.course else {
             // It takes a covered sky to rain.
             return [(2. * height).min(1.), height];
-        }
-        let next = DAY.iter().position(|s| time < f32::from(s.minute));
-        let (from, to, end) = match next {
-            Some(i) => (&DAY[i - 1], &DAY[i], f32::from(DAY[i].minute)),
-            None => (&DAY[DAY.len() - 1], &DAY[0], 1440.),
         };
-        let start = f32::from(from.minute);
-        let t = (time - start) / (end - start);
-        let mix = |a: u16, b: u16| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) / 100.;
-        [mix(from.cloud, to.cloud), mix(from.rain, to.rain) * height]
+        let [cloud, rain] = course.at(time);
+        [cloud, rain * height]
     }
 }
 
@@ -420,13 +471,21 @@ impl Canonical for Weather {
             seed,
             wind_cm_s: [x, z],
             rain_permille,
-            changes,
+            course,
         } = self;
         seed.feed(out);
         x.feed(out);
         z.feed(out);
-        // An impossible height tags weather that changes.
-        (rain_permille + 2000 * u16::from(*changes)).feed(out);
+        // An impossible height tags weather that follows a course, which goes
+        // in whole: a name whose day was rewritten is other weather.
+        (rain_permille + 2000 * u16::from(course.is_some())).feed(out);
+        if let Some(Course { name, spells }) = course {
+            name.feed(out);
+            spells.len().feed(out);
+            for s in *spells {
+                [s.minute, s.cloud, s.rain].feed(out);
+            }
+        }
     }
 }
 
@@ -1330,12 +1389,37 @@ fn rain_soaks_the_ground_and_it_dries_however_the_clock_gets_there() {
     let sky = |e: Environment| e.sample().sky;
     let mut e = Environment::new(720).unwrap();
     assert_eq!(sky(e), Sky::default());
-    e.set_weather(Some(Weather {
+    let course = |json: &str| {
+        let courses = Box::leak(Box::new(courses(json).unwrap()));
+        let name = courses.keys().next().unwrap().clone();
+        Some(Course::find(courses, &name).unwrap())
+    };
+    let day = |course| Weather {
         seed: 0,
         wind_cm_s: [0; 2],
         rain_permille: 1000,
-        changes: true,
-    }));
+        course,
+    };
+    // The day is the course's to say: a clear one has no spells at all.
+    let spell = |minute, rain| format!(r#"{{"minute":{minute},"cloud":80,"rain":{rain}}}"#);
+    let dawn = [spell(300, 0), spell(360, 50), spell(420, 0)].join(",");
+    for (json, rain) in [
+        (format!(r#"{{"dawn":[{dawn}]}}"#), 0.5),
+        (r#"{"clear":[]}"#.into(), 0.),
+    ] {
+        e.set_weather(Some(day(course(&json))));
+        e.set_minute(360).unwrap();
+        assert_eq!(sky(e).rain, rain, "{json}");
+        e.set_minute(990).unwrap();
+        assert_eq!(sky(e).rain, 0., "{json}");
+    }
+    // A save names its course, and one that is not there is refused.
+    let shower = Weather::following("afternoon shower").unwrap();
+    let saved = serde_json::to_string(&shower).unwrap();
+    assert_eq!(serde_json::from_str::<Weather>(&saved).unwrap(), shower);
+    assert!(serde_json::from_str::<Weather>(&saved.replace("shower", "hail")).is_err());
+    e.set_weather(Some(shower));
+    e.set_minute(720).unwrap();
     assert_eq!(sky(e), Sky::default(), "a clear noon");
     let mut wet = Vec::new();
     // In the shower, then ever drier after it.

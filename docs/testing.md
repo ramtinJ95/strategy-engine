@@ -1227,9 +1227,11 @@ thousandths. `set_weather` replaces all three fields without advancing time.
 wind, reaches a point, and what stands over it. The wind moves nothing in the
 picture yet, and there is no sound.
 
-With `"changes":true` clouds and rain come and go with the clock, and
-`rain_permille` is how hard a shower gets. The default valley has this weather:
-clear until 13:00, then a shower from 15:00 to 18:00. Rain soaks open ground in
+`"course":"afternoon shower"` names a day in `assets/weather.json`, whose clouds
+and rain then come and go with the clock; `rain_permille` is how hard its showers
+get. A course is any number of spells, each a minute with a share of cloud and of
+rain, or none for a clear day. The plan and the save name the course. The default
+valley follows that one: clear until 13:00, a shower from 15:00 to 18:00. Rain soaks open ground in
 about twenty minutes at its hardest, and it dries over the next four to eight
 hours. Setting the time shows the ground as a day of that weather leaves it.
 
