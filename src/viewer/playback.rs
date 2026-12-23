@@ -155,6 +155,38 @@ fn dispatch_refusal_pauses_at_the_accepted_prefix_and_shows_the_error() {
     assert_eq!(editor.session.traffic().unwrap().tick, 2227);
 }
 
+#[test]
+fn a_stall_and_a_lost_focus_pause_without_playing_the_gap() {
+    let source = include_str!("../../tests/dispatch/working-street.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut editor = Editor::load(&source).unwrap();
+    let ctx = egui::Context::default();
+    // Play from a display time, show one later frame, and say where it got.
+    let mut frame = |from: f64, to: f64, focused| {
+        let mut playback = Playback {
+            started: Some((Time::Native(from), 0)),
+            ..Playback::default()
+        };
+        let input = egui::RawInput {
+            time: Some(to),
+            focused,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            playback.begin_frame(ui, &mut editor, &mut Recorder::default());
+        });
+        out.textures_delta.clear(); // No renderer in this test.
+        (playback.playing(), editor.session.traffic().unwrap().tick)
+    };
+    let (playing, tick) = frame(0., 0.05, true);
+    assert!(playing && tick > 0);
+    assert_eq!(frame(1., 9., true), (false, tick));
+    assert_eq!(frame(10., 10.05, false), (false, tick));
+}
+
 fn order_buttons(ui: &mut Ui, source: &Stock) -> (Option<Stock>, bool) {
     ui.horizontal(|ui| {
         let restock = ui
