@@ -59,11 +59,21 @@ pub enum End {
     Door(String),
     /// On the ground beside a point of a road.
     Beside { road: DVec2, side: DVec2 },
-    /// On the road itself.
+    /// On open ground, off every road.
+    At(DVec2),
+    /// In the middle of a way.
     Here(DVec2),
 }
 
 impl End {
+    /// Where someone stands who has come here, if it is out of doors.
+    pub(crate) fn spot(&self) -> Option<DVec2> {
+        match self {
+            Self::Beside { side, .. } | Self::At(side) => Some(*side),
+            Self::Door(_) | Self::Here(_) => None,
+        }
+    }
+
     // What they stand on off the road's own line, if they do.
     fn resolve<'a>(
         &self,
@@ -75,7 +85,7 @@ impl End {
                 let (_, inside, level) = read.entry(id, y)?;
                 (inside, level, Ribbon::Graded)
             }
-            Self::Beside { side, .. } => {
+            Self::Beside { side, .. } | Self::At(side) => {
                 let support = read.support(*side, None)?;
                 let at = DVec3::new(side.x, y + support.elevation, side.y);
                 (at, support.level, Ribbon::Native)
@@ -123,7 +133,7 @@ pub(crate) trait Reads<'a> {
         None
     }
     fn between(
-        &self,
+        &mut self,
         from: &str,
         to: &str,
         width: f64,
@@ -148,7 +158,7 @@ impl<'a> Reads<'a> for &'a World {
         Ok(self.snapshot().path(id)?.tagged(self).collect())
     }
     fn between(
-        &self,
+        &mut self,
         from: &str,
         to: &str,
         width: f64,
@@ -196,12 +206,13 @@ impl<'a> Reads<'a> for &geometry::Standing<'a> {
         Reads::path(&self.world, id)
     }
     fn between(
-        &self,
+        &mut self,
         from: &str,
         to: &str,
         width: f64,
     ) -> Result<Vec<(RoutePoint<'a>, Ribbon)>, String> {
-        Reads::between(&self.world, from, to, width)
+        let mut world = self.world;
+        Reads::between(&mut world, from, to, width)
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String> {
         Reads::support(&mut { self.world }, p, level)

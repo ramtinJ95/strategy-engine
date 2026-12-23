@@ -54,7 +54,7 @@ impl Model {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Foundation {
     pub elevation: f64,
     pub bottom: f64,

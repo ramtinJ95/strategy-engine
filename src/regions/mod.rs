@@ -623,6 +623,12 @@ pub enum Action {
         resident: PersonId,
         to: traffic::walk::Place,
     },
+    /// The way they would take there, by the same order given to a copy of
+    /// the delivery, or why they would not go.
+    PreviewSend {
+        resident: PersonId,
+        to: traffic::walk::Place,
+    },
     /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
     /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
@@ -867,6 +873,7 @@ pub enum Reply<'a> {
         removed: Vec<String>,
     },
     Broken(Broken),
+    SendPreview(Box<traffic::walk::Outlook>),
     Duty {
         resident: PersonId,
         #[serde(flatten)]
@@ -1584,6 +1591,7 @@ impl Cache {
                 Reply::RoadWidthPreview { id, width, refusal }
             }
             physical::Update::WallPreview(p) => Reply::WallPreview(p),
+            physical::Update::SendPreview(p) => Reply::SendPreview(p),
             physical::Update::Undone {
                 id,
                 navigation,
@@ -2031,7 +2039,8 @@ impl Cache {
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
             | Action::Duty { .. }
-            | Action::Send { .. } => {
+            | Action::Send { .. }
+            | Action::PreviewSend { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()

@@ -21,6 +21,30 @@ pub(crate) struct VillagerKit {
     /// Keyed by good. Any other good shows the unknown load, never nothing.
     pub loads: BTreeMap<String, Recipe>,
     pub unknown: Recipe,
+    pub gaits: Gaits,
+}
+
+/// How people of this kit get about, by what they are out for.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Gaits {
+    /// Out alone with nothing to carry.
+    pub alone: Gait,
+    /// With their crew, and with a load or a cart.
+    pub crew: Gait,
+    pub laden: Gait,
+}
+
+/// What ground a body crosses, and at what price. A metre of road is 1.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Gait {
+    /// The steepest open ground they take, as rise per metre.
+    pub slope: f64,
+    /// A metre of open ground. None: they keep to the roads.
+    pub open: Option<f64>,
+    /// A metre of steps on a road.
+    pub steps: f64,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +149,17 @@ impl VillagerKit {
         let kit: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
         if kit.tunics.is_empty() || kit.caps.is_empty() {
             return Err("tunics and caps need at least one dye".into());
+        }
+        let Gaits { alone, crew, laden } = &kit.gaits;
+        if [alone, crew, laden]
+            .iter()
+            .any(|g| g.slope < 0. || g.steps < 1. || g.open.is_some_and(|price| price < 1.))
+        {
+            return Err("no ground is cheaper than a road, and no slope below level".into());
+        }
+        // Lanes, carts and the right of way of a crew follow roads.
+        if crew.open.or(laden.open).is_some() {
+            return Err("a crew keeps to the roads".into());
         }
         let lists = [
             ("outfit", &kit.outfit),
