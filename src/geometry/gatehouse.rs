@@ -75,6 +75,11 @@ impl Model {
                 Leaves::flat(width * 0.5 - frame.post, frame.walk - 0.2)
             }
         };
+        if !kit.opening.lamps.is_empty() {
+            for (side, name) in [(-1., "lamp_a"), (1., "lamp_b")] {
+                self.named(Part::Wall, name, |m| m.gate_lamps(kit, t, n, side));
+            }
+        }
         // Iron pins in the gap between the leaf and what it hangs on.
         for (side, name) in [(-1., "hinge_a"), (1., "hinge_b")] {
             self.named(Part::Wall, name, |m| {
@@ -200,6 +205,20 @@ impl Model {
             m.run(t, width - post * 2., top, all, kit, Lie::default());
             m.shift(start, UP * frame.walk);
         });
+    }
+
+    fn gate_lamps(&mut self, kit: &Kit, t: Vec3, n: Vec3, side: f32) {
+        let paints = crate::kit::kit().expect("building kit validated at placement");
+        for lamp in &kit.opening.lamps {
+            let part = crate::kit::parts::parts().id(&lamp.part);
+            let half = Vec3::from(lamp.size) * 0.5;
+            let [x, y, z] = lamp.at;
+            for out in [-n, n] {
+                let at = t * (side * x) + UP * y + out * (z + half.z);
+                let frame = (at, [UP.cross(out), UP, out], half);
+                self.place(paints, part, frame, [TIMBER; 2]);
+            }
+        }
     }
 
     fn gate_leaf(&mut self, kit: &Kit, t: Vec3, n: Vec3, side: f32, closed: bool, leaves: &Leaves) {

@@ -335,6 +335,44 @@ fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
 }
 
 #[test]
+#[ignore = "lamplight in the live valley; requires a wgpu adapter"]
+fn live_lamps_light_the_town_and_the_bridge_by_night_only() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shots = Vec::new();
+    for line in include_str!("../../../tests/traces/live-lamps.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        let lamps = f.view.stats.lamps;
+        let v = &driver.viewer;
+        let pixels = v
+            .renderer
+            .readback(&v.surface.as_ref().unwrap().0.output)
+            .unwrap();
+        let green: Vec<_> = pixels.iter().skip(1).step_by(4).copied().collect();
+        shots.push((lamps, green));
+    }
+    let [noon, town, dark, bridge, dark_bridge] = shots.try_into().ok().unwrap();
+    // Only hearths burn by day.
+    assert!(noon.0.burning * 4 < town.0.burning, "{:?}", noon.0);
+    for (lamps, _) in [&dark, &dark_bridge] {
+        assert_eq!((lamps.burning, lamps.drawn), (0, 0));
+    }
+    for ((lit, on), (_, off), least) in [(town, dark, 30), (bridge, dark_bridge, 2)] {
+        assert!((least..=lit.budget).contains(&lit.drawn), "{lit:?}");
+        // No spot drops a light, which would show as a straight edge.
+        assert!(lit.crowd <= 32, "{lit:?}");
+        // Pools of light with the night left between them.
+        let pools = on.iter().zip(&off).filter(|(a, b)| **a > **b + 20).count();
+        let share = pools as f32 / on.len() as f32;
+        println!("{lit:?}: {share} of the picture");
+        assert!((0.005..0.6).contains(&share), "{share}");
+    }
+}
+
+#[test]
 #[ignore = "built-in live valley and a save; requires a wgpu adapter"]
 fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
@@ -960,8 +998,7 @@ fn check_scene(
     };
     poses.seconds = s.surface_seconds();
     // The valley's clock runs; the resident copy stands at the same moment.
-    let now = s.live.cache.environment.sample();
-    (poses.light, poses.exposure, poses.air) = (now.light, now.exposure, now.air);
+    poses.stand_in(s.live.cache.environment.sample());
     let actual = v
         .renderer
         .png_base64(&v.surface.as_ref().unwrap().0.output)

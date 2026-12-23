@@ -886,6 +886,7 @@ fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
     let mut clear = Clearance::default();
     if let Ok(nav) = worker.navigation() {
         clear.junctions(&nav.graph);
+        clear.decks(nav.laid.decks());
         for (_, road) in nav.roads() {
             clear.road(road);
         }
@@ -910,6 +911,7 @@ fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
         for path in &baked.paths {
             clear.path(path);
         }
+        clear.decks(worker.laid.decks());
     }
     clear
 }
@@ -947,6 +949,7 @@ impl Chunk {
         let holds = |at| crate::dressing::region(at).contains(middle);
         let floor = |c| self.grid.height(c) as f32;
         crate::dressing::commons(&clear, Some(&self.grid), holds, floor, &mut props);
+        crate::dressing::lamps(&clear, holds, &mut props);
         props
     }
 }

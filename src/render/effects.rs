@@ -18,6 +18,7 @@ pub enum Effect {
     Bounce,
     Atmosphere,
     Sky,
+    Lamps,
 }
 
 /// The work an effect saves when it is off.
@@ -38,7 +39,7 @@ pub struct Row {
     pub skips: Skips,
 }
 
-pub const EFFECTS: [Row; 7] = [
+pub const EFFECTS: [Row; 8] = [
     Row {
         effect: Effect::Shadows,
         label: "Sun shadows",
@@ -81,6 +82,12 @@ pub const EFFECTS: [Row; 7] = [
         label: "Water depth",
         flag: 64,
         skips: Skips::Branch(&[ScenePass::Water]),
+    },
+    Row {
+        effect: Effect::Lamps,
+        label: "Lamplight",
+        flag: 128,
+        skips: Skips::Branch(&[ScenePass::Camera, ScenePass::Water]),
     },
 ];
 

@@ -45,7 +45,7 @@ pub(super) fn level(world: &World, name: &str) -> Option<u8> {
 impl Session {
     pub(crate) fn clear_wear(&mut self) {
         if self.wear.take().is_some() {
-            self.reset_renderer();
+            self.renderer = None;
         }
     }
 
@@ -54,9 +54,6 @@ impl Session {
     }
 
     fn load_wear_fixture(&mut self, source: &str) -> Result<(), String> {
-        if self.emission.is_some() {
-            return Err(super::MIXED_FIXTURES.into());
-        }
         let cells: Vec<Cell> = serde_json::from_str(source).map_err(|e| e.to_string())?;
         if !(1..=64).contains(&cells.len()) {
             return Err("wear fixture requires 1 to 64 cells".into());
@@ -102,7 +99,7 @@ impl Session {
             tile.grades[index] = cell.grade as u8;
         }
         self.wear = Some([bytemuck::bytes_of(&decks), bytemuck::cast_slice(&tiles)].concat());
-        self.reset_renderer();
+        self.renderer = None;
         Ok(())
     }
 }
