@@ -929,8 +929,8 @@ jq -c '.roads.send_preview.way | select(.) | {to, refusal}' target/open-ground.j
 
 A kind of actor is an entry of `kinds` in `assets/villagers.json`: a body, its
 colours, a gait (the steepest slope and the price of open ground) and what it
-`can` do. `carry`, `work` and `home` are asked today. `strike` and `see` are
-empty until something asks them. The first entry is the villager.
+`can` do. `carry` and `home` are asked today; nothing asks `work`, `strike`
+and `see` yet. The first entry is the villager.
 
 Under **Scenario**, **Put on the ground** and a click put one there. Before the
 click a ring shows where they would stand, or a cross and why not; Escape or

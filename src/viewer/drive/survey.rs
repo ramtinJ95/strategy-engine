@@ -1624,6 +1624,72 @@ fn live_open_ground_is_crossed_round_walls_and_through_what_opens() {
 }
 
 #[test]
+#[ignore = "a second kind beside the carriers, with and without them; requires a wgpu adapter"]
+fn live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery() {
+    use crate::traffic::walk::Phase;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut ways, mut census) = (0, Vec::new(), Vec::new());
+    let mut refused = Vec::new();
+    for line in include_str!("../../../tests/traces/live-actor-kinds.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        if let Some(why) = &f.view.refusal {
+            assert!(line.contains("duty") || line.contains("settle"), "{line}");
+            refused.push(why.clone());
+        }
+        let out = |p: &crate::Listed| p.id.to_string().contains('#');
+        if let Some(people) = &f.view.people {
+            census.push(
+                people
+                    .iter()
+                    .filter(|p| out(p))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let on_ground = f.traffic.as_ref().map_or(0, |t| {
+            (t.agents.iter().filter(|a| a.walk.is_some())).count()
+        });
+        match shot {
+            1 => assert_eq!(on_ground, 0),
+            3 | 4 => {
+                let aim = f.view.roads.as_ref().unwrap().send_preview.as_ref();
+                assert!(aim.unwrap().found && aim.unwrap().way.refusal.is_none());
+                ways.push(aim.unwrap().way.points.clone());
+            }
+            5 => {
+                let t = f.traffic.as_ref().unwrap();
+                let walk = |a: &&crate::traffic::Agent| {
+                    a.walk.as_ref().is_some_and(|w| w.phase == Phase::Walks)
+                };
+                assert!(t.agents.iter().filter(walk).count() >= 2);
+            }
+            // The delivery ended, another began, and one was taken away.
+            2 | 6 | 7 => assert_eq!(on_ground, 5),
+            8 => assert_eq!(on_ground, 4),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 8);
+    // Between the same places, each kind by its own gait.
+    let apart = (ways[0].iter())
+        .map(|p| {
+            (ways[1].iter())
+                .map(|q| p.distance(*q))
+                .fold(f64::MAX, f64::min)
+        })
+        .fold(0., f64::max);
+    assert!(apart > 5., "{apart}");
+    assert!(!refused.is_empty());
+    // As they were saved, though they had walked on, and past the delivery.
+    assert_eq!(census[0], census[1]);
+    assert!(census[0].len() == 5 && census[2].len() == 5 && census[4].len() == 4);
+}
+
+#[test]
 #[ignore = "one person through jobs, a save and a load; requires a wgpu adapter"]
 fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
