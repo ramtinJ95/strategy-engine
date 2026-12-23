@@ -68,17 +68,72 @@ fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
     assert_eq!(next["traffic"]["lanes"][0]["active"], 1);
 }
 
+/// What the default valley shows after each line of a trace.
+#[cfg(feature = "viewer")]
+fn play(lines: &str) -> Vec<Value> {
+    let mut viewer = Viewer::open(None, 4);
+    (lines.lines())
+        .map(|line| viewer.send(serde_json::from_str(line).unwrap()))
+        .collect()
+}
+
+/// Someone leaves the job when the script says so, stands where it sent them
+/// and comes back. Behind a shut gate it finds no way and does something else.
+/// A load gives nobody an order twice.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_script_posts_a_lookout_where_there_is_a_way() {
+    let frames = play(include_str!("traces/live-lookout.jsonl"));
+    for f in &frames {
+        let script = &f["script"];
+        let wrong = [&f["editor_error"], &script["order_refused"]];
+        assert!(wrong.iter().all(|w| w.is_null()), "{wrong:?}");
+        assert!(script["failed"].is_null() && script["refused"].is_null());
+    }
+    let last = frames.last().unwrap();
+    let orders = last["script"]["orders"].as_array().unwrap();
+    let given: Vec<_> = (orders.iter())
+        .map(|o| {
+            assert_eq!(o["by"]["on"]["tick"]["tick"], o["tick"]);
+            (o["by"]["script"].as_str().unwrap(), &o["order"])
+        })
+        .collect();
+    let [
+        ("lookout", off),
+        ("lookout", out),
+        ("lookout", back),
+        ("edited", _),
+        ("edited", near),
+    ] = given[..]
+    else {
+        panic!("{given:?}");
+    };
+    assert_eq!((&off["on"], &back["on"]), (&json!(false), &json!(true)));
+    assert_eq!(off["resident"], back["resident"]);
+    assert_ne!(out["to"], near["to"]);
+    for sent in [out, near] {
+        let stood = |f: &Value| {
+            let mut agents = f["traffic"]["agents"].as_array().unwrap().iter();
+            agents.any(|a| {
+                a["person"] == sent["resident"]
+                    && a["walk"]["phase"] == "stands"
+                    && a["walk"]["to"] == sent["to"]
+            })
+        };
+        assert!(frames.iter().any(stood), "{sent}");
+    }
+    let saved = frames
+        .iter()
+        .rfind(|f| f["script"]["running"]["name"] == "edited");
+    assert_eq!(saved.unwrap()["script"]["orders"], last["script"]["orders"]);
+}
+
 /// The roadmap's exit check, in the default valley.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
 fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
-    let play = |lines: &str| -> Vec<Value> {
-        let mut viewer = Viewer::open(None, 4);
-        (lines.lines())
-            .map(|line| viewer.send(serde_json::from_str(line).unwrap()))
-            .collect()
-    };
     let end = |f: &Value| {
         (
             f["traffic"]["tick"].clone(),
