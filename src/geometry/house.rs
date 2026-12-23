@@ -4,6 +4,7 @@ use crate::{
     Bay, Finish, Landmark, Roof, Side,
     kit::{BuildingKit, PLATE},
 };
+use glam::DVec2;
 
 pub(crate) const FLOOR: f32 = 0.18;
 const THICKNESS: f32 = 0.16;
@@ -89,6 +90,11 @@ pub(super) fn on_side(names: Sides, front: Vec3, n: Vec3) -> &'static str {
         right if right < 0. => 2,
         _ => 3,
     }]
+}
+
+/// The wall of a building that faces `out`, a direction in its own frame.
+pub(crate) fn wall_facing(site: &Site, out: DVec2) -> &'static str {
+    on_side(WALLS, site.upright().jamb().0, ground(out, 0.))
 }
 
 /// One wall round the rooms of a building, on the ground, and whether it

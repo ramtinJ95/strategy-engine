@@ -21,7 +21,7 @@ pub enum CandidateEdit {
     Site {
         id: String,
         #[serde(flatten)]
-        site: Site,
+        site: Box<Site>,
     },
     Remove {
         id: String,
@@ -33,7 +33,10 @@ impl TryFrom<Command> for CandidateEdit {
 
     fn try_from(command: Command) -> Result<Self, Self::Error> {
         match command {
-            Command::Site { id, site } => Ok(Self::Site { id, site }),
+            Command::Site { id, site } => Ok(Self::Site {
+                id,
+                site: Box::new(site),
+            }),
             Command::Remove { id } => Ok(Self::Remove { id }),
             _ => Err("candidate edit must be site or remove"),
         }
@@ -79,7 +82,7 @@ impl Session {
             ..Session::default()
         };
         let command = match edit {
-            CandidateEdit::Site { id, site } => Command::Site { id, site },
+            CandidateEdit::Site { id, site } => Command::Site { id, site: *site },
             CandidateEdit::Remove { id } => Command::Remove { id },
         };
         Ok(match scratch.apply(command) {

@@ -665,19 +665,12 @@ fn daylight_low_sun_contacts() {
             .sweep_cast(Cast::segment(a.as_dvec3(), b.as_dvec3(), DVec3::ZERO))
             .map(|(_, hit)| hit)
     };
-    // Yard props cast shadows but are not picked. Expand each into the
-    // pieces the renderer draws: a foot sample they shade is blocked, and
-    // must read dark like any other.
-    let mut props = crate::geometry::Model::default();
-    let kit = crate::kit::kit().unwrap();
-    for p in crate::dressing::resident(&world.snapshot()) {
-        props.place(kit, p.part, (p.center, p.units, p.half), [[0; 4]; 2]);
-    }
+    // Yard props cast shadows but are no part of the plan. A foot sample
+    // they shade is blocked, and must read dark like any other.
+    let props = crate::dressing::resident(&world.snapshot());
     let shaded = |p: Vec3, sun: Vec3| {
         let ray = Cast::segment(p.as_dvec3(), (p + sun * 300.).as_dvec3(), DVec3::ZERO);
-        props
-            .pieces
-            .iter()
+        (props.iter().flat_map(|(_, p)| &p.model.pieces))
             .any(|(shape, _)| ray.contact(*shape).is_some())
     };
     // Two more headings at 15 degrees, about those of mid-morning and

@@ -21,8 +21,8 @@ mod crossing;
 pub use crossing::{CrossingStream, import_crossing};
 mod forecast;
 pub use forecast::Forecast;
-pub(super) use forecast::Request;
 pub(super) use forecast::live::{Broken, RoadChange, SiteChange, Undo, Update, prepare};
+pub(super) use forecast::{Request, probe_props};
 #[cfg(test)]
 mod tests;
 

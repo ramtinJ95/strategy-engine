@@ -9,8 +9,8 @@ use glam::{DVec2, DVec3, Vec3Swizzles};
 pub use hydrology::{Hydrology, PAINTABLE, Paint, Spillway, Stroke, WaterInput};
 pub(crate) use hydrology::{River, Sample};
 pub(crate) use relief::{
-    Arch, BENT_CAP, BENT_FOOT, Deck, Decks, Field, Form, Ground, Lattice, Mover, Steps,
-    paint_ribbon, stands_clear,
+    Arch, BENT_CAP, BENT_FOOT, Deck, Decks, Field, Form, Ground, Lattice, Mover, PIER_LID, Steps,
+    lip, paint_ribbon, stands_clear,
 };
 pub use relief::{Bench, DeckPlan, Earthwork, Fill, Incline, Masonry, Relief, Step};
 #[cfg(feature = "viewer")]

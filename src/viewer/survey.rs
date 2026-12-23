@@ -141,7 +141,7 @@ impl Stage for Survey {
         }
         match self.site(id) {
             Some(site) if site.defence() => self.barrier_name(id),
-            Some(site) => controls::kind(site).into(),
+            Some(site) => barriers::title(controls::kind(site)),
             // A wall piece in a region that is not loaded still has a line.
             None if crate::wall::line_of(id).1.is_some() => self.barrier_name(id),
             None => "Building".into(),
@@ -361,8 +361,9 @@ pub(super) struct Survey {
     refitting: bool,
     pub(super) hovered: Option<String>,
     hovered_carrier: Option<usize>,
-    /// The parts of a site that the menu entry under the pointer would drop.
-    pub(super) falling: Option<(String, Vec<String>)>,
+    /// The parts that the menu entry under the pointer would drop, each by
+    /// its site.
+    pub(super) falling: Vec<(String, String)>,
     cutaway: Option<String>,
     pub(super) effects: crate::render::Effects,
     heatmap: Option<String>,
@@ -479,7 +480,7 @@ impl Survey {
             refitting: false,
             hovered: None,
             hovered_carrier: None,
-            falling: None,
+            falling: Vec::new(),
             cutaway: None,
             effects: Default::default(),
             heatmap: None,

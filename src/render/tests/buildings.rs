@@ -304,8 +304,8 @@ fn building_visibility() {
             "town",
             [
                 ([62_202, 200_336], [7_852, 8_060], [63_042, 202_034, 79]),
-                ([178_706, 346_482], [13_736, 8_232], [181_658, 349_944, 68]),
-                ([346_190, 356_942], [0, 0], [346_190, 356_942, 60]),
+                ([178_706, 346_482], [13_736, 8_232], [181_658, 349_944, 70]),
+                ([346_190, 356_942], [0, 0], [346_190, 356_942, 62]),
             ],
         ),
         (
@@ -548,20 +548,20 @@ fn building_visibility_daylight() {
         (
             "town",
             [
-                [(63042, 44), (101878, 46), (138154, 39)],
-                [(184734, 36), (234160, 45), (282346, 39)],
-                [(354282, 30), (374874, 31), (365034, 30)],
-                [(53738, 35), (134550, 34), (115950, 34)],
+                [(63042, 44), (101878, 46), (138154, 41)],
+                [(184734, 37), (234160, 45), (282346, 39)],
+                [(354282, 31), (374874, 32), (365034, 31)],
+                [(53738, 35), (134550, 35), (115950, 35)],
                 [(53182, 35), (76978, 31), (75736, 36)],
             ],
         ),
         (
             "forest",
             [
-                [(59674, 44), (95864, 48), (134754, 44)],
+                [(59674, 44), (95864, 48), (134754, 45)],
                 [(184232, 44), (240760, 60), (283342, 58)],
                 [(350728, 52), (382356, 57), (371980, 56)],
-                [(48402, 36), (132460, 44), (116974, 41)],
+                [(48402, 36), (132460, 44), (116974, 42)],
                 [(47082, 33), (68498, 30), (66436, 34)],
             ],
         ),
@@ -661,7 +661,7 @@ fn daylight_fitted_culling_matches_all_casters() {
     let forest = load("forest");
     // At night also limit the submitted shadow triangles and total draws:
     // a stale room guard can overdraw without changing the depth texture.
-    // The forest's first view submits 147_440: 6_960 of them are the lamps'
+    // The forest's first view submits 150_500: 6_960 of them are the lamps'
     // own, 60 for each of 50 door lanterns, 36 for each hearth's fire and 72
     // for each of 30 posts and gate lanterns. Of the draws up to 5 are the
     // flue and oven pots' and the awnings' own meshes.
@@ -670,13 +670,13 @@ fn daylight_fitted_culling_matches_all_casters() {
             &town,
             None,
             None,
-            Some([(146_000, 100), (278_000, 90), (380_000, 73)]),
+            Some([(146_000, 101), (278_000, 90), (385_000, 74)]),
         ),
         (
             &forest,
             None,
             None,
-            Some([(148_000, 106), (293_000, 120), (384_000, 125)]),
+            Some([(151_000, 109), (293_000, 121), (389_000, 126)]),
         ),
         (&ridge, Some([0.; 2]), None, None),
         (&far, Some([9989., -9990.]), Some("open"), None),
@@ -1011,7 +1011,7 @@ fn building_visibility_peaks() {
     let target = r.target(size);
     // New peak, then per-pass budgets at the two former hot spots.
     for (name, limit, wide, narrow) in [
-        ("town", 81, [[30, 30], [32, 30]], [[36, 30], [40, 30]]),
+        ("town", 82, [[31, 31], [33, 31]], [[36, 31], [40, 31]]),
         ("forest", 125, [[54, 56], [56, 56]], [[57, 56], [61, 56]]),
     ] {
         let pages = pair(&r, &load(name));

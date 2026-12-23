@@ -3,14 +3,14 @@
 //! size comes from the kit and every verdict from the storage owner.
 use super::{
     Camera, GOLD, INK, MUTED, Rect, Survey, Ui,
-    controls::{Control, Stage as _},
+    controls::{Control, Stage as _, kind},
     egui,
     preview::{self, BLOCKED, CLEAR},
 };
 use crate::viewer::hud::{self, BACK, CANCEL, VACATE};
 use crate::{
     ClosureAction, Site,
-    regions::{WallEdit, view::SiteTool},
+    regions::{Cache, WallEdit, view::SiteTool},
     wall::line_of,
 };
 use glam::{DVec2, Vec3Swizzles};
@@ -25,7 +25,7 @@ const DOOR_BESIDE: f64 = 5.;
 const WALL_HEIGHT: f32 = 4.;
 
 /// `wall12` as the player reads it: "Wall 12".
-fn title(id: &str) -> String {
+pub(super) fn title(id: &str) -> String {
     let name = id.trim_end_matches(|c: char| c.is_ascii_digit());
     let number = &id[name.len()..];
     let mut words: String = name.replace(['-', '_'], " ").trim().into();
@@ -39,8 +39,21 @@ fn title(id: &str) -> String {
     }
 }
 
-fn part_list(site: &Site, parts: &[String]) -> String {
-    let names: Vec<_> = parts.iter().map(|p| site.part_called(p)).collect();
+/// Parts as the player reads them. A prop that came off a wall of `site`, as
+/// `sign/board`, goes by its own name, however many parts it had.
+fn part_list(cache: &Cache, id: &str, site: &Site, parts: &[String]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for part in parts {
+        let name = match part.split_once('/') {
+            Some((prop, _)) => cache
+                .loaded_site(&format!("{id}/{prop}"))
+                .map_or_else(|| prop.into(), |prop| kind(prop).into()),
+            None => site.part_called(part),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
     names.join(", ")
 }
 
@@ -53,7 +66,11 @@ pub(super) fn state(site: &Site) -> Option<&'static str> {
             _ => return None,
         }
     } else if site.standing_parts().is_empty() {
-        "In ruins"
+        if site.dressing().is_some() {
+            "Broken"
+        } else {
+            "In ruins"
+        }
     } else if site.gate() && !site.can_close() {
         "Broken open"
     } else if site.gate_closed() {
@@ -73,25 +90,34 @@ fn line_name(line: &str) -> String {
 }
 
 /// Every standing part of a site to break, with what comes down with it: the
-/// break clicked, and the parts of the entry under the cursor.
+/// break clicked, and the parts of the entry under the cursor by their site.
 pub(super) fn break_menu(
     ui: &mut Ui,
+    cache: &Cache,
     id: &str,
     site: &Site,
-) -> (Option<Control>, Option<(String, Vec<String>)>) {
-    let (mut control, mut falling) = (None, None);
+) -> (Option<Control>, Vec<(String, String)>) {
+    let (mut control, mut falling) = (None, Vec::new());
     ui.add_enabled_ui(!site.standing_parts().is_empty(), |ui| {
         ui.menu_button("Break", |ui| {
-            for (part, dropped) in site.breakable() {
+            for (part, mut dropped) in site.breakable() {
+                dropped.extend(cache.dropped_beside(id, part));
                 let name = title(&site.part_called(part));
                 let label = match dropped.as_slice() {
                     [] => name,
-                    dropped => format!("{name} · brings down {}", part_list(site, dropped)),
+                    dropped => {
+                        let list = part_list(cache, id, site, dropped);
+                        format!("{name} · brings down {list}")
+                    }
                 };
                 let entry = ui.button(label);
                 if entry.hovered() {
                     let falls = dropped.into_iter().chain([part.into()]);
-                    falling = Some((id.to_owned(), falls.collect()));
+                    let falls = falls.map(|part| match part.split_once('/') {
+                        Some((prop, part)) => (format!("{id}/{prop}"), part.into()),
+                        None => (id.to_owned(), part),
+                    });
+                    falling = falls.collect();
                 }
                 if entry.clicked() {
                     control = Some(Control::Break {
@@ -143,13 +169,21 @@ impl Survey {
         self.live.cache.loaded_site(id).is_some_and(Site::defence)
     }
 
+    pub(super) fn is_prop(&self, id: &str) -> bool {
+        let site = self.live.cache.loaded_site(id);
+        site.is_some_and(|site| site.dressing().is_some())
+    }
+
     /// What the last wall edit did, for the notice.
     pub(super) fn wall_outcome(&self) -> Option<String> {
         if let Some(broken) = &self.live.roads.last_break {
             let site = self.live.cache.loaded_site(&broken.id)?;
             let also = match broken.dropped.as_slice() {
                 [] => String::new(),
-                dropped => format!(" · Down with it: {}", part_list(site, dropped)),
+                dropped => {
+                    let list = part_list(&self.live.cache, &broken.id, site, dropped);
+                    format!(" · Down with it: {list}")
+                }
             };
             let moved: usize = broken.rerouted.iter().map(|g| g.ids.len()).sum();
             let moved = match moved {
@@ -199,7 +233,7 @@ impl Survey {
         let line = line_of(id).0;
         let shut = |id: &str| self.live.roads.gates.get(id) == Some(&true);
         let line_shut = (self.live.roads.gates.keys()).any(|g| line_of(g).0 == line && shut(g));
-        let (mut control, mut falling) = (None, None);
+        let (mut control, mut falling) = (None, Vec::new());
         if is_gate && hung {
             let (label, action) = if closed {
                 ("Reopen gate", ClosureAction::Open)
@@ -244,7 +278,7 @@ impl Survey {
         });
         ui.horizontal(|ui| {
             control = super::controls::roof_button(ui, self, id).or(control.take());
-            let (broken, aimed) = break_menu(ui, id, &site);
+            let (broken, aimed) = break_menu(ui, &self.live.cache, id, &site);
             (control, falling) = (broken.or(control.take()), aimed);
             if ui.button("Focus").clicked() {
                 control = Some(Control::Focus { id: id.into() });
@@ -257,8 +291,34 @@ impl Survey {
         }
     }
 
+    /// What is set out beside a building or a street, to look at and break.
+    pub(super) fn prop_controls(&mut self, ui: &mut Ui, id: &str) {
+        self.card_title(ui, self.site_name(id));
+        let Some(site) = self.live.cache.loaded_site(id) else {
+            return;
+        };
+        let beside = crate::dressing::host(id).map_or_else(
+            || "By the street".into(),
+            |host| format!("Beside {}", self.site_name(host)),
+        );
+        let state = state(site).map_or_else(String::new, |s| format!(" · {s}"));
+        ui.colored_label(MUTED, format!("{beside}{state}"));
+        let (mut control, mut falling) = (None, Vec::new());
+        ui.horizontal(|ui| {
+            (control, falling) = break_menu(ui, &self.live.cache, id, site);
+            if ui.button("Focus").clicked() {
+                control = Some(Control::Focus { id: id.into() });
+            }
+        });
+        self.aim_break(ui, falling);
+        if let Some(control) = control {
+            self.control(control);
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Show on the model what the menu entry under the cursor brings down.
-    pub(super) fn aim_break(&mut self, ui: &Ui, falling: Option<(String, Vec<String>)>) {
+    pub(super) fn aim_break(&mut self, ui: &Ui, falling: Vec<(String, String)>) {
         if self.falling != falling {
             self.falling = falling;
             ui.ctx().request_repaint();
@@ -569,6 +629,26 @@ fn gate(id: &str) -> bool {
     line_of(id).1.is_some_and(|piece| piece.starts_with("gate"))
 }
 
+/// A refusal over a carrier, by the name on their card.
+fn carrier_refusal(reason: &str) -> Option<String> {
+    let (_, rest) = reason.split_once("carrier ")?;
+    let (id, what) = rest.split_once(' ')?;
+    let says = match what {
+        "to pass" => "is under it · Try again soon",
+        "to turn back" => "is about to turn back · Try again soon",
+        "to clear the crossing" | "to clear the gate" => "is in the way · Try again soon",
+        "stands there" => "waits there · Send them on first",
+        "is to stand there" => "is on the way there · Send them elsewhere first",
+        "would have no way" => "needs this way",
+        "is still on the old route there" => "is still on the way through · Try again soon",
+        _ => return None,
+    };
+    Some(format!(
+        "{} {says}",
+        super::carriers::name(id.parse().ok()?)
+    ))
+}
+
 /// Refusals of the wall rules in the player's words, or None for a rule
 /// that is not about walls.
 pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<String> {
@@ -579,6 +659,9 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         let name = name(id);
         let why = refusal(why, &|_| name.clone())?;
         return Some(format!("{name} unchanged · {why}"));
+    }
+    if let Some(words) = carrier_refusal(reason) {
+        return Some(words);
     }
     if let Some(id) = reason
         .strip_prefix("the leaves of gate ")
@@ -628,18 +711,6 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         "This wall has gaps · Remove it and draw it again"
     } else if has(" before taking it down") {
         "Reopen the gate first"
-    } else if has("wait for carrier ") && has(" to pass") {
-        "A carrier is under it · Try again soon"
-    } else if has("wait for carrier ") && has(" to turn back") {
-        "A carrier is about to turn back · Try again soon"
-    } else if has("carrier ") && has(" stands there") {
-        "A carrier waits there · Send them on first"
-    } else if has("carrier ") && has(" is to stand there") {
-        "A carrier is on the way there · Send them elsewhere first"
-    } else if has("carrier ") && has(" would have no way") {
-        "A carrier needs this way"
-    } else if has("a carrier still on the old route") {
-        "A carrier is still on its way through · Try again soon"
     } else if has("no road connection from ") {
         "A delivery needs this way"
     } else if has("is broken and cannot be laid again") {

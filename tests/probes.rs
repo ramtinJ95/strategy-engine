@@ -173,12 +173,17 @@ fn a_cutaway_only_hides_the_roof_and_a_break_lets_the_rain_and_a_body_in() {
     assert!(send(rain)["cover"].is_null());
     assert_eq!(send(front)["cover"]["part"], "roof");
     assert!(send(through)["hit"].is_null());
+    // The house's flower tub is broken the same way, by its own name.
+    let tub = r#"{"op":"break","id":"b/flowers","part":"tub"}"#;
+    assert_eq!(send(tub)["dropped"], serde_json::json!([]));
     // The damage is part of the plan, so a map brings it back.
     let plan = serde_json::to_string(&s.world).unwrap();
     let mut copy = Session::default();
     let map = serde_json::from_str(&plan).unwrap();
     copy.execute(Command::Map { plan: map }).unwrap();
     assert_eq!(serde_json::to_string(&copy.world).unwrap(), plan);
-    let again = serde_json::from_str(r#"{"op":"break","id":"b","part":"wall_back"}"#).unwrap();
-    assert!(copy.execute(again).is_err());
+    for again in [r#"{"op":"break","id":"b","part":"wall_back"}"#, tub] {
+        let again = serde_json::from_str(again).unwrap();
+        assert!(copy.execute(again).is_err());
+    }
 }

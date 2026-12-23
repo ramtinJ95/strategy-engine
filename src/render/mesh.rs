@@ -4,6 +4,7 @@ use super::visibility::{Buildings, Chunk, Room};
 use crate::{
     Part, Snapshot, World,
     geometry::{Cast, Paint, RoomWall, Shape, finish, ground},
+    kit::parts::{Light, parts},
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -58,15 +59,24 @@ pub(super) struct Lit {
     /// The walls of the building it is in, which stop it where they stand.
     /// Their tops are heights in the world here.
     pub walls: std::sync::Arc<[RoomWall]>,
-    pub light: &'static crate::kit::parts::Light,
+    pub light: &'static Light,
 }
 
-/// How a placement moves: the hub and rate, then the axle and phase.
-/// Zero stays put.
+/// How a placement moves: the hub and rate, then the axle and phase, from 0.
+/// Zero stays put. A phase below 0 marks a hinge that the wind swings it about.
 #[derive(Clone, Copy, Default)]
 struct Motion {
     spin: [f32; 4],
     axle: [f32; 4],
+}
+
+impl Motion {
+    fn hinged(at: Vec3, along: Vec3) -> Self {
+        Self {
+            spin: at.extend(0.).to_array(),
+            axle: along.extend(-1.).to_array(),
+        }
+    }
 }
 
 /// Give rebuilt rotor placements the angle their rotor had reached at
@@ -94,7 +104,12 @@ pub(super) fn carry(
 impl Placed {
     /// Whether this placement sits on a rotor, even one at rest.
     pub(super) fn turns(&self) -> bool {
-        self.axle[..3] != [0.; 3]
+        self.axle[..3] != [0.; 3] && !self.swings()
+    }
+
+    /// Whether the wind swings it about a hinge.
+    pub(super) fn swings(&self) -> bool {
+        self.axle[3] < 0.
     }
 
     /// Whether its pose changes with the clock: a rotor that turns now.
@@ -110,7 +125,12 @@ impl Placed {
     /// World bounds of everything this placement sweeps, if it turns.
     /// `reach` bounds the part's offsets in metres along its axes.
     pub(super) fn sweep(&self, reach: Vec3) -> Option<[DVec3; 2]> {
-        let [hub @ .., rate] = self.spin.map(f64::from);
+        self.moves().then(|| self.around(reach))
+    }
+
+    /// World bounds of it at any angle about its hub or hinge.
+    fn around(&self, reach: Vec3) -> [DVec3; 2] {
+        let [hub @ .., _] = self.spin.map(f64::from);
         let hub = DVec3::from(hub);
         let center = DVec3::from(self.block.center.map(f64::from));
         let reach = (center - hub).length()
@@ -121,7 +141,7 @@ impl Placed {
                 .map(|a| Vec3::from(*a).length() as f64)
                 .sum::<f64>()
             + f64::from(reach.length());
-        (rate != 0.).then_some([hub - reach, hub + reach])
+        [hub - reach, hub + reach]
     }
 }
 
@@ -134,9 +154,9 @@ pub(super) struct PartVertex {
     pub(super) anchor: [f32; 3],
     pub(super) offset: [f32; 3],
     paint: Paint,
-    /// The height it hangs from, a fraction and metres like the others, and
-    /// 1 if it is stiff. What stands is never below it.
-    hangs: [f32; 3],
+    /// The height it hangs from, a fraction and metres like the others. What
+    /// stands is never below it.
+    hangs: [f32; 2],
 }
 
 pub(super) const PLACED_SLOT: u8 = 255;
@@ -152,7 +172,7 @@ pub(super) struct PartMeshes {
 
 impl PartMeshes {
     pub(super) fn build() -> Self {
-        use crate::kit::parts::{Corner, Hang, PartId, Prim, parts};
+        use crate::kit::parts::{Corner, PartId, Prim, parts};
         let kit = crate::kit::kit().expect("building kit");
         let slots = [[255, 255, 255, PLACED_SLOT], [255, 255, 255, WALL_SLOT]];
         let mut meshes = Self::default();
@@ -161,11 +181,7 @@ impl PartMeshes {
             let id = PartId(id as u16);
             for (prim, hangs) in parts().prims(id).iter().zip(parts().hangs(id)) {
                 let base = meshes.vertices.len() as u32;
-                let hangs = match *hangs {
-                    None => [0., -1000., 0.],
-                    Some(Hang::Cloth([share, metres])) => [share, metres, 0.],
-                    Some(Hang::Stiff([share, metres])) => [share, metres, 1.],
-                };
+                let hangs = hangs.unwrap_or([0., -1000.]);
                 let mut push = |c: Corner, paint| {
                     meshes.vertices.push(PartVertex {
                         anchor: c.anchor.to_array(),
@@ -737,14 +753,7 @@ impl<'a> Mesh<'a> {
         {
             // A deck's sides stay open wherever an admitted leg meets them.
             // Only a decked world is admitted with its graph.
-            let legs: Vec<_> = (scene.walked_legs())
-                .expect("a decked world was admitted with its graph")
-                .into_iter()
-                .map(|(leg, ribbon)| {
-                    let widest = crate::traffic::bodies(ribbon).fold(0., f64::max);
-                    (leg, widest)
-                })
-                .collect();
+            let legs = scene.walked_bodies();
             for deck in field.decks.iter() {
                 self.deck(deck, field, &legs, |_| true);
             }
@@ -768,27 +777,58 @@ impl<'a> Mesh<'a> {
 
     /// Yard props ride with the ribbons that they keep clear of, so they
     /// are rebuilt whenever a road, path or plot changes. Each is one
-    /// instance of its shared part, culled with its 16 m cell.
-    pub(crate) fn with_dressing(mut self, props: &[crate::dressing::Placed]) -> Self {
-        let parts = crate::kit::parts::parts();
-        for p in props {
-            let [r, g, b] = p.placed;
-            let axes = [0, 1, 2].map(|i| p.units[i] * p.half[i]);
-            let pose = Block {
-                center: p.center.to_array(),
-                paint: [r, g, b, finish::PLASTER],
-                axes: axes.map(|a| a.to_array()),
-            };
-            let reach = parts.reach(p.part);
-            let extent = (0..3)
-                .map(|i| (p.units[i] * (p.half[i] + reach[i])).abs())
-                .sum::<Vec3>()
-                .as_dvec3();
-            let center = p.center.as_dvec3();
-            let bounds = [center - extent, center + extent];
-            let frame = (p.center, p.units, p.half);
-            self.shine(p.part, frame, &Default::default());
-            self.push_placed(p.part, pose, [0; 4], Motion::default(), bounds);
+    /// instance of its shared part, culled with its 16 m cell; a broken one
+    /// is drawn by the piece.
+    pub(crate) fn with_dressing<'p>(
+        mut self,
+        props: impl Iterator<Item = &'p crate::PlacedSite>,
+    ) -> Self {
+        let unit = crate::kit::parts::parts().id("block");
+        for site in props {
+            let model = &site.model;
+            for p in &model.placements {
+                // A light goes out with the part it burns in.
+                let on = |l: &Light| l.of.as_deref().is_none_or(|of| site.holds(of));
+                let at = (p.center, p.units, p.half);
+                self.shine(p.part, at, &Default::default(), on);
+            }
+            // A whole prop has a placement for each of its fittings; what is left
+            // of a broken one hangs still.
+            let whole = site.plan.broken.is_empty();
+            let mut fittings = site
+                .dressing()
+                .filter(|_| whole)
+                .into_iter()
+                .flat_map(|p| &p.fittings);
+            for (i, &(shape, paint)) in model.pieces.iter().enumerate() {
+                let mut motion = Motion::default();
+                let (part, axes, center, [paint, wall]) = match (placement_at(model, i), shape) {
+                    (Some(p), _) if p.pieces.start != i => continue,
+                    (Some(p), _) => {
+                        if let Some((f, hinge)) = fittings.next().and_then(|f| Some((f, f.hinge?)))
+                        {
+                            motion = Motion::hinged(
+                                p.center + turned(p.units, hinge.at - f.center),
+                                turned(p.units, hinge.along),
+                            );
+                        }
+                        let axes = [0, 1, 2].map(|k| p.units[k] * p.half[k]);
+                        (p.part, axes, p.center, p.slots)
+                    }
+                    (None, Shape::Block { center, axes }) => (unit, axes, center, [paint, [0; 4]]),
+                    (None, Shape::Triangle(points)) => {
+                        let face = points.map(|p| self.vertex(p, paint));
+                        self.indices.extend(face);
+                        continue;
+                    }
+                };
+                let pose = Block {
+                    center: center.to_array(),
+                    paint,
+                    axes: axes.map(|a| a.to_array()),
+                };
+                self.push_placed(part, pose, wall, motion, model.bounds);
+            }
         }
         self.group_placements();
         self
@@ -1224,19 +1264,20 @@ impl<'a> Mesh<'a> {
             std::sync::Arc::default()
         };
         let frame = (placement.center, placement.units, half);
-        self.shine(placement.part, frame, &walls);
+        self.shine(placement.part, frame, &walls, |_| true);
         self.fume((id, site), placement.part, frame);
         self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
     }
 
-    /// Light the scene with whatever lights a part placed here carries.
+    /// Light the scene with those lights of a part placed here that are `on`.
     fn shine(
         &mut self,
         part: crate::kit::parts::PartId,
         frame: PartFrame,
         walls: &std::sync::Arc<[RoomWall]>,
+        on: impl Fn(&Light) -> bool,
     ) {
-        for light in crate::kit::parts::parts().lights(part) {
+        for light in (crate::kit::parts::parts().lights(part).iter()).filter(|l| on(l)) {
             let (at, lead) = socket(frame, light.corner());
             self.blocks.lights.push(Lit {
                 at,
@@ -1287,9 +1328,12 @@ impl<'a> Mesh<'a> {
             wall,
         };
         let parts = crate::kit::parts::parts();
-        let [lo, hi] = placed
-            .sweep(parts.reach(part))
-            .map_or([lo, hi], |[a, b]| [lo.min(a), hi.max(b)]);
+        let [a, b] = if placed.moves() || placed.swings() {
+            placed.around(parts.reach(part))
+        } else {
+            [lo, hi]
+        };
+        let [lo, hi] = [lo.min(a), hi.max(b)];
         let swing = f64::from(parts.drop(part, Vec3::from(block.axes[1]).length()));
         let bounds = [lo - swing, hi + swing];
         self.blocks.placed.push((part, placed));
@@ -1640,7 +1684,7 @@ impl<'a> Mesh<'a> {
             Vec3::new(p.x as f32, y as f32, p.y as f32)
         };
         let half = deck.half as f32;
-        let wall = (deck.kerb() * 0.75) as f32;
+        let wall = deck.cheek() as f32;
         let low = deck.top(0.).min(deck.top(deck.len()));
         let foot = low - 0.35;
         let mut solid =
@@ -1663,8 +1707,7 @@ impl<'a> Mesh<'a> {
         let inner = half - wall;
         for (k, (_, level)) in deck.treads().enumerate() {
             let from = k as f64 * tread;
-            // The top tread is the last course of the landing above it.
-            let level = if k == 0 { level + 0.04 } else { level };
+            let level = level + crate::terrain::lip(k);
             let [r, g, b, finish] = kit.tread_paint();
             let shade = |c: u8| c.saturating_add_signed(((k * 7) % 3) as i8 * 4 - 4);
             let slab = 0.05;
@@ -2086,7 +2129,7 @@ impl<'a> Mesh<'a> {
                     let cap = strip(inner, inner + size + proud);
                     let top = kit.parapet + tall;
                     stone(self, [s, s + size], post, [-0.6, top], wall.pier_paint());
-                    let slab = [top, top + 0.1];
+                    let slab = [top, top + crate::terrain::PIER_LID];
                     let lid = [s - proud, s + size + proud];
                     stone(self, lid, cap, slab, wall.cope_paint());
                 }

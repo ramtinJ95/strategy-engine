@@ -6,16 +6,22 @@ use super::{
 };
 use crate::{
     Hit, Motion, Route, RoutePoint, Support, Trial, World,
+    dressing::{Clearance, Placed},
+    geometry::contact_order,
     motion::Reads,
     network::Routing,
     regions::Navigation,
+    spatial::Bounds,
     terrain::{Deck, Decks, GROUND, Ground},
-    traffic::{Flow, Leg, SupplyMap, SupplyPlan, Traffic},
+    traffic::{Flow, Kept, Leg, SupplyMap, SupplyPlan, Traffic, on_old_route, walk::Ways},
 };
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub(in crate::regions) mod live;
 
@@ -53,6 +59,9 @@ struct Map<'a> {
     revision: i64,
     cost: Cost,
     owners: Owners,
+    /// What this layout's yards keep clear of, and those worked out so far.
+    clear: Option<Clearance<'a>>,
+    yards: BTreeMap<Key, Vec<Placed>>,
 }
 
 impl Forecast {
@@ -134,14 +143,7 @@ impl Request {
         nav: &Navigation,
         revision: i64,
     ) -> Result<Prepared, String> {
-        let mut map = Map {
-            sim,
-            store,
-            nav,
-            revision,
-            owners: Owners([0; 64]),
-            cost: Cost::default(),
-        };
+        let mut map = Map::new(sim, store, nav, revision, Owners([0; 64]));
         let answer = self.compile(&mut map);
         map.sim.stats.forecast = map.cost;
         answer.map(|trial| Prepared {
@@ -260,6 +262,112 @@ impl Setup for Map<'_> {
 }
 
 impl<'a> Map<'a> {
+    /// Reads of one layout, with no path or page charged to it yet. `owners`
+    /// are the regions a delivery already on its way still answers for.
+    fn new(
+        sim: &'a mut Simulation,
+        store: &'a Store,
+        nav: &'a Navigation,
+        revision: i64,
+        owners: Owners,
+    ) -> Self {
+        Self {
+            sim,
+            store,
+            nav,
+            revision,
+            cost: Cost::default(),
+            owners,
+            clear: None,
+            yards: BTreeMap::new(),
+        }
+    }
+
+    fn clear(&mut self) -> &Clearance<'a> {
+        let nav = self.nav;
+        self.clear.get_or_insert_with(|| nav.clearance())
+    }
+
+    /// Everything set out in a region beside its buildings and streets.
+    fn yard(&mut self, key: Key) -> Result<&[Placed], String> {
+        if !self.yards.contains_key(&key) {
+            let nav = self.nav;
+            let clear = self.clear().clone();
+            let page = self.page(key)?;
+            let sites = page.sites.iter().map(|(id, site)| (id, site));
+            let yard = crate::dressing::region_props(sites, &page.grid, &clear, &nav.props);
+            self.yards.insert(key, yard);
+        }
+        Ok(&self.yards[&key])
+    }
+
+    /// The regions that may set something out in a place that `touches`
+    /// tells. The layout alone knows, so no page is read for it.
+    fn yards_near(&mut self, touches: impl Fn(Bounds) -> bool) -> BTreeSet<Key> {
+        let side = self.sim.side;
+        let hosts = self.nav.paths.values();
+        let hosts = hosts.filter(|e| touches(crate::dressing::yard_ground(e.center, e.line)));
+        let mut keys: BTreeSet<Key> = hosts.map(|e| e.owner).collect();
+        let public = self.clear().public();
+        let public = public.filter(|(_, ground)| touches(*ground));
+        keys.extend(public.map(|(at, _)| owner(side, at)));
+        keys
+    }
+
+    /// The regions whose props a cast may meet: none while it keeps to a
+    /// street, whatever stands beside.
+    fn yards_met(&mut self, cast: Cast) -> BTreeSet<Key> {
+        let [a, b] = [cast.start, cast.start + cast.delta].map(|p| p.xz());
+        if self.clear().carries([a, b], cast.half.x.hypot(cast.half.z)) {
+            return BTreeSet::new();
+        }
+        let reach = cast.any_way();
+        self.yards_near(|Bounds { min, max }| {
+            reach.reaches([
+                DVec3::new(min.x, f64::NEG_INFINITY, min.y),
+                DVec3::new(max.x, f64::INFINITY, max.y),
+            ])
+        })
+    }
+
+    /// First contact with each prop in the way of a cast, of those `near`.
+    fn meet_props(
+        &mut self,
+        cast: Cast,
+        near: BTreeSet<Key>,
+        mut emit: impl FnMut(Key, f64, Hit),
+    ) -> Result<(), String> {
+        for key in near {
+            let props = self.yard(key)?.iter().map(|(id, prop)| (id, prop));
+            cast.sweep_sites(props, |time, hit| emit(key, time, hit));
+        }
+        Ok(())
+    }
+
+    /// Refuse a layout that sets a prop, or what fell of one, on ground a
+    /// carrier still needs from the old one. The same sweep once found that
+    /// ground free, so only what the edit put there can be in it.
+    fn check_yards(&mut self, t: &Traffic) -> Result<(), String> {
+        for (id, kept) in t.kept_ways() {
+            let free = match kept {
+                Kept::Aside { road, side } => self.roadside(road, side.xz()).is_some(),
+                Kept::Leg { line, size } => {
+                    let mut free = true;
+                    for leg in line.windows(2) {
+                        let cast = Cast::segment(leg[0], leg[1], size);
+                        let near = self.yards_met(cast);
+                        self.meet_props(cast, near, |_, _, _| free = false)?;
+                    }
+                    free
+                }
+            };
+            if !free {
+                return Err(on_old_route(id));
+            }
+        }
+        Ok(())
+    }
+
     fn page(&mut self, key: Key) -> Result<&Page, String> {
         if self.cost.visits == VISITS {
             return Err("forecast exceeds page budget".into());
@@ -378,16 +486,55 @@ impl Reads<'static> for &mut Map<'_> {
         let mut query =
             Query::cast(Some(self.store), side, self.revision, cast).map_err(|e| e.to_string())?;
         let mut contacts = self.cost.contacts;
-        while let Some(key) = query.next() {
+        let near = self.yards_met(cast);
+        let mut first = loop {
+            let key = query.next().ok_or("physical read has no owner")?;
             let answer = query.visit(side, self.page(key)?, &mut contacts);
             self.cost.contacts = contacts;
-            if let Some(Reading::Sweep { impacts }) = answer.map_err(|e| e.to_string())? {
-                return Ok(impacts.into_iter().next().map(|i| {
-                    self.cost.owner = Some(i.owner);
-                    (i.time, i.hit)
-                }));
+            // While its page is at hand.
+            if near.contains(&key) {
+                self.yard(key)?;
             }
-        }
-        Err("physical read has no owner".into())
+            if let Some(Reading::Sweep { impacts }) = answer.map_err(|e| e.to_string())? {
+                break impacts.into_iter().next().map(|i| (i.owner, i.time, i.hit));
+            }
+        };
+        self.meet_props(cast, near, |key, time, hit| {
+            let sooner = |(_, t, old): &(Key, f64, Hit)| {
+                contact_order((time, &hit.site), (*t, &old.site)).is_lt()
+            };
+            if first.as_ref().is_none_or(sooner) {
+                first = Some((key, time, hit));
+            }
+        })?;
+        Ok(first.map(|(owner, time, hit)| {
+            self.cost.owner = Some(owner);
+            (time, hit)
+        }))
     }
+}
+
+/// Add the props in the way of a finished probe to what else it met.
+pub(in crate::regions) fn probe_props(
+    sim: &mut Simulation,
+    store: &Store,
+    nav: &Navigation,
+    revision: i64,
+    [from, to, size]: [[f64; 3]; 3],
+    impacts: &mut Vec<super::Impact>,
+) -> Result<(), String> {
+    let cast = Cast::checked(from, to, size)?;
+    let mut map = Map::new(sim, store, nav, revision, Owners([0; 64]));
+    let near = map.yards_met(cast);
+    map.meet_props(cast, near, |owner, time, hit| {
+        impacts.push(super::Impact {
+            time,
+            owner,
+            tile_rank: [0; 2],
+            hit,
+        });
+    })?;
+    // Stable: everything else keeps its order.
+    impacts.sort_by(|a, b| contact_order((a.time, &a.hit.site), (b.time, &b.hit.site)));
+    Ok(())
 }

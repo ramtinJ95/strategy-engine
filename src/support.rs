@@ -8,6 +8,14 @@ use std::collections::BTreeMap;
 /// Parts of one piece at most: one bit each.
 const MAX_PARTS: usize = u64::BITS as usize;
 
+/// What the part of a prop rests on that hangs from the wall it is set out
+/// at. The wall belongs to the building there, whose own kit holds it up.
+pub(crate) const WALL: &str = "wall";
+
+/// What a part falls as that leaves nothing behind, such as water. Nobody
+/// breaks one by itself: it goes with what it rests on.
+const NOTHING: &str = "nothing";
+
 /// One part's place in the support graph, by the bits of its parents.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Link {
@@ -35,7 +43,7 @@ pub(crate) fn standing(links: &[Link], gone: u64) -> u64 {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Part {
     /// What it rests on. A part on nothing is founded in the ground.
@@ -43,7 +51,7 @@ struct Part {
     on: Vec<String>,
     /// How many of them must stand; one unless given.
     needs: Option<u8>,
-    /// The kit's rubble it comes down as.
+    /// The kit's rubble it comes down as, or `nothing`.
     falls: String,
     /// What a player calls it.
     name: String,
@@ -67,12 +75,31 @@ pub(crate) enum End {
 pub(crate) struct Parts(BTreeMap<String, Part>);
 
 impl Parts {
+    /// Take in the wall of another piece as one more thing to rest on, if a
+    /// part does. It breaks when that wall does, and is never drawn.
+    pub(crate) fn hung(mut self) -> Self {
+        let from = self
+            .0
+            .values()
+            .find(|part| part.on.iter().any(|on| on == WALL));
+        if let Some(part) = from {
+            let wall = Part {
+                on: Vec::new(),
+                needs: None,
+                ..part.clone()
+            };
+            self.0.insert(WALL.into(), wall);
+        }
+        self
+    }
+
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
     }
 
-    pub(crate) fn falls(&self, name: &str) -> &str {
-        &self.0[name].falls
+    /// The rubble it comes down as, if it leaves any.
+    pub(crate) fn falls(&self, name: &str) -> Option<&str> {
+        Some(&*self.0[name].falls).filter(|falls| *falls != NOTHING)
     }
 
     /// Whether it stands on the ground by itself.

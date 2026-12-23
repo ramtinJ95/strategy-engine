@@ -10,7 +10,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 | **A1. Visual quality & asset pipeline** | **2 of 7 done** | Painted 3D architecture, market yards, seasonal foliage and moving water, readable from the whole gorge to one doorstep |
 | **A2. Streamed river valley, bridge & placement controls** | **5 of 8 done** | Play and edit a terraced river town with walkable crossings, generated lanes, field overlays and vegetation tools |
 | **A3. Integrated day/night, weather & audio** | **2 of 4 done** | Tune the clock, light, atmosphere and ambient life live; follow a lamplit route through rain by sight and sound |
-| **A4. Living settlement, breaches & reassignment** | **1 of 3 done** | Reassign working carriers (precursor to mustering the levy) and support breachable/collapsible structures |
+| **A4. Living settlement, breaches & reassignment** | **2 of 3 done** | Reassign working carriers (precursor to mustering the levy) and support breachable/collapsible structures |
 | **A5. Live valley save/reload & Luau scripting** | **1 of 4 done** | Save/reload a live valley session and run hot-reloaded delivery dispatch in strict Luau |
 | **B. Scale, caves & shipping hardening** | **Deferred** | Generated caves, 16k-inhabitant scale gates, crash-safe regrowth/migration saves, hardware VRAM certification |
 
@@ -89,8 +89,8 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 **To build:**
 - [ ] **Interrupt & reassign a working carrier:** Support reassigning an active carrier before pickup, in transit, and after hand-off (releasing reservations, tracking dropped/held cargo, and keeping the resident's identity across jobs).
   - *Partly.* Default valley: any carrier can be taken off the job before pickup, in transit or after hand-off, and put back to work. What was set aside is free again, a load in hand goes back to its source for the next free carrier, or is delivered first where there is no room to turn. Off the job they go where they are sent and are still themselves. Missing: giving them another job.
-- [ ] **Structural damage & breaches:** Use real hinges and support links for props, buildings, walls and gates. Distinguish a cutaway from an opening or breach. Removing a support drops only dependent parts, updates collision, light, shelter and sightlines, and changes affected routes. Retire `--support-fixture`.
-  - *Partly.* Default valley: breaking any part of a wall, tower, gate or building drops only what rested on it as rubble; collision, light and rain follow, a breached panel takes a road, deliveries reroute live and undo mends it; lifting a roof only hides it. Missing: props (barrels, stalls, signs are drawn only, so nothing can hit or break them).
+- [x] **Structural damage & breaches:** Use real hinges and support links for props, buildings, walls and gates. Distinguish a cutaway from an opening or breach. Removing a support drops only dependent parts, updates collision, light, shelter and sightlines, and changes affected routes. Retire `--support-fixture`.
+  - *Done.* Default valley: any part of a wall, gate, building, stall, barrel stack, sign, well or lamp post breaks from its menu and drops only what rested on it, across pieces too (a sign with its wall); collision, light and rain follow, a breach takes a road, deliveries reroute live and undo mends it; lifting a roof only hides it.
 - [x] **Player-facing work & muster controls:** Expose pause/speed, clicking a worker/building to inspect stock/orders, and issuing a simple reassign/muster order in the default viewer.
   - *Done (#380).* Default valley: pause, step and play at 1, 2 or 4 times the pace; click a building for stock, or a carrier for what they carry, for which order and what they wait for; take them off the job, send them to a building or a point on a road, where they wait beside it, and call them back to work; the custody list (F7), Restock and Order.
 

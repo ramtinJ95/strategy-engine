@@ -1856,6 +1856,59 @@ fn someone_off_the_job_walks_where_they_are_sent_waits_there_and_comes_back() {
 }
 
 #[test]
+fn only_an_edit_that_sets_a_prop_on_a_carriers_way_waits_for_them() {
+    use crate::traffic::walk::Place;
+    use glam::Vec3Swizzles;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop);
+    let wreck = json!({"op":"break","id":"plot3","part":"wall_left"});
+    let undo = json!({"op":"undo_layout"});
+    // Someone waits beside a tub that was there before them.
+    bread_without(&mut s, [5]);
+    let (resident, to) = (5, Place::Site("plot8".into()));
+    s.execute(Action::Send { resident, to }).unwrap();
+    step_until(&mut s, |t| stands(t, 5));
+    let at = s.cache.traffic().unwrap().agents[5].at().unwrap().xz();
+    let world = pkg.resident().world;
+    let props = crate::dressing::resident(&world.snapshot());
+    let near = |prop: &crate::Site| prop.padded(0.).expanded(0.5).contains(at);
+    assert!(props.iter().any(|(_, prop)| near(prop)), "{at}");
+    for edit in [&wreck, &undo] {
+        run(&mut s, edit.clone()).unwrap();
+    }
+
+    // A lane between two houses moves a yard; the rest go that way.
+    let round = [
+        [136., 15.],
+        [136., 19.],
+        [125., 19.],
+        [125., -27.],
+        [136., -27.],
+    ];
+    let lane = [[136., -5.5], [125., -5.5]];
+    for edit in [
+        json!({"op":"road","id":"round","points":round}),
+        json!({"op":"gate_closure","id":"watch-gate1","action":"close"}),
+        json!({"op":"road","id":"lane","points":lane,"width":1.2}),
+    ] {
+        run(&mut s, edit).unwrap();
+    }
+    step_until(&mut s, |t| {
+        let on = |p: DVec3| (p.z + 5.5).abs() < 0.1 && (127.0..133.).contains(&p.x);
+        t.agents[0].position.is_some_and(on)
+    });
+    for edit in [&wreck, &undo] {
+        run(&mut s, edit.clone()).unwrap();
+    }
+    let refused = run(&mut s, undo.clone()).unwrap_err();
+    assert!(
+        refused.contains("carrier 0 is still on the old route"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
     use crate::traffic::walk::{Phase, Place};
     use rayon::prelude::*;

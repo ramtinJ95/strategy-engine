@@ -474,8 +474,8 @@ struct PartCorner {
     @location(8) anchor: vec3f,
     @location(9) offset: vec3f,
     @location(10) paint: vec4f,
-    // The height it hangs from, in the same measure, and 1 if it is stiff.
-    @location(11) hangs: vec3f,
+    // The height it hangs from, in the same measure.
+    @location(11) hangs: vec2f,
 }
 
 // Rotate v about the unit axis a by the angle with cosine c and sine s.
@@ -483,12 +483,30 @@ fn about(v: vec3f, a: vec3f, c: f32, s: f32) -> vec3f {
     return v * c + cross(a, v) * s + a * dot(a, v) * (1. - c);
 }
 
+// The angle a board hanging from a hinge has in the wind: across it, it leans
+// and swings; along it, it only rocks.
+fn swung(hinge: vec3f, along: vec3f) -> f32 {
+    if !windy() {
+        return 0.;
+    }
+    let out = cross(along, vec3f(0., 1., 0.));
+    let blow = wind_at(hinge.xz);
+    let own = hash(hinge.xz * 0.37);
+    let beat = sin(6.2831853 * (fract(610. * scene.seconds / 1024.) + own));
+    return clamp(dot(blow, out.xz) * (0.05 + 0.03 * beat) + length(blow) * 0.008 * beat, -0.9, 0.9);
+}
+
+// About its hub, by the clock, or by the wind if its phase is below 0.
 // Rates are whole turns per wrap of the clock, so the pose never jumps.
 // Reduce the angle before the trigonometry, which is only accurate near 0.
 fn turned(t: Placed) -> Block {
     let full = 6.2831853;
-    let angle = t.spin.w * scene.seconds + t.axle.w;
-    let turn = angle - full * floor(angle / full);
+    var turn = t.spin.w * scene.seconds + t.axle.w;
+    if t.axle.w < 0. {
+        turn = -swung(t.spin.xyz, t.axle.xyz);
+    } else {
+        turn -= full * floor(turn / full);
+    }
     let c = cos(turn);
     let s = sin(turn);
     let hub = t.spin.xyz;
@@ -497,31 +515,10 @@ fn turned(t: Placed) -> Block {
                  about(t.x, a, c, s), about(t.y, a, c, s), about(t.z, a, c, s));
 }
 
-// A stiff piece turns as one about its hinge, `drop` metres above the point
-// along the part's x: every corner by the wind at the part's middle.
-fn swung(b: Block, p: vec3f, drop: f32) -> vec3f {
-    if !windy() {
-        return p;
-    }
-    let along = normalize(b.x);
-    let up = normalize(b.y);
-    let out = normalize(b.z);
-    let blow = wind_at(b.center.xz);
-    let own = hash(b.center.xz * 0.37);
-    let beat = sin(6.2831853 * (fract(610. * scene.seconds / 1024.) + own));
-    // Across the board it leans and swings; from the side it only rocks.
-    let turn = clamp(dot(blow, out.xz) * (0.05 + 0.03 * beat) + length(blow) * 0.008 * beat, -0.9, 0.9);
-    let hinge = p + up * drop - out * dot(p - b.center, out);
-    return hinge + about(p - hinge, along, cos(turn), -sin(turn));
-}
-
 fn part_corner(b: Block, v: PartCorner) -> vec3f {
     let p = b.center + b.x * v.anchor.x + b.y * v.anchor.y + b.z * v.anchor.z
         + normalize(b.x) * v.offset.x + normalize(b.y) * v.offset.y + normalize(b.z) * v.offset.z;
     let drop = length(b.y) * (v.hangs.x - v.anchor.y) + v.hangs.y - v.offset.y;
-    if v.hangs.z > 0. {
-        return relative(swung(b, p, drop));
-    }
     return relative(hung(p, drop));
 }
 

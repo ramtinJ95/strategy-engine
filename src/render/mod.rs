@@ -775,7 +775,7 @@ fn pipeline(
         Some(gpu::VertexBufferLayout {
             array_stride: size_of::<mesh::PartVertex>() as u64,
             step_mode: gpu::VertexStepMode::Vertex,
-            attributes: &gpu::vertex_attr_array![8=>Float32x3,9=>Float32x3,10=>Unorm8x4,11=>Float32x3],
+            attributes: &gpu::vertex_attr_array![8=>Float32x3,9=>Float32x3,10=>Unorm8x4,11=>Float32x2],
         }),
     ];
     let scene_layout = [Some(gpu::VertexBufferLayout {

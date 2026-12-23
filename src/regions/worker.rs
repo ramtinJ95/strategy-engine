@@ -22,7 +22,7 @@ type Setup = (Result<Prepared, String>, Stats);
 enum Job {
     Stop,
     Load(Key),
-    Probe(i64, Probe),
+    Probe(i64, Probe, Option<Arc<super::Navigation>>),
     Copy(std::path::PathBuf, SyncSender<Result<(), String>>),
     Prepare(i64, Request, Arc<super::Navigation>, SyncSender<Setup>),
     /// A delivery that starts while frames go on.
@@ -104,6 +104,8 @@ impl Worker {
                 // Loads can be queued on either side of a live edit, at
                 // the same save revision. Tag the layout actually read.
                 let mut layout = 0;
+                // The sweep in progress and the layout whose props it meets.
+                let mut swept = None;
                 let mut sim = match Simulation::new(&header) {
                     Ok(sim) => sim,
                     Err(e) => {
@@ -133,7 +135,13 @@ impl Worker {
                         None if !sim.busy() => break,
                         None => {}
                         Some(Job::Stop) => break,
-                        Some(Job::Probe(revision, probe)) => {
+                        Some(Job::Probe(revision, probe, nav)) => {
+                            swept = match (&probe, nav) {
+                                (Probe::Sweep { from, to, size }, Some(nav)) => {
+                                    Some((revision, [*from, *to, *size], nav))
+                                }
+                                _ => None,
+                            };
                             if let Err(e) = sim.start(&store, revision, probe) {
                                 let _ = answer.send((Err(e.to_string()), sim.stats));
                             }
@@ -191,7 +199,16 @@ impl Worker {
                         }
                     }
                     if let Some(result) = sim.step(&store).transpose() {
-                        let _ = answer.send((result.map_err(|e| e.to_string()), sim.stats));
+                        let mut result = result.map_err(|e| e.to_string());
+                        if let Ok(Reading::Sweep { impacts }) = &mut result
+                            && let Some((revision, line, nav)) = swept.take()
+                            && let Err(e) = super::physical::probe_props(
+                                &mut sim, &store, &nav, revision, line, impacts,
+                            )
+                        {
+                            result = Err(e);
+                        }
+                        let _ = answer.send((result, sim.stats));
                     }
                 }
             })
@@ -278,7 +295,7 @@ impl Worker {
             return Err("physical read already pending".into());
         }
         self.jobs
-            .try_send(Job::Probe(revision, probe))
+            .try_send(Job::Probe(revision, probe, self.navigation.clone()))
             .map_err(|e| e.to_string())?;
         self.probing = Some(revision);
         Ok(())

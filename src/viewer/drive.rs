@@ -799,7 +799,7 @@ impl Driver {
                 if let Some(id) = id {
                     if let Some(site) = s.live.cache.loaded_site(&id) {
                         world += site.center;
-                        lift = 2.;
+                        lift = site.dressing().map_or(2., |prop| prop.top() - 0.3);
                     } else if let Some(v) = s.live.roads.vacancy.as_ref().filter(|v| v.id == id) {
                         world += glam::DVec2::from(v.center);
                     } else {
@@ -2541,7 +2541,7 @@ fn replace_and_restore_a_town_shift() {
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
                 assert!(f.view.camera.unwrap().span > 175.);
-                assert!(f.view.stats.draw_calls <= 71, "{:?}", f.view.stats);
+                assert!(f.view.stats.draw_calls <= 72, "{:?}", f.view.stats);
             }
             _ => {}
         }

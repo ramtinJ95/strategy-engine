@@ -1,8 +1,8 @@
 //! One inverse per accepted layout edit. The graph and the old plot are
 //! immutable, not the clock, stock, custody ledger or the routes in flight.
 use super::{
-    Action, Cost, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure,
-    Simulation, Store, Trial, Update, keeps_use, migrate, owner, plots::keeps_clear,
+    Action, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure, Simulation,
+    Store, Trial, Update, keeps_use, migrate, owner, plots::keeps_clear,
 };
 use crate::regions::Key;
 use std::sync::Arc;
@@ -142,17 +142,10 @@ impl Undo {
                 |gate| gate.gate_closed(),
             );
             let mut report = RoadClosure::new(id.clone(), closed);
-            let mut map = Map {
-                sim,
-                store,
-                nav: &target,
-                revision,
-                cost: Cost::default(),
-                owners: prepared
-                    .as_ref()
-                    .map_or(Owners([0; 64]), |p| (*p.owners).clone()),
-            };
-            migrate(&mut map, &mut prepared, &mut report, current);
+            let owners = (prepared.as_ref()).map_or(Owners([0; 64]), |p| (*p.owners).clone());
+            let mut map = Map::new(sim, store, &target, revision, owners);
+            migrate(&mut map, &mut prepared, &mut report, current)
+                .map_err(|e| format!("cannot undo: {e}"))?;
             if let Some(no) = report.stranded.first() {
                 return Err(format!("cannot undo: {}", no.error));
             }

@@ -23,8 +23,9 @@ use crate::{
 pub(crate) use foundation::Foundation;
 pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
+pub(crate) use house::wall_facing;
 pub(crate) use house::{FLOOR, RoomWall, bays, building_parts, wing_clears, wing_room};
-pub(crate) use probe::{Cast, contact_order};
+pub(crate) use probe::{Cast, Standing, contact_order};
 pub use probe::{Doorway, Hit};
 pub(crate) use rubble::drawn_parts;
 use std::ops::Range;
@@ -321,6 +322,8 @@ impl Model {
             }
         } else if let Some(barrier) = &site.barrier {
             return Self::barrier(site, barrier, &Seat::level(elevation));
+        } else if let Some(crate::Prop::Kit(prop)) = site.prop {
+            model.prop(site, prop, |p| land(site.center + p) - elevation);
         } else if let Some(prop) = site.prop {
             model.nature(site, prop, crown_rise, elevation);
         } else {
@@ -378,6 +381,46 @@ impl Model {
         model.translate(ground(site.center, seat.level));
         model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
         model
+    }
+
+    /// A prop of a yard on the ground at the middle of its plot, without
+    /// what is broken of it, which lies there.
+    fn prop(
+        &mut self,
+        site: &Site,
+        set: crate::kit::dressing::KitProp,
+        land: impl Fn(DVec2) -> f32,
+    ) {
+        let prop = set.kit();
+        let kit = crate::kit::kit().expect("building kit validated at placement");
+        self.section(Part::Prop, |m| {
+            for f in &prop.fittings {
+                let center = f.center + Vec3::Y * prop.hangs;
+                let frame = (center, [Vec3::X, Vec3::Y, Vec3::Z], f.half);
+                m.place(kit, f.part, frame, [f.placed, [0; 4]]);
+            }
+        });
+        // Each shape of a recipe is one piece.
+        self.spans = (prop.runs.iter())
+            .map(|(name, range)| Span {
+                name,
+                range: range.clone(),
+            })
+            .collect();
+        if !site.broken.is_empty() {
+            // What carries a light is drawn by the piece from here on, but
+            // its lights still burn.
+            let lights = |p: &Placement| !crate::kit::parts::parts().lights(p.part).is_empty();
+            let whole = std::mem::take(&mut self.placements);
+            let (lit, others): (Vec<_>, _) = whole.into_iter().partition(lights);
+            self.placements = others;
+            self.wreck(site, &rubble::Lot::prop(site, set, land));
+            self.placements.splice(
+                0..0,
+                lit.into_iter().map(|p| Placement { pieces: 0..0, ..p }),
+            );
+        }
+        self.translate(ground(site.center, 0.));
     }
 
     // The piece as built, about the middle of its plot.

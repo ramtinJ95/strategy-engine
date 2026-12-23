@@ -14,6 +14,7 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     f32::consts::{PI, TAU},
+    ops::Range,
     sync::LazyLock,
 };
 
@@ -124,6 +125,9 @@ pub(crate) struct Light {
     pub out: Option<[f32; 3]>,
     /// Civil minutes it burns from and until.
     pub hours: [u16; 2],
+    /// The part of a prop it goes out with, as an element's `of`.
+    #[serde(default)]
+    pub of: Option<String>,
 }
 
 impl Light {
@@ -226,26 +230,9 @@ struct Element {
     /// more the lower.
     #[serde(default)]
     hangs: Option<Coordinate>,
-    /// The height of the hinge a stiff piece swings from as a whole: a line
-    /// along x through the middle of the part.
-    #[serde(default)]
-    swings: Option<Coordinate>,
-}
-
-/// How an element moves in the wind, and the height it does so from.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Hang {
-    Cloth(Coordinate),
-    Stiff(Coordinate),
-}
-
-impl Element {
-    fn hang(&self) -> Result<Option<Hang>, String> {
-        match (self.hangs, self.swings) {
-            (Some(_), Some(_)) => Err("an element hangs as cloth or swings, not both".into()),
-            (cloth, stiff) => Ok(cloth.map(Hang::Cloth).or(stiff.map(Hang::Stiff))),
-        }
-    }
+    /// The part of a prop it belongs to, by the name assets/props.json gives
+    /// it; a prop of one part needs none.
+    of: Option<String>,
 }
 
 /// Solid boxes stay boxes for collision; curved work becomes triangles.
@@ -261,8 +248,10 @@ pub(crate) struct PartId(pub u16);
 pub(crate) struct Parts {
     names: Vec<String>,
     prims: Vec<Vec<Prim>>,
-    /// For each of those, how it hangs, if it does.
-    hangs: Vec<Vec<Option<Hang>>>,
+    /// For each of those, the height it hangs from as cloth, if it does.
+    hangs: Vec<Vec<Option<Coordinate>>>,
+    /// The runs of each recipe that draw one named part, in order.
+    runs: Vec<Vec<(Option<String>, Range<usize>)>>,
     lights: Vec<Vec<Light>>,
     smokes: Vec<Vec<Smoke>>,
 }
@@ -284,27 +273,37 @@ impl Parts {
             names: Vec::new(),
             prims: Vec::new(),
             hangs: Vec::new(),
+            runs: Vec::new(),
             lights: Vec::new(),
             smokes: Vec::new(),
         };
         for (name, items) in recipes {
             let (mut prims, mut lights, mut smokes) = (Vec::new(), Vec::new(), Vec::new());
             let mut hangs = Vec::new();
+            let mut runs: Vec<(Option<String>, Range<usize>)> = Vec::new();
             for item in items {
-                match item {
-                    Item::Light { light } => light.check().map(|()| lights.push(light)),
+                let start = prims.len();
+                let e = match item {
+                    Item::Light { light } => {
+                        light.check().map_err(|m| format!("{name}: {m}"))?;
+                        lights.push(light);
+                        continue;
+                    }
                     Item::Smoke { smoke } if smoke.width > 0. => {
                         smokes.push(smoke);
-                        Ok(())
+                        continue;
                     }
-                    Item::Smoke { .. } => Err("smoke needs a flue with a width".into()),
-                    Item::Element(e) => e.hang().and_then(|hang| {
-                        let made = e.shape.emit(e.finish, &mut prims);
-                        hangs.resize(prims.len(), hang);
-                        made
-                    }),
+                    Item::Smoke { .. } => {
+                        return Err(format!("{name}: smoke needs a flue with a width"));
+                    }
+                    Item::Element(e) => e,
+                };
+                (e.shape.emit(e.finish, &mut prims)).map_err(|m| format!("{name}: {m}"))?;
+                hangs.resize(prims.len(), e.hangs);
+                match runs.last_mut().filter(|(of, _)| *of == e.of) {
+                    Some((_, run)) => run.end = prims.len(),
+                    None => runs.push((e.of, start..prims.len())),
                 }
-                .map_err(|m| format!("{name}: {m}"))?;
             }
             if prims.is_empty() {
                 return Err(format!("{name} needs at least one element"));
@@ -333,6 +332,7 @@ impl Parts {
             parts.names.push(name);
             parts.prims.push(prims);
             parts.hangs.push(hangs);
+            parts.runs.push(runs);
             parts.lights.push(lights);
             parts.smokes.push(smokes);
         }
@@ -363,9 +363,14 @@ impl Parts {
         &self.prims[usize::from(id.0)]
     }
 
-    /// How each of its prims hangs, if it does.
-    pub(crate) fn hangs(&self, id: PartId) -> &[Option<Hang>] {
+    /// The height each of its prims hangs from as cloth, if it does.
+    pub(crate) fn hangs(&self, id: PartId) -> &[Option<Coordinate>] {
         &self.hangs[usize::from(id.0)]
+    }
+
+    /// The runs of its shapes that draw one named part each.
+    pub(crate) fn runs(&self, id: PartId) -> &[(Option<String>, Range<usize>)] {
+        &self.runs[usize::from(id.0)]
     }
 
     pub(crate) fn lights(&self, id: PartId) -> &[Light] {
@@ -425,13 +430,13 @@ impl Parts {
             .fold(Vec3::ZERO, |m, c| m.max(c.offset.abs()))
     }
 
-    /// How far below its edge or hinge a part hangs at most, `half` its half
+    /// How far the cloth of a part hangs below its edge at most, `half` its half
     /// height. No wind moves any of it farther than that.
     pub(crate) fn drop(&self, id: PartId, half: f32) -> f32 {
         let hanging = self.prims(id).iter().zip(self.hangs(id));
         hanging
             .filter_map(|(prim, hang)| {
-                let (Hang::Cloth(top) | Hang::Stiff(top)) = (*hang)?;
+                let top = (*hang)?;
                 let below = |c: Corner| half * (top[0] - c.anchor.y) + top[1] - c.offset.y;
                 Some(prim.corners().map(below).fold(0., f32::max))
             })
