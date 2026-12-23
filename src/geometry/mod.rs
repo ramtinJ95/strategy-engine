@@ -568,6 +568,20 @@ impl Model {
     }
 
     /// Expand one shared part into pieces and record the placement.
+    /// Place what the kit names for a spot, if it names anything.
+    fn carry(
+        &mut self,
+        kit: &crate::kit::BuildingKit,
+        carried: Option<&crate::kit::Carried>,
+        frame: (Vec3, [Vec3; 3], Vec3),
+    ) -> bool {
+        if let Some(c) = carried {
+            let part = crate::kit::parts::parts().id(&c.part);
+            self.place(kit, part, frame, c.paints.each_ref().map(|p| p.paint()));
+        }
+        carried.is_some()
+    }
+
     pub(crate) fn place(
         &mut self,
         kit: &crate::kit::BuildingKit,

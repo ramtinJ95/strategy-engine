@@ -8,6 +8,7 @@
 //! pieces for picking, probes, shelter and support; the renderer draws
 //! the same recipe once per placement from one shared mesh.
 use super::Finish;
+use crate::geometry::Placement;
 use glam::Vec3;
 use serde::Deserialize;
 use std::{
@@ -172,7 +173,7 @@ pub(crate) struct Smoke {
     /// there is no smoke.
     of: String,
     #[serde(skip)]
-    fire: PartId,
+    pub fire: PartId,
     /// When that burns.
     #[serde(skip)]
     pub hours: [u16; 2],
@@ -371,14 +372,18 @@ impl Parts {
         &self.lights[usize::from(id.0)]
     }
 
-    /// The smoke of a part placed beside these, as far as its fires stand.
-    pub(crate) fn smokes<'a>(
+    /// The smoke of a part placed beside these, each with its fire among
+    /// them, or none if the part holds that itself. Only fires that stand
+    /// smoke.
+    pub(crate) fn smokes<'a, 'b>(
         &'a self,
         id: PartId,
-        beside: &[crate::geometry::Placement],
-    ) -> impl Iterator<Item = &'a Smoke> {
-        let stands = move |fire| fire == id || beside.iter().any(|p| p.part == fire);
-        (self.smokes[usize::from(id.0)].iter()).filter(move |s| stands(s.fire))
+        beside: &'b [Placement],
+    ) -> impl Iterator<Item = (&'a Smoke, Option<&'b Placement>)> {
+        self.smokes[usize::from(id.0)].iter().filter_map(move |s| {
+            let fire = beside.iter().find(|p| p.part == s.fire);
+            (s.fire == id || fire.is_some()).then_some((s, fire.filter(|_| s.fire != id)))
+        })
     }
 
     /// Every light a part carries, once each.

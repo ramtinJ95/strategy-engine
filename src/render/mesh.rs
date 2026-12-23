@@ -1222,32 +1222,37 @@ impl<'a> Mesh<'a> {
         &mut self,
         site: &str,
         part: crate::kit::parts::PartId,
-        (center, units, half): (Vec3, [Vec3; 3], Vec3),
+        frame: (Vec3, [Vec3; 3], Vec3),
         beside: &[crate::geometry::Placement],
         walls: &std::sync::Arc<[RoomWall]>,
     ) {
-        let turn = |v: Vec3| units[0] * v.x + units[1] * v.y + units[2] * v.z;
-        let place = |c: crate::kit::parts::Corner| {
-            let at = center + turn(c.anchor * half + c.offset);
+        let parts = crate::kit::parts::parts();
+        let turn = |units: [Vec3; 3], v: Vec3| units[0] * v.x + units[1] * v.y + units[2] * v.z;
+        let place = |(center, units, half), c: crate::kit::parts::Corner| {
+            let at: Vec3 = center + turn(units, c.anchor * half + c.offset);
             // Any even spread over the lamps of a street will do.
             let lead = (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.);
             (at, lead)
         };
-        for smoke in crate::kit::parts::parts().smokes(part, beside) {
-            let (at, lead) = place(smoke.corner());
+        for (smoke, fire) in parts.smokes(part, beside) {
+            let (at, lead) = place(frame, smoke.corner());
+            // It starts and stops with the light of its fire.
+            let fire = fire.map_or(frame, |f| (f.center, f.units, f.half));
+            let (_, lit) = place(fire, parts.lights(smoke.fire)[0].corner());
             let site = site.into();
             self.blocks.flues.push(super::smoke::Flue {
                 site,
                 at,
+                lit,
                 lead,
                 smoke,
             });
         }
-        for light in crate::kit::parts::parts().lights(part) {
-            let (at, lead) = place(light.corner());
+        for light in parts.lights(part) {
+            let (at, lead) = place(frame, light.corner());
             self.blocks.lights.push(Lit {
                 at,
-                out: light.out.map_or(Vec3::ZERO, |o| turn(o.into())),
+                out: light.out.map_or(Vec3::ZERO, |o| turn(frame.1, o.into())),
                 lead,
                 walls: walls.clone(),
                 light,
@@ -2576,18 +2581,26 @@ mod tests {
 
     #[test]
     fn indexed_site_stream_preserves_every_corner_and_paint() {
-        for landscape in [Landscape::Highlands, Landscape::Street] {
-            let street = landscape == Landscape::Street;
-            let world = Recipe {
-                seed: 73,
-                landscape,
-                homes: 4,
-                trees: if street { 0 } else { 20 },
-                rocks: if street { 0 } else { 10 },
-                ..Recipe::default()
-            }
-            .build()
-            .unwrap();
+        let generated = [(Landscape::Highlands, 20, 10), (Landscape::Street, 0, 0)].map(
+            |(landscape, trees, rocks)| {
+                let recipe = Recipe {
+                    seed: 73,
+                    landscape,
+                    homes: 4,
+                    trees,
+                    rocks,
+                    ..Recipe::default()
+                };
+                (recipe.build().unwrap(), 1)
+            },
+        );
+        let mut bakery = World::default();
+        let kit = crate::kit::kit().unwrap();
+        let kinds = kit.variants(crate::Archetype::Bakery, crate::Side::East);
+        let (_, site) = kinds.unwrap().swap_remove(0);
+        bakery.place("bakery".into(), site).unwrap();
+        // How many flues at most draw from one fire.
+        for (world, share) in generated.into_iter().chain([(bakery, 4)]) {
             let mut sites: Vec<_> = world.sites.iter().map(|(id, s)| (id.as_str(), s)).collect();
             let mesh = Mesh::sites(&mut sites);
             // Mesh::sites sorts the input before emitting sections. Compare
@@ -2605,6 +2618,15 @@ mod tests {
             });
             let placements: usize = sites.iter().map(|(_, s)| s.model.placements.len()).sum();
             assert_eq!(mesh.blocks.placed.len(), placements);
+            // Every flue starts and stops with the light of its fire.
+            let flues = &mesh.blocks.flues;
+            let fire = |f: &super::super::smoke::Flue| {
+                let same = |l: &&Lit| l.lead == f.lit && l.light.hours == f.smoke.hours;
+                mesh.blocks.lights.iter().find(same).map(|l| l.at)
+            };
+            assert!(flues.iter().all(|f| fire(f).is_some()));
+            let shared = |f| flues.iter().filter(|g| fire(g) == fire(f)).count();
+            assert_eq!(flues.iter().map(shared).max(), Some(share));
             for section in &mesh.sections {
                 let (id, part, source) = sources.next().unwrap();
                 assert_eq!((id, part), (section.id, section.part));

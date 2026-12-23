@@ -333,9 +333,9 @@ impl Model {
             [axis, UP, front],
             Vec3::new(0.325, 0.23, 0.325),
         );
-        let part = crate::kit::parts::parts().id("flue pot");
-        self.place(kit, part, pot, [[151, 73, 43, finish::STONE]; 2]);
-        self.block(flue + UP * (rise + 0.45), size(0.4, 0.04, 0.4), IRON);
+        if self.carry(kit, kit.flue_pot.as_ref(), pot) {
+            self.block(flue + UP * (rise + 0.45), size(0.4, 0.04, 0.4), IRON);
+        }
         self.mark("chimney", start);
 
         // A projecting hoist loft straddles the front slope. Its cheeks

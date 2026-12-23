@@ -425,8 +425,21 @@ struct Palette {
     leaf_shade: Pigment,
 }
 
-#[derive(Debug, Deserialize)]
-struct Pigment(u8, u8, u8, String);
+/// A colour and the finish it is painted on, by name.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(crate) struct Pigment(u8, u8, u8, String);
+
+impl Pigment {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        crate::finish_code(&self.3).map(|_| ())
+    }
+
+    /// Only once checked.
+    pub(crate) fn paint(&self) -> Paint {
+        let finish = crate::finish_code(&self.3).expect("finish checked when the kit loads");
+        [self.0, self.1, self.2, finish]
+    }
+}
 
 /// Section layers in local metres, drawn in order along the panel.
 #[derive(Debug, Deserialize)]
@@ -508,7 +521,7 @@ impl Kit {
 
     pub(crate) fn paint(&self, role: Role) -> Paint {
         let p = &self.palette;
-        let Pigment(r, g, b, finish) = match role {
+        let pigment = match role {
             Role::Footing => &p.footing,
             Role::Body => &p.body,
             Role::Trim => &p.trim,
@@ -518,17 +531,12 @@ impl Kit {
             Role::Leaf => &p.leaf,
             Role::LeafShade => &p.leaf_shade,
         };
-        [
-            *r,
-            *g,
-            *b,
-            crate::finish_code(finish).expect("finish checked when the kit loads"),
-        ]
+        pigment.paint()
     }
 
     fn check(&self) -> Result<(), String> {
         let p = &self.palette;
-        for Pigment(.., finish) in [
+        for pigment in [
             &p.footing,
             &p.body,
             &p.trim,
@@ -538,7 +546,7 @@ impl Kit {
             &p.leaf,
             &p.leaf_shade,
         ] {
-            crate::finish_code(finish)?;
+            pigment.check()?;
         }
         let [short, long] = self.panel.length;
         // Every span from the shortest panel up must split into panels in

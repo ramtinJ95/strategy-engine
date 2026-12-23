@@ -21,6 +21,8 @@ pub(super) struct Flue {
     pub site: std::sync::Arc<str>,
     pub at: Vec3,
     /// When its fire is lit among fires of the same hours, in 0..1.
+    pub lit: f32,
+    /// What sets its puffs apart from other flues', in 0..1.
     pub lead: f32,
     pub smoke: &'static crate::kit::parts::Smoke,
 }
@@ -34,7 +36,7 @@ impl Flue {
         if at.x.abs() > 1. + reach || at.y.abs() > 1. + tall {
             return 0.;
         }
-        lamps.burns(self.smoke.hours, self.lead)
+        lamps.burns(self.smoke.hours, self.lit)
     }
 }
 

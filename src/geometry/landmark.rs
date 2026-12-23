@@ -85,9 +85,9 @@ impl Model {
                     [Vec3::X, UP, Vec3::Z],
                     Vec3::new(0.24, 0.34, 0.24),
                 );
-                let part = crate::kit::parts::parts().id("oven pot");
-                self.place(kit, part, pot, [brick, fireclay]);
-                self.block(root + UP * 0.75, Vec3::new(0.31, 0.03, 0.31), soot);
+                if self.carry(kit, kit.oven_pot.as_ref(), pot) {
+                    self.block(root + UP * 0.75, Vec3::new(0.31, 0.03, 0.31), soot);
+                }
             }
             self.mark(on_side(STACKS, front, roof.face_at(kit, at).1), start);
         }
