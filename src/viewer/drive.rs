@@ -59,7 +59,7 @@ pub enum Milestone {
     },
     /// The carrier stands where they were sent, or has no way left.
     Standing {
-        agent: usize,
+        agent: PersonId,
     },
     AcrossSeam {
         agents: [PersonId; 2],
@@ -85,9 +85,8 @@ impl Milestone {
             t.seat(id)
                 .ok_or_else(|| format!("{id} carries nothing in this delivery"))
         };
-        let agent = |id: &PersonId| -> Result<_, String> {
-            Ok(t.agents[seat(id)?].position.map(|p| p.xz()))
-        };
+        let agent =
+            |id: &PersonId| -> Result<_, String> { Ok(t.agents[seat(id)?].at().map(|p| p.xz())) };
         let on = |i: &PersonId, road: &String| -> Result<bool, String> {
             let line = survey.live.roads.lines.get(road).ok_or("unknown road")?;
             Ok(agent(i)?.is_some_and(|p| crate::routes::closest(p, line).distance(p) < 0.25))
@@ -129,10 +128,8 @@ impl Milestone {
                 }
                 together
             }
-            Self::Standing { agent: i } => {
-                let walk = &t.agents.get(*i).ok_or("unknown carrier")?.walk;
-                (walk.as_ref()).is_some_and(|w| w.phase == crate::traffic::walk::Phase::Stands)
-            }
+            Self::Standing { agent: i } => (t.agents[seat(i)?].walk.as_ref())
+                .is_some_and(|w| w.phase == crate::traffic::walk::Phase::Stands),
             Self::Shortage => t.status == TrafficStatus::Shortage,
             Self::Complete => t.status == TrafficStatus::Complete,
         })

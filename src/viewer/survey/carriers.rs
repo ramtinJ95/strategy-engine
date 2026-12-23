@@ -191,11 +191,11 @@ impl Survey {
         let far: f64 = (aim.way.points.windows(2))
             .map(|w| w[0].distance(w[1]))
             .sum();
-        let to = match &aim.way.to {
-            Place::Site(id) => format!("to {}", self.site_name(id)),
-            Place::Ground(_) => "here".into(),
+        let place = match &aim.way.to {
+            Place::Site(id) => self.site_name(id) + "\n",
+            Place::Ground(_) => String::new(),
         };
-        format!("Click to send {who} {to}\n{far:.0} m on foot")
+        format!("{place}Click to send {who} here\n{far:.0} m on foot")
     }
 
     /// The click that sent someone has its answer.
