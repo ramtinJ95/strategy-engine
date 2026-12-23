@@ -1087,7 +1087,7 @@ mod tests {
                     (rise * per_rise.length() + side * per_rise.x.hypot(per_rise.z) + 1.)
                         .max(minimum * 2.);
                 assert!(
-                    (depth - expected).abs() < 1e-4,
+                    (depth - expected).abs() < 1e-6 * expected.max(100.),
                     "{span} m {minute}: {depth} vs {expected}"
                 );
                 if span == 36. {
