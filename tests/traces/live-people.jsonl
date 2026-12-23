@@ -46,6 +46,6 @@
 {"op":"capture"}
 {"op":"key","key":"F7"}
 {"op":"key","key":"F4"}
-{"op":"control","control":"select_carrier","id":"plot5.1"}
+{"op":"control","control":"select_carrier","id":"plot6.1"}
 {"op":"advance","frames":2}
 {"op":"capture"}

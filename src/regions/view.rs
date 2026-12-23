@@ -1656,7 +1656,7 @@ impl Cache {
             // A working station can have no carrier nearby. Pin the building
             // owner, not its door, until the batch releases its output.
             let nav = self.worker.navigation()?;
-            for job in board.production.iter().filter(|job| job.due.is_some()) {
+            for job in board.production.iter().filter(|job| job.batch.is_some()) {
                 pins.insert(nav.paths[&job.process.site].owner);
             }
         }

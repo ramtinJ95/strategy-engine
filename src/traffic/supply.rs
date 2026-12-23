@@ -15,7 +15,7 @@ use crate::script::{Arrival, News};
 use arrayvec::ArrayVec;
 use needs::{MISSES, Miss, Taken};
 pub use needs::{Need, Schedule, Use};
-pub use production::{Amount, Process, Station};
+pub use production::{Amount, Batch, Process, Station};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, sync::Arc};
@@ -141,7 +141,8 @@ impl Tryout {
             }
         }
         if script.loads() {
-            for (crew, &count) in self.0.hands().iter().enumerate() {
+            let carriers = self.0.hands().into_iter().take(board.choices.len());
+            for (crew, count) in carriers.enumerate() {
                 script.begin_loads();
                 if count != 0 {
                     board.choose_load(crew, count, &offer, |job| script.decide(job))?;
@@ -190,7 +191,7 @@ pub(crate) const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1 + 1);
 struct Candidate {
     free: ArrayVec<u32, MAX_BINS>,
     unclaimed: ArrayVec<u32, MAX_FLOWS>,
-    batches: ArrayVec<(u32, Option<u64>), MAX_FLOWS>,
+    batches: ArrayVec<(u32, Option<Batch>), MAX_FLOWS>,
     next_due: Option<u64>,
     pending_output: u32,
     total: u32,
@@ -205,7 +206,7 @@ impl Candidate {
             batches: board
                 .production
                 .iter()
-                .map(|s| (s.finished, s.due))
+                .map(|s| (s.finished, s.batch))
                 .collect(),
             next_due: None,
             pending_output: board.pending_output,
@@ -222,7 +223,7 @@ impl Candidate {
             request.unclaimed = remaining;
         }
         for (station, state) in board.production.iter_mut().zip(self.batches) {
-            (station.finished, station.due) = state;
+            (station.finished, station.batch) = state;
         }
         board.next_due = self.next_due;
         board.pending_output = self.pending_output;
@@ -259,6 +260,8 @@ pub struct Supply {
     next_due: Option<u64>,
     #[serde(skip)]
     pending_output: u32,
+    /// The requests each crew of carriers can take. The lanes after theirs are
+    /// of people who stay at a process.
     #[serde(skip)]
     pub(super) choices: Vec<Vec<usize>>,
     #[serde(skip)]
@@ -311,9 +314,7 @@ impl Lane {
 
 impl Supply {
     pub(super) fn routes(&self, crew: usize) -> impl Iterator<Item = &Lane> {
-        self.choices[crew]
-            .iter()
-            .map(|&id| &self.requests[id].route)
+        (self.choices.get(crew).into_iter().flatten()).map(|&id| &self.requests[id].route)
     }
 
     pub(super) fn fingerprint(
@@ -396,6 +397,19 @@ impl Supply {
         production.feed(stations);
         next_due.feed(stations);
         pending_output.feed(stations);
+        // Optional: every process runs by itself.
+        if production.iter().any(|s| s.process.workers > 0) {
+            "workers.v1".feed(initializer);
+            "workers.v1".feed(stations);
+            for station in production {
+                station.process.workers.feed(initializer);
+                let left = match station.batch {
+                    Some(Batch::Waits { ticks_left }) => Some(ticks_left),
+                    _ => None,
+                };
+                left.feed(stations);
+            }
+        }
         // A delivery without needs is what it was before there were any.
         if !needs.is_empty() {
             "needs.v1".feed(stations);
@@ -437,12 +451,18 @@ fn bin(stock: &mut Vec<Stock>, site: &str, good: &str) -> usize {
 // needs both legs, even if its stock will not exist until a later tick.
 pub(crate) trait SupplyMap {
     fn leg(&mut self, from: &str, to: &str, width: f64) -> Result<Arc<Leg>, String>;
+    /// The way out of a building's own door.
+    fn doorstep(&mut self, id: &str) -> Result<Arc<Leg>, String>;
     fn building(&mut self, id: &str) -> Result<bool, String>;
 }
 
 impl SupplyMap for crate::Snapshot<'_> {
     fn leg(&mut self, from: &str, to: &str, width: f64) -> Result<Arc<Leg>, String> {
         Leg::between(self, from, to, width)
+    }
+
+    fn doorstep(&mut self, id: &str) -> Result<Arc<Leg>, String> {
+        Leg::doorstep(self.world, id)
     }
 
     fn building(&mut self, id: &str) -> Result<bool, String> {
@@ -478,11 +498,14 @@ impl Traffic {
         if needs.len() > MAX_FLOWS {
             return Err(format!("at most {MAX_FLOWS} needs"));
         }
-        if !(1..=MAX_FLOWS).contains(&crews.len())
+        let staffed = || processes.iter().map(|p| p.workers).filter(|&n| n > 0);
+        let people = crews.iter().map(|c| c.count).chain(staffed());
+        if crews.is_empty()
+            || crews.len() + staffed().count() > MAX_FLOWS
             || !(1..=MAX_FLOWS).contains(&demands.len())
             || initial.len() > MAX_BINS
             || crews.iter().any(|c| c.count == 0)
-            || crews.iter().map(|c| usize::from(c.count)).sum::<usize>() > MAX_AGENTS
+            || people.map(usize::from).sum::<usize>() > MAX_AGENTS
         {
             return Err(format!(
                 "supply requires 1..{MAX_FLOWS} crews and requests, 1..{MAX_AGENTS} residents and up to {MAX_BINS} stock entries"
@@ -548,6 +571,11 @@ impl Traffic {
             lane.flow.count = count;
             lanes.push(lane);
             choices.push(ids);
+        }
+        for job in production.iter_mut().filter(|j| j.process.workers > 0) {
+            job.crew = Some(lanes.len());
+            let doorstep = map.doorstep(&job.process.site)?;
+            lanes.push(Lane::staying(doorstep, job.process.workers));
         }
         let mut board = Box::new(Supply {
             #[cfg(test)]
@@ -703,7 +731,7 @@ impl Traffic {
         if self.lanes.iter().any(|l| l.delivery.is_some()) {
             return Err("cannot export supplies until all crews are home".into());
         }
-        if board.next_due.is_some() {
+        if board.production.iter().any(|j| j.batch.is_some()) {
             return Err("cannot export a supply plan during a production batch".into());
         }
         Ok(SupplyPlan {
@@ -716,10 +744,8 @@ impl Traffic {
                     ..j.process.clone()
                 })
                 .collect(),
-            crews: self
-                .lanes
-                .iter()
-                .map(|l| Crew {
+            crews: (self.lanes.iter().zip(&board.choices))
+                .map(|(l, _)| Crew {
                     home: l.flow.from.clone(),
                     count: l.flow.count,
                 })
@@ -821,12 +847,15 @@ impl Traffic {
         if !board.wake && board.next_due != Some(tick) && board.next_need != Some(tick) {
             return Ok(());
         }
-        let mut candidate = Candidate::new(board);
-        candidate.produce(tick, &board.production, &board.needs);
-        let mut loads = [None; MAX_FLOWS];
         let mut people = self.agents.as_slice();
-        for (crew, lane) in self.lanes.iter().enumerate() {
-            let hands = lane.hands(people.split_off(..usize::from(lane.flow.count)).unwrap());
+        let present: ArrayVec<u16, MAX_FLOWS> = (self.lanes.iter())
+            .map(|l| l.hands(people.split_off(..usize::from(l.flow.count)).unwrap()))
+            .collect();
+        let mut candidate = Candidate::new(board);
+        candidate.produce(tick, &board.production, &present, &board.needs);
+        let mut loads = [None; MAX_FLOWS];
+        let crews = self.lanes.iter().zip(&present).take(board.choices.len());
+        for (crew, (lane, &hands)) in crews.enumerate() {
             // An outbound tail only turns; a returning tail can reload now.
             if hands == 0
                 || lane.arrived != lane.active
@@ -1057,7 +1086,7 @@ impl Supply {
 
     pub(super) fn totals(&self, lanes: &[Lane]) -> SupplyTotals {
         let mut s = SupplyTotals::default();
-        for l in lanes {
+        for l in lanes.iter().take(self.choices.len()) {
             s.idle += usize::from(l.flow.count - l.active);
             s.yielding_crews += usize::from(l.waits());
             if let Some(m) = &l.manifest {
@@ -1067,8 +1096,8 @@ impl Supply {
         }
         s.available = self.stock.iter().map(|b| b.units).sum();
         for job in &self.production {
-            s.processing += usize::from(job.due.is_some());
-            let started = u64::from(job.finished) + u64::from(job.due.is_some());
+            s.processing += usize::from(job.batch.is_some());
+            let started = u64::from(job.finished) + u64::from(job.batch.is_some());
             s.consumed += started
                 * job
                     .process
@@ -1193,7 +1222,7 @@ mod tests {
                 .unwrap();
             // Same boundary as run_ticks, before dispatch or movement.
             control.tick += 1;
-            assert_eq!(control.supply.as_ref().unwrap().production[0].due, Some(1));
+            assert_eq!(control.supply.as_ref().unwrap().next_due, Some(1));
             let mut t = control.clone();
             let before = ALLOCATIONS.get();
             let refusal = t

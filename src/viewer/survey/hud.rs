@@ -155,21 +155,39 @@ impl Survey {
         let Some(t) = self.live.cache.delivery() else {
             return;
         };
-        let waits = t.unstaffed().map(|(order, units)| {
+        // Not whoever is only on the way there.
+        let mut missing = Vec::new();
+        let waits = t.unstaffed().map(|(order, units, off)| {
             let from = self.site_name(&order.from);
+            for seat in off {
+                if let Some(who) = t.agents[seat].person.clone() {
+                    missing.push((format!("{from} waits for"), self.carrier_name(seat), who));
+                }
+            }
             format!("{units} {} at {from} waits for a carrier", order.good)
         });
+        for job in t.supply.iter().flat_map(|b| &b.production) {
+            for seat in t.waits_for(job) {
+                if let Some(who) = t.agents[seat].person.clone().filter(|_| t.agents[seat].off) {
+                    let site = self.site_name(&job.process.site);
+                    missing.push((format!("{site} waits for"), self.carrier_name(seat), who));
+                }
+            }
+        }
+        let held_up = t.holds_up().is_some();
         let text = match t.status {
             // Nothing gets by until the player acts, whatever else waits.
             _ if let Some(id) = t.holds_up() => {
                 format!("{} is held up · Send them elsewhere", self.carrier_name(id))
             }
             _ if let Some(waits) = waits => waits,
-            TrafficStatus::Running => match self.shortfall() {
-                Some(short) => short,
-                None => return,
-            },
-            TrafficStatus::Complete if let Some(short) = self.shortfall() => short,
+            TrafficStatus::Running | TrafficStatus::Complete
+                if let Some(short) = self.shortfall() =>
+            {
+                short
+            }
+            _ if !missing.is_empty() => String::new(),
+            TrafficStatus::Running => return,
             TrafficStatus::Shortage => t
                 .supply
                 .as_ref()
@@ -209,12 +227,23 @@ impl Survey {
                 .show(ui, |ui| {
                     // Beside a selection card as tall as the scene.
                     ui.set_max_width(rect.width() - CARD_WIDTH - 3. * MARGIN - 20.);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(color, text);
-                        if ui.button("Orders").clicked() {
-                            self.toggle(Drawer::Scenario);
-                        }
-                    });
+                    if !text.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(color, text);
+                            if ui.button("Orders").clicked() {
+                                self.toggle(Drawer::Scenario);
+                            }
+                        });
+                    }
+                    // Their card has the way back to work.
+                    for (site, name, id) in missing.into_iter().filter(|_| !held_up) {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(GOLD, site);
+                            if ui.button(name).clicked() {
+                                self.control(Control::SelectCarrier { id });
+                            }
+                        });
+                    }
                 });
         });
         self.hud.panels.push(shown.response.rect);
@@ -587,7 +616,7 @@ impl Survey {
                         ui.heading("Scenes");
                         switch = scenes.and_then(|s| s.menu(ui, self.ready()));
                         if let Some(error) = &self.live.error {
-                            ui.colored_label(GOLD, error);
+                            ui.colored_label(GOLD, self.with_names(error));
                         }
                     }
                     Drawer::Overlays => {
@@ -625,7 +654,7 @@ impl Survey {
                         }
                         ui.add_enabled_ui(!self.busy(), |ui| self.save_controls(ui));
                         if let Some(error) = &self.live.error {
-                            ui.colored_label(GOLD, error);
+                            ui.colored_label(GOLD, self.with_names(error));
                         }
                     }
                 },

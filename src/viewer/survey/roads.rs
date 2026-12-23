@@ -9,7 +9,7 @@ use super::{
 };
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, ROTATE, TURN, UNDO};
 use crate::{
-    Archetype, ClosureAction,
+    Archetype, ClosureAction, PersonId,
     regions::{
         SiteEdit,
         view::{LinkChange, SiteTool},
@@ -698,26 +698,28 @@ impl Survey {
                     } else if self.can_move(id) {
                         "Drag to move"
                     } else {
-                        "Working · Cannot move yet"
+                        "Cannot move yet"
                     };
                     let board = delivery.and_then(|t| t.supply.as_ref());
-                    let shortage = board
-                        .and_then(|board| {
-                            let job = board
-                                .production
-                                .iter()
-                                .find(|job| &job.process.site == id)?;
-                            Some(job.missing(&board.stock)?.good.as_str())
-                        })
-                        .or_else(|| self.short_of(id))
-                        .map_or_else(String::new, |good| format!("Needs {good} · "));
+                    let doing = delivery.and_then(|t| {
+                        let job = super::super::playback::station_at(id, t)?;
+                        let who = |id: &PersonId| self.person_name(id);
+                        let mut says = super::super::playback::activity(job, board?, t, who);
+                        says[..1].make_ascii_uppercase();
+                        Some(says)
+                    });
+                    let short = (self.short_of(id)).map(|good| format!("Needs {good}"));
+                    let short = short.filter(|says| doing.as_ref() != Some(says));
+                    let doing: String = (doing.into_iter().chain(short))
+                        .map(|says| says + " · ")
+                        .collect();
                     let stock: String = board
                         .into_iter()
                         .flat_map(|board| &board.stock)
                         .filter(|bin| &bin.site == id)
                         .map(|bin| format!("  ·  {} {}", bin.units, bin.good))
                         .collect();
-                    let text = format!("{name}{stock}\n{shortage}{status}");
+                    let text = format!("{name}{stock}\n{doing}{status}");
                     hint = Some((bounds, text, egui::Color32::WHITE));
                 }
             }

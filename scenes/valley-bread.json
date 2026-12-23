@@ -21,14 +21,16 @@
       "inputs": [{"good": "grain", "units": 2}],
       "output": {"good": "flour", "units": 1},
       "ticks": 300,
-      "batches": 2
+      "batches": 2,
+      "workers": 1
     },
     {
       "site": "bakery",
       "inputs": [{"good": "flour", "units": 1}, {"good": "fuel", "units": 1}],
       "output": {"good": "bread", "units": 2},
       "ticks": 480,
-      "batches": 2
+      "batches": 2,
+      "workers": 1
     }
   ],
   "needs": [

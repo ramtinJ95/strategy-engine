@@ -44,6 +44,8 @@ pub(super) enum Sign {
     Closed,
     /// Work waits here for this good.
     Short(String),
+    /// Work waits here for this person.
+    Waits(String),
     Blocked,
 }
 
@@ -99,6 +101,7 @@ impl Place {
             None => self.name.clone(),
             Some(Sign::Closed) => format!("{} · closed", self.name),
             Some(Sign::Blocked) => format!("{} · blocked", self.name),
+            Some(Sign::Waits(who)) => format!("{} · waits for {who}", self.name),
             Some(Sign::Short(good)) => format!("{} · needs {good}", self.name),
         }
     }
@@ -175,10 +178,16 @@ impl Survey {
             return Some(Sign::Short(good.to_owned()));
         }
         let t = self.live.cache.delivery()?;
-        let board = (t.supply.as_ref()).filter(|_| t.status == TrafficStatus::Shortage)?;
-        let mut jobs = board.production.iter().filter(|j| j.process.site == id);
-        let item = jobs.find_map(|job| job.missing(&board.stock))?;
-        Some(Sign::Short(item.good.clone()))
+        let board = t.supply.as_ref()?;
+        let job = super::super::playback::station_at(id, t)?;
+        if let Some(names) =
+            super::super::playback::missing_hands(job, t, |id| self.person_name(id))
+        {
+            return Some(Sign::Waits(names));
+        }
+        let item = job.missing(&board.stock);
+        item.filter(|_| t.status == TrafficStatus::Shortage)
+            .map(|item| Sign::Short(item.good.clone()))
     }
 
     /// Every place, and what else needs finding: a selection that is no
@@ -384,8 +393,9 @@ impl Survey {
         chosen
     }
 
-    /// Roads, a dot for every place, and the one-of-a-kind names, each led
-    /// from its dot to the nearest free spot. Returns what can be clicked.
+    /// Roads, a dot for every place or the sign of what is wrong there, and the
+    /// one-of-a-kind names, each led from its dot to the nearest free spot.
+    /// Returns what can be clicked.
     pub(super) fn paint_places(
         &self,
         p: &egui::Painter,
@@ -408,7 +418,12 @@ impl Survey {
             .map(|(at, room)| Rect::from_center_size(*at, egui::Vec2::splat(2. * room)))
             .collect();
         let pointer = p.ctx().input(|i| i.pointer.hover_pos());
-        for dot in dots.iter().filter(|dot| map.contains(dot.center())) {
+        let shown = (places.iter().zip(&dots)).filter(|(_, dot)| map.contains(dot.center()));
+        for (place, dot) in shown {
+            if let Some(sign) = &place.sign {
+                super::pins::glyph(p, dot.center(), sign);
+                continue;
+            }
             let under = pointer.is_some_and(|at| dot.contains(at));
             let fill = if under { Color32::WHITE } else { ROAD };
             p.circle(dot.center(), 3.5, fill, egui::Stroke::new(1., INK));

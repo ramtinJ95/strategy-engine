@@ -9,6 +9,9 @@ use std::f64::consts::{PI, TAU};
 
 /// How wide of the vehicle someone walks round it to the shafts.
 const ROUND: f64 = 1.;
+/// How far from the middle of a doorstep, and from its door, someone stands
+/// whose work is in the building: clear of whoever goes in and out.
+const BESIDE_DOOR: [f64; 2] = [0.95, 0.75];
 
 /// Someone's place in their crew, counted in departure order.
 #[derive(Clone, Copy, Default)]
@@ -163,6 +166,9 @@ impl Lane {
         if let Some(stand) = a.alone().and_then(Walk::stand) {
             return Some(stand);
         }
+        if self.stays() && !a.away() {
+            return Some(self.at_work(m));
+        }
         let sim = a.position?;
         if a.withdrawn() {
             return Some(self.stands_apart(a, m, sim));
@@ -228,6 +234,27 @@ impl Lane {
             }
         }
         Some(stand)
+    }
+
+    /// Someone at work in the building, as they are seen from outside: by its
+    /// door, one on each side and further out in turn. They are inside.
+    fn at_work(&self, m: Member<'_>) -> Stand {
+        let [aside, out] = BESIDE_DOOR;
+        // The last point of the way in is behind the door.
+        let door = self.leg.offsets[self.leg.offsets.len() - 2];
+        let at = (door - out - (m.number / 2) as f64).max(0.);
+        let (p, next) = self.leg.point(at);
+        let inwards = self.leg.forecast.heading_at(next);
+        let side = if m.number.is_multiple_of(2) {
+            aside
+        } else {
+            -aside
+        };
+        let p = p + DVec3::new(-inwards.z, 0., inwards.x) * side;
+        Stand {
+            line: Line::Straight,
+            ..Stand::alone(p, -inwards, at, None)
+        }
     }
 
     /// Someone who left the file, with what they carry.

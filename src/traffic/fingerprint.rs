@@ -25,7 +25,7 @@ record!(Work: assigned, preparing, working, finished, units_done);
 record!(Stock: site, good, units);
 record!(Demand: from, to, good, units);
 record!(Amount: good, units);
-record!(Process: site, inputs, output, batches, ticks);
+record!(Process: site, inputs, output, batches, ticks; skip workers);
 record!(Manifest: at_source, carried, delivered);
 record!(Detour: avoid, original);
 // level_names is scratch capacity; Agent.level holds the current name.

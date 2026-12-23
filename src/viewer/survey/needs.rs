@@ -44,6 +44,7 @@ pub(in crate::viewer) fn cause(
         Cause::NoCarrier => format!("{good} at {site} {waits} for a carrier"),
         Cause::OnTheWay => format!("{good} {is} on the way to {site}"),
         Cause::Making => format!("{site} {is} making {good}"),
+        Cause::NoWorker => format!("{site} {waits} for someone to make {good}"),
     }
 }
 
