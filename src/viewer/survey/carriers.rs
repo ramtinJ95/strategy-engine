@@ -505,6 +505,7 @@ impl Survey {
         };
         egui::Grid::new("carrier")
             .spacing([14., 6.])
+            .max_col_width(260.)
             .show(ui, |ui| {
                 for (label, value) in facts {
                     ui.colored_label(MUTED, label);

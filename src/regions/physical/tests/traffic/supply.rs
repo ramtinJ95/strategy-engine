@@ -1522,6 +1522,23 @@ fn news_is_known_on_arrival_and_a_save_keeps_it_with_whoever_carries_it() {
     assert_eq!(told(&s, Some(&scout)), carried);
     assert!(told(&s, None).1.is_empty());
     assert_eq!(home(&mut s), known);
+
+    // Once the scout has neither house nor work here, it is still their news.
+    run(&mut s, json!({"op":"clear_motion"}));
+    run(&mut s, json!({"op":"vacate_site","id":"plot12"}));
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot2","count":1}],
+            "stock":[{"site":"plot2","good":"grain","units":1}],
+            "requests":[{"from":"plot2","to":"plot3","good":"grain","units":1}]}}),
+    );
+    assert!(s.cache.person(&scout).is_err());
+    let kept = told(&s, None);
+    let by = (&kept.1[0].by, &kept.1[0].by_name);
+    assert_eq!(by, (&Some(scout.clone()), &known.1[0].by_name));
+    run(&mut s, json!({"op":"save_slot","slot":"gone"}));
+    run(&mut s, json!({"op":"load_slot","slot":"gone"}));
+    assert_eq!(told(&s, None), kept);
 }
 
 #[test]

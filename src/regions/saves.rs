@@ -447,6 +447,9 @@ impl Cache {
             let cache = next.as_mut();
             cache.people.restore_names(names, cache.source.0.seed);
             cache.environment = clock;
+            if !kept.names_only(|id| cache.people.name(id).is_some()) {
+                return Err("This save's sightings are of people it does not know".into());
+            }
             cache.put_back(kept);
             let mut now = cache.outcome(&here.plan)?;
             if !named {

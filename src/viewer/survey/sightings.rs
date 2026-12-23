@@ -58,6 +58,10 @@ fn span(group: &[Sighting]) -> String {
     }
 }
 
+fn not_there(minutes: u64) -> String {
+    format!(" · not there {}", ago(minutes))
+}
+
 fn ago(minutes: u64) -> String {
     match minutes {
         0 => "just now".into(),
@@ -74,15 +78,19 @@ impl Survey {
         }
     }
 
-    /// The last known places, newest first, each of all who were seen there.
+    /// The last known places, newest first, each of all who were seen there
+    /// and either may still be there or are known to be gone.
     fn groups(&self) -> Vec<Vec<Sighting>> {
         let told = self.live.cache.told(None, None);
         let mut groups: Vec<Vec<Sighting>> = Vec::new();
         for s in told.into_iter().flat_map(|told| told.sightings) {
             let s = self.titled(s);
             let at = DVec2::from(s.at);
-            let near = |g: &&mut Vec<Sighting>| at.distance(g[0].at.into()) <= TOGETHER;
-            match groups.iter_mut().find(near) {
+            let alike = |g: &&mut Vec<Sighting>| {
+                at.distance(g[0].at.into()) <= TOGETHER
+                    && g[0].gone_minutes.is_some() == s.gone_minutes.is_some()
+            };
+            match groups.iter_mut().find(alike) {
                 Some(group) => group.push(s),
                 None => groups.push(vec![s]),
             }
@@ -96,9 +104,9 @@ impl Survey {
             // Newest first.
             let (newest, oldest) = (&group[0], &group[group.len() - 1]);
             let mut age = span(&group);
-            let gone: Option<Vec<_>> = group.iter().map(|s| s.gone_minutes).collect();
-            if let Some(gone) = gone.and_then(|all| all.into_iter().max()) {
-                age += &format!(" · not there {}", ago(gone));
+            // By then every one of them was.
+            if let Some(gone) = group.iter().filter_map(|s| s.gone_minutes).min() {
+                age += &not_there(gone);
             }
             Place {
                 name: format!("{} {} here", who(&group), were(&group)),
@@ -145,7 +153,7 @@ impl Survey {
         };
         let mut news: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for s in told.sightings.into_iter().filter(fresh) {
-            news.entry(s.by_name.clone())
+            news.entry(s.by_name.clone().unwrap_or("Someone".into()))
                 .or_default()
                 .push(self.titled(s));
         }
@@ -187,13 +195,14 @@ impl Survey {
         let told = told.map_or_else(|_| Vec::new(), |told| told.sightings);
         let more = told.len().saturating_sub(LINES);
         for s in told.into_iter().take(LINES).map(|s| self.titled(s)) {
+            let by = s.by_name.map_or(String::new(), |by| format!(" by {by}"));
             ui.label(small(format!(
-                "{} · Seen {} by {} · Told {} · {}",
+                "{} · Seen {}{by} · Told {} · {}{}",
                 s.name,
                 hour(s.seen.minute),
-                s.by_name,
                 hour(s.reported.map_or(0, |r| r.minute)),
-                ago(s.age_minutes)
+                ago(s.age_minutes),
+                s.gone_minutes.map_or(String::new(), not_there)
             )));
         }
         if more > 0 {

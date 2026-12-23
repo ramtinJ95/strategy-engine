@@ -81,6 +81,13 @@ impl Kept {
     pub fn fits(&self, side: i32) -> bool {
         self.book.fits(side)
     }
+
+    /// Whether everyone it names, and in the look under way, is `known`.
+    pub fn names_only(&self, known: impl Fn(&PersonId) -> bool) -> bool {
+        let glimpses = self.due.iter().flat_map(|due| &due.glimpses);
+        let looked = glimpses.flat_map(|g| g.people.iter().map(|(who, _)| who).chain([&g.by]));
+        self.book.people().chain(looked).all(known)
+    }
 }
 
 #[derive(Default)]
@@ -417,9 +424,9 @@ impl Cache {
             now,
             began: s.began,
             sightings: account.list(now, |id| {
-                let person = self.people.get(id).expect("nobody unknown is kept");
-                (person.name.clone(), person.kind)
-            }),
+                let known = self.people.known_as(id);
+                known.ok_or_else(|| format!("nobody is known as {id}"))
+            })?,
             squares: account.told_of(),
             square: account.square(),
             at: at.map(|at| account.ground_at(at.into(), now)),

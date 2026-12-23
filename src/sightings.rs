@@ -99,7 +99,9 @@ impl Moment {
 pub(crate) struct Sighted {
     pub at: [f64; 2],
     pub seen: Moment,
-    pub by: PersonId,
+    /// None once whoever told it was taken out of the valley.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<PersonId>,
     /// When the valley was told. None while `by` still carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Moment>,
@@ -253,7 +255,7 @@ impl Book {
             let sighted = Sighted {
                 at,
                 seen,
-                by: by.clone(),
+                by: Some(by.clone()),
                 reported: None,
             };
             own.people.insert(who, sighted);
@@ -281,16 +283,32 @@ impl Book {
             }
         }
         self.known.find_empty(told.empty);
-        let Account { people, empty, .. } = &mut self.known;
-        empty.retain(|(at, _)| people.values().any(|s| s.at == *at));
+        // Whoever has yet to tell of someone there may come home later.
+        let places = self.places();
+        self.known.empty.retain(|(at, _)| places.contains(at));
         self.known.ground.learn(told.ground);
     }
 
-    /// Forget people, in what is known and what is carried.
+    /// Everyone named in it.
+    pub fn people(&self) -> impl Iterator<Item = &PersonId> {
+        let accounts = self.carried.values().chain([&self.known]);
+        let named = accounts.flat_map(|a| {
+            a.people
+                .iter()
+                .flat_map(|(who, s)| [Some(who), s.by.as_ref()])
+        });
+        self.carried.keys().chain(named.flatten())
+    }
+
+    /// Forget people, in what is known and what is carried. What somebody
+    /// told stays told without them.
     pub fn keep(&mut self, here: impl Fn(&PersonId) -> bool) {
         self.carried.retain(|by, _| here(by));
         for account in self.carried.values_mut().chain([&mut self.known]) {
-            (account.people).retain(|who, s| here(who) && here(&s.by));
+            account.people.retain(|who, _| here(who));
+            for sighted in account.people.values_mut() {
+                sighted.by.take_if(|by| !here(by));
+            }
         }
     }
 }
@@ -321,8 +339,9 @@ pub struct Sighting {
     pub kind: Kind,
     /// Where they were. They may be anywhere by now.
     pub at: [f64; 2],
-    pub by: PersonId,
-    pub by_name: String,
+    /// Null if whoever told it was taken out of the valley since.
+    pub by: Option<PersonId>,
+    pub by_name: Option<String>,
     pub seen: Moment,
     /// Null while whoever saw them has not told it.
     pub reported: Option<Moment>,
@@ -366,25 +385,30 @@ pub struct Told {
 }
 
 impl Account {
-    pub fn list(&self, now: Moment, called: impl Fn(&PersonId) -> (String, Kind)) -> Vec<Sighting> {
+    pub fn list<'a>(
+        &self,
+        now: Moment,
+        called: impl Fn(&PersonId) -> Result<(&'a str, Kind), String>,
+    ) -> Result<Vec<Sighting>, String> {
         let sighting = |(who, s): (&PersonId, &Sighted)| {
-            let (name, kind) = called(who);
-            Sighting {
+            let (name, kind) = called(who)?;
+            let by = s.by.as_ref().map(&called).transpose()?;
+            Ok(Sighting {
                 who: who.clone(),
-                name,
+                name: name.into(),
                 kind,
                 at: s.at,
                 by: s.by.clone(),
-                by_name: called(&s.by).0,
+                by_name: by.map(|(name, _)| name.into()),
                 seen: s.seen,
                 reported: s.reported,
                 age_minutes: now.since(s.seen.lived),
                 gone_minutes: self.gone(s).map(|lived| now.since(lived)),
-            }
+            })
         };
-        let mut list: Vec<_> = self.people.iter().map(sighting).collect();
+        let mut list = (self.people.iter().map(sighting)).collect::<Result<Vec<_>, String>>()?;
         list.sort_by_key(|s| std::cmp::Reverse(s.seen.lived));
-        list
+        Ok(list)
     }
 
     pub fn ground_at(&self, p: DVec2, now: Moment) -> Known {
@@ -419,6 +443,36 @@ impl Account {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_seen_empty_since_is_so_whoever_tells_first() {
+        let [a, b, who] = ["a.1", "b.1", "c.1"].map(|s| s.parse::<PersonId>().unwrap());
+        let at = |lived| Moment {
+            lived,
+            ..Moment::default()
+        };
+        let place = [10., 0.];
+        let mut told = Vec::new();
+        for order in [[&a, &b], [&b, &a]] {
+            let mut book = Book::default();
+            let saw = |by: &PersonId, people, empty| Glimpse {
+                by: by.clone(),
+                people,
+                empty,
+                ground: vec![],
+            };
+            book.note(saw(&a, vec![(who.clone(), place)], vec![]), at(60), 48);
+            book.note(saw(&b, vec![], vec![place]), at(120), 48);
+            for by in order {
+                book.hand_in(by, at(300));
+            }
+            assert_eq!(book.known.gone(&book.known.people[&who]), Some(120));
+            told.push(book.known);
+        }
+        let [first, last] =
+            [&told[0], &told[1]].map(|a| (&a.empty, a.ground_at(place.into(), at(600))));
+        assert_eq!(first, last);
+    }
 
     #[test]
     fn news_is_known_once_told_and_older_news_changes_nothing() {
@@ -464,7 +518,10 @@ mod tests {
             book.hand_in(&id("a.1"), at(n + 100));
             assert_eq!(book.known.gone(&book.known.people[&id("b.1")]), since);
         }
-        // Undone with their house, they are nobody's news.
+        // What was told outlasts whoever told it. Whoever was undone with
+        // their house is nobody's news.
+        book.keep(|who| *who != id("a.2"));
+        assert_eq!(book.known.people[&id("b.1")].by, None);
         book.keep(|who| *who != id("b.1"));
         assert!(book.known.people.is_empty());
     }
