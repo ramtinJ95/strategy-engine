@@ -69,11 +69,21 @@ impl Canonical for PersonId {
     }
 }
 
+/// What someone's work is: at which site, and what they make there.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Job {
+    pub site: String,
+    /// The good a process there turns out. None for whoever carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub makes: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Person {
     pub home: Option<String>,
-    pub work: Option<String>,
+    pub work: Option<Job>,
 }
 
 impl Person {
@@ -105,6 +115,9 @@ pub struct Listed {
     /// Null for hands who found no house.
     pub home: Option<String>,
     pub work: Option<String>,
+    /// The good they make there, unless they carry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub makes: Option<String>,
     pub at: At,
 }
 
@@ -143,7 +156,7 @@ impl People {
     pub(crate) fn settle(&mut self, sites: &BTreeMap<&str, u16>) {
         let mut living: BTreeMap<String, u16> = BTreeMap::new();
         for person in self.0.values_mut() {
-            (person.work).take_if(|site| !sites.contains_key(site.as_str()));
+            (person.work).take_if(|job| !sites.contains_key(job.site.as_str()));
             (person.home).take_if(|site| sites.get(site.as_str()).is_none_or(|&n| n == 0));
             if let Some(home) = &person.home {
                 *living.entry(home.clone()).or_default() += 1;
@@ -198,31 +211,42 @@ impl People {
         self.settle(sites);
     }
 
-    /// Fill each crew, in seat order: first whoever works there already, then
-    /// the free people who live nearest by the way they would walk. `far` is
-    /// that way in metres, or None without one. What is still missing comes
-    /// from outside, registered under the workplace and without a home.
-    /// Nobody else has work after this.
+    /// Fill each crew, in seat order: first whoever has that job already and
+    /// can still come to it from home, then the free people who live nearest
+    /// by the way they would walk. `far` is that way in metres, or None
+    /// without one. What is still missing comes from outside, registered
+    /// under the workplace and without a home. Nobody else has work after
+    /// this.
     pub(crate) fn hire(
         &mut self,
-        crews: &[(&str, u16)],
+        crews: &[(Job, u16)],
         mut far: impl FnMut(&str, &str) -> Option<f64>,
     ) -> Vec<PersonId> {
+        let mut far = |home: &str, site: &str| {
+            if home == site {
+                Some(0.)
+            } else {
+                far(home, site)
+            }
+        };
         let mut free = self.0.clone();
         let mut seats: Vec<Vec<PersonId>> = crews
             .iter()
-            .map(|&(site, count)| {
+            .map(|(job, count)| {
                 let ids: Vec<_> = (free.iter())
-                    .filter(|(_, p)| p.work.as_deref() == Some(site))
+                    .filter(|(_, p)| p.work.as_ref() == Some(job))
+                    .filter(|(_, p)| {
+                        (p.home.as_deref()).is_none_or(|home| far(home, &job.site).is_some())
+                    })
                     .map(|(id, _)| id.clone())
-                    .take(count.into())
+                    .take((*count).into())
                     .collect();
                 ids.iter().for_each(|id| drop(free.remove(id)));
                 ids
             })
             .collect();
-        for (&(site, count), crew) in crews.iter().zip(&mut seats) {
-            let missing = usize::from(count) - crew.len();
+        for ((Job { site, .. }, count), crew) in crews.iter().zip(&mut seats) {
+            let missing = usize::from(*count) - crew.len();
             if missing == 0 {
                 continue;
             }
@@ -232,22 +256,16 @@ impl People {
                 let Some(home) = person.home.as_deref() else {
                     continue;
                 };
-                let way = *ways.entry(home).or_insert_with(|| {
-                    if home == site {
-                        Some(0.)
-                    } else {
-                        far(home, site)
-                    }
-                });
+                let way = *ways.entry(home).or_insert_with(|| far(home, site));
                 near.extend(way.map(|metres| (metres, id.clone())));
             }
             near.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
             crew.extend(near.into_iter().take(missing).map(|(_, id)| id));
             crew.iter().for_each(|id| drop(free.remove(id)));
         }
-        for (&(site, count), crew) in crews.iter().zip(&mut seats) {
+        for ((Job { site, .. }, count), crew) in crews.iter().zip(&mut seats) {
             let mut n = 0;
-            while crew.len() < count.into() {
+            while crew.len() < (*count).into() {
                 n += 1;
                 let id = PersonId::new(site, n);
                 let taken = |p: &Person| p.home.is_some() || !free.contains_key(&id);
@@ -260,15 +278,16 @@ impl People {
             crew.sort();
         }
         self.0.values_mut().for_each(|p| p.work = None);
-        for (&(site, _), crew) in crews.iter().zip(&seats) {
+        for ((job, _), crew) in crews.iter().zip(&seats) {
             for id in crew {
-                self.0.get_mut(id).expect("registered").work = Some(site.into());
+                self.0.get_mut(id).expect("registered").work = Some(job.clone());
             }
         }
         seats.into_iter().flatten().collect()
     }
 }
 
+crate::fingerprint::record!(Job: site, makes);
 crate::fingerprint::record!(Person: home, work);
 
 impl Canonical for People {
@@ -295,6 +314,11 @@ impl Canonical for Moved {
 mod tests {
     use super::*;
 
+    fn crew(makes: Option<&str>, count: u16) -> (Job, u16) {
+        let (site, makes) = ("mill".into(), makes.map(Into::into));
+        (Job { site, makes }, count)
+    }
+
     #[test]
     fn a_crew_is_filled_by_the_way_to_work_and_then_from_outside() {
         let id = |s: &str| s.parse::<PersonId>().unwrap();
@@ -302,13 +326,22 @@ mod tests {
         people.settle(&[("a", 1), ("b", 2), ("mill", 0)].into());
         let far = |from: &str, _: &str| (from != "a").then_some(5.);
         // Nobody walks to work from a. The third hand has no house.
-        let crew = people.hire(&[("mill", 3)], far);
-        assert_eq!(crew, ["b.1", "b.2", "mill.1"].map(id));
+        let three = people.hire(&[crew(None, 3)], far);
+        assert_eq!(three, ["b.1", "b.2", "mill.1"].map(id));
         assert_eq!(people.iter().count(), 4);
         // Whoever works there stays, and hands who leave can come back.
-        assert_eq!(people.hire(&[("mill", 1)], far), [id("b.1")]);
+        assert_eq!(people.hire(&[crew(None, 1)], far), [id("b.1")]);
         assert_eq!(people.get(&id("mill.1")), None);
-        assert_eq!(people.hire(&[("mill", 3)], far), crew);
+        assert_eq!(people.hire(&[crew(None, 3)], far), three);
+        // One of them makes something, and has that job again among carriers.
+        let jobs = [crew(Some("flour"), 1), crew(None, 2)];
+        people.hire(&[], far);
+        let seats = people.hire(&jobs, far);
+        assert_eq!(people.hire(&jobs, far), seats);
+        let turned = [jobs[1].clone(), jobs[0].clone()];
+        assert_eq!(people.hire(&turned, far)[2], seats[0]);
+        // Without a way from home somebody else has to do it.
+        assert_ne!(people.hire(&jobs, |_, _| None)[0], seats[0]);
         for bad in ["b", "b.0", "b.01", "b.+1", ".1", "b c.1"] {
             assert!(bad.parse::<PersonId>().is_err(), "{bad}");
         }
@@ -321,8 +354,8 @@ mod tests {
         let far = |_: &str, _: &str| Some(1.);
         let mut people = People::default();
         people.settle(&[("a", 1), ("b", 1), ("mill", 0)].into());
-        assert_eq!(people.hire(&[("mill", 2)], far), ["a.1", "b.1"].map(id));
-        assert_eq!(people.hire(&[("mill", 1)], far), [id("a.1")]);
+        assert_eq!(people.hire(&[crew(None, 2)], far), ["a.1", "b.1"].map(id));
+        assert_eq!(people.hire(&[crew(None, 1)], far), [id("a.1")]);
         let mut edits = vec![people.edit(&[("b", 1), ("mill", 0)].into())];
         let without_a = people.clone();
         edits.push(people.edit(&[("mill", 0)].into()));
@@ -333,12 +366,12 @@ mod tests {
         assert_eq!(home(&people, "b.1").as_deref(), Some("d"));
         assert_eq!(home(&people, "d.1").as_deref(), Some("d"));
         // Whoever was hired since keeps the job when their house is undone.
-        assert_eq!(people.hire(&[("mill", 3)], far).len(), 3);
+        assert_eq!(people.hire(&[crew(None, 3)], far).len(), 3);
         people.undo(built_d, &[("c", 1), ("mill", 0)].into());
         assert_eq!(home(&people, "d.1"), None);
         assert!(people.get(&id("d.1")).is_some_and(|p| p.work.is_some()));
         // Nobody else is left over, and everyone is back where they lived.
-        assert_eq!(people.hire(&[("mill", 1)], far), [id("a.1")]);
+        assert_eq!(people.hire(&[crew(None, 1)], far), [id("a.1")]);
         edits.iter_mut().for_each(Moved::forget_work);
         people.undo(edits.pop().unwrap(), &[("mill", 0)].into());
         people.undo(edits.pop().unwrap(), &[("b", 1), ("mill", 0)].into());

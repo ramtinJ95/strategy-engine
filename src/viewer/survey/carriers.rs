@@ -103,6 +103,8 @@ impl Survey {
                 let site = |id: &Option<String>| id.as_deref().map(|id| self.site_name(id));
                 let tie = if title == "Lives here" {
                     site(&person.work).map_or("No work".into(), |s| format!("Works at {s}"))
+                } else if let Some(good) = &person.makes {
+                    format!("Makes {good}")
                 } else {
                     site(&person.home).map_or("No house".into(), |s| format!("Lives in {s}"))
                 };

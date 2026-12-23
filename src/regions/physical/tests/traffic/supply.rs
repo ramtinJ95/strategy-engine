@@ -2652,4 +2652,8 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     assert!((ticks_left.saturating_sub(60)..=ticks_left).contains(&(due - now)));
     run(&mut s, json!({"op":"step","ticks":due - now + 1}));
     assert_eq!(mill(&mut s).0, 1);
+    // The next delivery finds them at the same job.
+    assert_eq!(s.cache.person(&id).unwrap().makes.as_deref(), Some("flour"));
+    s.execute(bread(1)).unwrap();
+    assert_eq!(who(&mut s, seat), id);
 }

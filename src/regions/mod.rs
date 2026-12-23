@@ -1264,6 +1264,7 @@ impl Cache {
         seat: Option<(&traffic::Traffic, usize)>,
     ) -> Result<Listed, String> {
         let Person { home, work } = person.clone();
+        let (work, makes) = work.map(|job| (job.site, job.makes)).unzip();
         let at = match seat {
             Some((t, seat)) => t.whereabouts(seat)?,
             None => At::Site((home.clone().or(work.clone())).expect("someone who is here")),
@@ -1272,6 +1273,7 @@ impl Cache {
             id: id.clone(),
             home,
             work,
+            makes: makes.flatten(),
             at,
         })
     }

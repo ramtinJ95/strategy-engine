@@ -1067,10 +1067,18 @@ impl Traffic {
         self.update(0, false, rule)
     }
 
-    /// The crews by the site they work from, in the order of their seats.
-    pub(crate) fn crews(&self) -> Vec<(&str, u16)> {
-        (self.lanes.iter())
-            .map(|lane| (lane.flow.from.as_str(), lane.flow.count))
+    /// The crews by their job, in the order of their seats.
+    pub(crate) fn crews(&self) -> Vec<(crate::people::Job, u16)> {
+        let stations = || self.supply.iter().flat_map(|board| &board.production);
+        (self.lanes.iter().enumerate())
+            .map(|(i, lane)| {
+                let process = stations().find(|job| job.crew == Some(i));
+                let job = crate::people::Job {
+                    site: lane.flow.from.clone(),
+                    makes: process.map(|job| job.process.output.good.clone()),
+                };
+                (job, lane.flow.count)
+            })
             .collect()
     }
 
