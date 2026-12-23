@@ -663,19 +663,20 @@ fn daylight_fitted_culling_matches_all_casters() {
     // a stale room guard can overdraw without changing the depth texture.
     // The forest's first view submits 147_440: 6_960 of them are the lamps'
     // own, 60 for each of 50 door lanterns, 36 for each hearth's fire and 72
-    // for each of 30 posts and gate lanterns.
+    // for each of 30 posts and gate lanterns. Of the draws up to 5 are the
+    // flue and oven pots' and the awnings' own meshes.
     for (world, center, cut, moon) in [
         (
             &town,
             None,
             None,
-            Some([(146_000, 95), (278_000, 85), (380_000, 68)]),
+            Some([(146_000, 100), (278_000, 90), (380_000, 73)]),
         ),
         (
             &forest,
             None,
             None,
-            Some([(148_000, 101), (293_000, 115), (384_000, 120)]),
+            Some([(148_000, 106), (293_000, 120), (384_000, 125)]),
         ),
         (&ridge, Some([0.; 2]), None, None),
         (&far, Some([9989., -9990.]), Some("open"), None),
