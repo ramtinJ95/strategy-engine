@@ -1324,7 +1324,12 @@ impl Traffic {
     pub(crate) fn rewalk(&mut self, ways: &mut impl Ways) -> Result<(), (usize, String)> {
         for id in 0..self.agents.len() {
             if let Some(old) = self.agents[id].walk.clone() {
+                let stopped = old.barred;
                 let walk = self.keep(id, *old, ways).map_err(|e| (id, e))?;
+                if stopped && !walk.barred {
+                    // Out once more, also where nobody else was left moving.
+                    self.status = TrafficStatus::Running;
+                }
                 self.agents[id].walk = Some(Box::new(walk));
             }
         }

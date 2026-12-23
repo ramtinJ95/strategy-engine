@@ -2579,7 +2579,8 @@ fn someone_whose_way_is_cut_stops_and_goes_on_once_it_opens() {
     });
     let gate = |act: &str| json!({"op":"gate_closure","id":"wall1-gate1","action":act});
     run(&mut s, gate("close"));
-    step_until(&mut s, |t| stands(t, seat));
+    // With nobody else about, the delivery itself comes to rest.
+    step_until(&mut s, |t| stands(t, seat) && !t.moving());
     let cut = walk(&mut s);
     assert!(cut.barred && cut.to == Some(Place::Ground(far)));
     assert!(cut.position.unwrap().x > 107.5);
@@ -2590,6 +2591,7 @@ fn someone_whose_way_is_cut_stops_and_goes_on_once_it_opens() {
     assert_eq!(told(&mut s), saved);
     run(&mut s, gate("open"));
     assert!(!walk(&mut s).barred && walk(&mut s).phase != Phase::Stands);
+    assert!(s.cache.traffic().unwrap().moving());
     step_until(&mut s, |t| stands(t, seat));
     let at = walk(&mut s).position.unwrap();
     assert!((at.x - far[0]).hypot(at.z - far[1]) < 0.5, "{at}");
