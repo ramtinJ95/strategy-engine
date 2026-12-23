@@ -367,6 +367,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1289,6 +1298,65 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab2f621c6f730cd6bce953ba86144e1c3acd1e7b4f0032bfac14d31ea2c9fb34"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "luck_allocator"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7da0515a10d1cc2caf198859eba386a2abc0ab1cfef74978278ab7fd26533e8"
+dependencies = [
+ "parking_lot",
+ "thread_local",
+]
+
+[[package]]
+name = "luck_ast"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9e49fa33ca58ed64052c97eda9e1b723600dabc2e6343195dda93ec4439cee1"
+dependencies = [
+ "luck_allocator",
+ "luck_ast_macros",
+ "luck_token",
+]
+
+[[package]]
+name = "luck_ast_macros"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7f05234e4d8a1757a1e4a5b2885853867dc6974920fd8beac17f844109c1359"
+
+[[package]]
+name = "luck_diagnostics"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6f0dc26cb96a4295bedec9d8a3a4907e201f619ae8cd8c69cba0b2d9d17d8e9"
+dependencies = [
+ "luck_token",
+]
+
+[[package]]
+name = "luck_token"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c51293ac25f6cd2a97a002281afff566b334ea4279777112fea178096fc8d862"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "luck_type_checker"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "090c1d94177c8c2f1bfa7fff078f43dd64145317708d76263a7c5ca5fb892caa"
+dependencies = [
+ "cc",
+ "crossbeam-channel",
+ "luck_ast",
+ "luck_diagnostics",
+ "luck_token",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
@@ -2467,6 +2535,7 @@ dependencies = [
  "cc",
  "eframe",
  "glam",
+ "luck_type_checker",
  "mlua-sys",
  "png",
  "pollster",
@@ -2559,6 +2628,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "thread_local"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
+dependencies = [
+ "cfg-if",
 ]
 
 [[package]]

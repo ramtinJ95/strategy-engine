@@ -15,8 +15,12 @@ to choose a question and a comparison when working on a specific system.
 
 ## Play the river valley
 
+Building needs Rust, and clang (`clang++`, on Windows `clang-cl`) for the
+checker of the game's scripts.
+
 ```sh
-cargo run --release --locked -- --viewer
+cargo build --release --locked
+target/release/strategy-engine --viewer
 ```
 
 The first launch of each build prepares the [river](scenes/river.jsonl)
