@@ -550,9 +550,10 @@ impl Environment {
             }))
     }
 
-    /// What no longer follows a running clock, in a few words.
+    /// What no longer follows a running clock, in a few words. The clock also
+    /// stands where nothing `advances` it.
     #[cfg(feature = "viewer")]
-    pub(crate) fn aside(self) -> Option<String> {
+    pub(crate) fn aside(self, advances: bool) -> Option<String> {
         let held: Vec<_> = QUANTITIES
             .iter()
             .zip(self.held.0)
@@ -563,7 +564,7 @@ impl Environment {
             [one] => Some(format!("{one} held")),
             _ => Some(format!("{} held", held.len())),
         };
-        let stopped = (!self.progresses()).then(|| "Clock stopped".to_owned());
+        let stopped = (!(advances && self.progresses())).then(|| "Clock stopped".to_owned());
         match (stopped, held) {
             (Some(stopped), Some(held)) => Some(format!("{stopped} · {held}")),
             (stopped, held) => stopped.or(held),

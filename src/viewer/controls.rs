@@ -188,6 +188,10 @@ pub(super) trait Stage {
     fn elevation(&self, id: &str) -> f32;
     /// The scene's delivery or walk, when one is loaded.
     fn trial(&self) -> Option<&Trial>;
+    /// Whether playing would move the scene's clock on.
+    fn advances(&self) -> bool {
+        self.trial().is_some_and(|t| t.clock().1)
+    }
     fn tunnel(&self, _id: &str) -> bool {
         false
     }
@@ -560,6 +564,7 @@ fn set(key: Key, value: Option<u16>) -> Control {
 /// dial the environment describes, whatever it is.
 pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui, u16) + use<> {
     let state = stage.environment();
+    let advances = stage.advances();
     let mut change = None;
     let mut unread = None;
     let mut clock = None;
@@ -634,12 +639,18 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                     }
                 });
                 let Some(word) = dial.hold else { return };
-                let button = egui::Button::selectable(dial.held, word);
-                let button = ui.add_sized([switch, 24.], button);
+                // The day can't run by itself, so its switch promises nothing
+                // where no delivery or walk moves it.
+                let stands = dial.key == Key::DayLength && !advances;
+                let held = dial.held || stands;
+                let button = egui::Button::selectable(held, word).min_size([switch, 24.].into());
+                let button = ui.add_enabled(!stands, button).on_disabled_hover_text(
+                    "Time passes with a delivery or a walk; none is under way",
+                );
                 let label = format!("{word} {}", dial.name);
                 button.widget_info(|| {
                     let role = egui::Role::Button;
-                    egui::WidgetInfo::selected(role, ui.is_enabled(), dial.held, &label)
+                    egui::WidgetInfo::selected(role, button.enabled(), held, &label)
                 });
                 if button.clicked() {
                     change = Some((dial.key, dial.switched()));

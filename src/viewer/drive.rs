@@ -1808,6 +1808,8 @@ fn daylight_changes_the_paused_image_once() {
         }
         assert_eq!(reopened.viewer.mode.shown().environment(), last, "{text}");
     }
+    // Nothing moves this map's clock, so its switch can't be pressed.
+    assert!(reopened.control("Stop Day length", |_| true).is_err());
 }
 
 #[test]

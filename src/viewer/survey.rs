@@ -969,6 +969,9 @@ impl Survey {
             self.land().footprint(&p, rect, camera, brush);
         }
         let card = self.selection(ui, rect);
+        if self.hud.selection.replace(card) != Some(card) && self.hud.drawer.is_some() {
+            ui.ctx().request_discard("drawer moves clear of the card");
+        }
         let (subject, hint) = self.road_overlay(&p, rect, card);
         if card.is_positive() {
             // Keep what the player is working on in sight. Redo this pass
