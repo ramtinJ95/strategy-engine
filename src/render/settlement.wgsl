@@ -887,20 +887,22 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     return 1. - max(dark, over_lamp);
 }
 
-const STOPPED = 0u;
-const INSIDE = 1u;
-const OUTSIDE = 2u;
+struct Way {
+    // Whether the light gets there at all, and without leaving the room.
+    open: bool,
+    within: bool,
+}
 
 // How the light of a lamp inside a building gets to `p`: not at all where a
 // wall that stands is in the way, at any angle; straight, in the same room;
 // or out over the walls or where one is gone, past whatever else there is.
-fn way_out(p: vec3f, lamp: Lamp) -> u32 {
+fn way_out(p: vec3f, lamp: Lamp) -> Way {
     let way = p - lamp.at;
-    var found = INSIDE;
+    var within = true;
     for (var i = lamp.first; i < lamp.first + lamp.walls; i++) {
         let wall = lamps.walls[i];
         if p.y > wall.top {
-            found = OUTSIDE;
+            within = false;
         }
         let a = wall.ends.xy - lamp.at.xz;
         let e = wall.ends.zw - wall.ends.xy;
@@ -913,12 +915,12 @@ fn way_out(p: vec3f, lamp: Lamp) -> u32 {
         let along = (a.x * way.z - a.y * way.x) / turn;
         if ray > 0. && ray < 1. && along > -0.001 && along < 1.001 {
             if wall.up != 0u && lamp.at.y + way.y * ray < wall.top {
-                return STOPPED;
+                return Way(false, false);
             }
-            found = OUTSIDE;
+            within = false;
         }
     }
-    return found;
+    return Way(true, within);
 }
 
 // The share of the rain that lands on a face at `p`: none where anything
@@ -1024,17 +1026,17 @@ fn wetting(p: vec3f, n: vec3f, normal: vec3f, material: u32, footprint: f32) -> 
     let sheds = material == FOLIAGE || material == PLAIN;
     w.dark = 1. - damp * select(select(0.3, 0.14, sheds), 0.46, bare);
     w.gloss = damp * select(select(0.05, 0.02, sheds || material == GRASS), 0.09, bare);
-    w.power = 10.;
+    w.power = 14.;
     if n.y > 0.99 && (material == DIRT || material == STONE || material == GRASS) {
         // Puddles stand where flat ground is no higher than what is round
         // it. The ruts and hoofprints finer than the terrain's own relief
         // are grain, and the last of the water lies in the deepest.
         let dips = 0.65 * noise(world * 0.55) + 0.35 * noise(world * 1.7);
-        let low = dips + clamp(hollow(p) * 6., -0.4, 0.15) - select(0., 0.13, material == GRASS);
+        let low = dips + clamp(hollow(p) * 6., -0.4, 0.15) - select(0., 0.2, material == GRASS);
         let level = mix(0.95, 0.6, smoothstep(0.35, 1., scene.rain.y));
-        let puddle = open * smoothstep(level, level + 0.05, low);
-        w.dark *= 1. - 0.45 * puddle;
-        w.gloss = mix(w.gloss, 0.32, puddle);
+        let puddle = open * smoothstep(level, level + 0.1, low);
+        w.dark *= 1. - 0.6 * puddle;
+        w.gloss = mix(w.gloss, 0.14, puddle);
         w.power = mix(w.power, 90., puddle);
         w.normal = normalize(mix(normal, vec3f(0., 1., 0.), puddle));
         w.rings = puddle * rain_rings(world, footprint);
@@ -1045,7 +1047,7 @@ fn wetting(p: vec3f, n: vec3f, normal: vec3f, material: u32, footprint: f32) -> 
 // The share of a light from `way` that a wet surface mirrors to the eye.
 fn glint(w: Wetting, way: vec3f, eye: vec3f) -> f32 {
     let half_way = normalize(way + eye);
-    return w.gloss * w.power * 0.12 * pow(max(dot(w.normal, half_way), 0.), w.power);
+    return w.gloss * w.power * 0.28 * pow(max(dot(w.normal, half_way), 0.), w.power);
 }
 
 struct Lamplight {
@@ -1095,10 +1097,10 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool, wet: Wetting) -> La
         var within = false;
         if lamp.walls > 0u {
             let found = way_out(p, lamp);
-            if found == STOPPED {
+            if !found.open {
                 continue;
             }
-            within = found == INSIDE;
+            within = found.within;
         }
         // A window shines out of its wall, and neither lights nor shows in
         // the mist behind it.

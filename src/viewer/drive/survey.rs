@@ -395,7 +395,7 @@ fn live_rain_wets_the_open_ground_and_a_floor_only_once_its_roof_is_broken() {
         r#"{"op":"control","control":"go_to","place":"House 5"}"#,
         r#"{"op":"settle"}"#,
         r#"{"op":"scroll","at":[580,370],"delta":200}"#,
-        r#"{"op":"key","key":"L"}"#,
+        r#"{"op":"control","control":"cutaway","id":"plot8"}"#,
     ] {
         act(line);
     }
