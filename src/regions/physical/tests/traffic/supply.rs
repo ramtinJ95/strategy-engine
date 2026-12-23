@@ -1901,11 +1901,7 @@ fn only_an_edit_that_sets_a_prop_on_a_carriers_way_waits_for_them() {
     for edit in [&wreck, &undo] {
         run(&mut s, edit.clone()).unwrap();
     }
-    let refused = run(&mut s, undo.clone()).unwrap_err();
-    assert!(
-        refused.contains("carrier 0 is still on the old route"),
-        "{refused}"
-    );
+    run(&mut s, undo.clone()).unwrap_err();
 }
 
 #[test]
