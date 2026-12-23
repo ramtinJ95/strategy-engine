@@ -1,6 +1,6 @@
 //! What comes down when a part breaks. The loss follows the kit's support
 //! links; what fell lies on the ground as chunks of the lost pieces. Both
-//! follow from the plan alone, so nothing about them is ever saved.
+//! follow from the plan and its land, so nothing about them is ever saved.
 use super::{BODY_CLEARANCE, FLOOR, Model, Paint, Placement, Rotor, Section, Shape, Span, ground};
 use crate::{
     Part, Site,
@@ -224,7 +224,11 @@ impl<'a> Lot<'a> {
 
     /// An upright building: what falls inside lies on its floor, and the
     /// way in through its door stays open.
-    fn building(site: &Site, kit: &'a crate::kit::BuildingKit) -> Self {
+    fn building(
+        site: &Site,
+        kit: &'a crate::kit::BuildingKit,
+        land: impl Fn(DVec2) -> f32 + 'a,
+    ) -> Self {
         let body = site.body();
         let (front, _) = site.jamb();
         let middle = (body.center - site.center).as_vec2();
@@ -236,7 +240,7 @@ impl<'a> Lot<'a> {
             half: site.size.as_vec2() * 0.5,
             ground: Box::new(move |p| {
                 let within = (p - middle).abs().cmple(inside).all();
-                if within { FLOOR } else { 0. }
+                if within { FLOOR } else { land(p.as_dvec2()) }
             }),
             axis,
             at: middle[axis],
@@ -270,10 +274,16 @@ impl<'a> Lot<'a> {
 
 impl Model {
     /// Drop what a building no longer holds up, on its floor and beside it.
-    pub(super) fn ruin(&mut self, site: &Site, kit: &crate::kit::BuildingKit) {
+    /// `land` is how high the ground lies about its middle, from its floor.
+    pub(super) fn ruin(
+        &mut self,
+        site: &Site,
+        kit: &crate::kit::BuildingKit,
+        land: impl Fn(DVec2) -> f32,
+    ) {
         let origin = ground(site.center, 0.);
         self.translate(-origin);
-        self.wreck(site, &Lot::building(site, kit));
+        self.wreck(site, &Lot::building(site, kit, land));
         self.translate(origin);
     }
 
@@ -766,14 +776,19 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
             hit.validate_damage().unwrap();
             let fell = |part: &str| dropped.iter().any(|p| p == part);
             if part == "wall_back" {
-                assert!(fell("roof_back") && !fell("roof_front"), "{name} {dropped:?}");
+                assert!(
+                    fell("roof_back") && !fell("roof_front"),
+                    "{name} {dropped:?}"
+                );
                 let [front, back] = dry(&hit);
                 assert!(front == 7 && back <= 2, "{name} {front} {back}");
             }
             let (door, outside) = hit.entrance().unwrap();
             let bars = |site: &Site| {
                 let blocks = Model::build("", site, 0., 0.).ground_blocks(|_| 0.);
-                let near = blocks.iter().filter(|b| b.expanded(0.5).cuts(outside, door));
+                let near = blocks
+                    .iter()
+                    .filter(|b| b.expanded(0.5).cuts(outside, door));
                 near.count()
             };
             assert!(bars(&hit) <= bars(&site), "{name}: {part} bars the door");

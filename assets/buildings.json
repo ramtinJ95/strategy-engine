@@ -31,7 +31,7 @@
     "wing_right": { "name": "right wing", "falls": "daub" },
     "wing_roof_right": { "name": "right wing roof", "on": ["wing_right"], "falls": "tiles" },
     "wheel_right": { "name": "waterwheel", "on": ["wall_right"], "falls": "beams" },
-    "ridge": { "name": "ridge", "on": ["roof_front", "roof_back", "roof_left", "roof_right"], "needs": 4, "falls": "beams" },
+    "ridge": { "name": "ridge", "on": ["roof_front", "roof_back"], "needs": 2, "falls": "beams" },
     "hearth": { "name": "hearth", "falls": "bricks" },
     "chimney": { "name": "chimney", "on": ["hearth"], "falls": "bricks" },
     "post_a": { "name": "left canopy post", "falls": "beams" },
@@ -43,7 +43,7 @@
   "rubble": {
     "daub": { "chunk": [0.5, 0.16, 0.34], "bulk": 0.8, "most": 60, "height": 0.9, "way": 1.4, "spread": 0.9, "ragged": 0.9 },
     "tiles": { "chunk": [0.5, 0.07, 0.32], "bulk": 1, "most": 70, "height": 0.7, "way": 1.4, "spread": 0.8 },
-    "beams": { "chunk": [1.4, 0.16, 0.18], "bulk": 0.7, "most": 24, "height": 0.5, "way": 1.4, "spread": 0.8 },
+    "beams": { "chunk": [1.4, 0.16, 0.18], "bulk": 0.7, "most": 60, "height": 0.5, "way": 1.4, "spread": 0.8 },
     "boards": { "chunk": [1.0, 0.07, 0.22], "bulk": 0.8, "most": 8, "height": 0.2, "way": 1.4, "spread": 0.6 },
     "bricks": { "chunk": [0.36, 0.16, 0.22], "bulk": 0.8, "most": 60, "height": 0.8, "way": 1.4, "spread": 0.7 }
   },

@@ -88,8 +88,7 @@ impl Undo {
         }
         let (id, damage) = (edit.id.clone(), edit.damage);
         let target = edit.navigation.clone();
-        let site =
-            !damage && (current.paths.contains_key(&id) || target.paths.contains_key(&id));
+        let site = !damage && (current.paths.contains_key(&id) || target.paths.contains_key(&id));
         if let Some(p) = &prepared {
             let Trial::Traffic(t) = &p.trial else {
                 return Err("Finish the walk first".into());

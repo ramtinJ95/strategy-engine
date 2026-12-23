@@ -720,7 +720,12 @@ impl PlacedSite {
         let seat = grid.and_then(|g| g.seat(&plan, elevation));
         let model = Arc::new(match (&plan.barrier, seat) {
             (Some(barrier), Some(seat)) => geometry::Model::barrier(&plan, barrier, &seat),
-            _ => geometry::Model::build(id, &plan, elevation, rise),
+            _ => {
+                let holds = |g: &&terrain::Lattice| g.holds(plan.parcel(2.).bounds());
+                let land = grid.filter(holds);
+                let height = |p| land.map_or(elevation, |g| g.height(p) as f32);
+                geometry::Model::on_land(id, &plan, elevation, rise, &height)
+            }
         });
         let mut site = Self {
             plan,

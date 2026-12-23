@@ -293,9 +293,23 @@ impl Model {
     }
 
     pub fn build(id: &str, site: &Site, elevation: f32, crown_rise: f32) -> Self {
+        Self::on_land(id, site, elevation, crown_rise, &|_| elevation)
+    }
+
+    /// A site whose rubble lies on the `land` around it, given as the height
+    /// of any place there.
+    pub(crate) fn on_land(
+        id: &str,
+        site: &Site,
+        elevation: f32,
+        crown_rise: f32,
+        land: &dyn Fn(DVec2) -> f32,
+    ) -> Self {
         // Every kit is assembled upright; the finished building turns.
         if site.turn != 0. {
-            let mut model = Self::build(id, &site.upright(), elevation, crown_rise);
+            let turned = |p| land(site.frame().world(p));
+            let upright = site.upright();
+            let mut model = Self::on_land(id, &upright, elevation, crown_rise, &turned);
             model.turn(site.frame());
             return model;
         }
@@ -305,7 +319,7 @@ impl Model {
             let kit = crate::kit::kit().expect("building kit validated at placement");
             model.house(site, plaster, tile, kit);
             if !site.broken.is_empty() {
-                model.ruin(site, kit);
+                model.ruin(site, kit, |p| land(site.center + p) - elevation);
             }
         } else if let Some(barrier) = &site.barrier {
             return Self::barrier(site, barrier, &Seat::level(elevation));
