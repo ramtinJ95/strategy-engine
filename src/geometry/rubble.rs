@@ -684,7 +684,8 @@ impl Site {
 
     /// Whether a part its kit names is up, for whatever rests on it.
     pub(crate) fn holds(&self, part: &str) -> bool {
-        self.held().is_some_and(|held| held.stands(part, &self.broken))
+        self.held()
+            .is_some_and(|held| held.stands(part, &self.broken))
     }
 
     /// The parts of this site that stand, by the names its kit gives them.

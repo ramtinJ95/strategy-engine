@@ -11,7 +11,7 @@ use crate::{
     barrier::seat::Seat, motion::Reads, regions::WallEdit, terrain::stands_clear, wall::line_of,
 };
 use glam::DVec2;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The longest arm plus a tower and a parcel: every piece of a line lies
 /// this close to its tower.
@@ -279,7 +279,8 @@ impl Map<'_> {
         let mut dropped = site.break_part(part)?;
         if site.door.is_some() {
             let yard = self.yard(owner(self.sim.side, site.center))?;
-            dropped.extend(crate::dressing::dropped(id, [&whole, &site], yard.iter()));
+            let yard = yard.iter().map(|(id, prop)| (id, prop));
+            dropped.extend(crate::dressing::dropped(id, [&whole, &site], yard));
         }
         let baked = self.store.baked_owner(id).map_err(|e| e.to_string())?;
         let mut passages = self.nav.passages.clone();
@@ -329,7 +330,9 @@ impl Map<'_> {
         let (clear, damage) = (self.nav.clearance(), &self.nav.props);
         let page = self.page(key)?;
         let sites = page.sites.iter().map(|(id, site)| (id, site));
-        Ok(crate::dressing::region_props(sites, &page.grid, &clear, damage))
+        Ok(crate::dressing::region_props(
+            sites, &page.grid, &clear, damage,
+        ))
     }
 
     /// A prop where the layout puts it, if it does.

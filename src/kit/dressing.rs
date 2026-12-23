@@ -30,7 +30,6 @@ struct Item {
 #[derive(Debug)]
 pub(crate) struct Prop {
     /// What a player calls it.
-    #[cfg_attr(not(feature = "viewer"), expect(dead_code))]
     pub name: String,
     pub part: PartId,
     /// Width along the wall, height, depth away from it; metres.
@@ -108,7 +107,9 @@ impl DressingKit {
             let part = (parts().find(&item.part))
                 .ok_or_else(|| format!("{name} uses an unknown part {}", item.part))?;
             if !item.size.iter().all(|s| *s > 0.) || !(0. ..=4.).contains(&item.hangs) {
-                return Err(format!("{name} needs a positive size and a height to hang at"));
+                return Err(format!(
+                    "{name} needs a positive size and a height to hang at"
+                ));
             }
             let held = item.parts.hung();
             let hung = held.names().any(|n| n == WALL);

@@ -80,7 +80,7 @@ pub(crate) fn host(id: &str) -> Option<&str> {
 pub(crate) fn dropped<'p>(
     host: &str,
     [was, now]: [&Site; 2],
-    yard: impl Iterator<Item = &'p Placed>,
+    yard: impl Iterator<Item = (&'p String, &'p PlacedSite)>,
 ) -> Vec<String> {
     let hung = yard.filter(|(id, prop)| {
         let ours = self::host(id) == Some(host) && prop.dressing().is_some_and(|p| p.hangs > 0.);
@@ -96,12 +96,21 @@ pub(crate) fn dropped<'p>(
         down.broken.push(WALL.into());
         let left = down.standing_parts();
         let parts = prop.standing_parts().into_iter();
-        parts.filter(move |p| !left.contains(p)).map(move |part| format!("{name}/{part}"))
+        parts
+            .filter(move |p| !left.contains(p))
+            .map(move |part| format!("{name}/{part}"))
     })
     .collect()
 }
 
-fn placed(id: String, prop: KitProp, at: DVec2, turn: f64, floor: f32, broken: Vec<String>) -> Placed {
+fn placed(
+    id: String,
+    prop: KitProp,
+    at: DVec2,
+    turn: f64,
+    floor: f32,
+    broken: Vec<String>,
+) -> Placed {
     let [w, _, d] = prop.kit().size.map(f64::from);
     let mut plan = Site::new(at.to_array(), [w, d], None);
     plan.prop = Some(crate::Prop::Kit(prop));
@@ -332,7 +341,10 @@ pub(crate) fn yard(
                 (id, &DRESSING.props[name], KitProp::find(name))
             })
             .collect();
-        let width = items.iter().map(|(_, i, _)| f64::from(i.size[0])).sum::<f64>()
+        let width = items
+            .iter()
+            .map(|(_, i, _)| f64::from(i.size[0]))
+            .sum::<f64>()
             + SPACING * (items.len() - 1) as f64;
         for side in sides.by_ref() {
             let (normal, length) = match side {
@@ -369,8 +381,12 @@ pub(crate) fn yard(
                     if !inside
                         || !fixed
                         || rect.overlaps(own)
-                        || parts.iter().any(|(p, at)| meets(*at, up) && p.overlaps(rect))
-                        || taken.iter().any(|(t, at)| meets(*at, up) && t.overlaps(rect))
+                        || parts
+                            .iter()
+                            .any(|(p, at)| meets(*at, up) && p.overlaps(rect))
+                        || taken
+                            .iter()
+                            .any(|(t, at)| meets(*at, up) && t.overlaps(rect))
                         || !clear.clears(id, Rect { frame, local: rect })
                     {
                         return None;

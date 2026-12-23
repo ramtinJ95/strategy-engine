@@ -329,6 +329,11 @@ struct View<'a> {
     /// Its clock, light and air, and which of them are held.
     environment: crate::environment::Report,
     playing: bool,
+    /// Ticks played for each tick of display time.
+    speed: u32,
+    /// The picked carrier of the live valley's delivery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carrier: Option<super::survey::Picked<'a>>,
     profiler: bool,
     editor_error: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -792,7 +797,7 @@ impl Driver {
                 if let Some(id) = id {
                     if let Some(site) = s.live.cache.loaded_site(&id) {
                         world += site.center;
-                        lift = 2.;
+                        lift = site.dressing().map_or(2., |prop| prop.span()[1] - 0.3);
                     } else if let Some(v) = s.live.roads.vacancy.as_ref().filter(|v| v.id == id) {
                         world += glam::DVec2::from(v.center);
                     } else {
@@ -979,6 +984,14 @@ impl Driver {
                 minute: v.mode.shown().environment().minute(),
                 environment: v.mode.shown().environment().report(),
                 playing,
+                speed: match &v.mode {
+                    Mode::Edit(w) => w.playback.rate(),
+                    Mode::Survey(s) => s.playback.rate(),
+                },
+                carrier: match &v.mode {
+                    Mode::Survey(s) => s.picked(),
+                    Mode::Edit(_) => None,
+                },
                 profiler: v.profiler.enabled(),
                 editor_error,
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
@@ -1430,6 +1443,8 @@ fn view_without_a_slot_omits_saved() {
         minute: crate::Environment::NOON,
         environment: crate::Environment::default().report(),
         playing: false,
+        speed: 1,
+        carrier: None,
         profiler: false,
         editor_error: None,
         saved: None,

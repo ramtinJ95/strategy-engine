@@ -1046,7 +1046,8 @@ impl Renderer {
         if props.is_empty() {
             return Ok(None);
         }
-        self.page(Mesh::default().with_dressing(props.values())).map(Some)
+        self.page(Mesh::default().with_dressing(props.values()))
+            .map(Some)
     }
 
     pub(crate) fn region_pages(

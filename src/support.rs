@@ -74,7 +74,10 @@ impl Parts {
     /// Take in the wall of another piece as one more thing to rest on, if a
     /// part does. It breaks when that wall does, and is never drawn.
     pub(crate) fn hung(mut self) -> Self {
-        let from = self.0.values().find(|part| part.on.iter().any(|on| on == WALL));
+        let from = self
+            .0
+            .values()
+            .find(|part| part.on.iter().any(|on| on == WALL));
         if let Some(part) = from {
             let wall = Part {
                 on: Vec::new(),

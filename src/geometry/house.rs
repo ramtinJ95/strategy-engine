@@ -4,6 +4,7 @@ use crate::{
     Bay, Finish, Landmark, Roof, Side,
     kit::{BuildingKit, PLATE},
 };
+use glam::DVec2;
 
 pub(crate) const FLOOR: f32 = 0.18;
 const THICKNESS: f32 = 0.16;

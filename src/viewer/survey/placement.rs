@@ -7,7 +7,10 @@ use super::{
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, MOVE, ROTATE, TURN, UNDO, VACATE};
 use crate::{
     Archetype, Side,
-    regions::{RefitSite, SiteEdit, view::SiteTool},
+    regions::{
+        RefitSite, SiteEdit,
+        view::{Drawn, SiteTool},
+    },
 };
 
 fn refit(
@@ -278,6 +281,7 @@ impl Survey {
         if !tool
             && self.selected.is_none()
             && self.live.roads.selected.is_none()
+            && self.carrier().is_none()
             && self.cutaway.is_none()
         {
             return egui::Rect::NOTHING;
@@ -316,6 +320,8 @@ impl Survey {
                                     self.building_controls(ui, &id);
                                 } else if let Some(id) = self.live.roads.selected.clone() {
                                     self.road_card(ui, &id);
+                                } else if let Some(id) = self.carrier() {
+                                    self.carrier_card(ui, id);
                                 }
                                 if let Some(command) = controls::lower_other_roof(ui, self) {
                                     self.control(command);
@@ -376,6 +382,9 @@ impl Survey {
         if self.is_barrier(id) {
             return self.barrier_controls(ui, id);
         }
+        if self.is_prop(id) {
+            return self.prop_controls(ui, id);
+        }
         self.card_title(ui, self.site_name(id));
         let Some(site) = self.live.cache.loaded_site(id) else {
             ui.label("Outside the loaded area");
@@ -397,7 +406,7 @@ impl Survey {
         let role = self.live.role(id);
         let mut action = None;
         let mut control = None;
-        let mut falling = None;
+        let mut falling = Vec::new();
         let mut moving = false;
         let mut cancel = false;
         let mut rotate = None;
@@ -484,7 +493,8 @@ impl Survey {
                             },
                         });
                     }
-                    (control, falling) = super::barriers::break_menu(ui, id, site);
+                    (control, falling) =
+                        super::barriers::break_menu(ui, &self.live.cache, id, site);
                 });
                 if let Some(reason) = reason {
                     ui.colored_label(
@@ -603,6 +613,7 @@ impl Survey {
             )
         });
         self.hovered = None;
+        self.hovered_carrier = None;
         self.live.roads.hovered = None;
         if self.hud.hidden {
             // An edit nobody can see must not start or land.
@@ -620,7 +631,10 @@ impl Survey {
             {
                 self.live.roads.draft = None;
                 self.cancel_site();
-            } else if self.selected.is_some() || self.live.roads.selected.is_some() {
+            } else if self.selected.is_some()
+                || self.live.roads.selected.is_some()
+                || self.carrier().is_some()
+            {
                 self.control(super::controls::Control::Select { id: None });
             }
             response.ctx.request_repaint();
@@ -758,11 +772,35 @@ impl Survey {
                 return;
             }
             let at = pixel(pos);
-            let id = self
-                .live
-                .cache
-                .pick_site(camera, at.as_dvec2(), self.cutaway.as_deref())
-                .or_else(|| self.gate_at(camera, at.as_dvec2()));
+            // What stands under the pointer, then the way through a gate,
+            // then someone close by, then the road. Only buildings drag.
+            let (cache, spot) = (&self.live.cache, at.as_dvec2());
+            let cutaway = self.cutaway.as_deref();
+            let under = if dragging {
+                cache.pick_site(camera, spot, cutaway).map(Drawn::Site)
+            } else {
+                cache.pick(camera, spot, cutaway)
+            };
+            let under = under
+                .or_else(|| self.gate_at(camera, spot).map(Drawn::Site))
+                .or_else(|| {
+                    let near = || cache.carrier_near(camera, spot, cutaway);
+                    (!dragging).then(near)?.map(Drawn::Carrier)
+                });
+            let id = match under {
+                Some(Drawn::Carrier(id)) => {
+                    if clicked {
+                        self.control(Control::SelectCarrier { id });
+                        response.ctx.request_repaint();
+                    } else {
+                        self.hovered_carrier = Some(id);
+                    }
+                    response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    return;
+                }
+                Some(Drawn::Site(id)) => Some(id),
+                None => None,
+            };
             if id.is_none()
                 && !dragging
                 && let Some(road) = self.pick_road(camera, at.as_dvec2())
@@ -779,9 +817,9 @@ impl Survey {
                 self.hovered = id.filter(|id| {
                     self.entrances.contains(id) || self.is_barrier(id) || self.exhibit(id).is_some()
                 });
-                if (self.hovered.as_ref())
-                    .is_some_and(|id| self.is_barrier(id) || self.exhibit(id).is_some())
-                {
+                if (self.hovered.as_ref()).is_some_and(|id| {
+                    self.is_barrier(id) || self.is_prop(id) || self.exhibit(id).is_some()
+                }) {
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 } else if (self.hovered.as_ref())
                     .is_some_and(|id| self.can_move(id) && self.whole(id))
@@ -802,6 +840,10 @@ impl Survey {
             };
             let offset = site.center - glam::dvec2(grab.x, grab.z);
             self.begin_move(id, offset);
+        }
+        // A start that was refused leaves nothing in hand to aim.
+        if self.live.roads.tool.is_none() {
+            return;
         }
         let pos = response
             .hover_pos()
@@ -866,21 +908,22 @@ impl Survey {
             }) => turn = self.live.cache.restood(id, center.into()),
             _ => {}
         }
-        let mut edit = match roads.tool.as_ref().expect("active placement") {
-            SiteTool::Place { id, role, .. } => SiteEdit::PlaceSite {
+        let mut edit = match roads.tool.as_ref() {
+            Some(SiteTool::Place { id, role, .. }) => SiteEdit::PlaceSite {
                 id: id.clone(),
                 role: *role,
                 center,
                 door,
                 turn,
             },
-            SiteTool::Move { id, .. } => SiteEdit::MoveSite {
+            Some(SiteTool::Move { id, .. }) => SiteEdit::MoveSite {
                 id: id.clone(),
                 center,
                 door,
                 turn,
             },
-            SiteTool::Wall { .. } | SiteTool::Gate { .. } => unreachable!("not a building"),
+            // No building in hand.
+            Some(SiteTool::Wall { .. } | SiteTool::Gate { .. }) | None => return Ok(()),
         };
         self.live
             .execute(Action::PreviewSite { edit: edit.clone() })?;

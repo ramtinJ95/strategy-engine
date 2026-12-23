@@ -120,6 +120,14 @@ pub enum Control {
         id: String,
         action: crate::ClosureAction,
     },
+    /// Play the delivery at 1, 2 or 4 times its pace, or pause it with 0.
+    /// The tick stays the same, so every speed ends the same way.
+    Speed { rate: u32 },
+    /// Select a carrier of the delivery by the number its agents list has.
+    SelectCarrier { id: usize },
+    /// Select a carrier and keep the view on them until it is moved, or
+    /// stop following with null.
+    Follow { carrier: Option<usize> },
 }
 
 /// A wall edit as the scene's own typed command receives it.
@@ -235,6 +243,15 @@ pub(super) trait Stage {
     fn load(&mut self, _slot: &str) -> Result<(), String> {
         Err("saves require the live valley".into())
     }
+    fn set_speed(&mut self, _rate: u32) -> Result<(), String> {
+        Err("play speed requires the live valley".into())
+    }
+    fn select_carrier(&mut self, _id: usize) -> Result<(), String> {
+        Err("carrier selection requires the live valley".into())
+    }
+    fn follow(&mut self, _carrier: Option<usize>) -> Result<(), String> {
+        Err("following a carrier requires the live valley".into())
+    }
     fn apply_script(&mut self, _script: crate::Script) -> Result<(), String> {
         Err("scripts during play require the live valley".into())
     }
@@ -266,6 +283,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
                 | Control::Interface { .. }
                 | Control::Home {}
                 | Control::GoTo { .. }
+                | Control::Follow { carrier: None }
         )
     {
         return Err("finish the current edit first".into());
@@ -337,6 +355,9 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         // The viewer takes it while there is a wait, before any stage.
         Control::CancelWait {} => return Err("nothing is loading or opening".into()),
         Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,
+        Control::Speed { rate } => stage.set_speed(rate)?,
+        Control::SelectCarrier { id } => stage.select_carrier(id)?,
+        Control::Follow { carrier } => stage.follow(carrier)?,
     }
     Ok(None)
 }
@@ -530,6 +551,7 @@ pub(super) fn kind(site: &Site) -> &'static str {
         (None, Some(Prop::Oak), _) => "Oak",
         (None, Some(Prop::Fir), _) => "Fir",
         (None, Some(Prop::Boulder), _) => "Boulder",
+        (None, Some(Prop::Kit(prop)), _) => &prop.kit().name,
         (None, None, Some(_)) => "Building",
         (None, None, None) => "Plot",
     }

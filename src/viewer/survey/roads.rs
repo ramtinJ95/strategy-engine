@@ -659,8 +659,13 @@ impl Survey {
                         self.cutaway.as_ref() == Some(id),
                         true,
                     );
-                    if let Some((_, parts)) = self.falling.as_ref().filter(|(of, _)| of == id) {
-                        super::preview::falling(p, rect, camera, model, parts);
+                    for falls in self.falling.chunk_by(|a, b| a.0 == b.0) {
+                        let of = &falls[0].0;
+                        if let Some(model) = self.live.cache.visible_model(of) {
+                            let parts = falls.iter().map(|(_, part)| part.as_str());
+                            let parts: Vec<_> = parts.collect();
+                            super::preview::falling(p, rect, camera, model, &parts);
+                        }
                     }
                 }
                 if let Some(id) = &self.hovered
@@ -683,7 +688,7 @@ impl Survey {
                         "Click for details"
                     } else if let Some(state) = state {
                         &format!("{state} · Click for options")
-                    } else if self.is_barrier(id) {
+                    } else if self.is_barrier(id) || self.is_prop(id) {
                         "Click for options"
                     } else if self.can_move(id) {
                         "Drag to move"
@@ -749,6 +754,13 @@ impl Survey {
                     };
                     let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
                     hint = Some((at, format!("{} · {state}", self.road_name(id))));
+                }
+                if let Some(id) = self.hovered_carrier
+                    && let Some(pos) = p.ctx().pointer_hover_pos()
+                {
+                    let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
+                    let name = super::carriers::name(id);
+                    hint = Some((at, format!("{name}\nClick for details")));
                 }
             }
             // A road as wide as it is paved, seen from this camera.
