@@ -481,7 +481,7 @@ impl Survey {
                     if let Some(t) = self.live.cache.delivery() {
                         self.playback.traffic_status(ui, t, self.live.committing());
                         if self.hud.drawer != Some(Drawer::Scenario) {
-                            let enabled = !self.busy() && !self.live.preparing();
+                            let enabled = !self.busy() && self.live.idle();
                             self.playback.supply_controls(ui, &mut self.live, enabled);
                         }
                     }
@@ -600,7 +600,7 @@ impl Survey {
                         ui.set_min_height(216.);
                         ui.heading("Scenario");
                         if self.entrances.len() >= 2 {
-                            ui.add_enabled_ui(!self.busy() && !self.live.preparing(), |ui| {
+                            ui.add_enabled_ui(!self.busy() && self.live.idle(), |ui| {
                                 self.delivery_controls(ui)
                             });
                         }

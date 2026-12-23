@@ -57,6 +57,10 @@ pub enum Milestone {
         agent: usize,
         road: String,
     },
+    /// The carrier stands where they were sent, or has no way left.
+    Standing {
+        agent: usize,
+    },
     AcrossSeam {
         agents: [usize; 2],
     },
@@ -123,6 +127,10 @@ impl Milestone {
                     together &= t.resident(i)?.returning && on(i, road)?;
                 }
                 together
+            }
+            Self::Standing { agent: i } => {
+                let walk = &t.agents.get(*i).ok_or("unknown carrier")?.walk;
+                (walk.as_ref()).is_some_and(|w| w.phase == crate::traffic::walk::Phase::Stands)
             }
             Self::Shortage => t.status == TrafficStatus::Shortage,
             Self::Complete => t.status == TrafficStatus::Complete,

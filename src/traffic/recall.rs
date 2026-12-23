@@ -438,10 +438,8 @@ impl Traffic {
             } else {
                 self.past_the_last(id).and_then(|from| {
                     if behind {
-                        let taken: Vec<_> = self.claimed(id).collect();
-                        let free = |side: DVec2| {
-                            (taken.iter()).all(|p| (*p - side).abs().max_element() >= SIDESTEP)
-                        };
+                        let others = self.claims(id);
+                        let free = |side| others.leave(side, SIDESTEP);
                         self.spot(id, from, |road, side| {
                             ways.roadside(road, side).filter(|_| free(side))
                         })

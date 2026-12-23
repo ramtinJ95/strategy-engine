@@ -2010,6 +2010,8 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
         Place::Site("plot3".into()),
         Place::Site("plot2".into()),
         Place::Ground([136., -20.]),
+        // Off every road.
+        Place::Ground([110., -30.]),
     ];
     let mut sent = Vec::new();
     loop {
@@ -2107,7 +2109,8 @@ fn everyone_sent_at_once_gets_there_about_as_fast_as_alone() {
     let all: Vec<_> = (0..count).collect();
     let street = |_| Place::Ground([136., -5.]);
     let across = |id: usize| Place::Site(["plot2", "plot3", "plot1"][id / 2].into());
-    for to in [&street as &dyn Fn(usize) -> Place, &across] {
+    let meadow = |_| Place::Ground([110., -30.]);
+    for to in [&street as &dyn Fn(usize) -> Place, &across, &meadow] {
         let together = go(&all, to);
         for &id in &all {
             let (alone, waited) = go(&[id], to)[id];
@@ -2462,4 +2465,101 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
         })
         .collect();
     assert!(bad.is_empty(), "{} of {} {bad:#?}", bad.len(), turned.len());
+}
+
+/// How far someone would walk to this point of the ground, or that they
+/// would not go.
+fn on_foot(s: &mut Stream, resident: usize, at: [f64; 2]) -> Option<f64> {
+    let to = crate::traffic::walk::Place::Ground(at);
+    match s.execute(Action::PreviewSend { resident, to }).unwrap() {
+        Reply::SendPreview(way) if way.refusal.is_none() => {
+            Some(way.points.windows(2).map(|p| p[0].distance(p[1])).sum())
+        }
+        Reply::SendPreview(way) => {
+            assert!(way.points.is_empty());
+            None
+        }
+        _ => panic!("another reply"),
+    }
+}
+
+#[test]
+fn someone_crosses_open_ground_and_a_breach_in_the_palisade_shortens_their_way() {
+    use crate::traffic::walk::Place;
+    use glam::{DVec2, Vec3Swizzles};
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    bread_without(&mut s, [5]);
+    let send = |s: &mut Stream, at: [f64; 2]| {
+        let to = Place::Ground(at);
+        s.execute(Action::Send { resident: 5, to }).map(drop)
+    };
+    let (within, beyond) = ([125., 30.], [110., 30.]);
+    send(&mut s, within).unwrap();
+    step_until(&mut s, |t| stands(t, 5));
+    // What cannot be reached is refused, and changes nothing.
+    let before = told(&mut s);
+    for (what, at) in [("the river", [127., -62.]), ("a house", [127., 20.])] {
+        assert!(on_foot(&mut s, 5, at).is_none(), "{what}");
+        assert!(send(&mut s, at).is_err(), "{what}");
+    }
+    let round = on_foot(&mut s, 5, beyond).unwrap();
+    assert_eq!(told(&mut s), before);
+    assert!(round > 100., "round the end of the palisade: {round}");
+    s.execute(action(
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    ))
+    .unwrap();
+    let through = on_foot(&mut s, 5, beyond).unwrap();
+    assert!(through < round - 20., "{through} of {round}");
+    s.execute(action(json!({"op":"undo_layout"}))).unwrap();
+    assert_eq!(on_foot(&mut s, 5, beyond), Some(round));
+    // They go the way that was shown, off every road.
+    send(&mut s, beyond).unwrap();
+    let start = s.cache.traffic().unwrap().tick;
+    step_until(&mut s, |t| stands(t, 5));
+    let t = s.cache.traffic().unwrap();
+    let at = t.agents[5].at().unwrap().xz();
+    assert!(at.distance(DVec2::from(beyond)) < 0.5, "{at}");
+    // 2 m/s at 60 ticks a second, and a few steps to set out.
+    assert!((t.tick - start) as f64 <= round * 30. + 600.);
+}
+
+#[test]
+fn someone_whose_way_is_cut_stops_and_goes_on_once_it_opens() {
+    use crate::traffic::walk::{Phase, Place};
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    bread_without(&mut s, 0..6);
+    step_until(&mut s, |t| t.agents.iter().all(|a| a.at().is_none()));
+    let (resident, far) = (5, [110., -90.]);
+    let to = Place::Ground([110., 30.]);
+    s.execute(Action::Send { resident, to }).unwrap();
+    step_until(&mut s, |t| stands(t, 5));
+    let to = Place::Ground(far);
+    s.execute(Action::Send { resident, to }).unwrap();
+    s.execute(Action::Step { ticks: 600 }).unwrap();
+    let bridge = |s: &mut Stream, act: &str| {
+        let line = json!({"op":"road_closure","id":"bridge","action":act});
+        s.execute(action(line)).map(drop).unwrap();
+    };
+    let walk = |s: &mut Stream| s.cache.traffic().unwrap().agents[5].walk.clone().unwrap();
+    assert_eq!(walk(&mut s).phase, Phase::Walks);
+    bridge(&mut s, "close");
+    step_until(&mut s, |t| stands(t, 5));
+    let cut = walk(&mut s);
+    assert!(cut.barred && cut.to == Some(Place::Ground(far)));
+    // The save knows whom it keeps waiting.
+    let line = |op: &str| action(json!({"op":op,"slot":"cut"}));
+    s.execute(line("save_slot")).unwrap();
+    let saved = told(&mut s);
+    s.execute(line("load_slot")).unwrap();
+    assert_eq!(told(&mut s), saved);
+    bridge(&mut s, "open");
+    assert!(!walk(&mut s).barred);
+    step_until(&mut s, |t| stands(t, 5));
+    let at = walk(&mut s).position.unwrap();
+    assert!((at.x - far[0]).hypot(at.z - far[1]) < 0.5, "{at}");
 }

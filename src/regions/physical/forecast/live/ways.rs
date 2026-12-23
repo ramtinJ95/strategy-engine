@@ -6,13 +6,16 @@ use crate::{
     kit::villagers::{Gait, VILLAGERS},
     motion::{Between, End, Route},
     network::{EPS, Routing},
-    regions::physical::forecast::open::{Lost, Spot, Turn},
+    regions::physical::{
+        forecast::open::{Lost, Spot, Turn},
+        ground::CELL,
+    },
     routes::{self, Ribbon},
     terrain::GROUND,
     traffic::{
         self,
         recall::{self, SIDESTEP},
-        walk::{Place, STATION, Way, Ways},
+        walk::{Claims, PAST, Place, STATION, Way, Ways},
     },
 };
 use glam::{DVec2, DVec3};
@@ -26,6 +29,9 @@ const MEANT: f64 = 1.;
 /// How far off a road's edge or anything else that has to stay free the
 /// middle of someone's body stands.
 const CLEAR: f64 = 0.65;
+
+/// How far apart two people stand. Each can leave past the other.
+const APART: f64 = PAST + CELL;
 
 fn alone() -> &'static Gait {
     &VILLAGERS.gaits.alone
@@ -96,7 +102,7 @@ impl Map<'_> {
     }
 
     /// Somewhere to stand on open ground by a point of it.
-    fn clearing(&mut self, at: DVec2, taken: &[DVec2]) -> Result<End, String> {
+    fn clearing(&mut self, at: DVec2, others: &Claims) -> Result<End, String> {
         let bar = self.bars(alone(), at)?;
         let reach = if bar.is_some() { MEANT } else { AROUND };
         let n = (reach / STATION) as i32;
@@ -107,21 +113,16 @@ impl Map<'_> {
         near.sort_by_key(|d| (d.length_squared(), d.y, d.x));
         near.into_iter()
             .map(|d| at + d.as_dvec2() * STATION)
-            .find(|&p| taken.iter().all(|q| apart(p, *q)) && self.stands(p))
+            .find(|&p| others.leave(p, APART) && self.stands(p))
             .map(End::At)
             .ok_or_else(|| bar.unwrap_or("There is no room to wait here").into())
     }
 }
 
-/// Whether two people who stand in these places leave each other room.
-fn apart(p: DVec2, q: DVec2) -> bool {
-    (p - q).abs().max_element() >= 2. * CLEAR
-}
-
 impl Ways for Map<'_> {
-    fn way(&mut self, from: &End, to: &End) -> Result<Way, String> {
+    fn way(&mut self, from: &End, to: &End, others: &Claims) -> Result<Way, String> {
         let [(out, start), (into, goal)] = [self.nav.sets_out(from)?, self.nav.sets_out(to)?];
-        let way = (self.seek(start, goal, alone())?).map_err(|lost| match lost {
+        let way = (self.seek(start, goal, alone(), &others.spots)?).map_err(|lost| match lost {
             Lost::NoWay => "There is no open way there",
             Lost::TooFar => "The way there is too long to find",
         })?;
@@ -146,7 +147,7 @@ impl Ways for Map<'_> {
         Way::new(leg, ends, |road, out| self.spot(road, out).map(|s| s.1))
     }
 
-    fn stop(&mut self, place: &Place, taken: &[DVec2]) -> Result<End, String> {
+    fn stop(&mut self, place: &Place, others: &Claims) -> Result<End, String> {
         let nav = self.nav;
         let (road, at) = match place {
             Place::Site(id) => {
@@ -155,7 +156,7 @@ impl Ways for Map<'_> {
             }
             Place::Ground(at) => match nav.road_at((*at).into(), CLEAR) {
                 Some(found) => found,
-                None => return self.clearing((*at).into(), taken),
+                None => return self.clearing((*at).into(), others),
             },
         };
         // The stations of that road by how far they are from the place.
@@ -184,7 +185,7 @@ impl Ways for Map<'_> {
                 };
                 let out = (b - a).normalize().perp();
                 let p = a.lerp(*b, (s - first) / length);
-                if let Some(end) = [out, -out].iter().find_map(|&o| self.beside(p, o, taken)) {
+                if let Some(end) = [out, -out].iter().find_map(|&o| self.beside(p, o, others)) {
                     return Ok(end);
                 }
             }
@@ -192,9 +193,9 @@ impl Ways for Map<'_> {
         Err("There is no room to wait here".into())
     }
 
-    fn beside(&mut self, road: DVec2, out: DVec2, taken: &[DVec2]) -> Option<End> {
+    fn beside(&mut self, road: DVec2, out: DVec2, others: &Claims) -> Option<End> {
         let (side, _) = self.spot(road, out)?;
-        (taken.iter().all(|p| apart(*p, side))).then_some(End::Beside { road, side })
+        (others.leave(side, APART)).then_some(End::Beside { road, side })
     }
 
     fn stands(&mut self, at: DVec2) -> bool {

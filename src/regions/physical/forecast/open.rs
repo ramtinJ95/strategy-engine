@@ -109,6 +109,7 @@ impl<'a> Map<'a> {
                 Survey::new(self.store, side, decks, gait.slope, yards, yard)
             }
         };
+        survey.pass(&[]);
         let answer = ask(&mut survey, &mut *self.sim);
         self.survey = Some((gait.slope, survey));
         answer
@@ -121,6 +122,7 @@ impl<'a> Map<'a> {
         start: Spot,
         goal: Spot,
         gait: &Gait,
+        others: &[DVec2],
     ) -> Result<Result<Vec<Turn>, Lost>, String> {
         let ends: Vec<DVec2> = [start.road, goal.road].into_iter().flatten().collect();
         let step = gait.open.map_or(f64::INFINITY, |_| LEAVE);
@@ -141,6 +143,7 @@ impl<'a> Map<'a> {
         let mut looked = 0;
         let mut lost = Lost::NoWay;
         let trail = self.ask(gait, |land, sim| {
+            land.pass(others);
             let open = gait.open.unwrap_or(f64::INFINITY);
             let least = open.min(1.);
             let square = |p: DVec2| cell(side, p - super::super::ground::CELL * 0.5).to_array();
@@ -259,7 +262,7 @@ impl<'a> Map<'a> {
         })?;
         let found = match trail {
             Some(trail) => {
-                let way = self.straighten(&trail, &known, &roads, [source, aim], gait)?;
+                let way = self.straighten(&trail, &known, &roads, [source, aim], gait, others)?;
                 Ok(way)
             }
             None => Err(lost),
@@ -276,6 +279,7 @@ impl<'a> Map<'a> {
         roads: &crate::network::Stations,
         [source, aim]: [DVec2; 2],
         gait: &Gait,
+        others: &[DVec2],
     ) -> Result<Vec<Turn>, String> {
         let n = roads.at.len();
         let road = |id: Id| (id as usize) < n;
@@ -315,6 +319,7 @@ impl<'a> Map<'a> {
             }
             let start = at(trail[i]);
             let far = self.ask(gait, |land, sim| {
+                land.pass(others);
                 let mut far = i + 1;
                 // Nearly always all of it, or as far as the next corner.
                 if land.sees(sim, start, at(trail[end]))? {

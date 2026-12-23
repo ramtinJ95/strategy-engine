@@ -780,6 +780,9 @@ impl Survey {
             let at = pixel(pos);
             if let Some(carrier) = self.sending() {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                if self.ordered {
+                    return;
+                }
                 let to = self.place_at(camera, at.as_dvec2());
                 match &to {
                     Some(Place::Site(id)) => self.hovered = Some(id.clone()),

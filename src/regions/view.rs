@@ -398,6 +398,17 @@ impl Live {
         self.pending.is_some()
     }
 
+    /// Whether the next edit can start at once.
+    pub fn idle(&self) -> bool {
+        !self.preparing() || self.seeking()
+    }
+
+    /// Whether all that is under way is the search for a way someone may be
+    /// sent.
+    pub fn seeking(&self) -> bool {
+        self.roads.checking && self.roads.send_preview.is_some() && !self.roads.confirming
+    }
+
     /// Display the exact shell now. Only the worker judges clearance,
     /// connectivity, loaded access and the current delivery. Keep just the
     /// newest request while it is checking an older position.
@@ -937,6 +948,10 @@ impl Live {
                         | Action::ClearMotion {}
                 ))
         {
+            // Nobody waits for the way of a hover: what they do next follows it.
+            if self.seeking() {
+                return self.after_preview(action);
+            }
             return Err("checking routes".into());
         }
         match action {

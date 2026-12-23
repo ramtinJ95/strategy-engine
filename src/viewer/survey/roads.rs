@@ -624,7 +624,7 @@ impl Survey {
         p: &egui::Painter,
         rect: Rect,
         card: Rect,
-    ) -> (Rect, Option<(Rect, String)>) {
+    ) -> (Rect, Option<(Rect, String, egui::Color32)>) {
         let mut hint = None;
         let roads = &self.live.roads;
         let delivery = self.live.cache.delivery();
@@ -714,7 +714,8 @@ impl Survey {
                         .filter(|bin| &bin.site == id)
                         .map(|bin| format!("  ·  {} {}", bin.units, bin.good))
                         .collect();
-                    hint = Some((bounds, format!("{name}{stock}\n{shortage}{status}")));
+                    let text = format!("{name}{stock}\n{shortage}{status}");
+                    hint = Some((bounds, text, egui::Color32::WHITE));
                 }
             }
             let pixel = |v: glam::DVec3| {
@@ -761,14 +762,15 @@ impl Survey {
                         Some(send) => format!("{name}\n{send}"),
                         None => format!("{name} · {state}"),
                     };
-                    hint = Some((at, text));
+                    hint = Some((at, text, egui::Color32::WHITE));
                 }
                 if let Some(id) = self.hovered_carrier
                     && let Some(pos) = p.ctx().pointer_hover_pos()
                 {
                     let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
                     let name = super::carriers::name(id);
-                    hint = Some((at, format!("{name}\nClick for details")));
+                    let text = format!("{name}\nClick for details");
+                    hint = Some((at, text, egui::Color32::WHITE));
                 }
             }
             // A road as wide as it is paved, seen from this camera.
@@ -856,8 +858,8 @@ impl Survey {
                         p.circle_stroke(center, 9., egui::Stroke::new(3., color));
                     }
                     let bounds = Rect::from_center_size(center, egui::Vec2::splat(24.));
-                    let text = self.send_text(aim);
-                    super::preview::caption(p, rect, card, bounds, text, color);
+                    // In place of the card of what is under the pointer.
+                    hint = Some((bounds, self.send_text(aim), color));
                 }
             }
             if let Some(preview) = &roads.preview {

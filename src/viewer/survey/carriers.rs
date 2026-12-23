@@ -106,6 +106,7 @@ impl Survey {
 
     /// What there is to say of the way someone would take.
     pub(super) fn send_text(&self, aim: &crate::regions::view::SendAim) -> String {
+        use super::controls::Stage;
         let who = name(aim.way.resident);
         if !aim.found {
             return format!("{who}\nLooking for a way…");
@@ -116,7 +117,21 @@ impl Survey {
         let far: f64 = (aim.way.points.windows(2))
             .map(|w| w[0].distance(w[1]))
             .sum();
-        format!("Click to send {who} here\n{far:.0} m on foot")
+        let to = match &aim.way.to {
+            Place::Site(id) => format!("to {}", self.site_name(id)),
+            Place::Ground(_) => "here".into(),
+        };
+        format!("Click to send {who} {to}\n{far:.0} m on foot")
+    }
+
+    /// The click that sent someone has its answer.
+    pub(super) fn check_order(&mut self) {
+        if self.ordered && !self.live.preparing() {
+            self.ordered = false;
+            if self.live.error.is_none() {
+                self.sending = None;
+            }
+        }
     }
 
     /// Nobody stays picked once their delivery is gone.

@@ -469,7 +469,7 @@ impl Reads<'static> for &mut Map<'_> {
             road: path.last().map(|p| p.at),
             open: None,
         };
-        let way = self.seek(spot(&start), spot(&end), gait)?;
+        let way = self.seek(spot(&start), spot(&end), gait, &[])?;
         let way = way.map_err(|_| format!("no road connection from {from} to {to}"))?;
         Ok(self.lay(&start, &way, &end))
     }

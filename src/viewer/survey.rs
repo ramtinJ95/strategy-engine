@@ -276,9 +276,10 @@ impl Stage for Survey {
         self.live.execute(Action::Duty { resident, on })
     }
     fn send(&mut self, carrier: usize, to: crate::traffic::walk::Place) -> Result<(), String> {
-        self.sending = None;
         let resident = carrier;
-        self.live.after_preview(Action::Send { resident, to })
+        self.live.after_preview(Action::Send { resident, to })?;
+        self.ordered = true;
+        Ok(())
     }
     fn aim_send(&mut self, carrier: usize, to: crate::traffic::walk::Place) -> Result<(), String> {
         let resident = carrier;
@@ -373,7 +374,8 @@ pub(super) struct Survey {
     carrier: Option<(u64, usize)>,
     /// Whom the next click on the map sends somewhere, while still picked.
     sending: Option<usize>,
-    /// The pointer is where nobody can be sent.
+    /// Their order is on its way. A refusal leaves the tool in hand.
+    ordered: bool,
     refitting: bool,
     pub(super) hovered: Option<String>,
     hovered_carrier: Option<usize>,
@@ -492,6 +494,7 @@ impl Survey {
             selected: None,
             carrier: None,
             sending: None,
+            ordered: false,
             refitting: false,
             hovered: None,
             hovered_carrier: None,
@@ -592,6 +595,7 @@ impl Survey {
         }
         self.live.poll();
         self.check_carrier();
+        self.check_order();
         self.poll_script(std::time::Duration::ZERO);
         self.tell_trouble();
         if self.checking_script() {
@@ -1072,8 +1076,8 @@ impl Survey {
         }
         self.outcome_toast(ui, rect);
         self.pins(ui, rect, subject);
-        if let Some((at, text)) = hint {
-            preview::caption(&p, rect, card, at, text, Color32::WHITE);
+        if let Some((at, text, color)) = hint {
+            preview::caption(&p, rect, card, at, text, color);
         }
     }
 }

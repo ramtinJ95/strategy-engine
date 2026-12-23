@@ -230,6 +230,8 @@ pub(super) struct Survey<'a> {
     checked: std::collections::BTreeSet<Key>,
     /// Which cells of a region are free, worked out once a search.
     free: BTreeMap<Key, Box<[bool]>>,
+    /// Who stands on it, for the question now asked.
+    others: Vec<DVec2>,
 }
 
 impl<'a> Survey<'a> {
@@ -250,7 +252,13 @@ impl<'a> Survey<'a> {
             yard: Arc::new(yard),
             checked: Default::default(),
             free: BTreeMap::new(),
+            others: Vec::new(),
         }
+    }
+
+    /// Keep clear of those who stand in these places.
+    pub fn pass(&mut self, others: &[DVec2]) {
+        self.others = others.to_vec();
     }
 
     fn inside(&self, key: Key) -> bool {
@@ -351,7 +359,10 @@ impl<'a> Survey<'a> {
         if !self.free.contains_key(&key) {
             self.region(sim, key)?;
         }
-        Ok(self.free[&key][at])
+        let clear = |at: DVec2| {
+            (self.others.iter()).all(|p| (p - at).abs().max_element() >= crate::traffic::walk::PAST)
+        };
+        Ok(self.free[&key][at] && (self.others.is_empty() || clear(middle(self.side, c))))
     }
 
     /// The four cells round a place, if a body fits anywhere between them.
