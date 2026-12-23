@@ -310,8 +310,11 @@ return 99
 #[ignore = "needs the strict checker (docs/testing.md)"]
 fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
     let path = Path::new("tests/dispatch/working-street.luau");
+    // Named, as a real checker may stand beside the tested engine.
+    let dir = TempDir::new("missing-checker");
+    let missing = dir.0.join("dispatch-check");
     let result = draft(path)
-        .env_remove("STRATEGY_DISPATCH_CHECK")
+        .env("STRATEGY_DISPATCH_CHECK", &missing)
         .output()
         .unwrap();
     assert!(!result.status.success());
@@ -325,7 +328,7 @@ fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
         let out = Command::new(ENGINE)
             .arg(flag)
             .arg(path)
-            .env_remove("STRATEGY_DISPATCH_CHECK")
+            .env("STRATEGY_DISPATCH_CHECK", &missing)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1));
