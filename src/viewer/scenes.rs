@@ -109,6 +109,11 @@ pub(super) enum Host {
 }
 
 impl Host {
+    /// How long a frame may wait for a rule in Luau. See `Cache::patience`.
+    pub fn patience(&self) -> Option<std::time::Duration> {
+        matches!(self, Self::Native).then_some(std::time::Duration::from_millis(2))
+    }
+
     pub fn cache_root(&self) -> Result<Option<PathBuf>, String> {
         if cfg!(test) {
             return Ok(None);

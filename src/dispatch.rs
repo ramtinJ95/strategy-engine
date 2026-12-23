@@ -9,7 +9,7 @@
 //! yet.
 use crate::{
     Session,
-    regions::Action,
+    regions::{Action, Valley},
     scenario::read_regular,
     script::News,
     traffic::{Dispatcher, Job, Reason, Traffic},
@@ -27,7 +27,7 @@ mod vm;
 pub(crate) use api::definitions;
 
 /// Luau instructions for all loads of one tick, and as many again for all
-/// news of one tick. A host function costs `vm::HOST_STEPS`.
+/// news of one tick. `api` says what a host function costs.
 const STEPS_PER_TICK: u64 = 32_768;
 const CAP: usize = 1 << 20;
 const MAX_SOURCE: usize = 16 << 10;
@@ -65,8 +65,12 @@ pub(crate) fn checker() -> Result<PathBuf, &'static str> {
         .ok_or("checker unavailable")
 }
 
-/// What a handler ordered, or why the engine takes none of it.
-pub(crate) type Orders = Result<Vec<Action>, String>;
+/// The most often that a script can hear the time: once a second of play.
+const EVERY: u32 = crate::TICK_HZ as u32;
+
+/// What a handler ordered and the delivery with all of it taken, or why the
+/// engine takes none of it.
+pub(crate) type Orders = Result<(Vec<Action>, Option<Traffic>), String>;
 
 pub(crate) struct Draft {
     /// The file a draft session rereads.
@@ -75,6 +79,8 @@ pub(crate) struct Draft {
     vm: vm::Vm,
     /// The handlers it has.
     handlers: Vec<&'static CStr>,
+    /// How many ticks of a delivery lie between two that it hears of.
+    every: Option<u32>,
     loads: vm::Budget,
     news: vm::Budget,
     pub(crate) rejected: Option<String>,
@@ -132,10 +138,16 @@ impl Draft {
     fn prepare(source: String) -> Result<Self, String> {
         let mut vm = vm::Vm::load(CAP, &source)?;
         let mut version = None;
+        let mut every = None;
         let mut handlers = Vec::new();
         vm.entries(&mut full(), &mut |_, entry| {
             match *entry {
                 [vm::Value::Text("version"), vm::Value::Number(n)] => version = Some(n),
+                [vm::Value::Text("every"), vm::Value::Number(n)] => {
+                    let ticks = api::whole(n).ok().filter(|n| *n >= EVERY);
+                    let bad = || format!("every must be a whole number of ticks from {EVERY}");
+                    every = Some(ticks.ok_or_else(bad)?);
+                }
                 [vm::Value::Text(name), vm::Value::Function] => {
                     let known = (api::HANDLERS.iter()).find(|h| h.name.to_str() == Ok(name));
                     handlers.push(
@@ -149,8 +161,13 @@ impl Draft {
                 }
                 _ => return Err("a module has only named entries".into()),
             }
-            Ok(vm::Value::Nil)
+            Ok(vm::Answer::Nil)
         })?;
+        if handlers.contains(&api::TICK) != every.is_some() {
+            return Err(
+                "tick and every go together: every says how many ticks lie between two".into(),
+            );
+        }
         match version {
             Some(n) if n == f64::from(api::VERSION) => {}
             Some(n) => {
@@ -166,6 +183,7 @@ impl Draft {
             source,
             vm,
             handlers,
+            every,
             loads: full(),
             news: full(),
             rejected: None,
@@ -206,6 +224,20 @@ impl Draft {
         self.handlers.iter().any(|h| *h != api::LOAD)
     }
 
+    /// How many ticks lie between two that it wants to hear of, if any.
+    pub(crate) fn every(&self) -> Option<u32> {
+        self.every
+    }
+
+    /// Whether it wants to hear this.
+    pub(crate) fn hears(&self, news: &News) -> bool {
+        let due = match news {
+            News::Tick(now) => (self.every).is_some_and(|n| now.tick.is_multiple_of(n.into())),
+            _ => true,
+        };
+        due && self.handlers.contains(&api::told(news).0)
+    }
+
     /// Start a tick's loads on a full budget.
     pub(crate) fn begin_loads(&mut self) {
         self.loads = full();
@@ -230,49 +262,49 @@ impl Draft {
     }
 
     /// Tell the handler for this news, if there is one. Its orders are tried
-    /// in turn on a copy of the board and none is taken here. An error is
+    /// in turn on a copy of the delivery and none is taken here. An error is
     /// the script's own: it stopped, or ran over its budget. The `first` news
     /// of a tick starts that tick's budget, whether or not it wants to hear it.
     pub(crate) fn hear(
         &mut self,
-        t: &Traffic,
+        valley: &Valley<'_>,
         news: &News,
         first: bool,
-        stands: &dyn Fn(&str) -> bool,
     ) -> Result<Orders, String> {
         if first {
             self.news = full();
         }
-        let (handler, facts) = api::told(news);
-        if !self.handlers.contains(&handler) {
-            return Ok(Ok(Vec::new()));
+        if !self.hears(news) {
+            return Ok(Ok((Vec::new(), None)));
         }
-        let questions: Vec<_> = api::QUESTIONS.iter().map(|h| h.name).collect();
-        let orders: Vec<_> = api::ORDERS.iter().map(|h| h.name).collect();
+        let (handler, facts) = api::told(news);
+        let questions: Vec<_> = (api::QUESTIONS.iter()).map(|h| (h.name, h.steps)).collect();
+        let orders: Vec<_> = api::ORDERS.iter().map(|h| (h.name, h.steps)).collect();
         let ask = vm::Ask {
             handler,
             facts: &facts,
             questions: &questions,
             orders: &orders,
         };
-        let mut board = None;
+        let mut copy = None;
         let mut given = Ok(Vec::new());
         self.vm.call(&ask, &mut self.news, &mut |row, args| {
             let Some(order) = row.checked_sub(api::QUESTIONS.len()) else {
-                return (api::QUESTIONS[row].run)(t, args);
+                return (api::QUESTIONS[row].run)(valley, args);
             };
-            let supply = t.supply.as_ref().ok_or("no supply to order for")?;
-            let board = board.get_or_insert_with(|| supply.clone());
             if let Ok(orders) = &mut given {
-                match (api::ORDERS[order].run)(board, t.tick, stands, args) {
-                    Ok(action) => orders.push(action),
+                let copy = copy.get_or_insert_with(|| valley.traffic.clone());
+                let taken = (api::ORDERS[order].run)(args)
+                    .and_then(|order| valley.take(copy, &order).map(|()| order));
+                match taken {
+                    Ok(order) => orders.push(order),
                     Err(why) => given = Err(why),
                 }
             }
-            Ok(vm::Value::Nil)
+            Ok(vm::Answer::Nil)
         })?;
         self.decided = true;
-        Ok(given)
+        Ok(given.map(|orders| (orders, copy)))
     }
 }
 
@@ -325,10 +357,15 @@ fn rejected(path: &Path, reason: &str, source: &str) -> String {
 fn a_module_states_its_version_and_only_known_handlers() {
     let refusal = |body: &str| Draft::prepare(body.into()).err();
     assert_eq!(refusal("return { version = 1 }"), None);
+    let ticks = "return { version = 1, every = 600, tick = function() end }";
+    assert_eq!(refusal(ticks), None);
     for body in [
         "return { version = 2 }",
         "return {}",
         "return { version = 1, arival = function() end }",
+        "return { version = 1, every = 600 }",
+        "return { version = 1, tick = function() end }",
+        "return { version = 1, every = 1, tick = function() end }",
         "return 1",
         "x = 1 return { version = 1 }",
         "while true do end",

@@ -84,6 +84,7 @@ fn label(name: &str) -> &str {
         "one_carrier" => "One carrier",
         "keep_stocked" => "Keep stocked",
         "feed_the_short" => "Feed the short",
+        "gate_watch" => "Gate watch",
         "edited" => "Edited script",
         other => other,
     }
@@ -155,8 +156,9 @@ impl Survey {
     /// Frames never wait; only the driver does.
     pub fn poll_script(&mut self, wait: Duration) {
         // A delivery being started, or land being tried, has the rule it
-        // was asked with. The new one comes after.
-        if self.live.committing() || self.busy() {
+        // was asked with. The new one comes after, as it does while the rule
+        // in force is still at the news of a tick.
+        if self.live.committing() || self.live.hearing() || self.busy() {
             return;
         }
         let Some((_, admitted)) = &self.scripts.checking else {
@@ -224,7 +226,7 @@ impl Survey {
         ui.heading("Crew script");
         ui.colored_label(
             MUTED,
-            "What crews take, and what is ordered when a load comes in or a need is not met",
+            "What crews take, and what is ordered when a load comes in, a need is not met or time has passed",
         );
         let running = self.live.cache.rule();
         ui.label(match running.tick {

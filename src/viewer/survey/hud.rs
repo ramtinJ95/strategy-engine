@@ -486,7 +486,7 @@ impl Survey {
                         self.valley_controls(ui);
                     }
                     if let Some(t) = self.live.cache.delivery() {
-                        self.playback.traffic_status(ui, t, self.live.committing());
+                        self.playback.traffic_status(ui, t, self.clock_held());
                         if self.hud.drawer != Some(Drawer::Scenario) {
                             let enabled = !self.busy() && self.live.idle();
                             let names = self.names();

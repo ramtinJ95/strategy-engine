@@ -21,9 +21,12 @@ mod barrier;
 mod bend;
 mod plots;
 mod undo;
+mod valley;
 mod ways;
 use plots::Plots;
 pub(in crate::regions) use undo::Undo;
+pub(in crate::regions) use valley::Heard;
+pub(crate) use valley::{Doing, Valley};
 
 const MAX_PARCEL: f64 = 6.;
 const ROAD_PAD: f64 = crate::MAX_BAKED_PARCEL * 0.5
@@ -743,27 +746,11 @@ pub(in crate::regions) fn prepare(
         };
         let mut map = stage.map(sim, store);
         map.owners = (*prepared.owners).clone();
-        let seat = |t: &crate::traffic::Traffic, id| {
-            t.seat(id)
-                .ok_or_else(|| format!("{id} carries nothing in this delivery"))
-        };
-        let (mut duty, mut sent) = (None, None);
-        match action {
-            Action::Duty { resident, on } => {
-                duty = Some(t.duty(seat(t, &resident)?, on, &mut map)?)
-            }
-            Action::Send { resident, to } => {
-                sent = Some(t.send(seat(t, &resident)?, to, &mut map)?)
-            }
-            _ => unreachable!("an order to a carrier"),
-        }
-        if map.cost.visits == super::VISITS {
-            return Err("forecast exceeds page budget".into());
-        }
+        let given = carrier_order(t, &mut map, &action)?;
         prepared.owners = map.owners.into();
-        return Ok(match (duty, sent) {
-            (Some(duty), _) => Update::Duty(prepared, duty),
-            (_, sent) => Update::Send(prepared, sent.expect("one order")),
+        return Ok(match given {
+            Given::Duty(duty) => Update::Duty(prepared, duty),
+            Given::Send(sent) => Update::Send(prepared, sent),
         });
     }
     if let Action::PreviewRoadWidth { id, width } = action {
@@ -888,6 +875,59 @@ pub(in crate::regions) fn prepare(
         undo.record(store);
     }
     result
+}
+
+/// What became of an order to a carrier.
+enum Given {
+    Duty(crate::traffic::recall::Duty),
+    Send(crate::traffic::walk::Sent),
+}
+
+/// Take an order to a carrier, whoever gives it.
+fn carrier_order(
+    t: &mut crate::traffic::Traffic,
+    map: &mut Map<'_>,
+    order: &Action,
+) -> Result<Given, String> {
+    let seat = |t: &crate::traffic::Traffic, id| {
+        t.seat(id)
+            .ok_or_else(|| format!("{id} carries nothing in this delivery"))
+    };
+    let given = match order {
+        Action::Duty { resident, on } => Given::Duty(t.duty(seat(t, resident)?, *on, map)?),
+        Action::Send { resident, to } => {
+            Given::Send(t.send(seat(t, resident)?, to.clone(), map)?)
+        }
+        _ => unreachable!("an order to a carrier"),
+    };
+    if map.cost.visits == super::VISITS {
+        return Err("forecast exceeds page budget".into());
+    }
+    Ok(given)
+}
+
+/// Let the rule hear what the last tick brought.
+#[expect(clippy::too_many_arguments, reason = "all that the worker holds")]
+pub(in crate::regions) fn hear(
+    news: &[crate::script::News],
+    slot: crate::script::Slot,
+    prepared: Prepared,
+    people: &crate::people::People,
+    sim: &mut Simulation,
+    store: &Store,
+    nav: &Navigation,
+    header: &Header,
+    revision: i64,
+) -> Result<Heard, String> {
+    let stage = Stage {
+        nav,
+        header,
+        revision,
+        preview: None,
+        fitted: None,
+    };
+    let map = stage.map(sim, store);
+    valley::hear(news, slot, prepared, people, &stage, map)
 }
 
 struct Stage<'a> {

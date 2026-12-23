@@ -1817,6 +1817,81 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert!(s.cache.slot.failed().is_none());
 }
 
+/// A rule hears that time has passed, and takes someone off the job and sends
+/// them as the player would. A frame that does not wait for the rule comes to
+/// the same delivery, and a load gives no order twice.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let start = json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":3}],
+        "stock":[{"site":"plot1","good":"grain","units":5}],
+        "requests":[{"from":"plot1","to":"plot2","good":"grain","units":5}]}});
+    let play = |rule: Option<&str>, patience| {
+        let mut s = pkg.stream();
+        s.cache.saves = Some(slots.0.join("saves"));
+        s.execute(action(start.clone())).unwrap();
+        if let Some(rule) = rule {
+            s.cache.apply_rule(crate::dispatch::Draft::fixture(rule));
+        }
+        s.cache.patience = patience;
+        while s.cache.traffic().unwrap().tick < 600 {
+            let ticks = 600 - s.cache.traffic().unwrap().tick as u32;
+            s.execute(Action::Step { ticks }).unwrap();
+        }
+        assert!(s.cache.hear_out(None).unwrap());
+        s
+    };
+    let metres = |s: &mut Stream| {
+        let walk = s.cache.traffic().unwrap().agents[2].walk.as_ref();
+        walk.map(|walk| walk.way.metres())
+    };
+    let mut s = play(None, None);
+    let sent = who(&mut s, 2);
+    for order in [
+        json!({"op":"duty","resident":sent,"on":false}),
+        json!({"op":"send","resident":sent,"to":{"site":"plot8"}}),
+    ] {
+        s.execute(action(order)).unwrap();
+    }
+    let far = metres(&mut s).unwrap();
+    drop(s);
+
+    let rule = format!(
+        "return {{ version = 1, every = 300, tick = function(event, ask, order)
+            local at = 0
+            for _, one in ask.people() do
+                if one.id == '{sent}' then at += 1 end
+            end
+            local way = ask.way('{sent}', 'plot8').metres
+            if at ~= 1 or ask.person('{sent}').off or not way then return end
+            if way < {far} - 0.1 or way > {far} + 0.1 then return end
+            order.duty('{sent}', false)
+            order.send('{sent}', 'plot8')
+        end }}"
+    );
+    let mut s = play(Some(&rule), None);
+    assert!(metres(&mut s).is_some());
+    let mut hasty = play(Some(&rule), Some(std::time::Duration::ZERO));
+    assert_eq!(told(&mut hasty), told(&mut s));
+    drop(hasty);
+    let orders = |s: &mut Stream| {
+        let trace = s.execute(action(json!({"op":"custody_trace"}))).unwrap();
+        serde_json::to_value(trace).unwrap()["orders"].clone()
+    };
+    let given = orders(&mut s);
+    assert_eq!(given.as_array().unwrap().len(), 2, "{given}");
+    assert_eq!(given[1]["by"]["on"]["tick"]["tick"], given[1]["tick"]);
+    s.execute(action(json!({"op":"apply_script","script":"built_in"})))
+        .unwrap();
+    for op in ["save_slot", "load_slot"] {
+        s.execute(action(json!({"op":op,"slot":"watch"}))).unwrap();
+    }
+    assert_eq!(orders(&mut s), given);
+    assert!(metres(&mut s).is_some());
+}
+
 #[test]
 fn a_carrier_taken_off_at_any_point_of_a_trip_brings_back_only_what_they_hold() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});

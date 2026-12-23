@@ -1,11 +1,12 @@
 //! What a rules module is told, may ask and may order. Each is one row here.
 //! The types that the strict checker holds a script to are written out from
 //! these rows, so the two cannot differ.
-use super::vm::Value;
+use super::vm::{Answer, Value};
 use crate::{
-    regions::Action,
-    script::{Arrival, News, UnmetNeed},
-    traffic::{Job, Schedule, Supply, Traffic},
+    people::At,
+    regions::{Action, Doing, Valley},
+    script::{Arrival, News, Tick, UnmetNeed},
+    traffic::{Job, Schedule, walk::Place},
 };
 use arrayvec::ArrayVec;
 use std::ffi::CStr;
@@ -14,6 +15,15 @@ use std::fmt::Write;
 /// The `version` a module states. Raise it when a script written for these
 /// rows would no longer mean the same.
 pub(super) const VERSION: u32 = 1;
+
+/// What the host functions cost in Luau instructions, out of the budget of a
+/// tick. Placeholders. One looks through a delivery or the register, and one
+/// also searches the land for a way, which takes about as long as a frame can
+/// draw ten times. An answer costs one more for each value in it.
+mod price {
+    pub const LOOK: u64 = 64;
+    pub const WAY: u64 = 3_072;
+}
 
 /// A function that a module may declare.
 pub(super) struct Handler {
@@ -28,17 +38,19 @@ pub(super) struct Handler {
 pub(super) struct Host<F> {
     pub name: &'static str,
     signature: &'static str,
+    pub steps: u64,
     pub run: F,
 }
 
-type Question = fn(&Traffic, &[Value<'_>]) -> Result<Value<'static>, String>;
+/// Reads the valley and changes nothing.
+type Question = fn(&Valley<'_>, &[Value<'_>]) -> Result<Answer, String>;
 
-/// Tries the order on a copy of the board: the orders of one event are all
-/// known to be good before the first is taken. It gets the tick too, and
-/// whether a building stands.
-type Order = fn(&mut Supply, u64, &dyn Fn(&str) -> bool, &[Value<'_>]) -> Result<Action, String>;
+/// The player's command that these arguments give. Whether the engine takes
+/// it is not decided here: `Valley::take` tries it like the player's.
+type Order = fn(&[Value<'_>]) -> Result<Action, String>;
 
 pub(super) const LOAD: &CStr = c"load";
+pub(super) const TICK: &CStr = c"tick";
 
 pub(super) const HANDLERS: &[Handler] = &[
     Handler {
@@ -59,39 +71,148 @@ pub(super) const HANDLERS: &[Handler] = &[
         fields: UnmetNeed::FIELDS,
         signature: "(event: UnmetNeed, ask: Ask, order: Order) -> ()",
     },
+    // Every so many ticks of the delivery as the module's `every` says.
+    Handler {
+        name: TICK,
+        facts: "Tick",
+        fields: Tick::FIELDS,
+        signature: "(event: Tick, ask: Ask, order: Order) -> ()",
+    },
 ];
 
-pub(super) const QUESTIONS: &[Host<Question>] = &[Host {
-    name: "stock",
-    signature: "(site: string, good: string) -> number",
-    run: |t, args| {
-        let [Value::Text(site), Value::Text(good)] = *args else {
-            return Err("stock takes a site and a good".into());
-        };
-        let units = t.supply.as_ref().and_then(|board| board.held(site, good));
-        let units = units.ok_or_else(|| format!("nothing keeps {good} at {site}"))?;
-        Ok(Value::Number(units.into()))
+/// The tables that questions answer with.
+const ANSWERS: &[(&str, &[(&str, &str)])] = &[
+    ("Person", Person::FIELDS),
+    ("Whereabouts", Whereabouts::FIELDS),
+    ("Way", Way::FIELDS),
+];
+
+/// Someone who lives or works here.
+struct Person {
+    id: String,
+    home: Option<String>,
+    work: Option<String>,
+}
+
+/// Where someone is and what they are about.
+struct Whereabouts {
+    /// The building they are in. None out of doors.
+    site: Option<String>,
+    /// Where they are, or the middle of that building.
+    x: f64,
+    z: f64,
+    doing: Doing,
+    /// Taken off the job, and not put back since.
+    off: bool,
+    /// The building they were sent to.
+    to: Option<String>,
+}
+
+/// How far it is to a place, or why nobody can go there now.
+struct Way {
+    metres: Option<f64>,
+    refusal: Option<String>,
+}
+
+pub(super) const QUESTIONS: &[Host<Question>] = &[
+    Host {
+        name: "stock",
+        signature: "(site: string, good: string) -> number",
+        steps: price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(site), Value::Text(good)] = *args else {
+                return Err("stock takes a site and a good".into());
+            };
+            let board = valley.traffic.supply.as_ref();
+            let units = board.and_then(|board| board.held(site, good));
+            let units = units.ok_or_else(|| format!("nothing keeps {good} at {site}"))?;
+            Ok(Answer::Number(units.into()))
+        },
     },
-}];
+    // By id, so a script that takes the first of equals always takes the same.
+    Host {
+        name: "people",
+        signature: "() -> {Person}",
+        steps: price::LOOK,
+        run: |valley, args| {
+            let [] = *args else {
+                return Err("people takes nothing".into());
+            };
+            let people = valley.people.iter().map(|(id, p)| {
+                let person = Person {
+                    id: id.to_string(),
+                    home: p.home.clone(),
+                    work: p.work.clone(),
+                };
+                answer(person.facts())
+            });
+            Ok(Answer::List(people.collect()))
+        },
+    },
+    Host {
+        name: "person",
+        signature: "(id: string) -> Whereabouts",
+        steps: price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(id)] = *args else {
+                return Err("person takes the id of a person".into());
+            };
+            let found = valley.whereabouts(&id.parse()?)?;
+            let whereabouts = Whereabouts {
+                site: match found.at {
+                    At::Site(site) => Some(site),
+                    At::Ground(_) => None,
+                },
+                x: found.point.x,
+                z: found.point.y,
+                doing: found.doing,
+                off: found.off,
+                to: found.to,
+            };
+            Ok(answer(whereabouts.facts()))
+        },
+    },
+    // From a person, from where they are now, or from the door of a building.
+    Host {
+        name: "way",
+        signature: "((from: string, site: string) -> Way) & ((from: string, x: number, z: number) -> Way)",
+        steps: price::WAY,
+        run: |valley, args| {
+            let Some((Value::Text(from), Some(to))) =
+                args.split_first().map(|(from, to)| (*from, place(to)))
+            else {
+                return Err("way takes a person or a site, and a site or x and z".into());
+            };
+            let (metres, refusal) = match valley.way(from, &to)? {
+                Ok(metres) => (Some(metres), None),
+                Err(why) => (None, Some(why)),
+            };
+            Ok(answer(Way { metres, refusal }.facts()))
+        },
+    },
+];
 
 pub(super) const ORDERS: &[Host<Order>] = &[
     Host {
         name: "reorder",
         signature: "(request: number, units: number) -> ()",
-        run: |board, _, _, args| {
+        steps: price::LOOK,
+        run: |args| {
             let [Value::Number(request), Value::Number(units)] = *args else {
                 return Err("reorder takes a request and units".into());
             };
-            let (request, units) = (whole(request)? as usize, whole(units)?);
-            board.reorder(request, units)?;
-            Ok(Action::Reorder { request, units })
+            Ok(Action::Reorder {
+                request: whole(request)? as usize,
+                units: whole(units)?,
+            })
         },
     },
     // No units end the need.
     Host {
         name: "set_need",
         signature: "(site: string, good: string, units: number, ticks: number) -> ()",
-        run: |board, tick, stands, args| {
+        steps: price::LOOK,
+        run: |args| {
             let [
                 Value::Text(site),
                 Value::Text(good),
@@ -102,22 +223,61 @@ pub(super) const ORDERS: &[Host<Order>] = &[
                 return Err("set_need takes a site, a good, units and ticks".into());
             };
             let (units, ticks) = (whole(units)?, whole(ticks)?);
-            let schedule = (units != 0).then_some(Schedule { units, ticks });
-            board.set_need(tick, site, good, schedule, stands)?;
             Ok(Action::SetNeed {
                 site: site.into(),
                 good: good.into(),
-                schedule,
+                schedule: (units != 0).then_some(Schedule { units, ticks }),
+            })
+        },
+    },
+    // Whoever is put back to work from a walk looks for the way home.
+    Host {
+        name: "duty",
+        signature: "(person: string, on: boolean) -> ()",
+        steps: price::WAY,
+        run: |args| {
+            let [Value::Text(person), Value::Flag(on)] = *args else {
+                return Err("duty takes a person, and true for back to work".into());
+            };
+            Ok(Action::Duty {
+                resident: person.parse()?,
+                on,
+            })
+        },
+    },
+    Host {
+        name: "send",
+        signature: "((person: string, site: string) -> ()) & ((person: string, x: number, z: number) -> ())",
+        steps: price::WAY,
+        run: |args| {
+            let Some((Value::Text(person), Some(to))) =
+                args.split_first().map(|(person, to)| (*person, place(to)))
+            else {
+                return Err("send takes a person, and a site or x and z".into());
+            };
+            Ok(Action::Send {
+                resident: person.parse()?,
+                to,
             })
         },
     },
 ];
+
+/// A place is a building, or two numbers for a point of the ground.
+fn place(args: &[Value<'_>]) -> Option<Place> {
+    match *args {
+        [Value::Text(site)] => Some(Place::Site(site.into())),
+        [Value::Number(x), Value::Number(z)] => Some(Place::Ground([x, z])),
+        _ => None,
+    }
+}
 
 /// The handler for a kind of news, and what it is told.
 pub(super) fn told(news: &News) -> (&'static CStr, Facts<'_>) {
     match news {
         News::Arrival(arrival) => (c"arrival", arrival.facts()),
         News::UnmetNeed(need) => (c"unmet_need", need.facts()),
+        News::Tick(tick) => (TICK, tick.facts()),
     }
 }
 
@@ -141,7 +301,10 @@ pub(crate) fn definitions() -> String {
         out.push_str("}\n");
     }
     let mut out = String::new();
-    let mut rules = "  version: number,\n".to_owned();
+    let mut rules = "  version: number,\n  every: number?,\n".to_owned();
+    for (name, fields) in ANSWERS {
+        table(&mut out, name, fields.iter().copied());
+    }
     for h in HANDLERS {
         table(&mut out, h.facts, h.fields.iter().copied());
         let name = h.name.to_str().unwrap();
@@ -163,6 +326,21 @@ pub(crate) fn definitions() -> String {
 
 /// Names and values by turns.
 pub(super) type Facts<'a> = ArrayVec<Value<'a>, 32>;
+
+/// A table for a script.
+fn answer(facts: Facts<'_>) -> Answer {
+    let one = |value: &Value<'_>| match *value {
+        Value::Number(n) => Answer::Number(n),
+        Value::Flag(on) => Answer::Flag(on),
+        Value::Text(text) => Answer::Text(text.into()),
+        _ => Answer::Nil,
+    };
+    let fields = facts.chunks(2).map(|field| match field {
+        [Value::Text(name), value] => ((*name).to_owned(), one(value)),
+        _ => unreachable!("a name and its value"),
+    });
+    Answer::Record(fields.collect())
+}
 
 trait Fact {
     const TYPE: &'static str;
@@ -188,7 +366,20 @@ fact! {
     bool: "boolean", |on| Value::Flag(*on);
     &str: "string", |text| Value::Text(text);
     String: "string", |text| Value::Text(text);
+    f64: "number", |n| Value::Number(*n);
     Option<usize>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(n as f64));
+    Option<f64>: "number?", |n| n.map_or(Value::Nil, Value::Number);
+    Option<String>: "string?", |text| text.as_deref().map_or(Value::Nil, Value::Text);
+    Doing: "\"home\" | \"idle\" | \"working\" | \"carrying\" | \"walking\" | \"waiting\" | \"stopped\"",
+        |doing| Value::Text(match doing {
+            Doing::Home => "home",
+            Doing::Idle => "idle",
+            Doing::Working => "working",
+            Doing::Carrying => "carrying",
+            Doing::Walking => "walking",
+            Doing::Waiting => "waiting",
+            Doing::Stopped => "stopped",
+        });
 }
 
 /// Name and type the fields of a record that a handler is given.
@@ -234,4 +425,25 @@ facts!(UnmetNeed {
     units: u32,
     coming: u32,
     request: Option<usize>,
+});
+facts!(Tick {
+    tick: u64,
+    minute: u16,
+});
+facts!(Person {
+    id: String,
+    home: Option<String>,
+    work: Option<String>,
+});
+facts!(Whereabouts {
+    site: Option<String>,
+    x: f64,
+    z: f64,
+    doing: Doing,
+    off: bool,
+    to: Option<String>,
+});
+facts!(Way {
+    metres: Option<f64>,
+    refusal: Option<String>,
 });

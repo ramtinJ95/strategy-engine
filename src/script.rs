@@ -6,13 +6,13 @@
 //! which switches to it between two ticks. A script that fails later gives
 //! the decision or the news to the rule before it, and says so. An order
 //! that the engine refuses is no failure: it is reported, as a player's is.
-use crate::regions::Action;
+use crate::regions::{Action, Valley};
 use crate::traffic::{Dispatcher, Reason, Traffic, Tryout};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The scripts that come with the game, by name.
-pub(crate) const LIBRARY: [(&str, &str); 4] = [
+pub(crate) const LIBRARY: [(&str, &str); 5] = [
     (
         "full_loads",
         include_str!("../assets/scripts/full-loads.luau"),
@@ -29,6 +29,10 @@ pub(crate) const LIBRARY: [(&str, &str); 4] = [
         "feed_the_short",
         include_str!("../assets/scripts/feed-the-short.luau"),
     ),
+    (
+        "gate_watch",
+        include_str!("../assets/scripts/gate-watch.luau"),
+    ),
 ];
 
 /// A rule to apply.
@@ -38,7 +42,7 @@ pub enum Script {
     /// The rule compiled into the engine. It needs no checker.
     BuiltIn,
     /// A script that comes with the game: `full_loads`,
-    /// `one_carrier`, `keep_stocked` or `feed_the_short`.
+    /// `one_carrier`, `keep_stocked`, `feed_the_short` or `gate_watch`.
     Named(String),
     /// The text of a script.
     Source(String),
@@ -88,12 +92,24 @@ pub struct UnmetNeed {
     pub request: Option<usize>,
 }
 
+/// Time that has passed: a tick that the script in force asked to hear of.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tick {
+    /// The delivery's own, counted from 0 where it began. The valley has no
+    /// count of its own, and without a delivery nothing is heard.
+    pub tick: u64,
+    /// The time of day, 0 to 1439.
+    pub minute: u16,
+}
+
 /// What happened on a tick that a script can hear.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum News {
     Arrival(Arrival),
     UnmetNeed(UnmetNeed),
+    Tick(Tick),
 }
 
 impl News {
@@ -101,6 +117,7 @@ impl News {
         match self {
             Self::Arrival(on) => on.tick,
             Self::UnmetNeed(on) => on.tick,
+            Self::Tick(on) => on.tick,
         }
     }
 }
@@ -173,6 +190,11 @@ impl Slot {
         self.rule.listens()
     }
 
+    /// Whether the rule wants to hear this news.
+    pub fn hears(&self, news: &News) -> bool {
+        self.rule.hears(news)
+    }
+
     pub fn rule(&self) -> Rule {
         self.rule.rule(self.since)
     }
@@ -237,28 +259,33 @@ impl Slot {
         }
     }
 
-    /// Play up to `goal`, or up to a tick with news that the rule wants to
+    /// Play up to `goal`, or up to a tick with news that the rule may want to
     /// hear.
     pub fn advance(&mut self, t: &mut Traffic, goal: u64) -> Result<(), String> {
-        while let Err(why) = t.advance_using((goal - t.tick) as u32, &mut self.rule) {
+        loop {
+            let next = |every| (t.tick / u64::from(every) + 1) * u64::from(every);
+            let stop = self
+                .rule
+                .every()
+                .map_or(goal, |every| goal.min(next(every)));
+            let Err(why) = t.advance_using((stop - t.tick) as u32, &mut self.rule) else {
+                return Ok(());
+            };
             self.fall_back(t, t.tick + 1, Task::Load(why.crew), why.reason)?;
         }
-        Ok(())
     }
 
-    /// Tell the rule what the last tick brought. The orders it gives on it,
-    /// none of them taken yet, and who gives them. The `first` news of a tick
-    /// starts a new budget. An order may depend on whether a building
-    /// `stands`.
+    /// Tell the rule what the last tick brought. The delivery takes the
+    /// orders it gives on that, all or none. Which it took, and who gave
+    /// them. The `first` news of a tick starts a new budget.
     pub fn hear(
         &mut self,
-        t: &mut Traffic,
+        valley: &mut Valley<'_>,
         news: &News,
         mut first: bool,
-        stands: &dyn Fn(&str) -> bool,
     ) -> Result<Option<(Vec<Action>, Giver)>, String> {
         loop {
-            match self.rule.hear(t, news, first, stands) {
+            match self.rule.hear(valley, news, first) {
                 Ok(None) => return Ok(None),
                 Ok(Some(orders)) => {
                     let rule = self.rule();
@@ -268,12 +295,18 @@ impl Slot {
                         on: news.clone(),
                     };
                     match orders {
-                        Ok(orders) => return Ok(Some((orders, by))),
-                        Err(reason) => self.refuse(t, Refused { by, reason }),
+                        Ok((orders, after)) => {
+                            if let Some(after) = after {
+                                valley.traffic = after;
+                            }
+                            return Ok(Some((orders, by)));
+                        }
+                        Err(reason) => self.refuse(&mut valley.traffic, Refused { by, reason }),
                     }
                     return Ok(None);
                 }
                 Err(why) => {
+                    let t = &mut valley.traffic;
                     self.fall_back(t, t.tick, Task::News(news.clone()), why.into())?;
                     first = true;
                 }
@@ -282,7 +315,7 @@ impl Slot {
     }
 
     /// Keep word of refused orders. The script goes on.
-    pub fn refuse(&mut self, t: &mut Traffic, refused: Refused) {
+    fn refuse(&mut self, t: &mut Traffic, refused: Refused) {
         if let Some(board) = &mut t.supply {
             if board.rule_refusals.len() == REFUSALS {
                 board.rule_refusals.pop_front();
@@ -402,22 +435,44 @@ impl Dispatcher {
         }
     }
 
-    /// What it orders on this news, or why the engine takes none of it. The
-    /// built-in rule orders nothing.
-    fn hear(
-        &mut self,
-        t: &Traffic,
-        news: &News,
-        first: bool,
-        stands: &dyn Fn(&str) -> bool,
-    ) -> Result<Option<Result<Vec<Action>, String>>, String> {
+    fn hears(&self, news: &News) -> bool {
         match self {
             Self::Native => {
-                let _ = (t, news, first, stands);
+                let _ = news;
+                false
+            }
+            #[cfg(feature = "luau-dispatch")]
+            Self::Luau(draft) => draft.hears(news),
+        }
+    }
+
+    fn every(&self) -> Option<u32> {
+        match self {
+            Self::Native => None,
+            #[cfg(feature = "luau-dispatch")]
+            Self::Luau(draft) => draft.every(),
+        }
+    }
+
+    /// What it orders on this news and the delivery after it, or why the
+    /// engine takes none of it. The built-in rule orders nothing.
+    #[expect(
+        clippy::type_complexity,
+        reason = "`dispatch::Orders` is not in every build"
+    )]
+    fn hear(
+        &mut self,
+        valley: &Valley<'_>,
+        news: &News,
+        first: bool,
+    ) -> Result<Option<Result<(Vec<Action>, Option<Traffic>), String>>, String> {
+        match self {
+            Self::Native => {
+                let _ = (valley, news, first);
                 Ok(None)
             }
             #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => draft.hear(t, news, first, stands).map(Some),
+            Self::Luau(draft) => draft.hear(valley, news, first).map(Some),
         }
     }
 

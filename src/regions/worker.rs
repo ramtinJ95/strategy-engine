@@ -34,12 +34,26 @@ enum Job {
         Option<Box<Prepared>>,
         SyncSender<LiveResult>,
     ),
+    /// What a tick brought, for the rule to hear.
+    Hear(Box<Hearing>, SyncSender<Heard>),
     Save(
         Vec<Change>,
         Option<Arc<Owners>>,
         Option<Arc<super::Navigation>>,
         SyncSender<Saved>,
     ),
+}
+
+pub(super) type Heard = Result<super::physical::Heard, String>;
+
+/// A tick with news, and the rule that is to hear it.
+pub(super) struct Hearing {
+    pub news: Vec<crate::script::News>,
+    pub slot: crate::script::Slot,
+    pub prepared: Prepared,
+    pub people: crate::people::People,
+    pub navigation: Arc<super::Navigation>,
+    pub revision: i64,
 }
 
 pub(super) struct Worker {
@@ -95,7 +109,8 @@ pub(super) fn region_cell(
 impl Worker {
     pub fn spawn(mut store: Store, render: bool, header: Header) -> Result<Self, String> {
         let (start, opened) = mpsc::sync_channel(1);
-        let (jobs, rx) = mpsc::sync_channel(2);
+        // A page, a preview and a rule's hearing can wait at once.
+        let (jobs, rx) = mpsc::sync_channel(4);
         let (send, ready) = mpsc::sync_channel(1);
         let (answer, physical) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
@@ -172,6 +187,28 @@ impl Worker {
                                 sim.laid = nav.laid.clone();
                             }
                             let _ = reply.send(update);
+                        }
+                        Some(Job::Hear(hearing, reply)) => {
+                            let Hearing {
+                                news,
+                                slot,
+                                prepared,
+                                people,
+                                navigation,
+                                revision,
+                            } = *hearing;
+                            let heard = super::physical::hear(
+                                &news,
+                                slot,
+                                prepared,
+                                &people,
+                                &mut sim,
+                                &store,
+                                &navigation,
+                                &header,
+                                revision,
+                            );
+                            let _ = reply.send(heard);
                         }
                         Some(Job::Load(key)) => {
                             let result = store
@@ -341,6 +378,12 @@ impl Worker {
         self.request_setup(|nav, tx| {
             Job::Live(revision, action, nav, prepared.cloned().map(Box::new), tx)
         })
+    }
+
+    pub fn hear(&self, hearing: Hearing) -> Result<Receiver<Heard>, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        (self.jobs.try_send(Job::Hear(Box::new(hearing), tx))).map_err(|e| e.to_string())?;
+        Ok(rx)
     }
 
     fn request_setup<T>(

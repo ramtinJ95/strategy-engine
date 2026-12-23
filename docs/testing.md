@@ -1599,13 +1599,25 @@ return {
   between ticks. Don't loop over a table keyed by tables or functions: its
   order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
-  64 of them for each question or order; a 1 MiB heap and 16 KiB of text.
+  64 of them for a question or an order that looks something up, and 3,072 for
+  one that searches the land (`way`, `duty`, `send`), so ten searches fit in a
+  tick. Each value in an answer costs one more. A 1 MiB heap and 16 KiB of text.
 - **Events:** `arrival` is a load that came in, `unmet_need` a good that a site
   was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
-  answers the second with a reorder.
+  answers the second with a reorder. `tick` is time that has passed: the module
+  states `every`, at least 60 ticks, and hears of each tick that divides by it,
+  with the minute of the day. Ticks are the delivery's own and start at 0 with
+  each; without a delivery nothing is heard.
+- **Questions:** `stock`; `people`, everyone by id with home and work; `person`,
+  where someone is and what they are doing; `way`, how many metres someone (or
+  anyone from the door of a building) would walk to a building or a point, or
+  why they cannot, by the search that draws the player's preview.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
-  tick. The custody list (**F4**, then **F7**) and `custody_trace` name the script and the
+  tick. `duty` takes someone off the job or puts them back, and `send` sends
+  whoever is off it. While a rule thinks, the clock stands and the view does
+  not; what the player orders meanwhile comes after the rule's orders, so it
+  wins. The custody list (**F4**, then **F7**) and `custody_trace` name the script and the
   event behind each; the player's have no `by`.
 
 ```sh
@@ -1616,9 +1628,15 @@ jq -c '[.traffic.tick, .script.running.name, .script.orders, .script.failed.reas
 This trace applies `keep_stocked` and finds its order in the custody list,
 then a script with a type error, which is refused, then one that never ends.
 
+[`gate-watch.luau`](../assets/scripts/gate-watch.luau) uses the time, the
+people and the ways. `tests/traces/live-watch.jsonl` applies it: a carrier
+leaves the job at 17:30, stands before the gate and goes back to work at 20:00.
+Then the gate is closed and the hours are edited, and the next watch finds no
+way and stands behind it. A save and a load give nobody an order twice.
+
 Before it is applied, a script is asked once for every crew on the jobs on
-offer and told of one arrival for each request, so `return 0` is refused
-there. One that fails later hands that same decision or event to the last rule
+offer and told of one arrival for each request and of one tick, so `return 0`
+is refused there. No way is searched for in that trial. One that fails later hands that same decision or event to the last rule
 that worked, and play goes on. The viewer says so once, the panel keeps the
 reason until the next Apply or delivery, and `script.failed` holds the name,
 tick, reason and what it failed at. An order that the engine refuses is no

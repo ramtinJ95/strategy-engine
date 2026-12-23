@@ -1,4 +1,4 @@
-use super::{Ask, Budget, Heap, Value, Vm, null_mut, reserve, version};
+use super::{Answer, Ask, Budget, Heap, Value, Vm, null_mut, reserve, version};
 use crate::dispatch::CAP;
 
 fn budget(steps: u64) -> Budget {
@@ -13,16 +13,30 @@ fn call(vm: &mut Vm, n: f64, budget: &mut Budget) -> Result<Option<f64>, String>
     let ask = Ask {
         handler: c"f",
         facts: &[Value::Text("n"), Value::Number(n)],
-        questions: &["twice"],
+        questions: &[("twice", 64), ("people", 64)],
         orders: &[],
     };
-    vm.call(&ask, budget, &mut |_, args| match args {
-        [Value::Number(n)] => Ok(Value::Number(2. * n)),
+    let person = |id: &str, home| {
+        Answer::Record(vec![
+            ("id".into(), Answer::Text(id.into())),
+            ("home".into(), home),
+        ])
+    };
+    vm.call(&ask, budget, &mut |row, args| match (row, args) {
+        (0, [Value::Number(n)]) => Ok(Answer::Number(2. * n)),
+        (1, []) => Ok(Answer::List(vec![
+            person("a.1", Answer::Text("a".into())),
+            person("b.1", Answer::Nil),
+        ])),
         _ => Err("twice takes a number".into()),
     })
 }
 
-const TWICE: &str = "return { f = function(fact, ask) return ask.twice(fact.n) + 1 end }";
+const TWICE: &str = "return { f = function(fact, ask)
+    local people = ask.people()
+    if #people ~= 2 or people[1].home ~= 'a' or people[2].home then return 0 end
+    return ask.twice(fact.n) + 1
+end }";
 
 // Both failed bootstrap and lua_close must release the entire heap.
 // Check after the last callback, never inside the allocator.
