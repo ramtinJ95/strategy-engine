@@ -1003,10 +1003,12 @@ struct Wetting {
     soak: f32,
     dark: f32,
     // The share of the sky it mirrors seen from straight on, and of a light
-    // where it mirrors it best; how tight that is, and off which plane.
+    // where it mirrors it best; how tight that is, how much of that holds
+    // towards the eye, and off which plane.
     sky: f32,
     shine: f32,
     power: f32,
+    draw: f32,
     normal: vec3f,
     // How much of it is standing water, and the rings on that.
     pool: f32,
@@ -1016,7 +1018,7 @@ struct Wetting {
 // `bare` is how much of the surface is stone, tile, trodden earth or something
 // without a finish, which soak up the most.
 fn wetting(p: vec3f, n: vec3f, normal: vec3f, material: u32, bare: f32, footprint: f32) -> Wetting {
-    var w = Wetting(1., 1., 0., 0., 30., normal, 0., 0.);
+    var w = Wetting(1., 1., 0., 0., 200., 0.07, normal, 0., 0.);
     // Rain and wet ground.
     if !effect(256u) || (scene.rain.y <= 0. && scene.rain.x <= 0.) {
         return w;
@@ -1036,12 +1038,16 @@ fn wetting(p: vec3f, n: vec3f, normal: vec3f, material: u32, bare: f32, footprin
     // mirror anything. What is built is smoother, and leaves shed the rain.
     let land = material == GRASS || material == SCREE;
     let leaf = material == FOLIAGE;
-    let built = !land && !leaf && material != PLAIN && material != ROCK;
     w.soak = 1. + damp * mix(select(0.2, 0.08, leaf), 0.35, bare);
     w.dark = 1. - damp * mix(select(0.1, 0.05, leaf), 0.2, bare);
-    if built {
+    if !land && !leaf {
         w.sky = damp * 0.006;
-        w.shine = damp * mix(0.2, 0.42, bare);
+        // A film only stands on what lies near flat, and earth lies rougher
+        // under it than what is laid or cut.
+        let film = damp * smoothstep(0.75, 0.95, n.y);
+        w.shine = film * mix(0.2, select(0.45, 0.2, material == DIRT), bare);
+        // The film evens out the relief under it.
+        w.normal = normalize(mix(normal, n, 0.6 * damp));
     }
     // Puddles are too small to tell from far off.
     let near = 1. - smoothstep(0.15, 0.4, footprint);
@@ -1051,23 +1057,37 @@ fn wetting(p: vec3f, n: vec3f, normal: vec3f, material: u32, bare: f32, footprin
         // grain, and the last of the water lies in the deepest.
         let ground = lie(p);
         let dips = 0.65 * noise(world * 0.55) + 0.35 * noise(world * 1.7);
-        let low = dips + clamp(ground.x * 6., -0.4, 0.15) - select(0., 0.27, land)
+        // Laid stones differ by less than their joints, so water runs over them.
+        let hollow = select(clamp(ground.x * 6., -0.4, 0.15), 0., material == STONE);
+        let low = dips + hollow - select(0., 0.27, land)
             - 0.6 * smoothstep(0.08, 0.2, ground.y);
         let level = mix(0.95, 0.6, smoothstep(0.35, 1., scene.rain.y));
-        w.pool = open * near * smoothstep(level, level + 0.1, low);
+        w.pool = open * near * smoothstep(0., 0.2, scene.rain.y) * smoothstep(level, level + 0.1, low);
         w.dark *= 1. - 0.55 * w.pool;
         w.sky = mix(w.sky, 0.12, w.pool);
-        w.shine = mix(w.shine, 3.5, w.pool);
-        w.power = mix(w.power, 90., w.pool);
-        w.normal = normalize(mix(normal, vec3f(0., 1., 0.), w.pool));
+        w.shine = mix(w.shine, 1.2, w.pool);
+        w.power = mix(w.power, 300., w.pool);
+        w.draw = mix(w.draw, 0.3, w.pool);
+        w.normal = normalize(mix(w.normal, vec3f(0., 1., 0.), w.pool));
         w.rings = w.pool * rain_rings(world, footprint);
     }
     return w;
 }
 
-// The share of a light from `way` that a wet surface mirrors to the eye.
+// The share of a light from `way` that a wet surface mirrors to the eye. A
+// film over a rough face mirrors it off many small slopes, which draws the
+// image out into a streak towards whoever looks.
 fn glint(w: Wetting, way: vec3f, eye: vec3f) -> f32 {
-    return w.shine * pow(max(dot(w.normal, normalize(way + eye)), 0.), w.power);
+    let half_way = normalize(way + eye);
+    let facing = dot(half_way, w.normal);
+    if facing <= 0. {
+        return 0.;
+    }
+    let off = half_way - w.normal * facing;
+    let flat_eye = eye - w.normal * dot(eye, w.normal);
+    let along = dot(off, flat_eye) * inverseSqrt(max(dot(flat_eye, flat_eye), 1e-4));
+    let miss = dot(off, off) - (1. - w.draw) * along * along;
+    return w.shine * exp(-0.5 * w.power * miss);
 }
 
 struct Lamplight {
@@ -1150,7 +1170,9 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool, wet: Wetting) -> La
         let arrives = side * rim * rim / (d2 + 0.35);
         var mirrored = 0.;
         if wet.shine > 0. {
-            mirrored = max(0., arrives * glint(wet, to_lamp, eye) - FAINT / strongest);
+            // The image of a flame is as bright from further off, only smaller.
+            let image = side * rim * rim / (1. + 0.15 * d2);
+            mirrored = max(0., image * glint(wet, to_lamp, eye) - FAINT / strongest);
         }
         // Let light too faint to see fade out before it costs a shadow.
         let seen = max(0., facing * arrives - FAINT / strongest);

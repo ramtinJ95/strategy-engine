@@ -402,14 +402,17 @@ fn live_rain_wets_the_open_ground_and_a_room_only_once_its_roof_is_broken() {
     // The shares of the scene and of the table in the front of the room that
     // are darker for being wet.
     const WIDE: usize = 1160;
-    let darkened = |act: &mut dyn FnMut(&str) -> Option<Vec<u8>>| {
-        let [dry, wet] = [0, 100].map(|wet| {
+    let dry_and_wet = |act: &mut dyn FnMut(&str) -> Option<Vec<u8>>| {
+        [0, 100].map(|wet| {
             act(&format!(
                 r#"{{"op":"control","control":"hold","quantity":"wet","value":{wet}}}"#
             ));
             act(r#"{"op":"settle"}"#);
             act(r#"{"op":"capture"}"#).unwrap()
-        });
+        })
+    };
+    let darkened = |act: &mut dyn FnMut(&str) -> Option<Vec<u8>>| {
+        let [dry, wet] = dry_and_wet(act);
         let darker = |x: usize, y: usize| {
             let at = (y * WIDE + x) * 4 + 1;
             wet[at].saturating_add(6) < dry[at]
@@ -431,6 +434,22 @@ fn live_rain_wets_the_open_ground_and_a_room_only_once_its_roof_is_broken() {
     println!("whole {whole:?}, broken {broken:?}");
     assert!(whole.0 > 0.2 && whole.1 < 0.02, "{whole:?}");
     assert!(broken.1 > 0.3, "{broken:?}");
+    // By night the lamps show in the wet stone: at the stairs some of it is
+    // much brighter than dry, though the most is darker.
+    for line in [
+        r#"{"op":"control","control":"set_time","minute":1140}"#,
+        r#"{"op":"control","control":"go_to","place":"Stairs"}"#,
+    ] {
+        act(line);
+    }
+    let [dry, wet] = dry_and_wet(&mut act);
+    let pixels = || dry.chunks(4).zip(wet.chunks(4));
+    let mirrors = pixels()
+        .filter(|(d, w)| w[1] > d[1].saturating_add(25))
+        .count();
+    let darker = pixels().filter(|(d, w)| w[1] < d[1]).count();
+    println!("{mirrors} mirror, {darker} darker of {}", pixels().count());
+    assert!(mirrors > 1500 && darker > 10 * mirrors);
 }
 
 #[test]
