@@ -1,0 +1,40 @@
+{"op":"settle"}
+{"op":"control","control":"focus","id":"plot2"}
+{"op":"scroll","at":[580,370],"delta":60}
+{"op":"settle"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Restock +1"}
+{"op":"click","label":"Order +1"}
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":null}
+{"op":"pointer","at":[620,3],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"cutaway","id":"plot5"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"cutaway","id":null}
+{"op":"control","control":"select","id":"plot5"}
+{"op":"settle"}
+{"op":"click","label":"Break"}
+{"op":"advance","frames":10}
+{"op":"click","label":"Back wall · brings down back roof"}
+{"op":"settle"}
+{"op":"key","key":"M"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"select"}
+{"op":"pointer","at":[620,3],"action":"hover"}
+{"op":"advance","frames":60}
+{"op":"control","control":"break","id":"plot2","part":"wall_front"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"wait_for","until":{"state":"working","id":"plot2"},"max_frames":2400}
+{"op":"capture"}
+{"op":"advance","frames":240}
+{"op":"key","key":"P"}
+{"op":"key","key":"Ctrl+Z"}
+{"op":"settle"}
+{"op":"key","key":"Ctrl+Z"}
+{"op":"settle"}
+{"op":"capture"}
