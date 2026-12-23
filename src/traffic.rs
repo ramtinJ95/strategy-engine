@@ -1494,7 +1494,7 @@ impl Traffic {
                 continue;
             }
             let Some(ground) = footing(p) else { continue };
-            let pose = match &a.walk {
+            let pose = match a.alone() {
                 Some(walk) => stand.pose(&walk.way.leg, ground, walk.next),
                 None => stand.pose(lane.leg_for(a), ground, a.next),
             };

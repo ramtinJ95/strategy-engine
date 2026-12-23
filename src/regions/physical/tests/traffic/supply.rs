@@ -2133,3 +2133,41 @@ fn people_sent_against_a_working_crew_never_block_it() {
         .collect();
     assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
 }
+
+#[test]
+fn an_order_for_later_changes_nothing_about_who_carries_a_load_home() {
+    use crate::traffic::walk::Place;
+    struct Flat;
+    impl crate::motion::Footing for Flat {
+        fn seat(&self, _: &crate::Motion, _: usize, _: &mut glam::DVec3, _: f64) {}
+    }
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    bread_without(&mut s, []);
+    s.execute(Action::Step { ticks: 900 }).unwrap();
+    let (resident, on) = (0, false);
+    s.execute(Action::Duty { resident, on }).unwrap();
+    let mut alone = s.cache.traffic().unwrap().clone();
+    let to = Place::Site("plot3".into());
+    s.execute(Action::Send { resident, to }).unwrap();
+    let mut sent = s.cache.traffic().unwrap().clone();
+    let all = crate::Camera {
+        target: [136., -15.],
+        span: 140.,
+        ..Default::default()
+    };
+    let camera = all.resolve().unwrap();
+    let mut out = 0;
+    while sent.agents[0].position.is_some() {
+        let [a, b] = [&alone, &sent].map(|t| {
+            let mut frame = crate::render::Frame::default();
+            t.poses_on(|_| Some(&Flat), &mut frame, camera, 0.);
+            frame
+        });
+        assert!(a.len() > 0 && a == b, "drawn another way at {}", sent.tick);
+        out += 1;
+        alone.advance(1).unwrap();
+        sent.advance(1).unwrap();
+    }
+    assert!(out > 600, "only {out} ticks on the way home");
+}

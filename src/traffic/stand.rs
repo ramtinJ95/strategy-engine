@@ -2,7 +2,7 @@
 //! knows of a vehicle: a crew with cargo tows the one its road kind names,
 //! on that road's trail. Whoever has the shafts leaves them to the next at
 //! the same bed, or takes the vehicle home if nobody is left there.
-use super::{Agent, Lane, Leg, State, Trail, recall::Turn};
+use super::{Agent, Lane, Leg, State, Trail, recall::Turn, walk::Walk};
 use crate::{Pose, motion::Footing};
 use glam::DVec3;
 use std::f64::consts::{PI, TAU};
@@ -160,7 +160,7 @@ impl Lane {
     /// Where someone of this crew is seen. None while they are still behind
     /// the door they walk out of, or in a building.
     pub(super) fn stands(&self, a: &Agent, m: Member<'_>) -> Option<Stand> {
-        if let Some(stand) = a.walk.as_ref().and_then(|w| w.stand()) {
+        if let Some(stand) = a.alone().and_then(Walk::stand) {
             return Some(stand);
         }
         let sim = a.position?;
