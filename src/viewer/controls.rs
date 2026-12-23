@@ -101,6 +101,9 @@ pub enum Control {
         id: String,
         action: crate::ClosureAction,
     },
+    /// Play the delivery at 1, 2 or 4 times its pace, or pause it with 0.
+    /// The tick stays the same, so every speed ends the same way.
+    Speed { rate: u32 },
 }
 
 /// A wall edit as the scene's own typed command receives it.
@@ -209,6 +212,9 @@ pub(super) trait Stage {
     fn load(&mut self, _slot: &str) -> Result<(), String> {
         Err("saves require the live valley".into())
     }
+    fn set_speed(&mut self, _rate: u32) -> Result<(), String> {
+        Err("play speed requires the live valley".into())
+    }
     fn site_name(&self, id: &str) -> String {
         id.to_owned()
     }
@@ -305,6 +311,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         // The viewer takes it while there is a wait, before any stage.
         Control::CancelWait {} => return Err("nothing is loading or opening".into()),
         Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,
+        Control::Speed { rate } => stage.set_speed(rate)?,
     }
     Ok(None)
 }

@@ -236,6 +236,15 @@ impl Stage for Survey {
     fn load(&mut self, slot: &str) -> Result<(), String> {
         Survey::load(self, slot)
     }
+    fn set_speed(&mut self, rate: u32) -> Result<(), String> {
+        if let Some(why) = self.live.locked {
+            return Err(why.into());
+        }
+        let clock = self.live.cache.trial().map(Trial::clock);
+        self.playback.set_rate(rate, clock)?;
+        self.autoplay = false;
+        Ok(())
+    }
     fn set_selected(&mut self, id: Option<String>) {
         self.live.roads.selected = None;
         self.refitting = false;

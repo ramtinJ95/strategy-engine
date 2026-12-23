@@ -322,6 +322,8 @@ struct View<'a> {
     /// The shown scene's civil minute.
     minute: u16,
     playing: bool,
+    /// Ticks played for each tick of display time.
+    speed: u32,
     profiler: bool,
     editor_error: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -959,6 +961,10 @@ impl Driver {
                 },
                 minute: v.mode.shown().environment().minute(),
                 playing,
+                speed: match &v.mode {
+                    Mode::Edit(w) => w.playback.rate(),
+                    Mode::Survey(s) => s.playback.rate(),
+                },
                 profiler: v.profiler.enabled(),
                 editor_error,
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
@@ -1396,6 +1402,7 @@ fn view_without_a_slot_omits_saved() {
         brush: None,
         minute: crate::Environment::NOON,
         playing: false,
+        speed: 1,
         profiler: false,
         editor_error: None,
         saved: None,
