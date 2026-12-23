@@ -24,6 +24,9 @@ const FULL_DB: f64 = 94.;
 /// The most a band's gain moves in a second, as a share of full output. A
 /// jump of the camera is heard as a fade.
 const SLEW: f32 = 0.5;
+/// The loudness the whole mix nears but never passes, as a share of full
+/// output. Peaks of noise reach about four times as high.
+const ROOM: f32 = 0.3;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -257,15 +260,18 @@ impl Mix {
                 .map(|(from, long)| (((now / long).fract() as f32 + from) * TAU).sin())
                 .sum();
             let breath = 1. + swell.depth * wave / swell.seconds.len() as f32;
-            let mut sum = 0.;
+            let (mut sum, mut power) = (0., 0.);
             for (i, voice) in self.river.iter_mut().enumerate() {
                 let to = levels.river.get(i).copied().unwrap_or(0.);
                 voice.gain = toward(voice.gain, to);
                 sum += voice.next() * voice.gain;
+                power += voice.gain * voice.gain;
             }
             self.master = toward(self.master, master);
-            // Loud water leans on the ceiling instead of breaking through it.
-            *out = (sum * breath * self.master).tanh();
+            // Loud water is turned down as a whole. What few peaks are left
+            // lean on the ceiling instead of breaking through it.
+            let over = power * (self.master / ROOM).powi(2);
+            *out = (sum * breath * self.master / (1. + over).sqrt()).tanh();
         }
     }
 }
@@ -314,6 +320,11 @@ fn a_jump_of_the_camera_is_heard_as_a_fade_and_the_same_way_each_time() {
     let loudest = |s: &[f32]| s.iter().fold(0f32, |m, s| m.max(s.abs()));
     let jump = |s: &[f32]| s.windows(2).fold(0f32, |m, p| m.max((p[1] - p[0]).abs()));
     assert!(loudest(&stays) > 0.1 && jump(&leaves) <= jump(&stays));
+    // Water far louder than the output can play keeps the shape of its noise.
+    let mut loud = vec![0.; 3 * rate as usize];
+    let flood = Levels { river: vec![2.; 4] };
+    Mix::new(rate).fill(&flood, 1., &mut loud);
+    assert!(loud.iter().filter(|s| s.abs() > 0.9).count() < loud.len() / 100);
     // Ten milliseconds on it has hardly changed; within a second it is gone.
     let at = rate as usize;
     let off = |i: usize| (stays[i] - leaves[i]).abs();

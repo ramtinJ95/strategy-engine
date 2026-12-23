@@ -16,8 +16,9 @@ to choose a question and a comparison when working on a specific system.
 ## Play the river valley
 
 Building needs Rust, and clang (`clang++`, on Windows `clang-cl`) for the
-checker of the game's scripts. On Linux the viewer also needs ALSA: its headers
-and `pkg-config` to build, and `libasound` to start.
+checker of the game's scripts. On Linux it also needs ALSA: its headers and
+`pkg-config` to build, and `libasound` to start, also for `--drive`. A build with
+`--no-default-features`, which has no viewer, needs neither.
 
 ```sh
 cargo build --release --locked
