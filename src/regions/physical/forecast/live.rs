@@ -767,7 +767,7 @@ pub(in crate::regions) fn prepare(
             (None, Action::PutPerson { .. }) => {
                 let nobody = crate::traffic::SupplyPlan::nobody();
                 let request =
-                    super::Request::Supply(nobody, Default::default(), Default::default(), 0);
+                    super::Request::Supply(nobody, Default::default(), Default::default());
                 Prepared {
                     // Who is here stays as it is.
                     hired: None,

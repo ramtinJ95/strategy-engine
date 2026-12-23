@@ -236,6 +236,7 @@ pub(super) fn hear(
             trial: Trial::Traffic(valley.traffic),
             owners: land.owners.into(),
             hired: None,
+            since: None,
         },
         slot,
         orders,

@@ -26,7 +26,7 @@ pub(super) use forecast::live::{
     Broken, Heard, RoadChange, SiteChange, Undo, Update, hear, prepare,
 };
 pub(crate) use forecast::live::{Doing, Valley};
-pub(super) use forecast::{Request, probe_props, stands::tile};
+pub(super) use forecast::{Folk, Request, Walks, probe_props, stands::tile};
 #[cfg(test)]
 mod tests;
 
@@ -137,6 +137,9 @@ pub(super) struct Prepared {
     /// Everyone here with the work this trial gave them, until the session
     /// that began it takes them over.
     pub hired: Option<Box<crate::people::People>>,
+    /// The tick of the trial before it on which whoever was under way went
+    /// over into this one, as they were.
+    pub since: Option<u64>,
 }
 
 struct Query {

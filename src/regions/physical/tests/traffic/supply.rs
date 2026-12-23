@@ -761,7 +761,7 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
             .worker
             .prepare(
                 0,
-                Request::Supply(plan, Default::default(), Default::default(), 0)
+                Request::Supply(plan, Default::default(), Default::default())
             )
             .unwrap_err(),
         "stale physical read"

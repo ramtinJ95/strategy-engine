@@ -1328,6 +1328,23 @@ impl Cache {
         people
     }
 
+    /// Who the next trial starts with.
+    fn folk(&self) -> physical::Folk {
+        let walks = self.prepared.as_ref().and_then(|p| match &p.trial {
+            Trial::Traffic(t) => Some(physical::Walks {
+                tick: t.tick,
+                walkers: t.going_on()?,
+                owners: p.owners.clone(),
+            }),
+            Trial::Solo(_) => None,
+        });
+        physical::Folk {
+            people: self.everyone(),
+            seed: self.source.0.seed,
+            walks,
+        }
+    }
+
     /// What goes on when a delivery ends: a trial with no crews, for as long
     /// as somebody is out on the ground.
     pub(crate) fn after_delivery(&self) -> Option<Action> {
@@ -1626,12 +1643,8 @@ impl Cache {
         let requested = action.clone();
         let pending = match action {
             Action::Supply { plan } => {
-                let request = physical::Request::Supply(
-                    plan,
-                    Box::new(self.slot.again()?),
-                    self.everyone(),
-                    self.source.0.seed,
-                );
+                let request =
+                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk());
                 self.worker.start(self.revision, request)
             }
             edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
@@ -1926,7 +1939,14 @@ impl Cache {
             Some(people) => self.people.note_as_in(people),
             None => self.people = self.everyone(),
         }
-        self.played = Some(saves::Played::new(&self.edits, &self.people, start));
+        match (prepared.since.take(), &mut self.played) {
+            // Walks go on from the trial before, so a save plays both.
+            (Some(tick), Some(played)) => played.order(tick, start, self.giver.clone()),
+            (Some(_), None) => {}
+            (None, played) => {
+                *played = Some(saves::Played::new(&self.edits, &self.people, start));
+            }
+        }
         if let Some(people) = prepared.hired.take() {
             self.people = *people;
         }
@@ -2213,12 +2233,7 @@ impl Cache {
                 }
                 let start = Action::Supply { plan: plan.clone() };
                 let slot = self.slot.again()?;
-                let request = physical::Request::Supply(
-                    plan,
-                    Box::new(slot),
-                    self.everyone(),
-                    self.source.0.seed,
-                );
+                let request = physical::Request::Supply(plan, Box::new(slot), self.folk());
                 return self.start_trial(start, request);
             }
             Action::RemovePerson { resident } => {
