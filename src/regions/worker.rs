@@ -25,6 +25,8 @@ enum Job {
     Probe(i64, Probe),
     Copy(std::path::PathBuf, SyncSender<Result<(), String>>),
     Prepare(i64, Request, Arc<super::Navigation>, SyncSender<Setup>),
+    /// A delivery that starts while frames go on.
+    Start(i64, Request, Arc<super::Navigation>, SyncSender<LiveResult>),
     Live(
         i64,
         super::Action,
@@ -139,6 +141,10 @@ impl Worker {
                         Some(Job::Prepare(revision, request, nav, reply)) => {
                             let result = request.run(&mut sim, &store, &nav, revision);
                             let _ = reply.send((result, sim.stats));
+                        }
+                        Some(Job::Start(revision, request, nav, reply)) => {
+                            let started = request.run(&mut sim, &store, &nav, revision);
+                            let _ = reply.send(started.map(super::physical::Update::Delivery));
                         }
                         Some(Job::Live(revision, action, nav, trial, reply)) => {
                             let update = super::physical::prepare(
@@ -297,6 +303,10 @@ impl Worker {
             self.stats = _stats;
         }
         result
+    }
+
+    pub fn start(&self, revision: i64, request: Request) -> Result<Receiver<LiveResult>, String> {
+        self.request_setup(|nav, tx| Job::Start(revision, request, nav, tx))
     }
 
     pub fn live(
