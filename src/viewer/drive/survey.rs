@@ -1680,6 +1680,61 @@ fn live_sight_follows_a_walk_a_breach_the_night_and_a_load() {
 }
 
 #[test]
+#[ignore = "a scout's report over a longer way home; requires a wgpu adapter"]
+fn live_sightings_wait_for_the_scout_and_come_later_past_a_closed_gate() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut told, mut shots) = (Vec::new(), Vec::new());
+    for line in include_str!("../../../tests/traces/live-sightings.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        told.extend(f.view.sightings.clone());
+        if f.view.png_base64.is_some() {
+            let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+            shots.push([says("Not told yet"), says(" was here · "), f.view.reports]);
+        }
+    }
+    let [
+        carried,
+        before,
+        first,
+        empty,
+        again,
+        none,
+        later,
+        far,
+        loaded,
+    ] = &told[..]
+    else {
+        panic!("{} answers", told.len());
+    };
+    use crate::sightings::Known;
+    // Only whoever saw it has it, before and after a load.
+    assert!(carried.sightings.len() == 1 && carried.sightings[0].reported.is_none());
+    assert_eq!(again.sightings, carried.sightings);
+    for unknown in [before, none] {
+        assert!(unknown.sightings.is_empty() && unknown.at == Some(Known::Unseen));
+    }
+    // It is told once, and later where the gate is shut on the way.
+    assert!(empty.sightings.is_empty());
+    let [first, late] = [first, later].map(|t| {
+        assert!(matches!(t.at, Some(Known::Taken { .. })));
+        &t.sightings[0]
+    });
+    let ticks = |s: &crate::Sighting| (s.seen.tick, s.reported.unwrap().tick);
+    assert!(ticks(first).0 < ticks(first).1 && ticks(late).1 > ticks(first).1 + 600);
+    assert!(late.age_minutes > first.age_minutes + 5);
+    assert_eq!(far.at, Some(Known::Unseen));
+    assert_eq!(loaded.sightings, later.sightings);
+    // The card, then the pin; the ground is shaded only while asked for.
+    let [card, pin, _, _, ground, plain] = shots[..] else {
+        panic!("{} shots", shots.len());
+    };
+    assert_eq!(card, [true, false, false]);
+    assert_eq!(pin, [false, true, false]);
+    assert_eq!((ground, plain), ([false, true, true], [false, true, false]));
+}
+
+#[test]
 #[ignore = "one person through jobs, a save and a load; requires a wgpu adapter"]
 fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

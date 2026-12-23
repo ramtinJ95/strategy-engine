@@ -58,13 +58,19 @@ pub(super) struct Kept {
 }
 
 impl Kept {
-    /// A valley from before it had a time of its own: as old as its delivery.
+    /// A valley from before it had a time of its own: as old as its delivery,
+    /// as if its days had always been as long as now.
     pub fn from_delivery(tick: Option<u64>, clock: crate::Environment) -> Self {
         let mut now = Moment::default();
         now.pass(tick.unwrap_or(0), clock);
+        let went = (now.since(0) % 1440) as u16;
+        let began = Moment {
+            minute: (now.minute + 1440 - went) % 1440,
+            ..Moment::default()
+        };
         Self {
             now,
-            began: tick.map(|_| Moment::default()),
+            began: tick.map(|_| began),
             ..Self::default()
         }
     }

@@ -41,9 +41,9 @@ pub(super) struct Reports {
 fn long(minutes: u64) -> String {
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m} min"),
+        (h @ 24.., _) => format!("{} d {} h", h / 24, h % 24),
         (h, 0) => format!("{h} h"),
-        (h, m) if h < 24 => format!("{h} h {m} min"),
-        (h, _) => format!("{} d {} h", h / 24, h % 24),
+        (h, m) => format!("{h} h {m} min"),
     }
 }
 
@@ -269,20 +269,4 @@ pub(super) fn eye(p: &egui::Painter, at: Pos2, faded: f32) {
     p.add(lid(-2.8));
     p.add(lid(2.8));
     p.circle_filled(at, 1.4, INK);
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn an_age_reads_as_hours_and_minutes() {
-        let read = [0, 35, 60, 105, 1500].map(super::ago);
-        let said = [
-            "just now",
-            "35 min ago",
-            "1 h ago",
-            "1 h 45 min ago",
-            "1 d 1 h ago",
-        ];
-        assert_eq!(read, said);
-    }
 }

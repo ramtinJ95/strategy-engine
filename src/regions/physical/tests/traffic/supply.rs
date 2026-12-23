@@ -1471,6 +1471,60 @@ fn a_loaded_save_is_the_saved_moment_and_plays_on_to_the_same_end() {
 }
 
 #[test]
+fn news_is_known_on_arrival_and_a_save_keeps_it_with_whoever_carries_it() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, cmd| drop(s.execute(action(cmd)).unwrap());
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":2}],
+            "stock":[{"site":"plot1","good":"grain","units":2}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":2}]}}),
+    );
+    let [seen, scout] = [0, 1].map(|seat| who(&mut s, seat));
+    let send = |id: &crate::PersonId, to| json!({"op":"send","resident":id,"to":to});
+    for id in [&seen, &scout] {
+        run(&mut s, json!({"op":"duty","resident":id,"on":false}));
+    }
+    // Past the palisade, out of sight of the store.
+    run(&mut s, send(&seen, json!({"ground":[112,0]})));
+    run(&mut s, json!({"op":"step","ticks":2600}));
+    run(&mut s, send(&scout, json!({"ground":[108,-34]})));
+    // Off the beat of the looks, so that one is always under way.
+    run(&mut s, json!({"op":"step","ticks":2130}));
+    let told = |s: &Stream, person| {
+        let told = s.cache.told(person, None).unwrap();
+        (told.now, told.sightings, told.squares)
+    };
+    let carried = told(&s, Some(&scout));
+    assert!(carried.1.len() == 1 && carried.1[0].who == seen);
+    assert!(told(&s, None).1.is_empty());
+    run(&mut s, json!({"op":"save_slot","slot":"news"}));
+
+    let home = |s: &mut Stream| {
+        run(s, send(&scout, json!({"site":"plot1"})));
+        for _ in 0..100 {
+            run(s, json!({"op":"step","ticks":60}));
+            let known = told(s, None);
+            if !known.1.is_empty() {
+                return known;
+            }
+        }
+        panic!("nobody came home with news");
+    };
+    let known = home(&mut s);
+    let news = &known.1[0];
+    assert!(news.who == seen && news.reported.unwrap().lived > news.seen.lived);
+    assert!(news.age_minutes > carried.1[0].age_minutes && known.2[0] > 0);
+    run(&mut s, json!({"op":"load_slot","slot":"news"}));
+    assert_eq!(told(&s, Some(&scout)), carried);
+    assert!(told(&s, None).1.is_empty());
+    assert_eq!(home(&mut s), known);
+}
+
+#[test]
 fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let slots = crate::regions::storage::Temporary::new().unwrap();
