@@ -565,9 +565,6 @@ impl Survey {
             {
                 "Carrier in the way · Try again soon"
             }
-            _ if reason.ends_with("a carrier still on the old route") => {
-                "A carrier is still on its way through · Try again soon"
-            }
             _ if reason.contains("cart road exceeds 10% grade") => "Too steep for carts",
             "door steps overlap the road" => "Steps on the road · Move back",
             _ if reason.contains("the race of site") => "Too close to the millrace",

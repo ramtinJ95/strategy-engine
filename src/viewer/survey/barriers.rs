@@ -558,9 +558,8 @@ fn gate(id: &str) -> bool {
 /// that is not about walls.
 pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<String> {
     let has = |text: &str| reason.contains(text);
-    if let Some((id, why)) = (reason.strip_prefix("cannot break "))
-        .or_else(|| reason.strip_prefix("cannot edit "))
-        .and_then(|rest| rest.split_once(": "))
+    if let Some((id, why)) =
+        (reason.strip_prefix("cannot edit ")).and_then(|rest| rest.split_once(": "))
     {
         let name = name(id);
         let why = refusal(why, &|_| name.clone())?;
@@ -616,6 +615,8 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         "Reopen the gate first"
     } else if has("wait for carrier ") && has(" to pass") {
         "A carrier is under it · Try again soon"
+    } else if has("a carrier still on the old route") {
+        "A carrier is still on its way through · Try again soon"
     } else if has("no road connection from ") {
         "A delivery needs this way"
     } else if has("is broken and cannot be laid again") {

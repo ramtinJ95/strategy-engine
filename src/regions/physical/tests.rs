@@ -1957,20 +1957,21 @@ fn a_road_that_a_wreck_buries_carries_nobody_until_that_is_undone() {
     let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: serde_json::Value| {
-        s.execute(serde_json::from_value(line).unwrap()).unwrap();
+        let reply = s.execute(serde_json::from_value(line).unwrap()).unwrap();
+        serde_json::to_value(&reply).unwrap()
     };
     let open = |s: &Stream| s.navigation().unwrap().route("plot1", "plot2").is_ok();
-    for id in ["plot8", "plot9"] {
+    for id in ["plot8", "plot9", "plot10", "plot11", "plot12"] {
         run(&mut s, json!({"op":"vacate_site","id":id}));
     }
     run(
         &mut s,
         json!({"op":"wall","id":"wall1","kit":"palisade",
-            "points":[[146,-1],[140,-1],[128,-1]],"openings":[[136,-1]]}),
+            "points":[[124,-1],[130,-1],[146,-1]],"openings":[[136,-1]]}),
     );
     // Between its posts the tower lets a road through, under its deck.
     run(&mut s, json!({"op":"break","id":"wall1","part":"stakes"}));
-    let road = json!([[136, -4.5], [140, -4.5], [140, 2.5], [136, 2.5]]);
+    let road = json!([[136, -5], [130, -5], [130, 3], [136, 3]]);
     run(&mut s, json!({"op":"road","id":"under","points":road}));
     run(
         &mut s,
@@ -1981,6 +1982,34 @@ fn a_road_that_a_wreck_buries_carries_nobody_until_that_is_undone() {
     assert!(!open(&s));
     run(&mut s, json!({"op":"undo_layout"}));
     assert!(open(&s));
+    // With a free road round the end the frame may fall, but not on the
+    // way of a carrier who has turned off towards it.
+    let round = json!([[136, -5], [121.5, -5], [121.5, 3], [136, 3]]);
+    run(&mut s, json!({"op":"road","id":"round","points":round}));
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":1}],
+            "stock":[{"site":"plot1","good":"grain","units":1}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]}}),
+    );
+    let fell = || serde_json::from_value(json!({"op":"break","id":"wall1","part":"frame"}));
+    let (mut held, mut fallen) = (false, false);
+    for _ in 0..600 {
+        let t = run(&mut s, json!({"op":"step","ticks":15}));
+        let at = &t["agents"][0]["position"];
+        let Ok([x, _, z]) = serde_json::from_value::<[f64; 3]>(at.clone()) else {
+            continue;
+        };
+        if (x - 130.).abs() < 0.1 && (1.5..2.8).contains(&z) {
+            s.execute(fell().unwrap()).unwrap_err();
+            held = true;
+        } else if held && z < -4.8 {
+            s.execute(fell().unwrap()).unwrap();
+            fallen = true;
+            break;
+        }
+    }
+    assert!(held && fallen);
 }
 
 #[test]

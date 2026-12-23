@@ -165,7 +165,7 @@ impl Undo {
                 ..
             }) = &prepared
             {
-                for ((piece, plot), (_, old)) in restored.iter().zip(&previous) {
+                for ((piece, plot), (_, was)) in restored.iter().zip(&previous) {
                     let blocked = |e| format!("cannot undo: {e}");
                     let Some(key) = store.site_owner(piece).map_err(|e| e.to_string())? else {
                         continue;
@@ -174,12 +174,8 @@ impl Undo {
                     let (_, site) = (page.sites.iter())
                         .find(|(name, _)| name == piece)
                         .ok_or("Missing restored site")?;
-                    keeps_clear(t, &site.plan).map_err(blocked)?;
-                    // Mending moves rubble and walls, as breaking does.
-                    let damage = |s: Option<&crate::Site>| s.map_or(0, |s| s.broken.len());
-                    if damage(Some(&site.plan)) != damage(old.as_ref().and_then(Plot::site)) {
-                        t.check_fall(site.parcel(0.).bounds()).map_err(blocked)?;
-                    }
+                    let was = was.as_ref().and_then(Plot::site);
+                    keeps_clear(prepared.as_ref(), &site.plan, was).map_err(blocked)?;
                     if let Some(Plot::Building {
                         foundation: Some(base),
                         ..
