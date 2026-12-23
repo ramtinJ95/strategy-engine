@@ -879,20 +879,22 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     return 1. - max(dark, over_lamp);
 }
 
-const STOPPED = 0u;
-const INSIDE = 1u;
-const OUTSIDE = 2u;
+struct Way {
+    // Whether the light gets there at all, and without leaving the room.
+    open: bool,
+    within: bool,
+}
 
 // How the light of a lamp inside a building gets to `p`: not at all where a
 // wall that stands is in the way, at any angle; straight, in the same room;
 // or out over the walls or where one is gone, past whatever else there is.
-fn way_out(p: vec3f, lamp: Lamp) -> u32 {
+fn way_out(p: vec3f, lamp: Lamp) -> Way {
     let way = p - lamp.at;
-    var found = INSIDE;
+    var within = true;
     for (var i = lamp.first; i < lamp.first + lamp.walls; i++) {
         let wall = lamps.walls[i];
         if p.y > wall.top {
-            found = OUTSIDE;
+            within = false;
         }
         let a = wall.ends.xy - lamp.at.xz;
         let e = wall.ends.zw - wall.ends.xy;
@@ -905,12 +907,12 @@ fn way_out(p: vec3f, lamp: Lamp) -> u32 {
         let along = (a.x * way.z - a.y * way.x) / turn;
         if ray > 0. && ray < 1. && along > -0.001 && along < 1.001 {
             if wall.up != 0u && lamp.at.y + way.y * ray < wall.top {
-                return STOPPED;
+                return Way(false, false);
             }
-            found = OUTSIDE;
+            within = false;
         }
     }
-    return found;
+    return Way(true, within);
 }
 
 struct Lamplight {
@@ -958,10 +960,10 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
         var within = false;
         if lamp.walls > 0u {
             let found = way_out(p, lamp);
-            if found == STOPPED {
+            if !found.open {
                 continue;
             }
-            within = found == INSIDE;
+            within = found.within;
         }
         // A window shines out of its wall, and neither lights nor shows in
         // the mist behind it.
