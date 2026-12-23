@@ -291,6 +291,10 @@ struct Workbench {
 }
 
 /// The resident viewer's tools.
+/// Height the F6 and F8 panels leave a resident scene's own controls, down to
+/// its play buttons.
+const SCENE_CONTROLS: f32 = 230.;
+
 fn sidebar_panel() -> egui::Panel {
     egui::Panel::left("tools")
         .exact_size(244.)
@@ -1242,14 +1246,22 @@ impl Viewer {
             sidebar_panel().show(ui, |ui| {
                 self.scene_controls(ui);
                 let mut clock = None;
-                if self.daylight_panel {
-                    clock = Some(controls::environment(ui, self.mode.stage()));
-                    ui.separator();
-                }
-                if self.graphics_panel {
-                    controls::graphics(ui, self.mode.stage());
-                    ui.separator();
-                }
+                // However many rows they have, these leave the scene's own
+                // controls below them in reach.
+                let room = (ui.available_height() - SCENE_CONTROLS).max(100.);
+                egui::ScrollArea::vertical()
+                    .id_salt("panels")
+                    .max_height(room)
+                    .show(ui, |ui| {
+                        if self.daylight_panel {
+                            clock = Some(controls::environment(ui, self.mode.stage()));
+                            ui.separator();
+                        }
+                        if self.graphics_panel {
+                            controls::graphics(ui, self.mode.stage());
+                            ui.separator();
+                        }
+                    });
                 egui::ScrollArea::vertical()
                     .id_salt(self.scene())
                     .show(ui, |ui| match &mut self.mode {
