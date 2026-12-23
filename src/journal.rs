@@ -209,6 +209,7 @@ pub(crate) fn effect(cmd: &Command) -> Effect {
         | CalmReach { .. }
         | Sweep { .. }
         | Shelter { .. }
+        | RainSample { .. }
         | Doorway { .. }
         | SupplyPlan {}
         | CustodyTrace { .. }

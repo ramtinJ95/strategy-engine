@@ -262,6 +262,7 @@ impl Editor {
                     | Command::Preview {}
                     | Command::Sweep { .. }
                     | Command::Shelter { .. }
+                    | Command::RainSample { .. }
                     | Command::Doorway { .. }
                     | Command::Forecast { .. }
                     | Command::Pick { .. }
