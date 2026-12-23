@@ -2736,6 +2736,50 @@ fn a_load_after_an_undo_can_still_undo_every_home() {
 }
 
 #[test]
+fn an_undo_gives_a_house_back_its_goods_order_and_need() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let part = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        let board = t.supply.as_ref().unwrap();
+        let order = board.requests.iter().find(|r| r.demand.to == "plot8");
+        let need = board.needs.iter().find(|n| n.site == "plot8");
+        (
+            board.stock.iter().find(|b| b.site == "plot8").cloned(),
+            order.map(|r| (r.demand.units, r.unclaimed, r.closed)),
+            need.map(|n| (n.schedule, n.due.saturating_sub(t.tick))),
+        )
+    };
+    let undo = json!({"op":"undo_layout"});
+    let vacate = json!({"op":"vacate_site","id":"plot8"});
+    run(&mut s, json!({"op":"start_work"}));
+    for edit in [
+        vacate.clone(),
+        json!({"op":"refit_site","id":"plot8","role":"store"}),
+        json!({"op":"connect_site","id":"plot8","connected":false}),
+    ] {
+        run(&mut s, json!({"op":"step","ticks":100}));
+        let was = part(&mut s);
+        assert!(was.0.as_ref().unwrap().units > 0 && !was.1.unwrap().2);
+        run(&mut s, edit);
+        assert!(part(&mut s).1.unwrap().2);
+        run(&mut s, json!({"op":"save_slot","slot":"home"}));
+        run(&mut s, json!({"op":"load_slot","slot":"home"}));
+        run(&mut s, json!({"op":"step","ticks":50}));
+        run(&mut s, undo.clone());
+        assert_eq!(part(&mut s), was);
+    }
+    // A delivery that began without it has nothing to give back.
+    run(&mut s, vacate);
+    run(&mut s, json!({"op":"start_work"}));
+    run(&mut s, undo);
+    assert_eq!(part(&mut s), (None, None, None));
+}
+
+#[test]
 fn a_load_calls_everyone_what_the_save_does_whatever_the_list_holds() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let slots = crate::regions::storage::Temporary::new().unwrap();

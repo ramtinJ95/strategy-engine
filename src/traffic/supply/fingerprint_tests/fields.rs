@@ -185,6 +185,12 @@ fn fingerprint_tracks_each_supply_field() {
             next_due ["production"] => *v = Some(864),
             pending_output ["production"] => *v += 1,
             choices ["supply"] => v[0][0] = 1,
+            released ["supply"] => v.push(Released {
+                tick: 360,
+                orders: vec![(0, 2, 1)],
+                needs: vec![],
+                stock: vec![(0, 5)],
+            }),
             wake ["supply"] => *v = !*v,
             total ["supply"] => *v += 1,
             ; skip refuse_crew, scripted, rule_failures, rule_refusals, arrived,

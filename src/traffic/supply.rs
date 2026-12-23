@@ -116,6 +116,18 @@ pub(crate) struct Job<'a> {
     pub last_eligible: bool,
 }
 
+/// What a delivery held of a building when an edit took it out, by place in
+/// the ledger, for the undo of that edit.
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Debug)]
+pub(super) struct Released {
+    tick: u64,
+    /// The units ordered and those nobody had claimed.
+    orders: Vec<(usize, u32, u32)>,
+    needs: Vec<(usize, Use)>,
+    stock: Vec<(usize, u32)>,
+}
+
 /// Why a building stays in a delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bound {
@@ -283,6 +295,9 @@ pub struct Supply {
     /// of people who stay at a process.
     #[serde(skip)]
     pub(super) choices: Vec<Vec<usize>>,
+    /// What edits took out, the latest last.
+    #[serde(skip)]
+    released: Vec<Released>,
     #[serde(skip)]
     pub(super) wake: bool,
     #[serde(skip)]
@@ -364,6 +379,7 @@ impl Supply {
             next_due,
             pending_output,
             choices,
+            released,
             wake,
             total,
             // How the loads came to be decided, not what they are.
@@ -419,6 +435,36 @@ impl Supply {
         choices.len().feed(ledger);
         for ids in choices {
             ids.feed(ledger);
+        }
+        // A delivery that no edit took from is what it was before one could.
+        if !released.is_empty() {
+            "released.v1".feed(ledger);
+            released.len().feed(ledger);
+            for Released {
+                tick,
+                orders,
+                needs,
+                stock,
+            } in released
+            {
+                tick.feed(ledger);
+                orders.len().feed(ledger);
+                for (id, units, unclaimed) in orders {
+                    id.feed(ledger);
+                    units.feed(ledger);
+                    unclaimed.feed(ledger);
+                }
+                needs.len().feed(ledger);
+                for (id, need) in needs {
+                    id.feed(ledger);
+                    need.feed(ledger);
+                }
+                stock.len().feed(ledger);
+                for (bin, units) in stock {
+                    bin.feed(ledger);
+                    units.feed(ledger);
+                }
+            }
         }
         wake.feed(ledger);
         total.feed(ledger);
@@ -628,6 +674,7 @@ impl Traffic {
             stock,
             requests,
             choices,
+            released: Vec::new(),
             wake: true,
             total: 0,
             scripted: false,
@@ -691,12 +738,28 @@ impl Traffic {
     }
 
     /// Take a building out of the delivery: its orders close, it uses nothing
-    /// up any more, and what lies there goes with it.
-    pub(crate) fn release(&mut self, id: &str) -> Result<(), Bound> {
+    /// up any more, and what lies there goes with it. Returns whether the
+    /// delivery had to do with it.
+    pub(crate) fn release(&mut self, id: &str) -> Result<bool, Bound> {
         self.keeps(id)?;
         let Some(board) = self.supply.as_mut().filter(|board| board.holds(id)) else {
-            return Ok(());
+            return Ok(false);
         };
+        board.released.push(Released {
+            tick: self.tick,
+            orders: (board.requests.iter().enumerate())
+                .filter(|(_, r)| r.demand.to == id && !r.closed)
+                .map(|(i, r)| (i, r.demand.units, r.unclaimed))
+                .collect(),
+            needs: (board.needs.iter().enumerate())
+                .filter(|(_, n)| n.site == id && n.schedule.is_some())
+                .map(|(i, n)| (i, n.clone()))
+                .collect(),
+            stock: (board.stock.iter().enumerate())
+                .filter(|(_, bin)| bin.site == id && bin.units != 0)
+                .map(|(i, bin)| (i, bin.units))
+                .collect(),
+        });
         let next = board.elsewhere(&self.lanes, id).expect("just asked");
         for &(crew, order) in &next {
             let lane = &mut self.lanes[crew];
@@ -719,7 +782,42 @@ impl Traffic {
         }
         // What was short or complete is judged again without it.
         self.status = TrafficStatus::Running;
+        Ok(true)
+    }
+
+    /// Give back what the latest release took. A need goes on with the wait
+    /// it had left: nobody was there to use anything up meanwhile.
+    pub(crate) fn rejoin(&mut self) -> Result<(), String> {
+        let Some(board) = &mut self.supply else {
+            return Ok(());
+        };
+        let Some(was) = board.released.pop() else {
+            return Ok(());
+        };
+        for (id, units, unclaimed) in was.orders {
+            let r = &mut board.requests[id];
+            (r.demand.units, r.unclaimed, r.closed) = (units, unclaimed, false);
+        }
+        for (lane, ids) in self.lanes.iter().zip(&mut board.choices) {
+            let open = (board.requests.iter().enumerate())
+                .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
+            *ids = open.map(|(id, _)| id).collect();
+        }
+        board.resume_needs(was.needs, self.tick - was.tick);
+        for (bin, units) in was.stock {
+            board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
+            board.stock[bin].units += units;
+        }
+        board.wake = true;
+        self.status = TrafficStatus::Running;
         Ok(())
+    }
+
+    /// Drop what the latest release took: the edit has no undo.
+    pub(crate) fn forget_release(&mut self) {
+        if let Some(board) = &mut self.supply {
+            board.released.pop();
+        }
     }
 
     /// Another rule decides from the next tick on. A crew a script left idle

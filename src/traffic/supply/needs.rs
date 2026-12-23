@@ -214,6 +214,16 @@ impl Supply {
         self.plan_needs();
     }
 
+    /// Take up needs again as they were, `away` ticks later.
+    pub(super) fn resume_needs(&mut self, needs: Vec<(usize, Use)>, away: u64) {
+        for (id, mut need) in needs {
+            need.due += away;
+            need.since += away;
+            self.needs[id] = need;
+        }
+        self.plan_needs();
+    }
+
     fn plan_needs(&mut self) {
         let due = self.needs.iter().filter(|n| n.schedule.is_some());
         self.next_need = due.map(|n| n.due).min();

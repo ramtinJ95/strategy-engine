@@ -645,17 +645,19 @@ The supply plan follows from the layout: [roles.json](../assets/roles.json)
 says what a building of each role keeps, makes and uses up, with how many
 workers and carriers, and every good there is. Whoever makes a good sends it
 to the buildings that keep it, or straight to whoever needs it where nobody
-does; several share the work, the nearest first. A building off the road gives
+does. Several share the work evenly, however far they are, and only what does
+not divide goes to the nearest. A building off the road gives
 and takes nothing, and its card says so. Press **P**. Grain goes through the
 gate, flour across the bridge, bread back and on to the houses, which
 [eat it](#let-a-building-use-up-goods). More houses order bread than two
 batches bake, so the work ends short.
 
 The plan is taken when work starts. A building placed or given a role later
-joins with **Scenario → Start again…**, which its card offers. A building that
-only receives can be vacated, disconnected or given another role during a
-delivery, once nobody is on the way to it: its orders and needs end, and what
-lies there goes with it. A new role in `assets/roles.json` needs no Rust: name
+joins when it starts again: **Start again…** on its card or under **Scenario**.
+A building that only receives can be vacated, disconnected or given another
+role during a delivery, once nobody is on the way to it: its orders and needs
+end, and what lies there goes with it. **Undo** gives all of it back, and a need
+goes on with the wait it had left. A new role in `assets/roles.json` needs no Rust: name
 its shape, goods and process, and it is in the build bar and the **Role** menu.
 The workshop is such a role. The [roles trace](../tests/traces/live-roles.jsonl)
 places it and a second mill, starts work again, and shows both staffed and at
@@ -1596,7 +1598,8 @@ jq -c '[.traffic.tick, .traffic.status, .unmet.latest[-1]]' target/live-needs.js
 
 The trace takes the store's carriers off the job until the house has eaten its
 bread, reads the lack on the roof, on the card and in the custody list, and
-puts them back. Then `feed_the_short` orders the next loaf.
+puts them back. Then `feed_the_short` orders the next loaf. The bakery gets fuel,
+and its bread goes first to the houses that have had none.
 
 - **On the map:** a pip over the roof for each unit, up to five. When the site
   went short the empty pip has a gold ring and the name says what it needs,
