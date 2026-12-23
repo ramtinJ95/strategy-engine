@@ -157,14 +157,12 @@ fn bakery_stacks_turn_with_the_door_and_lift_with_the_roof() {
     }
     s.execute(crate::Command::Break {
         id: "b".into(),
-        part: "chimney".into(),
+        part: "roof_front".into(),
     })
     .unwrap();
-    assert!(
-        stacks
-            .into_iter()
-            .all(|ray| Mesh::pick(&s.world, ray, None).is_none())
-    );
+    // The stack on the broken slope falls, the one behind the ridge stands.
+    let up = stacks.map(|ray| Mesh::pick(&s.world, ray, None).is_some());
+    assert_eq!(up, [false, true]);
 }
 
 #[test]

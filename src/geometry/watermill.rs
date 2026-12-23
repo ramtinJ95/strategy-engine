@@ -338,8 +338,8 @@ impl Model {
         let h = rise * 0.78;
         let reach = run + lip;
         self.block(
-            face - front * 0.05 + UP * (h * 0.5),
-            size(1.74, h, 0.1),
+            face - front * 0.04 + UP * (h * 0.5),
+            size(1.74, h, 0.08),
             plaster,
         );
         // Where the slope, a little under its tiles, rises to the plate.
