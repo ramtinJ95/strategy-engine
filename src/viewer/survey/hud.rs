@@ -327,11 +327,12 @@ impl Survey {
                 let mut at = roles.iter().filter(|(site, _)| *site == id);
                 at.any(|(_, role)| role.entry().keeps.contains(&good.id))
             };
-            if !roles.iter().any(|(id, _)| keeps(id)) {
+            // A good that nobody has a use for is not counted, which is not
+            // the same as none.
+            let kept = (board.stock.iter()).filter(|b| b.good == good.id && keeps(&b.site));
+            let Some(units) = kept.map(|b| b.units).reduce(|a, b| a + b) else {
                 continue;
-            }
-            let kept = board.stock.iter().filter(|b| b.good == good.id);
-            let units: u32 = kept.filter(|b| keeps(&b.site)).map(|b| b.units).sum();
+            };
             ui.label(egui::RichText::new(&good.name).color(MUTED));
             ui.label(egui::RichText::new(units.to_string()).strong().monospace())
                 .on_hover_text(format!("{units} {} in storage", good.id));
