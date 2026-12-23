@@ -2,16 +2,18 @@
 //! woodpiles set out beside buildings. `crate::dressing` derives where each
 //! stands, so nothing of one is ever kept but its damage.
 //!
-//! Each prop is one recipe from assets/parts.json at a size, with the paint
-//! for its placed slot, drawn as one instance while it is whole. Its named
-//! parts say what holds each of them up, as those of a wall or a building do.
-use super::Archetype;
+//! Each prop is put together from recipes of assets/parts.json, most from
+//! one. Every use of a recipe is an instance of the same mesh, so a stack of
+//! barrels is drawn with the barrels beside it. Its named parts say what
+//! holds each of them up, as those of a wall or a building do.
 use super::parts::{PartId, parts};
+use super::{Archetype, Finish};
 use crate::{
     barrier::{Rubble, check_rubble},
+    geometry::{Paint, finish},
     support::{Parts, WALL},
 };
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use serde::Deserialize;
 use std::{collections::BTreeMap, ops::Range, sync::LazyLock};
 
@@ -19,23 +21,54 @@ use std::{collections::BTreeMap, ops::Range, sync::LazyLock};
 #[serde(deny_unknown_fields)]
 struct Item {
     name: String,
-    part: String,
+    /// A recipe that fills the size.
+    part: Option<String>,
     size: [f32; 3],
+    /// The paint for its placed slot.
+    #[serde(default)]
     placed: [u8; 3],
+    #[serde(default)]
+    with: Vec<Fitted>,
     #[serde(default)]
     hangs: f32,
     parts: Parts,
 }
 
-/// A shared part at a size, with the paint for its placed slot.
+/// One more recipe in a prop, between two corners in metres from the middle
+/// of its foot.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fitted {
+    part: String,
+    from: [f32; 3],
+    to: [f32; 3],
+    /// The part of the prop it belongs to, all of it.
+    of: String,
+    /// What its placed slot is of, instead of the prop's own paint.
+    finish: Option<Finish>,
+}
+
+/// A shared part in its place in a prop, about the middle of its foot.
+#[derive(Debug)]
+pub(crate) struct Fitting {
+    pub part: PartId,
+    pub center: Vec3,
+    pub half: Vec3,
+    pub placed: Paint,
+}
+
+/// The runs of a prop's shapes, by the part of it each belongs to.
+type Runs = Vec<(String, Range<usize>)>;
+
 #[derive(Debug)]
 pub(crate) struct Prop {
     /// What a player calls it.
     pub name: String,
-    pub part: PartId,
+    /// What it is put together from, in the order of its shapes.
+    pub fittings: Vec<Fitting>,
+    pub runs: Runs,
     /// Width along the wall, height, depth away from it; metres.
     pub size: [f32; 3],
-    pub placed: [u8; 3],
     /// How high its lowest point hangs over the ground, for one on a wall.
     pub hangs: f32,
     /// What holds up each of its parts.
@@ -43,17 +76,62 @@ pub(crate) struct Prop {
 }
 
 impl Prop {
-    /// The runs of its recipe's shapes, by the part each belongs to.
-    pub(crate) fn runs(&'static self) -> impl Iterator<Item = (&'static str, Range<usize>)> {
-        let only = self.parts.names().find(|n| *n != WALL).unwrap_or_default();
-        let runs = parts().runs(self.part).iter();
-        runs.map(move |(of, run)| (of.as_deref().unwrap_or(only), run.clone()))
-    }
-
     /// How high it reaches over the ground. Nothing else stands under one
     /// that hangs: it needs that ground to fall on.
     pub(crate) fn top(&self) -> f64 {
         f64::from(self.hangs + self.size[1])
+    }
+}
+
+impl Item {
+    /// Put it together. A shape of no named part belongs to its `only` one.
+    fn fit(&self, only: &str) -> Result<(Vec<Fitting>, Runs), String> {
+        let find = |part: &str| {
+            let id = parts().find(part);
+            id.ok_or_else(|| format!("uses an unknown part {part}"))
+        };
+        let [r, g, b] = self.placed;
+        let placed = [r, g, b, finish::PLASTER];
+        let (mut fittings, mut runs) = (Vec::new(), Runs::new());
+        let mut start = 0;
+        let mut fit = |fitting: Fitting, of: Option<&str>| {
+            for (part, run) in parts().runs(fitting.part) {
+                let of = of.or(part.as_deref()).unwrap_or(only);
+                let end = start + run.len();
+                match runs.last_mut().filter(|(last, _)| last == of) {
+                    Some((_, run)) => run.end = end,
+                    None => runs.push((of.into(), start..end)),
+                }
+                start = end;
+            }
+            fittings.push(fitting);
+        };
+        if let Some(part) = &self.part {
+            let half = Vec3::from(self.size) * 0.5;
+            let fitting = Fitting {
+                part: find(part)?,
+                center: Vec3::Y * half.y,
+                half,
+                placed,
+            };
+            fit(fitting, None);
+        }
+        for with in &self.with {
+            let [from, to] = [with.from, with.to].map(Vec3::from);
+            let half = Vec3::from(self.size) * 0.5;
+            let [lo, hi] = [-half.with_y(0.), half.with_y(self.size[1])];
+            if !(from.cmpge(lo).all() && from.cmplt(to).all() && to.cmple(hi).all()) {
+                return Err(format!("has a {} outside its size", with.part));
+            }
+            let fitting = Fitting {
+                part: find(&with.part)?,
+                center: (from + to) * 0.5,
+                half: (to - from) * 0.5,
+                placed: with.finish.map_or(placed, Finish::paint),
+            };
+            fit(fitting, Some(&with.of));
+        }
+        Ok((fittings, runs))
     }
 }
 
@@ -134,21 +212,20 @@ impl DressingKit {
             if name.contains('-') {
                 return Err(format!("{name}: a hyphen numbers a prop of a yard"));
             }
-            let part = (parts().find(&item.part))
-                .ok_or_else(|| format!("{name} uses an unknown part {}", item.part))?;
             if !item.size.iter().all(|s| *s > 0.) || !(0. ..=4.).contains(&item.hangs) {
                 return Err(format!(
                     "{name} needs a positive size and a height to hang at"
                 ));
             }
+            let only = item.parts.names().next().unwrap_or_default();
+            let (fittings, runs) = item.fit(only).map_err(|e| format!("{name} {e}"))?;
             let held = item.parts.hung();
             let hung = held.names().any(|n| n == WALL);
-            let only = held.names().find(|n| *n != WALL).unwrap_or_default();
-            let runs = parts().runs(part).iter();
-            let mut draws: Vec<&str> = runs.map(|(of, _)| of.as_deref().unwrap_or(only)).collect();
+            let mut draws: Vec<&str> = runs.iter().map(|(of, _)| &**of).collect();
             draws.extend(hung.then_some(WALL));
             held.check(&draws).map_err(|e| format!("{name}: {e}"))?;
-            let mut goes = (parts().lights(part).iter()).filter_map(|l| l.of.as_deref());
+            let lights = fittings.iter().flat_map(|f| parts().lights(f.part));
+            let mut goes = lights.filter_map(|l| l.of.as_deref());
             if let Some(of) = goes.find(|of| !held.names().any(|n| n == *of)) {
                 return Err(format!("{name}: a light burns in an unknown part {of}"));
             }
@@ -158,9 +235,9 @@ impl DressingKit {
             }
             let prop = Prop {
                 name: item.name,
-                part,
+                fittings,
+                runs,
                 size: item.size,
-                placed: item.placed,
                 hangs: item.hangs,
                 parts: held,
             };

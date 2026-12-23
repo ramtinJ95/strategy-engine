@@ -393,29 +393,32 @@ impl Model {
     ) {
         let prop = set.kit();
         let kit = crate::kit::kit().expect("building kit validated at placement");
-        let half = Vec3::from(prop.size) * 0.5;
-        let frame = (
-            Vec3::Y * (prop.hangs + half.y),
-            [Vec3::X, Vec3::Y, Vec3::Z],
-            half,
-        );
-        let [r, g, b] = prop.placed;
-        let placed = [r, g, b, finish::PLASTER];
         self.section(Part::Prop, |m| {
-            m.place(kit, prop.part, frame, [placed, [0; 4]])
+            for f in &prop.fittings {
+                let center = f.center + Vec3::Y * prop.hangs;
+                let frame = (center, [Vec3::X, Vec3::Y, Vec3::Z], f.half);
+                m.place(kit, f.part, frame, [f.placed, [0; 4]]);
+            }
         });
         // Each shape of a recipe is one piece.
-        self.spans = (prop.runs())
-            .map(|(name, range)| Span { name, range })
+        self.spans = (prop.runs.iter())
+            .map(|(name, range)| Span {
+                name,
+                range: range.clone(),
+            })
             .collect();
         if !site.broken.is_empty() {
-            let whole = self.placements.pop();
-            self.wreck(site, &rubble::Lot::prop(site, set, land));
-            // Drawn by the piece from here on, but its lights still burn.
+            // What carries a light is drawn by the piece from here on, but
+            // its lights still burn.
             let lights = |p: &Placement| !crate::kit::parts::parts().lights(p.part).is_empty();
-            let lit = whole.filter(lights);
-            self.placements
-                .splice(0..0, lit.map(|p| Placement { pieces: 0..0, ..p }));
+            let whole = std::mem::take(&mut self.placements);
+            let (lit, others): (Vec<_>, _) = whole.into_iter().partition(lights);
+            self.placements = others;
+            self.wreck(site, &rubble::Lot::prop(site, set, land));
+            self.placements.splice(
+                0..0,
+                lit.into_iter().map(|p| Placement { pieces: 0..0, ..p }),
+            );
         }
         self.translate(ground(site.center, 0.));
     }

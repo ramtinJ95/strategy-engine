@@ -5,7 +5,12 @@
       "parts": { "barrel": { "name": "barrel", "falls": "staves" } }
     },
     "barrels": {
-      "name": "barrels", "part": "barrels", "size": [1.16, 1.64, 0.56], "placed": [0, 0, 0],
+      "name": "barrels", "size": [1.16, 1.64, 0.56],
+      "with": [
+        { "part": "barrel", "of": "barrel_a", "from": [-0.57, 0, -0.28], "to": [-0.01, 0.82, 0.28] },
+        { "part": "barrel", "of": "barrel_b", "from": [0.01, 0, -0.28], "to": [0.57, 0.82, 0.28] },
+        { "part": "barrel", "of": "barrel_c", "from": [-0.28, 0.82, -0.28], "to": [0.28, 1.64, 0.28] }
+      ],
       "parts": {
         "barrel_a": { "name": "right barrel", "falls": "staves" },
         "barrel_b": { "name": "left barrel", "falls": "staves" },
@@ -58,21 +63,47 @@
       }
     },
     "store_sign": {
-      "name": "store sign", "part": "store_sign", "size": [0.1, 1.05, 0.73], "placed": [212, 198, 164], "hangs": 1.85,
+      "name": "store sign", "part": "sign", "size": [0.1, 1.05, 0.73], "placed": [212, 198, 164], "hangs": 1.85,
+      "with": [
+        { "part": "block", "of": "board", "finish": "oak", "from": [-0.045, 0.138, -0.085], "to": [0.045, 0.681, 0.172] },
+        { "part": "block", "of": "board", "finish": "oak", "from": [-0.046, 0.221, -0.114], "to": [0.046, 0.599, 0.201] },
+        { "part": "block", "of": "board", "finish": "oak", "from": [-0.047, 0.327, -0.131], "to": [0.047, 0.492, 0.219] },
+        { "part": "block", "of": "board", "finish": "timber", "from": [-0.05, 0.183, -0.102], "to": [0.05, 0.221, 0.19] },
+        { "part": "block", "of": "board", "finish": "timber", "from": [-0.05, 0.296, -0.131], "to": [0.05, 0.334, 0.219] },
+        { "part": "block", "of": "board", "finish": "timber", "from": [-0.05, 0.485, -0.131], "to": [0.05, 0.523, 0.219] },
+        { "part": "block", "of": "board", "finish": "timber", "from": [-0.05, 0.599, -0.102], "to": [0.05, 0.636, 0.19] }
+      ],
       "parts": {
         "bracket": { "name": "bracket", "on": ["wall"], "falls": "boards" },
         "board": { "name": "sign", "on": ["bracket"], "falls": "panel" }
       }
     },
     "bakery_sign": {
-      "name": "bakery sign", "part": "bakery_sign", "size": [0.1, 1.05, 0.73], "placed": [58, 84, 66], "hangs": 1.85,
+      "name": "bakery sign", "part": "sign", "size": [0.1, 1.05, 0.73], "placed": [58, 84, 66], "hangs": 1.85,
+      "with": [
+        { "part": "block", "of": "board", "finish": "ochre", "from": [-0.045, 0.239, -0.161], "to": [0.045, 0.372, 0.248] },
+        { "part": "block", "of": "board", "finish": "ochre", "from": [-0.046, 0.296, -0.184], "to": [0.046, 0.447, 0.272] },
+        { "part": "block", "of": "board", "finish": "ochre", "from": [-0.045, 0.447, -0.131], "to": [0.045, 0.523, 0.219] },
+        { "part": "block", "of": "board", "finish": "ochre", "from": [-0.045, 0.523, -0.061], "to": [0.045, 0.568, 0.149] },
+        { "part": "block", "of": "board", "finish": "timber", "from": [-0.05, 0.402, -0.082], "to": [0.05, 0.523, -0.053] },
+        { "part": "block", "of": "board", "finish": "timber", "from": [-0.05, 0.402, 0.029], "to": [0.05, 0.523, 0.058] },
+        { "part": "block", "of": "board", "finish": "timber", "from": [-0.05, 0.402, 0.14], "to": [0.05, 0.523, 0.169] }
+      ],
       "parts": {
         "bracket": { "name": "bracket", "on": ["wall"], "falls": "boards" },
         "board": { "name": "sign", "on": ["bracket"], "falls": "panel" }
       }
     },
     "mill_sign": {
-      "name": "mill sign", "part": "mill_sign", "size": [0.1, 1.05, 0.73], "placed": [60, 80, 104], "hangs": 1.85,
+      "name": "mill sign", "part": "sign", "size": [0.1, 1.05, 0.73], "placed": [60, 80, 104], "hangs": 1.85,
+      "with": [
+        { "part": "block", "of": "board", "finish": "chalk", "from": [-0.045, 0.107, 0.031], "to": [0.045, 0.712, 0.057] },
+        { "part": "block", "of": "board", "finish": "chalk", "from": [-0.046, 0.393, -0.19], "to": [0.046, 0.426, 0.277] },
+        { "part": "block", "of": "board", "finish": "chalk", "from": [-0.044, 0.485, 0.057], "to": [0.044, 0.712, 0.137] },
+        { "part": "block", "of": "board", "finish": "chalk", "from": [-0.044, 0.289, 0.102], "to": [0.044, 0.393, 0.277] },
+        { "part": "block", "of": "board", "finish": "chalk", "from": [-0.044, 0.107, -0.05], "to": [0.044, 0.334, 0.031] },
+        { "part": "block", "of": "board", "finish": "chalk", "from": [-0.044, 0.426, -0.19], "to": [0.044, 0.53, -0.015] }
+      ],
       "parts": {
         "bracket": { "name": "bracket", "on": ["wall"], "falls": "boards" },
         "board": { "name": "sign", "on": ["bracket"], "falls": "panel" }
@@ -122,7 +153,7 @@
     "house": [["flowers"], ["woodpile", "barrel"], ["barrel"]],
     "store": [["store_sign"], ["stall", "lamp_post"], ["apples", "cabbages", "barrels"], ["turnips", "barrel"]],
     "bakery": [["bakery_sign"], ["flowers", "lamp_post"], ["woodpile", "woodpile"], ["barrel"]],
-    "mill": [["mill_sign"], ["barrel", "lamp_post"], ["barrels", "turnips"]],
+    "mill": [["mill_sign"], ["lamp_post"], ["barrels", "turnips"]],
     "watermill": [["barrels", "lamp_post"], ["apples", "flowers"]]
   }
 }

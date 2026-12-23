@@ -2521,7 +2521,7 @@ fn replace_and_restore_a_town_shift() {
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
                 assert!(f.view.camera.unwrap().span > 175.);
-                assert!(f.view.stats.draw_calls <= 71, "{:?}", f.view.stats);
+                assert!(f.view.stats.draw_calls <= 72, "{:?}", f.view.stats);
             }
             _ => {}
         }

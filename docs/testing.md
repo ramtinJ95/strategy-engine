@@ -928,8 +928,10 @@ What is set out beside a building or a street breaks the same way: click a
 stall, barrel, sign, well or lamp post. `assets/props.json` gives each prop its `parts`,
 the rubble they fall as (`nothing` for water) and the `yards` that list them; a
 part that rests on `wall` hangs from the wall it is set out at and falls with
-it. The shapes and lights are in `assets/parts.json`, each `of` one part. Its id is its
-building's and its own, as `plot1/stall`. Where it stands is worked out from
+it. The shapes and lights are in `assets/parts.json`, each `of` one part. A prop
+takes one shape at its `size`, more of them `with` it, or both: a stack is
+three of the same barrel, so it adds no draw. Its id is its building's and its
+own, as `plot1/stall`. Where it stands is worked out from
 the roads and buildings around it, so only its damage is saved. Its rubble stays
 clear of roads, doorsteps and whatever stands beside it. An edit that would set
 a prop on the way of a carrier still on an old route is refused.

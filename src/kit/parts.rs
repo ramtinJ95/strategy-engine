@@ -95,16 +95,6 @@ struct Drum {
     /// to its frame, as a hipped roof.
     #[serde(default)]
     turn: f32,
-    /// Where its axis stands in the frame, along and across, and the share
-    /// of the frame's half-extents its radius takes there.
-    #[serde(default)]
-    centre: [f32; 2],
-    #[serde(default = "whole")]
-    spread: [f32; 2],
-}
-
-fn whole() -> [f32; 2] {
-    [1.; 2]
 }
 
 #[derive(Debug, Deserialize)]
@@ -466,12 +456,11 @@ impl Drum {
         if !(0. ..1.).contains(&self.turn) {
             return Err("a drum turns by less than one segment".into());
         }
-        let ([cx, cz], [sx, sz]) = (self.centre, self.spread);
         let n = f32::from(self.segments);
         let at = |[y, r, o]: [f32; 3], k: u8| {
             let (sin, cos) = (TAU * (f32::from(k) + self.turn) / n).sin_cos();
             Corner {
-                anchor: Vec3::new(cx + cos * r * sx, y, cz + sin * r * sz),
+                anchor: Vec3::new(cos * r, y, sin * r),
                 offset: Vec3::new(cos * o, 0., sin * o),
             }
         };
@@ -487,7 +476,7 @@ impl Drum {
         if self.caps {
             for ring in [self.rings[0], self.rings[self.rings.len() - 1]] {
                 let centre = Corner {
-                    anchor: Vec3::new(cx, ring[0], cz),
+                    anchor: Vec3::Y * ring[0],
                     offset: Vec3::ZERO,
                 };
                 for k in 0..self.segments {
