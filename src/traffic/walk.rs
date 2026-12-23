@@ -59,12 +59,14 @@ pub enum Phase {
 /// A way along the roads and over open ground, where on it those start and
 /// end (before and after that they are on a door path or step aside), and
 /// where along it there is room to step aside, by the tick they get there.
+/// Who stood about when it was looked for says whether an edit changed it.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug)]
 pub(crate) struct Way {
     pub(super) leg: Arc<Leg>,
     road: (f64, f64),
     room: Arc<[(u64, DVec3)]>,
+    past: Arc<[DVec2]>,
 }
 
 /// Off the road beside their way, or stepping off it or back.
@@ -273,8 +275,9 @@ pub(crate) trait Ways {
     fn way(&mut self, kind: Kind, from: &End, to: &End, others: &Claims) -> Result<Way, String>;
     /// Somewhere to stand by a place, in nobody's way.
     fn stop(&mut self, kind: Kind, place: &Place, others: &Claims) -> Result<End, String>;
-    /// Somewhere to stand on this side of a point of a road.
-    fn beside(&mut self, kind: Kind, road: DVec2, out: DVec2, others: &Claims) -> Option<End>;
+    /// Whether someone who stands at `side` of a point of their way still can,
+    /// and get there and back.
+    fn holds(&mut self, kind: Kind, road: DVec2, side: DVec2) -> bool;
     /// Whether someone can stand here, off every road.
     fn stands(&mut self, kind: Kind, at: DVec2) -> bool;
     /// The middle of a body that stands here.
@@ -289,6 +292,7 @@ impl Way {
     pub(crate) fn new(
         leg: Arc<Leg>,
         [on, off]: [DVec2; 2],
+        past: &[DVec2],
         mut beside: impl FnMut(DVec2, DVec2) -> Option<DVec3>,
     ) -> Result<Self, String> {
         let at = |p: DVec2| move |q: &DVec3| q.xz().distance(p) < 1e-3;
@@ -313,7 +317,29 @@ impl Way {
                 Some((tick, side))
             })
             .collect();
-        Ok(Self { leg, road, room })
+        Ok(Self {
+            leg,
+            road,
+            room,
+            past: past.into(),
+        })
+    }
+
+    /// The same way on the land as it is now, unless that changed it.
+    fn again(&self, kind: Kind, [from, to]: [&End; 2], ways: &mut impl Ways) -> Option<Self> {
+        let past = Claims {
+            spots: self.past.to_vec(),
+            ways: Vec::new(),
+        };
+        let way = ways.way(kind, from, to, &past).ok()?;
+        let (old, new) = (&self.leg.forecast, &way.leg.forecast);
+        let same = old.tick == new.tick && self.leg.divergence(new, true).is_none();
+        same.then_some(way)
+    }
+
+    /// Where there is room to step aside at this tick.
+    fn room_at(&self, tick: u64) -> Option<DVec3> {
+        self.room.iter().find(|r| r.0 == tick).map(|r| r.1)
     }
 
     /// Of someone who stands here and came from nowhere.
@@ -322,7 +348,17 @@ impl Way {
             leg: Leg::compiled(crate::Motion::standing(at, super::SPEED, super::BODY)),
             road: (0., 0.),
             room: Arc::new([]),
+            past: Arc::new([]),
         }
+    }
+}
+
+/// Whether someone who stands here still can.
+pub(crate) fn holds(kind: Kind, at: &End, ways: &mut impl Ways) -> bool {
+    match at {
+        End::Beside { road, side } => ways.holds(kind, *road, *side),
+        End::At(at) => ways.stands(kind, *at),
+        End::Here(_) | End::Door(_) => false,
     }
 }
 
@@ -1526,10 +1562,18 @@ impl Traffic {
     /// left stops, see [`Walk::barred`]. An edit that would land on someone
     /// is refused with whom.
     pub(crate) fn rewalk(&mut self, ways: &mut impl Ways) -> Result<(), (usize, String)> {
-        for id in 0..self.agents.len() {
+        // Those on a crew count as changed.
+        let mut goes_on = vec![false; self.agents.len()];
+        for (id, goes_on) in goes_on.iter_mut().enumerate() {
             if let Some(old) = self.agents[id].walk.clone() {
                 let stopped = old.barred;
-                let walk = self.keep(id, *old, ways).map_err(|e| (id, e))?;
+                let way = old
+                    .way
+                    .again(self.agents[id].kind, [&old.from, &old.goal], ways);
+                *goes_on = (way.as_ref())
+                    .is_some_and(|w| w.room_at(old.until) == old.way.room_at(old.until));
+                let walk = self.keep(id, *old, way, ways).map_err(|e| (id, e))?;
+                *goes_on &= stopped == walk.barred;
                 if stopped && !walk.barred {
                     // Out once more, also where nobody else was left moving.
                     self.status = TrafficStatus::Running;
@@ -1541,7 +1585,13 @@ impl Traffic {
             if let Some(walk) = &a.walk
                 && walk.phase == Phase::Walks
                 && (walk.aside.as_ref()).is_none_or(|aside| aside.back)
-                && self.in_the_way(id, walk, walk.until).is_some()
+                && {
+                    // Two whose ways are as they were have settled who goes
+                    // first.
+                    let stretch = walk.stretch(walk.until);
+                    (self.others(id, walk.asked))
+                        .any(|o| !(goes_on[id] && goes_on[o.who]) && o.meets(&stretch))
+                }
             {
                 return Err((id, format!("wait for {} to pass", a.who(id))));
             }
@@ -1550,19 +1600,18 @@ impl Traffic {
         Ok(())
     }
 
-    fn keep(&self, id: usize, old: Walk, ways: &mut impl Ways) -> Result<Walk, String> {
+    /// Someone's walk after an edit: `same` is their way if that left it as
+    /// it was.
+    fn keep(
+        &self,
+        id: usize,
+        old: Walk,
+        same: Option<Way>,
+        ways: &mut impl Ways,
+    ) -> Result<Walk, String> {
         let (who, kind) = (self.agents[id].who(id), self.agents[id].kind);
         for (end, side) in old.spots() {
-            let keeps = match end {
-                End::Beside { road, .. } => {
-                    let out = (side - road).normalize_or_zero();
-                    let same = |end: End| end.spot().is_some_and(|s| s.distance(side) < 1e-6);
-                    ways.beside(kind, *road, out, &Claims::default())
-                        .is_some_and(same)
-                }
-                _ => ways.stands(kind, side),
-            };
-            if !keeps {
+            if !holds(kind, end, ways) {
                 let there = old.position.is_some_and(|p| p.xz().distance(side) < 1e-6);
                 let verb = if there { "stands" } else { "is to stand" };
                 return Err(format!("{who} {verb} there"));
@@ -1570,12 +1619,7 @@ impl Traffic {
         }
         if let Some(aside) = &old.aside {
             let road = old.way.leg.sample(old.elapsed).0;
-            let out = (aside.side - road).xz().normalize_or_zero();
-            let same = |end| matches!(end, End::Beside { side, .. } if side.distance(aside.side.xz()) < 1e-6);
-            if !ways
-                .beside(kind, road.xz(), out, &Claims::default())
-                .is_some_and(same)
-            {
+            if !ways.holds(kind, road.xz(), aside.side.xz()) {
                 return Err(format!("{who} stands there"));
             }
         }
@@ -1588,6 +1632,17 @@ impl Traffic {
         }
         if old.phase == Phase::Stands || old.phase == Phase::Pending && old.barred {
             // They stay, whatever became of the way home.
+        } else if let Some(way) = same {
+            if walk.phase == Phase::Walks && way.room_at(old.until) != old.way.room_at(old.until) {
+                walk.until = self.next_room(
+                    id,
+                    &Walk {
+                        way: way.clone(),
+                        ..old.clone()
+                    },
+                );
+            }
+            walk.way = way;
         } else if old.phase != Phase::Walks && old.aside.is_none() {
             match ways.way(kind, &old.from, &old.goal, &others) {
                 Ok(way) => walk.way = way,
@@ -1753,8 +1808,8 @@ impl Ways for Nowhere {
     fn stop(&mut self, _: Kind, _: &Place, _: &Claims) -> Result<End, String> {
         Err("nowhere".into())
     }
-    fn beside(&mut self, _: Kind, _: DVec2, _: DVec2, _: &Claims) -> Option<End> {
-        None
+    fn holds(&mut self, _: Kind, _: DVec2, _: DVec2) -> bool {
+        false
     }
     fn stands(&mut self, _: Kind, _: DVec2) -> bool {
         false

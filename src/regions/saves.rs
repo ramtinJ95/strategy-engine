@@ -32,7 +32,8 @@ const VERSION: u32 = 2;
 const OLDER: &str = "This save's delivery is from an older version of the game";
 
 /// A delivery as it was played: how it began, and each command it took
-/// with the tick it was accepted on.
+/// with the tick it was accepted on. The next delivery is one of them if
+/// somebody was under way as it began, and its ticks count from there.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Played {
@@ -67,8 +68,11 @@ impl Played {
         self.orders.push((tick, order));
     }
 
+    /// What the delivery that runs now took.
     pub fn orders(&self) -> impl DoubleEndedIterator<Item = Ordered<'_>> {
-        (self.orders.iter().enumerate()).map(|(n, (tick, order))| Ordered {
+        let began = |(_, order): &(u64, Action)| matches!(order, Action::Supply { .. });
+        let first = self.orders.iter().rposition(began).map_or(0, |n| n + 1);
+        (self.orders.iter().enumerate().skip(first)).map(|(n, (tick, order))| Ordered {
             tick: *tick,
             order,
             by: self.givers.get(&n),

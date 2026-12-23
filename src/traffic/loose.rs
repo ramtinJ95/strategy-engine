@@ -3,7 +3,7 @@
 use super::{
     ALONE, Agent, State, Traffic, TrafficStatus, priority,
     stand::{Member, Stand},
-    walk::{Claims, Phase, Place, Walk, Ways},
+    walk::{Phase, Place, Walk, Ways, holds},
 };
 use crate::{
     Kind,
@@ -11,6 +11,8 @@ use crate::{
     people::{Out, PersonId},
 };
 use glam::{DVec3, Vec3Swizzles};
+
+const TOO_MANY: &str = "there are too many people here already";
 
 impl Agent {
     fn loose(kind: Kind, walk: Walk) -> Self {
@@ -43,17 +45,6 @@ impl Agent {
     }
 }
 
-/// The very spot someone stood on, if they still can.
-fn same(kind: Kind, at: &End, others: &Claims, ways: &mut impl Ways) -> Option<End> {
-    match at {
-        End::Beside { road, side } => {
-            ways.beside(kind, *road, (side - road).normalize_or_zero(), others)
-        }
-        End::At(p) => ways.stands(kind, *p).then(|| at.clone()),
-        End::Here(_) | End::Door(_) => None,
-    }
-}
-
 impl Traffic {
     /// Put somebody on the ground at a place, or as near to it as there is
     /// room for them. Where they stand. Nobody knows who they are yet, see
@@ -77,7 +68,7 @@ impl Traffic {
             return Err("carriers do not give way to each other in this trial".into());
         }
         if self.agents.len() == super::MAX_AGENTS {
-            return Err("there are too many people here already".into());
+            return Err(TOO_MANY.into());
         }
         let spot = Out {
             at: end.clone(),
@@ -90,40 +81,63 @@ impl Traffic {
         Ok(())
     }
 
-    /// Somebody who was out before this trial, where they were, and on their
-    /// way again to where they were sent. Whoever has no way there any more
-    /// stands and goes once one opens, as after an edit of the layout.
-    pub(crate) fn bring(
+    /// Everyone on no crew as they are, for the trial after this one, if any
+    /// of them is under way. A walk goes on as it is: the ground they gave
+    /// each other on it is what keeps them from meeting where neither gets
+    /// past.
+    pub(crate) fn going_on(&self) -> Option<Vec<Agent>> {
+        let mut loose: Vec<_> = self.agents.iter().filter(|a| a.lane.is_none()).collect();
+        if !loose.iter().any(|a| a.under_way()) {
+            return None;
+        }
+        let asked = |a: &Agent| a.walk.as_ref().map(|w| w.asked);
+        loose.sort_by_key(|a| asked(a));
+        let mut walkers: Vec<_> = loose.into_iter().cloned().collect();
+        for walk in walkers.iter_mut().filter_map(|a| a.walk.as_mut()) {
+            // The clock starts anew. By seat they go in the same order.
+            (walk.asked, walk.waits_for) = (0, None);
+        }
+        Some(walkers)
+    }
+
+    /// Everyone on no crew, from the trial before.
+    pub(crate) fn take_over(&mut self, walkers: Vec<Agent>) -> Result<(), String> {
+        if self.agents.len() + walkers.len() > super::MAX_AGENTS {
+            return Err(TOO_MANY.into());
+        }
+        self.agents.extend(walkers);
+        self.recount();
+        Ok(())
+    }
+
+    /// Somebody who was out before this trial, where they were, or as near to
+    /// it as there is room by now.
+    pub(crate) fn seat_again(
         &mut self,
-        person: PersonId,
-        kind: Kind,
-        out: Out,
+        (person, kind): (PersonId, Kind),
+        was: &Out,
         ways: &mut impl Ways,
     ) -> Result<(), String> {
-        let id = self.agents.len();
-        // In the middle of a way they do not stand, they go on.
-        if let (End::Here(_), Some(to)) = (&out.at, &out.to) {
-            self.seat_at(kind, out.at.clone(), ways)?;
-            if self.send(id, to.clone(), ways).is_ok() {
-                self.introduce(person);
-                return Ok(());
-            }
-            self.agents.pop();
-        }
-        let others = self.claims(id);
-        let end = match same(kind, &out.at, &others, ways) {
-            Some(end) => end,
-            None => ways.stop(kind, &Place::Ground(out.point().to_array()), &others)?,
+        let end = if holds(kind, &was.at, ways) {
+            was.at.clone()
+        } else {
+            let others = self.claims(self.agents.len());
+            ways.stop(kind, &Place::Ground(was.point().to_array()), &others)?
         };
         self.seat_at(kind, end, ways)?;
         self.introduce(person);
-        if let Some(to) = out.to
-            && self.send(id, to.clone(), ways).is_err()
-        {
+        Ok(())
+    }
+
+    /// On their way again to where they were sent, once everyone has their
+    /// place. Whoever has no way there any more stands and goes once one
+    /// opens, as after an edit of the layout.
+    pub(crate) fn resume(&mut self, person: &PersonId, to: Place, ways: &mut impl Ways) {
+        let id = self.seat(person).expect("seated again");
+        if self.send(id, to.clone(), ways).is_err() {
             let walk = self.agents[id].walk.as_mut().expect("on the ground");
             (walk.to, walk.barred) = (Some(to), true);
         }
-        Ok(())
     }
 
     /// Where someone on no crew is by now, for the trial after this one.

@@ -2444,12 +2444,16 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         + (1 + 128) * 32 // one room and the list of flues, none of which smokes here
         + atlas_bytes;
     // Colour and depth per sample plus the resolved colour, at 8x or at
-    // the 4x fallback, whichever the adapter runs.
-    let bytes = [8, 4]
-        .map(|samples| 320 * 224 * 4 * (2 * samples + 1) + rest)
-        .into_iter()
-        .find(|&b| replies[0]["stats"]["estimated_renderer_bytes"] == b)
-        .expect("attachments at 8x or the 4x fallback");
+    // the 4x fallback, whichever the adapter runs. The bodies of the kinds
+    // that carry nothing come on top, a few parts each.
+    let bytes = replies[0]["stats"]["estimated_renderer_bytes"]
+        .as_u64()
+        .unwrap();
+    let above = [8, 4].map(|samples| bytes.checked_sub(320 * 224 * 4 * (2 * samples + 1) + rest));
+    assert!(
+        above.into_iter().flatten().any(|more| more < 128 << 10),
+        "{bytes} bytes is not the attachments at 8x or 4x and {rest}"
+    );
     assert_eq!(
         replies[0]["stats"],
         json!({
