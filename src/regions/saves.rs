@@ -307,7 +307,7 @@ impl Cache {
         }
         if saved.plan != here.plan {
             return Err(
-                "This save is of the same seed with other land or roads in its plan".into(),
+                "This save is from another version of this valley: the game, its land or its roads have changed since".into(),
             );
         }
         let mut sections: Map<String, Value> =
