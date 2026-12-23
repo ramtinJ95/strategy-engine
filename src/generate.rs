@@ -349,6 +349,14 @@ impl Stream {
         Self((u64::from(seed) << 32) | u64::from(slot))
     }
 
+    /// The stream of whatever has this id.
+    pub(crate) fn named(seed: u32, id: &str) -> Self {
+        let slot = (id.bytes()).fold(0x811c_9dc5_u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+        Self::new(seed, slot)
+    }
+
     fn next(&mut self) -> u32 {
         self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
         let mut x = self.0;

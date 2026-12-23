@@ -491,7 +491,9 @@ impl Survey {
                         self.playback.traffic_status(ui, t, self.live.committing());
                         if self.hud.drawer != Some(Drawer::Scenario) {
                             let enabled = !self.busy() && self.live.idle();
-                            self.playback.supply_controls(ui, &mut self.live, enabled);
+                            let names = self.names();
+                            self.playback
+                                .supply_controls(ui, &mut self.live, enabled, &names);
                         }
                     }
                 },

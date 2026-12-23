@@ -489,10 +489,12 @@ impl Survey {
             .request_repaint_after(std::time::Duration::from_secs_f64((left - 0.35).max(0.)));
     }
 
-    pub(super) fn blocker(&self, reason: &str) -> String {
+    pub(in crate::viewer) fn blocker(&self, reason: &str) -> String {
         if let Some(why) = reason.strip_prefix("cannot undo: ") {
             return format!("Not undone · {}", self.blocker(why));
         }
+        let reason = self.with_names(reason);
+        let reason = reason.as_str();
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
         let reason = named.map_or(reason, |(_, why)| why);
         if let Some(words) = super::barriers::refusal(reason, &|id| self.site_name(id)) {

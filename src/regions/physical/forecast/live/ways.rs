@@ -84,7 +84,18 @@ impl Map<'_> {
             .filter(|(on, _)| routes::closest(road, on).distance(road) <= 1e-6)
             .map(|(on, _)| on.width());
         let Some(width) = on else {
-            let side = road + out * SIDESTEP;
+            // People keep apart along the map's axes. So whoever leaves a
+            // slanted line square to it gets in the way of the next one on
+            // it. Along the axis that lies most across it they do not, and
+            // they go on until the line passes them by.
+            let across = out.abs();
+            let far = SIDESTEP * (1. + across.min_element() / across.max_element());
+            let side = road
+                + if across.x >= across.y {
+                    DVec2::new(far.copysign(out.x), 0.)
+                } else {
+                    DVec2::new(0., far.copysign(out.y))
+                };
             let clear = self.stands(kind, side)
                 && (self.ask(kind.gait(), |land, sim| land.sees(sim, road, side))).ok()?;
             let [from, to] = [road, side].map(|p| clear.then(|| self.height(p).ok()).flatten());

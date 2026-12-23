@@ -11,12 +11,14 @@ use crate::traffic::{
     recall::Phase,
     walk::{self, Place},
 };
+use crate::viewer::playback::custody::Names;
 use crate::{At, Kind, Listed, PersonId};
 use glam::Vec2;
 use serde::Serialize;
+use std::borrow::Cow;
 
 /// A word at the start of a line.
-fn capital(word: &str) -> String {
+pub(super) fn capital(word: &str) -> String {
     let mut rest = word.chars();
     let first = rest.next().map(|c| c.to_uppercase().to_string());
     first.unwrap_or_default() + rest.as_str()
@@ -52,12 +54,40 @@ impl Survey {
     }
 
     pub(super) fn carrier_name(&self, seat: usize) -> String {
-        let agent = (self.live.cache.delivery()).and_then(|t| t.agents.get(seat));
-        agent.map_or("Carrier".into(), |a| match a.lane {
-            Some(_) => format!("Carrier {}", a.who(seat)),
-            // Their id says what they are.
-            None => capital(&a.who(seat)),
-        })
+        let person = self.person(seat);
+        person.map_or("Carrier".into(), |id| self.carrier_called(id))
+    }
+
+    /// The one answer to what the player calls a person: what they do here,
+    /// or what they are if they are only out on the ground, and their name.
+    fn carrier_called(&self, id: &PersonId) -> String {
+        let is = (self.live.cache.out_as(id)).map_or("Carrier".into(), |k| capital(k.name()));
+        match self.live.cache.name(id) {
+            Some(name) => format!("{is} {name}"),
+            None => is,
+        }
+    }
+
+    /// What the player calls each building and person here, by id.
+    pub(super) fn names(&self) -> Names {
+        let sites = (self.entrances.iter()).map(|id| (id.clone(), self.site_name(id)));
+        let people = self.live.cache.names();
+        Names(Some(sites.chain(people).collect()))
+    }
+
+    /// An engine text about people, with their names for their ids.
+    pub(super) fn with_names(&self, text: &str) -> String {
+        let mut named: Vec<Cow<str>> = Vec::new();
+        for word in text.split(' ') {
+            let id = word.parse().ok();
+            let Some(id) = id.filter(|id| self.live.cache.name(id).is_some()) else {
+                named.push(word.into());
+                continue;
+            };
+            named.pop_if(|word| word == "carrier");
+            named.push(self.carrier_called(&id).into());
+        }
+        named.join(" ")
     }
 
     /// A button for each kind there is: the next click on the ground puts one
@@ -123,7 +153,7 @@ impl Survey {
                     }
                     At::Ground(_) => "Out on open ground".into(),
                 };
-                let line = format!("{} · {tie} · {at}", person.id);
+                let line = format!("{} · {tie} · {at}", person.name);
                 if delivery.is_some_and(|t| t.seat(&person.id).is_some()) {
                     if ui.link(line).on_hover_text("Click for details").clicked() {
                         control = Some(Control::SelectCarrier { id: person.id });
@@ -239,8 +269,7 @@ impl Survey {
     /// What there is to say of the way someone would take.
     pub(super) fn send_text(&self, aim: &crate::regions::view::SendAim) -> String {
         use super::controls::Stage;
-        let seat = (self.live.cache.delivery()).and_then(|t| t.seat(&aim.way.resident));
-        let who = seat.map_or_else(|| aim.way.resident.to_string(), |s| self.carrier_name(s));
+        let who = self.carrier_called(&aim.way.resident);
         if !aim.found {
             return format!("{who}\nLooking for a way…");
         }

@@ -3,6 +3,7 @@
 //! size comes from the kit and every verdict from the storage owner.
 use super::{
     Camera, GOLD, INK, MUTED, Rect, Survey, Ui,
+    carriers::capital,
     controls::{Control, Stage as _, kind},
     egui,
     preview::{self, BLOCKED, CLEAR},
@@ -629,21 +630,31 @@ fn gate(id: &str) -> bool {
     line_of(id).1.is_some_and(|piece| piece.starts_with("gate"))
 }
 
-/// A refusal over a carrier, by the name on their card.
+/// A refusal over a person, who has the name on their card by now.
 fn carrier_refusal(reason: &str) -> Option<String> {
-    let (_, rest) = reason.split_once("carrier ")?;
-    let (id, what) = rest.split_once(' ')?;
-    let says = match what {
-        "to pass" => "is under it · Try again soon",
-        "to turn back" => "is about to turn back · Try again soon",
-        "to clear the crossing" | "to clear the gate" => "is in the way · Try again soon",
-        "stands in the way" => "stands in the way · Send them on first",
-        "stands there" => "waits there · Send them on first",
-        "is to stand there" => "is on the way there · Send them elsewhere first",
-        "is still on the old route there" => "is still on the way through · Try again soon",
-        _ => return None,
-    };
-    Some(format!("Carrier {id} {says}"))
+    let reason = reason.strip_prefix("wait for ").unwrap_or(reason);
+    // A name can hold a space.
+    [
+        (" to pass", "is under it · Try again soon"),
+        (" to turn back", "is about to turn back · Try again soon"),
+        (" to clear the crossing", "is in the way · Try again soon"),
+        (" to clear the gate", "is in the way · Try again soon"),
+        (
+            " stands in the way",
+            "stands in the way · Send them on first",
+        ),
+        (
+            " is to stand there",
+            "is on the way there · Send them elsewhere first",
+        ),
+        (" stands there", "waits there · Send them on first"),
+        (
+            " is still on the old route there",
+            "is still on the way through · Try again soon",
+        ),
+    ]
+    .iter()
+    .find_map(|(what, says)| Some(format!("{} {says}", capital(reason.strip_suffix(what)?))))
 }
 
 /// Refusals of the wall rules in the player's words, or None for a rule

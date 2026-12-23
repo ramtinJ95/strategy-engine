@@ -673,10 +673,7 @@ impl BuildingKit {
         let Some([min, max]) = self.building(archetype).household else {
             return 0;
         };
-        let slot = (id.bytes()).fold(0x811c_9dc5_u32, |h, b| {
-            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
-        });
-        min + Stream::new(seed, slot).pick(u32::from(max - min) + 1) as u16
+        min + Stream::named(seed, id).pick(u32::from(max - min) + 1) as u16
     }
 
     /// The wings a generated building of this kind may grow.

@@ -405,7 +405,7 @@ impl Traffic {
             if a.kind.carries() {
                 format!("{} has no work here", a.who(id))
             } else {
-                format!("{} is a {} and carries nothing", a.who(id), a.kind)
+                format!("{} carries nothing", a.who(id))
             }
         })?;
         if a.off != on {

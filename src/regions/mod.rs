@@ -896,22 +896,26 @@ pub enum Reply<'a> {
     PutPreview(Box<traffic::walk::Landing>),
     Duty {
         resident: PersonId,
+        name: String,
         #[serde(flatten)]
         duty: traffic::recall::Duty,
     },
     Send {
         resident: PersonId,
+        name: String,
         #[serde(flatten)]
         sent: traffic::walk::Sent,
     },
     /// Who was put on the ground, and where they stand.
     PersonPut {
         resident: PersonId,
+        name: String,
         kind: crate::Kind,
         at: [f64; 2],
     },
     PersonRemoved {
         resident: PersonId,
+        name: String,
     },
     Capture(Box<Capture>),
     #[serde(untagged)]
@@ -1282,7 +1286,8 @@ impl Cache {
         let Some(nav) = self.worker.navigation.as_deref() else {
             return Ok(());
         };
-        self.people.settle(&Self::housing(nav, self.source.0.seed)?);
+        let seed = self.source.0.seed;
+        self.people.settle(&Self::housing(nav, seed)?, seed);
         Ok(())
     }
 
@@ -1329,10 +1334,12 @@ impl Cache {
     fn hire(&mut self, t: &mut traffic::Traffic) {
         use crate::network::Routing;
         let nav = self.worker.navigation.as_deref().expect("a live layout");
-        let seats = self.people.hire(&t.crews(), |from, to| {
-            let way = nav.route(from, to).ok()?;
-            Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
-        });
+        let seats = self
+            .people
+            .hire(&t.crews(), self.source.0.seed, |from, to| {
+                let way = nav.route(from, to).ok()?;
+                Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
+            });
         self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
         t.staff(seats);
     }
@@ -1344,6 +1351,7 @@ impl Cache {
     ) -> Result<Listed, String> {
         let Person {
             kind,
+            name,
             home,
             work,
             out,
@@ -1358,6 +1366,7 @@ impl Cache {
         Ok(Listed {
             id: id.clone(),
             kind,
+            name,
             home,
             work,
             at,
@@ -1380,6 +1389,25 @@ impl Cache {
             Trial::Traffic(t) => Some(t),
             Trial::Solo(_) => None,
         }
+    }
+
+    /// What to call a person wherever a player reads of them.
+    pub(crate) fn name(&self, id: &PersonId) -> Option<&str> {
+        self.people.name(id)
+    }
+
+    /// What someone is who is only out on the ground, and has nothing to do.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn out_as(&self, id: &PersonId) -> Option<crate::Kind> {
+        self.people
+            .get(id)
+            .filter(|p| p.out.is_some())
+            .map(|p| p.kind)
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn names(&self) -> impl Iterator<Item = (String, String)> {
+        (self.people.names().into_iter()).map(|(id, name)| (id.to_string(), name.into()))
     }
 
     pub(crate) fn person(&self, id: &PersonId) -> Result<Listed, String> {
@@ -1626,7 +1654,11 @@ impl Cache {
                 let Action::Duty { resident, .. } = action else {
                     unreachable!("the answer to a duty order")
                 };
-                Reply::Duty { resident, duty }
+                Reply::Duty {
+                    name: self.name(&resident).expect("a carrier").into(),
+                    resident,
+                    duty,
+                }
             }
             physical::Update::Send(p, sent) => {
                 self.prepared = Some(p);
@@ -1634,7 +1666,11 @@ impl Cache {
                 let Action::Send { resident, .. } = action else {
                     unreachable!("the answer to a send order")
                 };
-                Reply::Send { resident, sent }
+                Reply::Send {
+                    name: self.name(&resident).expect("a carrier").into(),
+                    resident,
+                    sent,
+                }
             }
             physical::Update::Put(mut p, at) => {
                 let Action::PutPerson { kind, .. } = action else {
@@ -1652,11 +1688,16 @@ impl Cache {
                 }
                 let out = Out { at, to: None };
                 let at = out.point().to_array();
-                let resident = self.people.put(kind, out.at);
+                let resident = self.people.put(kind, out.at, self.source.0.seed);
                 t.introduce(resident.clone());
                 self.prepared = Some(p);
                 self.ordered(&action);
-                Reply::PersonPut { resident, kind, at }
+                Reply::PersonPut {
+                    name: self.name(&resident).expect("just put").into(),
+                    resident,
+                    kind,
+                    at,
+                }
             }
             physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::RoadPreview {
@@ -1852,15 +1893,15 @@ impl Cache {
         prepared: Option<physical::Prepared>,
         action: Action,
     ) {
-        let housing =
-            Self::housing(&navigation, self.source.0.seed).expect("the kit this valley opened on");
+        let seed = self.source.0.seed;
+        let housing = Self::housing(&navigation, seed).expect("the kit this valley opened on");
         self.prepared = prepared;
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
             let (_, moved) = self.edits.pop().expect("undo of a published layout");
-            self.people.undo(moved, &housing);
+            self.people.undo(moved, &housing, seed);
         } else {
-            self.edits.push((action, self.people.edit(&housing)));
+            self.edits.push((action, self.people.edit(&housing, seed)));
         }
         self.worker.navigation = Some(navigation);
     }
@@ -2170,6 +2211,7 @@ impl Cache {
                 let seat = (t.seat(&resident)).ok_or("start a supply trial first")?;
                 t.take_away(seat);
                 let nobody = t.agents.is_empty();
+                let name = self.name(&resident).expect("somebody here").into();
                 self.people.remove(&resident);
                 if nobody {
                     // Only the time of day goes on, as before the first.
@@ -2178,7 +2220,7 @@ impl Cache {
                     let resident = resident.clone();
                     self.ordered(&Action::RemovePerson { resident });
                 }
-                return Ok(Reply::PersonRemoved { resident });
+                return Ok(Reply::PersonRemoved { resident, name });
             }
             Action::Restock { stock } => {
                 if !self.navigation_enabled {
