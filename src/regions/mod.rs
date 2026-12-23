@@ -4,6 +4,7 @@ mod decode;
 mod large;
 mod navigation;
 mod physical;
+mod rules;
 mod saves;
 mod storage;
 #[cfg(feature = "viewer")]
@@ -22,7 +23,7 @@ thread_local! {
 use crate::{
     Camera, Capture, PlacedSite, Recipe, Site, Trial,
     dressing::Clearance,
-    people::{At, Listed, People, Person, PersonId},
+    people::{At, Listed, Moved, People, Person, PersonId},
     render::{Frame, Page, Renderer, Scene, StaticUpload},
     terrain::Lattice,
     traffic,
@@ -223,7 +224,7 @@ pub struct RefittedSite {
     pub wings_removed: Vec<crate::Side>,
 }
 
-pub(crate) const LAYOUT_HISTORY: usize = 16;
+const LAYOUT_HISTORY: usize = 16;
 
 /// Only edits that fit a building can be staged. The embedded operation
 /// is also the command to submit after inspection, not a cached approval.
@@ -1067,6 +1068,8 @@ pub(crate) struct Cache {
     /// Decides what every crew loads. Not part of the delivery itself, so
     /// it changes between two ticks and outlives a delivery.
     slot: crate::script::Slot,
+    /// Who gives the orders taken now, when it is not the player.
+    giver: Option<crate::script::Giver>,
     /// Where this valley's named saves are kept.
     pub(crate) saves: Option<std::path::PathBuf>,
     /// Session lighting. The package stays read only; reopening starts at noon.
@@ -1094,8 +1097,9 @@ pub(crate) struct Cache {
     source: (Recipe, Vec<crate::Command>),
     /// The relief and river under the package, when it has a river.
     pub(crate) land: Option<(crate::Relief, crate::Hydrology)>,
-    /// Committed session edits in order, taken again by new land.
-    edits: Vec<Action>,
+    /// Committed session edits in order, taken again by new land, each with
+    /// what it changed in the register.
+    edits: Vec<(Action, Moved)>,
     /// What a live request will commit if the worker accepts it.
     requested: Option<Action>,
     /// Overrides saved in the opened package file. New land takes them
@@ -1187,6 +1191,7 @@ impl Cache {
             people: People::default(),
             played: None,
             slot: Default::default(),
+            giver: None,
             saves: None,
             environment: crate::Environment::default(),
             window: Window {
@@ -1236,6 +1241,13 @@ impl Cache {
         };
         self.people.settle(&Self::housing(nav, self.source.0.seed)?);
         Ok(())
+    }
+
+    /// Take a register as it was, with these edits just taken again. What
+    /// they change in a new one is not what they changed in this one.
+    fn populate(&mut self, people: People, edits: Vec<(Action, Moved)>) -> Result<(), String> {
+        (self.people, self.edits) = (people, edits);
+        self.settle_people()
     }
 
     /// Every building, and how many people it has room for.
@@ -1505,8 +1517,11 @@ impl Cache {
         let requested = action.clone();
         let pending = match action {
             Action::Supply { plan } => {
-                let request =
-                    physical::Request::Supply(plan, self.slot.again()?, self.people.clone());
+                let request = physical::Request::Supply(
+                    plan,
+                    Box::new(self.slot.again()?),
+                    self.people.clone(),
+                );
                 self.worker.start(self.revision, request)
             }
             edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
@@ -1733,11 +1748,10 @@ impl Cache {
         self.prepared = prepared;
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
-            self.people.undo(&housing);
-            self.edits.pop().expect("undo of a published layout");
+            let (_, moved) = self.edits.pop().expect("undo of a published layout");
+            self.people.undo(moved, &housing);
         } else {
-            self.people.edit(&housing);
-            self.edits.push(action);
+            self.edits.push((action, self.people.edit(&housing)));
         }
         self.worker.navigation = Some(navigation);
     }
@@ -1745,7 +1759,7 @@ impl Cache {
     /// Note a command the delivery took, on the tick it took it.
     fn ordered(&mut self, action: &Action) {
         match (self.trial_tick(), &mut self.played) {
-            (Some(tick), Some(played)) => played.order(tick, action.clone()),
+            (Some(tick), Some(played)) => played.order(tick, action.clone(), self.giver.clone()),
             _ => self.played = None,
         }
     }
@@ -1754,6 +1768,7 @@ impl Cache {
         self.played = Some(saves::Played::new(&self.edits, &self.people, start));
         if let Some(people) = prepared.hired.take() {
             self.people = *people;
+            self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
         }
         if let Trial::Traffic(t) = &prepared.trial {
             self.slot.opened(t);
@@ -1773,16 +1788,23 @@ impl Cache {
         self.rule()
     }
 
-    /// The last script that failed, until another rule is applied.
+    /// The last script that failed, until another rule is applied or a
+    /// delivery starts.
     #[cfg(feature = "viewer")]
     pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failure> {
         self.slot.failed()
     }
 
+    /// The last orders of the running script that were refused.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn order_refused(&self) -> Option<&crate::script::Refused> {
+        self.slot.refused()
+    }
+
     /// What there is to try a script on before it is applied.
     pub(crate) fn tryout(&self) -> Option<traffic::Tryout> {
         match &self.prepared.as_ref()?.trial {
-            Trial::Traffic(t) => t.tryout(),
+            Trial::Traffic(t) => Some(t.tryout()),
             Trial::Solo(_) => None,
         }
     }
@@ -1891,12 +1913,11 @@ impl Cache {
             next.revision = revision;
         }
         let mut next = S::over(next);
-        saves::retake(&mut next, &self.edits)?;
+        saves::retake(&mut next, self.edits.iter().map(|(edit, _)| edit))?;
         // The same valley on other ground keeps its people.
         let cache = next.as_mut();
         if cache.source.0.seed == self.source.0.seed {
-            cache.people = self.people.clone();
-            cache.settle_people()?;
+            cache.populate(self.people.clone(), self.edits.clone())?;
         }
         // From here saves would go to a temporary package, not the file.
         next.as_mut().scratch = Some(land.0);
@@ -2018,7 +2039,7 @@ impl Cache {
                 }
                 let start = Action::Supply { plan: plan.clone() };
                 let slot = self.slot.again()?;
-                let request = physical::Request::Supply(plan, slot, self.people.clone());
+                let request = physical::Request::Supply(plan, Box::new(slot), self.people.clone());
                 return self.start_trial(start, request);
             }
             Action::Restock { stock } => {
@@ -2049,10 +2070,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("custody trace unsupported outside a resident session".into());
                 }
-                return self
-                    .supply_trial()?
-                    .custody_trace(since, limit)
-                    .map(Reply::CustodyTrace);
+                return self.custody(since, limit).map(Reply::CustodyTrace);
             }
             Action::Step { ticks } | Action::StepCensus { ticks } => {
                 if !self.navigation_enabled {
@@ -2063,19 +2081,21 @@ impl Cache {
                 let before = trial.clock().0;
                 let compact = matches!(action, Action::StepCensus { .. });
                 let result = match trial {
-                    Trial::Traffic(t) => {
-                        (self.slot.advance(t, ticks)).map(|()| compact.then(|| t.census()))
+                    Trial::Traffic(_) => self.play(ticks),
+                    _ => {
+                        (trial.advance(ticks, compact, &mut traffic::Dispatcher::Native)).map(drop)
                     }
-                    _ => trial.advance(ticks, compact, &mut traffic::Dispatcher::Native),
                 };
+                let trial = &self.prepared.as_ref().expect("the trial played").trial;
                 self.environment.advance((trial.clock().0 - before) as u32);
-                if let Some(census) = result? {
-                    return Ok(Reply::Census {
-                        trial: Some(census),
+                result?;
+                return Ok(match trial {
+                    Trial::Traffic(t) if compact => Reply::Census {
+                        trial: Some(t.census()),
                         people: None,
-                    });
-                }
-                return Ok(Reply::trial(trial));
+                    },
+                    trial => Reply::trial(trial),
+                });
             }
             Action::Convoy { lane, action } => {
                 self.traffic()?.control(None, lane, action.clone())?;
@@ -2215,7 +2235,7 @@ impl Cache {
                     self.played = None;
                 }
                 self.revision = revision;
-                self.edits.push(edit);
+                self.edits.push((edit, Moved::default()));
                 self.retain(|key| !touched.contains(key));
                 self.schedule()?;
             }

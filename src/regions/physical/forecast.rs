@@ -92,7 +92,7 @@ pub(in crate::regions) enum Request {
     Solo(Forecast),
     Traffic(Vec<Flow>),
     /// With the rule that loads the first crews and everyone it can hire.
-    Supply(SupplyPlan, crate::script::Slot, People),
+    Supply(SupplyPlan, Box<crate::script::Slot>, People),
 }
 
 impl Request {

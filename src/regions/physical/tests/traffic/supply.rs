@@ -983,7 +983,16 @@ fn custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads() {
         assert_eq!(s.cache.worker.stats.reads, before);
         assert_eq!(s.cache.worker.requests, 0);
 
-        same(&mut s, &mut r, json!({"op":"custody_trace","limit":3})).unwrap();
+        // Only the streamed session has a log to list the order from, and
+        // people to do the work.
+        let trace = json!({"op":"custody_trace","limit":3});
+        let want = r.execute(serde_json::from_value(trace.clone()).unwrap());
+        let got = s.execute(action(trace)).unwrap();
+        let got = anonymous(serde_json::to_string(&got).unwrap());
+        let mut got: Value = serde_json::from_str(&got).unwrap();
+        let orders = got.as_object_mut().unwrap().remove("orders").unwrap();
+        assert_eq!(orders.as_array().unwrap().len(), 1);
+        assert_eq!(got, serde_json::to_value(want.unwrap()).unwrap());
         let t = s.cache.traffic().unwrap();
         assert_eq!(t.census().workers_last_tick, 1);
 
@@ -1573,7 +1582,7 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     assert_eq!(ruled(&mut s, "full_loads"), Some(120));
     let before = told(&mut s);
     for script in [
-        json!({"source":"--!strict\nwhile true do end\n"}),
+        json!({"source":"--!strict\nreturn { version = 1, load = function(job) while true do end end }\n"}),
         json!({"named":"nobody"}),
     ] {
         let apply = action(json!({"op":"apply_script","script":script}));
@@ -1604,7 +1613,8 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     // This one loads a single carrier once, as the run above did, then asks
     // for more than there is.
     let failing = |s: &mut Stream, script: &str| {
-        s.cache.apply_rule(crate::dispatch::Draft::fixture(script));
+        let script = format!("return {{ version = 1, load = function(job) {script} end }}");
+        s.cache.apply_rule(crate::dispatch::Draft::fixture(&script));
         s.execute(action(start())).unwrap();
         play(s)
     };
@@ -1621,7 +1631,7 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     drop(s);
     let mut s = begin();
     assert_eq!(
-        failing(&mut s, "if delivered > 0 then return 99 end return 1"),
+        failing(&mut s, "if job.delivered > 0 then return 99 end return 1"),
         one
     );
     let failed = failures(&mut s);
@@ -1632,6 +1642,88 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     assert_eq!(failing(&mut s, "return 99"), built_in);
     assert_eq!(failures(&mut s), [(0, too_many)]);
     kept(&mut s);
+}
+
+/// The rule hears a load come in, asks what is there and orders more, by the
+/// player's own command. The order is in the log with the script's name, so
+/// it plays back without the script.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
+    let pkg = Package::new(RIVER);
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    // One carrier brings one of two units; nobody asked for the second.
+    let play = |script: Option<&str>| {
+        let mut s = pkg.stream();
+        s.cache.saves = Some(slots.0.clone());
+        let mut start = supply();
+        start["plan"]["stock"][0]["units"] = json!(2);
+        s.execute(action(start)).unwrap();
+        if let Some(script) = script {
+            let rule = crate::dispatch::Draft::fixture(&format!(
+                "return {{ version = 1, arrival = function(event, ask, order) {script} end }}"
+            ));
+            s.cache.apply_rule(rule);
+        }
+        for _ in 0..200 {
+            s.execute(action(json!({"op":"step","ticks":60}))).unwrap();
+            if s.cache.traffic().unwrap().status != TrafficStatus::Running {
+                return s;
+            }
+        }
+        panic!("the delivery never ended");
+    };
+    let delivered = |s: &mut Stream| {
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        board.requests[0].delivered
+    };
+    let mut plain = play(None);
+    let alone = delivered(&mut plain);
+    drop(plain);
+
+    // The first load of ore is all there is of it, until the site works it.
+    let more = "if event.good == 'ore' and event.tick < 1000
+            and ask.stock(event.site, event.good) < 2 then
+            order.reorder(event.request, 1)
+        end";
+    let mut s = play(Some(more));
+    assert_eq!(delivered(&mut s), alone + 1);
+    let givers = |s: &mut Stream| {
+        let trace = s.execute(action(json!({"op":"custody_trace"}))).unwrap();
+        serde_json::to_value(trace).unwrap()["orders"].clone()
+    };
+    let orders = givers(&mut s);
+    assert_eq!(orders.as_array().unwrap().len(), 1, "{orders}");
+    assert_eq!(orders[0]["order"]["op"], "reorder");
+    assert_eq!(orders[0]["by"]["on"]["arrival"]["tick"], orders[0]["tick"]);
+    // Refused while the script is in force. Without it the log is enough:
+    // no load was the script's to decide.
+    let slot = |op: &str| action(json!({"op":op,"slot":"ford"}));
+    assert!(s.execute(slot("save_slot")).is_err());
+    s.execute(action(json!({"op":"apply_script","script":"built_in"})))
+        .unwrap();
+    s.execute(slot("save_slot")).unwrap();
+    s.execute(slot("load_slot")).unwrap();
+    assert_eq!((delivered(&mut s), givers(&mut s)), (alone + 1, orders));
+    drop(s);
+
+    // Of two orders the second is refused, so neither is taken; the script
+    // stays. One that never ends is out, and what it had ordered with it.
+    let mut s = play(Some("order.reorder(event.request, 1) order.reorder(99, 1)"));
+    assert_eq!(delivered(&mut s), alone);
+    assert!(s.cache.slot.refused().is_some() && s.cache.slot.failed().is_none());
+    s.execute(action(supply())).unwrap();
+    assert!(s.cache.slot.refused().is_none());
+    assert_eq!(s.cache.rule().name, "edited");
+    drop(s);
+    let mut s = play(Some("order.reorder(event.request, 1) while true do end"));
+    assert_eq!(delivered(&mut s), alone);
+    assert_eq!(s.cache.rule().name, "built_in");
+    let failed = s.cache.slot.failed().unwrap();
+    assert!(matches!(failed.at, crate::script::Task::News(_)));
+    assert_eq!(givers(&mut s), serde_json::Value::Null);
+    s.execute(action(supply())).unwrap();
+    assert!(s.cache.slot.failed().is_none());
 }
 
 #[test]
@@ -2404,6 +2496,34 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
         })
         .collect();
     assert!(bad.is_empty(), "{} of {} {bad:#?}", bad.len(), turned.len());
+}
+
+#[test]
+fn a_load_after_an_undo_can_still_undo_every_home() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let first = s.cache.people.clone();
+    run(&mut s, json!({"op":"vacate_site","id":"plot12"}));
+    // One edit more than the layout keeps undos for. After one undo there
+    // are fewer undos than edits, and a load takes every edit again.
+    for n in 0..16 {
+        let turn = ["close", "open"][n % 2];
+        run(
+            &mut s,
+            json!({"op":"gate_closure","id":"watch-gate1","action":turn}),
+        );
+    }
+    run(&mut s, json!({"op":"undo_layout"}));
+    run(&mut s, json!({"op":"save_slot","slot":"home"}));
+    run(&mut s, json!({"op":"load_slot","slot":"home"}));
+    for _ in 0..16 {
+        run(&mut s, json!({"op":"undo_layout"}));
+    }
+    assert!(s.execute(Action::UndoLayout {}).is_err());
+    assert_eq!(s.cache.people, first);
 }
 
 #[test]

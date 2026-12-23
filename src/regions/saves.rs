@@ -13,8 +13,10 @@ use super::{Action, Area, Cache, storage};
 use crate::{
     Environment, Trial,
     fingerprint::{Canonical, Section},
-    people::People,
+    people::{Moved, People},
     scenario,
+    script::Giver,
+    traffic::custody::Ordered,
 };
 use glam::DVec2;
 use schemars::JsonSchema;
@@ -33,26 +35,41 @@ const VERSION: u32 = 1;
 pub(super) struct Played {
     /// The layout edits in force when it began.
     #[serde(skip)]
-    layout: Vec<Action>,
+    layout: Vec<(Action, Moved)>,
     /// Everyone registered when it began, before its crews were hired.
     #[serde(skip)]
     people: People,
     start: Action,
     orders: Vec<(u64, Action)>,
+    /// Who gave an order, by its place in `orders`, unless the player did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    givers: BTreeMap<usize, Giver>,
 }
 
 impl Played {
-    pub fn new(layout: &[Action], people: &People, start: Action) -> Self {
+    pub fn new(layout: &[(Action, Moved)], people: &People, start: Action) -> Self {
         Self {
             layout: layout.to_vec(),
             people: people.clone(),
             start,
             orders: Vec::new(),
+            givers: BTreeMap::new(),
         }
     }
 
-    pub fn order(&mut self, tick: u64, order: Action) {
+    pub fn order(&mut self, tick: u64, order: Action, by: Option<Giver>) {
+        if let Some(by) = by {
+            self.givers.insert(self.orders.len(), by);
+        }
         self.orders.push((tick, order));
+    }
+
+    pub fn orders(&self) -> impl DoubleEndedIterator<Item = Ordered<'_>> {
+        (self.orders.iter().enumerate()).map(|(n, (tick, order))| Ordered {
+            tick: *tick,
+            order,
+            by: self.givers.get(&n),
+        })
     }
 }
 
@@ -103,8 +120,11 @@ impl Retake for Cache {
 
 /// Take each edit in order, on a session with none. Fails at the first one
 /// that no longer fits as it was made.
-pub(super) fn retake<S: Retake>(next: &mut S, edits: &[Action]) -> Result<(), String> {
-    for (n, edit) in edits.iter().enumerate() {
+pub(super) fn retake<'a, S: Retake>(
+    next: &mut S,
+    edits: impl Iterator<Item = &'a Action>,
+) -> Result<(), String> {
+    for (n, edit) in edits.enumerate() {
         next.take(edit.clone())
             .and_then(|()| {
                 if let Action::PlaceSite { id, center, .. } | Action::MoveSite { id, center, .. } =
@@ -145,22 +165,24 @@ fn play_to<S: Retake>(next: &mut S, tick: u64) -> Result<(), String> {
 
 fn play<S: Retake>(
     next: &mut S,
-    layout: &[Action],
+    layout: Vec<(Action, Moved)>,
     people: Option<People>,
     delivery: Option<Delivery>,
 ) -> Result<(), String> {
-    retake(next, layout)?;
+    retake(next, layout.iter().map(|(edit, _)| edit))?;
     // Not what the layout alone would register: who is registered already
     // depends on all that was ever built and hired here.
     if let Some(people) = people {
-        next.as_mut().people = people;
-        next.as_mut().settle_people()?;
+        next.as_mut().populate(people, layout)?;
     }
     if let Some(Delivery { tick, played }) = delivery {
         next.take(played.start)?;
-        for (at, order) in played.orders {
+        for (n, (at, order)) in played.orders.into_iter().enumerate() {
             play_to(next, at)?;
-            next.take(order)?;
+            next.as_mut().giver = played.givers.get(&n).cloned();
+            let taken = next.take(order);
+            next.as_mut().giver = None;
+            taken?;
         }
         play_to(next, tick)?;
     }
@@ -247,6 +269,7 @@ impl Cache {
         }
         let mut people = Section::new("valley/people");
         self.people.feed(&mut people);
+        (self.edits.iter()).for_each(|(_, moved)| moved.feed(&mut people));
         let mut parts = BTreeMap::from([
             ("layout".to_owned(), layout.finish()),
             ("people".to_owned(), people.finish()),
@@ -276,7 +299,7 @@ impl Cache {
 
     pub(crate) fn save_slot(&self, slot: &str) -> Result<SlotReport, String> {
         let dir = self.slots()?;
-        if (self.edits.iter()).any(|edit| matches!(edit, Action::Save { .. })) {
+        if (self.edits.iter()).any(|(edit, _)| matches!(edit, Action::Save { .. })) {
             return Err(
                 "This session has written changes into its package; open it again to save".into(),
             );
@@ -352,14 +375,25 @@ impl Cache {
         let mut sections: Map<String, Value> =
             serde_json::from_slice(&payload).map_err(|e| format!("This save is damaged: {e}"))?;
         let clock: Environment = read(&mut sections, "clock")?;
-        let layout: Vec<Action> = read(&mut sections, "layout")?;
-        let delivery: Option<Delivery> = read(&mut sections, "delivery")?;
         let outcome: BTreeMap<String, String> = read(&mut sections, "outcome")?;
         // A save from before people had names registers them as it loads.
         let people: Option<People> = (sections.contains_key("people"))
             .then(|| read(&mut sections, "people"))
             .transpose()?;
         let named = people.is_some();
+        let layout = if named {
+            read(&mut sections, "layout")?
+        } else {
+            let edits: Vec<Action> = read(&mut sections, "layout")?;
+            edits.into_iter().map(|e| (e, Moved::default())).collect()
+        };
+        let delivery: Option<Delivery> = read(&mut sections, "delivery").map_err(|e| {
+            if named {
+                return e;
+            }
+            // It ordered carriers by number, and those are nobody now.
+            "This save's delivery is from an older version of the game".into()
+        })?;
         if let Some(name) = sections.keys().next() {
             return Err(format!(
                 "This save holds {name}, which this version of the game cannot restore"
@@ -378,7 +412,7 @@ impl Cache {
             cache.navigation_enabled = true;
             cache.saves = Some(dir);
             let mut next = S::over(cache);
-            play(&mut next, &layout, people, delivery)
+            play(&mut next, layout, people, delivery)
                 .map_err(|e| format!("This save no longer plays out here: {e}"))?;
             let cache = next.as_mut();
             cache.environment = clock;

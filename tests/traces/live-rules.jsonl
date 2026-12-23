@@ -1,0 +1,35 @@
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"settle"}
+{"op":"click","label":"Restock +1"}
+{"op":"control","control":"drawer","panel":"script"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Keep stocked"}
+{"op":"click","label":"Apply script"}
+{"op":"settle"}
+{"op":"advance","frames":300}
+{"op":"capture"}
+{"op":"control","control":"drawer","panel":null}
+{"op":"key","key":"F4"}
+{"op":"key","key":"F7"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"F7"}
+{"op":"key","key":"F4"}
+{"op":"control","control":"drawer","panel":"script"}
+{"op":"settle"}
+{"op":"click","label":"Script text"}
+{"op":"key","key":"Cmd+A"}
+{"op":"type","text":"--!strict\nreturn { version = 1, arrival = function(event, ask, order)\n\torder.reorder(event.site, 1)\nend }\n"}
+{"op":"click","label":"Apply script"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Script text"}
+{"op":"key","key":"Cmd+A"}
+{"op":"type","text":"--!strict\nreturn { version = 1, arrival = function(event, ask, order)\n\twhile ask.stock(event.site, event.good) > 0 and event.good ~= \"grain\" do end\nend }\n"}
+{"op":"click","label":"Apply script"}
+{"op":"settle"}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
+{"op":"settle"}
+{"op":"capture"}

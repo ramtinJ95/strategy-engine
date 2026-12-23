@@ -22,7 +22,7 @@ pub mod walk;
 pub use supply::{
     Amount, Batch, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals,
 };
-pub(crate) use supply::{Dispatcher, MAX_BINS, Refusal, SupplyMap, Tryout};
+pub(crate) use supply::{Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
@@ -1369,6 +1369,10 @@ impl Traffic {
                 break;
             }
             self.update(self.tick + 1, parallel, rule)?;
+            // What the rule orders on this news counts from the next tick.
+            if rule.listens() && self.supply.as_ref().is_some_and(|b| b.news()) {
+                break;
+            }
         }
         Ok(())
     }

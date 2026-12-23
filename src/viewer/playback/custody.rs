@@ -1,11 +1,11 @@
 use super::{GOLD, Ui, egui};
 use crate::traffic::{
     Traffic,
-    custody::{Holder, Row, Stage},
+    custody::{Holder, Ordered, Row, Stage},
 };
 use crate::viewer::hud::CUSTODY;
 
-pub(super) fn heading(ui: &mut Ui, traffic: &Traffic) {
+pub(super) fn heading(ui: &mut Ui, traffic: &Traffic, orders: &[Ordered<'_>]) {
     let title = ui
         .add(
             egui::Label::new(egui::RichText::new(CUSTODY.label("Delivery requests")).color(GOLD))
@@ -27,14 +27,71 @@ pub(super) fn heading(ui: &mut Ui, traffic: &Traffic) {
         .show(|ui| {
             let trace = traffic.custody_trace(None, None).expect("supply trial");
             ui.heading(format!("Delivery custody · tick {}", trace.tick));
-            ui.label("R = resident · Ticket = request / unit / attempt · Site [bin] · Previous and next holder");
+            ui.label("Who carries · Ticket = request / unit / attempt · Site [bin] · Previous and next holder");
             rows(ui, "Active tickets", &trace.active, false);
             ui.separator();
             if trace.truncated {
                 ui.label(format!("History truncated · oldest retained #{}", trace.oldest));
             }
             rows(ui, "Recent events", &trace.events, true);
+            if !orders.is_empty() {
+                ui.separator();
+                ui.colored_label(GOLD, format!("Orders · {}", orders.len()));
+                let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                egui::ScrollArea::both()
+                    .id_salt("orders")
+                    .max_height(6. * height)
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, true])
+                    .show_rows(ui, height, orders.len(), |ui, visible| {
+                        for order in &orders[visible] {
+                            line(ui, order_label(order));
+                        }
+                    });
+            }
         });
+}
+
+fn line(ui: &mut Ui, label: String) {
+    let text = (egui::RichText::new(label).monospace()).color(egui::Color32::LIGHT_GRAY);
+    ui.add(egui::Label::new(text).extend());
+}
+
+/// An order as the command it is, who gave it and on what.
+fn order_label(ordered: &Ordered<'_>) -> String {
+    let by = match ordered.by {
+        None => "player".into(),
+        Some(by) => format!("{} on {}", by.script, facts(&by.on)),
+    };
+    format!("t{} · {} ← {by}", ordered.tick, facts(ordered.order))
+}
+
+/// A command or a piece of news in words: its name, then what it holds. Its
+/// tick is told already.
+pub(in crate::viewer) fn facts(of: &impl serde::Serialize) -> String {
+    fn words(value: &serde_json::Value, out: &mut Vec<String>) {
+        let serde_json::Value::Object(fields) = value else {
+            return;
+        };
+        if let Some(op) = fields.get("op").and_then(|op| op.as_str()) {
+            out.push(op.replace('_', " "));
+        }
+        for (name, value) in fields {
+            let name = name.replace('_', " ");
+            match value {
+                _ if name == "op" || name == "tick" => {}
+                serde_json::Value::Object(_) => {
+                    out.push(name);
+                    words(value, out);
+                }
+                serde_json::Value::String(text) => out.push(format!("{name} {text}")),
+                value => out.push(format!("{name} {value}")),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    words(&serde_json::to_value(of).unwrap_or_default(), &mut out);
+    out.join(" · ")
 }
 
 fn holder_label(holder: &Holder) -> &'static str {
@@ -86,14 +143,14 @@ fn rows(ui: &mut Ui, title: &str, rows: &[Row<'_>], follow_latest: bool) {
                 };
                 let previous = holder_label(&row.previous);
                 let next = holder_label(&row.next);
+                let who = (row.person).map_or_else(|| format!("R{}", e.resident), |id| id.to_string());
                 let label = format!(
-                    "#{seq} · t{} · R{} · {}/{}/{} · {} {} · {}[{}] → {}[{}] · {stage} · {previous} → {next}",
-                    e.tick, e.resident, ticket.request, ticket.unit, ticket.attempt,
+                    "#{seq} · t{} · {who} · {}/{}/{} · {} {} · {}[{}] → {}[{}] · {stage} · {previous} → {next}",
+                    e.tick, ticket.request, ticket.unit, ticket.attempt,
                     row.quantity, row.good, row.source, row.source_bin, row.destination,
                     row.destination_bin
                 );
-                let text = egui::RichText::new(label).monospace().color(egui::Color32::LIGHT_GRAY);
-                ui.add(egui::Label::new(text).extend());
+                line(ui, label);
             }
         });
 }
