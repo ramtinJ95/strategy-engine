@@ -23,7 +23,7 @@ use crate::{
 pub(crate) use foundation::Foundation;
 pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
-pub(crate) use house::{FLOOR, bays, building_parts, wing_clears, wing_room};
+pub(crate) use house::{FLOOR, RoomWall, bays, building_parts, wing_clears, wing_room};
 pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};
 pub(crate) use rubble::drawn_parts;

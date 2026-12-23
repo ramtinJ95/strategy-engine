@@ -374,20 +374,10 @@ pub(crate) struct Opening {
     pub form: OpeningForm,
     pub parts: Parts,
     /// Lamps hung on both faces of either post, as the parts `lamp_a` and
-    /// `lamp_b`.
+    /// `lamp_b`. `at` is along the line from the middle of the road, up from
+    /// the ground, and out along the road to the face it hangs on.
     #[serde(default)]
-    pub lamps: Vec<Mount>,
-}
-
-/// A shared part from assets/parts.json fixed to an opening.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Mount {
-    pub part: String,
-    pub size: [f32; 3],
-    /// Metres along the line from the middle of the road, up from the
-    /// ground, and out along the road to the face it hangs on.
-    pub at: [f32; 3],
+    pub lamps: Vec<crate::kit::parts::Fitting>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -612,12 +602,7 @@ impl Kit {
             _ => {}
         }
         for lamp in &self.opening.lamps {
-            if crate::kit::parts::parts().find(&lamp.part).is_none() {
-                return Err(format!("an opening hangs an unknown part {}", lamp.part));
-            }
-            if !lamp.size.iter().all(|s| *s > 0.) {
-                return Err("an opening's lamp needs a positive size".into());
-            }
+            lamp.check().map_err(|e| format!("an opening {e}"))?;
         }
         match &self.opening.form {
             OpeningForm::Arch if (self.opening.width, self.opening.depth) != (4., 3.) => {

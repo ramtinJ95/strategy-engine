@@ -47,19 +47,23 @@ struct Lamp {
     own: f32,
     // The side it shines to, or zero for all around.
     out: vec3f,
-    // Not zero where the room that holds it is broken.
-    holed: f32,
-    // The middle and half size of the room that holds it, and the direction
-    // of its first side. No size, no room.
-    room: vec4f,
-    along: vec2f,
-    pad2: vec2f,
+    // The walls of the building it is in: the first, and how many.
+    first: u32,
+    walls: u32,
+}
+// A wall round a room: its ends on the ground, its top, and whether it
+// still stands.
+struct Wall {
+    ends: vec4f,
+    top: f32,
+    up: u32,
 }
 struct Lamps {
     count: u32,
     mapped: u32,
     pad: vec2u,
     lights: array<Lamp, 255>,
+    walls: array<Wall, 1024>,
     cells: array<array<vec4u, LAMP_CELL / 16u>, LAMP_GRID * LAMP_GRID>,
 }
 @group(0) @binding(9) var<storage, read> lamps: Lamps;
@@ -873,6 +877,40 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     return 1. - max(dark, over_lamp);
 }
 
+const STOPPED = 0u;
+const INSIDE = 1u;
+const OUTSIDE = 2u;
+
+// How the light of a lamp inside a building gets to `p`: not at all where a
+// wall that stands is in the way, at any angle; straight, in the same room;
+// or out over the walls or where one is gone, past whatever else there is.
+fn way_out(p: vec3f, lamp: Lamp) -> u32 {
+    let way = p - lamp.at;
+    var found = INSIDE;
+    for (var i = lamp.first; i < lamp.first + lamp.walls; i++) {
+        let wall = lamps.walls[i];
+        if p.y > wall.top {
+            found = OUTSIDE;
+        }
+        let a = wall.ends.xy - lamp.at.xz;
+        let e = wall.ends.zw - wall.ends.xy;
+        let turn = way.x * e.y - way.z * e.x;
+        if turn == 0. {
+            continue;
+        }
+        // Where the two cross, as shares of the ray and of the wall.
+        let ray = (a.x * e.y - a.y * e.x) / turn;
+        let along = (a.x * way.z - a.y * way.x) / turn;
+        if ray > 0. && ray < 1. && along > -0.001 && along < 1.001 {
+            if wall.up != 0u && lamp.at.y + way.y * ray < wall.top {
+                return STOPPED;
+            }
+            found = OUTSIDE;
+        }
+    }
+    return found;
+}
+
 struct Lamplight {
     // What falls on the surface, what a glowing one shows, and what the
     // mist between it and the eye scatters.
@@ -911,16 +949,13 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
         if glows && d2 < 1. {
             sum.own = max(sum.own, lamp.light / strongest * lamp.own * smoothstep(1., 0.6, d2));
         }
-        // The walls round a room keep its light in, however it is turned.
-        // Out of a broken one it shines past what still stands.
         var within = false;
-        if lamp.room.z > 0. {
-            let q = p.xz - lamp.room.xy;
-            let inside = abs(vec2f(dot(q, lamp.along), dot(q, vec2f(-lamp.along.y, lamp.along.x))));
-            within = all(inside <= lamp.room.zw);
-            if !within && lamp.holed == 0. {
+        if lamp.walls > 0u {
+            let found = way_out(p, lamp);
+            if found == STOPPED {
                 continue;
             }
+            within = found == INSIDE;
         }
         // A window shines out of its wall, and neither lights nor shows in
         // the mist behind it.

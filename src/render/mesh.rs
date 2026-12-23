@@ -3,7 +3,7 @@
 use super::visibility::{Buildings, Chunk, Room};
 use crate::{
     Part, Snapshot, World,
-    geometry::{Cast, Paint, Shape, finish, ground},
+    geometry::{Cast, Paint, RoomWall, Shape, finish, ground},
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -48,18 +48,16 @@ pub(super) struct Placed {
 }
 
 /// A light a placed part carries, in the world.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Lit {
     pub at: Vec3,
     /// The side it shines to, or zero for all around.
     pub out: Vec3,
     /// When it is lit among lamps of the same hours, in 0..1.
     pub lead: f32,
-    /// The room whose walls keep it in: its middle, half its size and the
-    /// direction of its first side, on the ground.
-    pub room: Option<([f32; 2], [f32; 2], [f32; 2])>,
-    /// Whether that room is broken, so light gets out where nothing stands.
-    pub holed: bool,
+    /// The walls of the building it is in, which stop it where they stand.
+    /// Their tops are heights in the world here.
+    pub walls: std::sync::Arc<[RoomWall]>,
     pub light: &'static crate::kit::parts::Light,
 }
 
@@ -777,7 +775,7 @@ impl<'a> Mesh<'a> {
                 .as_dvec3();
             let center = p.center.as_dvec3();
             let bounds = [center - extent, center + extent];
-            self.shine(p.part, p.center, p.units, p.half, None, false);
+            self.shine(p.part, p.center, p.units, p.half, &Default::default());
             self.push_placed(p.part, pose, [0; 4], Motion::default(), bounds);
         }
         self.group_placements();
@@ -1211,19 +1209,24 @@ impl<'a> Mesh<'a> {
             paint: placed,
             axes: [x * half.x, y * half.y, z * half.z].map(|v| v.to_array()),
         };
-        // Light inside a building stays within its walls.
-        let room = (part == Part::Interior).then(|| {
-            let along = site.frame().turn(glam::DVec2::X);
-            [site.center, site.size * 0.5, along].map(|v| v.as_vec2().to_array())
-        });
-        let room = room.map(|[middle, half, along]| (middle, half, along));
+        // Light inside a building leaves it only where no wall stands.
+        let lit = !crate::kit::parts::parts().lights(placement.part).is_empty();
+        let walls = if part == Part::Interior && lit {
+            let floor = site.support.as_ref().map_or(0., |s| s.elevation) as f32;
+            let raised = |w: RoomWall| RoomWall {
+                top: w.top + floor,
+                ..w
+            };
+            site.room_walls().into_iter().map(raised).collect()
+        } else {
+            std::sync::Arc::default()
+        };
         self.shine(
             placement.part,
             placement.center,
             placement.units,
             half,
-            room,
-            !site.broken.is_empty(),
+            &walls,
         );
         self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
     }
@@ -1235,8 +1238,7 @@ impl<'a> Mesh<'a> {
         center: Vec3,
         units: [Vec3; 3],
         half: Vec3,
-        room: Option<([f32; 2], [f32; 2], [f32; 2])>,
-        holed: bool,
+        walls: &std::sync::Arc<[RoomWall]>,
     ) {
         let turn = |v: Vec3| units[0] * v.x + units[1] * v.y + units[2] * v.z;
         for light in crate::kit::parts::parts().lights(part) {
@@ -1248,8 +1250,7 @@ impl<'a> Mesh<'a> {
                 at,
                 out: light.out.map_or(Vec3::ZERO, |o| turn(o.into())),
                 lead,
-                room,
-                holed,
+                walls: walls.clone(),
                 light,
             });
         }

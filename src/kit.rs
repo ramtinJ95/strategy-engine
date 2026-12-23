@@ -411,6 +411,10 @@ pub(crate) struct BuildingKit {
     pub glass: Finish,
     /// Shared part in assets/parts.json for the chimney over the hearth.
     pub chimney: String,
+    /// What a hearth holds, such as its fire. `at` is the middle of each,
+    /// to its left, up and into the room from the middle of the hearth.
+    #[serde(default)]
+    pub hearth: Vec<parts::Fitting>,
     pub gable: Gable,
     pub hip: Hip,
     /// Full lip from the wall; town plots must fit the old planting line.
@@ -509,6 +513,9 @@ impl BuildingKit {
                 }
                 Some(_) => {}
             }
+        }
+        for mount in &kit.hearth {
+            mount.check().map_err(|e| format!("a hearth {e}"))?;
         }
         for (name, overhang) in [("gable", kit.gable.overhang), ("hip", kit.hip.overhang)] {
             // 3 cm plate + overhang + 17 cm wheel clearance + 21.5 cm cap

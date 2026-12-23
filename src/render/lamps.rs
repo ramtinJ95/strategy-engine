@@ -22,6 +22,9 @@ const NONE: u8 = 255;
 /// How far behind its wall a light with a side still shows, as a share of
 /// the distance to it. Mirrored in settlement.wgsl.
 const BEHIND: f32 = 0.15;
+/// Walls round the rooms of the lights drawn, enough for a plain house for
+/// each of them. A light whose walls find no place is left out.
+const WALLS: usize = 1024;
 
 /// One light, relative to the frame's origin. Mirrors Lamp in
 /// settlement.wgsl.
@@ -36,13 +39,20 @@ struct Record {
     own: f32,
     /// The side it shines to, or zero for all around.
     out: [f32; 3],
-    /// Not zero where the room that holds it is broken.
-    holed: f32,
-    /// Middle and half size of the room that holds it, or zero.
-    room: [f32; 4],
-    /// The direction of the room's first side.
-    along: [f32; 2],
-    pad2: [f32; 2],
+    /// The walls of the building it is in: the first, and how many.
+    first: u32,
+    walls: u32,
+    pad: [u32; 3],
+}
+
+/// Mirrors Wall in settlement.wgsl.
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Wall {
+    ends: [[f32; 2]; 2],
+    top: f32,
+    up: u32,
+    pad: [u32; 2],
 }
 
 /// Mirrors Lamps in settlement.wgsl.
@@ -54,6 +64,7 @@ struct Buffer {
     mapped: u32,
     pad: [u32; 2],
     lights: [Record; MOST],
+    walls: [Wall; WALLS],
     cells: [[u8; CELL]; GRID * GRID],
 }
 
@@ -146,19 +157,31 @@ impl Lamplight {
         data.count = stats.drawn;
         data.mapped = u32::from(mapped);
         let origin = Vec3::new(origin[0], 0., origin[1]);
+        let mut next = 0;
         for (record, (lit, level)) in data.lights.iter_mut().zip(found) {
             let light = lit.light;
-            let ([x, z], half, along) = lit.room.unwrap_or_default();
+            let first = next;
+            let Some(places) = data.walls.get_mut(first..first + lit.walls.len()) else {
+                continue;
+            };
+            next += places.len();
+            for (place, wall) in places.iter_mut().zip(&*lit.walls) {
+                *place = Wall {
+                    ends: wall.ends.map(|p| (p - origin.xz()).to_array()),
+                    top: wall.top,
+                    up: wall.up.into(),
+                    pad: [0; 2],
+                };
+            }
             *record = Record {
                 at: (lit.at - origin).to_array(),
                 reach: light.reach,
                 light: (light.color() * light.strength * *level).to_array(),
                 own: *level,
                 out: lit.out.to_array(),
-                holed: f32::from(u8::from(lit.holed)),
-                room: [x - origin.x, z - origin.z, half[0], half[1]],
-                along,
-                pad2: [0.; 2],
+                first: first as u32,
+                walls: lit.walls.len() as u32,
+                pad: [0; 3],
             };
         }
         let Buffer { lights, cells, .. } = &mut data;
@@ -227,8 +250,7 @@ fn a_view_draws_its_nearest_burning_lamps_within_the_budget() {
             at: Vec3::new((i % 90 * 4) as f32 + 5000., 3., (i / 90 * 4) as f32),
             out: Vec3::ZERO,
             lead: (i % 7) as f32 / 7.,
-            room: None,
-            holed: false,
+            walls: Default::default(),
             light,
         })
         .collect();
@@ -264,10 +286,9 @@ fn a_view_draws_its_nearest_burning_lamps_within_the_budget() {
             light: [*level; 3],
             own: *level,
             out: out.to_array(),
-            holed: 0.,
-            room: [0.; 4],
-            along: [0.; 2],
-            pad2: [0.; 2],
+            first: 0,
+            walls: 0,
+            pad: [0; 3],
         })
         .collect();
     let mut cells = [[NONE; CELL]; GRID * GRID];

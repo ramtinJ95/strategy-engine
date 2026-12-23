@@ -15,6 +15,7 @@ const LAP: f32 = 0.02;
 const UP: Vec3 = Vec3::Y;
 
 mod wing;
+use glam::{Vec2, Vec3Swizzles};
 use wing::WingFrame;
 pub(crate) use wing::{wing_clears, wing_room};
 
@@ -88,6 +89,63 @@ pub(super) fn on_side(names: Sides, front: Vec3, n: Vec3) -> &'static str {
         right if right < 0. => 2,
         _ => 3,
     }]
+}
+
+/// One wall round the rooms of a building, on the ground, and whether it
+/// still stands. Light inside passes only where none does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RoomWall {
+    pub ends: [Vec2; 2],
+    /// Its height over the floor.
+    pub top: f32,
+    pub up: bool,
+}
+
+impl Site {
+    /// The walls round the rooms of a building. Where a wing joins the
+    /// body there is none, so the two are one room.
+    pub(crate) fn room_walls(&self) -> Vec<RoomWall> {
+        let kit = crate::kit::kit().expect("building kit validated at placement");
+        let Some(door) = self.door else {
+            return Vec::new();
+        };
+        let body = self.body();
+        let front = ground(door.normal(), 0.);
+        let up = |name| kit.parts.stands(name, &self.broken);
+        let world = |p: Vec3| (body.center + self.frame().turn(p.as_dvec3().xz())).as_vec2();
+        let mut walls = Vec::new();
+        let mut add = |[a, b]: [Vec3; 2], top, name| {
+            walls.push(RoomWall {
+                ends: [world(a), world(b)],
+                top,
+                up: up(name),
+            });
+        };
+        let joined = self.construction.map(|c| c.wings).unwrap_or_default();
+        let wings = WingFrame::all(&body, &joined, kit);
+        let half = ground(body.size * 0.5, 0.);
+        let wall = body.wall_height.unwrap_or(3.);
+        for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
+            let along = UP.cross(n);
+            let (line, reach) = (n * half.dot(n.abs()), half.dot(along.abs()));
+            let mut joins: Vec<_> = wings.iter().filter_map(|w| w.join(n)).collect();
+            joins.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let mut from = -reach;
+            for [a, b] in joins.into_iter().chain([[reach; 2]]) {
+                if a > from + 1e-3 {
+                    let ends = [from, a].map(|s| line + along * s);
+                    add(ends, wall, on_side(WALLS, front, n));
+                }
+                from = b;
+            }
+        }
+        for wing in &wings {
+            for ends in wing.outline() {
+                add(ends, wing.wall, on_side(WINGS, front, wing.out));
+            }
+        }
+        walls
+    }
 }
 
 pub(super) struct RoofFrame {
@@ -856,10 +914,13 @@ impl Model {
                 Finish::Oak.paint(),
             );
         }
-        let fire = base + UP * 0.5 + front * 0.48;
-        let id = crate::kit::parts::parts().id("fire");
-        let half = Vec3::new(0.24, 0.1, 0.1);
-        self.place(kit, id, (fire, [t, UP, front], half), [STONE; 2]);
+        for mount in &kit.hearth {
+            let part = crate::kit::parts::parts().id(&mount.part);
+            let [x, y, z] = mount.at;
+            let at = base + t * x + UP * y + front * z;
+            let half = Vec3::from(mount.size) * 0.5;
+            self.place(kit, part, (at, [t, UP, front], half), [STONE; 2]);
+        }
     }
 
     fn table(&mut self, floor: Vec3, front: Vec3, fitted: bool) {

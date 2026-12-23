@@ -5,6 +5,7 @@
   "frame": "timber",
   "foundation": "stone",
   "chimney": "chimney",
+  "hearth": [{ "part": "fire", "size": [0.48, 0.2, 0.2], "at": [0, 0.5, 0.48] }],
   "floor": "plank",
   "glass": "glass",
   "gable": { "overhang": 0.25 },

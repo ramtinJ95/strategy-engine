@@ -160,6 +160,30 @@ impl Light {
     }
 }
 
+/// A shared part fixed to a larger piece of a kit, which says what `at` is
+/// measured from.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Fitting {
+    pub part: String,
+    /// Metres along each axis of its frame.
+    pub size: [f32; 3],
+    pub at: [f32; 3],
+}
+
+impl Fitting {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let Some(part) = parts().find(&self.part) else {
+            return Err(format!("holds an unknown part {}", self.part));
+        };
+        let half = Vec3::from(self.size) * 0.5;
+        if half.min_element() <= 0. || !parts().fits(part, half) {
+            return Err(format!("is too small for part {}", self.part));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Item {
