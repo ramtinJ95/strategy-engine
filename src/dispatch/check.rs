@@ -5,7 +5,9 @@ use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub(super) fn check(cmd: &mut Command, source: &str, limit: Duration) -> Result<(), &'static str> {
+/// `source` is the definitions, a zero byte and the module. A refusal is the
+/// checker's first complaint, with its line.
+pub(super) fn check(cmd: &mut Command, source: &str, limit: Duration) -> Result<(), String> {
     let start = Instant::now();
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -22,7 +24,7 @@ pub(super) fn check(cmd: &mut Command, source: &str, limit: Duration) -> Result<
         stdin.write_all(&module)?;
         drop(stdin);
         let mut bytes = Vec::new();
-        stdout.take(128).read_to_end(&mut bytes)?;
+        stdout.take(512).read_to_end(&mut bytes)?;
         Ok::<_, std::io::Error>(bytes)
     });
     let error = loop {
@@ -30,15 +32,17 @@ pub(super) fn check(cmd: &mut Command, source: &str, limit: Duration) -> Result<
             break "checker timed out";
         }
         match child.try_wait() {
-            Ok(Some(status)) if status.code() == Some(2) => return Err("strict type check failed"),
-            Ok(Some(status)) if !status.success() => return Err("checker failed"),
-            Ok(Some(_)) if reply.is_finished() => {
-                return match reply.join() {
-                    Ok(Ok(bytes)) if bytes == b"dispatch-check/2 Luau 0.748 DispatchV1 ok\n" => {
-                        Ok(())
-                    }
-                    Ok(Ok(_)) => Err("checker mismatch"),
-                    _ => Err("checker read failed"),
+            Ok(Some(status)) if !matches!(status.code(), Some(0 | 2)) => {
+                return Err("checker failed".into());
+            }
+            Ok(Some(status)) if reply.is_finished() => {
+                let Ok(Ok(bytes)) = reply.join() else {
+                    return Err("checker read failed".into());
+                };
+                return match status.code() {
+                    Some(2) => Err(String::from_utf8_lossy(&bytes).trim_end().into()),
+                    _ if bytes == b"dispatch-check/3 Luau 0.748 ok\n" => Ok(()),
+                    _ => Err("checker mismatch".into()),
                 };
             }
             Err(_) => break "checker wait failed",
@@ -47,5 +51,5 @@ pub(super) fn check(cmd: &mut Command, source: &str, limit: Duration) -> Result<
     };
     let _ = child.kill();
     let _ = child.wait();
-    Err(error)
+    Err(error.into())
 }

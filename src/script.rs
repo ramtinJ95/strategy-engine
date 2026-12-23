@@ -1,15 +1,18 @@
-//! The rule that decides how many units a crew loads: the built-in one, or
-//! a Luau script in its place. A script is admitted first, on any thread:
-//! small grammar, strict type check by a program of its own, then trial
-//! calls on the jobs on offer within the VM's budgets. Only an admitted rule reaches a session,
+//! The rule in force: the built-in one, or a Luau script that decides how
+//! many units a crew loads, or hears what happened and gives orders, or both.
+//! A script is admitted first, on any thread: it is compiled, held to the
+//! types of the API by a program of its own, and tried on the delivery it is
+//! for within the VM's budgets. Only an admitted rule reaches a session,
 //! which switches to it between two ticks. A script that fails later gives
-//! the decision back to the rule before it, and says so.
-use crate::traffic::{Dispatcher, Refusal, Traffic, Tryout};
+//! the decision or the news to the rule before it, and says so. An order
+//! that the engine refuses is no failure: it is reported, as a player's is.
+use crate::regions::Action;
+use crate::traffic::{Dispatcher, Reason, Traffic, Tryout};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The scripts that come with the game, by name.
-pub(crate) const LIBRARY: [(&str, &str); 2] = [
+pub(crate) const LIBRARY: [(&str, &str); 3] = [
     (
         "full_loads",
         include_str!("../assets/scripts/full-loads.luau"),
@@ -17,6 +20,10 @@ pub(crate) const LIBRARY: [(&str, &str); 2] = [
     (
         "one_carrier",
         include_str!("../assets/scripts/one-carrier.luau"),
+    ),
+    (
+        "keep_stocked",
+        include_str!("../assets/scripts/keep-stocked.luau"),
     ),
 ];
 
@@ -26,7 +33,8 @@ pub(crate) const LIBRARY: [(&str, &str); 2] = [
 pub enum Script {
     /// The rule compiled into the engine. It needs no checker.
     BuiltIn,
-    /// A script that comes with the game: `full_loads` or `one_carrier`.
+    /// A script that comes with the game: `full_loads`,
+    /// `one_carrier` or `keep_stocked`.
     Named(String),
     /// The text of a script.
     Source(String),
@@ -41,7 +49,7 @@ pub struct Rule {
     /// The exact text applied. The built-in rule has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// A digest of the checked module. Spacing does not change it.
+    /// A digest of that text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
     /// The delivery's tick when it took over: every later tick is its.
@@ -49,33 +57,91 @@ pub struct Rule {
     pub tick: Option<u64>,
 }
 
-/// A script that failed at a decision. The rule before it made that one.
+/// A load that came in and was credited to its site.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Arrival {
+    pub tick: u64,
+    /// The request it was for, by its index in the delivery's plan.
+    pub request: usize,
+    pub site: String,
+    pub good: String,
+    pub units: u32,
+}
+
+/// What happened on a tick that a script can hear.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum News {
+    Arrival(Arrival),
+}
+
+/// The script that gave an order, and the news it gave it on. The player's
+/// orders have none.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Giver {
+    /// The script's name and identity, as in `Rule`.
+    pub script: String,
+    pub identity: String,
+    pub on: News,
+}
+
+/// Orders of a script that the engine refused. It took none that the script
+/// gave on the same news, and the script stays in force.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+pub struct Refused {
+    #[serde(flatten)]
+    pub by: Giver,
+    pub reason: String,
+}
+
+/// A script that failed. The rule before it took over what it failed at.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 pub struct Failure {
     /// The script's name, as in `Rule`.
     pub name: String,
-    /// The crew whose load it could not decide.
-    pub crew: usize,
-    /// The delivery's tick of that decision.
+    /// What it failed at.
+    pub at: Task,
+    /// The delivery's tick of that.
     pub tick: u64,
     pub reason: String,
 }
+
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Task {
+    /// The load of the crew with this index.
+    Load(usize),
+    /// Hearing this.
+    News(News),
+}
+
+/// The refusals a delivery keeps.
+const REFUSALS: usize = 16;
 
 /// The rule in force on a session, and the one it falls back to.
 #[derive(Default)]
 pub(crate) struct Slot {
     rule: Dispatcher,
-    /// The last rule before it that made a decision.
+    /// The last rule before it that made a decision or heard news.
     before: Dispatcher,
     /// The delivery's tick when `rule` took over.
     since: Option<u64>,
     /// The last failure, until another rule is applied.
     failed: Option<Failure>,
+    /// The last orders of this script that were refused.
+    refused: Option<Refused>,
 }
 
 impl Slot {
     pub fn built_in(&self) -> bool {
         self.rule.built_in()
+    }
+
+    /// Whether the rule wants to hear any news.
+    pub fn listens(&self) -> bool {
+        self.rule.listens()
     }
 
     pub fn rule(&self) -> Rule {
@@ -85,6 +151,11 @@ impl Slot {
     #[cfg(any(test, feature = "viewer"))]
     pub fn failed(&self) -> Option<&Failure> {
         self.failed.as_ref()
+    }
+
+    #[cfg(any(test, feature = "viewer"))]
+    pub fn refused(&self) -> Option<&Refused> {
+        self.refused.as_ref()
     }
 
     /// Put a rule in force. Whether it is another than the one that was.
@@ -98,6 +169,7 @@ impl Slot {
             self.before = old;
         }
         self.since = now;
+        self.refused = None;
         true
     }
 
@@ -108,13 +180,14 @@ impl Slot {
             before: self.before.again()?,
             since: self.since,
             failed: self.failed.clone(),
+            refused: self.refused.clone(),
         })
     }
 
     /// Play a delivery's tick zero.
     pub fn open(&mut self, t: &mut Traffic) -> Result<(), String> {
         while let Err(why) = t.open(&mut self.rule) {
-            self.fall_back(t, 0, why)?;
+            self.fall_back(t, 0, Task::Load(why.crew), why.reason)?;
         }
         Ok(())
     }
@@ -132,29 +205,85 @@ impl Slot {
         }
     }
 
-    pub fn advance(&mut self, t: &mut Traffic, ticks: u32) -> Result<(), String> {
-        let goal = t.tick + u64::from(ticks);
+    /// Play up to `goal`, or up to a tick with news that the rule wants to
+    /// hear.
+    pub fn advance(&mut self, t: &mut Traffic, goal: u64) -> Result<(), String> {
         while let Err(why) = t.advance_using((goal - t.tick) as u32, &mut self.rule) {
-            self.fall_back(t, t.tick + 1, why)?;
+            self.fall_back(t, t.tick + 1, Task::Load(why.crew), why.reason)?;
         }
         Ok(())
     }
 
-    /// A refused decision changed nothing, so the rule before makes it on
-    /// the same tick. The built-in rule has none before it.
-    fn fall_back(&mut self, t: &mut Traffic, tick: u64, why: Refusal) -> Result<(), String> {
+    /// Tell the rule what the last tick brought. The orders it gives on it,
+    /// none of them taken yet, and who gives them. The `first` news of a tick
+    /// starts a new budget.
+    pub fn hear(
+        &mut self,
+        t: &mut Traffic,
+        news: &News,
+        mut first: bool,
+    ) -> Result<Option<(Vec<Action>, Giver)>, String> {
+        loop {
+            match self.rule.hear(t, news, first) {
+                Ok(None) => return Ok(None),
+                Ok(Some(orders)) => {
+                    let rule = self.rule();
+                    let by = Giver {
+                        script: rule.name,
+                        identity: rule.identity.expect("a script"),
+                        on: news.clone(),
+                    };
+                    match orders {
+                        Ok(orders) => return Ok(Some((orders, by))),
+                        Err(reason) => self.refuse(t, Refused { by, reason }),
+                    }
+                    return Ok(None);
+                }
+                Err(why) => {
+                    self.fall_back(t, t.tick, Task::News(news.clone()), why.into())?;
+                    first = true;
+                }
+            }
+        }
+    }
+
+    /// Keep word of refused orders. The script goes on.
+    pub fn refuse(&mut self, t: &mut Traffic, refused: Refused) {
+        if let Some(board) = &mut t.supply {
+            if board.rule_refusals.len() == REFUSALS {
+                board.rule_refusals.pop_front();
+            }
+            board.rule_refusals.push_back(refused.clone());
+        }
+        self.refused = Some(refused);
+    }
+
+    /// A failed decision changed nothing, and no order of a handler that
+    /// failed is taken. So the rule before does the same on the same tick.
+    /// The built-in rule has none before it.
+    fn fall_back(
+        &mut self,
+        t: &mut Traffic,
+        tick: u64,
+        at: Task,
+        reason: Reason,
+    ) -> Result<(), String> {
         if self.rule.built_in() {
-            return Err(why.into());
+            return Err(match at {
+                Task::Load(crew) => format!("crew {crew}: {reason}"),
+                Task::News(_) => reason.into(),
+            });
         }
         let failure = Failure {
             name: self.rule.rule(None).name,
-            crew: why.crew,
+            at,
             tick,
-            reason: why.reason.into(),
+            reason: reason.into(),
         };
         self.rule = std::mem::take(&mut self.before);
         self.since = Some(t.tick);
-        let board = t.supply.as_mut().expect("a crew was refused");
+        self.refused = None;
+        let board = t.supply.as_mut().expect("a rule only runs on a supply");
         board.rule_failures.push(failure.clone());
         self.failed = Some(failure);
         Ok(())
@@ -190,6 +319,15 @@ impl Script {
     }
 }
 
+/// The types of what a script is told, may ask and may order.
+#[cfg(feature = "viewer")]
+pub(crate) fn api() -> Option<String> {
+    #[cfg(feature = "luau-dispatch")]
+    return Some(crate::dispatch::definitions());
+    #[cfg(not(feature = "luau-dispatch"))]
+    None
+}
+
 /// Why no script can be applied here, whatever its text.
 #[cfg(feature = "viewer")]
 pub(crate) fn unavailable() -> Option<String> {
@@ -221,7 +359,34 @@ impl Dispatcher {
         }
     }
 
-    /// Whether it has shown that it can decide a load.
+    /// Whether there is any news it wants to hear.
+    pub(crate) fn listens(&self) -> bool {
+        match self {
+            Self::Native => false,
+            #[cfg(feature = "luau-dispatch")]
+            Self::Luau(draft) => draft.listens(),
+        }
+    }
+
+    /// What it orders on this news, or why the engine takes none of it. The
+    /// built-in rule orders nothing.
+    fn hear(
+        &mut self,
+        t: &Traffic,
+        news: &News,
+        first: bool,
+    ) -> Result<Option<Result<Vec<Action>, String>>, String> {
+        match self {
+            Self::Native => {
+                let _ = (t, news, first);
+                Ok(None)
+            }
+            #[cfg(feature = "luau-dispatch")]
+            Self::Luau(draft) => draft.hear(t, news, first).map(Some),
+        }
+    }
+
+    /// Whether it has shown that it works.
     fn decided(&self) -> bool {
         match self {
             Self::Native => true,
@@ -260,8 +425,8 @@ impl Dispatcher {
                 use crate::fingerprint::{Canonical, Section};
                 let source = draft.source();
                 let named = LIBRARY.iter().find(|s| s.1 == source);
-                let mut identity = Section::new("dispatch.v1");
-                draft.identity().feed(&mut identity);
+                let mut identity = Section::new("rules");
+                source.feed(&mut identity);
                 Rule {
                     name: named.map_or("edited", |s| s.0).into(),
                     source: Some(source.into()),

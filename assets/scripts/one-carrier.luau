@@ -1,3 +1,8 @@
 --!strict
-if free < 1 or unclaimed < 1 then return 0 end
-return 1
+-- One carrier of a crew goes at a time.
+return {
+	version = 1,
+	load = function(job)
+		return 1
+	end,
+}
