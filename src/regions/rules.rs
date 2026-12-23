@@ -69,6 +69,7 @@ impl Cache {
                     | Action::Duty { .. }
                     | Action::Send { .. }
                     | Action::PutPerson { .. }
+                    | Action::RemovePerson { .. }
             )
         })
     }

@@ -34,7 +34,7 @@ use crate::{
     render::{Frame, Load, Rigid, Walker},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
-pub(crate) use migration::{Kept, on_old_route};
+pub(crate) use migration::Kept;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use space::Districts;
@@ -1042,10 +1042,10 @@ impl Traffic {
             .collect()
     }
 
-    /// Give every seat its person, before the first tick.
+    /// Give every seat of a crew its person, before the first tick.
     pub(crate) fn staff(&mut self, people: Vec<PersonId>) {
-        debug_assert_eq!(people.len(), self.agents.len());
-        for (agent, person) in self.agents.iter_mut().zip(people) {
+        let crews = self.agents.iter_mut().filter(|a| a.lane.is_some());
+        for (agent, person) in crews.zip(people) {
             agent.person = Some(person);
         }
     }
@@ -1233,12 +1233,13 @@ impl Traffic {
         result
     }
 
-    /// Whether a load is under way or there is work to do. It says what a
-    /// save over the package may discard, never whether time runs.
+    /// Whether a load is under way, there is work to do or somebody is out on
+    /// the ground. It says what a save over the package may discard, never whether time runs.
     pub(crate) fn busy(&self) -> bool {
         self.status == TrafficStatus::Running
             || (self.supply.is_some() && self.lanes.iter().any(|l| l.delivery.is_some()))
             || self.unstaffed().is_some()
+            || self.agents.iter().any(|a| a.lane.is_none())
     }
 
     // Even an idle depot can hold stock or an outstanding request. Removing
@@ -1591,7 +1592,7 @@ impl Traffic {
                 None => (lane.expect("a crew").leg_for(a), a.next),
             };
             let pose = stand.pose(leg, ground, next);
-            let body = Walker::pose(a.kind, id, p, BODY, stand.facing, pose);
+            let body = Walker::pose(a.kind, a.look(id), p, BODY, stand.facing, pose);
             output.push(body, a.kind, held);
         }
     }

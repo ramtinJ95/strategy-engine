@@ -298,6 +298,13 @@ enum Operation {
         kind: crate::Kind,
         at: [f64; 2],
     },
+    PreviewPut {
+        kind: crate::Kind,
+        at: [f64; 2],
+    },
+    RemovePerson {
+        resident: crate::people::PersonId,
+    },
     SupplyPlan {},
     CustodyTrace {
         since: Option<u64>,
@@ -458,6 +465,8 @@ impl<'de> Deserialize<'de> for Action {
             Operation::Send { resident, to } => Self::Send { resident, to },
             Operation::PreviewSend { resident, to } => Self::PreviewSend { resident, to },
             Operation::PutPerson { kind, at } => Self::PutPerson { kind, at },
+            Operation::PreviewPut { kind, at } => Self::PreviewPut { kind, at },
+            Operation::RemovePerson { resident } => Self::RemovePerson { resident },
             Operation::SupplyPlan {} => Self::SupplyPlan {},
             Operation::CustodyTrace { since, limit } => Self::CustodyTrace { since, limit },
             Operation::Probe { query } => Self::Probe { query },

@@ -254,7 +254,7 @@ impl Survey {
                 State::Solving { .. } => Phase::Solving,
                 State::Preview { .. } => Phase::Preview(None),
             },
-            trial: committed.cache.delivery().is_some(),
+            trial: committed.cache.hauling().is_some(),
             locked: self.live.editing_site() || self.live.roads.draft.is_some(),
             centre: self.navigation.camera().target.map(f64::from),
         };

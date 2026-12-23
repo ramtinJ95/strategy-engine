@@ -165,6 +165,8 @@ impl Survey {
                 format!("{} is held up · Send them elsewhere", self.carrier_name(id))
             }
             _ if let Some(waits) = waits => waits,
+            // Nothing else is wrong while nobody carries.
+            _ if self.live.cache.hauling().is_none() => return,
             TrafficStatus::Running => match self.shortfall() {
                 Some(short) => short,
                 None => return,
@@ -285,7 +287,7 @@ fn clock(minute: u16) -> String {
 
 impl Survey {
     fn stock(&self, ui: &mut Ui) {
-        let board = self.live.cache.delivery().and_then(|t| t.supply.as_ref());
+        let board = self.live.cache.hauling().and_then(|t| t.supply.as_ref());
         let Some(board) = board else {
             ui.add(egui::Label::new(&self.title).truncate());
             return;
@@ -485,7 +487,7 @@ impl Survey {
                     if self.valley.is_some() {
                         self.valley_controls(ui);
                     }
-                    if let Some(t) = self.live.cache.delivery() {
+                    if let Some(t) = self.live.cache.hauling() {
                         self.playback.traffic_status(ui, t, self.live.committing());
                         if self.hud.drawer != Some(Drawer::Scenario) {
                             let enabled = !self.busy() && self.live.idle();

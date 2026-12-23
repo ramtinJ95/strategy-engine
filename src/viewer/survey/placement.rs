@@ -636,6 +636,10 @@ impl Survey {
             }
             return;
         }
+        // The panel is where the player sees this tool in hand.
+        if self.putting.is_some() && self.hud.drawer != Some(controls::Drawer::Scenario) {
+            self.stop_sending();
+        }
         if (cancel || response.secondary_clicked()) && self.stop_sending() {
             response.ctx.request_repaint();
             return;
@@ -790,12 +794,13 @@ impl Survey {
             let at = pixel(pos);
             if let Some(kind) = self.putting {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-                if clicked && let Some(at) = self.live.cache.ground_pick(camera, at.as_dvec2()) {
-                    self.control(Control::PutPerson {
-                        kind,
-                        at: [at.x, at.z],
-                    });
-                    response.ctx.request_repaint();
+                match self.ground_at(camera, at.as_dvec2()) {
+                    Some(at) if clicked => {
+                        self.control(Control::PutPerson { kind, at });
+                        response.ctx.request_repaint();
+                    }
+                    Some(at) => self.control(Control::AimPut { kind, at }),
+                    None => self.live.roads.put_preview = None,
                 }
                 return;
             }

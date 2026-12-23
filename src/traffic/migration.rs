@@ -63,11 +63,6 @@ pub(crate) enum Kept {
     Leg { line: Vec<DVec3>, size: DVec3 },
 }
 
-/// Why an edit has to wait for a carrier on a way it would take.
-pub(crate) fn on_old_route(who: &str) -> String {
-    format!("carrier {who} is still on the old route there")
-}
-
 type Resolve<'a> = dyn FnMut(&Leg, Option<&str>) -> Result<Arc<Leg>, String> + 'a;
 
 impl Lane {
@@ -355,9 +350,22 @@ impl Traffic {
     pub(crate) fn check_retained_paths(&self, area: crate::spatial::Rect) -> Result<(), String> {
         let keep_clear = area.expanded(crate::routes::PATH_RADIUS);
         match self.retained_carrier(|a, b| keep_clear.cuts(a, b)) {
-            Some(id) => Err(on_old_route(&self.agents[id].who(id))),
+            Some(id) => Err(self.needs_ground(id)),
             None => Ok(()),
         }
+    }
+
+    /// Why an edit has to wait for someone on ground it would take: they are
+    /// on their way over it, or stand there until they are sent on.
+    pub(crate) fn needs_ground(&self, id: usize) -> String {
+        let a = &self.agents[id];
+        let stands = (a.walk.as_ref()).is_some_and(|w| w.phase == super::walk::Phase::Stands);
+        let what = if stands {
+            "stands there"
+        } else {
+            "is still on the old route there"
+        };
+        format!("carrier {} {what}", a.who(id))
     }
 
     /// Refuse to bring anything down on a carrier or what it tows.

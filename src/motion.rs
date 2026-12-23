@@ -53,7 +53,8 @@ pub enum Route {
 }
 
 /// Where a walk along the roads starts or ends.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum End {
     /// Inside a building's door.
     Door(String),

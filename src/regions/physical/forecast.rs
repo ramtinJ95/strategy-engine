@@ -10,10 +10,11 @@ use crate::{
     geometry::contact_order,
     motion::Reads,
     network::Routing,
+    people::{Out, PersonId},
     regions::Navigation,
     spatial::Bounds,
     terrain::{Deck, Decks, GROUND, Ground},
-    traffic::{Flow, Kept, Leg, SupplyMap, SupplyPlan, Traffic, on_old_route, walk::Ways},
+    traffic::{Flow, Kept, Leg, SupplyMap, SupplyPlan, Traffic, walk::Ways},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -93,15 +94,20 @@ impl Forecast {
 pub(in crate::regions) enum Request {
     Solo(Forecast),
     Traffic(Vec<Flow>),
-    /// With the rule that loads the first crews.
-    Supply(SupplyPlan, Box<crate::script::Slot>),
+    /// With the rule that loads the first crews, and everyone out on the
+    /// ground, who stays there.
+    Supply(
+        SupplyPlan,
+        Box<crate::script::Slot>,
+        Vec<(PersonId, crate::Kind, Out)>,
+    ),
 }
 
 impl Request {
     fn charge(&self) -> usize {
         match self {
             Self::Solo(f) => f.charge(),
-            Self::Supply(plan, _) => {
+            Self::Supply(plan, ..) => {
                 fn heap<T>(items: &Vec<T>) -> usize {
                     items.capacity() * size_of::<T>()
                 }
@@ -140,14 +146,29 @@ impl Request {
     }
 
     pub(in crate::regions) fn run(
-        self,
+        mut self,
         sim: &mut Simulation,
         store: &Store,
         nav: &Navigation,
         revision: i64,
     ) -> Result<Prepared, String> {
         let mut map = Map::new(sim, store, nav, revision, Owners([0; 64]));
-        let answer = self.compile(&mut map);
+        let out = match &mut self {
+            Self::Supply(.., out) => std::mem::take(out),
+            _ => Vec::new(),
+        };
+        let mut answer = self.compile(&mut map);
+        if let Ok(Trial::Traffic(t)) = &mut answer {
+            // Each has the budget of one order.
+            let brought = out.into_iter().try_for_each(|(person, kind, out)| {
+                map.cost.visits = 0;
+                let who = person.to_string();
+                (t.bring(person, kind, out, &mut map)).map_err(|e| format!("{who}: {e}"))
+            });
+            if let Err(e) = brought {
+                answer = Err(e);
+            }
+        }
         map.sim.stats.forecast = map.cost;
         answer.map(|trial| Prepared {
             trial,
@@ -186,7 +207,7 @@ impl Request {
                 Traffic::start_on(flows, |from, to, width| profiles.leg(from, to, width))
                     .map(Trial::Traffic)
             }
-            Self::Supply(plan, mut slot) => {
+            Self::Supply(plan, mut slot, _) => {
                 let mut traffic = Traffic::supply_on(plan, || Profiles::new(map))?;
                 slot.open(&mut traffic)?;
                 Ok(Trial::Traffic(traffic))
@@ -366,7 +387,7 @@ impl<'a> Map<'a> {
                 }
             };
             if !free {
-                return Err(on_old_route(&t.agents[id].who(id)));
+                return Err(t.needs_ground(id));
             }
         }
         Ok(())

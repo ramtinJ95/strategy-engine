@@ -180,6 +180,18 @@ pub struct Outlook {
     pub refusal: Option<String>,
 }
 
+/// Where somebody would be put, by the same command given to a copy of the
+/// trial, or why nobody would be.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Landing {
+    pub kind: Kind,
+    /// Where they were to be put.
+    pub at: [f64; 2],
+    /// Where they would stand.
+    pub spot: Option<[f64; 2]>,
+    pub refusal: Option<String>,
+}
+
 /// How near someone's middle comes to another's as they pass where that one
 /// stands.
 pub(crate) const PAST: f64 = super::LOADED_WIDTH + super::RESERVE;
@@ -190,16 +202,51 @@ pub(crate) const PAST: f64 = super::LOADED_WIDTH + super::RESERVE;
 #[derive(Default)]
 pub(crate) struct Claims {
     pub spots: Vec<DVec2>,
-    ways: Vec<Vec<DVec2>>,
+    ways: Vec<Ahead>,
+}
+
+/// The way someone has yet to go, and the box round it.
+struct Ahead {
+    line: Vec<DVec2>,
+    bounds: (DVec2, DVec2),
+}
+
+impl Ahead {
+    fn new(line: Vec<DVec3>) -> Self {
+        let line: Vec<_> = line.into_iter().map(|p| p.xz()).collect();
+        let none = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+        let grow = |(lo, hi): (DVec2, DVec2), p: &DVec2| (lo.min(*p), hi.max(*p));
+        Self {
+            bounds: line.iter().fold(none, grow),
+            line,
+        }
+    }
+
+    /// Whether whoever goes this way runs into someone who stands here.
+    fn meets(&self, p: DVec2) -> bool {
+        let (lo, hi) = self.bounds;
+        (p - lo).min_element() > -PAST
+            && (hi - p).min_element() > -PAST
+            && self.line.windows(2).any(|l| passes(l[0], l[1], p))
+    }
+}
+
+/// What one person needs of the ground, see [`Claims`].
+struct Need {
+    spots: Vec<DVec2>,
+    way: Ahead,
 }
 
 impl Claims {
     /// Whether someone can stand here for as long as they like, this far from
     /// anyone else who stands.
     pub fn leave(&self, p: DVec2, room: f64) -> bool {
-        (self.spots.iter()).all(|q| (p - q).abs().max_element() >= room)
-            && !(self.ways.iter().flat_map(|w| w.windows(2))).any(|l| passes(l[0], l[1], p))
+        apart(&self.spots, p, room) && !self.ways.iter().any(|way| way.meets(p))
     }
+}
+
+fn apart(spots: &[DVec2], p: DVec2, room: f64) -> bool {
+    (spots.iter()).all(|q| (p - q).abs().max_element() >= room)
 }
 
 /// Whether someone who walks from `a` to `b` runs into whoever stands at `p`.
@@ -596,6 +643,21 @@ impl Agent {
         self.walk.as_deref().filter(|w| w.position.is_some())
     }
 
+    /// Every spot off the roads they stand on, step to or are to stand on.
+    fn spots(&self) -> impl Iterator<Item = DVec2> {
+        let recalled = self.recall.as_ref().and_then(|r| r.side());
+        let walk = self.walk.as_deref();
+        let aside = walk.and_then(|w| w.aside.as_ref()).map(|a| a.side);
+        let next = walk.filter(|w| w.phase == Phase::Walks).and_then(|w| {
+            let room = w.way.room.iter().find(|r| r.0 == w.until)?;
+            Some(room.1)
+        });
+        let spots = walk.into_iter().flat_map(|w| w.spots().map(|s| s.1));
+        ([recalled, aside, next].into_iter().flatten())
+            .map(|p| p.xz())
+            .chain(spots)
+    }
+
     /// Whether they are out alone and not there yet.
     pub(super) fn under_way(&self) -> bool {
         (self.walk.as_ref()).is_some_and(|w| matches!(w.phase, Phase::Waits | Phase::Walks))
@@ -648,17 +710,23 @@ struct Stretch<'a> {
     enters: bool,
 }
 
-/// A straight piece of a leg: how far along it starts, its ends, and which way
-/// it goes on the map. A riser goes nowhere.
-type Piece = (f64, DVec3, DVec3, DVec3);
+/// A straight piece of a leg: how far along it starts, and its ends.
+type Piece = (f64, DVec3, DVec3);
+
+/// Which way a piece goes on the map. A riser goes nowhere.
+fn heading(a: DVec3, b: DVec3) -> DVec3 {
+    let line = b - a;
+    DVec3::new(line.x, 0., line.z).normalize_or_zero()
+}
+
+/// Whether a point is within this of the box round a piece.
+fn by(p: DVec3, a: DVec3, b: DVec3, reach: DVec3) -> bool {
+    p.cmpge(a.min(b) - reach).all() && p.cmple(a.max(b) + reach).all()
+}
 
 impl Leg {
     fn pieces(&self) -> impl Iterator<Item = Piece> {
-        (self.forecast.points.windows(2).zip(&self.offsets)).map(|(s, &start)| {
-            let line = s[1] - s[0];
-            let facing = DVec3::new(line.x, 0., line.z).normalize_or_zero();
-            (start, s[0], s[1], facing)
-        })
+        (self.forecast.points.windows(2).zip(&self.offsets)).map(|(s, &start)| (start, s[0], s[1]))
     }
 
     /// How far along this leg a point of a road is, if it is on it.
@@ -679,10 +747,12 @@ impl Leg {
         if (p - lo).cmplt(DVec3::splat(-1.)).any() || (p - hi).cmpgt(DVec3::splat(1.)).any() {
             return None;
         }
-        self.pieces().find_map(|(start, a, b, facing)| {
+        // Nearly every piece is somewhere else altogether.
+        let mut near = (self.pieces()).filter(|&(_, a, b)| by(p, a, b, DVec3::new(NEAR, 1., NEAR)));
+        near.find_map(|(start, a, b)| {
             let t = ((p - a).dot(b - a) / a.distance_squared(b)).clamp(0., 1.);
             let gap = p - a.lerp(b, t);
-            (gap.xz().length() < NEAR && gap.y.abs() < 1. && faces(facing))
+            (gap.xz().length() < NEAR && gap.y.abs() < 1. && faces(heading(a, b)))
                 .then(|| start + a.distance(b) * t)
         })
     }
@@ -724,7 +794,7 @@ impl Other<'_> {
             mine.bounds.0.cmple(hi).all() && lo.cmple(mine.bounds.1).all()
         };
         let mut pieces = (self.leg.pieces())
-            .filter(|&(first, a, b, _)| {
+            .filter(|&(first, a, b)| {
                 let ends = (along(first), along(first + a.distance(b)));
                 ends.0.max(ends.1) >= tail && ends.0.min(ends.1) <= last && close(a, b)
             })
@@ -741,10 +811,17 @@ impl Other<'_> {
             || mine.leg.in_file(there.0, ahead, mine.back);
         // How far it is for me until I am through, and for them to get there.
         let mut touch: Option<(f64, f64)> = None;
-        for (first, a, b, facing) in pieces {
+        // Whether they are in one file with me at each of my points.
+        let mut follows = vec![None; mine.points.len()];
+        let abreast = DVec3::new(ABREAST, 1., ABREAST);
+        for (first, a, b) in pieces {
             let length = a.distance(b);
+            let facing = heading(a, b);
             let facing = if self.back { -facing } else { facing };
-            for &(far, p, heading) in &mine.points {
+            for (&(far, p, heading), follows) in mine.points.iter().zip(&mut follows) {
+                if !by(p, a, b, abreast) {
+                    continue;
+                }
                 let t = ((p - a).dot(b - a) / (length * length)).clamp(0., 1.);
                 let q = a.lerp(b, t);
                 let d = along(first + length * t);
@@ -754,7 +831,7 @@ impl Other<'_> {
                     || !(tail..=last).contains(&d)
                     || file && heading.dot(facing) > -0.1
                     || touch.is_some_and(|t| far <= t.0 && d >= t.1)
-                    || self.leg.in_file(p, heading, self.back)
+                    || *follows.get_or_insert_with(|| self.leg.in_file(p, heading, self.back))
                     || mine.leg.in_file(q, facing, mine.back)
                 {
                     continue;
@@ -878,7 +955,7 @@ impl Traffic {
                 // How they would have come here from their door, if they have
                 // one: they face the way they came.
                 let way = match &door {
-                    Some(door) => ways.way(a.kind, door, &goal, &self.claims(id))?,
+                    Some(door) => self.way_for(id, door, &goal, ways)?,
                     None => old.way.clone(),
                 };
                 Walk {
@@ -906,7 +983,7 @@ impl Traffic {
                     to,
                     waits_for: None,
                     position: old.and_then(|w| w.position),
-                    way: ways.way(a.kind, &from, &goal, &self.claims(id))?,
+                    way: self.way_for(id, &from, &goal, ways)?,
                     from,
                     goal,
                     elapsed: 0,
@@ -931,6 +1008,33 @@ impl Traffic {
         Ok(())
     }
 
+    /// Someone's way past everybody who stands. If only they keep it shut,
+    /// the refusal says who does.
+    fn way_for(
+        &self,
+        id: usize,
+        from: &End,
+        to: &End,
+        ways: &mut impl Ways,
+    ) -> Result<Way, String> {
+        let kind = self.agents[id].kind;
+        ways.way(kind, from, to, &self.claims(id)).map_err(|e| {
+            let Ok(way) = ways.way(kind, from, to, &Claims::default()) else {
+                return e;
+            };
+            let line = way.leg.between_places(0., way.leg.forecast.distance);
+            let first = line.windows(2).find_map(|l| {
+                let meets = |(who, a): &(usize, &Agent)| {
+                    *who != id && a.spots().any(|p| passes(l[0].xz(), l[1].xz(), p))
+                };
+                self.agents.iter().enumerate().find(meets)
+            });
+            first.map_or(e, |(who, a)| {
+                format!("carrier {} stands in the way", a.who(who))
+            })
+        })
+    }
+
     /// The door someone goes home to: where their crew works from.
     fn door(&self, id: usize) -> Option<End> {
         let lane = &self.lanes[self.agents[id].lane?];
@@ -948,12 +1052,11 @@ impl Traffic {
         goal: End,
         ways: &mut impl Ways,
     ) -> Result<Walk, String> {
-        let kind = self.agents[id].kind;
         if old.on_road() {
             let here = End::Here(old.way.leg.point(old.travelled()).0.xz());
             let mut walk = Walk {
                 to: to.clone(),
-                way: ways.way(kind, &here, &goal, &self.claims(id))?,
+                way: self.way_for(id, &here, &goal, ways)?,
                 from: here,
                 goal: goal.clone(),
                 elapsed: 0,
@@ -981,7 +1084,7 @@ impl Traffic {
             }
         }
         let next = Next {
-            way: ways.way(kind, &old.stretch_end(), &goal, &self.claims(id))?,
+            way: self.way_for(id, &old.stretch_end(), &goal, ways)?,
             to: to.clone(),
             goal,
             at: old.until,
@@ -1060,11 +1163,17 @@ impl Traffic {
 
     /// What everyone but this one needs of the ground.
     pub(super) fn claims(&self, id: usize) -> Claims {
-        let on = |line: Vec<DVec3>| line.into_iter().map(|p| p.xz()).collect();
         let others = (0..self.agents.len()).filter(|&who| who != id);
         Claims {
             spots: self.claimed(id).collect(),
-            ways: others.map(|who| on(self.line_ahead(who))).collect(),
+            ways: others.map(|who| Ahead::new(self.line_ahead(who))).collect(),
+        }
+    }
+
+    fn need(&self, id: usize) -> Need {
+        Need {
+            spots: self.agents[id].spots().collect(),
+            way: Ahead::new(self.line_ahead(id)),
         }
     }
 
@@ -1073,28 +1182,24 @@ impl Traffic {
     fn claimed(&self, id: usize) -> impl Iterator<Item = DVec2> {
         (self.agents.iter().enumerate())
             .filter(move |(i, _)| *i != id)
-            .flat_map(|(_, a)| {
-                let recalled = a.recall.as_ref().and_then(|r| r.side());
-                let walk = a.walk.as_deref();
-                let aside = walk.and_then(|w| w.aside.as_ref()).map(|a| a.side);
-                let next = walk.filter(|w| w.phase == Phase::Walks).and_then(|w| {
-                    let room = w.way.room.iter().find(|r| r.0 == w.until)?;
-                    Some(room.1)
-                });
-                let spots = walk.into_iter().flat_map(|w| w.spots().map(|s| s.1));
-                ([recalled, aside, next]
-                    .into_iter()
-                    .flatten()
-                    .map(|p| p.xz()))
-                .chain(spots)
-            })
+            .flat_map(|(_, a)| a.spots())
     }
 
     /// The next place on someone's way where they can step aside and nobody
     /// else stands or is to stand, or its end.
     fn next_room(&self, id: usize, walk: &Walk) -> u64 {
-        let others = self.claims(id);
-        let free = |side: DVec3| others.leave(side.xz(), SIDESTEP);
+        let needs: Vec<_> = (0..self.agents.len()).map(|who| self.need(who)).collect();
+        Self::room_among(&needs, id, walk)
+    }
+
+    /// The same, when everyone's needs are known.
+    fn room_among(needs: &[Need], id: usize, walk: &Walk) -> u64 {
+        let others = || (needs.iter().enumerate()).filter(|(who, _)| *who != id);
+        let free = |side: DVec3| {
+            let side = side.xz();
+            others().all(|(_, need)| apart(&need.spots, side, SIDESTEP))
+                && !others().any(|(_, need)| need.way.meets(side))
+        };
         (walk.way.room.iter())
             .find(|(tick, side)| *tick > walk.elapsed && free(*side))
             .map_or(walk.way.leg.forecast.tick, |r| r.0)
@@ -1149,10 +1254,17 @@ impl Traffic {
             }
         }
         looks.sort_unstable();
+        // Everyone looks past all the others. What those need of the ground
+        // is worked out once for the tick, and anew for whoever goes on.
+        let mut needs: Vec<_> = (0..self.agents.len())
+            .filter(|_| !looks.is_empty())
+            .map(|id| self.need(id))
+            .collect();
         for (_, id) in looks {
             let mut walk = self.agents[id].walk.take().expect("on the way");
-            self.go_on(id, &mut walk);
+            self.go_on(id, &mut walk, &needs);
             self.agents[id].walk = Some(walk);
+            needs[id] = self.need(id);
         }
         if self.lanes.iter().any(|l| l.yield_walker.is_some()) {
             priority::admit(&mut self.lanes, &self.agents, None);
@@ -1289,7 +1401,7 @@ impl Traffic {
         }
     }
 
-    fn go_on(&self, id: usize, walk: &mut Walk) {
+    fn go_on(&self, id: usize, walk: &mut Walk, needs: &[Need]) {
         let room = walk.way.room.iter().find(|r| r.0 == walk.elapsed);
         let side = room.map(|r| r.1);
         if walk.phase == Phase::Walks
@@ -1307,7 +1419,7 @@ impl Traffic {
                 walk.position = None;
             }
         }
-        let mut until = self.next_room(id, walk);
+        let mut until = Self::room_among(needs, id, walk);
         if let Some(next) = &walk.then {
             until = until.min(next.at);
         }

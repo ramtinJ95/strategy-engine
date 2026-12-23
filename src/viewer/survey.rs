@@ -314,6 +314,12 @@ impl Stage for Survey {
     fn put_person(&mut self, kind: crate::Kind, at: [f64; 2]) -> Result<(), String> {
         self.live.after_preview(Action::PutPerson { kind, at })
     }
+    fn aim_put(&mut self, kind: crate::Kind, at: [f64; 2]) -> Result<(), String> {
+        self.live.execute(Action::PreviewPut { kind, at })
+    }
+    fn remove_person(&mut self, resident: PersonId) -> Result<(), String> {
+        self.live.after_preview(Action::RemovePerson { resident })
+    }
     fn aim_send(
         &mut self,
         resident: PersonId,
@@ -872,14 +878,16 @@ impl Survey {
     }
 
     fn completed(&self) -> bool {
-        let t = self.live.cache.delivery();
+        let t = self.live.cache.hauling();
         t.is_some_and(|t| t.status == crate::traffic::TrafficStatus::Complete)
     }
 
     fn delivery_controls(&mut self, ui: &mut Ui) {
+        self.put_buttons(ui);
+        ui.separator();
         self.live.result_seen = self.completed();
         let names: Vec<_> = self.entrances.iter().map(|id| self.site_name(id)).collect();
-        if self.live.cache.delivery().is_some() {
+        if self.live.cache.hauling().is_some() {
             let entrances = &self.entrances;
             self.playback.orders(ui, &mut self.live, |id| {
                 entrances
@@ -890,7 +898,6 @@ impl Survey {
             if let Some(why) = self.shortfall() {
                 ui.colored_label(GOLD, why);
             }
-            self.put_buttons(ui);
             ui.separator();
             if self.hud.ask(
                 ui,

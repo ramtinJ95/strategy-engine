@@ -62,9 +62,10 @@ pub(in crate::regions) enum Update {
     /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, crate::traffic::walk::Sent),
     /// The delivery with somebody new on the ground, and where.
-    Put(Prepared, glam::DVec3),
+    Put(Prepared, crate::motion::End),
     /// The way someone would take, or why they would not.
     SendPreview(Box<crate::traffic::walk::Outlook>),
+    PutPreview(Box<crate::traffic::walk::Landing>),
     Preview(Box<SitePreview>),
     RoadPreview {
         points: Vec<[f64; 2]>,
@@ -735,6 +736,21 @@ pub(in crate::regions) fn prepare(
             },
         )));
     }
+    if let Action::PreviewPut { kind, at } = action {
+        let put = Action::PutPerson { kind, at };
+        let put = prepare(put, prepared, sim, store, nav, header, revision).map(|u| match u {
+            Update::Put(_, end) => crate::people::Out { at: end, to: None },
+            _ => unreachable!("put"),
+        });
+        return Ok(Update::PutPreview(Box::new(
+            crate::traffic::walk::Landing {
+                kind,
+                at,
+                spot: put.as_ref().ok().map(|out| out.point().to_array()),
+                refusal: put.err(),
+            },
+        )));
+    }
     if matches!(
         action,
         Action::Duty { .. } | Action::Send { .. } | Action::PutPerson { .. }
@@ -742,7 +758,16 @@ pub(in crate::regions) fn prepare(
         if sim.revision != revision {
             return Err("stale physical read".into());
         }
-        let mut prepared = prepared.ok_or("start a supply trial first")?;
+        let mut prepared = match (prepared, &action) {
+            (Some(prepared), _) => prepared,
+            // The first one on the ground, with nothing else going on.
+            (None, Action::PutPerson { .. }) => {
+                let nobody = crate::traffic::SupplyPlan::nobody();
+                super::Request::Supply(nobody, Default::default(), Vec::new())
+                    .run(sim, store, nav, revision)?
+            }
+            (None, _) => return Err("start a supply trial first".into()),
+        };
         let Trial::Traffic(t) = &mut prepared.trial else {
             return Err("start a supply trial first".into());
         };

@@ -6,9 +6,10 @@
 use crate::{
     Kind,
     fingerprint::{Canonical, Section},
+    motion::End,
     traffic::walk::Place,
 };
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, str::FromStr, sync::Arc};
@@ -31,6 +32,11 @@ enum Origin {
 }
 
 impl PersonId {
+    /// Which one they are of those registered with them.
+    pub(crate) fn number(&self) -> u16 {
+        self.n
+    }
+
     fn new(site: &str, n: u16) -> Self {
         Self {
             origin: Origin::Site(site.into()),
@@ -108,18 +114,27 @@ pub(crate) struct Person {
     pub out: Option<Out>,
 }
 
-/// Where someone stands on the ground, and where they were sent.
+/// Where someone is on the ground, and where they are on their way to.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Out {
-    pub at: [f64; 2],
+    pub at: End,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Place>,
 }
 
+impl Out {
+    pub(crate) fn point(&self) -> DVec2 {
+        match self.at {
+            End::Beside { side: at, .. } | End::At(at) | End::Here(at) => at,
+            End::Door(_) => unreachable!("behind a door nobody is out"),
+        }
+    }
+}
+
 impl Person {
-    /// Neither lives nor works here, nor is out on the ground. The record stays, so that whoever comes
-    /// back is the same person.
+    /// Neither lives nor works here, nor is out on the ground. The record
+    /// stays, so that whoever comes back is the same person.
     fn away(&self) -> bool {
         self.home.is_none() && self.work.is_none() && self.out.is_none()
     }
@@ -179,7 +194,7 @@ impl People {
     }
 
     /// Somebody new of a kind, who stands here.
-    pub(crate) fn put(&mut self, kind: Kind, at: [f64; 2]) -> PersonId {
+    pub(crate) fn put(&mut self, kind: Kind, at: End) -> PersonId {
         let origin = Origin::Kind(kind);
         let id = (1..)
             .map(|n| PersonId {
@@ -195,6 +210,32 @@ impl People {
         };
         self.0.insert(id.clone(), person);
         id
+    }
+
+    /// Everyone out on the ground, by id.
+    pub(crate) fn out(&self) -> impl Iterator<Item = (&PersonId, Kind, &Out)> {
+        (self.0.iter()).filter_map(|(id, p)| Some((id, p.kind, p.out.as_ref()?)))
+    }
+
+    /// Someone out on the ground has come this far.
+    pub(crate) fn note(&mut self, id: &PersonId, out: Out) {
+        self.0.get_mut(id).expect("someone out").out = Some(out);
+    }
+
+    /// Whether someone who was put on the ground can be taken away again:
+    /// not whoever has a house here by now.
+    pub(crate) fn can_leave(&self, id: &PersonId) -> Result<(), String> {
+        match self.get(id) {
+            None => Err(format!("nobody here is {id}")),
+            Some(p) if p.home.is_some() => Err(format!("{id} lives here")),
+            Some(p) if p.out.is_none() => Err(format!("{id} works here")),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// As if they had never been put here.
+    pub(crate) fn remove(&mut self, id: &PersonId) {
+        self.0.remove(id);
     }
 
     /// Follow the layout: `sites` holds every building and how many people
@@ -264,14 +305,15 @@ impl People {
     /// the free people who live nearest by the way they would walk. `far` is
     /// that way in metres, or None without one. What is still missing comes
     /// from outside, registered under the workplace and without a home.
-    /// Nobody else has work after this.
+    /// Nobody else has work after this. Whoever is out on the ground is left
+    /// alone.
     pub(crate) fn hire(
         &mut self,
         crews: &[(&str, u16)],
         mut far: impl FnMut(&str, &str) -> Option<f64>,
     ) -> Vec<PersonId> {
         let mut free = self.0.clone();
-        free.retain(|_, p| p.kind.carries());
+        free.retain(|_, p| p.kind.carries() && p.out.is_none());
         let mut seats: Vec<Vec<PersonId>> = crews
             .iter()
             .map(|&(site, count)| {

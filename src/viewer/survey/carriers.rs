@@ -145,6 +145,7 @@ impl Survey {
     /// in hand.
     pub(super) fn stop_sending(&mut self) -> bool {
         self.live.roads.send_preview = None;
+        self.live.roads.put_preview = None;
         let putting = self.putting.take().is_some();
         self.sending.take().is_some() || putting
     }
@@ -156,10 +157,25 @@ impl Survey {
         if let Some(id) = site.filter(|id| self.entrances.contains(id)) {
             return Some(Place::Site(id));
         }
-        let ground = cache.ground_pick(camera, pixel)?;
+        self.ground_at(camera, pixel).map(Place::Ground)
+    }
+
+    /// The point of the ground a click there names.
+    pub(super) fn ground_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<[f64; 2]> {
+        let ground = self.live.cache.ground_pick(camera, pixel)?;
         // One place for a hand that is not quite still.
         let near = |x: f64| (x * 4.).round() / 4.;
-        Some(Place::Ground([near(ground.x), near(ground.z)]))
+        Some([near(ground.x), near(ground.z)])
+    }
+
+    /// What there is to say of the place somebody would be put.
+    pub(super) fn put_text(&self, aim: &crate::regions::view::PutAim) -> String {
+        let kind = aim.landing.kind;
+        match &aim.landing.refusal {
+            _ if !aim.found => "Looking for room…".into(),
+            Some(no) => format!("No {kind} can stand here\n{}", self.blocker(no)),
+            None => format!("Click to put a {kind} here"),
+        }
     }
 
     pub fn picked(&self) -> Option<Picked<'_>> {
@@ -458,7 +474,14 @@ impl Survey {
                     .clicked()
             {
                 self.stop_sending();
-                self.sending = (!sending).then_some(person);
+                self.sending = (!sending).then(|| person.clone());
+            }
+            if !crew
+                && (ui.button("Remove"))
+                    .on_hover_text("Take them off the ground again")
+                    .clicked()
+            {
+                self.control(Control::RemovePerson { carrier: person });
             }
         });
     }

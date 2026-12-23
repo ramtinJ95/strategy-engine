@@ -22,16 +22,18 @@ use glam::{DVec2, DVec3};
 
 /// How far along its road from a place someone may stand and be there.
 const NEAR: f64 = 16.;
-/// How far from a point of open ground, if others stand on it.
-const AROUND: f64 = 4.;
+/// How far from a point of open ground, if others stand on it: room for some
+/// sixty people.
+const AROUND: f64 = 12.;
 /// How far off a point nobody can stand on they still mean the ground by it.
 const MEANT: f64 = 1.;
 /// How far off a road's edge or anything else that has to stay free the
 /// middle of someone's body stands.
 const CLEAR: f64 = 0.65;
 
-/// How far apart two people stand. Each can leave past the other.
-const APART: f64 = PAST + CELL;
+/// How far apart two people stand: a third gets through between them, on the
+/// grid a way is looked for on. So no crowd shuts anyone in.
+const APART: f64 = 2. * PAST + CELL;
 
 impl Navigation {
     /// The road someone who points here means, and the point on it.
@@ -99,20 +101,33 @@ impl Map<'_> {
 
     /// Somewhere to stand on open ground by a point of it.
     fn clearing(&mut self, kind: Kind, at: DVec2, others: &Claims) -> Result<End, String> {
-        let bar = self.bars(kind.gait(), at)?;
-        let reach = if bar.is_some() { MEANT } else { AROUND };
-        let n = (reach / STATION) as i32;
-        let mut near: Vec<_> = (-n..=n)
-            .flat_map(|z| (-n..=n).map(move |x| glam::IVec2::new(x, z)))
-            .filter(|d| f64::from(d.length_squared()).sqrt() * STATION <= reach)
-            .collect();
-        near.sort_by_key(|d| (d.length_squared(), d.y, d.x));
-        near.into_iter()
-            .map(|d| at + d.as_dvec2() * STATION)
-            .find(|&p| others.leave(p, APART) && self.stands(kind, p))
-            .map(End::At)
-            .ok_or_else(|| bar.unwrap_or("There is no room to wait here").into())
+        // The land alone says what ground they mean, whoever stands there.
+        let Some(meant) = around(at, MEANT).find(|&p| self.stands(kind, p)) else {
+            let bar = self.bars(kind.gait(), at)?;
+            return Err(bar.unwrap_or("There is no room to wait here").into());
+        };
+        for p in around(meant, AROUND) {
+            // Never round a corner or behind a wall.
+            if others.leave(p, APART)
+                && self.stands(kind, p)
+                && (p == meant || self.ask(kind.gait(), |land, sim| land.sees(sim, meant, p))?)
+            {
+                return Ok(End::At(p));
+            }
+        }
+        Err("Too many people stand here".into())
     }
+}
+
+/// The points round one, the nearest first.
+fn around(at: DVec2, reach: f64) -> impl Iterator<Item = DVec2> {
+    let n = (reach / STATION) as i32;
+    let mut near: Vec<_> = (-n..=n)
+        .flat_map(|z| (-n..=n).map(move |x| glam::IVec2::new(x, z)))
+        .filter(|d| f64::from(d.length_squared()).sqrt() * STATION <= reach)
+        .collect();
+    near.sort_by_key(|d| (d.length_squared(), d.y, d.x));
+    near.into_iter().map(move |d| at + d.as_dvec2() * STATION)
 }
 
 impl Ways for Map<'_> {
