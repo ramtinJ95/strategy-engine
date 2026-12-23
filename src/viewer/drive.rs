@@ -387,7 +387,11 @@ struct View<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     people: Option<Vec<crate::Listed>>,
     profiler: bool,
+    /// What went wrong, with ids as commands take them.
     editor_error: Option<&'a str>,
+    /// The same as the live valley's player reads it, with names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refusal: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved: Option<&'a super::editor::Saved>,
     /// The live valley's last save or load, and the plan it runs on.
@@ -1096,6 +1100,10 @@ impl Driver {
                 },
                 profiler: v.profiler.enabled(),
                 editor_error,
+                refusal: match &v.mode {
+                    Mode::Survey(s) => editor_error.map(|e| s.blocker(e)),
+                    Mode::Edit(_) => None,
+                },
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
                 slot: match &v.mode {
                     Mode::Survey(s) => s.slot_outcome(),
@@ -1572,6 +1580,7 @@ fn view_without_a_slot_omits_saved() {
         people: None,
         profiler: false,
         editor_error: None,
+        refusal: None,
         saved: None,
         slot: None,
         script: None,

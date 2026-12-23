@@ -1456,7 +1456,9 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
             assert_eq!(f.view.selected, (shot == 2).then_some("watch"));
             continue;
         }
-        assert_eq!(picked["name"], "Carrier plot12.1");
+        assert_eq!(picked["person"]["id"], "plot12.1");
+        let name = picked["person"]["name"].as_str().unwrap();
+        assert_eq!(picked["name"], format!("Carrier {name}"));
         let says = |text: &str| f.view.labels.iter().any(|l| l.0 == text);
         let t = f.traffic.unwrap();
         // How far the view's centre is from whom it follows.
@@ -1553,6 +1555,11 @@ fn live_open_ground_is_crossed_round_walls_and_through_what_opens() {
     for line in include_str!("../../../tests/traces/live-open-ground.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
+        // A person is read by name, also in the words by the pointer.
+        assert!(
+            !f.view.labels.iter().any(|l| l.0.contains("plot12.")),
+            "{line}"
+        );
         if f.view.png_base64.is_none() {
             continue;
         }
@@ -1651,9 +1658,18 @@ fn live_sight_follows_a_walk_a_breach_the_night_and_a_load() {
 fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let (mut shot, mut census) = (0, Vec::new());
+    // What a player reads of plot12.1 all along.
+    let mut name = String::new();
+    let mut refused = false;
     for line in include_str!("../../../tests/traces/live-people.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
-        assert!(f.view.editor_error.is_none(), "{line}");
+        // The last order is for somebody without work.
+        refused |= line.contains("plot5.1");
+        assert_eq!(f.view.editor_error.is_some(), refused, "{line}");
+        assert!(
+            !f.view.labels.iter().any(|l| l.0.contains("plot12.")),
+            "{line}"
+        );
         census.extend(f.view.people.clone());
         if f.view.png_base64.is_none() {
             continue;
@@ -1664,18 +1680,37 @@ fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
             1 | 5 => {
                 let house = f.view.household.as_ref().unwrap();
                 assert!(house.works.is_empty() && !house.lives.is_empty());
-                let line = "plot12.1 · Works at Store · ";
-                assert!(says(&format!("Lives here · {}", house.lives.len())) && says(line));
+                let first = &house.lives[0];
+                assert_eq!(first.id.to_string(), "plot12.1");
+                if shot == 1 {
+                    name = first.name.clone();
+                }
+                let line = format!("{name} · Works at Store · ");
+                assert!(says(&format!("Lives here · {}", house.lives.len())) && says(&line));
             }
             2 | 3 => {
-                assert!(says("Carrier plot12.1") && says("House 9") && says("Works at"));
+                assert!(says(&format!("Carrier {name}")) && says("House 9") && says("Works at"));
                 assert!(shot == 2 || says("Waits by House"));
             }
             4 => assert!(f.view.carrier.is_none()),
+            6 => {
+                let row = |l: &str| l.contains(&name) && l.contains("Store[0] → Watermill[1]");
+                assert!(f.view.labels.iter().any(|l| row(&l.0)));
+                // They were sent to a house that is gone by now.
+                let sent = |l: &str| l.contains("send") && l.contains(&name);
+                assert!(f.view.labels.iter().any(|l| sent(&l.0)));
+                assert!(!says("plot") && !f.view.labels.iter().any(|l| l.0.contains(" plot")));
+            }
+            7 => {
+                let idle = census[0].iter().find(|p| p.id.to_string() == "plot5.1");
+                let idle = &idle.unwrap().name;
+                assert!(says(idle));
+                assert!(f.view.refusal.as_ref().unwrap().starts_with(idle));
+            }
             _ => unreachable!(),
         }
     }
-    assert_eq!((shot, census.len()), (5, 2));
+    assert_eq!((shot, census.len()), (7, 2));
     // The load brings back everyone, with their home, work and place.
     assert!(census[0].len() > 6 && census[0] == census[1]);
 }
