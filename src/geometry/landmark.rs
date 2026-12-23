@@ -35,14 +35,15 @@ impl RoofFrame {
 impl Model {
     // Stagger the ovens on both door axes so the two stacks read
     // from all four sides. The feet sit inside even the 4 m plan. Each
-    // stands on the roof face under it and starts where its lowest corner
-    // meets the tiles, so that nothing hangs into the room.
+    // stands on the roof face under it, its foot cut in steps to the tiles, so
+    // that nothing hangs into the room.
     pub(super) fn oven_stacks(
         &mut self,
         roof: &RoofFrame,
         kit: &crate::kit::BuildingKit,
         front: Vec3,
     ) {
+        const STEPS: u8 = 6;
         let along = UP.cross(front);
         let brick = painted("stone", [147, 106, 79]);
         let fireclay = painted("stone", [174, 107, 72]);
@@ -52,20 +53,31 @@ impl Model {
             let start = self.pieces.len();
             let at = (along * 0.9 - front * 0.62) * sign;
             let foot = roof.eaves + at;
-            let corners = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)];
-            let low = (corners.iter())
-                .map(|&(x, z)| roof.face_at(kit, at + Vec3::new(x, 0., z) * 0.58).0)
-                .fold(roof.rise, f32::min)
-                - 0.12;
             let h = roof.rise + 1.0 + sign * 0.17;
             let mut course = |y, w, height, paint| {
                 self.block(foot + UP * y, Vec3::new(w, height, w), paint);
             };
-            course((low + h) * 0.5, 0.91, h - low, brick);
-            course((low + roof.rise) * 0.5, 1.16, roof.rise - low, brick);
+            course((roof.rise + h) * 0.5, 0.91, h - roof.rise + 0.1, brick);
             course(roof.rise + 0.02, 1.05, 0.2, coping);
             course(h - 0.21, 1.01, 0.17, fireclay);
             course(h, 1.15, 0.23, coping);
+            // The foot steps down the slope with the tiles under it.
+            let out = roof.face_at(kit, at).1;
+            let (deep, wide) = (1.16 / f32::from(STEPS), UP.cross(out).abs() * 1.16);
+            for step in 0..STEPS {
+                let mid = out * ((f32::from(step) + 0.5) * deep - 0.58);
+                let low = [-0.5, 0.5]
+                    .into_iter()
+                    .flat_map(|x| [-0.5, 0.5].map(|z| wide * x + out * (deep * z)))
+                    .map(|corner| roof.face_at(kit, at + mid + corner).0)
+                    .fold(roof.rise, f32::min)
+                    - 0.06;
+                self.block(
+                    foot + mid + UP * ((low + roof.rise) * 0.5),
+                    wide + out.abs() * deep + UP * (roof.rise - low),
+                    brick,
+                );
+            }
             for side in [-1., 1.] {
                 let root = foot + UP * h + along * (side * 0.26);
                 self.block(root + UP * 0.39, Vec3::new(0.39, 0.64, 0.39), brick);
