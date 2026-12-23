@@ -279,7 +279,10 @@ fn three_thousand_ticks_need_no_reads_or_allocations() {
             } else {
                 Control::Release
             };
+            // The session keeps each order for a save. Only ticks are counted.
+            let counted = ALLOCATIONS.get();
             s.execute(Action::Convoy { lane: 0, action }).unwrap();
+            ALLOCATIONS.set(counted);
             let Reply::Census(c) = s.execute(Action::StepCensus { ticks: 1 }).unwrap() else {
                 unreachable!()
             };

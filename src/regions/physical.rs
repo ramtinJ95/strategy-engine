@@ -26,7 +26,7 @@ pub(super) use forecast::live::{RoadChange, SiteChange, Undo, Update, prepare};
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Probe {
     Sample {

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(all(test, feature = "viewer"))]
 pub(crate) use slots::tests::{common::TempDir, fixture};
 pub use slots::{Play, recovery};
+pub(crate) use slots::{fetch, store};
 use std::{
     fs::{self, File},
     io::{self, Read},

@@ -18,10 +18,42 @@ use crate::{
 
 use controls::{Control, Drawer};
 
+/// A click that would discard something, held until it is confirmed.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Ask {
+    Clear,
+    Replace,
+    Load,
+}
+
+impl Hud {
+    /// A button that asks before it acts; true once confirmed. The row keeps
+    /// its place, and a second click in the same spot cancels.
+    pub(super) fn ask(&mut self, ui: &mut Ui, ask: Ask, open: &str, why: &str, yes: &str) -> bool {
+        ui.horizontal(|ui| {
+            if self.asking != Some(ask) {
+                if ui.button(open).clicked() {
+                    self.asking = Some(ask);
+                }
+                ui.colored_label(MUTED, why);
+                return false;
+            }
+            let keep = ui.button("Keep playing").clicked();
+            let sure = ui.button(yes).on_hover_text(why).clicked();
+            if keep || sure {
+                self.asking = None;
+            }
+            sure
+        })
+        .inner
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Hud {
     pub(super) drawer: Option<Drawer>,
-    pub(super) confirm_clear: bool,
+    /// What the Scenario panel is asking the player to confirm.
+    pub(super) asking: Option<Ask>,
     pub(super) debug_map: bool,
     /// Panels already drawn over the scene in this pass.
     pub(super) panels: Vec<Rect>,
@@ -536,6 +568,7 @@ impl Survey {
                                 self.delivery_controls(ui)
                             });
                         }
+                        ui.add_enabled_ui(!self.busy(), |ui| self.save_controls(ui));
                         if let Some(error) = &self.live.error {
                             ui.colored_label(GOLD, error);
                         }
@@ -548,9 +581,13 @@ impl Survey {
     }
 }
 
-/// The live view's frame with only a menu in it, while the scene that owns
-/// the controls is parked.
-pub(in crate::viewer) fn waiting<T>(ui: &mut Ui, menu: impl FnOnce(&mut Ui) -> T) -> Option<T> {
+/// The live view's frame with only a menu in it, where the drawer that
+/// asked was, while the scene that owns the controls is held.
+pub(in crate::viewer) fn waiting<T>(
+    ui: &mut Ui,
+    drawer: Drawer,
+    menu: impl FnOnce(&mut Ui) -> T,
+) -> Option<T> {
     hud::style(ui);
     strip(egui::Panel::top("status"), ui, 66., |_| {});
     strip(egui::Panel::bottom("build dock"), ui, 72., |_| {});
@@ -558,13 +595,17 @@ pub(in crate::viewer) fn waiting<T>(ui: &mut Ui, menu: impl FnOnce(&mut Ui) -> T
     let mut out = None;
     popup(
         ui,
-        Drawer::Scenes,
+        drawer,
         rect.right_bottom(),
         egui::Align2::RIGHT_BOTTOM,
         288.,
         rect.height(),
         |ui| {
-            ui.heading("Scenes");
+            ui.heading(if drawer == Drawer::Scenes {
+                "Scenes"
+            } else {
+                "Scenario"
+            });
             out = Some(menu(ui));
         },
     );

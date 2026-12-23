@@ -254,6 +254,12 @@ enum Operation {
         #[serde(default, deserialize_with = "crate::environment::read_share")]
         value: Option<u16>,
     },
+    SaveSlot {
+        slot: String,
+    },
+    LoadSlot {
+        slot: String,
+    },
     Supply {
         plan: traffic::SupplyPlan,
     },
@@ -404,6 +410,8 @@ impl<'de> Deserialize<'de> for Action {
             Operation::SetTime { minute } => Self::SetTime { minute },
             Operation::SetDayLength { minutes } => Self::SetDayLength { minutes },
             Operation::Hold { quantity, value } => Self::Hold { quantity, value },
+            Operation::SaveSlot { slot } => Self::SaveSlot { slot },
+            Operation::LoadSlot { slot } => Self::LoadSlot { slot },
             Operation::Supply { plan } => Self::Supply { plan },
             Operation::Restock { stock } => Self::Restock { stock },
             Operation::Reorder { request, units } => Self::Reorder { request, units },

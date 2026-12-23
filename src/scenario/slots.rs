@@ -184,26 +184,9 @@ impl Play {
             if expected != 0 {
                 return Err("open the slot before updating its revision".into());
             }
-            let path = path(&self.directory, name, true)?;
-            let conflict = match fs::File::create_new(&path) {
-                Ok(_) => None,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    Some(if path.with_extension("sqlite-journal").try_exists()? {
-                        "unexpected slot sidecar".to_owned()
-                    } else {
-                        format!("cannot create new slot: {e}")
-                    })
-                }
-                Err(e) => return Err(format!("cannot create new slot: {e}").into()),
-            };
-            let create = || -> Result<_> {
-                regular(&path, MAX_FILE)?;
-                let mut slot = Slot::connect(&path, name)?;
-                let revision = snapshot.write(&mut slot, expected, Some(&path))?;
-                Ok((slot, revision))
-            };
-            // Never unlink on failure: another creator may have won the lock.
-            let (slot, revision) = create().map_err(|e| conflict.map_or(e, Into::into))?;
+            let (slot, revision) = Slot::create(&self.directory, name, |slot, path| {
+                snapshot.write(slot, expected, Some(path))
+            })?;
             self.writer = Some(slot);
             revision
         };
@@ -242,6 +225,62 @@ impl Play {
         }
         Ok((revision, report))
     }
+}
+
+/// Replace what a named slot holds with one payload under its manifest, in
+/// the same file and the same transaction as a scenario's save. Returns how
+/// many times the slot has been written.
+pub(crate) fn store(
+    dir: &Path,
+    name: &str,
+    manifest: &str,
+    payload: &[u8],
+) -> std::result::Result<u64, String> {
+    let write = || -> Result<u64> {
+        validate_id(name)?;
+        if payload.len() > MAX_TRACE {
+            return Err("save exceeds 2 MiB".into());
+        }
+        let head = payload_head(payload);
+        fs::create_dir_all(dir)?;
+        if !dir.join(format!("{name}.sqlite")).try_exists()? {
+            let (_, revision) = Slot::create(dir, name, |slot, path| {
+                slot.write(0, Some(path), manifest, &head, payload, None)
+            })?;
+            return Ok(revision);
+        }
+        let path = path(dir, name, false)?;
+        let mut slot = Slot::connect(&path, name)?;
+        let legacy = slot.check(&path)?;
+        let expected = slot.record(legacy)?.revision;
+        slot.write(expected, None, manifest, &head, payload, None)
+    };
+    write().map_err(|e| format!("cannot save slot {name}: {e}"))
+}
+
+/// The revision, manifest and payload of a slot that `store` wrote.
+pub(crate) fn fetch(dir: &Path, name: &str) -> std::result::Result<(u64, String, Vec<u8>), String> {
+    validate_id(name)?;
+    if !dir.join(format!("{name}.sqlite")).exists() {
+        return Err(format!("Nothing is saved in {name}"));
+    }
+    let read = || -> Result<_> {
+        let path = path(dir, name, false)?;
+        let slot = Slot::connect(&path, name)?;
+        let legacy = slot.check(&path)?;
+        let row = slot.record(legacy)?;
+        if row.slot != name || row.sealed(&payload_head(&row.trace)) != row.seal {
+            return Err("slot generation mismatch".into());
+        }
+        Ok((row.revision, row.manifest, row.trace))
+    };
+    read().map_err(|e| open_error(&format!("slot {name}"), e))
+}
+
+fn payload_head(payload: &[u8]) -> String {
+    let mut section = Section::new("slot/payload");
+    section.blob(payload);
+    section.finish()
 }
 
 fn path(dir: &Path, name: &str, create: bool) -> Result<PathBuf> {
@@ -291,6 +330,31 @@ struct Slot {
     db: Connection,
 }
 
+/// The one row of each table, as stored and not yet judged.
+struct Record {
+    slot: String,
+    revision: u64,
+    manifest: String,
+    seal: String,
+    direct: bool,
+    trace: Vec<u8>,
+    checkpoint: Option<Vec<u8>>,
+}
+
+impl Record {
+    fn sealed(&self, head: &str) -> String {
+        let checkpoint = self.checkpoint.as_deref();
+        seal(
+            &self.slot,
+            self.revision,
+            &self.manifest,
+            head,
+            &self.trace,
+            checkpoint,
+        )
+    }
+}
+
 // The journal head already binds the initializer, orders, checks and target.
 // Bind the generation and exact scenario to it, too.
 fn seal(
@@ -316,6 +380,34 @@ fn seal(
 }
 
 impl Slot {
+    /// A new slot file, holding what `write` commits to it.
+    fn create(
+        dir: &Path,
+        name: &str,
+        write: impl FnOnce(&mut Self, &Path) -> Result<u64>,
+    ) -> Result<(Self, u64)> {
+        let path = path(dir, name, true)?;
+        let conflict = match fs::File::create_new(&path) {
+            Ok(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Some(if path.with_extension("sqlite-journal").try_exists()? {
+                    "unexpected slot sidecar".to_owned()
+                } else {
+                    format!("cannot create new slot: {e}")
+                })
+            }
+            Err(e) => return Err(format!("cannot create new slot: {e}").into()),
+        };
+        let create = || -> Result<_> {
+            regular(&path, MAX_FILE)?;
+            let mut slot = Self::connect(&path, name)?;
+            let revision = write(&mut slot, &path)?;
+            Ok((slot, revision))
+        };
+        // Never unlink on failure: another creator may have won the lock.
+        create().map_err(|e| conflict.map_or(e, Into::into))
+    }
+
     fn connect(path: &Path, name: &str) -> Result<Self> {
         let db = Connection::open_with_flags(
             path,
@@ -386,11 +478,7 @@ impl Slot {
         Ok(legacy)
     }
 
-    fn read(
-        &self,
-        current: &Manifest,
-        legacy: bool,
-    ) -> Result<(u64, SlotTrace, Option<Checkpoint>)> {
+    fn record(&self, legacy: bool) -> Result<Record> {
         let mut generation = self.db.prepare(if legacy {
             "SELECT slot,revision,manifest,seal,0 FROM generation"
         } else {
@@ -398,12 +486,32 @@ impl Slot {
         })?;
         let mut generations = generation.query([])?;
         let row = generations.next()?.ok_or("missing slot generation")?;
-        let slot = row.get_ref(0)?.as_str()?;
-        let revision = u64::try_from(row.get::<_, i64>(1)?)?;
-        let text = row.get_ref(2)?.as_str()?;
-        let expected = row.get_ref(3)?.as_str()?;
-        let direct = row.get::<_, bool>(4)?;
-        if slot != self.name || revision == 0 || text.len() > 4096 {
+        let mut query = self.db.prepare(if legacy {
+            "SELECT trace,NULL FROM journal"
+        } else {
+            "SELECT trace,checkpoint FROM journal"
+        })?;
+        let mut rows = query.query([])?;
+        let journal = rows.next()?.ok_or("missing slot journal")?;
+        Ok(Record {
+            slot: row.get(0)?,
+            revision: u64::try_from(row.get::<_, i64>(1)?)?,
+            manifest: row.get(2)?,
+            seal: row.get(3)?,
+            direct: row.get(4)?,
+            trace: journal.get(0)?,
+            checkpoint: journal.get(1)?,
+        })
+    }
+
+    fn read(
+        &self,
+        current: &Manifest,
+        legacy: bool,
+    ) -> Result<(u64, SlotTrace, Option<Checkpoint>)> {
+        let row = self.record(legacy)?;
+        let (text, direct) = (&row.manifest, row.direct);
+        if row.slot != self.name || row.revision == 0 || text.len() > 4096 {
             return Err("wrong slot identity or revision".into());
         }
         let saved: Manifest = serde_json::from_str(text)?;
@@ -416,18 +524,10 @@ impl Slot {
         if saved.fingerprint_version != current.fingerprint_version {
             return Err("slot fingerprint version mismatch".into());
         }
-        if text != serde_json::to_string(current)? {
+        if *text != serde_json::to_string(current)? {
             return Err("slot scenario source, layout or bake mismatch".into());
         }
-        let mut query = self.db.prepare(if legacy {
-            "SELECT trace,NULL FROM journal"
-        } else {
-            "SELECT trace,checkpoint FROM journal"
-        })?;
-        let mut rows = query.query([])?;
-        let row = rows.next()?.ok_or("missing slot journal")?;
-        let bytes = row.get_ref(0)?.as_blob()?;
-        let checkpoint = row.get_ref(1)?.as_blob_or_null()?;
+        let (bytes, checkpoint) = (row.trace.as_slice(), row.checkpoint.as_deref());
         if checkpoint.is_some_and(|b| b.len() > MAX_CHECKPOINT) {
             return Err(format!("checkpoint exceeds {MAX_CHECKPOINT} bytes").into());
         }
@@ -438,14 +538,14 @@ impl Slot {
         if direct != checkpoint.is_some() {
             return Err("missing or unexpected checkpoint".into());
         }
-        if seal(slot, revision, text, trace.head(), bytes, checkpoint) != expected {
+        if row.sealed(trace.head()) != row.seal {
             return Err("slot generation mismatch".into());
         }
         if direct {
             trace.require_checkpoint()?;
         }
         Ok((
-            revision,
+            row.revision,
             trace,
             checkpoint.map(serde_json::from_slice).transpose()?,
         ))

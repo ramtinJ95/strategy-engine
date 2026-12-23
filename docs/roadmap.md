@@ -8,7 +8,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 | Milestone | Status | Goal |
 | --- | --- | --- |
 | **A1. Visual quality & asset pipeline** | **2 of 7 done** | Painted 3D architecture, market yards, seasonal foliage and moving water, readable from the whole gorge to one doorstep |
-| **A2. Streamed river valley, bridge & placement controls** | **4 of 8 done** | Play and edit a terraced river town with walkable crossings, generated lanes, field overlays and vegetation tools |
+| **A2. Streamed river valley, bridge & placement controls** | **5 of 8 done** | Play and edit a terraced river town with walkable crossings, generated lanes, field overlays and vegetation tools |
 | **A3. Integrated day/night, weather & audio** | **0 of 4 done** | Tune the clock, light, atmosphere and ambient life live; follow a lamplit route through rain by sight and sound |
 | **A4. Living settlement, breaches & reassignment** | **0 of 3 done** | Reassign working carriers (precursor to mustering the levy) and support breachable/collapsible structures |
 | **A5. Live valley save/reload & Luau scripting** | **0 of 4 done** | Save/reload a live valley session and run hot-reloaded delivery dispatch in strict Luau |
@@ -106,7 +106,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 
 **To build:**
 - [ ] **Save & reload live valley state:** Reopen the same seed and authored plan revision with live changes to buildings, roads, planting, closures and damage. Restore active deliveries, stock, weather/time and script state from the viewer or agent sessions without overwriting the source plan. The save names the plan revision it runs on; land and drainage edits come back from that plan, not from the save.
-  - *Not started.* The Live valley is unsaved play; save slots work on short resident trials only.
+  - *Partly there.* The Scenario panel, `--drive` and agent sessions save and load the default valley in named slots: buildings, roads, walls, closures, the delivery under way, stock and the clock, on the plan revision and seed the save names. Planting, damage, weather and script state join the save once the live valley has them.
 - [ ] **Scripts in live valley play:** Select, edit and **Apply** a dispatch script during live play on the streamed valley in the default viewer, not only in a draft session opened on a `.luau` file.
   - *Not started.* Luau is an opt-in build feature that runs in draft sessions and is not wired to the streamed valley.
 - [ ] **Applied script in saves:** Record the exact applied script with the save so a reload restores the same rule. Owner decision: how a published revision records its script.

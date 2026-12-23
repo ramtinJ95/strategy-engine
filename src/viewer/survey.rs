@@ -9,6 +9,8 @@ mod pins;
 mod placement;
 mod preview;
 mod roads;
+mod saves;
+pub(super) use saves::Outcome as SlotOutcome;
 
 use super::{
     Camera, Frame, GOLD, INK, MUTED, Navigation, Playback, Rect, Renderer, Target, Ui,
@@ -162,7 +164,7 @@ impl Stage for Survey {
             self.hud.map = None;
         }
         self.hud.drawer = panel;
-        self.hud.confirm_clear = false;
+        self.hud.asking = None;
         Ok(())
     }
     fn home(&mut self) -> Result<(), String> {
@@ -234,6 +236,12 @@ impl Stage for Survey {
             WallEdit::Closure { id, action } => Action::GateClosure { id, action },
         })
     }
+    fn save(&mut self, slot: &str) -> Result<(), String> {
+        Survey::save(self, slot)
+    }
+    fn load(&mut self, slot: &str) -> Result<(), String> {
+        Survey::load(self, slot)
+    }
     fn set_selected(&mut self, id: Option<String>) {
         self.live.roads.selected = None;
         self.refitting = false;
@@ -292,6 +300,7 @@ impl PlaybackTarget for Live {
 pub(super) struct Survey {
     pub live: Live,
     valley: Option<land::Valley>,
+    saves: saves::Saves,
     // Drop after Live has joined the region worker.
     _lease: Option<crate::regions::identity::valley::Lease>,
     pub playback: Playback,
@@ -335,8 +344,12 @@ impl Survey {
         else {
             return Err("bundled river requires a generate command".into());
         };
-        let (cache, lease) =
-            crate::regions::identity::valley::open(host.cache_root()?, recipe, renderer)?;
+        let (cache, lease) = crate::regions::identity::valley::open(
+            host.cache_root()?,
+            host.save_root()?,
+            recipe,
+            renderer,
+        )?;
         let mut survey = Self::from_cache(cache, "Riverside Valley".into());
         survey._lease = Some(lease);
         let bread = survey.bread()?;
@@ -397,6 +410,7 @@ impl Survey {
         let mut survey = Self {
             live,
             valley,
+            saves: Default::default(),
             _lease: None,
             playback: Playback::default(),
             title,
@@ -484,6 +498,7 @@ impl Survey {
     pub fn ready(&self) -> bool {
         !self.moving
             && self.status.as_ref().is_some_and(|s| s.ready)
+            && self.loading().is_none()
             && !self.valley.as_ref().is_some_and(land::Valley::solving)
     }
 
@@ -555,8 +570,9 @@ impl Survey {
     ) -> Result<Option<Camera>, String> {
         // Never repeat input or uploads during a layout rerun. If the final
         // viewport changed, schedule a fresh frame before taking a screenshot.
+        // A load accepted earlier in this frame already ends its input.
         let size = [w.max(h.div_ceil(18)), h];
-        if response.ctx.current_pass_index() != 0 {
+        if response.ctx.current_pass_index() != 0 || self.loading().is_some() {
             if size != self.navigation.camera().size {
                 self.moving = true;
                 response.ctx.request_repaint();
@@ -742,29 +758,16 @@ impl Survey {
                     .map_or("Building", |n| names[n].as_str())
             });
             ui.separator();
-            // Keep the row stationary: a second click in the same spot
-            // cancels, never discards a running delivery.
-            ui.horizontal(|ui| {
-                if self.hud.confirm_clear {
-                    if ui.button("Keep playing").clicked() {
-                        self.hud.confirm_clear = false;
-                    }
-                    if ui
-                        .button("End delivery")
-                        .on_hover_text("Discard this delivery and all its stock")
-                        .clicked()
-                    {
-                        self.playback.pause();
-                        self.live.clear();
-                        self.hud.confirm_clear = false;
-                    }
-                } else {
-                    if ui.button("Clear…").clicked() {
-                        self.hud.confirm_clear = true;
-                    }
-                    ui.colored_label(MUTED, "Ends delivery and discards stock");
-                }
-            });
+            if self.hud.ask(
+                ui,
+                hud::Ask::Clear,
+                "Clear…",
+                "Ends delivery and discards stock",
+                "End delivery",
+            ) {
+                self.playback.pause();
+                self.live.clear();
+            }
         } else if !self.live.preparing() && !self.live.editing_site() {
             let chain = self.entrances.len() >= 3;
             let mut site = |name: &str, selected: &mut usize| {

@@ -335,6 +335,66 @@ fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
 }
 
 #[test]
+#[ignore = "built-in live valley and a save; requires a wgpu adapter"]
+fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let act = |line: &str| serde_json::from_str::<Action>(line).unwrap();
+    let load = r#"{"op":"control","control":"load","slot":"slot1"}"#;
+    let turn = r#"{"op":"control","control":"turn_site","id":"plot6","turn":30}"#;
+    let cancel = r#"{"op":"control","control":"cancel_wait"}"#;
+    for line in [
+        r#"{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":800}"#,
+        r#"{"op":"control","control":"save","slot":"slot1"}"#,
+        turn,
+        r#"{"op":"settle"}"#,
+        r#"{"op":"key","key":"F4"}"#,
+    ] {
+        driver.frame(act(line)).unwrap();
+    }
+    let state = |driver: &mut Driver| {
+        let f = driver.frame(Action::Observe {}).unwrap();
+        let phase = f.view.valley.as_ref().unwrap()["phase"].to_string();
+        let edits = f.view.roads.unwrap().undo_depth;
+        (f.traffic.unwrap().tick, edits, phase)
+    };
+    // Accepting it is the last thing the valley does.
+    driver.frame(act(load)).unwrap();
+    let held = state(&mut driver);
+    assert_eq!(held.1, 1);
+    for line in [
+        turn,
+        r#"{"op":"control","control":"save","slot":"slot2"}"#,
+        r#"{"op":"stage_valley","rainfall_mm_day":10}"#,
+        r#"{"op":"click","label":"Preview valley"}"#,
+        r#"{"op":"scene","scene":"terrace"}"#,
+    ] {
+        assert!(driver.frame(act(line)).is_err(), "{line}");
+    }
+    driver.frame(act(r#"{"op":"key","key":"Ctrl+Z"}"#)).unwrap();
+    driver.frame(act(r#"{"op":"advance","frames":3}"#)).unwrap();
+    assert!(driver.viewer.gate().is_err(), "loaded too soon to tell");
+    assert_eq!(state(&mut driver), held);
+
+    // Cancelled, the valley goes on from there and takes edits again.
+    driver.frame(act(cancel)).unwrap();
+    driver.viewer.gate().unwrap();
+    driver.frame(act(r#"{"op":"advance","frames":5}"#)).unwrap();
+    let on = state(&mut driver);
+    assert!(on.0 > held.0 && on.0 <= held.0 + 60 && on.1 == 1, "{on:?}");
+    let f = driver.frame(act(cancel)).unwrap();
+    assert!(f.view.editor_error.is_some(), "nothing was left to cancel");
+    driver.frame(act(load)).unwrap();
+    driver.frame(act(r#"{"op":"key","key":"Escape"}"#)).unwrap();
+    driver.viewer.gate().unwrap();
+
+    driver.frame(act(load)).unwrap();
+    let f = driver.frame(Action::Settle {}).unwrap();
+    assert!(!f.view.playing && f.view.editor_error.is_none());
+    let landed = state(&mut driver);
+    assert!(landed.0 < held.0 && landed.1 == 0, "{landed:?}");
+}
+
+#[test]
 #[ignore = "built-in live valley and kit comparisons; requires a wgpu adapter"]
 fn kit_comparisons_name_every_kit_take_no_edit_and_return_to_the_same_tick() {
     use crate::viewer::BuiltinScene::{Barriers, Buildings, Crossings, Valley};

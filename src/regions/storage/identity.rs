@@ -406,7 +406,7 @@ pub(crate) struct Verified(Store, Header);
 impl Verified {
     pub fn survey(self) -> std::result::Result<Stream, String> {
         Ok(Stream {
-            cache: Cache::from_store(self.0, self.1, None)?,
+            cache: Cache::from_store(self.0, self.1, false)?,
             renderer: None,
         })
     }
