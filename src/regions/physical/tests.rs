@@ -1407,7 +1407,7 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
     // New land is the resident terrain edit; the session's road and its
     // closure are taken again, and the trial ends as it does resident.
     s.execute(terrain(74, 10, 14.)).unwrap();
-    assert!(s.execute(Action::Census {}).is_err());
+    assert!(s.cache.prepared.is_none());
     let mut resident = pkg.resident();
     let Action::Terrain { relief, hydrology } = terrain(74, 10, 14.) else {
         unreachable!()

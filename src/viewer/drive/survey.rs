@@ -1445,14 +1445,14 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
         }
         shot += 1;
         let picked = serde_json::to_value(&f.view.carrier).unwrap();
-        // The tower beside a carrier takes its own click, and the carrier of
-        // the same number in a loaded delivery is not the one followed here.
+        // The tower beside a carrier takes its own click, and a loaded valley
+        // opens with nobody picked.
         if matches!(shot, 2 | 6) {
             assert!(picked.is_null(), "{picked}");
             assert_eq!(f.view.selected, (shot == 2).then_some("watch"));
             continue;
         }
-        assert_eq!(picked["name"], "Carrier 1");
+        assert_eq!(picked["name"], "Carrier plot12.1");
         let says = |text: &str| f.view.labels.iter().any(|l| l.0 == text);
         let t = f.traffic.unwrap();
         // How far the view's centre is from whom it follows.
@@ -1466,7 +1466,7 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
                 assert_eq!(picked["following"], false);
             }
             3 => {
-                assert!(says("Walks home to Store") && says("Nothing"));
+                assert!(says("Walks back to Store") && says("Nothing"));
                 assert!(picked["following"] == true && off() < 0.5, "{}", off());
             }
             4 => assert!(picked["following"] == false && off() > 1., "{}", off()),
@@ -1475,19 +1475,53 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
                 let supply = t.supply.as_ref().unwrap();
                 let bread = |b: &&crate::traffic::Stock| b.site == "plot1" && b.good == "bread";
                 assert_eq!(supply.stock.iter().find(bread).unwrap().units, 2);
-                assert!(f.view.speed == 4 && says("At home · Nothing left to carry"));
+                assert!(f.view.speed == 4 && says("At Store · Nothing left to carry"));
             }
             // Taken off on the way, they bring back what they carry.
             7 => {
                 assert!(says("Back to work") && says("1 grain"));
                 assert!(t.agents[0].recall.is_some());
             }
-            8 => assert!(says("At home · Off the job")),
+            8 => assert!(says("At Store · Off the job")),
             9 => assert!(says("3 grain at Store waits for a carrier")),
             _ => unreachable!(),
         }
     }
     assert_eq!(shot, 9);
+}
+
+#[test]
+#[ignore = "one person through jobs, a save and a load; requires a wgpu adapter"]
+fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut census) = (0, Vec::new());
+    for line in include_str!("../../../tests/traces/live-people.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        census.extend(f.view.people.clone());
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.starts_with(text));
+        match shot {
+            1 | 5 => {
+                let house = f.view.household.as_ref().unwrap();
+                assert!(house.works.is_empty() && !house.lives.is_empty());
+                let line = "plot12.1 · Works at Store · ";
+                assert!(says(&format!("Lives here · {}", house.lives.len())) && says(line));
+            }
+            2 | 3 => {
+                assert!(says("Carrier plot12.1") && says("House 9") && says("Works at"));
+                assert!(shot == 2 || says("Waits by House"));
+            }
+            4 => assert!(f.view.carrier.is_none()),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!((shot, census.len()), (5, 2));
+    // The load brings back everyone, with their home, work and place.
+    assert!(census[0].len() > 6 && census[0] == census[1]);
 }
 
 #[test]
