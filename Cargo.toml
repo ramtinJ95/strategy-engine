@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
-default = ["viewer"]
+default = ["viewer", "luau-dispatch"]
 luau-dispatch = ["dep:mlua-sys", "dep:cc"]
 viewer = ["dep:eframe"]
 

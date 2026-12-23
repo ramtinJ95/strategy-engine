@@ -163,6 +163,9 @@ pub enum Action {
     /// Set the one slider or number field named exactly this, as a player
     /// typing the value would. It clamps the value to its range and step.
     Set { label: String, value: f64 },
+    /// Type text into the field that has the keyboard, as after a click on
+    /// it. `Cmd+A` selects what it holds first.
+    Type { text: String },
     /// Set the valley controls of a resident river plan or the streamed
     /// valley by value. Omitted values keep their draft; use Preview valley
     /// and Commit valley to solve and publish as usual.
@@ -334,6 +337,9 @@ struct View<'a> {
     /// The live valley's last save or load, and the plan it runs on.
     #[serde(skip_serializing_if = "Option::is_none")]
     slot: Option<&'a super::survey::SlotOutcome>,
+    /// The live valley's crew rule, and the last script it refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script: Option<super::survey::ScriptState<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -594,6 +600,14 @@ impl Driver {
         (self.viewer.gate()).map_err(|_| format!("still not ready after {} s", WAIT.as_secs()))
     }
 
+    /// Wait for a script being checked, so that it takes over on the tick
+    /// it was asked for.
+    fn finish_script(&mut self) {
+        if let Mode::Survey(s) = &mut self.viewer.mode {
+            s.poll_script(std::time::Duration::from_secs(20));
+        }
+    }
+
     #[cfg(test)]
     fn frame(&mut self, action: Action) -> Result<Frame<'_>, String> {
         let Reply::Frame(frame) = self.execute(action)? else {
@@ -653,6 +667,7 @@ impl Driver {
             }
             Action::Control(control) => {
                 self.viewer.control(control)?;
+                self.finish_script();
                 // Like any input, reply with the pass that shows its effect.
                 self.input(vec![])?;
             }
@@ -684,6 +699,7 @@ impl Driver {
                     let wait = std::time::Duration::from_secs(120);
                     s.poll_valley(&self.viewer.renderer, wait);
                 }
+                self.finish_script();
                 let deadline = std::time::Instant::now() + SETTLE;
                 loop {
                     if let Mode::Edit(w) = &mut self.viewer.mode
@@ -753,6 +769,12 @@ impl Driver {
             Action::Click { label } => {
                 let point = self.control(&label, |w| !w.numeric())?.rect.center();
                 self.drag(point, point)?;
+            }
+            Action::Type { text } => {
+                if !self.ctx.text_edit_focused() {
+                    return Err("type requires a focused text field".into());
+                }
+                self.input(vec![Event::Text(text)])?;
             }
             Action::Set { label, value } => {
                 if !value.is_finite() {
@@ -977,6 +999,10 @@ impl Driver {
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
                 slot: match &v.mode {
                     Mode::Survey(s) => s.slot_outcome(),
+                    Mode::Edit(_) => None,
+                },
+                script: match &v.mode {
+                    Mode::Survey(s) => Some(s.script_state()),
                     Mode::Edit(_) => None,
                 },
                 recipe: edit.and_then(|w| w.editor.recipe),
@@ -1415,6 +1441,7 @@ fn view_without_a_slot_omits_saved() {
         editor_error: None,
         saved: None,
         slot: None,
+        script: None,
         recipe: None,
         valley: None,
         copied_text: None,

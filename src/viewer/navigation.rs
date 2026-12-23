@@ -361,9 +361,11 @@ impl Navigation {
 
     fn controls(&mut self, response: &egui::Response, scale: Vec2) -> (f32, bool) {
         let camera = self.camera();
+        // Letters typed into a text field do not also move the camera.
+        let free = !response.ctx.text_edit_focused();
         let (dt, pan, turn) = response.ctx.input(|input| {
-            let axis =
-                |a: Binding, b: Binding| a.held(input) as i32 as f32 - b.held(input) as i32 as f32;
+            let held = |key: Binding| (free && key.held(input)) as i32 as f32;
+            let axis = |a: Binding, b: Binding| held(a) - held(b);
             let [up, left, down, right] = PAN;
             (
                 input.stable_dt.min(0.06),

@@ -11,8 +11,10 @@ mod placement;
 mod preview;
 mod roads;
 mod saves;
+mod script;
 pub(super) use carriers::Picked;
 pub(super) use saves::Outcome as SlotOutcome;
+pub(super) use script::State as ScriptState;
 
 use super::{
     Camera, Frame, GOLD, INK, MUTED, Navigation, Playback, Rect, Renderer, Target, Ui,
@@ -253,6 +255,9 @@ impl Stage for Survey {
     fn follow(&mut self, carrier: Option<usize>) -> Result<(), String> {
         self.follow_carrier(carrier)
     }
+    fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
+        Survey::apply_script(self, script)
+    }
     fn set_selected(&mut self, id: Option<String>) {
         self.carrier = None;
         self.navigation.release();
@@ -307,6 +312,7 @@ impl PlaybackTarget for Live {
     }
     fn show_error(&mut self, error: String) {
         self.error = Some(error);
+        self.roads.toast_start = None;
     }
 }
 
@@ -314,6 +320,7 @@ pub(super) struct Survey {
     pub live: Live,
     valley: Option<land::Valley>,
     saves: saves::Saves,
+    scripts: script::Scripts,
     // Drop after Live has joined the region worker.
     _lease: Option<crate::regions::identity::valley::Lease>,
     pub playback: Playback,
@@ -425,6 +432,7 @@ impl Survey {
             live,
             valley,
             saves: Default::default(),
+            scripts: Default::default(),
             _lease: None,
             playback: Playback::default(),
             title,
@@ -537,6 +545,12 @@ impl Survey {
         }
         self.live.poll();
         self.check_carrier();
+        self.poll_script(std::time::Duration::ZERO);
+        self.tell_failure();
+        if self.checking_script() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
         // What is gone keeps no selection or lifted roof.
         for id in std::mem::take(&mut self.live.removed) {
             if self.selected.as_ref() == Some(&id) {

@@ -1,0 +1,21 @@
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":"script"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"One carrier"}
+{"op":"click","label":"Apply script"}
+{"op":"settle"}
+{"op":"wait_for","until":{"state":"carrying","units":1},"max_frames":800}
+{"op":"advance","frames":30}
+{"op":"capture"}
+{"op":"click","label":"Script text"}
+{"op":"key","key":"Cmd+A"}
+{"op":"type","text":"--!strict\nreturn last_eligible\n"}
+{"op":"click","label":"Apply script"}
+{"op":"settle"}
+{"op":"advance","frames":30}
+{"op":"capture"}
+{"op":"control","control":"drawer","panel":null}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
+{"op":"settle"}
+{"op":"capture"}
