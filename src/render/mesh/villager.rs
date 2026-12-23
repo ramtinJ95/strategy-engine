@@ -99,8 +99,13 @@ impl Rig {
             part.size,
             paint,
         );
-        for v in &mut self.vertices[start..] {
+        let added = &mut self.vertices[start..];
+        let top = (added.iter()).fold(f32::MIN, |top, v| top.max(v.vertex.position[1]));
+        for v in added {
             v.vertex.paint[3] |= tag;
+            if part.hangs {
+                v.hub[0] = top - v.vertex.position[1];
+            }
         }
     }
 

@@ -64,7 +64,9 @@
     },
     "store_sign": {
       "name": "store sign", "part": "sign", "size": [0.1, 1.05, 0.73], "placed": [212, 198, 164], "hangs": 1.85,
+      "swings": { "of": "board", "at": [0, 0.945, 0], "along": [0, 1] },
       "with": [
+        { "part": "sign board", "of": "board", "from": [-0.05, 0, -0.365], "to": [0.05, 1.05, 0.365] },
         { "part": "block", "of": "board", "finish": "oak", "from": [-0.045, 0.138, -0.085], "to": [0.045, 0.681, 0.172] },
         { "part": "block", "of": "board", "finish": "oak", "from": [-0.046, 0.221, -0.114], "to": [0.046, 0.599, 0.201] },
         { "part": "block", "of": "board", "finish": "oak", "from": [-0.047, 0.327, -0.131], "to": [0.047, 0.492, 0.219] },
@@ -80,7 +82,9 @@
     },
     "bakery_sign": {
       "name": "bakery sign", "part": "sign", "size": [0.1, 1.05, 0.73], "placed": [58, 84, 66], "hangs": 1.85,
+      "swings": { "of": "board", "at": [0, 0.945, 0], "along": [0, 1] },
       "with": [
+        { "part": "sign board", "of": "board", "from": [-0.05, 0, -0.365], "to": [0.05, 1.05, 0.365] },
         { "part": "block", "of": "board", "finish": "ochre", "from": [-0.045, 0.239, -0.161], "to": [0.045, 0.372, 0.248] },
         { "part": "block", "of": "board", "finish": "ochre", "from": [-0.046, 0.296, -0.184], "to": [0.046, 0.447, 0.272] },
         { "part": "block", "of": "board", "finish": "ochre", "from": [-0.045, 0.447, -0.131], "to": [0.045, 0.523, 0.219] },
@@ -96,7 +100,9 @@
     },
     "mill_sign": {
       "name": "mill sign", "part": "sign", "size": [0.1, 1.05, 0.73], "placed": [60, 80, 104], "hangs": 1.85,
+      "swings": { "of": "board", "at": [0, 0.945, 0], "along": [0, 1] },
       "with": [
+        { "part": "sign board", "of": "board", "from": [-0.05, 0, -0.365], "to": [0.05, 1.05, 0.365] },
         { "part": "block", "of": "board", "finish": "chalk", "from": [-0.045, 0.107, 0.031], "to": [0.045, 0.712, 0.057] },
         { "part": "block", "of": "board", "finish": "chalk", "from": [-0.046, 0.393, -0.19], "to": [0.046, 0.426, 0.277] },
         { "part": "block", "of": "board", "finish": "chalk", "from": [-0.044, 0.485, 0.057], "to": [0.044, 0.712, 0.137] },

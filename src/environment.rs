@@ -1,6 +1,6 @@
 //! Saved inputs only. Time changes by command or accepted ticks, never by drawing.
 use crate::fingerprint::{Canonical, Section};
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use std::{collections::BTreeMap, f32::consts::TAU, num::NonZeroU16, sync::LazyLock};
@@ -36,10 +36,19 @@ pub struct Environment {
     )]
     #[schemars(range(min = 0, max = 1000))]
     soaked: Option<u16>,
+    /// How far the rain that soaked it leaned: metres east and south per
+    /// thousand of fall. Only beside `soaked`.
+    #[serde(
+        default,
+        skip_serializing_if = "upright",
+        deserialize_with = "read_lean"
+    )]
+    #[schemars(inner(range(min = -2000, max = 2000)))]
+    lean: [i16; 2],
 }
 
 /// One part of the light or the air that follows the clock until it is
-/// held. Every value is a percentage; 100 is noon's own light, and the
+/// held. Most values are percentages; 100 is noon's own light, and the
 /// authored haze and mist.
 #[derive(Clone, Copy, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,6 +62,9 @@ pub enum Quantity {
     Cloud,
     Rain,
     Wet,
+    Wind,
+    WindFrom,
+    Gusts,
 }
 
 impl Quantity {
@@ -67,64 +79,95 @@ struct Row {
     quantity: Quantity,
     name: &'static str,
     hint: &'static str,
+    unit: &'static str,
     range: [u16; 2],
 }
 
 /// Every quantity, in the order of `Quantity`. A row here is all the panel,
 /// the commands and the saved plan need to know about a new one.
-const QUANTITIES: [Row; 9] = [
+const QUANTITIES: [Row; 12] = [
     Row {
         quantity: Quantity::Sun,
         name: "Sun and moon",
         hint: "Direct light, and the shadows it casts",
+        unit: "%",
         range: [0, 150],
     },
     Row {
         quantity: Quantity::Sky,
         name: "Sky light",
         hint: "Light from the whole sky, which fills the shadows",
+        unit: "%",
         range: [0, 150],
     },
     Row {
         quantity: Quantity::Lamps,
         name: "Lamps",
         hint: "How many kinds of light burn: lanterns by night, windows until bedtime, hearths by day too",
+        unit: "%",
         range: [0, 200],
     },
     Row {
         quantity: Quantity::Exposure,
         name: "Exposure",
         hint: "How far the picture is brightened",
+        unit: "%",
         range: [50, 250],
     },
     Row {
         quantity: Quantity::Mist,
         name: "Mist",
         hint: "Mist over the lowest ground, by the river first",
+        unit: "%",
         range: [0, 600],
     },
     Row {
         quantity: Quantity::Haze,
         name: "Haze",
         hint: "Haze that thickens with distance; the wider the view, the more it hides",
+        unit: "%",
         range: [0, 2000],
     },
     Row {
         quantity: Quantity::Cloud,
         name: "Clouds",
         hint: "How much of the sky is covered, which dims and greys the light",
+        unit: "%",
         range: [0, 100],
     },
     Row {
         quantity: Quantity::Rain,
         name: "Rain",
         hint: "How hard it rains",
+        unit: "%",
         range: [0, 100],
     },
     Row {
         quantity: Quantity::Wet,
         name: "Wet ground",
         hint: "How wet the ground under the open sky is; rain soaks it and it dries after",
+        unit: "%",
+        range: [0, 100],
+    },
+    Row {
+        quantity: Quantity::Wind,
+        name: "Wind",
+        hint: "How hard it blows; 100 is as much as the valley gets in a gale",
+        unit: "%",
+        range: [0, 150],
+    },
+    Row {
+        quantity: Quantity::WindFrom,
+        name: "Wind from",
+        hint: "Where it blows from: 0 is north, 90 east, 180 south, 270 west",
+        unit: "°",
+        range: [0, 359],
+    },
+    Row {
+        quantity: Quantity::Gusts,
+        name: "Gusts",
+        hint: "How much it swells and drops as gusts cross the valley",
+        unit: "%",
         range: [0, 100],
     },
 ];
@@ -155,9 +198,9 @@ impl Held {
     }
 
     fn set(&mut self, quantity: Quantity, value: Option<u16>) -> Result<(), String> {
-        let Row { name, range, .. } = &QUANTITIES[quantity as usize];
-        if value.is_some_and(|v| !(range[0]..=range[1]).contains(&v)) {
-            return Err(takes(name, *range));
+        let row = &QUANTITIES[quantity as usize];
+        if value.is_some_and(|v| !(row.range[0]..=row.range[1]).contains(&v)) {
+            return Err(takes(row.name, row.range, row.unit));
         }
         self.0[quantity as usize] = value;
         Ok(())
@@ -189,8 +232,8 @@ impl JsonSchema for Held {
     }
 }
 
-fn takes(name: &str, [least, most]: [u16; 2]) -> String {
-    format!("{name} takes {least} to {most} %")
+fn takes(name: &str, [least, most]: [u16; 2], unit: &str) -> String {
+    format!("{name} takes {least} to {most} {unit}")
 }
 
 /// A civil minute as a clock shows it.
@@ -244,6 +287,7 @@ impl Dial {
     pub fn text(&self) -> String {
         match self.key {
             Key::Time => hour(self.value),
+            Key::Quantity(Quantity::WindFrom) => format!("{}{}", self.value, self.unit),
             _ => format!("{} {}", self.value, self.unit),
         }
     }
@@ -265,7 +309,7 @@ impl Dial {
         value.ok_or_else(|| match self.key {
             Key::Time => RANGE_ERROR.to_owned(),
             Key::DayLength => Environment::day_lengths(),
-            Key::Quantity(_) => takes(self.name, self.range),
+            Key::Quantity(_) => takes(self.name, self.range, self.unit),
         })
     }
 }
@@ -294,34 +338,42 @@ pub struct Weather {
     /// Reserved for later variation.
     #[schemars(range(max = 4294967295_u32))]
     seed: u32,
-    /// East and south components, centimetres per second.
+    /// East and south components, centimetres per second, of a wind that
+    /// blows all day. A course's own adds to it.
     #[serde(deserialize_with = "read_wind")]
     #[schemars(inner(range(min = -800, max = 800)))]
     wind_cm_s: [i16; 2],
     #[serde(deserialize_with = "read_rain")]
     #[schemars(range(min = 0, max = 1000))]
     rain_permille: u16,
-    /// The day of assets/weather.json that clouds and rain follow by the
-    /// clock, where `rain_permille` is how hard its showers get. Omitted, it
+    /// The day of assets/weather.json that clouds, rain and wind follow by
+    /// the clock, where `rain_permille` is how hard its showers get. Omitted, it
     /// rains that hard all day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     course: Option<Course>,
 }
 
-/// The sky at a minute of the day, in percent: how much of it is covered,
-/// and how hard it rains.
+/// The weather at a minute of the day, in percent: how much of the sky is
+/// covered, how hard it rains and blows, and how much gusts make of that.
 #[derive(Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Spell {
     minute: u16,
     cloud: u16,
     rain: u16,
+    #[serde(default)]
+    wind: u16,
+    /// Where the wind blows from, in degrees from north by east.
+    #[serde(default)]
+    wind_from: u16,
+    #[serde(default)]
+    gusts: u16,
 }
 
 /// How the weather goes over a day, by name. Between two spells it runs
 /// evenly from one to the next, and the last leads to the first of the next
-/// day. Without any the sky stays clear.
+/// day. Without any the sky stays clear and the air still.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Course {
     name: &'static str,
@@ -344,8 +396,12 @@ fn courses(json: &str) -> Result<BTreeMap<String, Vec<Spell>>, String> {
                 "{name}: minutes of one day, each later than the last"
             ));
         }
-        if spells.iter().any(|s| s.cloud > 100 || s.rain > 100) {
-            return Err(format!("{name}: cloud and rain take 0 to 100 %"));
+        if spells.iter().any(|s| {
+            [s.cloud, s.rain, s.wind, s.gusts].iter().any(|&v| v > 100) || s.wind_from > 359
+        }) {
+            return Err(format!(
+                "{name}: a share is 0 to 100 %, a direction 0 to 359 degrees"
+            ));
         }
     }
     Ok(courses)
@@ -365,10 +421,9 @@ impl Course {
             })
     }
 
-    /// Shares of the sky covered and of the hardest rain at a civil time.
-    fn at(self, time: f32) -> [f32; 2] {
+    fn at(self, time: f32) -> Hour {
         let Some(last) = self.spells.len().checked_sub(1) else {
-            return [0.; 2];
+            return Hour::default();
         };
         let next = self.spells.iter().position(|s| time < f32::from(s.minute));
         let next = next.unwrap_or(0);
@@ -378,7 +433,60 @@ impl Course {
         // One spell alone lasts all day.
         let t = since(time) / since(f32::from(to.minute)).max(1.);
         let mix = |a: u16, b: u16| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) / 100.;
-        [mix(from.cloud, to.cloud), mix(from.rain, to.rain)]
+        // The wind turns the short way round.
+        let bearing = f32::from(from.wind_from);
+        let turn = (f32::from(to.wind_from) - bearing + 180.).rem_euclid(360.) - 180.;
+        Hour {
+            cloud: mix(from.cloud, to.cloud),
+            rain: mix(from.rain, to.rain),
+            wind: Wind {
+                velocity: Wind::blowing(mix(from.wind, to.wind), bearing + turn * t),
+                gusts: mix(from.gusts, to.gusts),
+            },
+        }
+    }
+}
+
+/// The weather at one time: shares of the sky covered and of the hardest
+/// rain, and the wind.
+#[derive(Clone, Copy, Default)]
+struct Hour {
+    cloud: f32,
+    rain: f32,
+    wind: Wind,
+}
+
+/// The wind over the whole valley. What a gust makes of it at one place is
+/// the renderer's to work out (`wind_at` in settlement.wgsl).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Wind {
+    /// Where it goes, east and south, in metres a second.
+    pub velocity: Vec2,
+    /// The share of that by which gusts strengthen and lulls weaken it.
+    pub gusts: f32,
+}
+
+impl Wind {
+    /// Metres a second at 100 %.
+    const FULL: f32 = 8.;
+    /// Where it comes from when it starts out of still air, in degrees.
+    const PREVAILING: f32 = 240.;
+
+    fn blowing(share: f32, from: f32) -> Vec2 {
+        let (x, z) = from.to_radians().sin_cos();
+        Vec2::new(-x, z) * (share * Self::FULL)
+    }
+
+    fn share(self) -> f32 {
+        self.velocity.length() / Self::FULL
+    }
+
+    fn from(self) -> f32 {
+        if self.velocity == Vec2::ZERO {
+            return Self::PREVAILING;
+        }
+        let from = (-self.velocity.x).atan2(self.velocity.y);
+        from.to_degrees().rem_euclid(360.)
     }
 }
 
@@ -395,7 +503,7 @@ impl<'de> Deserialize<'de> for Course {
 }
 
 impl Weather {
-    /// Calm weather that follows a course, its showers at their hardest.
+    /// Weather that follows a course, its showers at their hardest.
     #[cfg(feature = "viewer")]
     pub(crate) fn following(course: &str) -> Result<Self, String> {
         Ok(Self {
@@ -406,16 +514,37 @@ impl Weather {
         })
     }
 
-    /// Shares of the sky covered and of the hardest rain at a civil time.
-    fn at(self, time: f32) -> [f32; 2] {
+    fn at(self, time: f32) -> Hour {
         let height = f32::from(self.rain_permille) / 1000.;
-        let Some(course) = self.course else {
-            // It takes a covered sky to rain.
-            return [(2. * height).min(1.), height];
-        };
-        let [cloud, rain] = course.at(time);
-        [cloud, rain * height]
+        let steady = Vec2::from_array(self.wind_cm_s.map(|v| f32::from(v) / 100.));
+        let mut hour = self.course.map_or(
+            Hour {
+                // It takes a covered sky to rain.
+                cloud: (2. * height).min(1.),
+                rain: 1.,
+                wind: Wind {
+                    velocity: Vec2::ZERO,
+                    gusts: 0.4,
+                },
+            },
+            |course| course.at(time),
+        );
+        hour.rain *= height;
+        hour.wind.velocity += steady;
+        hour
     }
+}
+
+fn upright(lean: &[i16; 2]) -> bool {
+    *lean == [0; 2]
+}
+
+fn read_lean<'de, D: Deserializer<'de>>(input: D) -> Result<[i16; 2], D::Error> {
+    let lean = <[i16; 2]>::deserialize(input)?;
+    if lean.iter().any(|v| !(-2000..=2000).contains(v)) {
+        return Err(D::Error::custom("lean components must be in -2000..=2000"));
+    }
+    Ok(lean)
 }
 
 fn read_soaked<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u16>, D::Error> {
@@ -483,7 +612,7 @@ impl Canonical for Weather {
             name.feed(out);
             spells.len().feed(out);
             for s in *spells {
-                [s.minute, s.cloud, s.rain].feed(out);
+                [s.minute, s.cloud, s.rain, s.wind, s.wind_from, s.gusts].feed(out);
             }
         }
     }
@@ -521,10 +650,15 @@ impl Canonical for Environment {
             weather: _, // Framed separately at the end of Section::plan_with_sites.
             held,
             soaked,
+            lean,
         } = self;
         if let Some(soaked) = soaked {
             (u16::MAX - 3).feed(out);
             soaked.feed(out);
+        }
+        if !upright(lean) {
+            (u16::MAX - 20).feed(out);
+            lean.feed(out);
         }
         // Quantities newer than the first saves are fed only when held.
         let (first, newer) = held.0.split_at(6);
@@ -557,8 +691,16 @@ impl Canonical for Environment {
     }
 }
 
-// Rain falls at 8 m/s. Use the same units as the horizontal wind components.
-const RAIN_FALL_CM_S: f64 = 800.;
+// Metres a second.
+const RAIN_FALL: f32 = 16.;
+
+/// How the ground lies after some weather: how wet it is in the open, in
+/// thousandths, and how the rain that last fell on it leaned.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Ground {
+    wet: u16,
+    lean: [i16; 2],
+}
 
 /// How the lamps burn now: each through its own hours, or all at one level.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -576,9 +718,11 @@ impl Lamps {
     /// Strength of a lamp lit from one civil minute until another, where 1
     /// is full. Its `lead` in 0..1 places it among those of the same hours.
     pub fn level(self, [from, until]: [u16; 2], lead: f32) -> f32 {
-        if let Some(held) = self.held {
-            return held;
-        }
+        self.held.unwrap_or_else(|| self.burns([from, until], lead))
+    }
+
+    /// The same by its hours alone, however bright the lamps are held.
+    pub fn burns(self, [from, until]: [u16; 2], lead: f32) -> f32 {
         let day = |minutes: f32| minutes.rem_euclid(1440.);
         let since = day(self.time - f32::from(from) - lead * Self::SPREAD);
         let left = day(f32::from(until) - f32::from(from)) - since;
@@ -595,8 +739,7 @@ pub(crate) struct Snapshot {
     pub air: Air,
     pub lamps: Lamps,
     pub sky: Sky,
-    /// East and south travel in metres per metre of fall.
-    rain_drift: [f64; 2],
+    pub wind: Wind,
 }
 
 /// What the weather does now, each from 0 to 1.
@@ -606,6 +749,9 @@ pub(crate) struct Sky {
     pub rain: f32,
     /// How wet the ground is that the rain reaches.
     pub wet: f32,
+    /// How the rain leans that falls, or that wet the ground last: metres
+    /// east and south per metre of fall.
+    pub lean: Vec2,
 }
 
 /// Instantaneous exposure at a point, not accumulated surface water.
@@ -622,7 +768,8 @@ impl crate::World {
     pub fn rain_sample(&self, at: [f64; 3]) -> Result<RainSample, String> {
         let now = self.environment.sample();
         let raining = now.sky.rain > 0.;
-        let cover = self.shelter(at, now.rain_drift)?;
+        let drift = (now.wind.velocity / RAIN_FALL).as_dvec2();
+        let cover = self.shelter(at, drift.into())?;
         Ok(RainSample {
             at,
             raining,
@@ -663,7 +810,7 @@ impl Environment {
         if let Some(p) = &mut self.progression {
             p.remainder = 0;
         }
-        self.soaked = None;
+        self.lay(None);
         Ok(())
     }
 
@@ -676,44 +823,76 @@ impl Environment {
     /// there, tracked only while that is not what the new weather leaves. A
     /// standing clock has no later, so the ground is that at once.
     fn change_weather(&mut self, change: impl FnOnce(&mut Self)) {
-        let ground = self.soaked();
+        let ground = self.ground();
         change(self);
-        self.soaked = None;
-        if self.progresses() && self.soaked() != ground {
-            self.soaked = Some(ground);
+        self.lay(None);
+        if self.progresses() && self.ground() != ground {
+            self.lay(Some(ground));
         }
     }
 
-    /// How wet open ground is at this whole minute, in thousandths.
-    fn soaked(self) -> u16 {
-        self.soaked.unwrap_or_else(|| {
-            if self.weather.is_none() && self.held.0[Quantity::Rain as usize].is_none() {
-                return 0;
-            }
-            let day = (0..1440).map(|m| (self.minute + m) % 1440);
-            day.fold(0, |wet, minute| self.soak(wet, minute))
+    /// Track the ground from here, or leave it to its weather.
+    fn lay(&mut self, ground: Option<Ground>) {
+        self.soaked = ground.map(|g| g.wet);
+        self.lean = ground.unwrap_or_default().lean;
+    }
+
+    /// The open ground at this whole minute.
+    fn ground(self) -> Ground {
+        if let Some(wet) = self.soaked {
+            let lean = self.lean;
+            return Ground { wet, lean };
+        }
+        if self.weather.is_none() && self.held.0[Quantity::Rain as usize].is_none() {
+            return Ground::default();
+        }
+        let day = (0..1440).map(|m| (self.minute + m) % 1440);
+        day.fold(Ground::default(), |ground, minute| {
+            self.soak(ground, minute)
         })
     }
 
-    /// How wet the ground is a minute later. A downpour soaks it in twenty
-    /// minutes; it dries in four hours of sun, or twice that without.
-    fn soak(self, wet: u16, minute: u16) -> u16 {
-        let [cloud, rain] = self.weather_at(f32::from(minute));
-        if rain > 0. {
-            return (wet + (rain * 50.).ceil() as u16).min(1000);
+    /// The ground a minute later. A downpour soaks it in twenty minutes; it
+    /// dries in four hours of sun, or twice that without.
+    fn soak(self, ground: Ground, minute: u16) -> Ground {
+        let hour = self.weather_at(f32::from(minute));
+        if hour.rain > 0. {
+            return Ground {
+                wet: (ground.wet + (hour.rain * 50.).ceil() as u16).min(1000),
+                lean: Self::lean(hour.wind),
+            };
         }
-        let sunny = (420..1080).contains(&minute) && cloud < 0.5;
-        wet.saturating_sub(if sunny { 4 } else { 2 })
+        let sunny = (420..1080).contains(&minute) && hour.cloud < 0.5;
+        match ground.wet.saturating_sub(if sunny { 4 } else { 2 }) {
+            0 => Ground::default(),
+            wet => Ground { wet, ..ground },
+        }
     }
 
-    /// Shares of the sky covered and of the hardest rain, with what is held.
-    fn weather_at(self, time: f32) -> [f32; 2] {
-        let [cloud, rain] = self.weather.map_or([0.; 2], |w| w.at(time));
-        let share = |q: Quantity| self.held.0[q as usize].map(|v| f32::from(v) / 100.);
-        [
-            share(Quantity::Cloud).unwrap_or(cloud),
-            share(Quantity::Rain).unwrap_or(rain),
-        ]
+    /// How rain leans in a wind, in steps too small to see: what stands dry
+    /// behind things is drawn anew for each.
+    fn lean(wind: Wind) -> [i16; 2] {
+        let steps = wind.velocity / RAIN_FALL * 50.;
+        steps.to_array().map(|v| v.round() as i16 * 20)
+    }
+
+    /// The weather, with what is held.
+    fn weather_at(self, time: f32) -> Hour {
+        let mut hour = self.weather.map_or(Hour::default(), |w| w.at(time));
+        let held = |q: Quantity| self.held.0[q as usize].map(f32::from);
+        let share = |q| held(q).map(|v| v / 100.);
+        hour.cloud = share(Quantity::Cloud).unwrap_or(hour.cloud);
+        hour.rain = share(Quantity::Rain).unwrap_or(hour.rain);
+        let wind = &mut hour.wind;
+        wind.gusts = share(Quantity::Gusts).unwrap_or(wind.gusts);
+        let [strength, from] = [share(Quantity::Wind), held(Quantity::WindFrom)];
+        if strength.or(from).is_some() {
+            wind.velocity = Wind::blowing(
+                strength.unwrap_or_else(|| wind.share()),
+                from.unwrap_or_else(|| wind.from()),
+            );
+        }
+        hour
     }
 
     /// Whole minutes a day may last, so the clock runs a whole number of
@@ -775,7 +954,13 @@ impl Environment {
     pub(crate) fn hold(&mut self, quantity: Quantity, value: Option<u16>) -> Result<(), String> {
         let mut held = self.held;
         held.set(quantity, value)?;
-        if let Quantity::Cloud | Quantity::Rain = quantity {
+        let wets = [
+            Quantity::Cloud,
+            Quantity::Rain,
+            Quantity::Wind,
+            Quantity::WindFrom,
+        ];
+        if wets.contains(&quantity) {
             self.change_weather(|e| e.held = held);
         } else {
             self.held = held;
@@ -817,7 +1002,7 @@ impl Environment {
                 key: Key::Quantity(row.quantity),
                 name: row.name,
                 hint: row.hint,
-                unit: "%",
+                unit: row.unit,
                 range: row.range,
                 value: held.unwrap_or(follows),
                 held: held.is_some(),
@@ -875,13 +1060,14 @@ impl Environment {
         p.remainder = (phase % MINUTE) as u16;
         let passed = phase / MINUTE;
         // Ground whose wetness is still its weather's own stays that.
-        if let Some(mut wet) = self.soaked {
+        if self.soaked.is_some() {
+            let mut ground = self.ground();
             // A day of weather leaves the same ground whatever it was before.
             let steps = passed.min(1440 + passed % 1440);
             for m in passed - steps..passed {
-                wet = self.soak(wet, ((u64::from(self.minute) + m) % 1440) as u16);
+                ground = self.soak(ground, ((u64::from(self.minute) + m) % 1440) as u16);
             }
-            self.soaked = Some(wet);
+            self.lay(Some(ground));
         }
         self.minute = ((u64::from(self.minute) + passed) % 1440) as u16;
     }
@@ -899,9 +1085,14 @@ impl Environment {
     }
 
     pub(crate) fn sample(self) -> Snapshot {
-        let wind = self.weather.map_or([0; 2], |w| w.wind_cm_s);
         let clock = self.scheduled_light();
-        let [_, rain] = self.weather_at(self.time());
+        let Hour { rain, wind, .. } = self.weather_at(self.time());
+        let ground = self.ground();
+        let lean = if rain > 0. {
+            Self::lean(wind)
+        } else {
+            ground.lean
+        };
         // Each held quantity replaces its own part. What the others follow
         // is the clock's light, never the light that is left.
         let share = |q: Quantity| self.held.0[q as usize].map(|v| f32::from(v) / 100.);
@@ -926,16 +1117,17 @@ impl Environment {
             },
             sky: Sky {
                 rain,
-                wet: share(Quantity::Wet).unwrap_or_else(|| self.wetness()),
+                wet: share(Quantity::Wet).unwrap_or_else(|| self.wetness(ground)),
+                lean: Vec2::from_array(lean.map(|v| f32::from(v) / 1000.)),
             },
-            rain_drift: wind.map(|v| f64::from(v) / RAIN_FALL_CM_S),
+            wind,
         }
     }
 
     /// What each quantity stands at by the clock alone, in table order.
     fn follow(self) -> [u16; QUANTITIES.len()] {
         let light = self.scheduled_light();
-        let [cloud, rain] = self.weather_at(self.time());
+        let Hour { cloud, rain, wind } = self.weather_at(self.time());
         QUANTITIES.map(|row| {
             let share = match row.quantity {
                 Quantity::Sun => luminance(light.direct) / luminance(Light::NOON.direct),
@@ -955,17 +1147,19 @@ impl Environment {
                 Quantity::Haze => Air::veil(rain),
                 Quantity::Cloud => cloud,
                 Quantity::Rain => rain,
-                Quantity::Wet => self.wetness(),
+                Quantity::Wet => self.wetness(self.ground()),
+                Quantity::Wind => wind.share(),
+                Quantity::WindFrom => wind.from().round() % 360. / 100.,
+                Quantity::Gusts => wind.gusts,
             };
             (share * 100.).round() as u16
         })
     }
 
     /// How wet open ground is, with the part of the running minute.
-    fn wetness(self) -> f32 {
-        let now = self.soaked();
-        let next = f32::from(self.soak(now, self.minute));
-        let now = f32::from(now);
+    fn wetness(self, ground: Ground) -> f32 {
+        let next = f32::from(self.soak(ground, self.minute).wet);
+        let now = f32::from(ground.wet);
         (now + (next - now) * self.time().fract()) / 1000.
     }
 
@@ -983,7 +1177,7 @@ impl Environment {
     /// The clock's light through the clouds. They take most of the direct
     /// light, and the shadows with it, and leave a dimmer, greyer sky.
     fn scheduled_light(self) -> Light {
-        let [cloud, _] = self.weather_at(self.time());
+        let Hour { cloud, .. } = self.weather_at(self.time());
         let clear = self.clear_light();
         let grey = Vec3::splat(luminance(clear.ambient));
         Light {
@@ -1046,6 +1240,7 @@ impl Default for Environment {
             weather: None,
             held: Held::default(),
             soaked: None,
+            lean: [0; 2],
         }
     }
 }
@@ -1316,7 +1511,7 @@ pub(crate) fn read_day<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u16
 
 /// A value for `hold`, or null.
 pub(crate) fn read_share<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u16>, D::Error> {
-    let words = "a held value is a whole number of percent, or null to follow the clock";
+    let words = "a held value is a whole number, or null to follow the clock";
     Option::deserialize(input).map_err(|_| D::Error::custom(words))
 }
 
@@ -1437,7 +1632,7 @@ fn rain_soaks_the_ground_and_it_dries_however_the_clock_gets_there() {
     // A running clock leaves the same ground, in steps of any size.
     e.set_minute(720).unwrap();
     e.set_day_length(Some(24)).unwrap();
-    e.soaked = Some(e.soaked());
+    e.lay(Some(e.ground()));
     let rate = u32::from(e.progression.unwrap().rate.get());
     let ticks = 7 * 60 * MINUTE as u32 / rate;
     let mut steps = e;
@@ -1455,4 +1650,30 @@ fn rain_soaks_the_ground_and_it_dries_however_the_clock_gets_there() {
     e.hold(Quantity::Rain, None).unwrap();
     assert_eq!(sky(e).rain, 0.);
     assert!(sky(e).wet > 0.99, "{}", sky(e).wet);
+}
+
+#[test]
+fn a_held_wind_blows_as_named_and_dry_ground_keeps_the_slant_of_its_last_rain() {
+    let mut e = Environment::new(1040).unwrap();
+    e.set_weather(Some(Weather::following("afternoon shower").unwrap()));
+    let shower = e.sample();
+    assert!(shower.sky.rain > 0. && shower.wind.velocity.length() > 2.);
+    let slant = shower.wind.velocity / RAIN_FALL;
+    assert!(shower.sky.lean.distance(slant) < 0.02);
+    for (from, way) in [(270, Vec2::X), (0, Vec2::Y), (90, -Vec2::X)] {
+        e.hold(Quantity::Wind, Some(100)).unwrap();
+        e.hold(Quantity::WindFrom, Some(from)).unwrap();
+        let blown = e.sample().wind.velocity;
+        assert!(blown.distance(way * Wind::FULL) < 0.01, "{from}: {blown}");
+    }
+    // What the shower left dry in the lee of a wall stays so when the wind
+    // turns, for it falls no more.
+    e.hold(Quantity::Wind, None).unwrap();
+    e.hold(Quantity::WindFrom, None).unwrap();
+    e.set_minute(1200).unwrap();
+    let after = e.sample();
+    assert!(after.sky.rain == 0. && after.sky.wet > 0.);
+    let left = after.sky.lean;
+    e.hold(Quantity::WindFrom, Some(70)).unwrap();
+    assert!(left != Vec2::ZERO && left.dot(e.sample().wind.velocity) < 0.);
 }

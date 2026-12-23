@@ -410,7 +410,9 @@ change the release again, undo and reset. Each frame reports
 renderer has uploaded. It rises with the 1900 L/s release and falls back
 after undo. Water moves on the display clock whenever that value is above
 zero, paused or not; the `advance` and `capture` after the reset show the
-surface moving while the land stands still. It then previews and commits
+surface moving while the land stands still. Once a delivery is loaded, every
+`capture`, here or from an agent, shows the water, wind, smoke and rain of its
+tick instead, so one tick is one picture. It then previews and commits
 `{"op":"stage_valley","age":4}` and undoes it. Last, it lays the soil-soak
 heatmap on the ground and previews age 4 again: the frame's `heatmap`
 (`field`, `unit`, `min`, `max`, and `value` at the camera target `at`)
@@ -1240,8 +1242,10 @@ authored haze and mist:
 ```
 
 The quantities are `sun` (and moon), `sky`, `lamps`, `exposure`, `mist`,
-`haze`, `cloud`, `rain` and `wet`. For the last three 100 is a covered sky, the
-hardest rain and soaked ground. Lamps burn through their own hours, or all at the held level. In
+`haze`, `cloud`, `rain`, `wet`, `wind`, `wind_from` and `gusts`. For `cloud`,
+`rain` and `wet` 100 is a covered sky, the hardest rain and soaked ground. For
+`wind` it is 8 m/s, `wind_from` is in degrees clockwise from north, and `gusts`
+is the share by which the wind rises and falls. Lamps burn through their own hours, or all at the held level. In
 the viewer the same names work as `control`, F6 has a row for each, and every
 frame reply carries them in `environment`. All of it is in the plan's
 `environment`. None of it moves a tick, a carrier or any stock.
@@ -1260,13 +1264,33 @@ thousandths. `set_weather` replaces all three fields without advancing time.
 ```
 
 `rain_sample` with `at:[x,y,z]` says whether the rain falling now, slanted by the
-wind, reaches a point, and what stands over it. The wind moves nothing in the
-picture yet, and there is no sound.
+wind, reaches a point, and what stands over it. There is no sound yet.
+
+One wind moves everything that moves in it: tree crowns, the grass, swells on
+the river, hanging signs and awnings, clothes, chimney smoke and the slant of the
+rain, so a gust crosses them all in turn. Ground in the lee of a wall stays dry
+under slanted rain. A chimney smokes while its hearth burns, 5:00 to 23:30, also
+over a roof lifted off for the camera. Like the river, all this goes on moving in
+the window while the valley is paused; a `capture` shows it as of its tick. To
+compare a calm with a strong wind from the west:
+
+```json
+{"op":"control","control":"hold","quantity":"wind","value":0}
+{"op":"control","control":"hold","quantity":"wind","value":100}
+{"op":"control","control":"hold","quantity":"wind_from","value":270}
+```
+
+In `assets/parts.json` an element with `hangs` is cloth that flutters below that
+height. In `assets/props.json`, `swings` names a part of a prop that turns as a
+whole about a hinge, such as a sign's board with its picture; once anything of the
+prop is broken, what is left of it hangs still. A `smoke` item lets out smoke while the fire it names, a part with a light,
+stands on the same site and burns by its hours, however the lamps are held. A
+villager's block with `hangs` is loose cloth.
 
 `"course":"afternoon shower"` names a day in `assets/weather.json`, whose clouds
 and rain then come and go with the clock; `rain_permille` is how hard its showers
 get. A course is any number of spells, each a minute with a share of cloud and of
-rain, or none for a clear day. The plan and the save name the course. The default
+rain, and the wind with where it comes from and its gusts, or none for a clear day. The plan and the save name the course. The default
 valley follows that one: clear until 13:00, a shower from 15:00 to 18:00. Rain soaks open ground in
 about twenty minutes at its hardest, and it dries over the next four to eight
 hours. Setting the time shows the ground as a day of that weather leaves it.

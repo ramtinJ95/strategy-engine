@@ -74,7 +74,7 @@ fn daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo() {
             solo.prepare_frame(&mut frame, solo_camera, 0.);
             assert_eq!(
                 upload_bytes(&frame),
-                2 * 208 + 32,
+                2 * 240 + 32,
                 "solo under {sun:?}, {offset} m"
             );
         }
@@ -127,7 +127,7 @@ fn daylight_ambient_only_submits_the_large_solo_on_stairs() {
     assert!(frame.shadow_direction().is_none());
     assert_eq!(
         upload_bytes(&frame),
-        2 * 208 + 32,
+        2 * 240 + 32,
         "stair boot at the top edge"
     );
 }
@@ -142,7 +142,7 @@ fn daylight_ambient_only_keeps_the_stair_boot_at_the_top_edge() {
     let mut frame = Frame::default();
     s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
     let stats = r.draw(&g, c, &target, None, &frame);
-    assert_eq!(stats.dynamic_upload_bytes, 2 * 208 + 32);
+    assert_eq!(stats.dynamic_upload_bytes, 2 * 240 + 32);
     assert_eq!(stats.last_static.shadow, 0);
     let actual = r.readback(&target.output).unwrap();
 
@@ -201,7 +201,9 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
     let c = queue_camera([320, 200]).resolve().unwrap();
     let target = r.target(c.size);
     let floor = s.world.height_bounds()[0];
+    // Smoke casts nothing, and is paler in the faint light than any ground.
     let mut frame = Frame::default();
+    frame.effects.set(effects::Effect::Wind, false);
     for minute in [330, 1080] {
         low_sun(&mut s, minute, None);
         s.prepare_frame(&mut frame, c, floor);
@@ -220,6 +222,7 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
             exposure: frame.exposure,
             air: frame.air,
             lamps: frame.lamps,
+            effects: frame.effects,
             ..Frame::default()
         };
         control.light.direct = glam::Vec3::Y * 1e-20;

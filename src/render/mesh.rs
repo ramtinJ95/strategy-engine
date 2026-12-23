@@ -4,7 +4,7 @@ use super::visibility::{Buildings, Chunk, Room};
 use crate::{
     Part, Snapshot, World,
     geometry::{Cast, Paint, RoomWall, Shape, finish, ground},
-    kit::parts::{Light, parts},
+    kit::parts::Light,
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -62,12 +62,21 @@ pub(super) struct Lit {
     pub light: &'static Light,
 }
 
-/// How a placement moves: the hub and rate, then the axle and phase.
-/// Zero stays put.
+/// How a placement moves: the hub and rate, then the axle and phase, from 0.
+/// Zero stays put. A phase below 0 marks a hinge that the wind swings it about.
 #[derive(Clone, Copy, Default)]
 struct Motion {
     spin: [f32; 4],
     axle: [f32; 4],
+}
+
+impl Motion {
+    fn hinged(at: Vec3, along: Vec3) -> Self {
+        Self {
+            spin: at.extend(0.).to_array(),
+            axle: along.extend(-1.).to_array(),
+        }
+    }
 }
 
 /// Give rebuilt rotor placements the angle their rotor had reached at
@@ -95,7 +104,12 @@ pub(super) fn carry(
 impl Placed {
     /// Whether this placement sits on a rotor, even one at rest.
     pub(super) fn turns(&self) -> bool {
-        self.axle[..3] != [0.; 3]
+        self.axle[..3] != [0.; 3] && !self.swings()
+    }
+
+    /// Whether the wind swings it about a hinge.
+    pub(super) fn swings(&self) -> bool {
+        self.axle[3] < 0.
     }
 
     /// Whether its pose changes with the clock: a rotor that turns now.
@@ -111,7 +125,12 @@ impl Placed {
     /// World bounds of everything this placement sweeps, if it turns.
     /// `reach` bounds the part's offsets in metres along its axes.
     pub(super) fn sweep(&self, reach: Vec3) -> Option<[DVec3; 2]> {
-        let [hub @ .., rate] = self.spin.map(f64::from);
+        self.moves().then(|| self.around(reach))
+    }
+
+    /// World bounds of it at any angle about its hub or hinge.
+    fn around(&self, reach: Vec3) -> [DVec3; 2] {
+        let [hub @ .., _] = self.spin.map(f64::from);
         let hub = DVec3::from(hub);
         let center = DVec3::from(self.block.center.map(f64::from));
         let reach = (center - hub).length()
@@ -122,7 +141,7 @@ impl Placed {
                 .map(|a| Vec3::from(*a).length() as f64)
                 .sum::<f64>()
             + f64::from(reach.length());
-        (rate != 0.).then_some([hub - reach, hub + reach])
+        [hub - reach, hub + reach]
     }
 }
 
@@ -135,6 +154,9 @@ pub(super) struct PartVertex {
     pub(super) anchor: [f32; 3],
     pub(super) offset: [f32; 3],
     paint: Paint,
+    /// The height it hangs from, a fraction and metres like the others. What
+    /// stands is never below it.
+    hangs: [f32; 2],
 }
 
 pub(super) const PLACED_SLOT: u8 = 255;
@@ -156,13 +178,16 @@ impl PartMeshes {
         let mut meshes = Self::default();
         for id in 0..parts().len() {
             let start = meshes.indices.len() as u32;
-            for prim in parts().prims(PartId(id as u16)) {
+            let id = PartId(id as u16);
+            for (prim, hangs) in parts().prims(id).iter().zip(parts().hangs(id)) {
                 let base = meshes.vertices.len() as u32;
+                let hangs = hangs.unwrap_or([0., -1000.]);
                 let mut push = |c: Corner, paint| {
                     meshes.vertices.push(PartVertex {
                         anchor: c.anchor.to_array(),
                         offset: c.offset.to_array(),
                         paint,
+                        hangs,
                     })
                 };
                 match *prim {
@@ -217,6 +242,24 @@ fn placement_at(
         .filter(|p| p.pieces.contains(&piece))
 }
 
+/// Where a part is placed: its middle, its axes and its half size.
+type PartFrame = (Vec3, [Vec3; 3], Vec3);
+
+fn turned(units: [Vec3; 3], v: Vec3) -> Vec3 {
+    units[0] * v.x + units[1] * v.y + units[2] * v.z
+}
+
+/// A spot of a part in the world, and what sets it apart from the like of it
+/// on other parts, in 0..1.
+fn socket((center, units, half): PartFrame, c: crate::kit::parts::Corner) -> (Vec3, f32) {
+    let at = center + turned(units, c.anchor * half + c.offset);
+    // Any even spread over the lamps of a street will do.
+    (
+        at,
+        (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.),
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Blocks {
     pub poses: Vec<Block>,
@@ -227,6 +270,8 @@ pub(super) struct Blocks {
     pub placed_bounds: Vec<[DVec3; 2]>,
     /// The lights those placements carry.
     pub lights: Vec<Lit>,
+    /// The flues they carry.
+    pub flues: Vec<super::smoke::Flue>,
     /// Placements in each site's roof, which the eye hides with the roof.
     pub placed_roofs: std::collections::BTreeMap<String, Vec<u32>>,
     pub chunks: Vec<Chunk>,
@@ -295,7 +340,8 @@ pub(super) struct BodyVertex {
     vertex: Vertex,
     ankle: f32,
     arm: f32,
-    // Height and depth of the hub a wheel turns about; zero elsewhere.
+    // Height and depth of the hub a wheel turns about; on a body, how far
+    // cloth has come below what it hangs from. Zero elsewhere.
     hub: [f32; 2],
 }
 
@@ -462,7 +508,6 @@ pub(super) fn chunks<'a>(
 #[derive(Default)]
 pub(super) struct Mesh<'a> {
     pub blocks: Blocks,
-    pub wear: Option<u8>,
     pub vertices: Vec<Vertex>,
     pub moving_vertices: u32,
     // Both section and visibility ranges address this index stream.
@@ -535,16 +580,9 @@ impl<'a> Mesh<'a> {
         mesh
     }
 
-    pub fn ground(world: &'a World, wear: bool) -> Self {
+    pub fn ground(world: &'a World) -> Self {
         let mut mesh = Self::base_ground(world);
-        if wear {
-            for v in &mut mesh.vertices {
-                v.paint[3] = Self::tag(0, v.paint[3]);
-            }
-            mesh.wear = Some(0);
-        }
-        for (i, (id, span)) in world.spans.iter().enumerate() {
-            mesh.wear = wear.then_some(1 + i as u8);
+        for (id, span) in world.spans.iter() {
             let start = mesh.indices.len();
             mesh.span(id, *span, world.spans.links(id));
             // Include the painted landing ribbons and their round caps.
@@ -659,9 +697,6 @@ impl<'a> Mesh<'a> {
             .map(|r| (r, PATH_RADIUS, 0.012, PATH));
         for (road, radius, offset, paint) in roads.chain(paths) {
             let level = road.owner(scene.world);
-            self.wear = self
-                .wear
-                .map(|_| super::wear::level(scene.world, level).unwrap());
             if let crate::Road::Native { native_width, .. } = road {
                 let field = scene.world.relief.as_ref().expect("native road on relief");
                 field
@@ -713,12 +748,6 @@ impl<'a> Mesh<'a> {
                     .push(([a, b], radius, y, paint));
             }
         }
-        // Decks belong to the ground level and wear with it.
-        if scene.world.relief.is_some() {
-            self.wear = self
-                .wear
-                .map(|_| super::wear::level(scene.world, crate::terrain::GROUND).unwrap());
-        }
         if let Some(field) = &scene.world.relief
             && !field.decks.is_empty()
         {
@@ -733,9 +762,6 @@ impl<'a> Mesh<'a> {
             self.retaining(field, |_| true);
         }
         for (id, lines) in lifted {
-            self.wear = self
-                .wear
-                .map(|_| super::wear::level(scene.world, id).unwrap());
             let start = self.indices.len();
             for (edge, radius, y, paint) in lines {
                 self.ribbon(&edge, radius as f32, y, paint);
@@ -766,10 +792,26 @@ impl<'a> Mesh<'a> {
                 let at = (p.center, p.units, p.half);
                 self.shine(p.part, at, &Default::default(), on);
             }
+            // A whole prop has a placement for each of its fittings; what is left
+            // of a broken one hangs still.
+            let whole = site.plan.broken.is_empty();
+            let mut fittings = site
+                .dressing()
+                .filter(|_| whole)
+                .into_iter()
+                .flat_map(|p| &p.fittings);
             for (i, &(shape, paint)) in model.pieces.iter().enumerate() {
+                let mut motion = Motion::default();
                 let (part, axes, center, [paint, wall]) = match (placement_at(model, i), shape) {
                     (Some(p), _) if p.pieces.start != i => continue,
                     (Some(p), _) => {
+                        if let Some((f, hinge)) = fittings.next().and_then(|f| Some((f, f.hinge?)))
+                        {
+                            motion = Motion::hinged(
+                                p.center + turned(p.units, hinge.at - f.center),
+                                turned(p.units, hinge.along),
+                            );
+                        }
                         let axes = [0, 1, 2].map(|k| p.units[k] * p.half[k]);
                         (p.part, axes, p.center, p.slots)
                     }
@@ -785,7 +827,7 @@ impl<'a> Mesh<'a> {
                     paint,
                     axes: axes.map(|a| a.to_array()),
                 };
-                self.push_placed(part, pose, wall, Motion::default(), model.bounds);
+                self.push_placed(part, pose, wall, motion, model.bounds);
             }
         }
         self.group_placements();
@@ -954,10 +996,7 @@ impl<'a> Mesh<'a> {
         if let Some(f) = span.flight() {
             self.stairs(f, span.height, finish::STONE);
         }
-        let deck = self.wear;
-        self.wear = deck.map(|_| 0);
         self.crossing(links.ground, 0.02);
-        self.wear = deck;
         for grade in links.grades() {
             self.crossing(grade, span.top() as f32 + 0.02);
         }
@@ -1038,13 +1077,6 @@ impl<'a> Mesh<'a> {
                 [193, 175, 139, tread]
             };
             self.quad(top, surface);
-            // Treads and vertical faces are both stone. Only the top
-            // belongs to the walking surface beyond the closed rim.
-            if let Some(level @ 1..) = self.wear {
-                for v in self.vertices.last_chunk_mut::<4>().unwrap() {
-                    v.paint[3] = 128 + (level - 1) * 8 + finish::STONE;
-                }
-            }
             self.quad([a - h, b - h, b, a], stone);
             for (south, north) in [(a, nw), (b, ne)] {
                 self.quad([south - h, north - h, north, south], stone);
@@ -1231,12 +1263,9 @@ impl<'a> Mesh<'a> {
         } else {
             std::sync::Arc::default()
         };
-        self.shine(
-            placement.part,
-            (placement.center, placement.units, half),
-            &walls,
-            |_| true,
-        );
+        let frame = (placement.center, placement.units, half);
+        self.shine(placement.part, frame, &walls, |_| true);
+        self.fume((id, site), placement.part, frame);
         self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
     }
 
@@ -1244,22 +1273,42 @@ impl<'a> Mesh<'a> {
     fn shine(
         &mut self,
         part: crate::kit::parts::PartId,
-        (center, units, half): (Vec3, [Vec3; 3], Vec3),
+        frame: PartFrame,
         walls: &std::sync::Arc<[RoomWall]>,
         on: impl Fn(&Light) -> bool,
     ) {
-        let turn = |v: Vec3| units[0] * v.x + units[1] * v.y + units[2] * v.z;
-        for light in (parts().lights(part).iter()).filter(|l| on(l)) {
-            let c = light.corner();
-            let at = center + turn(c.anchor * half + c.offset);
-            // Any even spread over the lamps of a street will do.
-            let lead = (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.);
+        for light in (crate::kit::parts::parts().lights(part).iter()).filter(|l| on(l)) {
+            let (at, lead) = socket(frame, light.corner());
             self.blocks.lights.push(Lit {
                 at,
-                out: light.out.map_or(Vec3::ZERO, |o| turn(o.into())),
+                out: light.out.map_or(Vec3::ZERO, |o| turned(frame.1, o.into())),
                 lead,
                 walls: walls.clone(),
                 light,
+            });
+        }
+    }
+
+    /// Let the flues of a part placed on a site smoke.
+    fn fume(
+        &mut self,
+        (id, site): (&str, &crate::PlacedSite),
+        part: crate::kit::parts::PartId,
+        frame: PartFrame,
+    ) {
+        let parts = crate::kit::parts::parts();
+        for (smoke, fire) in parts.smokes(part, &site.model.placements) {
+            let (at, lead) = socket(frame, smoke.corner());
+            // It starts and stops with the light of its fire.
+            let fire = fire.map_or(frame, |f| (f.center, f.units, f.half));
+            let (_, lit) = socket(fire, parts.lights(smoke.fire)[0].corner());
+            self.blocks.flues.push(super::smoke::Flue {
+                site: id.into(),
+                room: super::smoke::Room::of(site),
+                at,
+                lit,
+                lead,
+                smoke,
             });
         }
     }
@@ -1278,10 +1327,15 @@ impl<'a> Mesh<'a> {
             axle,
             wall,
         };
-        let reach = crate::kit::parts::parts().reach(part);
-        let bounds = placed
-            .sweep(reach)
-            .map_or([lo, hi], |[a, b]| [lo.min(a), hi.max(b)]);
+        let parts = crate::kit::parts::parts();
+        let [a, b] = if placed.moves() || placed.swings() {
+            placed.around(parts.reach(part))
+        } else {
+            [lo, hi]
+        };
+        let [lo, hi] = [lo.min(a), hi.max(b)];
+        let swing = f64::from(parts.drop(part, Vec3::from(block.axes[1]).length()));
+        let bounds = [lo - swing, hi + swing];
         self.blocks.placed.push((part, placed));
         self.blocks.placed_bounds.push(bounds);
     }
@@ -1417,24 +1471,8 @@ impl<'a> Mesh<'a> {
         recent[i]
     }
 
-    // The atlas reserves bit 7. Only tag walk surfaces during their own
-    // emission, never sites, water or vertical faces. See worn_surface.
-    fn tag(level: u8, code: u8) -> u8 {
-        match (level, code) {
-            (0, finish::PLAIN) => 128,
-            (0, finish::GRASS) => 133,
-            (0, finish::DIRT) => 134,
-            (0, finish::SCREE) => 135,
-            (1.., finish::GRASS | finish::DIRT) => 128 + (level - 1) * 8 + code,
-            _ => code,
-        }
-    }
-
-    fn vertex(&mut self, point: Vec3, mut paint: Paint) -> u32 {
+    fn vertex(&mut self, point: Vec3, paint: Paint) -> u32 {
         super::atlas::check_code(paint[3]);
-        if let Some(level) = self.wear {
-            paint[3] = Self::tag(level, paint[3]);
-        }
         let index = self.vertices.len() as u32;
         self.vertices.push(Vertex {
             position: point.to_array(),
@@ -2397,7 +2435,7 @@ mod tests {
             })
             .unwrap();
         check_lifted_paint(&session.world, |[x, y, z]| [z, y, x]);
-        let ground = Mesh::ground(&session.world, false);
+        let ground = Mesh::ground(&session.world);
         let base = Mesh::base_ground(&session.world);
         for v in &ground.vertices[base.vertices.len()..] {
             assert!(
@@ -2552,7 +2590,7 @@ mod tests {
             spans: crate::terrain::Spans::new([("shelf".into(), shelf)].into(), None).unwrap(),
             ..World::default()
         };
-        let mesh = Mesh::ground(&world, false);
+        let mesh = Mesh::ground(&world);
         assert_eq!(mesh.moving_vertices, 0);
         for paint in [
             [148, 135, 118, finish::ROCK],
@@ -2600,18 +2638,42 @@ mod tests {
 
     #[test]
     fn indexed_site_stream_preserves_every_corner_and_paint() {
-        for landscape in [Landscape::Highlands, Landscape::Street] {
-            let street = landscape == Landscape::Street;
-            let world = Recipe {
-                seed: 73,
-                landscape,
-                homes: 4,
-                trees: if street { 0 } else { 20 },
-                rocks: if street { 0 } else { 10 },
-                ..Recipe::default()
-            }
-            .build()
-            .unwrap();
+        let generated = [(Landscape::Highlands, 20, 10), (Landscape::Street, 0, 0)].map(
+            |(landscape, trees, rocks)| {
+                let recipe = Recipe {
+                    seed: 73,
+                    landscape,
+                    homes: 4,
+                    trees,
+                    rocks,
+                    ..Recipe::default()
+                };
+                recipe.build().unwrap()
+            },
+        );
+        // Every flue starts and stops with the light of its fire; at most
+        // `share` of them draw from one.
+        let burn_with_their_fires = |mesh: &Mesh, share: usize| {
+            let flues = &mesh.blocks.flues;
+            let fire = |f: &super::super::smoke::Flue| {
+                let same = |l: &&Lit| l.lead == f.lit && l.light.hours == f.smoke.hours;
+                mesh.blocks.lights.iter().find(same).map(|l| l.at)
+            };
+            assert!(flues.iter().all(|f| fire(f).is_some()));
+            let shared = |f| flues.iter().filter(|g| fire(g) == fire(f)).count();
+            assert_eq!(flues.iter().map(shared).max(), Some(share));
+        };
+        // A workshop's solids are instanced, so only its flues count here.
+        let mut bakery = World::default();
+        let kit = crate::kit::kit().unwrap();
+        let kinds = kit.variants(crate::Archetype::Bakery, crate::Side::East);
+        let (_, site) = kinds.unwrap().swap_remove(0);
+        bakery.place("bakery".into(), site).unwrap();
+        let mut sites: Vec<_> = (bakery.sites.iter())
+            .map(|(id, s)| (id.as_str(), s))
+            .collect();
+        burn_with_their_fires(&Mesh::sites(&mut sites), 4);
+        for world in generated {
             let mut sites: Vec<_> = world.sites.iter().map(|(id, s)| (id.as_str(), s)).collect();
             let mesh = Mesh::sites(&mut sites);
             // Mesh::sites sorts the input before emitting sections. Compare
@@ -2629,6 +2691,7 @@ mod tests {
             });
             let placements: usize = sites.iter().map(|(_, s)| s.model.placements.len()).sum();
             assert_eq!(mesh.blocks.placed.len(), placements);
+            burn_with_their_fires(&mesh, 1);
             for section in &mesh.sections {
                 let (id, part, source) = sources.next().unwrap();
                 assert_eq!((id, part), (section.id, section.part));
@@ -2683,7 +2746,7 @@ mod tests {
         }
         .build()
         .unwrap();
-        let mesh = Mesh::ground(&world, false);
+        let mesh = Mesh::ground(&world);
         let field = world.relief.as_ref().unwrap();
         let mut seen = std::collections::BTreeMap::new();
         // The base plane occupies the first two triangles.

@@ -1,7 +1,0 @@
-[
-  {"level":"ground","xz":[-9,0],"grade":3},
-  {"level":"ground","xz":[8,0],"grade":1},
-  {"level":"pass","xz":[0,0],"grade":3},
-  {"level":"pass","xz":[3,3],"grade":2},
-  {"level":"ground","xz":[0,-11],"grade":2}
-]

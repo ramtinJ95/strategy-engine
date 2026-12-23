@@ -37,7 +37,8 @@ fn drop_light(p: vec3f) -> vec3f {
 
 @vertex fn streak(@builtin(vertex_index) corner: u32,
                   @builtin(instance_index) drop: u32) -> Streak {
-    // Metres a second. A drop crosses the air in a time that divides
+    // Metres a second (environment::RAIN_FALL). A drop crosses the air in a
+    // time that divides
     // render::MOTION_PERIOD, as the square's side is a power of two.
     const SPEED = 16.;
     let rows = transpose(scene.view.columns);
@@ -57,22 +58,32 @@ fn drop_light(p: vec3f) -> vec3f {
         - rows[1].xyz * rows[1].w / dot(rows[1].xyz, rows[1].xyz)
         + down * (scene.scatter.w - rows[2].w) / dot(down, down);
     let eye = -normalize(down);
-    let middle = target_point.xz + eye.xz / max(eye.y, 0.3) * high * 0.5;
-    // Fixed to the ground, so a moving view passes through the same rain.
+    let middle = leaning(target_point + eye / max(eye.y, 0.3) * high * 0.5).xz;
+    // Fixed to the ground, so a moving view passes through the same rain. It
+    // is a place on the rain map, whose surface there the drop lands on.
     let ground = middle + (fract(spot - (middle + scene.origin) / square + 0.5) - 0.5) * square;
     let map = transpose(sky.light.columns);
     let uv = clip(sky.light, vec3f(ground.x, 0., ground.y)).xy * vec2f(0.5, -0.5) + 0.5;
     var floor_y = target_point.y;
     if all(uv >= vec2f(0.)) && all(uv < vec2f(1.)) {
-        let size = vec2f(textureDimensions(sky_still));
-        floor_y = (map[2].w - textureLoad(sky_still, vec2i(uv * size), 0)) / -map[2].y;
+        let size = vec2f(textureDimensions(rain_map));
+        floor_y = (map[2].w - textureLoad(rain_map, vec2i(uv * size), 0)) / -map[2].y;
     }
+    // It comes down the wind it met on its way in, stronger in a gust.
+    var lean = scene.lean.xy;
+    let lands = ground - lean * (floor_y - scene.lean.z);
+    if windy() {
+        lean *= 1. + 0.5 * gust(lands + scene.origin, scene.seconds - fract(clock) * turn);
+    }
+    let path = vec3f(-lean.x, 1., -lean.y);
     let up = high * (1. - fract(clock));
     let at = array(vec2f(-1., 0.), vec2f(1., 0.), vec2f(1., 1.),
                    vec2f(-1., 0.), vec2f(1., 1.), vec2f(-1., 1.))[corner];
-    let foot = vec3f(ground.x, floor_y + up, ground.y);
-    let p = foot + normalize(across) * (at.x * span * 0.0007)
-        + vec3f(0., at.y * min(span * 0.028, 1.6), 0.);
+    let foot = vec3f(lands.x, floor_y, lands.y) + path * up;
+    // As wide to the eye whichever way it leans.
+    let side = normalize(cross(path, eye));
+    let p = foot + side * (at.x * span * 0.0007)
+        + normalize(path) * (at.y * min(span * 0.028, 1.6));
     let key = lighting();
     let day = key.ambient * 1.15 + key.direct * 0.25;
     return Streak(clip(scene.view, p), (day + drop_light(foot) * 0.5) * scene.exposure, at);

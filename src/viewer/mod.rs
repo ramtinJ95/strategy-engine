@@ -232,6 +232,9 @@ struct Viewer {
     stats: crate::DrawStats,
     surface: Option<(Target, egui::TextureId)>,
     screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
+    /// Draw what moves in the scene as a capture of this tick shows it,
+    /// not at the display clock.
+    at_tick: bool,
 }
 
 enum Mode {
@@ -1115,6 +1118,7 @@ impl Viewer {
             stats: crate::DrawStats::default(),
             surface: None,
             screenshot: None,
+            at_tick: false,
         })
     }
 
@@ -1134,12 +1138,24 @@ impl Viewer {
         }
     }
 
+    fn last_frame(&self) -> &crate::render::Frame {
+        match &self.mode {
+            Mode::Edit(w) => &w.last_frame,
+            Mode::Survey(s) => s.last_frame(),
+        }
+    }
+
     /// Whether the last drawn view runs the surface clock.
     fn surface_moves(&self) -> bool {
-        match &self.mode {
-            Mode::Edit(w) => w.last_frame.surface_moves,
-            Mode::Survey(s) => s.surface_moves(),
-        }
+        self.last_frame().surface_moves
+    }
+
+    /// Whether water, wind and smoke in the last drawn view, which run on the
+    /// display clock, are not where a capture of its tick shows them.
+    fn off_tick(&self) -> bool {
+        let trial = self.mode.shown().trial();
+        let seconds = trial.map(|t| (t.seconds() % crate::render::MOTION_PERIOD) as f32);
+        self.surface_moves() && seconds.is_some_and(|s| s != self.last_frame().seconds)
     }
 
     fn set_target(&mut self, camera: Camera) {
@@ -1301,9 +1317,12 @@ impl Viewer {
         self.recording.lap(|p| &mut p.update_ns);
         let render_start = start.map(|_| Instant::now());
         let mut sample = Sample::default();
-        let seconds = match &self.mode {
-            Mode::Edit(w) => w.playback.seconds(ui),
-            Mode::Survey(s) => s.playback.seconds(ui),
+        let at_tick = self.at_tick || self.screenshot.is_some();
+        let trial = self.mode.shown().trial().filter(|_| at_tick);
+        let seconds = match (trial, &self.mode) {
+            (Some(trial), _) => trial.seconds(),
+            (None, Mode::Edit(w)) => w.playback.seconds(ui),
+            (None, Mode::Survey(s)) => s.playback.seconds(ui),
         };
         if let Some(camera) = camera {
             self.set_target(camera);

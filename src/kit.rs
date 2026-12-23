@@ -398,6 +398,15 @@ pub(crate) struct WingSize {
     depth: f32,
 }
 
+/// A shared part of assets/parts.json in its own two paints, for a place on
+/// a building that its builder fixes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Carried {
+    pub part: String,
+    pub paints: [crate::barrier::Pigment; 2],
+}
+
 /// Shared part library in assets/buildings.json. Lengths in metres unless noted.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -411,6 +420,14 @@ pub(crate) struct BuildingKit {
     pub glass: Finish,
     /// Shared part in assets/parts.json for the chimney over the hearth.
     pub chimney: String,
+    /// The pot on a mill's flue, those on a bakery's oven stacks, and the
+    /// trim along the fascia of a loading canopy. Without one, nothing.
+    #[serde(default)]
+    pub flue_pot: Option<Carried>,
+    #[serde(default)]
+    pub oven_pot: Option<Carried>,
+    #[serde(default)]
+    pub canopy_trim: Option<Carried>,
     /// What a hearth holds, such as its fire. `at` is the middle of each,
     /// to its left, up and into the room from the middle of the hearth.
     #[serde(default)]
@@ -513,6 +530,15 @@ impl BuildingKit {
                 }
                 Some(_) => {}
             }
+        }
+        for carried in [&kit.flue_pot, &kit.oven_pot, &kit.canopy_trim]
+            .into_iter()
+            .flatten()
+        {
+            if parts::parts().find(&carried.part).is_none() {
+                return Err(format!("{} is not in assets/parts.json", carried.part));
+            }
+            carried.paints.iter().try_for_each(|p| p.check())?;
         }
         for mount in &kit.hearth {
             mount.check().map_err(|e| format!("a hearth {e}"))?;

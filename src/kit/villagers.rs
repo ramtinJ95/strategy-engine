@@ -89,6 +89,9 @@ pub(crate) struct Block {
     pub at: [f64; 3],
     pub size: [f32; 3],
     pub paint: Swatch,
+    /// Cloth that hangs from its top edge, on a person, moves in the wind.
+    #[serde(default)]
+    pub hangs: bool,
 }
 
 #[derive(Clone, Deserialize)]

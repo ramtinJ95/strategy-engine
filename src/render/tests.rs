@@ -5,7 +5,6 @@ mod night;
 mod vegetation;
 mod walkers;
 mod water;
-mod wear;
 use super::*;
 use crate::{Landscape, Recipe};
 
@@ -823,7 +822,7 @@ fn water_vertices_carry_the_solved_current() {
     }
     .build()
     .unwrap();
-    let mesh = Mesh::ground(&world, false);
+    let mesh = Mesh::ground(&world);
     let (mut corners, mut fastest) = (0, 0f32);
     for v in &mesh.vertices {
         let Some(carried) = mesh::water_current(v.paint) else {
@@ -855,7 +854,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
     session
         .execute(serde_json::from_str(include_str!("../../scenes/readiness.jsonl").trim()).unwrap())
         .unwrap();
-    let mesh = Mesh::ground(&session.world, false);
+    let mesh = Mesh::ground(&session.world);
     let water = buffers::Water::of(&mesh);
     let heights = session.world.height_bounds();
     let view = |target| {
@@ -895,7 +894,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
     }
     .build()
     .unwrap();
-    let mesh = Mesh::ground(&world, false);
+    let mesh = Mesh::ground(&world);
     let water = buffers::Water::of(&mesh);
     let close = Camera {
         target: [54.845768, 1.8888321],
@@ -952,6 +951,15 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
     let size = [480, 320];
     let target = renderer.target(size);
     let poses = Frame::default();
+    // Crowns, cloth and boards lean out of the bounds they rest in.
+    let gale = Frame {
+        wind: crate::environment::Wind {
+            velocity: glam::Vec2::new(-9., 8.),
+            gusts: 1.,
+        },
+        seconds: 3.,
+        ..Frame::default()
+    };
     for (landscape, side, wet) in [
         (Landscape::Town, 96, false),
         (Landscape::Highlands, 96, false),
@@ -1008,17 +1016,28 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
             }
             .resolve()
             .unwrap();
-            let stats = renderer.draw(&geometry, camera, &target, cutaway, &poses);
-            let clipped = renderer.readback(&target.output).unwrap();
-            geometry.disable_culling = true;
-            let reference = renderer.draw(&geometry, camera, &target, cutaway, &poses);
-            assert!(
-                clipped == renderer.readback(&target.output).unwrap(),
-                "{camera:?}"
-            );
-            geometry.disable_culling = false;
+            let [_, (stats, reference)] = [&gale, &poses].map(|frame| {
+                let stats = renderer.draw(&geometry, camera, &target, cutaway, frame);
+                let clipped = renderer.readback(&target.output).unwrap();
+                geometry.disable_culling = true;
+                let reference = renderer.draw(&geometry, camera, &target, cutaway, frame);
+                assert!(
+                    clipped == renderer.readback(&target.output).unwrap(),
+                    "{camera:?}"
+                );
+                geometry.disable_culling = false;
+                (stats, reference)
+            });
             let last = stats.last_static;
-            assert_eq!(u64::from(last.camera + last.shadow), stats.triangles);
+            // All that is drawn stands still but the smoke, two triangles a puff.
+            let view = camera.view(world.height_bounds());
+            let smoking = (geometry.pages().flat_map(|p| &p.flues))
+                .filter(|f| f.level(poses.lamps, view) > 0.)
+                .count();
+            assert_eq!(
+                u64::from(last.camera + last.shadow) + 2 * u64::from(smoke::PUFFS) * smoking as u64,
+                stats.triangles
+            );
             assert!(stats.triangles <= reference.triangles);
             assert_eq!(stats.scene_vertex_bytes, reference.scene_vertex_bytes);
             let trees: u64 = world
@@ -1281,7 +1300,7 @@ fn rotors_turn_with_the_current_under_their_buckets() {
     }
     .build()
     .unwrap();
-    let (at, water) = Mesh::ground(&world, false)
+    let (at, water) = Mesh::ground(&world)
         .vertices
         .iter()
         .filter(|v| mesh::water_current(v.paint).is_some())

@@ -120,7 +120,13 @@ fn check_constants(entry: &str) {
     let mut used = std::collections::BTreeSet::new();
     let mut template_inputs = [false; 3];
     let entries = shader.entry_points.iter().map(|e| &e.function);
-    for function in entries.chain(shader.functions.iter().map(|(_, f)| f)) {
+    // The wind bends the finished shape by numbers of its own.
+    let wind = [
+        "sway", "windy", "effect", "wind_at", "gust", "wave", "noise", "hash",
+    ];
+    let shape = |name: &Option<String>| !wind.contains(&name.as_deref().unwrap_or_default());
+    let helpers = shader.functions.iter().map(|(_, f)| f);
+    for function in entries.chain(helpers.filter(|f| shape(&f.name))) {
         for (_, expr) in function.expressions.iter() {
             match *expr {
                 Expression::Math {

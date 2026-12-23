@@ -453,6 +453,52 @@ fn live_rain_wets_the_open_ground_and_a_room_only_once_its_roof_is_broken() {
 }
 
 #[test]
+#[ignore = "wind in the live valley; requires a wgpu adapter"]
+fn live_wind_moves_the_picture_and_a_calm_leaves_only_the_smoke_of_lit_hearths() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut act = |line: &str| {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        let v = &driver.viewer;
+        let output = &v.surface.as_ref().unwrap().0.output;
+        v.renderer.readback(output).unwrap()
+    };
+    for line in [
+        r#"{"op":"key","key":"P"}"#,
+        r#"{"op":"control","control":"set_day_length","minutes":null}"#,
+        r#"{"op":"control","control":"set_time","minute":720}"#,
+        r#"{"op":"control","control":"go_to","place":"House 5"}"#,
+        r#"{"op":"settle"}"#,
+    ] {
+        act(line);
+    }
+    // The share of the paused picture that differs between two moments. A
+    // capture at either is the tick's own picture.
+    let mut moved = |wind: u32, minute: u32| {
+        act(&format!(
+            r#"{{"op":"control","control":"hold","quantity":"wind","value":{wind}}}"#
+        ));
+        act(&format!(
+            r#"{{"op":"control","control":"set_time","minute":{minute}}}"#
+        ));
+        act(r#"{"op":"settle"}"#);
+        let [(a, held), (b, still)] = [0, 1].map(|_| {
+            let shown = act(r#"{"op":"advance","frames":6}"#);
+            (shown, act(r#"{"op":"capture"}"#))
+        });
+        assert!(held == still, "two captures of one tick differ");
+        let pairs = a.chunks(4).zip(b.chunks(4));
+        let changed = pairs.filter(|(a, b)| a[1].abs_diff(b[1]) > 2).count();
+        changed as f32 / (a.len() / 4) as f32
+    };
+    let [calm, smoke, wind] = [moved(0, 120), moved(0, 720), moved(100, 720)];
+    println!("calm {calm}, smoke {smoke}, wind {wind}");
+    assert!(calm < 0.002, "{calm}");
+    assert!((0.002..0.1).contains(&smoke), "{smoke}");
+    assert!(wind > 0.1, "{wind}");
+}
+
+#[test]
 #[ignore = "built-in live valley and a save; requires a wgpu adapter"]
 fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

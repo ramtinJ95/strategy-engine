@@ -1,7 +1,7 @@
 //! Rain in the air: streaks drawn last in the water pass, over whatever
-//! they fall in front of. Each falls straight down onto the highest still
-//! surface under it, the one that also decides what the rain wets, so none
-//! is ever under a roof, a deck or a crown.
+//! they fall in front of. Each falls as the wind leans it onto the first
+//! still surface in its way, the one that also decides what the rain wets,
+//! so none is ever under a roof, a deck or a crown.
 
 use super::{Batch, Input, pipeline};
 use wgpu as gpu;
@@ -41,8 +41,8 @@ pub(super) fn batch(
         binding: 0,
         resource: scene.as_entire_binding(),
     }];
-    // The sky pass's frame, the lamps and the still sky map.
-    let read = camera.iter().filter(|e| [8, 9, 10].contains(&e.binding));
+    // The sky pass's frame, the lamps and the rain map.
+    let read = camera.iter().filter(|e| [8, 9, 11].contains(&e.binding));
     entries.extend(read.cloned());
     let group = device.create_bind_group(&gpu::BindGroupDescriptor {
         label: Some("rain view"),
