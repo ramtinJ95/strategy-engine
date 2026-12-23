@@ -982,14 +982,32 @@ fn live_placement_tracks_the_pointer_and_commits_the_gesture() {
     let mut doors = Vec::new();
     let mut blocked = false;
     let mut refitted = false;
+    // Where the building stands while it is broken, and whether a drag of it
+    // was refused.
+    let mut broken = None;
     let mut held = false;
+    let stands = |driver: &Driver| {
+        let crate::viewer::Mode::Survey(s) = &driver.viewer.mode else {
+            unreachable!("the built-in valley")
+        };
+        s.live.cache.loaded_site("site1").unwrap().center
+    };
     for line in include_str!("../../../tests/traces/live-placement.jsonl").lines() {
-        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        let action = serde_json::from_str(line).unwrap();
+        match &action {
+            Action::Control(crate::viewer::Control::Break { .. }) => broken = Some(stands(&driver)),
+            Action::Key { .. } => {
+                if let Some(center) = broken.take() {
+                    assert_eq!(stands(&driver), center, "a broken building moved");
+                }
+            }
+            _ => {}
+        }
+        let f = driver.frame(action).unwrap();
         let roads = f.view.roads.unwrap();
-        // A broken building stays where it is, whoever drags it.
-        if f.view.editor_error == Some("site1 is broken and cannot be built anew") {
+        if broken.is_some() {
             assert!(roads.tool.is_none() && roads.preview.is_none());
-            held = true;
+            held |= f.view.editor_error.is_some();
             continue;
         }
         assert!(f.view.editor_error.is_none(), "{line}");
