@@ -1,7 +1,9 @@
 //! Sections are computed only on request, never during advancement.
 use super::{
     Agent, Amount, Assignment, Cargo, Demand, Flow, Lane, Leg, Manifest, Order, Phase, Process,
-    State, Stock, Traffic, TrafficStatus, Work, control::Detour, recall::Recall,
+    State, Stock, Traffic, TrafficStatus, Work,
+    control::Detour,
+    recall::{Phase as Leaving, Recall},
 };
 use crate::{
     Fingerprint, World,
@@ -31,20 +33,29 @@ record!(super::migration::Tail: leg, remaining, count, distance_um, traversal);
 
 impl Canonical for &Recall {
     fn feed(&self, out: &mut Section) {
-        match self {
-            Recall::On { turn, side } => {
+        let Recall {
+            phase,
+            left,
+            heir,
+            from,
+        } = self;
+        match phase {
+            Leaving::On { turn, side } => {
                 0u8.feed(out);
                 turn.feed(out);
                 side.feed(out);
             }
-            Recall::Aside { side, stepped } => {
+            Leaving::Aside { side, stepped } => {
                 1u8.feed(out);
                 side.feed(out);
                 stepped.feed(out);
             }
-            Recall::Home => 2u8.feed(out),
-            Recall::Back => 3u8.feed(out),
+            Leaving::Home => 2u8.feed(out),
+            Leaving::Back => 3u8.feed(out),
         }
+        left.feed(out);
+        heir.feed(out);
+        from.feed(out);
     }
 }
 

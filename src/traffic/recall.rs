@@ -25,8 +25,25 @@ const STEP: f64 = 0.3;
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
+pub struct Recall {
+    #[serde(flatten)]
+    pub phase: Phase,
+    /// How many directly ahead in the crew had left the file before them,
+    /// and how many places behind them someone still walked in it. The next
+    /// at a vehicle takes it over; with nobody left it goes home with them.
+    #[serde(skip)]
+    pub(super) left: u16,
+    #[serde(skip)]
+    pub(super) heir: Option<u16>,
+    /// How far they had come when they left the file.
+    #[serde(skip)]
+    pub(super) from: u64,
+}
+
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
-pub enum Recall {
+pub enum Phase {
     /// In the file still, as far as the spot with room.
     On { turn: u64, side: DVec3 },
     /// Out of the file, or stepping out of it or back onto the road.
@@ -63,11 +80,35 @@ pub struct Duty {
     pub ticket: Option<custody::Ticket>,
 }
 
+/// Someone standing where they left the file, for whoever draws them and the
+/// next in it.
+#[derive(Clone, Copy)]
+pub(super) struct Turn {
+    /// How far along the leg.
+    pub at: f64,
+    pub side: DVec3,
+    /// How far the load and the shafts have changed hands, and how far they
+    /// have turned round, from 0 to 1.
+    pub done: f64,
+    pub swung: f64,
+    /// Off the middle of the road.
+    pub out: bool,
+}
+
 impl Recall {
+    pub(super) fn new(phase: Phase) -> Box<Self> {
+        Box::new(Self {
+            phase,
+            left: 0,
+            heir: None,
+            from: 0,
+        })
+    }
+
     pub(super) fn side(&self) -> Option<DVec3> {
-        match self {
-            Self::On { side, .. } | Self::Aside { side, .. } => Some(*side),
-            Self::Home | Self::Back => None,
+        match self.phase {
+            Phase::On { side, .. } | Phase::Aside { side, .. } => Some(side),
+            Phase::Home | Phase::Back => None,
         }
     }
 }
@@ -75,7 +116,7 @@ impl Recall {
 impl Agent {
     /// Whether they no longer walk in the crew's file.
     pub(super) fn withdrawn(&self) -> bool {
-        !matches!(self.recall.as_deref(), None | Some(Recall::On { .. }))
+        (self.recall.as_ref()).is_some_and(|r| !matches!(r.phase, Phase::On { .. }))
     }
 
     /// Where on the leg someone is who still walks it to its end: None for
@@ -86,34 +127,58 @@ impl Agent {
     }
 
     /// The last one of a crew still on the way out, if anyone withdraws.
-    pub(super) fn last_coming(people: &[Self]) -> Option<Option<u64>> {
-        (people.iter().any(Self::withdrawn))
-            .then(|| people.iter().filter_map(Self::coming).min())
-            .flatten()
+    /// Settles who takes over from those who have just left the file.
+    pub(super) fn last_coming(people: &mut [Self]) -> Option<Option<u64>> {
+        if !people.iter().any(Self::withdrawn) {
+            return None;
+        }
+        for i in 0..people.len() {
+            let (ahead, rest) = people.split_at_mut(i);
+            let Some((a, behind)) = rest.split_first_mut() else {
+                break;
+            };
+            if let Some(recall) = a.recall.as_deref_mut()
+                && let Phase::Aside { stepped: 0, .. } = recall.phase
+            {
+                recall.left = ahead.iter().rev().take_while(|b| b.withdrawn()).count() as u16;
+                recall.heir = (behind.iter().position(|b| b.coming().is_some()))
+                    .map(|places| places as u16 + 1);
+            }
+        }
+        people.iter().filter_map(Self::coming).min()
+    }
+
+    /// Whether a vehicle with this many at its bed goes home with someone
+    /// who left the file at this place in the crew.
+    pub(super) fn keeps_cart(&self, number: usize, most: usize) -> bool {
+        let first = number - number % most;
+        self.recall.as_ref().is_some_and(|r| {
+            number - usize::from(r.left).min(number) <= first
+                && (r.heir).is_none_or(|places| number + usize::from(places) >= first + most)
+        })
+    }
+
+    pub(super) fn turning(&self, leg: &Leg) -> Option<Turn> {
+        let Phase::Aside { side, stepped } = self.recall.as_ref()?.phase else {
+            return None;
+        };
+        Some(Turn {
+            at: leg.forecast.goal(self.elapsed).min(leg.forecast.distance),
+            side,
+            done: f64::from(stepped) / f64::from(CLEAR),
+            swung: (f64::from(stepped) / f64::from(HANDOVER)).min(1.),
+            out: stepped > HANDOVER,
+        })
     }
 
     /// Leave the file on reaching the spot to turn at.
     pub(super) fn step_out(&mut self) {
         if let Some(recall) = self.recall.as_deref_mut()
-            && let Recall::On { turn, side } = *recall
+            && let Phase::On { turn, side } = recall.phase
             && self.elapsed >= turn
         {
-            *recall = Recall::Aside { side, stepped: 0 };
-        }
-    }
-
-    /// Which way someone who has left the file looks: back the way they came
-    /// or, beside the road, at those who pass.
-    pub(super) fn facing(&self, leg: &Leg) -> DVec3 {
-        let ahead = leg.forecast.heading_at(self.next);
-        match self.recall.as_deref() {
-            Some(Recall::Aside { side, stepped }) if *stepped > HANDOVER => {
-                let mut road = leg.sample(self.elapsed).0 - *side;
-                road.y = 0.;
-                road.normalize()
-            }
-            Some(Recall::Aside { .. }) => ahead,
-            _ => -ahead,
+            recall.phase = Phase::Aside { side, stepped: 0 };
+            recall.from = self.elapsed;
         }
     }
 
@@ -126,8 +191,10 @@ impl Agent {
     ) -> bool {
         let behind = last.is_some_and(|at| at < Some(self.elapsed));
         let recall = self.recall.as_deref_mut().expect("withdrawn");
-        let step = match *recall {
-            Recall::Aside { side, stepped } => {
+        let next_to_road =
+            matches!(recall.phase, Phase::Aside { stepped, .. } if stepped >= HANDOVER);
+        let step = match recall.phase {
+            Phase::Aside { side, stepped } => {
                 let next = if stepped < HANDOVER || behind {
                     (stepped + 1).min(CLEAR)
                 } else {
@@ -138,10 +205,12 @@ impl Agent {
                 } else {
                     let out = f64::from(next.saturating_sub(HANDOVER));
                     let road = leg.sample(self.elapsed).0;
-                    let at = road.lerp(side, out / f64::from(CLEAR - HANDOVER));
+                    // Not a weighted sum: that can wobble one ulp into the
+                    // gap to whoever has closed up behind.
+                    let at = road + (side - road) * (out / f64::from(CLEAR - HANDOVER));
                     let moved = next != stepped && !occupied(at);
                     if moved {
-                        *recall = Recall::Aside {
+                        recall.phase = Phase::Aside {
                             side,
                             stepped: next,
                         };
@@ -150,15 +219,18 @@ impl Agent {
                     Some(moved)
                 }
             }
-            Recall::Home => None,
-            Recall::On { .. } | Recall::Back => unreachable!("in the file or home"),
+            Phase::Home => None,
+            Phase::On { .. } | Phase::Back => unreachable!("in the file or home"),
         };
         if let Some(moved) = step {
-            // Standing beside the road is no work of legs.
-            self.state = State::Waiting;
+            self.state = if moved && next_to_road {
+                State::Walking
+            } else {
+                State::Waiting
+            };
             return moved;
         }
-        *recall = Recall::Home;
+        recall.phase = Phase::Home;
         let Some(elapsed) = self.elapsed.checked_sub(1) else {
             // In at the door. The board takes the load after this tick.
             self.position = None;
@@ -178,6 +250,43 @@ impl Agent {
             id.clone_into(level);
         }
         true
+    }
+}
+
+impl Leg {
+    /// Whether someone at this place can always step out to `side` past the
+    /// next one closed up behind, and back in past another closed up on the
+    /// way home. On a slanted road or a bend one of the two sides leads
+    /// towards them along the map's axes, and both would wait for good.
+    fn lets_out(&self, at: f64, side: DVec2) -> bool {
+        const STEPS: usize = 10;
+        let room = gap(self.forecast.size).x;
+        let road = self.point(at).0.xz();
+        let steps: [_; STEPS + 1] =
+            std::array::from_fn(|i| road + (side - road) * (i as f64 / STEPS as f64));
+        let apart = |p: DVec2, q: DVec2| (p - q).abs().max_element() >= room - 1e-9;
+        // Where someone who comes up along the road has to stop for a person
+        // standing at this step, if they have to.
+        let stop = |step: usize, way: f64| {
+            let mut last = None;
+            for i in (-20..=60).rev() {
+                let d = at + way * f64::from(i) * 0.05;
+                if (0. ..=self.forecast.distance).contains(&d) {
+                    let q = self.point(d).0.xz();
+                    if !apart(steps[step], q) {
+                        return last;
+                    }
+                    last = Some(q);
+                }
+            }
+            None
+        };
+        (0..=STEPS).all(|i| {
+            let clear = |q: Option<DVec2>, rest: &[DVec2]| {
+                q.is_none_or(|q| rest.iter().all(|&p| apart(p, q)))
+            };
+            clear(stop(i, -1.), &steps[i..]) && clear(stop(i, 1.), &steps[..=i])
+        })
     }
 }
 
@@ -215,11 +324,43 @@ pub(crate) fn roadside<'a>(
 }
 
 impl Traffic {
+    /// An order with stock to load that nobody at work takes from there, and
+    /// how much of it waits.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn unstaffed(&self) -> Option<(&super::Demand, u32)> {
+        let board = self.supply.as_ref()?;
+        let mut people = self.agents.as_slice();
+        let crews: Vec<_> = (self.lanes.iter())
+            .map(|l| l.hands(people.split_off(..usize::from(l.flow.count)).unwrap()))
+            .collect();
+        (board.requests.iter().enumerate()).find_map(|(id, r)| {
+            let units = r.unclaimed.min(board.stock[r.source].units);
+            let served =
+                || (board.choices.iter().zip(&crews)).any(|(c, &n)| n > 0 && c.contains(&id));
+            (units > 0 && !served()).then_some((&r.demand, units))
+        })
+    }
+
+    /// The earliest `id` can turn back. Someone about to take the vehicle
+    /// over from one who stands aside first draws it clear of them: turned
+    /// any sooner, it would come round onto them. None if the leg ends first.
+    fn past_the_last(&self, id: usize) -> Option<u64> {
+        let (_, member, a) = self.members().nth(id)?;
+        let leg = self.lanes[a.lane].leg_for(a);
+        let Some(turn) = member.taking else {
+            return Some(a.elapsed);
+        };
+        let reach = (leg.trails.iter().map(|t| f64::from(t.reach))).fold(0., f64::max);
+        let clear = turn.at + reach + gap(leg.forecast.size).x;
+        (a.elapsed..leg.forecast.tick).find(|&tick| leg.forecast.goal(tick) >= clear)
+    }
+
     /// The spot nearest ahead with room beside the road for `id` to stand
-    /// while the file passes.
+    /// while the file passes, from this time along the leg.
     fn spot(
         &self,
         id: usize,
+        from: u64,
         mut roadside: impl FnMut(DVec3, DVec2) -> Option<DVec3>,
     ) -> Option<(u64, DVec3)> {
         let a = &self.agents[id];
@@ -230,24 +371,30 @@ impl Traffic {
             .filter(|b| b.lane == a.lane)
             .filter_map(|b| b.recall.as_ref()?.side())
             .collect();
-        (a.elapsed..leg.forecast.tick)
-            .step_by(TRY)
-            .find_map(|turn| {
-                let (road, next, _) = leg.sample(turn);
-                let out = leg.forecast.heading_at(next).xz().perp() * SIDESTEP;
-                let at = leg.forecast.goal(turn);
-                [out, -out].into_iter().find_map(|out| {
-                    let side = road.xz() + out;
-                    // Round a bend the road comes back past its own side.
-                    let clear = (0..=(20. * LOOK) as usize)
-                        .map(|i| (at - LOOK + 0.1 * i as f64).clamp(0., leg.forecast.distance))
-                        .all(|d| apart(leg.point(d).0, side));
-                    (clear && taken.iter().all(|&p| apart(p, side)))
-                        .then(|| roadside(road, side))
-                        .flatten()
-                        .map(|side| (turn, side))
-                })
+        (from..leg.forecast.tick).step_by(TRY).find_map(|turn| {
+            let (road, next, _) = leg.sample(turn);
+            let out = leg.forecast.heading_at(next).xz().perp() * SIDESTEP;
+            let at = leg.forecast.goal(turn);
+            [out, -out].into_iter().find_map(|out| {
+                let side = road.xz() + out;
+                // Round a bend the road comes back past its own side.
+                let clear = (0..=(20. * LOOK) as usize)
+                    .map(|i| (at - LOOK + 0.1 * i as f64).clamp(0., leg.forecast.distance))
+                    .all(|d| apart(leg.point(d).0, side));
+                (clear && leg.lets_out(at, side) && taken.iter().all(|&p| apart(p, side)))
+                    .then(|| roadside(road, side))
+                    .flatten()
+                    .map(|side| (turn, side))
             })
+        })
+    }
+
+    /// Whether someone of the same crew still comes up behind on the way out.
+    pub(crate) fn followed(&self, id: usize) -> bool {
+        let a = &self.agents[id];
+        (self.agents.iter().filter(|b| b.lane == a.lane))
+            .filter_map(Agent::coming)
+            .any(|at| at < Some(a.elapsed))
     }
 
     /// Take a carrier off the job, wherever they are on a trip, or put them
@@ -277,17 +424,23 @@ impl Traffic {
         } else if ticket.is_none() {
             (Outcome::Unladen, None)
         } else if let Some(at) = a.position {
-            let behind = (self.agents.iter())
-                .filter(|b| b.lane == a.lane)
-                .filter_map(Agent::coming)
-                .any(|at| at < Some(a.elapsed));
-            let spot = if a.withdrawn() || !behind {
+            let behind = self.followed(id);
+            let spot = if a.withdrawn() {
                 Some((a.elapsed, at))
             } else {
-                self.spot(id, roadside)
+                self.past_the_last(id).and_then(|from| {
+                    if behind {
+                        self.spot(id, from, roadside)
+                    } else {
+                        Some((from, self.lanes[a.lane].leg_for(a).sample(from).0))
+                    }
+                })
             };
             match spot {
-                Some((turn, side)) => (Outcome::CarriesBack, Some(Recall::On { turn, side })),
+                Some((turn, side)) => (Outcome::CarriesBack, Some(Phase::On { turn, side })),
+                None if a.state == State::Blocked => {
+                    return Err("there is no room to turn back here".into());
+                }
                 None => (Outcome::Delivers, None),
             }
         } else {
@@ -298,7 +451,7 @@ impl Traffic {
         a.off = !on;
         // Whoever has not left the file yet just walks on with it.
         if !a.withdrawn() {
-            a.recall = recall.map(Box::new);
+            a.recall = recall.map(Recall::new);
             a.step_out();
         }
         if a.withdrawn() && a.state == State::Blocked {
@@ -324,13 +477,16 @@ impl Traffic {
         for lane in &mut self.lanes {
             let n = usize::from(lane.flow.count);
             for (slot, a) in self.agents[first..first + n].iter_mut().enumerate() {
-                if a.position.is_some() || !matches!(a.recall.as_deref(), Some(Recall::Home)) {
+                let Some(recall) = &mut a.recall else {
+                    continue;
+                };
+                if a.position.is_some() || !matches!(recall.phase, Phase::Home) {
                     continue;
                 }
+                recall.phase = Phase::Back;
                 any = true;
                 a.state = State::Idle;
                 a.wait_ticks = 0;
-                a.recall = Some(Box::new(Recall::Back));
                 if let Some(name) = a.level.take() {
                     lane.level_names[slot] = name;
                 }

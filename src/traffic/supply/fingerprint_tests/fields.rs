@@ -48,7 +48,7 @@ fn fingerprint_tracks_each_delivery_field() {
             next ["residents"] => *v += 1,
             task ["work"] => *v = Some(Assignment::new(0)),
             off ["residents"] => *v = true,
-            recall ["residents"] => *v = Some(Box::new(crate::traffic::recall::Recall::Home)),
+            recall ["residents"] => *v = Some(crate::traffic::recall::Recall::new(crate::traffic::recall::Phase::Home)),
             ; skip tail
         }),
     );

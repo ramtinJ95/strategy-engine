@@ -15,6 +15,8 @@ mod migration;
 mod priority;
 pub(crate) mod recall;
 mod space;
+mod stand;
+use stand::Member;
 mod supply;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
 pub(crate) use supply::{Dispatcher, MAX_BINS, Refusal, SupplyMap, Tryout};
@@ -464,11 +466,15 @@ impl Trail {
         member.is_multiple_of(self.most)
     }
 
-    // The farthest point of the vehicle and its load behind the member that
-    // pulls it. None for one that walks behind.
-    fn rear(&self, member: usize, at: f64, grip: DVec3) -> Option<DVec3> {
-        let back = || (self.at(at, grip).1 - grip).normalize();
-        (self.pulls(member)).then(|| grip + back() * f64::from(self.reach))
+    // The place someone fills: their own, or the first at a bed when whoever
+    // had it, and all between, have left the file.
+    fn seat(&self, m: Member) -> usize {
+        let first = m.number - m.number % self.most;
+        if m.number - m.left <= first {
+            first
+        } else {
+            m.number
+        }
     }
 
     fn covers(&self, at: f64) -> bool {
@@ -663,31 +669,14 @@ impl Leg {
         clear
     }
 
-    // The same stride as `pose`, but at another point of this leg.
-    fn pose_at(
-        &self,
-        ground: &impl crate::motion::Footing,
-        a: &Agent,
-        distance: f64,
-        position: DVec3,
-    ) -> crate::Pose {
-        self.forecast.foot_pose(
-            ground,
-            Some(position),
-            distance,
-            (a.state == State::Walking).then_some(a.elapsed),
-            |d| self.point(d),
-        )
-    }
-
     // Where a hauling crew's `member`th is drawn once it has come
     // `travelled` along this leg: the place that its shift there puts at
     // its own travel. Off every vehicle's road that is its own place.
-    fn drawn(&self, member: usize, travelled: f64) -> f64 {
+    fn drawn(&self, member: Member, travelled: f64) -> f64 {
         let spacing = gap(self.forecast.size).x;
         let shift = |at| {
             (self.trails.iter())
-                .map(|t| t.shift(member, spacing, at))
+                .map(|t| t.shift(t.seat(member), spacing, at))
                 .fold(0., f64::max)
         };
         if shift(travelled) == 0. {
@@ -696,7 +685,7 @@ impl Leg {
         // A place plus its shift only ever grows, so halving the interval
         // finds it.
         let deepest = (self.trails.iter())
-            .map(|t| t.back(member, spacing))
+            .map(|t| t.back(t.seat(member), spacing))
             .fold(0., f64::max);
         let (mut low, mut high) = (travelled - deepest, travelled);
         for _ in 0..48 {
@@ -718,6 +707,7 @@ impl Leg {
             trip.goal(a.elapsed).min(trip.distance),
             (a.state == State::Walking).then_some(a.elapsed),
             |d| self.point(d),
+            |next| self.forecast.heading_at(next),
         )
     }
 
@@ -1025,7 +1015,13 @@ impl Traffic {
         Ok(Resident {
             tick: self.tick,
             id,
-            from: if idle { &flow.from } else { from },
+            from: if idle {
+                &flow.from
+            } else if agent.withdrawn() {
+                to
+            } else {
+                from
+            },
             to: if idle || agent.withdrawn() {
                 &flow.from
             } else {
@@ -1386,15 +1382,25 @@ impl Traffic {
     /// agents are contiguous. A crew counts in departure order: a release
     /// only ever removes members yet to set off, and whoever turned back
     /// keeps their number until the crew's next trip.
-    fn members(&self) -> impl Iterator<Item = (usize, usize, &Agent)> {
-        let mut member = (usize::MAX, 0);
+    fn members(&self) -> impl Iterator<Item = (usize, Member, &Agent)> {
+        let mut lane = usize::MAX;
+        let mut next = Member::default();
         self.agents.iter().enumerate().map(move |(id, a)| {
-            if member.0 != a.lane {
-                member = (a.lane, 0);
+            if lane != a.lane {
+                (lane, next) = (a.lane, Member::default());
             }
-            let i = member.1;
-            member.1 += usize::from(a.state != State::Idle || a.recall.is_some());
-            (id, i, a)
+            let member = next;
+            if a.withdrawn() {
+                next.left += 1;
+                if let Some(turn) = self.lanes[lane].turning(a) {
+                    next.taking = Some(turn);
+                }
+            } else if a.state != State::Idle {
+                next.left = 0;
+                next.taking = None;
+            }
+            next.number += usize::from(a.state != State::Idle || a.recall.is_some());
+            (id, member, a)
         })
     }
 
@@ -1403,9 +1409,8 @@ impl Traffic {
     #[cfg(feature = "viewer")]
     pub(crate) fn figures(&self) -> impl Iterator<Item = (usize, DVec3, Option<DVec3>)> {
         self.members().filter_map(|(id, i, a)| {
-            let lane = &self.lanes[a.lane];
-            let (at, p, trail) = lane.stands(a, i, a.position?)?;
-            Some((id, p, trail.and_then(|t| t.rear(i, at, p))))
+            let stand = self.lanes[a.lane].stands(a, i)?;
+            Some((id, stand.at, stand.rear()))
         })
     }
 
@@ -1428,10 +1433,11 @@ impl Traffic {
     ) {
         let visible = camera.reaching_view(floor, output.shadow_direction());
         for (id, i, a) in self.members() {
-            let Some(sim) = a.position else { continue };
             let lane = &self.lanes[a.lane];
-            let leg = lane.leg_for(a);
-            let trip = &leg.forecast;
+            // Else still behind the door it walks out of.
+            let Some(stand) = lane.stands(a, i) else {
+                continue;
+            };
             let load = if !lane.carrying(a) {
                 Load::EMPTY
             } else if let Some(delivery) = &lane.delivery {
@@ -1440,69 +1446,32 @@ impl Traffic {
             } else {
                 Load::UNKNOWN
             };
-            let travelled = trip.goal(a.elapsed).min(trip.distance);
-            // Else still behind the door it walks out of.
-            let Some((at, p, trail)) = lane.stands(a, i, sim) else {
-                continue;
-            };
-            if a.withdrawn() {
-                // On foot, whatever the crew tows, with the load in hand.
-                if visible(p, 0.)
-                    && let Some(ground) = footing(p)
-                {
-                    let facing = a.facing(leg);
-                    output.push(Walker::pose(id, p, BODY, facing, leg.pose(ground, a)), load);
+            let p = stand.at;
+            let mut held = load;
+            if let Some(cart) = &stand.cart {
+                // The body points from its axle to the shafts, and the
+                // wheels roll as far as the axle went.
+                if visible(p, cart.reach) {
+                    let under = cart.axle - DVec3::Y * (lane.leg.forecast.size.y * 0.5);
+                    let outfit = VILLAGERS.roll_outfit(id);
+                    let rigid = Rigid::pose(under, cart.grip - cart.axle, cart.rolled, outfit);
+                    output.push_towed(rigid, cart.vehicle, load);
                 }
-                continue;
-            }
-            let heading = trip.heading_at(if at == travelled {
-                a.next
-            } else {
-                leg.point(at).1
-            });
-            let pose = |ground| {
-                if at == travelled {
-                    leg.pose(ground, a)
+                held = if stand.pulls {
+                    Load::hauling(cart.vehicle)
                 } else {
-                    leg.pose_at(ground, a, at, p)
-                }
-            };
-            let Some(trail) = trail else {
-                if !visible(p, 0.) {
-                    continue;
-                }
-                let Some(ground) = footing(p) else { continue };
-                output.push(Walker::pose(id, p, BODY, heading, pose(ground)), load);
-                continue;
-            };
-            if !trail.pulls(i) {
+                    Load::EMPTY
+                };
+            } else if stand.follows {
                 // A walker behind a vehicle: its load rides in the bed.
-                if !visible(p, 0.) {
-                    continue;
-                }
-                let Some(ground) = footing(p) else { continue };
-                let pose = Walker::pose(id, p, BODY, heading, pose(ground));
-                output.push(pose, Load::EMPTY);
-                continue;
-            }
-            // The body points from its axle to the puller, who faces along
-            // the shafts, and the wheels roll as far as the axle went.
-            let (rolled, axle) = trail.at(at, p);
-            let shafts = p - axle;
-            let facing = DVec3::new(shafts.x, 0., shafts.z)
-                .try_normalize()
-                .unwrap_or(heading);
-            if visible(p, trail.reach) {
-                let under = axle - DVec3::Y * (trip.size.y * 0.5);
-                let rigid = Rigid::pose(under, shafts, rolled, VILLAGERS.roll_outfit(id));
-                output.push_towed(rigid, trail.vehicle, load);
+                held = Load::EMPTY;
             }
             if !visible(p, 0.) {
                 continue;
             }
             let Some(ground) = footing(p) else { continue };
-            let pose = Walker::pose(id, p, BODY, facing, pose(ground));
-            output.push(pose, Load::hauling(trail.vehicle));
+            let pose = stand.pose(lane.leg_for(a), ground, a.next);
+            output.push(Walker::pose(id, p, BODY, stand.facing, pose), held);
         }
     }
 }

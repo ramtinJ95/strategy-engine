@@ -2,7 +2,7 @@
 //! are going, what they wait for, and a view that stays on them. It all
 //! comes from the delivery's own state; goods and places are its data.
 use super::{MUTED, Survey, Ui, controls::Control, egui};
-use crate::traffic::{Resident, State, TrafficStatus, recall::Recall};
+use crate::traffic::{Resident, State, TrafficStatus, recall::Phase};
 use glam::Vec2;
 use serde::Serialize;
 
@@ -102,9 +102,12 @@ impl Survey {
             _ if let Some(recall) = r.agent.recall.as_deref()
                 && r.agent.position.is_some() =>
             {
-                match recall {
-                    Recall::On { .. } => "Walks on to where there is room to turn back".into(),
-                    Recall::Aside { .. } => "Turns back · Lets the others by".into(),
+                match recall.phase {
+                    Phase::On { .. } => "Walks on to where there is room to turn back".into(),
+                    Phase::Aside { .. } if t.followed(id) => {
+                        "Turns back · Lets the others by".into()
+                    }
+                    Phase::Aside { .. } => "Turns back".into(),
                     _ if state == State::Waiting => "Waits for the way back to clear".into(),
                     _ => format!("Takes the load back to {}", site(r.to)),
                 }

@@ -250,7 +250,7 @@ pub struct Supply {
     #[serde(skip)]
     pending_output: u32,
     #[serde(skip)]
-    choices: Vec<Vec<usize>>,
+    pub(super) choices: Vec<Vec<usize>>,
     #[serde(skip)]
     pub(super) wake: bool,
     #[serde(skip)]
@@ -267,7 +267,7 @@ crate::fingerprint::record!(Delivery: request, credited);
 
 impl Lane {
     /// How many of its people take a load.
-    fn hands(&self, people: &[super::Agent]) -> u16 {
+    pub(super) fn hands(&self, people: &[super::Agent]) -> u16 {
         self.flow.count - people.iter().filter(|a| a.off).count() as u16
     }
 
