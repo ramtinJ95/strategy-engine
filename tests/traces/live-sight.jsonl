@@ -60,7 +60,9 @@
 {"op":"sight","viewer":{"person":"plot12.2"},"at":[125,0]}
 {"op":"control","control":"save","slot":"slot1"}
 {"op":"settle"}
-{"op":"control","control":"sight","viewer":null}
+{"op":"click","label":"Overlays"}
+{"op":"settle"}
+{"op":"click","label":"None"}
 {"op":"settle"}
 {"op":"control","control":"load","slot":"slot1"}
 {"op":"settle"}

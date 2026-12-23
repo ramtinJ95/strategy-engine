@@ -593,7 +593,13 @@ impl Survey {
                         for (id, name) in std::iter::once((None, "None")).chain(
                             crate::viewer::heatmap::choices().map(|(id, name)| (Some(id), name)),
                         ) {
-                            if ui.selectable_label(self.heatmap() == id, name).clicked() {
+                            // None is nothing at all, what someone sees included.
+                            let clear = id.is_none();
+                            let on = self.heatmap() == id && !(clear && self.sighted().is_some());
+                            if ui.selectable_label(on, name).clicked() {
+                                if clear {
+                                    self.control(controls::Control::Sight { viewer: None });
+                                }
                                 self.control(controls::Control::Heatmap {
                                     field: id.map(str::to_owned),
                                 });

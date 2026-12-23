@@ -1616,6 +1616,8 @@ fn live_sight_follows_a_walk_a_breach_the_night_and_a_load() {
     for line in include_str!("../../../tests/traces/live-sight.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
+        // The drawer's None took the view off before the load.
+        assert!(!line.contains(r#""load""#) || f.view.sight.is_none());
         if let Some(sees) = &f.view.sees {
             points.push(sees["point"]["look"].as_str().unwrap().to_owned());
         } else if f.view.png_base64.is_some() {

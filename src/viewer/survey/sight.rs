@@ -88,7 +88,7 @@ impl Survey {
         })
     }
 
-    fn sighted(&self) -> Option<&Viewer> {
+    pub(super) fn sighted(&self) -> Option<&Viewer> {
         self.sight.0.as_ref().map(|w| &w.viewer)
     }
 
