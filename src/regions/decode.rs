@@ -246,10 +246,12 @@ enum Operation {
         minute: u16,
     },
     SetDayLength {
+        #[serde(default, deserialize_with = "crate::environment::read_day")]
         minutes: Option<u16>,
     },
     Hold {
         quantity: crate::Quantity,
+        #[serde(default, deserialize_with = "crate::environment::read_share")]
         value: Option<u16>,
     },
     Supply {

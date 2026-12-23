@@ -677,11 +677,20 @@ fn daylight_low_sun_contacts() {
             .iter()
             .any(|(shape, _)| ray.contact(*shape).is_some())
     };
-    // Both ends of the clamped hour have the same direction. Sample
-    // at maximum key on each plateau; azimuth labels rounded to degrees.
-    let clamped = [(420, -30), (1020, -82)]
-        .map(|(m, az)| (15, az, crate::Environment::new(m).unwrap().light()));
-    for (el, az, light) in low_suns().chain(clamped) {
+    // Two more headings at 15 degrees, about those of mid-morning and
+    // mid-afternoon; labels rounded to degrees.
+    let sides = [
+        (-30, Vec3::new(-1.880472, 1., 3.223666)),
+        (-82, Vec3::new(-3.693186, 1., 0.537191)),
+    ]
+    .map(|(az, direction)| {
+        let light = Light {
+            direction,
+            ..Light::NOON
+        };
+        (15, az, light)
+    });
+    for (el, az, light) in low_suns().chain(sides) {
         let sun = light.direction;
         let mut blocked: [Vec<Vec3>; 3] = Default::default();
         let mut lit_foot = Vec::new();

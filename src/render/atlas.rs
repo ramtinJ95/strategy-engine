@@ -115,7 +115,9 @@ fn parse(source: &str) -> Result<Vec<Finish>, String> {
 pub(super) fn check_code(code: u8) {
     let index = usize::from(code);
     assert!(
-        index < finish::BUILTINS.len() || FINISHES.as_ref().is_ok_and(|f| index < f.len()),
+        code == finish::GLOW
+            || index < finish::BUILTINS.len()
+            || FINISHES.as_ref().is_ok_and(|f| index < f.len()),
         "invalid mesh finish byte {code}"
     );
 }

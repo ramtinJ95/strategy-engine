@@ -4,6 +4,7 @@
 {"op":"click","label":"Details"}
 {"op":"key","key":"L"}
 {"op":"key","key":"F6"}
+{"op":"control","control":"set_day_length","minutes":null}
 {"op":"set","label":"Time","value":1020}
 {"op":"settle"}
 {"op":"capture"}
@@ -26,6 +27,7 @@
 {"op":"control","control":"set_time","minute":720}
 {"op":"capture"}
 {"op":"control","control":"set_day_length","minutes":4}
+{"op":"key","key":"F6"}
 {"op":"set","label":"Mist","value":150}
 {"op":"control","control":"set_time","minute":1000}
 {"op":"advance","frames":40}

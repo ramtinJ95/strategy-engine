@@ -1701,8 +1701,6 @@ fn daylight_changes_the_paused_image_once() {
         })
         .unwrap();
     assert_eq!(driver.viewer.stats.draw_calls, 0);
-    // Under the steady moon 1321 has the same light as 1320, but another
-    // saved minute.
     for minute in [600, 840, 420, 1020, 1320, 1321, 720] {
         let node = driver.control("Time", |w| w.numeric()).unwrap().node;
         // Inspect the very pass that takes the value, so a redundant draw
@@ -1773,6 +1771,26 @@ fn daylight_changes_the_paused_image_once() {
     reopened.advance(36).unwrap();
     let reset = reopened.frame(click("Reset layout")).unwrap();
     assert_eq!(reset.world.unwrap().environment.minute(), 1320);
+    // An exact time is typed in, and only counts once it is complete.
+    let field = reopened.control("Time value", Widget::numeric).unwrap();
+    let at = field.rect.center();
+    for events in [
+        vec![Event::PointerMoved(at)],
+        vec![super::tests::button(at, true)],
+        vec![super::tests::button(at, false)],
+    ] {
+        reopened.paint(events).unwrap();
+    }
+    reopened.paint(vec![Event::Text("17:30".into())]).unwrap();
+    let typing = reopened.frame(Action::Observe {}).unwrap();
+    assert_eq!(typing.world.unwrap().environment.minute(), 1320);
+    let typed = reopened
+        .frame(Action::Key {
+            key: "Enter".into(),
+            hold: 0,
+        })
+        .unwrap();
+    assert_eq!(typed.world.unwrap().environment.minute(), 1050);
 }
 
 #[test]

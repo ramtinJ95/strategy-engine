@@ -18,7 +18,7 @@ bin=target/debug/strategy-engine
 ```
 
 This launches **Live valley** with region streaming and the bread delivery
-already running. The top strip shows storage, light presets, Pause (Space),
+already running. The top strip shows storage, the time of day, Pause (Space),
 Step (N), Map and Home. Choose a tool in the bottom dock, or open
 **Overlays**, **View** (F8) or **Scenario**. These panels leave the camera
 and scene viewport in place. **F4** reveals the region grid, timings,
@@ -1113,10 +1113,15 @@ restart a walk. Compare the same camera at dusk and night.
 
 The default valley's clock runs with the delivery, a day in 24 minutes, and
 stops with it on pause. `set_day_length` takes 4 to 240 minutes that divide 1440
-evenly, or null to stop the clock. Other scenes start with it stopped; a saved
-plan keeps the rate as civil seconds per simulated second in
-`environment.progression.rate`. See
+evenly, or null to stop the clock, which keeps its length for the next start.
+Other scenes start with it stopped; a saved plan keeps the rate as civil seconds
+per simulated second in `environment.progression.rate`. See
 [a progressing clock](../tests/progression.jsonl).
+
+One continuous schedule lights the day. From 14:00 the sun sinks and warms, open
+ground only gets darker until midnight, and the moon takes over from the low sun
+at 18:30. Dawn is the same backwards, and the source goes once round the land in
+a day. The F6 panel has buttons for six hours, and its values take typing.
 
 The light and air follow the clock. `hold` fixes one part at a percentage while
 the rest move on, and a null value lets it go. 100 is noon's own light, or the
