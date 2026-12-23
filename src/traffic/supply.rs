@@ -969,19 +969,44 @@ impl Supply {
         Ok(())
     }
 
+    /// Whether a request or a process takes from a bin or brings to it.
+    fn works(&self, bin: usize) -> bool {
+        (self.requests.iter()).any(|r| r.source == bin || r.target == bin)
+            || (self.production.iter()).any(|p| p.output == bin || p.inputs.contains(&bin))
+    }
+
+    fn used_up(&self, bin: usize) -> bool {
+        (self.needs.iter()).any(|n| n.bin == bin && n.schedule.is_some())
+    }
+
+    /// Whether the delivery has goods or work at a site.
+    pub(super) fn works_with(&self, site: &str) -> bool {
+        (self.stock.iter().enumerate())
+            .any(|(i, bin)| bin.site == site && (bin.units != 0 || self.works(i)))
+    }
+
+    /// Whether the delivery still has to do with a site. A need that ended
+    /// lets go of it.
+    pub(super) fn holds(&self, site: &str) -> bool {
+        self.works_with(site) || (self.needs.iter()).any(|n| n.site == site && n.schedule.is_some())
+    }
+
     fn add_stock(&mut self, item: &Stock) -> Result<usize, String> {
-        let (index, bin) = self
-            .stock
-            .iter_mut()
-            .enumerate()
-            .find(|(_, s)| s.site == item.site && s.good == item.good)
-            .ok_or_else(|| format!("no request or process uses {} at {}", item.good, item.site))?;
+        let index = (self.stock.iter())
+            .position(|s| s.site == item.site && s.good == item.good)
+            .filter(|&bin| self.works(bin) || self.used_up(bin))
+            .ok_or_else(|| {
+                format!(
+                    "no request, process or need uses {} at {}",
+                    item.good, item.site
+                )
+            })?;
         self.total = self
             .total
             .checked_add(item.units)
             .filter(|&n| n.checked_add(self.pending_output).is_some())
             .ok_or("too many stocked units")?;
-        bin.units += item.units;
+        self.stock[index].units += item.units;
         Ok(index)
     }
 

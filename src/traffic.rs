@@ -1169,10 +1169,16 @@ impl Traffic {
         self.lanes
             .iter()
             .any(|lane| lane.flow.from == id || lane.flow.to == id)
-            || self
-                .supply
-                .as_ref()
-                .is_some_and(|board| board.stock.iter().any(|bin| bin.site == id))
+            || self.supply.as_ref().is_some_and(|b| b.holds(id))
+    }
+
+    /// The good that a site still uses up, if nothing else of the delivery
+    /// needs the site: end that, and the site is free.
+    pub(crate) fn held_by_need(&self, id: &str) -> Option<&str> {
+        let board = self.supply.as_ref()?;
+        let need = (board.needs.iter()).find(|n| n.site == id && n.schedule.is_some())?;
+        let lanes = (self.lanes.iter()).any(|l| l.flow.from == id || l.flow.to == id);
+        (!lanes && !board.works_with(id)).then_some(need.good.as_str())
     }
 
     pub(crate) fn site_in_use(&self, id: &str) -> bool {

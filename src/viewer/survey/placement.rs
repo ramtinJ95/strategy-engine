@@ -13,6 +13,7 @@ use crate::{
     },
     traffic::walk::Place,
 };
+use std::borrow::Cow;
 
 fn refit(
     id: &str,
@@ -179,26 +180,22 @@ impl Survey {
     }
 
     /// Why the building cannot leave the delivery it is planned into.
-    fn assigned(&self, id: &str) -> Option<&'static str> {
+    fn assigned(&self, id: &str) -> Option<Cow<'static, str>> {
         if !self.can_move(id) {
-            Some("Busy with a delivery or production")
-        } else if self
-            .live
-            .cache
-            .delivery()
-            .is_some_and(|t| t.references_site(id))
-        {
-            Some("Still assigned to a delivery")
-        } else {
-            None
+            return Some("Busy with a delivery or production".into());
         }
+        let t = self.live.cache.delivery()?;
+        if let Some(good) = t.held_by_need(id) {
+            return Some(format!("Still uses up {good} · Stop that first").into());
+        }
+        (t.references_site(id)).then_some("Still assigned to a delivery".into())
     }
 
-    fn vacate_block(&self, id: &str) -> Option<&'static str> {
+    fn vacate_block(&self, id: &str) -> Option<Cow<'static, str>> {
         if let Some(reason) = self.assigned(id) {
             Some(reason)
         } else if self.entrances.len() <= 1 {
-            Some("Keep one building")
+            Some("Keep one building".into())
         } else {
             None
         }
@@ -443,6 +440,7 @@ impl Survey {
             } else if staged.is_none() && !self.refitting {
                 let reason = self.vacate_block(id);
                 let assigned = self.assigned(id);
+                let assigned = assigned.as_deref();
                 ui.horizontal_wrapped(|ui| {
                     moving = ui
                         .add_enabled(
@@ -470,7 +468,7 @@ impl Survey {
                             VACATE.name(),
                             BACK.name()
                         ))
-                        .on_disabled_hover_text(reason.unwrap_or_default())
+                        .on_disabled_hover_text(reason.as_deref().unwrap_or_default())
                         .clicked()
                     {
                         action = Some(Action::VacateSite { id: id.into() });
@@ -503,7 +501,7 @@ impl Survey {
                         if enabled {
                             format!("Cannot vacate · {reason}")
                         } else {
-                            reason.to_owned()
+                            reason.into_owned()
                         },
                     );
                 }
@@ -553,7 +551,7 @@ impl Survey {
                 ui.horizontal(|ui| {
                     action = refit_controls(ui, id, staged).or(action.take());
                     let block = self.assigned(id);
-                    action = role_menu(ui, id, role, staged, block).or(action.take());
+                    action = role_menu(ui, id, role, staged, block.as_deref()).or(action.take());
                     cancel = ui
                         .button(CANCEL.label("Cancel"))
                         .on_hover_text(CANCEL.label("Discard changes"))

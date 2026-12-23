@@ -21,7 +21,7 @@ pub struct Schedule {
 }
 
 /// A good that a site uses up. It takes the first units one period after it
-/// is set.
+/// is set, and a change of schedule does not start that wait again.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -47,8 +47,11 @@ pub struct Use {
     pub used: u64,
     /// Whether it went short the last time.
     pub lacked: bool,
+    /// The tick it is counted from: when it last took any, or was set.
     #[serde(skip)]
-    bin: usize,
+    since: u64,
+    #[serde(skip)]
+    pub(super) bin: usize,
 }
 
 /// What a missing good was waiting for.
@@ -83,7 +86,7 @@ pub(crate) struct Miss {
 }
 
 crate::fingerprint::record!(Schedule: units, ticks);
-crate::fingerprint::record!(Use: site, good, schedule, due, met, missed, used, lacked, bin);
+crate::fingerprint::record!(Use: site, good, schedule, due, met, missed, used, lacked, since, bin);
 crate::fingerprint::record!(Miss: tick, bin, units, order, stopped, at, cause);
 
 impl crate::fingerprint::Canonical for Cause {
@@ -161,12 +164,17 @@ impl Supply {
             return Ok(());
         };
         schedule.check()?;
-        let due = tick
+        // A change counts on from the last time it took any, so that no
+        // number of changes puts the next one off.
+        let on = place.filter(|&i| self.needs[i].schedule.is_some());
+        let since = on.map_or(tick, |i| self.needs[i].since);
+        let due = since
             .checked_add(u64::from(schedule.ticks))
-            .ok_or("the need would never be due")?;
+            .ok_or("the need would never be due")?
+            .max(tick + 1);
         if let Some(place) = place {
             let need = &mut self.needs[place];
-            (need.schedule, need.due) = (Some(schedule), due);
+            (need.schedule, need.since, need.due) = (Some(schedule), since, due);
         } else {
             if self.needs.len() == MAX_FLOWS {
                 return Err(format!(
@@ -184,6 +192,7 @@ impl Supply {
                 missed: 0,
                 used: 0,
                 lacked: false,
+                since,
                 bin: bin(&mut self.stock, site, good),
             });
         }
@@ -207,7 +216,8 @@ impl Supply {
         for &(id, n) in taken {
             let need = &mut self.needs[id];
             let schedule = need.schedule.expect("a due need");
-            need.due = need.due.saturating_add(u64::from(schedule.ticks));
+            need.since = tick;
+            need.due = tick.saturating_add(u64::from(schedule.ticks));
             need.used += u64::from(n);
             need.lacked = n != schedule.units;
             if !need.lacked {
