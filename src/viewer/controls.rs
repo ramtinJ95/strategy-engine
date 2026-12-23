@@ -585,12 +585,9 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
         let right = egui::Layout::right_to_left(egui::Align::Center);
         for dial in state.dials() {
             let mut value = dial.value;
-            let mut dragged = dial.value;
-            // What was typed goes to the command as it is, which refuses in
-            // its own words what it can't take. The field would clamp it.
-            let typed = std::cell::Cell::new(None);
+            let mut dragged = None;
+            let mut typed = None;
             let mut moved = false;
-            let mut entered = false;
             let mut name = None;
             let mut slide = |ui: &mut Ui, name: Option<egui::Id>, width: f32| {
                 ui.spacing_mut().slider_width = width;
@@ -611,21 +608,45 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                 }
                 cell(ui, reading, right, &mut |ui| {
                     let [least, most] = dial.range;
-                    let field = egui::DragValue::new(&mut dragged)
+                    // The field drops its draft when the value behind it
+                    // changes, as every value does while the clock runs. So
+                    // it keeps the one it was opened on until it is left.
+                    let opened = ui.next_auto_id().with("opened");
+                    let pass = ui.ctx().cumulative_pass_nr();
+                    let mut value = ui
+                        .data(|d| d.get_temp::<(u16, u64)>(opened))
+                        .filter(|(_, last)| last + 1 == pass)
+                        .map_or(dial.value, |(value, _)| value);
+                    let shown = crate::environment::Dial { value, ..dial };
+                    // What was typed goes to the command as it is, which
+                    // refuses in its own words what it can't take. The field
+                    // would clamp it.
+                    let draft = std::cell::Cell::new(None);
+                    let field = egui::DragValue::new(&mut value)
                         .range(least..=most)
                         // A saved value out of range stays as it is.
                         .clamp_existing_to_range(false)
                         // Half a typed time is no time to jump to.
                         .update_while_editing(false)
-                        .custom_formatter(|_, _| dial.text())
+                        .custom_formatter(|_, _| shown.text())
                         .custom_parser(|text| {
-                            typed.set(Some(dial.read(text)));
+                            draft.set(Some(shown.read(text)));
                             None
                         });
                     let field = ui
                         .add(field)
                         .on_hover_text("Click to type a value, or drag");
-                    entered = field.changed();
+                    if field.changed() {
+                        value = dial.snap(value);
+                        dragged = Some(value);
+                    }
+                    // Leaving a draft as it was changes nothing, unless Enter
+                    // asks for the value it shows.
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    typed = draft.take().filter(|v| enter || *v != Ok(shown.value));
+                    if field.has_focus() && typed.is_none() {
+                        ui.data_mut(|d| d.insert_temp(opened, (value, pass)));
+                    }
                     let label = format!("{} value", dial.name);
                     field.widget_info(|| {
                         let mut info = egui::WidgetInfo::drag_value(ui.is_enabled(), 0.);
@@ -676,9 +697,9 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
                     }
                 });
             }
-            let picked = [moved.then_some(value), entered.then_some(dragged)];
-            let picked = picked.into_iter().flatten().map(|v| dial.snap(v));
-            let typed = typed.take().transpose().unwrap_or_else(|words| {
+            let picked = [moved.then(|| dial.snap(value)), dragged];
+            let picked = picked.into_iter().flatten();
+            let typed = typed.transpose().unwrap_or_else(|words| {
                 unread = Some(words);
                 None
             });

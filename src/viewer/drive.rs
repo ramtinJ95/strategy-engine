@@ -1785,23 +1785,9 @@ fn daylight_changes_the_paused_image_once() {
         ("Time", "1200:00", None),
         ("Time", "17:30", Some(1050)),
     ] {
-        let field = format!("{name} value");
-        let at = reopened.control(&field, Widget::numeric).unwrap();
-        let at = at.rect.center();
-        for events in [
-            vec![Event::PointerMoved(at)],
-            vec![super::tests::button(at, true)],
-            vec![super::tests::button(at, false)],
-            vec![Event::Text(text.into())],
-        ] {
-            reopened.paint(events).unwrap();
-        }
+        type_value(&mut reopened, name, text);
         assert_eq!(reopened.viewer.mode.shown().environment(), last, "{text}");
-        let enter = Action::Key {
-            key: "Enter".into(),
-            hold: 0,
-        };
-        let f = reopened.frame(enter).unwrap();
+        let f = reopened.frame(tap("Enter")).unwrap();
         assert_eq!(f.view.editor_error.is_some(), minute.is_none(), "{text}");
         if let Some(minute) = minute {
             last.set_minute(minute).unwrap();
@@ -1810,6 +1796,66 @@ fn daylight_changes_the_paused_image_once() {
     }
     // Nothing moves this map's clock, so its switch can't be pressed.
     assert!(reopened.control("Stop Day length", |_| true).is_err());
+
+    // With the clock running, every value moves under a slow typist. The
+    // draft stays until Enter takes it or Escape drops it.
+    let mut running = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), 60).unwrap();
+    for key in ["F6", "P"] {
+        running.execute(tap(key)).unwrap();
+    }
+    let now = |d: &Driver| d.viewer.mode.shown().environment();
+    let sun = |d: &Driver| {
+        let report = serde_json::to_value(now(d).report()).unwrap();
+        report["quantities"]["sun"].clone()
+    };
+    for (name, start, end) in [("Time", "17:", "30"), ("Sun and moon", "4", "2")] {
+        type_value(&mut running, name, start);
+        let before = (now(&running).minute(), sun(&running));
+        running.advance(120).unwrap();
+        let after = (now(&running).minute(), sun(&running));
+        assert!(before.0 != after.0 && before.1 != after.1, "{after:?}");
+        running.paint(vec![Event::Text(end.into())]).unwrap();
+        running.execute(tap("Enter")).unwrap();
+        if name == "Time" {
+            assert!((1050..1055).contains(&now(&running).minute()));
+        }
+    }
+    let held = serde_json::json!({"value": 42, "held": true});
+    assert_eq!(sun(&running), held);
+    let minute = now(&running).minute();
+    type_value(&mut running, "Time", "3");
+    running.execute(tap("Escape")).unwrap();
+    // Leaving a field as it was doesn't take the clock back either.
+    type_value(&mut running, "Time", "");
+    running.advance(60).unwrap();
+    let away = running.control("Sky light value", Widget::numeric).unwrap();
+    click_at(&mut running, away.rect.center());
+    running.advance(2).unwrap();
+    assert!((minute + 15..minute + 60).contains(&now(&running).minute()));
+}
+
+#[cfg(test)]
+fn tap(key: &str) -> Action {
+    Action::Key {
+        key: key.into(),
+        hold: 0,
+    }
+}
+
+#[cfg(test)]
+fn click_at(d: &mut Driver, at: Pos2) {
+    use super::tests::button;
+    for event in [Event::PointerMoved(at), button(at, true), button(at, false)] {
+        d.paint(vec![event]).unwrap();
+    }
+}
+
+#[cfg(test)]
+/// Click a panel row's field and type, without entering it.
+fn type_value(d: &mut Driver, row: &str, text: &str) {
+    let field = d.control(&format!("{row} value"), Widget::numeric).unwrap();
+    click_at(d, field.rect.center());
+    d.paint(vec![Event::Text(text.into())]).unwrap();
 }
 
 #[test]
