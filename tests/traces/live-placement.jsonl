@@ -43,7 +43,7 @@
 {"op":"capture"}
 {"op":"world_pointer","id":"site1","at":[0,1.3],"action":"release"}
 {"op":"settle"}
-{"op":"key","key":"Z","command":true}
+{"op":"key","key":"Ctrl+Z"}
 {"op":"settle"}
 {"op":"click","label":"Vacate  Delete"}
 {"op":"settle"}

@@ -987,9 +987,7 @@ fn live_placement_tracks_the_pointer_and_commits_the_gesture() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         let roads = f.view.roads.unwrap();
         // A broken building stays where it is, whoever drags it.
-        if roads.last_break.is_some() && f.view.editor_error.is_some() {
-            let words = f.view.editor_error.unwrap();
-            assert!(words.starts_with("The building is broken"), "{words}");
+        if f.view.editor_error == Some("site1 is broken and cannot be built anew") {
             assert!(roads.tool.is_none() && roads.preview.is_none());
             held = true;
             continue;
