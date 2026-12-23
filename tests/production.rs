@@ -52,11 +52,11 @@ fn grain_is_consumed_only_on_site_and_bread_waits_for_both_inputs() {
         match tick {
             563 => {
                 assert_eq!(stock(&s, "mill", "grain"), 2);
-                assert_eq!(mill.due, None);
+                assert_eq!(mill.due(), None);
             }
             564..=863 => {
                 assert_eq!(stock(&s, "mill", "grain"), 0);
-                assert_eq!(mill.due, Some(864));
+                assert_eq!(mill.due(), Some(864));
                 assert_eq!(l.produced, 0);
             }
             864 => {
@@ -68,12 +68,12 @@ fn grain_is_consumed_only_on_site_and_bread_waits_for_both_inputs() {
                 assert_eq!(stock(&s, "store", "bread"), 2);
                 assert_eq!(stock(&s, "bakery", "flour"), 1);
                 assert_eq!(stock(&s, "bakery", "fuel"), 0);
-                assert_eq!(oven.due, None);
+                assert_eq!(oven.due(), None);
                 refill(&mut s);
             }
             8912..=9391 => {
                 assert_eq!(stock(&s, "bakery", "flour"), 0);
-                assert_eq!(oven.due, Some(9392));
+                assert_eq!(oven.due(), Some(9392));
                 assert_eq!(l.processing, 1);
                 assert_eq!(l.idle, 6);
                 assert_eq!(l.produced, 4);
@@ -136,8 +136,8 @@ fn completions_publish_before_ordered_claims_and_cannot_double_spend() {
     send(&mut s, recipe);
     step(&mut s, 2);
     let jobs = &s.traffic().unwrap().supply.as_ref().unwrap().production;
-    assert_eq!(jobs[0].due, Some(5));
-    assert_eq!(jobs[2].due, None);
+    assert_eq!(jobs[0].due(), Some(5));
+    assert_eq!(jobs[2].due(), None);
     step(&mut s, 10);
     assert_eq!(stock(&s, "mill", "brick"), 2);
     assert_eq!(stock(&s, "mill", "iron"), 0);

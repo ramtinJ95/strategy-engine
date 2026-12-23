@@ -31,6 +31,8 @@ pub(in crate::viewer) struct Picked<'a> {
 pub(in crate::viewer) struct Household {
     pub lives: Vec<Listed>,
     pub works: Vec<Listed>,
+    /// Whom the work here waits for.
+    pub waits_for: Vec<PersonId>,
 }
 
 impl Survey {
@@ -51,8 +53,21 @@ impl Survey {
     }
 
     pub(super) fn carrier_called(&self, id: &PersonId) -> String {
+        let seat = (self.live.cache.delivery()).and_then(|t| Some((t, t.seat(id)?)));
+        let Some((t, seat)) = seat else {
+            return self.person_name(id);
+        };
+        let job = t.works_on(seat);
+        let what = job.map_or("Carrier".into(), |job| {
+            super::barriers::title(&job.process.output.good) + " maker"
+        });
         let name = self.live.cache.name(id);
-        name.map_or("Carrier".into(), |name| format!("Carrier {name}"))
+        name.map_or(what.clone(), |name| format!("{what} {name}"))
+    }
+
+    /// Their name alone, where the line says what they do.
+    pub(super) fn person_name(&self, id: &PersonId) -> String {
+        self.live.cache.name(id).unwrap_or("someone").into()
     }
 
     /// What the player calls each building and person here, by id.
@@ -62,11 +77,13 @@ impl Survey {
         Names(Some(sites.chain(people).collect()))
     }
 
-    /// An engine text about people, with their names for their ids.
+    /// An engine text about people, with what their cards call them for
+    /// their ids.
     pub(super) fn with_names(&self, text: &str) -> String {
         let named = text.split(' ').map(|word| {
             let id = word.parse().ok();
-            id.and_then(|id| self.live.cache.name(&id)).unwrap_or(word)
+            let id = id.filter(|id| self.live.cache.name(id).is_some());
+            id.map_or(word.into(), |id| self.carrier_called(&id))
         });
         named.collect::<Vec<_>>().join(" ")
     }
@@ -80,7 +97,18 @@ impl Survey {
                 .cloned()
                 .collect()
         };
+        let delivery = self.live.cache.delivery();
+        let jobs = (delivery.iter()).flat_map(|t| {
+            t.supply
+                .iter()
+                .flat_map(|b| &b.production)
+                .map(move |job| (t, job))
+        });
         Some(Household {
+            waits_for: (jobs.filter(|(_, job)| job.process.site == id))
+                .flat_map(|(t, job)| t.waits_for(job).into_iter().map(|i| &t.agents[i]))
+                .filter_map(|a| a.person.clone())
+                .collect(),
             lives: of(|p| &p.home),
             works: of(|p| &p.work),
         })
@@ -88,7 +116,11 @@ impl Survey {
 
     /// The people of the selected building. Whoever carries can be picked.
     pub(super) fn household_lines(&self, ui: &mut Ui) -> Option<Control> {
-        let Household { lives, works } = self.household()?;
+        let Household {
+            lives,
+            works,
+            waits_for,
+        } = self.household()?;
         let delivery = self.live.cache.delivery();
         let mut control = None;
         for (title, people) in [("Lives here", lives), ("Works here", works)] {
@@ -100,6 +132,8 @@ impl Survey {
                 let site = |id: &Option<String>| id.as_deref().map(|id| self.site_name(id));
                 let tie = if title == "Lives here" {
                     site(&person.work).map_or("No work".into(), |s| format!("Works at {s}"))
+                } else if let Some(good) = &person.makes {
+                    format!("Makes {good}")
                 } else {
                     site(&person.home).map_or("No house".into(), |s| format!("Lives in {s}"))
                 };
@@ -115,8 +149,12 @@ impl Survey {
                     }
                     At::Ground(_) => "Out on open ground".into(),
                 };
-                let line = format!("{} · {tie} · {at}", person.name);
-                if delivery.is_some_and(|t| t.seat(&person.id).is_some()) {
+                let mut line = format!("{} · {tie} · {at}", person.name);
+                let seat = delivery.and_then(|t| Some(&t.agents[t.seat(&person.id)?]));
+                if let Some(agent) = seat {
+                    if agent.off {
+                        line += " · Off the job";
+                    }
                     if ui.link(line).on_hover_text("Click for details").clicked() {
                         control = Some(Control::SelectCarrier { id: person.id });
                     }
@@ -124,6 +162,12 @@ impl Survey {
                     ui.label(line);
                 }
             }
+        }
+        for who in waits_for {
+            ui.colored_label(
+                super::GOLD,
+                format!("Work here waits for {}", self.person_name(&who)),
+            );
         }
         control
     }
@@ -180,7 +224,7 @@ impl Survey {
 
     pub(super) fn pick_carrier(&mut self, id: PersonId) -> Result<usize, String> {
         let t = self.live.cache.delivery().ok_or("no delivery is running")?;
-        let seat = (t.seat(&id)).ok_or_else(|| format!("{id} carries nothing in this delivery"))?;
+        let seat = (t.seat(&id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
         if self.carrier.as_ref() != Some(&id) {
             super::controls::Stage::set_selected(self, None);
             self.carrier = Some(id);
@@ -304,7 +348,7 @@ impl Survey {
                 _ if walk.barred => "Goes on once a way opens".into(),
                 (_, Some(_)) => format!("Walks to {to}"),
                 (true, _) => "Off the job".into(),
-                (false, _) => "Back to work".into(),
+                (false, _) => "To work".into(),
             };
             return Some(vec![
                 ("Now", now),
@@ -328,10 +372,17 @@ impl Survey {
             }
             State::Idle => {
                 let why = match t.status {
-                    _ if off => "Off the job",
-                    TrafficStatus::Complete => "Every order is delivered",
-                    TrafficStatus::Shortage => "Nothing left to carry",
-                    _ => "Waits for the next load",
+                    _ if off => "Off the job".into(),
+                    _ if let Some(job) = t.works_on(id)
+                        && let Some(board) = &t.supply =>
+                    {
+                        super::super::playback::station_state(job, board, t, |id| {
+                            self.person_name(id)
+                        })
+                    }
+                    TrafficStatus::Complete => "Every order is delivered".into(),
+                    TrafficStatus::Shortage => "Nothing left to carry".into(),
+                    _ => "Waits for the next load".into(),
                 };
                 format!("At {} · {why}", site(r.from))
             }
@@ -419,11 +470,11 @@ impl Survey {
                 });
             }
             let (label, hint) = if off {
-                ("Back to work", "They take loads again")
+                ("Back to work", "They go back to their work")
             } else {
                 (
                     "Take off the job",
-                    "They bring back what they carry and take no more loads",
+                    "They bring back what they carry, and their work waits",
                 )
             };
             if ui.button(label).on_hover_text(hint).clicked() {

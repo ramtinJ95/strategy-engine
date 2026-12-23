@@ -62,13 +62,7 @@ pub(in crate::viewer) struct Told<'a> {
 impl Survey {
     fn sight_name(&self, viewer: &Viewer) -> String {
         match viewer {
-            Viewer::Person(id) => {
-                let trial = self.live.cache.delivery();
-                match trial.and_then(|t| t.seat(id)) {
-                    Some(_) => self.carrier_called(id),
-                    None => (self.live.cache.name(id)).map_or("Someone".into(), Into::into),
-                }
-            }
+            Viewer::Person(id) => self.carrier_called(id),
             Viewer::Tower(id) => self.site_name(id),
         }
     }

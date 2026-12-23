@@ -43,4 +43,5 @@
 {"op":"control","control":"duty","carrier":"plot12.2","on":false}
 {"op":"settle"}
 {"op":"advance","frames":1}
+{"op":"inspect"}
 {"op":"capture"}

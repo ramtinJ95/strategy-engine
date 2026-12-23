@@ -236,6 +236,7 @@ fn fingerprint_tracks_each_supply_field() {
             output ["initializer", "production"] => v.units += 1,
             batches ["initializer", "production"] => *v += 1,
             ticks ["initializer", "production"] => *v += 1,
+            workers ["initializer", "production"] => *v = 1,
         }),
     );
     const AMOUNTS: &[Case<Amount>] = fields!(Amount(v) {

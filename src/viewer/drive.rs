@@ -91,7 +91,7 @@ impl Milestone {
         let t = cache.delivery().ok_or("wait_for requires a delivery")?;
         let seat = |id: &PersonId| {
             t.seat(id)
-                .ok_or_else(|| format!("{id} carries nothing in this delivery"))
+                .ok_or_else(|| format!("{id} has no work in this delivery"))
         };
         let agent =
             |id: &PersonId| -> Result<_, String> { Ok(t.agents[seat(id)?].at().map(|p| p.xz())) };
@@ -114,7 +114,7 @@ impl Milestone {
             Self::Working { id } => t.supply.as_ref().is_some_and(|s| {
                 s.production
                     .iter()
-                    .any(|job| job.process.site == *id && job.due.is_some())
+                    .any(|job| job.process.site == *id && job.due().is_some())
             }),
             Self::Walking { agent: i } => {
                 t.agents[seat(i)?].state == crate::traffic::State::Walking
