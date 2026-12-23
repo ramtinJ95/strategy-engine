@@ -90,6 +90,11 @@ pub(super) fn on_side(names: Sides, front: Vec3, n: Vec3) -> &'static str {
     }]
 }
 
+/// The wall of a building that faces `out`, a direction in its own frame.
+pub(crate) fn wall_facing(site: &Site, out: DVec2) -> &'static str {
+    on_side(WALLS, site.upright().jamb().0, ground(out, 0.))
+}
+
 pub(super) struct RoofFrame {
     pub eaves: Vec3,
     pub axis: Vec3,

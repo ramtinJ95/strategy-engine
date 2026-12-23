@@ -21,6 +21,7 @@ use crate::{
     spatial::{Frame, Rect},
 };
 pub(crate) use foundation::Foundation;
+pub(crate) use house::wall_facing;
 pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
 pub(crate) use house::{FLOOR, bays, building_parts, wing_clears, wing_room};
@@ -320,6 +321,8 @@ impl Model {
             }
         } else if let Some(barrier) = &site.barrier {
             return Self::barrier(site, barrier, &Seat::level(elevation));
+        } else if let Some(crate::Prop::Kit(prop)) = site.prop {
+            model.prop(site, prop.kit(), |p| land(site.center + p) - elevation);
         } else if let Some(prop) = site.prop {
             model.nature(site, prop, crown_rise, elevation);
         } else {
@@ -377,6 +380,32 @@ impl Model {
         model.translate(ground(site.center, seat.level));
         model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
         model
+    }
+
+    /// A prop of a yard on the ground at the middle of its plot, without
+    /// what is broken of it, which lies there.
+    fn prop(
+        &mut self,
+        site: &Site,
+        prop: &'static crate::kit::dressing::Prop,
+        land: impl Fn(DVec2) -> f32,
+    ) {
+        let kit = crate::kit::kit().expect("building kit validated at placement");
+        let half = Vec3::from(prop.size) * 0.5;
+        let frame = (
+            Vec3::Y * (prop.hangs + half.y),
+            [Vec3::X, Vec3::Y, Vec3::Z],
+            half,
+        );
+        let [r, g, b] = prop.placed;
+        let placed = [r, g, b, finish::PLASTER];
+        self.section(Part::Prop, |m| m.place(kit, prop.part, frame, [placed, [0; 4]]));
+        // Each shape of a recipe is one piece.
+        self.spans = (prop.runs()).map(|(name, range)| Span { name, range }).collect();
+        if !site.broken.is_empty() {
+            self.wreck(site, &rubble::Lot::prop(site, prop, land));
+        }
+        self.translate(ground(site.center, 0.));
     }
 
     // The piece as built, about the middle of its plot.

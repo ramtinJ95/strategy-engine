@@ -13,6 +13,7 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     f32::consts::{PI, TAU},
+    ops::Range,
     sync::LazyLock,
 };
 
@@ -94,6 +95,16 @@ struct Drum {
     /// to its frame, as a hipped roof.
     #[serde(default)]
     turn: f32,
+    /// Where its axis stands in the frame, along and across, and the share
+    /// of the frame's half-extents its radius takes there.
+    #[serde(default)]
+    centre: [f32; 2],
+    #[serde(default = "whole")]
+    spread: [f32; 2],
+}
+
+fn whole() -> [f32; 2] {
+    [1.; 2]
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,6 +121,9 @@ struct Element {
     #[serde(flatten)]
     shape: Shape,
     finish: Surface,
+    /// The part of a prop it belongs to, by the name assets/props.json gives
+    /// it; a prop of one part needs none.
+    of: Option<String>,
 }
 
 /// Solid boxes stay boxes for collision; curved work becomes triangles.
@@ -125,6 +139,8 @@ pub(crate) struct PartId(pub u16);
 pub(crate) struct Parts {
     names: Vec<String>,
     prims: Vec<Vec<Prim>>,
+    /// The runs of each recipe that draw one named part, in order.
+    runs: Vec<Vec<(Option<String>, Range<usize>)>>,
 }
 
 static PARTS: LazyLock<Result<Parts, String>> =
@@ -143,16 +159,23 @@ impl Parts {
         let mut parts = Self {
             names: Vec::new(),
             prims: Vec::new(),
+            runs: Vec::new(),
         };
         for (name, elements) in recipes {
             if elements.is_empty() {
                 return Err(format!("{name} needs at least one element"));
             }
             let mut prims = Vec::new();
+            let mut runs: Vec<(Option<String>, Range<usize>)> = Vec::new();
             for e in elements {
+                let start = prims.len();
                 e.shape
                     .emit(e.finish, &mut prims)
                     .map_err(|m| format!("{name}: {m}"))?;
+                match runs.last_mut().filter(|(of, _)| *of == e.of) {
+                    Some((_, run)) => run.end = prims.len(),
+                    None => runs.push((e.of, start..prims.len())),
+                }
             }
             // Anchors stay inside the frame so a sweep can bound a
             // placement from its half-extents and the largest offset.
@@ -175,6 +198,7 @@ impl Parts {
             }
             parts.names.push(name);
             parts.prims.push(prims);
+            parts.runs.push(runs);
         }
         if parts.find("block").is_none() {
             return Err("block, the unit box rotors and blocks instance, is missing".into());
@@ -194,6 +218,11 @@ impl Parts {
 
     pub(crate) fn prims(&self, id: PartId) -> &[Prim] {
         &self.prims[usize::from(id.0)]
+    }
+
+    /// The runs of its shapes that draw one named part each.
+    pub(crate) fn runs(&self, id: PartId) -> &[(Option<String>, Range<usize>)] {
+        &self.runs[usize::from(id.0)]
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -329,11 +358,12 @@ impl Drum {
         if !(0. ..1.).contains(&self.turn) {
             return Err("a drum turns by less than one segment".into());
         }
+        let ([cx, cz], [sx, sz]) = (self.centre, self.spread);
         let n = f32::from(self.segments);
         let at = |[y, r, o]: [f32; 3], k: u8| {
             let (sin, cos) = (TAU * (f32::from(k) + self.turn) / n).sin_cos();
             Corner {
-                anchor: Vec3::new(cos * r, y, sin * r),
+                anchor: Vec3::new(cx + cos * r * sx, y, cz + sin * r * sz),
                 offset: Vec3::new(cos * o, 0., sin * o),
             }
         };
@@ -349,7 +379,7 @@ impl Drum {
         if self.caps {
             for ring in [self.rings[0], self.rings[self.rings.len() - 1]] {
                 let centre = Corner {
-                    anchor: Vec3::Y * ring[0],
+                    anchor: Vec3::new(cx, ring[0], cz),
                     offset: Vec3::ZERO,
                 };
                 for k in 0..self.segments {

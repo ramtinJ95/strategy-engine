@@ -400,6 +400,8 @@ pub enum Part {
     Rock,
     /// What a broken part left on the ground.
     Rubble,
+    /// A stall, a barrel, a trade sign: whatever stands beside a building.
+    Prop,
     Relief,
     Terrace,
     Span,
@@ -421,6 +423,10 @@ pub enum Prop {
     Oak,
     Fir,
     Boulder,
+    /// One set out beside a building or a street by its kit. It is worked
+    /// out from the plan around it, and never part of one.
+    #[serde(skip)]
+    Kit(kit::dressing::KitProp),
 }
 
 /// No site is narrower than this on either side.

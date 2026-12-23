@@ -259,6 +259,27 @@ impl<'a> Lot<'a> {
         }
     }
 
+    /// A prop, whose fragments stay on the small plot it keeps from the ways
+    /// around it, but for a few that anyone steps over.
+    pub fn prop(
+        site: &Site,
+        prop: &'a crate::kit::dressing::Prop,
+        land: impl Fn(DVec2) -> f32 + 'a,
+    ) -> Self {
+        Self {
+            parts: &prop.parts,
+            rubble: &crate::kit::dressing::DRESSING.rubble,
+            half: site.size.as_vec2() * 0.5,
+            ground: Box::new(move |p| land(p.as_dvec2())),
+            axis: 0,
+            at: 0.,
+            open: None,
+            ringed: true,
+            local: true,
+            verge: 0.,
+        }
+    }
+
     /// How far a place is from the middle of the way kept open.
     fn aside(&self, p: Vec2) -> f32 {
         match self.open {
@@ -620,6 +641,7 @@ impl Site {
     fn held(&self) -> Option<&'static Parts> {
         match &self.barrier {
             Some(barrier) => Some(barrier.kit.kit().parts(barrier.piece)),
+            None if let Some(prop) = self.dressing() => Some(&prop.parts),
             None if self.door.is_some() => crate::kit::kit().ok().map(|kit| &kit.parts),
             None => None,
         }
@@ -650,6 +672,19 @@ impl Site {
             }
         }
         parts
+    }
+
+    /// The kit entry of a prop set out beside a building or a street.
+    pub(crate) fn dressing(&self) -> Option<&'static crate::kit::dressing::Prop> {
+        match self.prop {
+            Some(crate::Prop::Kit(prop)) => Some(prop.kit()),
+            _ => None,
+        }
+    }
+
+    /// Whether a part its kit names is up, for whatever rests on it.
+    pub(crate) fn holds(&self, part: &str) -> bool {
+        self.held().is_some_and(|held| held.stands(part, &self.broken))
     }
 
     /// The parts of this site that stand, by the names its kit gives them.

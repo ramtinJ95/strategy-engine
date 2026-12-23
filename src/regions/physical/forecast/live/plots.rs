@@ -21,6 +21,8 @@ pub(super) struct Planned {
     pub added: Vec<String>,
     pub removed: Vec<String>,
     pub broken: Option<super::Broken>,
+    /// A prop and everything broken of it after the edit.
+    pub prop: Option<(String, Vec<String>)>,
 }
 
 impl Planned {
@@ -39,6 +41,7 @@ impl Planned {
             added: Vec::new(),
             removed: Vec::new(),
             broken: None,
+            prop: None,
         }
     }
 }
@@ -141,12 +144,13 @@ fn check(
     doors: &mut Vec<DoorPath>,
 ) -> Result<(Navigation, RoadClosure), String> {
     let nav = stage.nav;
-    let next = nav.rebuild_with(
+    let mut next = nav.rebuild_with(
         nav.layout(),
         nav.paths.clone(),
         nav.closed.clone(),
         planned.passages.clone(),
     )?;
+    next.props.extend(planned.prop.clone());
     let standing: Vec<&crate::Site> = planned.standing().collect();
     let mut map = Map {
         sim,

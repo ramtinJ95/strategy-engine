@@ -220,6 +220,7 @@ impl Cache {
                     .map(|gate| &**gate)
                     .collect::<Vec<_>>(),
             ),
+            serde_json::to_vec(&nav.props),
         ] {
             layout.blob(&part.map_err(|e| e.to_string())?);
         }

@@ -1,23 +1,109 @@
 {
   "props": {
-    "barrel": {"part": "barrel", "size": [0.56, 0.82, 0.56], "placed": [0, 0, 0]},
-    "apples": {"part": "crate", "size": [0.7, 0.46, 0.5], "placed": [150, 74, 52]},
-    "cabbages": {"part": "crate", "size": [0.7, 0.46, 0.5], "placed": [118, 136, 88]},
-    "turnips": {"part": "crate", "size": [0.7, 0.46, 0.5], "placed": [196, 178, 140]},
-    "woodpile": {"part": "woodpile", "size": [1.3, 0.72, 0.58], "placed": [190, 150, 104]},
-    "flowers": {"part": "tub", "size": [0.55, 0.6, 0.55], "placed": [104, 118, 84]},
-    "stall": {"part": "stall", "size": [1.8, 2.2, 0.58], "placed": [164, 130, 106]},
-    "store sign": {"part": "sign", "size": [0.9, 2.3, 0.3], "placed": [96, 110, 104]},
-    "bakery sign": {"part": "sign", "size": [0.9, 2.3, 0.3], "placed": [180, 152, 108]},
-    "mill sign": {"part": "sign", "size": [0.9, 2.3, 0.3], "placed": [196, 186, 164]},
-    "well": {"part": "well", "size": [1.2, 1.9, 1.2], "placed": [118, 100, 84]}
+    "barrel": {
+      "name": "barrel", "part": "barrel", "size": [0.56, 0.82, 0.56], "placed": [0, 0, 0],
+      "parts": { "barrel": { "name": "barrel", "falls": "staves" } }
+    },
+    "barrels": {
+      "name": "barrels", "part": "barrels", "size": [1.16, 1.64, 0.56], "placed": [0, 0, 0],
+      "parts": {
+        "barrel_a": { "name": "right barrel", "falls": "staves" },
+        "barrel_b": { "name": "left barrel", "falls": "staves" },
+        "barrel_c": { "name": "top barrel", "on": ["barrel_a", "barrel_b"], "needs": 2, "falls": "staves" }
+      }
+    },
+    "apples": {
+      "name": "apples", "part": "crate", "size": [0.7, 0.46, 0.5], "placed": [150, 74, 52],
+      "parts": {
+        "crate": { "name": "crate", "falls": "boards" },
+        "goods": { "name": "apples", "on": ["crate"], "falls": "produce" }
+      }
+    },
+    "cabbages": {
+      "name": "cabbages", "part": "crate", "size": [0.7, 0.46, 0.5], "placed": [118, 136, 88],
+      "parts": {
+        "crate": { "name": "crate", "falls": "boards" },
+        "goods": { "name": "cabbages", "on": ["crate"], "falls": "produce" }
+      }
+    },
+    "turnips": {
+      "name": "turnips", "part": "crate", "size": [0.7, 0.46, 0.5], "placed": [196, 178, 140],
+      "parts": {
+        "crate": { "name": "crate", "falls": "boards" },
+        "goods": { "name": "turnips", "on": ["crate"], "falls": "produce" }
+      }
+    },
+    "woodpile": {
+      "name": "woodpile", "part": "woodpile", "size": [1.3, 0.72, 0.58], "placed": [190, 150, 104],
+      "parts": {
+        "low": { "name": "bottom logs", "falls": "logs" },
+        "middle": { "name": "middle logs", "on": ["low"], "falls": "logs" },
+        "top": { "name": "top logs", "on": ["middle"], "falls": "logs" }
+      }
+    },
+    "flowers": {
+      "name": "flower tub", "part": "tub", "size": [0.55, 0.6, 0.55], "placed": [104, 118, 84],
+      "parts": { "tub": { "name": "tub", "falls": "staves" } }
+    },
+    "stall": {
+      "name": "stall", "part": "stall", "size": [1.8, 2.2, 0.58], "placed": [164, 130, 106],
+      "parts": {
+        "post_a": { "name": "front left post", "falls": "boards" },
+        "post_b": { "name": "front right post", "falls": "boards" },
+        "post_c": { "name": "back left post", "falls": "boards" },
+        "post_d": { "name": "back right post", "falls": "boards" },
+        "counter": { "name": "counter", "on": ["post_a", "post_b", "post_c", "post_d"], "needs": 3, "falls": "boards" },
+        "goods": { "name": "goods", "on": ["counter"], "falls": "produce" },
+        "canopy": { "name": "canopy", "on": ["post_a", "post_b", "post_c", "post_d"], "needs": 4, "falls": "canvas" }
+      }
+    },
+    "store_sign": {
+      "name": "store sign", "part": "hanging_sign", "size": [0.1, 1.0, 0.72], "placed": [96, 110, 104], "hangs": 1.9,
+      "parts": {
+        "bracket": { "name": "bracket", "on": ["wall"], "falls": "boards" },
+        "board": { "name": "sign", "on": ["bracket"], "falls": "boards" }
+      }
+    },
+    "bakery_sign": {
+      "name": "bakery sign", "part": "hanging_sign", "size": [0.1, 1.0, 0.72], "placed": [180, 152, 108], "hangs": 1.9,
+      "parts": {
+        "bracket": { "name": "bracket", "on": ["wall"], "falls": "boards" },
+        "board": { "name": "sign", "on": ["bracket"], "falls": "boards" }
+      }
+    },
+    "mill_sign": {
+      "name": "mill sign", "part": "hanging_sign", "size": [0.1, 1.0, 0.72], "placed": [196, 186, 164], "hangs": 1.9,
+      "parts": {
+        "bracket": { "name": "bracket", "on": ["wall"], "falls": "boards" },
+        "board": { "name": "sign", "on": ["bracket"], "falls": "boards" }
+      }
+    },
+    "well": {
+      "name": "well", "part": "well", "size": [1.2, 1.9, 1.2], "placed": [118, 100, 84],
+      "parts": {
+        "kerb": { "name": "kerb", "falls": "stones" },
+        "post_a": { "name": "left post", "on": ["kerb"], "falls": "boards" },
+        "post_b": { "name": "right post", "on": ["kerb"], "falls": "boards" },
+        "beam": { "name": "winch", "on": ["post_a", "post_b"], "needs": 2, "falls": "boards" },
+        "bucket": { "name": "bucket", "on": ["beam"], "falls": "staves" },
+        "roof": { "name": "roof", "on": ["post_a", "post_b"], "needs": 2, "falls": "boards" }
+      }
+    }
+  },
+  "rubble": {
+    "staves": { "chunk": [0.5, 0.05, 0.13], "bulk": 0.3, "most": 9, "height": 0.2, "way": 0, "spread": 0.25 },
+    "boards": { "chunk": [0.8, 0.06, 0.16], "bulk": 0.8, "most": 7, "height": 0.2, "way": 0, "spread": 0.2 },
+    "logs": { "chunk": [0.9, 0.15, 0.16], "bulk": 0.7, "most": 7, "height": 0.35, "way": 0, "spread": 0.25 },
+    "produce": { "chunk": [0.15, 0.13, 0.15], "bulk": 0.5, "most": 14, "height": 0.2, "way": 0, "spread": 0.3 },
+    "canvas": { "chunk": [0.9, 0.05, 0.45], "bulk": 0.6, "most": 4, "height": 0.3, "way": 0, "spread": 0.15 },
+    "stones": { "chunk": [0.36, 0.2, 0.26], "bulk": 0.8, "most": 26, "height": 0.5, "way": 0, "spread": 0.3 }
   },
   "commons": ["well"],
   "yards": {
     "house": [["flowers"], ["woodpile", "barrel"], ["barrel"]],
-    "store": [["stall", "store sign"], ["apples", "cabbages", "barrel"], ["turnips", "barrel"]],
-    "bakery": [["bakery sign", "flowers"], ["woodpile", "woodpile"], ["barrel"]],
-    "mill": [["mill sign"], ["barrel", "turnips"]],
-    "watermill": [["barrel", "apples"], ["flowers"]]
+    "store": [["stall", "store_sign"], ["apples", "cabbages", "barrels"], ["turnips", "barrel"]],
+    "bakery": [["bakery_sign", "flowers"], ["woodpile", "woodpile"], ["barrel"]],
+    "mill": [["mill_sign", "barrel"], ["barrels", "turnips"]],
+    "watermill": [["mill_sign", "barrels"], ["apples", "flowers"]]
   }
 }

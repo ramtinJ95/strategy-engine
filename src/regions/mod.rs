@@ -854,7 +854,8 @@ struct Resident {
     chunk: Chunk,
     pages: Vec<Page>,
     /// Yard props, derived from this region's sites and the current
-    /// navigation. Replaced on every navigation change, see `dress`.
+    /// navigation, by id. Replaced on every navigation change.
+    props: BTreeMap<String, PlacedSite>,
     dressing: Option<Page>,
 }
 
@@ -862,40 +863,38 @@ impl Resident {
     fn pages(&self) -> impl Iterator<Item = &Page> {
         self.pages.iter().chain(&self.dressing)
     }
+
+    /// Everything that stands here: the package's sites and what is set out
+    /// beside them.
+    fn sites(&self) -> impl Iterator<Item = (&String, &PlacedSite)> {
+        self.chunk.sites.iter().chain(&self.props)
+    }
+
+    fn site(&self, id: &str) -> Option<&PlacedSite> {
+        (self.chunk.sites.get(id)).or_else(|| self.props.get(id))
+    }
 }
 
-/// Every road, door path and doorstep a yard keeps clear of, from the
-/// whole package rather than the loaded regions, so a neighbour region's
-/// door is kept clear without loading it. Live navigation carries the
-/// session's edits; a package without it keeps its baked lines.
+/// Every road, door path and doorstep a yard keeps clear of. Live navigation
+/// carries the session's edits; a package without it keeps its baked lines.
 fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
-    let mut clear = Clearance::default();
     if let Ok(nav) = worker.navigation() {
-        clear.junctions(&nav.graph);
-        for (_, road) in nav.roads() {
-            clear.road(road);
-        }
-        for entrance in nav.paths.values() {
-            clear.door(entrance.line);
-            if let Some(path) = &entrance.road {
-                clear.path(path);
-            }
-        }
-    } else {
-        let inputs = crate::network::Inputs {
-            roads: baked.roads.clone(),
-            terrace: None,
-            spans: Vec::new(),
-        };
-        if let Ok(network) = crate::network::Network::build(&inputs, |id| id) {
-            clear.junctions(&network);
-        }
-        for road in &baked.roads {
-            clear.road(road);
-        }
-        for path in &baked.paths {
-            clear.path(path);
-        }
+        return nav.clearance();
+    }
+    let mut clear = Clearance::default();
+    let inputs = crate::network::Inputs {
+        roads: baked.roads.clone(),
+        terrace: None,
+        spans: Vec::new(),
+    };
+    if let Ok(network) = crate::network::Network::build(&inputs, |id| id) {
+        clear.junctions(&network);
+    }
+    for road in &baked.roads {
+        clear.road(road);
+    }
+    for path in &baked.paths {
+        clear.path(path);
     }
     clear
 }
@@ -908,32 +907,13 @@ struct Baked {
 }
 
 impl Chunk {
-    // Yard kits assume level ground. Do not float props around a raised plinth.
-    fn dress(&self, renderer: &Renderer, clear: &Clearance) -> Result<Option<Page>, String> {
-        renderer.dressing_page(&self.props(clear))
-    }
-
-    fn props(&self, clear: &Clearance) -> Vec<crate::dressing::Placed> {
-        use crate::dressing::yard;
-        let mut clear = clear.clone();
-        for (id, site) in &self.sites {
-            clear.site(id, site);
-        }
-        let mut props = Vec::new();
-        for (id, site) in &self.sites {
-            if site.support.is_some() {
-                continue;
-            }
-            let floor = self.grid.height(site.center) as f32;
-            yard(id, site, floor, &clear, &mut props);
-        }
-        // This region's own commons: those whose junction it holds.
-        let (origin, stride) = self.grid.extent();
-        let middle = origin + (stride - 1) as f64 * 0.5;
-        let holds = |at| crate::dressing::region(at).contains(middle);
-        let floor = |c| self.grid.height(c) as f32;
-        crate::dressing::commons(&clear, Some(&self.grid), holds, floor, &mut props);
-        props
+    /// Everything set out in this region, with what `worker`'s layout says is
+    /// broken of it.
+    fn props(&self, clear: &Clearance, worker: &Worker) -> BTreeMap<String, PlacedSite> {
+        let whole = crate::dressing::Damage::new();
+        let damage = worker.navigation().map_or(&whole, |nav| &nav.props);
+        let props = crate::dressing::region_props(self.sites.iter(), &self.grid, clear, damage);
+        props.into_iter().collect()
     }
 }
 struct Window {
@@ -1305,11 +1285,13 @@ impl Cache {
                 self.discarded += 1;
             } else {
                 let (chunk, meshes) = result?;
+                let clear = clearance(&self.worker, &self.baked);
+                let props = chunk.props(&clear, &self.worker);
                 let (pages, dressing) = if let Some(renderer) = renderer {
                     let (pages, upload) = renderer.region_pages(
                         meshes.expect("worker stages graphics for a rendering stream"),
                     )?;
-                    let dressing = chunk.dress(renderer, &clearance(&self.worker, &self.baked))?;
+                    let dressing = renderer.dressing_page(&props)?;
                     if let Some(bytes) = region_bytes {
                         *bytes +=
                             upload.geometry_bytes() + dressing.as_ref().map_or(0, Page::bytes);
@@ -1324,6 +1306,7 @@ impl Cache {
                     Resident {
                         chunk,
                         pages,
+                        props,
                         dressing,
                     },
                 );

@@ -153,6 +153,9 @@ pub struct Navigation {
     /// Every piece whose state can bar a road over it: the openings, and
     /// whatever is damaged.
     pub(super) passages: BTreeMap<String, std::sync::Arc<Site>>,
+    /// What is broken of the props set out beside buildings and streets,
+    /// wherever this layout puts them.
+    pub(super) props: crate::dressing::Damage,
     pub(super) paths: BTreeMap<String, Entrance>,
     /// Roads that keep their line whatever is built beside them.
     pub(super) pinned: BTreeSet<String>,
@@ -316,8 +319,10 @@ impl Navigation {
         } else {
             full
         };
-        // A building's damage goes with the building.
+        // A building's damage goes with the building, and its yard's too.
         passages.retain(|id, site| site.defence() || paths.contains_key(id));
+        let mut props = self.props.clone();
+        props.retain(|id, _| crate::dressing::host(id).is_none_or(|of| paths.contains_key(of)));
         let mut pinned = self.pinned.clone();
         pinned.retain(|id| road_ids.binary_search(id).is_ok());
         Ok(Self {
@@ -330,7 +335,25 @@ impl Navigation {
             paths,
             closed,
             passages,
+            props,
         })
+    }
+
+    /// What props keep clear of, from the whole package rather than one
+    /// region of it, so a neighbour region's door counts without loading it.
+    pub(super) fn clearance(&self) -> crate::dressing::Clearance<'_> {
+        let mut clear = crate::dressing::Clearance::default();
+        clear.junctions(&self.graph);
+        for (_, road) in self.roads() {
+            clear.road(road);
+        }
+        for entrance in self.paths.values() {
+            clear.door(entrance.line);
+            if let Some(path) = &entrance.road {
+                clear.path(path);
+            }
+        }
+        clear
     }
 
     /// Every opening, by id.
@@ -744,6 +767,7 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
         paths: entrances,
         closed: None,
         passages: BTreeMap::new(),
+        props: BTreeMap::new(),
         graph,
     }))
 }

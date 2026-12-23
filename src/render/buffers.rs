@@ -815,7 +815,7 @@ impl Renderer {
             let terrain_bytes = ground.bytes();
             let base = ground
                 .with_ribbons(&snapshot)
-                .with_dressing(&crate::dressing::resident(&snapshot));
+                .with_dressing(crate::dressing::resident(&snapshot).iter().map(|(_, p)| p));
             if base.bytes() <= 64 * 1024 {
                 debug_assert!(
                     base.sections.is_empty() && base.chunks.is_empty() && base.wet.is_empty()
@@ -847,7 +847,7 @@ impl Renderer {
             ..Mesh::default()
         }
         .with_ribbons(&snapshot)
-        .with_dressing(&crate::dressing::resident(&snapshot));
+        .with_dressing(crate::dressing::resident(&snapshot).iter().map(|(_, p)| p));
         let roads = (!mesh.indices.is_empty() || !mesh.blocks.placed.is_empty())
             .then(|| self.page(mesh))
             .transpose()?;
@@ -1041,12 +1041,12 @@ impl Renderer {
     /// site edit elsewhere can replace them without reloading the region.
     pub(crate) fn dressing_page(
         &self,
-        props: &[crate::dressing::Placed],
+        props: &BTreeMap<String, crate::PlacedSite>,
     ) -> Result<Option<Page>, String> {
         if props.is_empty() {
             return Ok(None);
         }
-        self.page(Mesh::default().with_dressing(props)).map(Some)
+        self.page(Mesh::default().with_dressing(props.values())).map(Some)
     }
 
     pub(crate) fn region_pages(

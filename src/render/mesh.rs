@@ -741,25 +741,36 @@ impl<'a> Mesh<'a> {
 
     /// Yard props ride with the ribbons that they keep clear of, so they
     /// are rebuilt whenever a road, path or plot changes. Each is one
-    /// instance of its shared part, culled with its 16 m cell.
-    pub(crate) fn with_dressing(mut self, props: &[crate::dressing::Placed]) -> Self {
-        let parts = crate::kit::parts::parts();
-        for p in props {
-            let [r, g, b] = p.placed;
-            let axes = [0, 1, 2].map(|i| p.units[i] * p.half[i]);
-            let pose = Block {
-                center: p.center.to_array(),
-                paint: [r, g, b, finish::PLASTER],
-                axes: axes.map(|a| a.to_array()),
-            };
-            let reach = parts.reach(p.part);
-            let extent = (0..3)
-                .map(|i| (p.units[i] * (p.half[i] + reach[i])).abs())
-                .sum::<Vec3>()
-                .as_dvec3();
-            let center = p.center.as_dvec3();
-            let bounds = [center - extent, center + extent];
-            self.push_placed(p.part, pose, [0; 4], Motion::default(), bounds);
+    /// instance of its shared part, culled with its 16 m cell; a broken one
+    /// is drawn by the piece.
+    pub(crate) fn with_dressing<'p>(
+        mut self,
+        props: impl Iterator<Item = &'p crate::PlacedSite>,
+    ) -> Self {
+        let unit = crate::kit::parts::parts().id("block");
+        for site in props {
+            let model = &site.model;
+            for (i, &(shape, paint)) in model.pieces.iter().enumerate() {
+                let (part, axes, center, [paint, wall]) = match (placement_at(model, i), shape) {
+                    (Some(p), _) if p.pieces.start != i => continue,
+                    (Some(p), _) => {
+                        let axes = [0, 1, 2].map(|k| p.units[k] * p.half[k]);
+                        (p.part, axes, p.center, p.slots)
+                    }
+                    (None, Shape::Block { center, axes }) => (unit, axes, center, [paint, [0; 4]]),
+                    (None, Shape::Triangle(points)) => {
+                        let face = points.map(|p| self.vertex(p, paint));
+                        self.indices.extend(face);
+                        continue;
+                    }
+                };
+                let pose = Block {
+                    center: center.to_array(),
+                    paint,
+                    axes: axes.map(|a| a.to_array()),
+                };
+                self.push_placed(part, pose, wall, Motion::default(), model.bounds);
+            }
         }
         self.group_placements();
         self

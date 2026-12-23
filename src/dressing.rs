@@ -8,23 +8,24 @@
 //! wall where every prop clears every door apron and leaf swing, road and
 //! path ribbon, the building's own projecting reach (loading canopy,
 //! wheel), anything it builds outside its walls below prop height (a
-//! landing) and every other site. Props are dressing, not sites: nothing
-//! here is saved, picked or routed around, and the same inputs always give
-//! the same yard, however far its doors stand open.
+//! landing) and every other site. A prop that hangs on its wall follows the
+//! same rule at its height. No place is ever kept: the same inputs always
+//! give the same yard, however far its doors stand open, and carriers need
+//! no way around it, since it keeps clear of every way they take.
 //!
 //! Commons (a well) stand on open ground at street junctions, one per
 //! junction, by a second rule that reads only the streets, the sites
 //! and the water of the region holding the junction. See [`commons`].
 use crate::geometry::Model;
-use crate::kit::dressing::DRESSING;
-use crate::kit::parts::PartId;
+use crate::kit::dressing::{DRESSING, KitProp};
 use crate::kit::vehicles::VEHICLES;
 use crate::routes::Ribbon;
 use crate::routes::{PATH_RADIUS, ROAD_RADIUS, SETBACK};
 use crate::spatial::{Bounds, Rect};
+use crate::support::WALL;
 use crate::{Archetype, PlacedSite, Road, Side, Site, generate::Stream};
-use glam::{DVec2, Vec3, Vec3Swizzles};
-use std::borrow::Cow;
+use glam::{DVec2, Vec3Swizzles};
+use std::{borrow::Cow, collections::BTreeMap};
 
 /// Between the wall and a prop's back, under the eaves. Posts, quoins and
 /// plinths standing proud of the wall by less than this are the wall.
@@ -46,6 +47,8 @@ const LIFT: f64 = 0.03;
 const SWING: f64 = 0.65;
 /// Junctions nearer than this to one already holding a common get none.
 const APART: f64 = 40.;
+/// What the ids of commons begin with, in place of a building's.
+const COMMONS: &str = "commons";
 /// How far out from its junction a common may stand, in [`STEP`]s.
 const REACH: f64 = 8.;
 const COMMON_SLOT: u32 = 0x434f_4d4d;
@@ -56,15 +59,56 @@ const SHORE: f64 = 1.;
 /// region holding the junction decides the common alone.
 const SEAM: f64 = crate::MAX_BAKED_PARCEL * 0.5 + SETBACK;
 
-/// One prop in the world: a kit part in a frame, as a shared-part
-/// placement. Units are along the wall, up, and out from the wall.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Placed {
-    pub part: PartId,
-    pub center: Vec3,
-    pub units: [Vec3; 3],
-    pub half: Vec3,
-    pub placed: [u8; 3],
+/// What is broken of every prop, by its id: its building's and its own name
+/// in the kit, as `store/stall`. A yard laid out anew keeps it.
+pub(crate) type Damage = BTreeMap<String, Vec<String>>;
+
+/// A prop where it stands: a site like any other to look at, bump into or
+/// break, whose place is worked out and never kept.
+pub(crate) type Placed = (String, PlacedSite);
+
+/// The building whose yard a prop is in; none for a common. An id with no
+/// host names no prop.
+pub(crate) fn host(id: &str) -> Option<&str> {
+    let (host, _) = id.split_once('/')?;
+    (host != COMMONS).then_some(host)
+}
+
+/// What comes down in the yard of `host` as it goes from one state of its
+/// damage to the next: the parts of props that hung on a wall it lost, as
+/// `sign/board`.
+pub(crate) fn dropped<'p>(
+    host: &str,
+    [was, now]: [&Site; 2],
+    yard: impl Iterator<Item = &'p Placed>,
+) -> Vec<String> {
+    let hung = yard.filter(|(id, prop)| {
+        let ours = self::host(id) == Some(host) && prop.dressing().is_some_and(|p| p.hangs > 0.);
+        ours && {
+            let out = was.frame().unturn(prop.frame().turn(DVec2::Y));
+            let wall = crate::geometry::wall_facing(was, out);
+            was.holds(wall) && !now.holds(wall)
+        }
+    });
+    hung.flat_map(|(id, prop)| {
+        let name = &id[host.len() + 1..];
+        let mut down = prop.plan.clone();
+        down.broken.push(WALL.into());
+        let left = down.standing_parts();
+        let parts = prop.standing_parts().into_iter();
+        parts.filter(move |p| !left.contains(p)).map(move |part| format!("{name}/{part}"))
+    })
+    .collect()
+}
+
+fn placed(id: String, prop: KitProp, at: DVec2, turn: f64, floor: f32, broken: Vec<String>) -> Placed {
+    let [w, _, d] = prop.kit().size.map(f64::from);
+    let mut plan = Site::new(at.to_array(), [w, d], None);
+    plan.prop = Some(crate::Prop::Kit(prop));
+    plan.turn = turn;
+    plan.broken = broken;
+    let site = PlacedSite::assemble(&id, plan, floor, None);
+    (id, site)
 }
 
 /// Everything a prop must keep clear of besides its own building: the
@@ -196,15 +240,16 @@ fn swing((door, start): (DVec2, DVec2)) -> Rect {
 
 /// The parts a building raises outside its own walls, up to the height of
 /// the tallest prop: a landing, canopy posts, a wheel, low eaves. Each
-/// keeps its height above the floor, so that only taller props avoid it.
+/// keeps its heights above the floor, so that only props that reach them
+/// avoid it.
 /// Door leaves are left to [`swing`]. All lie in the plot's own frame.
-fn low_parts(site: &PlacedSite, floor: f32) -> Vec<(Bounds, f64)> {
+fn low_parts(site: &PlacedSite, floor: f32) -> Vec<(Bounds, [f64; 2])> {
     let floor = f64::from(floor);
     let top = floor
         + DRESSING
             .props
             .values()
-            .map(|i| f64::from(i.size[1]))
+            .map(|i| i.span()[1])
             .fold(0., f64::max);
     // A yard is laid out once, for the whole building: what breaks later
     // moves nothing beside it.
@@ -221,7 +266,7 @@ fn low_parts(site: &PlacedSite, floor: f32) -> Vec<(Bounds, f64)> {
                 min: lo.xz(),
                 max: hi.xz(),
             };
-            (plan, lo.y - floor)
+            (plan, [lo.y - floor, hi.y - floor])
         })
         .collect()
 }
@@ -244,6 +289,7 @@ pub(crate) fn yard(
     site: &PlacedSite,
     floor: f32,
     clear: &Clearance,
+    damage: &Damage,
     out: &mut Vec<Placed>,
 ) {
     let Some(door) = site.door else {
@@ -258,6 +304,7 @@ pub(crate) fn yard(
     let frame = site.frame();
     let band = site.setback().local;
     let own = site.padded(0.).local;
+    let body = site.upright().body().parcel(0.).local;
     let parts = low_parts(site, floor);
     let heaps = heaps(site, floor);
     // Clockwise from the door: front, the two flanks, then the back.
@@ -270,10 +317,22 @@ pub(crate) fn yard(
     }
     sides.swap(2, 3);
     let mut sides = sides.into_iter();
-    let mut taken: Vec<Bounds> = Vec::new();
+    let mut taken: Vec<(Bounds, [f64; 2])> = Vec::new();
+    let meets = |a: [f64; 2], b: [f64; 2]| a[0] < b[1] && b[0] < a[1];
+    let mut named: BTreeMap<&str, u32> = BTreeMap::new();
     for group in groups {
-        let items: Vec<_> = group.iter().map(|name| &DRESSING.props[name]).collect();
-        let width = items.iter().map(|i| f64::from(i.size[0])).sum::<f64>()
+        let items: Vec<_> = (group.iter())
+            .map(|name| {
+                let count = named.entry(name).or_default();
+                *count += 1;
+                let id = match count {
+                    1 => format!("{id}/{name}"),
+                    n => format!("{id}/{name}-{n}"),
+                };
+                (id, &DRESSING.props[name], KitProp::find(name))
+            })
+            .collect();
+        let width = items.iter().map(|(_, i, _)| f64::from(i.size[0])).sum::<f64>()
             + SPACING * (items.len() - 1) as f64;
         for side in sides.by_ref() {
             let (normal, length) = match side {
@@ -294,19 +353,24 @@ pub(crate) fn yard(
                     length * 0.5 - width - shift
                 };
                 let mut rects = Vec::with_capacity(items.len());
-                for item in &items {
-                    let [w, h, d] = item.size.map(f64::from);
-                    let centre = wall + along * (s + w * 0.5) + normal * (GAP + d * 0.5);
+                for (_, item, _) in &items {
+                    let [w, _, d] = item.size.map(f64::from);
+                    let (up, hangs) = (item.span(), item.hangs > 0.);
+                    let gap = if hangs { 0. } else { GAP };
+                    let centre = wall + along * (s + w * 0.5) + normal * (gap + d * 0.5);
                     let half = (along * w * 0.5 + normal * d * 0.5).abs();
                     let rect = Bounds {
                         min: centre - half,
                         max: centre + half,
                     };
                     let inside = rect.min.cmpge(band.min).all() && rect.max.cmple(band.max).all();
+                    // A wing's wall is not the one its kit holds up there.
+                    let fixed = !hangs || body.contains(centre - normal * (d * 0.5 + 0.01));
                     if !inside
+                        || !fixed
                         || rect.overlaps(own)
-                        || parts.iter().any(|(p, low)| *low < h && p.overlaps(rect))
-                        || taken.iter().any(|t| t.overlaps(rect))
+                        || parts.iter().any(|(p, at)| meets(*at, up) && p.overlaps(rect))
+                        || taken.iter().any(|(t, at)| meets(*at, up) && t.overlaps(rect))
                         || !clear.clears(id, Rect { frame, local: rect })
                     {
                         return None;
@@ -317,25 +381,23 @@ pub(crate) fn yard(
                 Some(rects)
             });
             let Some(rects) = found else { continue };
-            let units = [along, normal].map(|v| {
-                let v = frame.turn(v);
-                Vec3::new(v.x as f32, 0., v.y as f32)
-            });
-            for (item, (centre, rect)) in items.iter().zip(rects) {
-                taken.push(rect);
+            // Each faces away from the wall.
+            let quarters = [Side::South, Side::West, Side::North, Side::East];
+            let quarter = quarters.iter().position(|s| *s == side).expect("a side");
+            let turn = (site.turn + 90. * quarter as f64 + 180.).rem_euclid(360.) - 180.;
+            let wall_up = site.holds(crate::geometry::wall_facing(site, normal));
+            for ((id, item, prop), (centre, rect)) in items.into_iter().zip(rects) {
+                taken.push((rect, item.span()));
                 let lies = Rect { frame, local: rect };
-                if heaps.iter().any(|at| lies.contains(*at)) {
+                if item.hangs == 0. && heaps.iter().any(|at| lies.contains(*at)) {
                     continue;
                 }
-                let centre = frame.world(centre);
-                let half = Vec3::from(item.size) * 0.5;
-                out.push(Placed {
-                    part: item.part,
-                    center: Vec3::new(centre.x as f32, floor + half.y, centre.y as f32),
-                    units: [units[0], Vec3::Y, units[1]],
-                    half,
-                    placed: item.placed,
-                });
+                let mut broken = damage.get(&id).cloned().unwrap_or_default();
+                if item.hangs > 0. && !wall_up {
+                    broken.push(WALL.into());
+                    broken.sort();
+                }
+                out.push(placed(id, prop, frame.world(centre), turn, floor, broken));
             }
             break;
         }
@@ -352,6 +414,32 @@ pub(crate) fn region(at: DVec2) -> Bounds {
     }
 }
 
+/// Everything set out in one streamed region: the yards of its buildings and
+/// the commons whose junction it holds.
+pub(crate) fn region_props<'s>(
+    sites: impl Iterator<Item = (&'s String, &'s PlacedSite)> + Clone,
+    grid: &crate::terrain::Lattice,
+    clear: &Clearance<'s>,
+    damage: &Damage,
+) -> Vec<Placed> {
+    let mut clear = clear.clone();
+    for (id, site) in sites.clone() {
+        clear.site(id, site);
+    }
+    let mut props = Vec::new();
+    // Yard kits assume level ground. Do not float props around a raised plinth.
+    for (id, site) in sites.filter(|(_, site)| site.support.is_none()) {
+        let floor = grid.height(site.center) as f32;
+        yard(id, site, floor, &clear, damage, &mut props);
+    }
+    let (origin, stride) = grid.extent();
+    let middle = origin + (stride - 1) as f64 * 0.5;
+    let holds = |at| region(at).contains(middle);
+    let floor = |c| grid.height(c) as f32;
+    commons(&clear, Some(grid), holds, floor, damage, &mut props);
+    props
+}
+
 /// Set out a common at each junction whose region `holds`, on open
 /// ground beside it: clear of every street, doorstep and site setback
 /// (trees and rocks included), [`SHORE`] from water and [`SEAM`] inside
@@ -362,6 +450,7 @@ pub(crate) fn commons(
     grid: Option<&crate::terrain::Lattice>,
     holds: impl Fn(DVec2) -> bool,
     floor: impl Fn(DVec2) -> f32,
+    damage: &Damage,
     out: &mut Vec<Placed>,
 ) {
     let names = &DRESSING.commons;
@@ -397,14 +486,9 @@ pub(crate) fn commons(
             })
             .find(|c| fits(*c));
         if let Some(c) = found {
-            let half = Vec3::from(item.size) * 0.5;
-            out.push(Placed {
-                part: item.part,
-                center: Vec3::new(c.x as f32, floor(c) + half.y, c.y as f32),
-                units: [Vec3::X, Vec3::Y, Vec3::Z],
-                half,
-                placed: item.placed,
-            });
+            let id = format!("{COMMONS}/{name}_{}_{}", at.x.round(), at.y.round());
+            let broken = damage.get(&id).cloned().unwrap_or_default();
+            out.push(placed(id, KitProp::find(name), c, 0., floor(c), broken));
         }
     }
 }
@@ -434,10 +518,11 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
     if let Ok(network) = crate::network::Network::build(&inputs, |id| id) {
         clear.junctions(&network);
     }
+    let damage = Damage::new();
     let mut out = Vec::new();
     for (id, site) in &world.sites {
         if let Some(floor) = floor(world, site) {
-            yard(id, site, floor, &clear, &mut out);
+            yard(id, site, floor, &clear, &damage, &mut out);
         }
     }
     let grid = world.relief.as_ref().map(|f| &*f.grid);
@@ -446,6 +531,7 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
         grid,
         |_| true,
         |c| world.surface(c).0 as f32,
+        &damage,
         &mut out,
     );
     out
@@ -466,7 +552,7 @@ fn floor(world: &crate::World, site: &PlacedSite) -> Option<f32> {
 /// it: its archetype, its seed, the low parts it builds outside its walls
 /// and what of it broke. A cache keyed on this and the plots re-dresses exactly when
 /// the yard could move, and not on a tree edit or a repaint.
-pub(crate) type YardKey = (Archetype, u32, Vec<(Bounds, f64)>, Vec<String>);
+pub(crate) type YardKey = (Archetype, u32, Vec<(Bounds, [f64; 2])>, Vec<String>);
 
 pub(crate) fn yard_key(world: &crate::World, id: &str, site: &PlacedSite) -> Option<YardKey> {
     site.door?;
@@ -487,13 +573,8 @@ mod tests {
     use super::*;
 
     // Footprint of a placed prop on the ground.
-    fn footprint(p: &Placed) -> Bounds {
-        let reach = (p.units[0] * p.half.x + p.units[2] * p.half.z).abs();
-        let [c, r] = [p.center, reach].map(|v| DVec2::new(f64::from(v.x), f64::from(v.z)));
-        Bounds {
-            min: c - r,
-            max: c + r,
-        }
+    fn footprint((_, p): &Placed) -> Bounds {
+        p.padded(0.).bounds()
     }
 
     // Exact distance from a segment to a rectangle, zero if they meet.
@@ -644,10 +725,10 @@ mod tests {
         let props = resident(&world.snapshot());
         let mut sheltered = 0;
         for p in &props {
-            let top = f64::from(p.center.y + p.half.y - floor);
-            for (part, low) in &parts {
+            let top = p.1.model.bounds[1].y - f64::from(floor);
+            for (part, [low, _]) in &parts {
                 if part.overlaps(footprint(p)) {
-                    assert!(*low >= top, "{:?} reaches into a part {low} m up", p.part);
+                    assert!(*low >= top, "{} reaches into a part {low} m up", p.0);
                     sheltered += 1;
                 }
             }
@@ -660,8 +741,7 @@ mod tests {
         let session = run(include_str!("../scenes/readiness.jsonl"));
         let world = &session.world;
         let props = clear_yards(world);
-        let well = DRESSING.props["well"].part;
-        let wells: Vec<_> = props.iter().filter(|p| p.part == well).collect();
+        let wells: Vec<_> = props.iter().filter(|p| p.0.starts_with(COMMONS)).collect();
         let scene = world.snapshot();
         let inputs = crate::network::Inputs::from(&scene);
         let junctions = crate::network::Network::build(&inputs, |id| id)
