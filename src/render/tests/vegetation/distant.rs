@@ -130,8 +130,6 @@ fn changing_only_the_page_index_list_changes_no_samples() {
                 r.readback(r.shadow.texture()).unwrap(),
             )
         };
-        // The view's lamps go up with its first image only.
-        frame(coarse);
         // Same per-instance projection, but draw even the degenerate faces.
         let (long, a, b) = frame([0; 2]);
         let (short, c, d) = frame(coarse);

@@ -61,7 +61,9 @@ struct Wall {
 struct Lamps {
     count: u32,
     mapped: u32,
-    pad: vec2u,
+    // Where the cells lie on the ground (render::lamps::Grid).
+    low: vec2f,
+    side: f32,
     lights: array<Lamp, 255>,
     walls: array<Wall, 1024>,
     cells: array<array<vec4u, LAMP_CELL / 16u>, LAMP_GRID * LAMP_GRID>,
@@ -924,11 +926,15 @@ struct Lamplight {
 fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
     const FAINT = 0.02;
     var sum = Lamplight(vec3f(0.), vec3f(0.), vec3f(0.));
-    let uv = clip(sky.light, p).xy * vec2f(0.5, -0.5) + 0.5;
-    if !effect(128u) || lamps.count == 0u || any(uv < vec2f(0.)) || any(uv >= vec2f(1.)) {
+    // Off, or with none burning, the list is stale.
+    if !effect(128u) {
         return sum;
     }
-    let cell = vec2u(uv * f32(LAMP_GRID));
+    let spot = (p.xz - lamps.low) / lamps.side;
+    if any(spot < vec2f(0.)) || any(spot >= vec2f(f32(LAMP_GRID))) {
+        return sum;
+    }
+    let cell = vec2u(spot);
     let place = cell.y * LAMP_GRID + cell.x;
     let depth_row = transpose(scene.view.columns)[2].xyz;
     let eye = -normalize(depth_row);
