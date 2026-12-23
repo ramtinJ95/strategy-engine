@@ -2,7 +2,11 @@
 //! are going, what they wait for, and a view that stays on them. It all
 //! comes from the delivery's own state; goods and places are its data.
 use super::{MUTED, Survey, Ui, controls::Control, egui};
-use crate::traffic::{Resident, State, TrafficStatus, recall::Phase};
+use crate::traffic::{
+    Resident, State, TrafficStatus,
+    recall::Phase,
+    walk::{self, Place},
+};
 use glam::Vec2;
 use serde::Serialize;
 
@@ -24,6 +28,23 @@ impl Survey {
     pub(super) fn carrier(&self) -> Option<usize> {
         let (run, id) = self.carrier?;
         (self.live.cache.run() == Some(run)).then_some(id)
+    }
+
+    /// Whom the next click on the map sends somewhere.
+    pub(super) fn sending(&self) -> Option<usize> {
+        self.sending.filter(|&id| self.carrier() == Some(id))
+    }
+
+    /// The place a click there names: a building, or the ground for the road
+    /// that is on it.
+    pub(super) fn place_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<Place> {
+        let cache = &self.live.cache;
+        let site = cache.pick_site(camera, pixel, self.cutaway.as_deref());
+        if let Some(id) = site.filter(|id| self.entrances.contains(id)) {
+            return Some(Place::Site(id));
+        }
+        let ground = cache.ground_pick(camera, pixel)?;
+        Some(Place::Road([ground.x, ground.z]))
     }
 
     pub fn picked(&self) -> Option<Picked<'_>> {
@@ -95,9 +116,31 @@ impl Survey {
         let t = self.live.cache.delivery()?;
         let r = t.resident(id).ok()?;
         let site = |id: &str| self.site_name(id);
+        // A building may be gone since. Its road is not.
+        let place = |to: &Place| match to {
+            Place::Site(id) if self.entrances.contains(id) => site(id),
+            _ => "the road".into(),
+        };
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));
         let off = r.agent.off;
+        if let Some(walk) = r.agent.walk.as_deref()
+            && walk.phase != walk::Phase::Pending
+        {
+            let home = || format!("{}, home", site(r.from));
+            let to = walk.to.as_ref().map_or_else(home, place);
+            let now = match walk.phase {
+                walk::Phase::Stands => format!("Waits by {to}"),
+                walk::Phase::Waits => "Lets others off the road first".into(),
+                _ => format!("Walks to {to}"),
+            };
+            let then = if off { "Off the job" } else { "Back to work" };
+            return Some(vec![
+                ("Now", now),
+                ("Then", then.into()),
+                ("Carries", "Nothing".into()),
+            ]);
+        }
         let now = match state {
             _ if let Some(recall) = r.agent.recall.as_deref()
                 && r.agent.position.is_some() =>
@@ -129,7 +172,10 @@ impl Survey {
             State::Arrived => format!("At {} · Waits for the rest of the crew", site(r.to)),
         };
         let mut facts = vec![("Now", now)];
-        if off && state != State::Idle {
+        if let Some(walk) = &r.agent.walk {
+            let to = walk.to.as_ref().map_or("the road".into(), place);
+            facts.push(("Then", format!("Off the job · Walks to {to}")));
+        } else if off && state != State::Idle {
             facts.push(("Then", "Off the job".into()));
         }
         let load = match order {
@@ -202,6 +248,15 @@ impl Survey {
                     carrier: id,
                     on: off,
                 });
+            }
+            let sending = self.sending() == Some(id);
+            if off
+                && ui
+                    .add(egui::Button::new("Send").selected(sending))
+                    .on_hover_text("Then click a building or a road · They wait there")
+                    .clicked()
+            {
+                self.sending = (!sending).then_some(id);
             }
         });
     }
