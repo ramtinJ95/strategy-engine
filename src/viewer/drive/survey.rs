@@ -302,7 +302,7 @@ fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
         assert!(!s.pins.is_empty() && s.pins.iter().all(|key| s.resident.contains(key)));
         let at = t.agents[0].position.unwrap();
         if shot == 1 {
-            assert_eq!(t.agents.len(), 8);
+            carriers(t);
             continue;
         }
         let fit = f.view.roads.unwrap().last_refit.as_ref().unwrap();
@@ -799,7 +799,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
         match shot {
             1 => {
                 home = s.requested;
-                assert_eq!((t.agents.len(), cargo.carried), (8, 2));
+                assert_eq!((cargo.carried, cargo.idle), (2, carriers(t) - 2));
             }
             2 => {
                 assert!(s.requested != home && s.evicted > 0);
@@ -814,7 +814,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
             6 => {
                 // Only the refuelled bakery can be keeping this region loaded.
                 assert!(s.requested != home && board.production[1].batch.is_some());
-                assert_eq!(cargo.idle, 6);
+                assert_eq!(cargo.idle, carriers(t));
                 assert_eq!(s.pins.len(), 1);
             }
             7 => {
@@ -869,7 +869,8 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
         let board = t.supply.as_ref().unwrap();
         let cargo = t.census().supply.unwrap();
         // The viewer never writes the package and never loses a carrier.
-        assert_eq!((t.agents.len(), s.revision), (8, 0));
+        assert_eq!(s.revision, 0);
+        let carriers = carriers(t);
         let launch = *home.get_or_insert(s.requested);
         let away = glam::Vec2::from(s.requested).distance(launch.into()) > 120.;
         let bread: Vec<_> = t
@@ -881,7 +882,7 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
         if away && line.contains("observe") {
             // With every carrier home, the working bakery alone keeps its
             // region loaded.
-            bakery_pinned |= cargo.idle == 6
+            bakery_pinned |= cargo.idle == carriers
                 && board.production[1].batch.is_some()
                 && s.pins.len() == 1
                 && s.resident.contains(&s.pins[0]);
@@ -1105,6 +1106,18 @@ fn assert_entry(at: glam::DVec3, door: glam::DVec2, outside: glam::DVec2) {
     let u = glam::DVec2::new(at.x, at.z) - door;
     let t = u.dot(v) / v.length_squared();
     assert!((0. ..1.).contains(&t) && (u - t * v).length() < 0.1);
+}
+
+/// How many carry in this delivery. They and the workers its processes ask
+/// for all have a seat and a name.
+fn carriers(t: &crate::traffic::Traffic) -> usize {
+    let crews = t.crews();
+    let carry = (crews.iter().filter(|(job, _)| job.makes.is_none())).map(|(_, n)| *n);
+    let work = (t.supply.iter().flat_map(|board| &board.production)).map(|j| j.process.workers);
+    let carry = usize::from(carry.sum::<u16>());
+    assert_eq!(t.agents.len(), carry + usize::from(work.sum::<u16>()));
+    assert!(carry > 0 && t.agents.iter().all(|a| a.person.is_some()));
+    carry
 }
 
 /// The land and buildings of the default valley, all of it in memory.
