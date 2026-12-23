@@ -160,6 +160,11 @@ impl Survey {
             format!("{units} {} at {from} waits for a carrier", order.good)
         });
         let text = match t.status {
+            // The clock stopped for this, whatever else waits.
+            _ if let Some(id) = t.holds_up() => format!(
+                "{} is held up · Send them elsewhere",
+                super::carriers::name(id)
+            ),
             _ if let Some(waits) = waits => waits,
             TrafficStatus::Running => return,
             TrafficStatus::Shortage => t
@@ -176,13 +181,7 @@ impl Survey {
                     })
                 })
                 .unwrap_or_else(|| "Delivery short of supplies".into()),
-            TrafficStatus::Stalled => match t.holds_up() {
-                Some(id) => format!(
-                    "{} is held up · Send them elsewhere",
-                    super::carriers::name(id)
-                ),
-                None => "Delivery blocked".into(),
-            },
+            TrafficStatus::Stalled => "Delivery blocked".into(),
             TrafficStatus::Complete => "Delivery complete".into(),
         };
         let color = if t.status == TrafficStatus::Complete {
