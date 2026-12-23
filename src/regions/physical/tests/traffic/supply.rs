@@ -2614,16 +2614,15 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     assert_eq!(person.work.as_deref(), Some("plot2"));
     assert_ne!(person.home, person.work);
     let duty = |on| json!({"op":"duty","resident":id,"on":on});
-    // Until they set out they are at home. Called off and back there, they
-    // have the way to work before them all the same.
-    assert_eq!(person.at, At::Site(person.home.clone().unwrap()));
-    run(&mut s, duty(false));
-    run(&mut s, duty(true));
-    let At::Ground(at) = s.cache.person(&id).unwrap().at else {
-        panic!("they step out to stand by their house")
-    };
-    let house = s.navigation().unwrap().paths[person.home.as_ref().unwrap()].center;
-    assert!(house.distance(at.into()) < 6., "{at:?} is not by {house}");
+    // The baker of the same house waits for them to clear its door. Called
+    // off and back in there, they still have the way to work before them.
+    let baker = who(&mut s, seat + 1);
+    let indoors = s.cache.person(&baker).unwrap();
+    assert_eq!(indoors.at, At::Site(indoors.home.clone().unwrap()));
+    for on in [false, true] {
+        run(&mut s, json!({"op":"duty","resident":baker,"on":on}));
+        assert_eq!(s.cache.person(&baker).unwrap().at, indoors.at);
+    }
     // Taken off half way they stay out there, in sight.
     step_until(&mut s, |t| t.agents[seat].at().is_some());
     run(&mut s, json!({"op":"step","ticks":120}));
