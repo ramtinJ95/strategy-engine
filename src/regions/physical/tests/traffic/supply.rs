@@ -1828,7 +1828,7 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     let start = json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":3}],
         "stock":[{"site":"plot1","good":"grain","units":5}],
         "requests":[{"from":"plot1","to":"plot2","good":"grain","units":5}]}});
-    let play = |rule: Option<&str>, patience| {
+    let play = |rule: Option<&str>, patience, until: u32| {
         let mut s = pkg.stream();
         s.cache.saves = Some(slots.0.join("saves"));
         s.execute(action(start.clone())).unwrap();
@@ -1836,8 +1836,8 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
             s.cache.apply_rule(crate::dispatch::Draft::fixture(rule));
         }
         s.cache.patience = patience;
-        while s.cache.traffic().unwrap().tick < 600 {
-            let ticks = 600 - s.cache.traffic().unwrap().tick as u32;
+        while s.cache.traffic().unwrap().tick < until.into() {
+            let ticks = until - s.cache.traffic().unwrap().tick as u32;
             s.execute(Action::Step { ticks }).unwrap();
         }
         assert!(s.cache.hear_out(None).unwrap());
@@ -1847,7 +1847,8 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
         let walk = s.cache.traffic().unwrap().agents[2].walk.as_ref();
         walk.map(|walk| walk.way.metres())
     };
-    let mut s = play(None, None);
+    // The last of the crew has not set out yet.
+    let mut s = play(None, None, 60);
     let sent = who(&mut s, 2);
     for order in [
         json!({"op":"duty","resident":sent,"on":false}),
@@ -1859,7 +1860,7 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     drop(s);
 
     let rule = format!(
-        "return {{ version = 1, every = 300, tick = function(event, ask, order)
+        "return {{ version = 1, every = 60, tick = function(event, ask, order)
             local at = 0
             for _, one in ask.people() do
                 if one.id == '{sent}' then at += 1 end
@@ -1871,11 +1872,12 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
             order.send('{sent}', 'plot8')
         end }}"
     );
-    let mut s = play(Some(&rule), None);
-    assert!(metres(&mut s).is_some());
-    let mut hasty = play(Some(&rule), Some(std::time::Duration::ZERO));
-    assert_eq!(told(&mut hasty), told(&mut s));
+    let mut hasty = play(Some(&rule), Some(std::time::Duration::ZERO), 600);
+    let hurried = told(&mut hasty);
     drop(hasty);
+    let mut s = play(Some(&rule), None, 600);
+    assert!(metres(&mut s).is_some());
+    assert_eq!(told(&mut s), hurried);
     let orders = |s: &mut Stream| {
         let trace = s.execute(action(json!({"op":"custody_trace"}))).unwrap();
         serde_json::to_value(trace).unwrap()["orders"].clone()

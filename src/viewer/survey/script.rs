@@ -84,7 +84,7 @@ fn label(name: &str) -> &str {
         "one_carrier" => "One carrier",
         "keep_stocked" => "Keep stocked",
         "feed_the_short" => "Feed the short",
-        "gate_watch" => "Gate watch",
+        "lookout" => "Lookout",
         "edited" => "Edited script",
         other => other,
     }

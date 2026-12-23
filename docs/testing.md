@@ -1628,11 +1628,12 @@ jq -c '[.traffic.tick, .script.running.name, .script.orders, .script.failed.reas
 This trace applies `keep_stocked` and finds its order in the custody list,
 then a script with a type error, which is refused, then one that never ends.
 
-[`gate-watch.luau`](../assets/scripts/gate-watch.luau) uses the time, the
-people and the ways. `tests/traces/live-watch.jsonl` applies it: a carrier
-leaves the job at 17:30, stands before the gate and goes back to work at 20:00.
-Then the gate is closed and the hours are edited, and the next watch finds no
-way and stands behind it. A save and a load give nobody an order twice.
+[`lookout.luau`](../assets/scripts/lookout.luau) uses the time, the people and
+the ways. `tests/traces/live-lookout.jsonl` applies it: a carrier leaves the job
+at 13:00, stands on the far bank and goes back to work at 16:00. Then a wall
+with a shut gate closes the bridgehead off and the hours are edited, and the
+next lookout finds no way and stands by the bakery. A save and a load give
+nobody an order twice.
 
 Before it is applied, a script is asked once for every crew on the jobs on
 offer and told of one arrival for each request and of one tick, so `return 0`

@@ -66,7 +66,7 @@ pub(crate) fn checker() -> Result<PathBuf, &'static str> {
 }
 
 /// The most often that a script can hear the time: once a second of play.
-const EVERY: u32 = crate::TICK_HZ as u32;
+const EVERY: u32 = crate::TICK_HZ;
 
 /// What a handler ordered and the delivery with all of it taken, or why the
 /// engine takes none of it.

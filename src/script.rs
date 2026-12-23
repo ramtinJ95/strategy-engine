@@ -29,10 +29,7 @@ pub(crate) const LIBRARY: [(&str, &str); 5] = [
         "feed_the_short",
         include_str!("../assets/scripts/feed-the-short.luau"),
     ),
-    (
-        "gate_watch",
-        include_str!("../assets/scripts/gate-watch.luau"),
-    ),
+    ("lookout", include_str!("../assets/scripts/lookout.luau")),
 ];
 
 /// A rule to apply.
@@ -42,7 +39,7 @@ pub enum Script {
     /// The rule compiled into the engine. It needs no checker.
     BuiltIn,
     /// A script that comes with the game: `full_loads`,
-    /// `one_carrier`, `keep_stocked`, `feed_the_short` or `gate_watch`.
+    /// `one_carrier`, `keep_stocked`, `feed_the_short` or `lookout`.
     Named(String),
     /// The text of a script.
     Source(String),
