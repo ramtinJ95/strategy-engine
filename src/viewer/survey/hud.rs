@@ -145,8 +145,8 @@ pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui
 
 impl Survey {
     /// Running deliveries need no extra HUD. One that is done, short or
-    /// stuck, or an order whose carriers are all off the job, should say why, even when the
-    /// camera is nowhere near.
+    /// stuck, or an order whose carriers are all off the job, should say
+    /// why, even when the camera is nowhere near.
     pub(super) fn delivery_notice(&mut self, ui: &Ui, rect: Rect) {
         use crate::traffic::TrafficStatus;
         if self.hud.drawer.is_some() {
@@ -161,10 +161,9 @@ impl Survey {
         });
         let text = match t.status {
             // Nothing gets by until the player acts, whatever else waits.
-            _ if let Some(id) = t.holds_up() => format!(
-                "{} is held up · Send them elsewhere",
-                super::carriers::name(id)
-            ),
+            _ if let Some(id) = t.holds_up() => {
+                format!("{} is held up · Send them elsewhere", self.carrier_name(id))
+            }
             _ if let Some(waits) = waits => waits,
             TrafficStatus::Running => match self.shortfall() {
                 Some(short) => short,
@@ -206,7 +205,9 @@ impl Survey {
                 .corner_radius(6)
                 .inner_margin(10)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    // Beside a selection card as tall as the scene.
+                    ui.set_max_width(rect.width() - CARD_WIDTH - 3. * MARGIN - 20.);
+                    ui.horizontal_wrapped(|ui| {
                         ui.colored_label(color, text);
                         if ui.button("Orders").clicked() {
                             self.toggle(Drawer::Scenario);

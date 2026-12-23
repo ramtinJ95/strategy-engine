@@ -152,6 +152,14 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
         order["order"],
         json!({"op":"reorder","request":3,"units":1})
     );
+    // The card's button is the player's order, with no script behind it.
+    let clicked = include_str!("traces/live-needs.jsonl")
+        .lines()
+        .position(|line| line.contains("Order +1 bread"))
+        .unwrap();
+    let ordered = |f: &Value| f["traffic"]["supply"]["requests"][3]["units"].as_u64();
+    let before = ordered(&frames[clicked - 1]).unwrap();
+    assert_eq!(ordered(&frames[clicked]), Some(before + 1));
     let delivered = |f: &Value| f["traffic"]["supply"]["requests"][3]["delivered"].as_u64();
     assert!(delivered(frames.last().unwrap()) > Some(2));
 }

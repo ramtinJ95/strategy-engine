@@ -132,6 +132,7 @@ impl Survey {
         let t = self.live.cache.delivery()?;
         let board = t.supply.as_deref()?;
         let mut chosen = None;
+        let mut order = None;
         let mut set = |good: &str, schedule: Option<Schedule>| {
             chosen = Some(Control::SetNeed {
                 site: id.into(),
@@ -159,14 +160,23 @@ impl Survey {
                 let last = (rows.iter().rev()).find(|m| m.site == id && m.good == *good);
                 if let Some(miss) = last {
                     let why = cause(miss, |id| self.site_name(id));
-                    let order = miss.order.map_or("no order brings it".into(), |i| {
-                        let d = &board.requests[i].demand;
-                        format!("request {i} from {}", self.site_name(&d.from))
+                    let from = miss.order.map_or("no order brings it".into(), |i| {
+                        let r = &board.requests[i];
+                        let from = self.site_name(&r.demand.from);
+                        format!("request {i} from {from}, {} to come", r.coming())
                     });
                     ui.colored_label(
                         GOLD,
-                        format!("Short of {good} at tick {} · {order} · {why}", miss.tick),
+                        format!("Short of {good} at tick {} · {from} · {why}", miss.tick),
                     );
+                    if let Some(request) = miss.order
+                        && ui
+                            .button(format!("Order +1 {good}"))
+                            .on_hover_text(format!("Add one unit to request {request}"))
+                            .clicked()
+                    {
+                        order = Some(Control::Reorder { request, units: 1 });
+                    }
                 }
             }
             ui.colored_label(MUTED, format!("{count} · next in {next}"));
@@ -235,6 +245,6 @@ impl Survey {
             .response
             .on_hover_text("Let this building use up a good from now on");
         }
-        chosen
+        order.or(chosen)
     }
 }

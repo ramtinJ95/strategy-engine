@@ -1,12 +1,17 @@
 //! A carrier the player picked: what they carry and for whom, where they
 //! are going, what they wait for, and a view that stays on them. It all
 //! comes from the delivery's own state; goods and places are its data.
-use super::{MUTED, Survey, Ui, controls::Control, egui};
+use super::{
+    MUTED, Survey, Ui,
+    controls::{Control, Stage},
+    egui,
+};
 use crate::traffic::{
     Resident, State, TrafficStatus,
     recall::Phase,
     walk::{self, Place},
 };
+use crate::{At, Listed, PersonId};
 use glam::Vec2;
 use serde::Serialize;
 
@@ -16,23 +21,87 @@ pub(in crate::viewer) struct Picked<'a> {
     name: String,
     /// Whether the view stays on them.
     following: bool,
+    person: Listed,
     resident: Resident<'a>,
 }
 
-pub(super) fn name(id: usize) -> String {
-    format!("Carrier {}", id + 1)
+/// Who lives in a building and who works from it, as its card says.
+#[derive(Serialize)]
+pub(in crate::viewer) struct Household {
+    pub lives: Vec<Listed>,
+    pub works: Vec<Listed>,
 }
 
 impl Survey {
-    /// Whom the player picked, while the delivery they work in plays.
+    /// The seat of whom the player picked, while they carry in a delivery.
     pub(super) fn carrier(&self) -> Option<usize> {
-        let (run, id) = self.carrier?;
-        (self.live.cache.run() == Some(run)).then_some(id)
+        self.live.cache.delivery()?.seat(self.carrier.as_ref()?)
+    }
+
+    /// Who has a seat in the delivery.
+    pub(super) fn person(&self, seat: usize) -> Option<&PersonId> {
+        let t = self.live.cache.delivery()?;
+        t.agents.get(seat)?.person.as_ref()
+    }
+
+    pub(super) fn carrier_name(&self, seat: usize) -> String {
+        let agent = (self.live.cache.delivery()).and_then(|t| t.agents.get(seat));
+        agent.map_or("Carrier".into(), |a| format!("Carrier {}", a.who(seat)))
+    }
+
+    pub fn household(&self) -> Option<Household> {
+        let id = self.selected.as_deref()?;
+        self.live.role(id)?;
+        let people = self.live.cache.listing().ok()?;
+        let of = |place: fn(&Listed) -> &Option<String>| {
+            (people.iter().filter(|p| place(p).as_deref() == Some(id)))
+                .cloned()
+                .collect()
+        };
+        Some(Household {
+            lives: of(|p| &p.home),
+            works: of(|p| &p.work),
+        })
+    }
+
+    /// The people of the selected building. Whoever carries can be picked.
+    pub(super) fn household_lines(&self, ui: &mut Ui) -> Option<Control> {
+        let Household { lives, works } = self.household()?;
+        let delivery = self.live.cache.delivery();
+        let mut control = None;
+        for (title, people) in [("Lives here", lives), ("Works here", works)] {
+            if people.is_empty() {
+                continue;
+            }
+            ui.colored_label(MUTED, format!("{title} · {}", people.len()));
+            for person in people {
+                let site = |id: &Option<String>| id.as_deref().map(|id| self.site_name(id));
+                let tie = if title == "Lives here" {
+                    site(&person.work).map_or("No work".into(), |s| format!("Works at {s}"))
+                } else {
+                    site(&person.home).map_or("No house".into(), |s| format!("Lives in {s}"))
+                };
+                let at = match &person.at {
+                    At::Site(id) if person.home.as_ref() == Some(id) => "At home".into(),
+                    At::Site(id) => format!("At {}", self.site_name(id)),
+                    At::Ground(_) => "Out on the road".into(),
+                };
+                let line = format!("{} · {tie} · {at}", person.id);
+                if delivery.is_some_and(|t| t.seat(&person.id).is_some()) {
+                    if ui.link(line).on_hover_text("Click for details").clicked() {
+                        control = Some(Control::SelectCarrier { id: person.id });
+                    }
+                } else {
+                    ui.label(line);
+                }
+            }
+        }
+        control
     }
 
     /// Whom the next click on the map sends somewhere.
     pub(super) fn sending(&self) -> Option<usize> {
-        self.sending.filter(|&id| self.carrier() == Some(id))
+        (self.sending == self.carrier).then(|| self.carrier())?
     }
 
     /// The place a click there names: a building, or a point of a road.
@@ -50,8 +119,9 @@ impl Survey {
     pub fn picked(&self) -> Option<Picked<'_>> {
         let id = self.carrier()?;
         Some(Picked {
-            name: name(id),
+            name: self.carrier_name(id),
             following: self.navigation.leading(),
+            person: self.live.cache.person(self.person(id)?).ok()?,
             resident: self.live.cache.delivery()?.resident(id).ok()?,
         })
     }
@@ -62,32 +132,33 @@ impl Survey {
         if let Some((_, at, _)) = t.figures().find(|f| f.0 == id) {
             return Some(Vec2::new(at.x as f32, at.z as f32));
         }
-        let r = t.resident(id).ok()?;
-        let inside = match r.agent.state {
-            State::Arrived => r.to,
-            _ => r.from,
-        };
-        Some(self.live.cache.loaded_site(inside)?.center.as_vec2())
+        Some(
+            self.live
+                .cache
+                .loaded_site(t.inside(id).ok()?)?
+                .center
+                .as_vec2(),
+        )
     }
 
-    pub(super) fn pick_carrier(&mut self, id: usize) -> Result<(), String> {
+    pub(super) fn pick_carrier(&mut self, id: PersonId) -> Result<usize, String> {
         let t = self.live.cache.delivery().ok_or("no delivery is running")?;
-        t.resident(id)?;
-        if self.carrier() != Some(id) {
+        let seat = (t.seat(&id)).ok_or_else(|| format!("{id} carries nothing in this delivery"))?;
+        if self.carrier.as_ref() != Some(&id) {
             super::controls::Stage::set_selected(self, None);
-            self.carrier = self.live.cache.run().map(|run| (run, id));
+            self.carrier = Some(id);
         }
-        Ok(())
+        Ok(seat)
     }
 
     /// Keep the view on a carrier until the player moves it, or let go.
-    pub(super) fn follow_carrier(&mut self, id: Option<usize>) -> Result<(), String> {
+    pub(super) fn follow_carrier(&mut self, id: Option<PersonId>) -> Result<(), String> {
         let Some(id) = id else {
             self.navigation.release();
             return Ok(());
         };
-        let at = self.carrier_at(id);
-        self.pick_carrier(id)?;
+        let seat = self.pick_carrier(id)?;
+        let at = self.carrier_at(seat);
         self.navigation.release();
         self.navigation
             .lead(at.ok_or("this carrier is outside the loaded land")?);
@@ -112,7 +183,17 @@ impl Survey {
 
     /// What a carrier's card says, a label and its text on each row.
     fn carrier_facts(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
-        use super::controls::Stage;
+        let mut facts = self.errand(id)?;
+        let person = self.live.cache.person(self.person(id)?).ok()?;
+        let site = |id: Option<String>| id.map(|id| self.site_name(&id));
+        facts.push(("Home", site(person.home).unwrap_or("No house".into())));
+        facts.push(("Works at", site(person.work).unwrap_or("Nowhere".into())));
+        Some(facts)
+    }
+
+    /// What they are doing now.
+    fn errand(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
+        let name = |id| self.carrier_name(id);
         let t = self.live.cache.delivery()?;
         let r = t.resident(id).ok()?;
         let site = |id: &str| self.site_name(id);
@@ -133,8 +214,7 @@ impl Survey {
         if let Some(walk) = r.agent.walk.as_deref()
             && walk.phase != walk::Phase::Pending
         {
-            let home = || format!("{}, home", site(r.from));
-            let to = walk.to.as_ref().map_or_else(home, place);
+            let to = (walk.to.as_ref()).map_or_else(|| site(r.from), place);
             let still = walk.phase == walk::Phase::Stands;
             let now = match walk.waits_for {
                 _ if still => format!("Waits by {to}"),
@@ -170,26 +250,28 @@ impl Survey {
                     _ => format!("Takes the load back to {}", site(r.to)),
                 }
             }
-            State::Idle if off => "At home · Off the job".into(),
-            State::Idle => match t.status {
-                TrafficStatus::Complete => "At home · Every order is delivered".into(),
-                TrafficStatus::Shortage => "At home · Nothing left to carry".into(),
-                _ => "At home · Waits for the next load".into(),
-            },
+            State::Idle => {
+                let why = match t.status {
+                    _ if off => "Off the job",
+                    TrafficStatus::Complete => "Every order is delivered",
+                    TrafficStatus::Shortage => "Nothing left to carry",
+                    _ => "Waits for the next load",
+                };
+                format!("At {} · {why}", site(r.from))
+            }
             State::Queued if r.held => "Told to wait before setting out".into(),
             State::Queued if let Some(who) = r.yield_walker => {
                 format!("Lets {} by first", name(who))
             }
             State::Queued if r.yield_to.is_some() => "Lets another crew through first".into(),
             State::Queued => "About to set out".into(),
-            State::Walking if r.returning => format!("Walks home to {}", site(r.to)),
+            State::Walking if r.returning => format!("Walks back to {}", site(r.to)),
             State::Walking => format!("Walks to {}", site(r.to)),
             State::Waiting if let Some(who) = stuck => {
                 format!("Held up by {} · Send them elsewhere", name(who))
             }
             State::Waiting => "Waits for the one ahead".into(),
             State::Blocked => "Stopped · The way is blocked".into(),
-            State::Arrived if r.returning => "Home · Waits for the rest of the crew".into(),
             State::Arrived => format!("At {} · Waits for the rest of the crew", site(r.to)),
         };
         let mut facts = vec![("Now", now)];
@@ -228,8 +310,8 @@ impl Survey {
     }
 
     pub(super) fn carrier_card(&mut self, ui: &mut Ui, id: usize) {
-        self.card_title(ui, name(id));
-        let Some(facts) = self.carrier_facts(id) else {
+        self.card_title(ui, self.carrier_name(id));
+        let (Some(facts), Some(person)) = (self.carrier_facts(id), self.person(id).cloned()) else {
             return;
         };
         egui::Grid::new("carrier")
@@ -253,7 +335,7 @@ impl Survey {
                 .clicked()
             {
                 self.control(Control::Follow {
-                    carrier: (!following).then_some(id),
+                    carrier: (!following).then(|| person.clone()),
                 });
             }
             let (label, hint) = if off {
@@ -266,7 +348,7 @@ impl Survey {
             };
             if ui.button(label).on_hover_text(hint).clicked() {
                 self.control(Control::Duty {
-                    carrier: id,
+                    carrier: person.clone(),
                     on: off,
                 });
             }
@@ -277,7 +359,7 @@ impl Survey {
                     .on_hover_text("Then click a building or a road · They wait there")
                     .clicked()
             {
-                self.sending = (!sending).then_some(id);
+                self.sending = (!sending).then_some(person);
             }
         });
     }

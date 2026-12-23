@@ -3,13 +3,13 @@
 {"op":"settle"}
 {"op":"scroll","at":[700,370],"delta":205}
 {"op":"settle"}
-{"op":"wait_for","until":{"state":"on_deck","agent":2},"max_frames":1800}
+{"op":"wait_for","until":{"state":"on_deck","agent":"plot4.1"},"max_frames":1800}
 {"op":"capture"}
 {"op":"control","control":"select_road","id":"bridge"}
 {"op":"click","label":"Close road · carriers detour"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"wait_for","until":{"state":"on_deck","agent":4},"max_frames":1800}
+{"op":"wait_for","until":{"state":"on_deck","agent":"plot4.3"},"max_frames":1800}
 {"op":"capture"}
 {"op":"click","label":"Scenario"}
 {"op":"click","label":"Clear…"}
@@ -18,7 +18,7 @@
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"click","label":"Scenario"}
 {"op":"settle"}
-{"op":"wait_for","until":{"state":"walking","agent":1},"max_frames":1800}
+{"op":"wait_for","until":{"state":"walking","agent":"plot12.2"},"max_frames":1800}
 {"op":"control","control":"select_road","id":"bridge"}
 {"op":"click","label":"Close road · carriers detour"}
 {"op":"settle"}

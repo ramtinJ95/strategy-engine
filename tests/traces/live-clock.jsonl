@@ -29,9 +29,9 @@
 {"op":"control","control":"drawer","panel":"scenario"}
 {"op":"settle"}
 {"op":"click","label":"Restock +1"}
-{"op":"control","control":"duty","carrier":0,"on":false}
+{"op":"control","control":"duty","carrier":"plot12.1","on":false}
 {"op":"settle"}
-{"op":"control","control":"duty","carrier":1,"on":false}
+{"op":"control","control":"duty","carrier":"plot12.2","on":false}
 {"op":"settle"}
 {"op":"click","label":"Order +1"}
 {"op":"control","control":"drawer","panel":null}

@@ -4,9 +4,9 @@
 {"op":"key","key":"Q","hold":140}
 {"op":"scroll","at":[930,520],"delta":330}
 {"op":"settle"}
-{"op":"wait_for","until":{"state":"hauling_on","agent":0,"road":"ramp"},"max_frames":1800}
+{"op":"wait_for","until":{"state":"hauling_on","agent":"plot12.1","road":"ramp"},"max_frames":1800}
 {"op":"advance","frames":54}
 {"op":"capture"}
 {"op":"wait_for","until":{"state":"working","id":"plot2"},"max_frames":1800}
-{"op":"wait_for","until":{"state":"on_deck","agent":0},"max_frames":1800}
+{"op":"wait_for","until":{"state":"on_deck","agent":"plot12.1"},"max_frames":1800}
 {"op":"capture"}

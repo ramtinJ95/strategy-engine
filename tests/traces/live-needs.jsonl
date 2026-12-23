@@ -3,14 +3,15 @@
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"fed","id":"plot4"},"max_frames":3600}
 {"op":"capture"}
-{"op":"control","control":"duty","carrier":0,"on":false}
-{"op":"control","control":"duty","carrier":1,"on":false}
+{"op":"control","control":"duty","carrier":"plot12.1","on":false}
+{"op":"control","control":"duty","carrier":"plot12.2","on":false}
 {"op":"wait_for","until":{"state":"short","id":"plot4"},"max_frames":3600}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"control","control":"select","id":"plot4"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click","label":"Order +1 bread"}
 {"op":"control","control":"select","id":null}
 {"op":"key","key":"F4"}
 {"op":"key","key":"F7"}
@@ -18,8 +19,8 @@
 {"op":"capture"}
 {"op":"key","key":"F7"}
 {"op":"key","key":"F4"}
-{"op":"control","control":"duty","carrier":0,"on":true}
-{"op":"control","control":"duty","carrier":1,"on":true}
+{"op":"control","control":"duty","carrier":"plot12.1","on":true}
+{"op":"control","control":"duty","carrier":"plot12.2","on":true}
 {"op":"wait_for","until":{"state":"fed","id":"plot4"},"max_frames":3600}
 {"op":"settle"}
 {"op":"capture"}

@@ -4,14 +4,14 @@
 {"op":"click","label":"Scenario"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"wait_for","until":{"state":"walking","agent":1},"max_frames":1800}
+{"op":"wait_for","until":{"state":"walking","agent":"plot12.2"},"max_frames":1800}
 {"op":"capture"}
 {"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
-{"op":"wait_for","until":{"state":"across_seam","agents":[0,1]},"max_frames":1800}
+{"op":"wait_for","until":{"state":"across_seam","agents":["plot12.1","plot12.2"]},"max_frames":1800}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"wait_for","until":{"state":"together","agents":[0,1]},"max_frames":1800}
+{"op":"wait_for","until":{"state":"together","agents":["plot12.1","plot12.2"]},"max_frames":1800}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Home"}

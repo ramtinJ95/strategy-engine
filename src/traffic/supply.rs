@@ -150,7 +150,9 @@ impl Tryout {
         }
         let arrivals = (0..board.requests.len()).map(|request| self.0.arrival(request, 1));
         for news in arrivals.chain(self.0.if_unmet().map(News::UnmetNeed)) {
-            let _refused = script.hear(&self.0, &news, true)?;
+            // Only whether the script fails counts here, and a refused order
+            // is no failure. So it need not know which buildings stand.
+            let _refused = script.hear(&self.0, &news, true, &|_| true)?;
         }
         script.decided = false;
         Ok(())
@@ -575,13 +577,11 @@ impl Traffic {
                 good,
                 schedule,
             } = need;
-            if !map.building(&site)? {
-                return Err(format!("no building at {site} to use up {good}"));
-            }
             if (board.needs.iter()).any(|n| n.site == site && n.good == good) {
                 return Err(format!("{site} uses up {good} twice"));
             }
-            board.set_need(0, &site, &good, Some(schedule))?;
+            let stands = map.building(&site)?;
+            board.set_need(0, &site, &good, Some(schedule), &|_| stands)?;
         }
         for item in &initial {
             board.add_stock(item)?;
@@ -724,7 +724,11 @@ impl Traffic {
                     count: l.flow.count,
                 })
                 .collect(),
-            stock: board.stock.clone(),
+            // Without the empty bins that only an ended need had a use for.
+            stock: (board.stock.iter().enumerate())
+                .filter(|&(i, bin)| bin.units != 0 || board.works(i) || board.used_up(i))
+                .map(|(_, bin)| bin.clone())
+                .collect(),
             needs: (board.needs.iter())
                 .filter_map(|n| {
                     Some(Need {

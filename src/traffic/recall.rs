@@ -73,7 +73,6 @@ pub enum Outcome {
 #[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","const":"duty"}}}]))]
 pub struct Duty {
     pub tick: u64,
-    pub resident: usize,
     pub on: bool,
     pub outcome: Outcome,
     /// The ticket they held when asked.
@@ -419,7 +418,6 @@ impl Traffic {
             self.agents[id].off = false;
             return Ok(Duty {
                 tick: self.tick,
-                resident: id,
                 on,
                 outcome: Outcome::BackToWork,
                 ticket,
@@ -478,7 +476,6 @@ impl Traffic {
         self.status = TrafficStatus::Running;
         Ok(Duty {
             tick: self.tick,
-            resident: id,
             on,
             outcome,
             ticket,

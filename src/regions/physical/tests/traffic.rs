@@ -20,15 +20,40 @@ fn action(cmd: Value) -> Action {
     serde_json::from_value(cmd).unwrap()
 }
 
+fn anonymous(mut reply: String) -> String {
+    const PERSON: &str = ",\"person\":\"";
+    while let Some(from) = reply.find(PERSON) {
+        let id = from + PERSON.len();
+        let to = id + reply[id..].find('"').expect("a closed string") + 1;
+        reply.replace_range(from..to, "");
+    }
+    reply
+}
+
 // Compare borrowed replies in wire order, including hidden transitions on
 // return legs via resident queries. Refusals must also agree byte for byte.
+// Only a streamed valley knows who its walkers are, which is left out.
 fn same(s: &mut Stream, r: &mut Session, cmd: Value) -> std::result::Result<(), String> {
+    // A streamed valley answers these about its people, by who they are.
+    if cmd["op"] == "resident" || cmd["op"] == "census" {
+        let of = |t: Option<&crate::traffic::Traffic>| {
+            let t = t.ok_or("start a traffic trial first")?;
+            let reply = match cmd["id"].as_u64() {
+                Some(id) => serde_json::to_string(&t.resident(id as usize)?),
+                None => serde_json::to_string(&t.census()),
+            };
+            Ok::<_, String>(anonymous(reply.unwrap()))
+        };
+        let got = of(s.cache.traffic().ok().map(|t| &*t));
+        assert_eq!(got, of(r.traffic()));
+        return got.map(drop);
+    }
     let want = r
         .execute(serde_json::from_value(cmd.clone()).unwrap())
         .map(|v| serde_json::to_string(&v).unwrap());
     let got = s
         .execute(action(cmd))
-        .map(|v| serde_json::to_string(&v).unwrap());
+        .map(|v| anonymous(serde_json::to_string(&v).unwrap()));
     assert_eq!(got, want);
     got.map(drop)
 }
@@ -241,10 +266,7 @@ fn second_lane_guards_saves_until_replaced_or_cleared() {
     assert_eq!(s.execute(edit()).unwrap_err(), REFUSED);
     same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
     s.execute(edit()).unwrap();
-    for cmd in [
-        json!({"op":"census"}),
-        json!({"op":"lane_distance"}),
-    ] {
+    for cmd in [json!({"op":"census"}), json!({"op":"lane_distance"})] {
         same(&mut s, &mut r, cmd).unwrap_err();
     }
     same(&mut s, &mut r, both).unwrap();
@@ -282,7 +304,9 @@ fn three_thousand_ticks_need_no_reads_or_allocations() {
             let counted = ALLOCATIONS.get();
             s.execute(Action::Convoy { lane: 0, action }).unwrap();
             ALLOCATIONS.set(counted);
-            let Reply::Census(c) = s.execute(Action::StepCensus { ticks: 1 }).unwrap() else {
+            let Reply::Census { trial: Some(c), .. } =
+                s.execute(Action::StepCensus { ticks: 1 }).unwrap()
+            else {
                 unreachable!()
             };
             assert_eq!(c.tick, tick);

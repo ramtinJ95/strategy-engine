@@ -681,7 +681,7 @@ impl Live {
             self.cache
                 .edits
                 .iter()
-                .any(|edit| matches!(edit, Action::Wall { id: wall, .. } if wall == id))
+                .any(|(edit, _)| matches!(edit, Action::Wall { id: wall, .. } if wall == id))
         };
         (1..)
             .map(|i| format!("wall{i}"))
@@ -1453,11 +1453,6 @@ impl Cache {
 
     pub(crate) fn trial(&self) -> Option<&Trial> {
         self.prepared.as_ref().map(|p| &p.trial)
-    }
-
-    /// Which delivery is playing, never the same for two of them.
-    pub(crate) fn run(&self) -> Option<u64> {
-        self.played.as_ref().map(|played| played.run)
     }
 
     pub(crate) fn delivery(&self) -> Option<&Traffic> {

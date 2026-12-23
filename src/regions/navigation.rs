@@ -49,8 +49,7 @@ pub(super) struct Approach {
 
 #[derive(Clone)]
 pub(super) struct Entrance {
-    // Keep the shell known to the viewer even after its terrain page leaves.
-    #[cfg(feature = "viewer")]
+    // Known even after its terrain page leaves.
     pub role: crate::Archetype,
     pub(super) side: Side,
     disconnected: bool,
@@ -66,7 +65,6 @@ impl Entrance {
     /// A building's door as its plot has it, with its path if it has one.
     pub(super) fn fitted(site: &Site, road: Option<Road>, owner: super::Key) -> Self {
         Self {
-            #[cfg(feature = "viewer")]
             role: site.role(),
             side: site.door.expect("building"),
             disconnected: site.disconnected,
@@ -204,6 +202,11 @@ impl crate::network::Routing<'static> for Navigation {
 }
 
 impl Navigation {
+    /// Whether a building stands at a site.
+    pub(super) fn stands(&self, id: &str) -> bool {
+        self.paths.contains_key(id)
+    }
+
     // A stroke may stand alone, but it may not steal a door from the
     // component it served. Compare landings, not pairs of houses: even
     // refitting every house to the same island would break the old link.
@@ -712,7 +715,6 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
             entrances.insert(
                 id.into(),
                 Entrance {
-                    #[cfg(feature = "viewer")]
                     role: site.role(),
                     side: door,
                     disconnected: out,

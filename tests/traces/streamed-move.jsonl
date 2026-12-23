@@ -30,7 +30,7 @@
 {"op":"key","key":"P"}
 {"op":"control","control":"focus","id":"plot3"}
 {"op":"settle"}
-{"op":"wait_for","until":{"state":"at_door","agent":2,"id":"plot3"},"max_frames":1100}
+{"op":"wait_for","until":{"state":"at_door","agent":"plot4.1","id":"plot3"},"max_frames":1100}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}

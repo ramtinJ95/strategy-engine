@@ -14,6 +14,7 @@ pub mod journal;
 mod kit;
 mod motion;
 mod network;
+mod people;
 mod preview;
 pub mod regions;
 mod render;
@@ -51,6 +52,7 @@ use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
 pub use network::RoutePoint;
+pub use people::{At, Listed, PersonId};
 pub use render::{
     AtlasStats, Camera, Capture, DrawStats, PickCamera, SkyDraws, StaticTriangles, StaticUpload,
     finish_code,

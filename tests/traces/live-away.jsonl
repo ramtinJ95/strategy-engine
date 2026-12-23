@@ -13,11 +13,11 @@
 {"op":"wait_for","until":{"state":"working","id":"plot3"},"max_frames":1800}
 {"op":"settle"}
 {"op":"observe"}
-{"op":"wait_for","until":{"state":"walking","agent":5},"max_frames":1800}
+{"op":"wait_for","until":{"state":"walking","agent":"plot4.4"},"max_frames":1800}
 {"op":"observe"}
-{"op":"wait_for","until":{"state":"across_seam","agents":[4,5]},"max_frames":1800}
+{"op":"wait_for","until":{"state":"across_seam","agents":["plot4.3","plot4.4"]},"max_frames":1800}
 {"op":"observe"}
-{"op":"wait_for","until":{"state":"together","agents":[4,5]},"max_frames":1800}
+{"op":"wait_for","until":{"state":"together","agents":["plot4.3","plot4.4"]},"max_frames":1800}
 {"op":"observe"}
 {"op":"wait_for","until":{"state":"complete"},"max_frames":3000}
 {"op":"settle"}

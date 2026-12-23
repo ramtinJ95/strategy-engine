@@ -236,12 +236,7 @@ impl Playback {
         }
     }
 
-    fn step(
-        &mut self,
-        target: &mut impl PlaybackTarget,
-        ticks: u32,
-        recording: &mut Recorder,
-    ) {
+    fn step(&mut self, target: &mut impl PlaybackTarget, ticks: u32, recording: &mut Recorder) {
         let tick = |target: &_| PlaybackTarget::trial(target).map(Trial::tick);
         let before = tick(target);
         let start = Instant::now();
@@ -723,13 +718,7 @@ impl Playback {
                     self.comparison = None;
                     target.clear();
                 } else if enabled {
-                    self.playback_input(
-                        ui,
-                        target,
-                        recording,
-                        next || single,
-                        toggle || play,
-                    );
+                    self.playback_input(ui, target, recording, next || single, toggle || play);
                 }
             });
         });

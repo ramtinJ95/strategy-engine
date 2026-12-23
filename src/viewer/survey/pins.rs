@@ -73,7 +73,7 @@ impl Survey {
                 id: Some(id.clone()),
             },
             Thing::Road(id) => Control::SelectRoad { id: id.clone() },
-            Thing::Carrier(id) => Control::SelectCarrier { id: *id },
+            Thing::Carrier(id) => Control::SelectCarrier { id: id.clone() },
             _ => Control::GoTo {
                 place: place.name.clone(),
             },
@@ -145,7 +145,7 @@ impl Survey {
                 let selected = match &place.thing {
                     Thing::Site(id) => self.selected.as_ref() == Some(id),
                     Thing::Road(id) => roads.selected.as_ref() == Some(id),
-                    Thing::Carrier(id) => self.carrier() == Some(*id),
+                    Thing::Carrier(id) => self.carrier.as_ref() == Some(id),
                     Thing::Ground => false,
                 };
                 (point(&place), selected, place)
