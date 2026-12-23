@@ -220,6 +220,7 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
             exposure: frame.exposure,
             air: frame.air,
             lamps: frame.lamps,
+            seconds: frame.seconds,
             ..Frame::default()
         };
         control.light.direct = glam::Vec3::Y * 1e-20;

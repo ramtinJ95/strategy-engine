@@ -734,8 +734,10 @@ impl Driver {
             Action::Capture {} => {
                 if self.viewer.off_tick() {
                     self.viewer.at_tick = true;
+                    self.viewer.recording.aside = true;
                     let painted = self.paint(vec![]);
                     self.viewer.at_tick = false;
+                    self.viewer.recording.aside = false;
                     painted?;
                 }
                 png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?);
