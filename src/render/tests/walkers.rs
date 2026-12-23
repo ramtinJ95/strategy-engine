@@ -803,7 +803,8 @@ fn walker_budget_and_visible_order() {
         if loaded == 0 {
             let g = r.upload(&s.world, None).unwrap();
             let total = r.draw(&g, c, &target, None, &frame);
-            let measured = if n == 8192 { 52 } else { 16 };
+            // Each page of buildings draws its hearths' fire in both passes.
+            let measured = if n == 8192 { 72 } else { 18 };
             assert!(total.draw_calls <= super::budget(measured), "{total:?}");
         }
     }
