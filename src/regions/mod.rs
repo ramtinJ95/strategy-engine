@@ -22,7 +22,7 @@ thread_local! {
 use crate::{
     Camera, Capture, PlacedSite, Recipe, Site, Trial,
     dressing::Clearance,
-    people::{At, Listed, People, Person, PersonId},
+    people::{At, Listed, Moved, People, Person, PersonId},
     render::{Frame, Page, Renderer, Scene, StaticUpload},
     terrain::Lattice,
     traffic,
@@ -223,7 +223,7 @@ pub struct RefittedSite {
     pub wings_removed: Vec<crate::Side>,
 }
 
-pub(crate) const LAYOUT_HISTORY: usize = 16;
+const LAYOUT_HISTORY: usize = 16;
 
 /// Only edits that fit a building can be staged. The embedded operation
 /// is also the command to submit after inspection, not a cached approval.
@@ -1094,8 +1094,9 @@ pub(crate) struct Cache {
     source: (Recipe, Vec<crate::Command>),
     /// The relief and river under the package, when it has a river.
     pub(crate) land: Option<(crate::Relief, crate::Hydrology)>,
-    /// Committed session edits in order, taken again by new land.
-    edits: Vec<Action>,
+    /// Committed session edits in order, taken again by new land, each with
+    /// what it changed in the register.
+    edits: Vec<(Action, Moved)>,
     /// What a live request will commit if the worker accepts it.
     requested: Option<Action>,
     /// Overrides saved in the opened package file. New land takes them
@@ -1238,6 +1239,13 @@ impl Cache {
         Ok(())
     }
 
+    /// Take a register as it was, with these edits just taken again. What
+    /// they change in a new one is not what they changed in this one.
+    fn populate(&mut self, people: People, edits: Vec<(Action, Moved)>) -> Result<(), String> {
+        (self.people, self.edits) = (people, edits);
+        self.settle_people()
+    }
+
     /// Every building, and how many people it has room for.
     fn housing(nav: &Navigation, seed: u32) -> Result<BTreeMap<&str, u16>, String> {
         let kit = crate::kit::kit()?;
@@ -1254,6 +1262,7 @@ impl Cache {
             let way = nav.route(from, to).ok()?;
             Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
         });
+        self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
         t.staff(seats);
     }
 
@@ -1743,11 +1752,10 @@ impl Cache {
         self.prepared = prepared;
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
-            self.people.undo(&housing);
-            self.edits.pop().expect("undo of a published layout");
+            let (_, moved) = self.edits.pop().expect("undo of a published layout");
+            self.people.undo(moved, &housing);
         } else {
-            self.people.edit(&housing);
-            self.edits.push(action);
+            self.edits.push((action, self.people.edit(&housing)));
         }
         self.worker.navigation = Some(navigation);
     }
@@ -1901,12 +1909,11 @@ impl Cache {
             next.revision = revision;
         }
         let mut next = S::over(next);
-        saves::retake(&mut next, &self.edits)?;
+        saves::retake(&mut next, self.edits.iter().map(|(edit, _)| edit))?;
         // The same valley on other ground keeps its people.
         let cache = next.as_mut();
         if cache.source.0.seed == self.source.0.seed {
-            cache.people = self.people.clone();
-            cache.settle_people()?;
+            cache.populate(self.people.clone(), self.edits.clone())?;
         }
         // From here saves would go to a temporary package, not the file.
         next.as_mut().scratch = Some(land.0);
@@ -2224,7 +2231,7 @@ impl Cache {
                     self.played = None;
                 }
                 self.revision = revision;
-                self.edits.push(edit);
+                self.edits.push((edit, Moved::default()));
                 self.retain(|key| !touched.contains(key));
                 self.schedule()?;
             }

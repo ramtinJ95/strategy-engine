@@ -681,7 +681,7 @@ impl Live {
             self.cache
                 .edits
                 .iter()
-                .any(|edit| matches!(edit, Action::Wall { id: wall, .. } if wall == id))
+                .any(|(edit, _)| matches!(edit, Action::Wall { id: wall, .. } if wall == id))
         };
         (1..)
             .map(|i| format!("wall{i}"))

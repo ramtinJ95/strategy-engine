@@ -2392,6 +2392,34 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
 }
 
 #[test]
+fn a_load_after_an_undo_can_still_undo_every_home() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let first = s.cache.people.clone();
+    run(&mut s, json!({"op":"vacate_site","id":"plot12"}));
+    // One edit more than the layout keeps undos for. After one undo there
+    // are fewer undos than edits, and a load takes every edit again.
+    for n in 0..16 {
+        let turn = ["close", "open"][n % 2];
+        run(
+            &mut s,
+            json!({"op":"gate_closure","id":"watch-gate1","action":turn}),
+        );
+    }
+    run(&mut s, json!({"op":"undo_layout"}));
+    run(&mut s, json!({"op":"save_slot","slot":"home"}));
+    run(&mut s, json!({"op":"load_slot","slot":"home"}));
+    for _ in 0..16 {
+        run(&mut s, json!({"op":"undo_layout"}));
+    }
+    assert!(s.execute(Action::UndoLayout {}).is_err());
+    assert_eq!(s.cache.people, first);
+}
+
+#[test]
 fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let slots = crate::regions::storage::Temporary::new().unwrap();
