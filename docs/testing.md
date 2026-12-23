@@ -923,6 +923,22 @@ in `household`. In a `--regions --navigation` session, ask `census`, or
 `{"op":"resident","id":"plot12.1"}` for one person; `duty` and `send` take the
 same id.
 
+### Take the miller off work in the streamed valley
+
+Open the default viewer. A process of the supply plan states its `workers`; the
+bread plan asks for one at the mill and one at the bakery. They set out from
+home when the delivery starts, and are drawn beside the door while they work
+inside. Select the mill, choose its worker under **Works here** and **Take off
+the job**. The batch stops where it is, the mill's card and pin say whom it
+waits for, and no more flour comes. **Back to work** brings the same person
+back, and the batch goes on from there. A process with no `workers` runs by
+itself.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-staffed.jsonl > target/staffed.jsonl
+jq -c '[.traffic.tick, .household.waits_for, .editor_error]' target/staffed.jsonl | uniq
+```
+
 ### Draw a wall and fit a gate in the streamed valley
 
 Open **Live valley** without a file. The street's houses leave no room for a

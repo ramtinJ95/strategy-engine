@@ -130,6 +130,9 @@ impl Owners {
 pub(super) struct Prepared {
     pub trial: crate::Trial,
     pub owners: std::sync::Arc<Owners>,
+    /// Everyone here with the work this trial gave them, until the session
+    /// that began it takes them over.
+    pub hired: Option<Box<crate::people::People>>,
 }
 
 struct Query {

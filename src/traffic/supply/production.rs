@@ -21,6 +21,36 @@ pub struct Process {
     pub output: Amount,
     pub batches: u32,
     pub ticks: u32,
+    /// How many people it takes. It runs only while they are all at the site;
+    /// with none it runs by itself.
+    #[serde(default, skip_serializing_if = "unattended")]
+    pub workers: u16,
+}
+
+fn unattended(workers: &u16) -> bool {
+    *workers == 0
+}
+
+/// A batch whose inputs are used up and whose output is not there yet.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Batch {
+    Runs {
+        due: u64,
+    },
+    /// Not everyone it takes is there.
+    Waits {
+        ticks_left: u64,
+    },
+}
+
+impl Batch {
+    pub fn due(self) -> Option<u64> {
+        match self {
+            Self::Runs { due } => Some(due),
+            Self::Waits { .. } => None,
+        }
+    }
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -29,22 +59,45 @@ pub struct Station {
     #[serde(flatten)]
     pub process: Process,
     pub finished: u32,
-    pub due: Option<u64>,
+    #[serde(flatten)]
+    pub batch: Option<Batch>,
+    /// The lane of the people it takes.
+    #[serde(skip)]
+    pub(in crate::traffic) crew: Option<usize>,
     #[serde(skip)]
     pub(super) inputs: Vec<usize>,
     #[serde(skip)]
     pub(super) output: usize,
 }
 
-crate::fingerprint::record!(Station: process, finished, due, inputs, output);
+// Whether a batch waits and how many people it takes are suffixes of their
+// sections: a process that runs by itself has neither.
+impl crate::fingerprint::Canonical for Station {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        let Self {
+            process,
+            finished,
+            batch: _, // As its due tick.
+            crew: _,  // The staffed processes in order, after the carriers.
+            inputs,
+            output,
+        } = self;
+        process.feed(out);
+        finished.feed(out);
+        self.due().feed(out);
+        inputs.feed(out);
+        output.feed(out);
+    }
+}
 
 #[cfg(test)]
 pub(super) const STATION_CASES: &[crate::fingerprint::tests::Case<Station>] = crate::fingerprint::tests::fields!(Station(v) {
     process ["initializer", "production"] => v.ticks += 1,
     finished ["production"] => *v += 1,
-    due ["production"] => *v = Some(864),
+    batch ["production"] => *v = Some(Batch::Runs { due: 864 }),
     inputs ["production"] => v[0] = 2,
     output ["production"] => *v = 3,
+    ; skip crew
 });
 
 impl Station {
@@ -78,7 +131,8 @@ impl Station {
         Ok(Self {
             process,
             finished: 0,
-            due: None,
+            batch: None,
+            crew: None,
             inputs,
             output,
         })
@@ -86,7 +140,7 @@ impl Station {
 
     #[cfg(feature = "viewer")]
     pub(crate) fn missing(&self, stock: &[Stock]) -> Option<&Amount> {
-        if self.due.is_some() || self.finished == self.process.batches {
+        if self.batch.is_some() || self.finished == self.process.batches {
             return None;
         }
         self.shortage(|i| stock[i].units)
@@ -100,6 +154,11 @@ impl Station {
             .find_map(|(a, &i)| (free(i) < a.units).then_some(a))
     }
 
+    /// When the batch under way is finished, unless it waits.
+    pub fn due(&self) -> Option<u64> {
+        self.batch.and_then(Batch::due)
+    }
+
     pub(super) fn remaining_output(&self) -> Option<u32> {
         self.process
             .output
@@ -109,35 +168,52 @@ impl Station {
 }
 
 impl Candidate {
-    pub(super) fn produce(&mut self, tick: u64, stations: &[Station]) {
+    /// `hands` is how many of each lane's people are there and at work.
+    pub(super) fn produce(&mut self, tick: u64, stations: &[Station], hands: &[u16]) {
+        let staffed = |s: &Station| (s.crew).is_none_or(|crew| hands[crew] == s.process.workers);
+        // Nothing is finished by nobody, not even on its last tick.
+        for (station, (_, batch)) in stations.iter().zip(&mut self.batches) {
+            *batch = batch.map(|batch| match (batch, staffed(station)) {
+                (Batch::Runs { due }, false) => Batch::Waits {
+                    ticks_left: due - tick,
+                },
+                (Batch::Waits { ticks_left }, true) => Batch::Runs {
+                    due: tick + ticks_left,
+                },
+                _ => batch,
+            });
+        }
         // Publish all completions before any machine claims a new batch:
         // same-tick transfer never depends on which producer was listed first.
-        for (station, (finished, due)) in stations.iter().zip(&mut self.batches) {
-            if *due == Some(tick) {
+        for (station, (finished, batch)) in stations.iter().zip(&mut self.batches) {
+            if *batch == Some(Batch::Runs { due: tick }) {
                 let n = station.process.output.units;
                 self.free[station.output] += n;
                 self.total += n;
                 self.pending_output -= n;
                 *finished += 1;
-                *due = None;
+                *batch = None;
             }
         }
-        for (station, (finished, due)) in stations.iter().zip(&mut self.batches) {
+        for (station, (finished, batch)) in stations.iter().zip(&mut self.batches) {
             if *finished == station.process.batches {
                 continue;
             }
-            if due.is_none() {
-                if station.shortage(|i| self.free[i]).is_some() {
+            if batch.is_none() {
+                if !staffed(station) || station.shortage(|i| self.free[i]).is_some() {
                     continue;
                 }
                 for (a, &i) in station.process.inputs.iter().zip(&station.inputs) {
                     self.free[i] -= a.units;
                     self.total -= a.units;
                 }
-                *due = Some(tick + u64::from(station.process.ticks));
+                *batch = Some(Batch::Runs {
+                    due: tick + u64::from(station.process.ticks),
+                });
             }
-            let due = due.expect("active batch");
-            self.next_due = Some(self.next_due.map_or(due, |d| d.min(due)));
+            if let Some(due) = batch.and_then(Batch::due) {
+                self.next_due = Some(self.next_due.map_or(due, |d| d.min(due)));
+            }
         }
     }
 }

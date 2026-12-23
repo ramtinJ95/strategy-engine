@@ -30,6 +30,8 @@ pub(in crate::viewer) struct Picked<'a> {
 pub(in crate::viewer) struct Household {
     pub lives: Vec<Listed>,
     pub works: Vec<Listed>,
+    /// Whom the work here waits for.
+    pub waits_for: Vec<PersonId>,
 }
 
 impl Survey {
@@ -45,8 +47,17 @@ impl Survey {
     }
 
     pub(super) fn carrier_name(&self, seat: usize) -> String {
-        let agent = (self.live.cache.delivery()).and_then(|t| t.agents.get(seat));
-        agent.map_or("Carrier".into(), |a| format!("Carrier {}", a.who(seat)))
+        let Some(t) = self.live.cache.delivery() else {
+            return "Carrier".into();
+        };
+        let who = t.agents[seat].who(seat);
+        match t.works_on(seat) {
+            Some(job) => {
+                let good = super::barriers::title(&job.process.output.good);
+                format!("{good} maker {who}")
+            }
+            None => format!("Carrier {who}"),
+        }
     }
 
     pub fn household(&self) -> Option<Household> {
@@ -58,7 +69,17 @@ impl Survey {
                 .cloned()
                 .collect()
         };
+        let delivery = self.live.cache.delivery();
+        let jobs = (delivery.iter()).flat_map(|t| {
+            t.supply
+                .iter()
+                .flat_map(|b| &b.production)
+                .map(move |job| (t, job))
+        });
         Some(Household {
+            waits_for: (jobs.filter(|(_, job)| job.process.site == id))
+                .filter_map(|(t, job)| t.agents[t.waits_for(job)?].person.clone())
+                .collect(),
             lives: of(|p| &p.home),
             works: of(|p| &p.work),
         })
@@ -66,7 +87,11 @@ impl Survey {
 
     /// The people of the selected building. Whoever carries can be picked.
     pub(super) fn household_lines(&self, ui: &mut Ui) -> Option<Control> {
-        let Household { lives, works } = self.household()?;
+        let Household {
+            lives,
+            works,
+            waits_for,
+        } = self.household()?;
         let delivery = self.live.cache.delivery();
         let mut control = None;
         for (title, people) in [("Lives here", lives), ("Works here", works)] {
@@ -86,8 +111,12 @@ impl Survey {
                     At::Site(id) => format!("At {}", self.site_name(id)),
                     At::Ground(_) => "Out on the road".into(),
                 };
-                let line = format!("{} · {tie} · {at}", person.id);
-                if delivery.is_some_and(|t| t.seat(&person.id).is_some()) {
+                let mut line = format!("{} · {tie} · {at}", person.id);
+                let seat = delivery.and_then(|t| Some(&t.agents[t.seat(&person.id)?]));
+                if let Some(agent) = seat {
+                    if agent.off {
+                        line += " · Off the job";
+                    }
                     if ui.link(line).on_hover_text("Click for details").clicked() {
                         control = Some(Control::SelectCarrier { id: person.id });
                     }
@@ -95,6 +124,9 @@ impl Survey {
                     ui.label(line);
                 }
             }
+        }
+        for who in waits_for {
+            ui.colored_label(super::GOLD, format!("Work here waits for {who}"));
         }
         control
     }
@@ -143,7 +175,7 @@ impl Survey {
 
     pub(super) fn pick_carrier(&mut self, id: PersonId) -> Result<usize, String> {
         let t = self.live.cache.delivery().ok_or("no delivery is running")?;
-        let seat = (t.seat(&id)).ok_or_else(|| format!("{id} carries nothing in this delivery"))?;
+        let seat = (t.seat(&id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
         if self.carrier.as_ref() != Some(&id) {
             super::controls::Stage::set_selected(self, None);
             self.carrier = Some(id);
@@ -228,7 +260,7 @@ impl Survey {
             let then = match (off, walk.waits_for) {
                 (_, Some(_)) => format!("Walks to {to}"),
                 (true, _) => "Off the job".into(),
-                (false, _) => "Back to work".into(),
+                (false, _) => "To work".into(),
             };
             return Some(vec![
                 ("Now", now),
@@ -252,10 +284,15 @@ impl Survey {
             }
             State::Idle => {
                 let why = match t.status {
-                    _ if off => "Off the job",
-                    TrafficStatus::Complete => "Every order is delivered",
-                    TrafficStatus::Shortage => "Nothing left to carry",
-                    _ => "Waits for the next load",
+                    _ if off => "Off the job".into(),
+                    _ if let Some(job) = t.works_on(id)
+                        && let Some(board) = &t.supply =>
+                    {
+                        super::super::playback::station_state(job, board, t)
+                    }
+                    TrafficStatus::Complete => "Every order is delivered".into(),
+                    TrafficStatus::Shortage => "Nothing left to carry".into(),
+                    _ => "Waits for the next load".into(),
                 };
                 format!("At {} · {why}", site(r.from))
             }
@@ -339,11 +376,11 @@ impl Survey {
                 });
             }
             let (label, hint) = if off {
-                ("Back to work", "They take loads again")
+                ("Back to work", "They go back to their work")
             } else {
                 (
                     "Take off the job",
-                    "They bring back what they carry and take no more loads",
+                    "They bring back what they carry, and their work waits",
                 )
             };
             if ui.button(label).on_hover_text(hint).clicked() {

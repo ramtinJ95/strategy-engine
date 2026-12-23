@@ -803,7 +803,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
             }
             2 => {
                 assert!(s.requested != home && s.evicted > 0);
-                assert!(board.production[0].due.is_some() && !s.pins.is_empty());
+                assert!(board.production[0].batch.is_some() && !s.pins.is_empty());
             }
             3 => assert_eq!((board.production[0].finished, cargo.carried), (1, 1)),
             4 => assert_eq!((board.production[1].finished, cargo.carried), (1, 2)),
@@ -813,7 +813,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
             }
             6 => {
                 // Only the refuelled bakery can be keeping this region loaded.
-                assert!(s.requested != home && board.production[1].due.is_some());
+                assert!(s.requested != home && board.production[1].batch.is_some());
                 assert_eq!(cargo.idle, 6);
                 assert_eq!(s.pins.len(), 1);
             }
@@ -882,7 +882,7 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
             // With every carrier home, the working bakery alone keeps its
             // region loaded.
             bakery_pinned |= cargo.idle == 6
-                && board.production[1].due.is_some()
+                && board.production[1].batch.is_some()
                 && s.pins.len() == 1
                 && s.resident.contains(&s.pins[0]);
             if let Some((frame, tick, status, before)) =
@@ -1424,7 +1424,7 @@ fn live_props_break_by_their_parts_and_a_delivery_goes_on() {
             // Both ends of the delivery have a broken prop beside the door.
             5 => {
                 let supply = f.traffic.unwrap().supply.as_ref().unwrap();
-                assert!(supply.production.iter().any(|job| job.due.is_some()));
+                assert!(supply.production.iter().any(|job| job.batch.is_some()));
             }
             _ => unreachable!(),
         }
@@ -1522,6 +1522,48 @@ fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
     assert_eq!((shot, census.len()), (5, 2));
     // The load brings back everyone, with their home, work and place.
     assert!(census[0].len() > 6 && census[0] == census[1]);
+}
+
+#[test]
+#[ignore = "the mill of the default valley without its miller; requires a wgpu adapter"]
+fn live_mill_waits_for_its_miller_and_goes_on_with_them() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut miller) = (0, None);
+    for line in include_str!("../../../tests/traces/live-staffed.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        let mill = &f.traffic.unwrap().supply.as_ref().unwrap().production[0];
+        let house = f.view.household.as_ref().unwrap();
+        let worker = (house.works.iter())
+            .find(|p| f.traffic.unwrap().seat(&p.id) == Some(6))
+            .map(|p| p.id.clone());
+        match shot {
+            1 => {
+                assert!(house.waits_for.is_empty() && mill.due().is_some());
+                miller = worker;
+            }
+            2 => {
+                assert_eq!(house.waits_for.first(), miller.as_ref());
+                assert!(mill.finished == 0 && mill.batch.is_some() && mill.due().is_none());
+                let who = miller.as_ref().unwrap();
+                assert!(
+                    says(&format!("Work here waits for {who}"))
+                        && says(&format!("· waits for {who}"))
+                );
+            }
+            3 => {
+                assert!(house.waits_for.is_empty() && worker == miller);
+                assert_eq!(mill.finished, mill.process.batches);
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 3);
 }
 
 #[test]

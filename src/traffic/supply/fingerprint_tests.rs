@@ -211,6 +211,6 @@ fn fingerprint_separates_work_and_production_clocks() {
     let s = session(include_str!("../../../scenes/production.jsonl"));
     let mut t = s.traffic().unwrap().clone();
     let before = t.fingerprint(&s.world);
-    t.supply.as_mut().unwrap().production[0].due = Some(42);
+    t.supply.as_mut().unwrap().production[0].batch = Some(Batch::Runs { due: 42 });
     only_changed(&before, &t.fingerprint(&s.world), "production");
 }

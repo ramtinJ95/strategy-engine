@@ -38,7 +38,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 - [ ] **Interrupt & reassign a working carrier:** Support reassigning an active carrier before pickup, in transit, and after hand-off (releasing reservations, tracking dropped/held cargo, and keeping the resident's identity across jobs).
   - *Partly.* Default valley: any carrier can be taken off the job before pickup, in transit or after hand-off, and put back to work. What was set aside is free again, a load in hand goes back to its source for the next free carrier, or is delivered first where there is no room to turn. Off the job they go where they are sent and are still themselves. Missing: giving them another job.
 - [ ] **Staffed work:** A process runs only while the workers its role names are at the site. Taking a worker away stops the output and shows why.
-  - *Not started.* Default valley: the mill and the bakery produce with nobody inside.
+  - *Partly.* Default valley: the miller and the baker walk to work from home, and their batch runs only while they are there. Off the job, it waits, and the building's card and pin say for whom. Put back, the same person goes on with the same batch. Missing: the role that names the workers (A2); the count is in the supply plan.
 - [ ] **Needs and consumption:** Any site can use up goods on a schedule set by data or by script. Record an unmet need with its tick, site and good, so that a missing meal traces back to the delivery that failed.
   - *Not started.* Default valley: nothing is eaten, and a delivery ends when the store is full.
 

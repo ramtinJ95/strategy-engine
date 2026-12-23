@@ -159,12 +159,18 @@ impl Survey {
             let from = self.site_name(&order.from);
             format!("{units} {} at {from} waits for a carrier", order.good)
         });
+        // Not whoever is only on the way there.
+        let idle = (t.supply.iter().flat_map(|b| &b.production)).find_map(|job| {
+            let seat = t.waits_for(job).filter(|&seat| t.agents[seat].off)?;
+            let site = self.site_name(&job.process.site);
+            Some(format!("{site} waits for {}", self.carrier_name(seat)))
+        });
         let text = match t.status {
             // The clock stopped for this, whatever else waits.
             _ if let Some(id) = t.holds_up() => {
                 format!("{} is held up · Send them elsewhere", self.carrier_name(id))
             }
-            _ if let Some(waits) = waits => waits,
+            _ if let Some(waits) = waits.or(idle) => waits,
             TrafficStatus::Running => return,
             TrafficStatus::Shortage => t
                 .supply

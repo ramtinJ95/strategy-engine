@@ -44,6 +44,8 @@ pub(super) enum Sign {
     Closed,
     /// Work waits here for this good.
     Short(String),
+    /// Work waits here for this person.
+    Waits(String),
     Blocked,
 }
 
@@ -99,6 +101,7 @@ impl Place {
             None => self.name.clone(),
             Some(Sign::Closed) => format!("{} · closed", self.name),
             Some(Sign::Blocked) => format!("{} · blocked", self.name),
+            Some(Sign::Waits(who)) => format!("{} · waits for {who}", self.name),
             Some(Sign::Short(good)) => format!("{} · needs {good}", self.name),
         }
     }
@@ -172,8 +175,14 @@ impl Survey {
             return Some(Sign::Closed);
         }
         let t = self.live.cache.delivery()?;
-        let board = (t.supply.as_ref()).filter(|_| t.status == TrafficStatus::Shortage)?;
+        let board = t.supply.as_ref()?;
         let mut jobs = board.production.iter().filter(|j| j.process.site == id);
+        if let Some(seat) = jobs.clone().find_map(|job| t.waits_for(job)) {
+            return Some(Sign::Waits(t.agents[seat].who(seat)));
+        }
+        if t.status != TrafficStatus::Shortage {
+            return None;
+        }
         let item = jobs.find_map(|job| job.missing(&board.stock))?;
         Some(Sign::Short(item.good.clone()))
     }

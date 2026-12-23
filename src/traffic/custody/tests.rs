@@ -203,8 +203,8 @@ fn street_tickets_balance_every_tick() {
         let [mill, bakery] = &board.production[..] else {
             unreachable!()
         };
-        let milling = mill.finished + u32::from(mill.due.is_some());
-        let baking = bakery.finished + u32::from(bakery.due.is_some());
+        let milling = mill.finished + u32::from(mill.batch.is_some());
+        let baking = bakery.finished + u32::from(bakery.batch.is_some());
         let bins = [
             4 - outbound[0],
             grain - 2 * milling,

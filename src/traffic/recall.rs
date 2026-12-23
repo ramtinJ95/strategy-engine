@@ -60,6 +60,8 @@ pub enum Phase {
 pub enum Outcome {
     /// They had no load. On the way home from a delivery they walk on.
     Unladen,
+    /// Their work at a building waits for them.
+    LeavesWork,
     /// The load set aside for them is free for another carrier.
     Unreserved,
     /// They bring the load back to where it came from.
@@ -330,6 +332,29 @@ impl Traffic {
         })
     }
 
+    /// Whom a process waits for, by their seat: someone the player took off
+    /// the job, or else someone on the way to it while all it needs is there.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn waits_for(&self, job: &super::Station) -> Option<usize> {
+        let crew = job.crew.filter(|_| job.finished < job.process.batches)?;
+        let missing = |off: bool| {
+            (self.agents.iter()).position(|a| a.lane == crew && a.away() && a.off == off)
+        };
+        let ready = || {
+            job.missing(&self.supply.as_ref()?.stock)
+                .is_none()
+                .then_some(())
+        };
+        missing(true).or_else(|| ready().and_then(|()| missing(false)))
+    }
+
+    /// The process someone has their work at, if they do not carry.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn works_on(&self, id: usize) -> Option<&super::Station> {
+        let lane = self.agents.get(id)?.lane;
+        (self.supply.as_ref()?.production.iter()).find(|job| job.crew == Some(lane))
+    }
+
     /// The earliest `id` can turn back. Someone about to take the vehicle
     /// over from one who stands aside first draws it clear of them: turned
     /// any sooner, it would come round onto them. None if the leg ends first.
@@ -404,14 +429,14 @@ impl Traffic {
         let a = (self.agents.get(id)).ok_or_else(|| format!("unknown resident {id}"))?;
         if a.off != on {
             return Err(if on {
-                "This carrier is at work already"
+                "They are at work already"
             } else {
-                "This carrier is off the job already"
+                "They are off the job already"
             }
             .into());
         }
         if self.distance.is_some() {
-            return Err("a carrier cannot turn back while distance is tracked".into());
+            return Err("nobody can turn back while distance is tracked".into());
         }
         let ticket = custody.tickets(id..id + 1).pop();
         if on && self.call_home(id, ways)? {
@@ -427,6 +452,8 @@ impl Traffic {
         let a = &self.agents[id];
         let (outcome, recall) = if on {
             (Outcome::BackToWork, None)
+        } else if self.lanes[a.lane].stays() {
+            (Outcome::LeavesWork, None)
         } else if ticket.is_none() {
             (Outcome::Unladen, None)
         } else if let Some(at) = a.position {

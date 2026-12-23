@@ -39,7 +39,13 @@ pub(super) fn arrowhead(p: &egui::Painter, at: Pos2, way: Vec2, size: f32, color
 fn glyph(p: &egui::Painter, at: Pos2, sign: &Sign) {
     let line = Stroke::new(2., INK);
     p.circle_filled(at, 6.5, GOLD);
-    if matches!(sign, Sign::Short(_)) {
+    if matches!(sign, Sign::Waits(_)) {
+        // The outline of whoever is not there.
+        let line = Stroke::new(1.5, INK);
+        p.circle_stroke(at - Vec2::new(0., 2.4), 1.8, line);
+        let shoulders = [(-3.2, 4.2), (-2.2, 1.2), (2.2, 1.2), (3.2, 4.2)];
+        p.line(shoulders.map(|(x, y)| at + Vec2::new(x, y)).to_vec(), line);
+    } else if matches!(sign, Sign::Short(_)) {
         p.line_segment([at - Vec2::new(0., 3.5), at + Vec2::new(0., 0.8)], line);
         p.circle_filled(at + Vec2::new(0., 3.4), 1.2, INK);
     } else {

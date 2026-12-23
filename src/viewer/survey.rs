@@ -89,6 +89,8 @@ fn bread_delivery(store: &str, mill: &str, bakery: &str) -> Result<Action, Strin
     }
     for job in &mut plan.production {
         bind(&mut job.site)?;
+        // Moves into the valley's own plan file with the rest of its numbers.
+        job.workers = 1;
     }
     Ok(Action::Supply { plan })
 }
@@ -892,7 +894,7 @@ impl Survey {
                 let bread = self.bread();
                 let make = ui
                     .add_enabled(bread.is_ok(), egui::Button::new("Make bread"))
-                    .on_hover_text("Six carriers · Grain to mill, flour to bakery, bread to store");
+                    .on_hover_text("Six carriers, a miller and a baker · Grain to mill, flour to bakery, bread to store");
                 match bread {
                     Ok(action) if make.clicked() => {
                         self.live.error = self.live.execute(action).err();

@@ -708,7 +708,7 @@ pub(in crate::regions) fn prepare(
         map.owners = (*prepared.owners).clone();
         let seat = |t: &crate::traffic::Traffic, id| {
             t.seat(id)
-                .ok_or_else(|| format!("{id} carries nothing in this delivery"))
+                .ok_or_else(|| format!("{id} has no work in this delivery"))
         };
         let (mut duty, mut sent) = (None, None);
         match action {
@@ -718,7 +718,7 @@ pub(in crate::regions) fn prepare(
             Action::Send { resident, to } => {
                 sent = Some(t.send(seat(t, &resident)?, to, &mut map)?)
             }
-            _ => unreachable!("an order to a carrier"),
+            _ => unreachable!("an order to a person"),
         }
         if map.cost.visits == super::VISITS {
             return Err("forecast exceeds page budget".into());
@@ -1363,6 +1363,7 @@ fn migrate(
     if let Some(Prepared {
         trial: Trial::Traffic(t),
         owners,
+        ..
     }) = prepared
     {
         let mut profiles = Profiles::new(map);
@@ -1371,6 +1372,9 @@ fn migrate(
                 return Err("per-crew road avoidance is unavailable".into());
             }
             let (from, to, width) = leg.endpoints();
+            if from == to {
+                return profiles.doorstep(from);
+            }
             profiles.leg(from, to, width)
         });
         if report.closed

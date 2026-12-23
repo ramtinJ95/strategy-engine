@@ -265,16 +265,16 @@ pub(super) trait Stage {
         Err("play speed requires the live valley".into())
     }
     fn select_carrier(&mut self, _id: PersonId) -> Result<(), String> {
-        Err("carrier selection requires the live valley".into())
+        Err("picking a person requires the live valley".into())
     }
     fn follow(&mut self, _carrier: Option<PersonId>) -> Result<(), String> {
-        Err("following a carrier requires the live valley".into())
+        Err("following a person requires the live valley".into())
     }
     fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
-        Err("taking a carrier off the job requires the live valley".into())
+        Err("taking someone off the job requires the live valley".into())
     }
     fn send(&mut self, _carrier: PersonId, _to: crate::traffic::walk::Place) -> Result<(), String> {
-        Err("taking a carrier off the job requires the live valley".into())
+        Err("taking someone off the job requires the live valley".into())
     }
     fn apply_script(&mut self, _script: crate::Script) -> Result<(), String> {
         Err("scripts during play require the live valley".into())
@@ -532,7 +532,7 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
             rows.push(("Stock", stock.join(" · ")));
         }
         for job in board.production.iter().filter(|j| j.process.site == id) {
-            rows.push(("Makes", super::playback::station_state(job, board)));
+            rows.push(("Makes", super::playback::station_state(job, board, t)));
         }
     }
     egui::Grid::new("inspector")

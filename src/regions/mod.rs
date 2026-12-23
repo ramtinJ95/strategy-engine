@@ -1246,17 +1246,6 @@ impl Cache {
             .collect())
     }
 
-    /// Give the delivery about to start its people.
-    fn hire(&mut self, t: &mut traffic::Traffic) {
-        use crate::network::Routing;
-        let nav = self.worker.navigation.as_deref().expect("a live layout");
-        let seats = self.people.hire(&t.crews(), |from, to| {
-            let way = nav.route(from, to).ok()?;
-            Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
-        });
-        t.staff(seats);
-    }
-
     fn listed(
         id: &PersonId,
         person: &Person,
@@ -1516,7 +1505,8 @@ impl Cache {
         let requested = action.clone();
         let pending = match action {
             Action::Supply { plan } => {
-                let request = physical::Request::Supply(plan, self.slot.again()?);
+                let request =
+                    physical::Request::Supply(plan, self.slot.again()?, self.people.clone());
                 self.worker.start(self.revision, request)
             }
             edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
@@ -1762,10 +1752,10 @@ impl Cache {
 
     fn begin(&mut self, mut prepared: physical::Prepared, start: Action) -> Reply<'_> {
         self.played = Some(saves::Played::new(&self.edits, &self.people, start));
-        if let Trial::Traffic(t) = &mut prepared.trial {
-            if t.supply.is_some() {
-                self.hire(t);
-            }
+        if let Some(people) = prepared.hired.take() {
+            self.people = *people;
+        }
+        if let Trial::Traffic(t) = &prepared.trial {
             self.slot.opened(t);
         }
         Reply::trial(&self.prepared.insert(prepared).trial)
@@ -2028,7 +2018,8 @@ impl Cache {
                 }
                 let start = Action::Supply { plan: plan.clone() };
                 let slot = self.slot.again()?;
-                return self.start_trial(start, physical::Request::Supply(plan, slot));
+                let request = physical::Request::Supply(plan, slot, self.people.clone());
+                return self.start_trial(start, request);
             }
             Action::Restock { stock } => {
                 if !self.navigation_enabled {

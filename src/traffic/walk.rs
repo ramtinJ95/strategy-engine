@@ -9,7 +9,7 @@
 use super::{
     Agent, Lane, Leg, State, Traffic, TrafficStatus, gap, priority, recall::SIDESTEP, stand::Stand,
 };
-use crate::motion::End;
+use crate::{motion::End, people::PersonId};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -216,6 +216,27 @@ impl End {
 }
 
 impl Walk {
+    /// Someone about to set out.
+    fn new(phase: Phase, [from, goal]: [End; 2], way: Way, asked: u64) -> Self {
+        Self {
+            phase,
+            to: None,
+            waits_for: None,
+            position: None,
+            way,
+            from,
+            goal,
+            elapsed: 0,
+            next: 1,
+            until: 0,
+            aside: None,
+            asked,
+            then: None,
+            stuck: 0,
+            former: None,
+        }
+    }
+
     fn travelled(&self) -> f64 {
         let trip = &self.way.leg.forecast;
         trip.goal(self.elapsed).min(trip.distance)
@@ -523,7 +544,7 @@ impl Agent {
 
     /// What a refusal calls them: who they are, or else their seat.
     pub(crate) fn who(&self, seat: usize) -> String {
-        (self.person.as_ref()).map_or_else(|| seat.to_string(), ToString::to_string)
+        (self.person.as_ref()).map_or_else(|| format!("resident {seat}"), ToString::to_string)
     }
 
     /// Where someone's body is, whatever they are out for.
@@ -693,11 +714,11 @@ impl Traffic {
     ) -> Result<Sent, String> {
         let board = self.supply.as_ref().ok_or("start a supply trial first")?;
         if !board.right_of_way {
-            return Err("carriers do not give way to each other in this trial".into());
+            return Err("people do not give way to each other in this trial".into());
         }
         let a = (self.agents.get(id)).ok_or_else(|| format!("unknown resident {id}"))?;
         if !a.off {
-            return Err("Take this carrier off the job first".into());
+            return Err("Take them off the job first".into());
         }
         let taken: Vec<_> = self.claimed(id).collect();
         let goal = ways.stop(&to, &taken)?;
@@ -713,6 +734,35 @@ impl Traffic {
                 _ => Outcome::SetsOut,
             },
         })
+    }
+
+    /// Before the first tick: whoever has their work at a building and lives
+    /// in another sets out from home. Those without a house are there.
+    pub(crate) fn come_to_work(
+        &mut self,
+        home: impl Fn(&PersonId) -> Option<String>,
+        ways: &mut impl Ways,
+    ) -> Result<(), String> {
+        let board = self.supply.as_ref().ok_or("start a supply trial first")?;
+        if !board.right_of_way {
+            return Ok(());
+        }
+        let carriers = board.choices.len();
+        for a in self.agents.iter_mut().filter(|a| a.lane >= carriers) {
+            let site = &self.lanes[a.lane].flow.from;
+            let Some((who, home)) = a.person.as_ref().and_then(|p| Some((p, home(p)?))) else {
+                continue;
+            };
+            if home == *site {
+                continue;
+            }
+            let ends = [home, site.clone()].map(End::Door);
+            let way = (ways.way(&ends[0], &ends[1]))
+                .map_err(|why| format!("{who} cannot come to work: {why}"))?;
+            a.walk = Some(Box::new(Walk::new(Phase::Waits, ends, way, self.tick)));
+        }
+        self.settle_roads();
+        Ok(())
     }
 
     /// Back home, to the crew. Whether they are out and have to walk.
@@ -769,27 +819,19 @@ impl Traffic {
             }
             _ => {
                 let from = old.map_or(&home, |w| w.here()).clone();
+                let phase = if a.state == State::Idle {
+                    Phase::Waits
+                } else {
+                    Phase::Pending
+                };
+                let way = ways.way(&from, &goal)?;
+                // Whoever waits already keeps their turn.
+                let asked =
+                    (old.filter(|w| w.phase == Phase::Waits)).map_or(self.tick, |w| w.asked);
                 Walk {
-                    phase: if a.state == State::Idle {
-                        Phase::Waits
-                    } else {
-                        Phase::Pending
-                    },
                     to,
-                    waits_for: None,
                     position: old.and_then(|w| w.position),
-                    way: ways.way(&from, &goal)?,
-                    from,
-                    goal,
-                    elapsed: 0,
-                    next: 1,
-                    until: 0,
-                    aside: None,
-                    // Whoever waits already keeps their turn.
-                    asked: (old.filter(|w| w.phase == Phase::Waits)).map_or(self.tick, |w| w.asked),
-                    then: None,
-                    stuck: 0,
-                    former: None,
+                    ..Walk::new(phase, [from, goal], way, asked)
                 }
             }
         };
@@ -1233,7 +1275,7 @@ impl Traffic {
                 && (walk.aside.as_ref()).is_none_or(|aside| aside.back)
                 && self.in_the_way(id, walk, walk.until).is_some()
             {
-                return Err((id, format!("wait for carrier {} to pass", a.who(id))));
+                return Err((id, format!("wait for {} to pass", a.who(id))));
             }
         }
         self.settle_roads();
@@ -1248,7 +1290,7 @@ impl Traffic {
             if !ways.beside(road, out, &[]).is_some_and(same) {
                 let there = old.position.is_some_and(|p| p.xz().distance(side) < 1e-6);
                 let verb = if there { "stands" } else { "is to stand" };
-                return Err(format!("carrier {who} {verb} there"));
+                return Err(format!("{who} {verb} there"));
             }
         }
         if let Some(aside) = &old.aside {
@@ -1256,11 +1298,11 @@ impl Traffic {
             let out = (aside.side - road).xz().normalize_or_zero();
             let same = |end| matches!(end, End::Beside { side, .. } if side.distance(aside.side.xz()) < 1e-6);
             if !ways.beside(road.xz(), out, &[]).is_some_and(same) {
-                return Err(format!("carrier {who} stands there"));
+                return Err(format!("{who} stands there"));
             }
         }
         let mut walk = old.clone();
-        let lost = |_| format!("carrier {who} would have no way");
+        let lost = |_| format!("{who} would have no way");
         if old.phase == Phase::Stands {
             let home = End::Door(self.lanes[self.agents[id].lane].flow.from.clone());
             ways.way(&old.goal, &home).map_err(lost)?;
@@ -1281,7 +1323,7 @@ impl Traffic {
                 walk.way = ways.way(&walk.from, &old.goal).map_err(lost)?;
                 (walk.elapsed, walk.next) = (0, 1);
             } else {
-                return Err(format!("wait for carrier {who} to pass"));
+                return Err(format!("wait for {who} to pass"));
             }
             if walk.phase == Phase::Walks {
                 walk.until = self.next_room(id, &walk);

@@ -798,7 +798,7 @@ impl Playback {
                         }
                     });
                 } else {
-                    ui.label(format!("{} · {}", name(site), station_state(job, board)));
+                    ui.label(format!("{} · {}", name(site), station_state(job, board, t)));
                 }
             }
         });
@@ -865,7 +865,7 @@ impl Playback {
                         let process = &job.process;
                         let site = &process.site;
                         let missing = job.missing(&board.stock);
-                        ui.label(format!("{site} · {}", station_state(job, board)))
+                        ui.label(format!("{site} · {}", station_state(job, board, t)))
                             .on_hover_text(format!(
                                 "{} ticks per batch · {} {} produced per batch",
                                 process.ticks, process.output.units, process.output.good
@@ -1009,9 +1009,12 @@ impl Playback {
 pub(super) fn station_state(
     job: &crate::traffic::Station,
     board: &crate::traffic::Supply,
+    t: &crate::traffic::Traffic,
 ) -> String {
     let process = &job.process;
-    let state = if job.due.is_some() {
+    let state = if let Some(seat) = t.waits_for(job) {
+        format!("waits for {}", t.agents[seat].who(seat))
+    } else if job.batch.is_some() {
         "working".into()
     } else if let Some(item) = job.missing(&board.stock) {
         format!("needs {}", item.good)

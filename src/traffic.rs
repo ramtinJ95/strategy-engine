@@ -19,7 +19,9 @@ mod stand;
 use stand::Member;
 mod supply;
 pub mod walk;
-pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
+pub use supply::{
+    Amount, Batch, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals,
+};
 pub(crate) use supply::{Dispatcher, MAX_BINS, Refusal, SupplyMap, Tryout};
 mod work;
 use crate::{
@@ -204,12 +206,16 @@ impl Lane {
         let reverse = (flow.trips > 1)
             .then(|| between(&flow.to, &flow.from, WIDTH))
             .transpose()?;
+        Ok(Self::on(flow, leg, reverse))
+    }
+
+    fn on(flow: Flow, leg: Arc<Leg>, reverse: Option<Arc<Leg>>) -> Self {
         let manifest = flow.cargo.map(|_| Manifest {
             at_source: u32::from(flow.count) * u32::from(flow.trips),
             carried: 0,
             delivered: 0,
         });
-        Ok(Self {
+        Self {
             active: flow.count,
             delivery: None,
             yield_to: None,
@@ -227,7 +233,30 @@ impl Lane {
             started_at: 0,
             arrived: 0,
             ready_at: 0,
-        })
+        }
+    }
+
+    /// People whose work is at a building, and who carry nothing from it.
+    fn staying(doorstep: Arc<Leg>, count: u16) -> Self {
+        let (site, ..) = doorstep.endpoints();
+        let flow = Flow {
+            from: site.into(),
+            to: site.into(),
+            count,
+            interval_ticks: 30,
+            trips: 1,
+            cargo: None,
+            orders: Vec::new(),
+        };
+        Self {
+            active: 0,
+            ..Self::on(flow, doorstep, None)
+        }
+    }
+
+    /// Whether its people work at a building and never leave with a load.
+    pub(crate) fn stays(&self) -> bool {
+        self.flow.from == self.flow.to
     }
 
     fn agent(&self, lane: usize, i: usize) -> Agent {
@@ -553,6 +582,24 @@ impl Leg {
                 hit.site, hit.part
             ));
         }
+        Ok(Self::compiled(forecast))
+    }
+
+    /// The way out of a building's own door.
+    pub(crate) fn doorstep<'a>(
+        read: impl crate::motion::Reads<'a>,
+        id: &str,
+    ) -> Result<Arc<Self>, String> {
+        let route = Route::Path(id.into());
+        let mut forecast = Motion::forecast_on(
+            read,
+            route,
+            SPEED,
+            WIDTH,
+            HEIGHT,
+            crate::motion::Between::Read,
+        )?;
+        forecast.between = Some([id.into(), id.into()]);
         Ok(Self::compiled(forecast))
     }
 
@@ -1222,7 +1269,7 @@ impl Traffic {
             board
                 .production
                 .iter()
-                .any(|job| job.process.site == id && job.due.is_some())
+                .any(|job| job.process.site == id && job.batch.is_some())
         })
     }
 
@@ -1453,9 +1500,10 @@ impl Traffic {
         (self.agents.chunk_by(|a, b| a.lane == b.lane))
             .flat_map(|crew| {
                 let mut next = Member::first(crew);
+                let stays = self.lanes[crew[0].lane].stays();
                 crew.iter().map(move |a| {
                     let member = next;
-                    next.number += usize::from(Member::counts(a));
+                    next.number += usize::from(stays || Member::counts(a));
                     (member, a)
                 })
             })
