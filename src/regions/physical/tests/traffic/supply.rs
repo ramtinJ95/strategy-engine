@@ -1677,6 +1677,31 @@ fn a_carrier_taken_off_at_any_point_of_a_trip_brings_back_only_what_they_hold() 
     }
     until(&mut s, 20000, |t| t.status == TrafficStatus::Complete);
     assert_eq!(stock(s.cache.traffic().unwrap()), (0, 5));
+    // Two with one cart, both taken off while the game is paused: it goes
+    // home with one of them, whoever was first.
+    s.execute(action(
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":2}],
+        "stock":[{"site":"plot1","good":"grain","units":5}],
+        "requests":[{"from":"plot1","to":"plot2","good":"grain","units":5}]}}),
+    ))
+    .unwrap();
+    until(&mut s, 3000, |t| t.carts(0) == 1);
+    s.execute(Action::Step { ticks: 200 }).unwrap();
+    let paused = s.cache.prepared.clone();
+    for order in [[0, 1], [1, 0]] {
+        s.cache.prepared = paused.clone();
+        for id in order {
+            assert_eq!(duty(&mut s, id, false), "carries_back");
+        }
+        for _ in 0..200 {
+            assert_eq!(s.cache.traffic().unwrap().carts(0), 1, "{order:?}");
+            s.execute(Action::Step { ticks: 1 }).unwrap();
+        }
+        until(&mut s, 6000, |t| {
+            assert!(t.carts(0) <= 1);
+            stock(t) == (5, 0)
+        });
+    }
 }
 
 #[test]
@@ -1743,6 +1768,9 @@ fn a_carrier_taken_off_anywhere_on_the_way_never_stops_the_delivery() {
                 t.advance(1).unwrap();
                 if near(&t) {
                     return Some(format!("{id} at {tick}: two in one place at {}", t.tick));
+                }
+                if t.carts(t.agents[id].lane) > 1 {
+                    return Some(format!("{id} at {tick}: two carts at {}", t.tick));
                 }
             }
             t.duty(id, true, |_, _| None).unwrap();

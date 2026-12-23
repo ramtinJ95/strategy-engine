@@ -460,23 +460,6 @@ impl Trail {
         (at.rolled + roll, axle)
     }
 
-    // Whether the `member`th of a crew has the shafts. Each bed fills before
-    // the next vehicle forms, and its first member pulls.
-    fn pulls(&self, member: usize) -> bool {
-        member.is_multiple_of(self.most)
-    }
-
-    // The place someone fills: their own, or the first at a bed when whoever
-    // had it, and all between, have left the file.
-    fn seat(&self, m: Member) -> usize {
-        let first = m.number - m.number % self.most;
-        if m.number - m.left <= first {
-            first
-        } else {
-            m.number
-        }
-    }
-
     fn covers(&self, at: f64) -> bool {
         (self.span.0..=self.span.1).contains(&at)
     }
@@ -672,11 +655,11 @@ impl Leg {
     // Where a hauling crew's `member`th is drawn once it has come
     // `travelled` along this leg: the place that its shift there puts at
     // its own travel. Off every vehicle's road that is its own place.
-    fn drawn(&self, member: Member, travelled: f64) -> f64 {
+    fn drawn(&self, member: Member<'_>, travelled: f64) -> f64 {
         let spacing = gap(self.forecast.size).x;
         let shift = |at| {
             (self.trails.iter())
-                .map(|t| t.shift(t.seat(member), spacing, at))
+                .map(|t| t.shift(member.shafts(t.most).seat, spacing, at))
                 .fold(0., f64::max)
         };
         if shift(travelled) == 0. {
@@ -685,7 +668,7 @@ impl Leg {
         // A place plus its shift only ever grows, so halving the interval
         // finds it.
         let deepest = (self.trails.iter())
-            .map(|t| t.back(t.seat(member), spacing))
+            .map(|t| t.back(member.shafts(t.most).seat, spacing))
             .fold(0., f64::max);
         let (mut low, mut high) = (travelled - deepest, travelled);
         for _ in 0..48 {
@@ -1382,26 +1365,28 @@ impl Traffic {
     /// agents are contiguous. A crew counts in departure order: a release
     /// only ever removes members yet to set off, and whoever turned back
     /// keeps their number until the crew's next trip.
-    fn members(&self) -> impl Iterator<Item = (usize, Member, &Agent)> {
+    fn members(&self) -> impl Iterator<Item = (usize, Member<'_>, &Agent)> {
         let mut lane = usize::MAX;
         let mut next = Member::default();
         self.agents.iter().enumerate().map(move |(id, a)| {
             if lane != a.lane {
-                (lane, next) = (a.lane, Member::default());
+                lane = a.lane;
+                let crew = usize::from(self.lanes[lane].flow.count);
+                next = Member::first(&self.agents[id..id + crew]);
             }
             let member = next;
-            if a.withdrawn() {
-                next.left += 1;
-                if let Some(turn) = self.lanes[lane].turning(a) {
-                    next.taking = Some(turn);
-                }
-            } else if a.state != State::Idle {
-                next.left = 0;
-                next.taking = None;
-            }
-            next.number += usize::from(a.state != State::Idle || a.recall.is_some());
+            next.number += usize::from(Member::counts(a));
             (id, member, a)
         })
+    }
+
+    /// How many vehicles a crew is drawn with.
+    #[cfg(test)]
+    pub(crate) fn carts(&self, crew: usize) -> usize {
+        (self.members())
+            .filter(|(_, _, a)| a.lane == crew)
+            .filter_map(|(_, m, a)| self.lanes[a.lane].stands(a, m)?.cart)
+            .count()
     }
 
     /// Everyone out on the land as they are drawn: who, the middle of their
@@ -1491,6 +1476,7 @@ fn move_agents(
         let mut ahead: Option<(DVec3, DVec3)> = None;
         let mut queued = false;
         let last = Agent::last_coming(group.agents);
+        let mut order = Agent::next_to_leave(group.agents);
         for (local, a) in group.agents.iter_mut().enumerate() {
             let i = offset + local;
             if matches!(a.state, State::Idle | State::Arrived | State::Blocked) {
@@ -1571,7 +1557,7 @@ fn move_agents(
                         id.clone_into(name);
                     }
                     a.position = Some(point);
-                    a.step_out();
+                    order += u16::from(a.step_out(order));
                 }
             }
             a.wait_ticks = tick - a.release - a.elapsed;

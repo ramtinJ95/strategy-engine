@@ -12,12 +12,60 @@ const ROUND: f64 = 1.;
 
 /// Someone's place in their crew, counted in departure order.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Member {
+pub(super) struct Member<'a> {
     pub number: usize,
-    /// How many directly ahead have left the file.
-    pub left: usize,
-    /// Where the last of them stopped, while they still stand there.
-    pub taking: Option<Turn>,
+    /// The whole crew. Empty while nobody left its file: the first at each
+    /// vehicle has it.
+    crew: &'a [Agent],
+}
+
+/// What someone has to do with the vehicle their place in the crew is at.
+pub(super) struct Shafts<'a> {
+    /// The place they fill in the file: the first from when they had it.
+    pub seat: usize,
+    /// Whether it is theirs now.
+    pub has: bool,
+    /// Who had it before them, if it was handed over.
+    pub from: Option<&'a Agent>,
+}
+
+impl<'a> Member<'a> {
+    pub fn first(crew: &'a [Agent]) -> Self {
+        let whole = !crew.iter().any(Agent::withdrawn);
+        Self {
+            number: 0,
+            crew: if whole { &[] } else { crew },
+        }
+    }
+
+    /// Whether someone has a place in the crew's trip.
+    pub fn counts(a: &Agent) -> bool {
+        a.state != State::Idle || a.recall.is_some()
+    }
+
+    /// Follow a vehicle that takes this many from hand to hand. The first at
+    /// it has it. Whoever leaves the file hands it to the next at it who is
+    /// still in the file at that moment, and with nobody left keeps it. So it
+    /// is always with exactly one, whatever the order they left in.
+    pub fn shafts(&self, most: usize) -> Shafts<'a> {
+        let nth = |n: usize| self.crew.iter().filter(|a| Self::counts(a)).nth(n);
+        let first = self.number - self.number % most;
+        let (mut has, mut from, mut held) = (first, None, first == self.number);
+        while let Some(a) = nth(has)
+            && let Some(order) = a.left_as()
+            && let Some(next) = (has + 1..first + most)
+                .find(|&n| nth(n).is_some_and(|b| b.left_as().is_none_or(|o| o > order)))
+        {
+            (has, from) = (next, Some(a));
+            held |= next == self.number;
+        }
+        let has = has == self.number;
+        Shafts {
+            seat: if held { first } else { self.number },
+            has,
+            from: from.filter(|_| has),
+        }
+    }
 }
 
 pub(super) struct Stand {
@@ -89,7 +137,7 @@ fn level(mut v: DVec3) -> Option<DVec3> {
 impl Lane {
     /// Where someone of this crew is seen. None while they are still behind
     /// the door they walk out of, or in a building.
-    pub(super) fn stands(&self, a: &Agent, m: Member) -> Option<Stand> {
+    pub(super) fn stands(&self, a: &Agent, m: Member<'_>) -> Option<Stand> {
         let sim = a.position?;
         if a.withdrawn() {
             return Some(self.stands_apart(a, m, sim));
@@ -111,11 +159,11 @@ impl Lane {
             return Some(stand);
         }
         let on = |at| leg.trails.iter().find(|t| t.covers(at));
-        if let Some(turn) = m.taking
-            && travelled < turn.at
-            && let Some(trail) = on(turn.at)
-            && trail.seat(m) != m.number
-        {
+        let taking = |t: &Trail| {
+            let turn = self.turning(m.shafts(t.most).from?)?;
+            (travelled < turn.at && t.covers(turn.at)).then_some((t, turn))
+        };
+        if let Some((trail, turn)) = leg.trails.iter().find_map(taking) {
             // The vehicle stands where it was left. They walk round it on
             // the side its last puller does not step out to.
             let own = Member {
@@ -146,7 +194,7 @@ impl Lane {
             (stand.at, stand.facing, stand.walked) = (p, trip.heading_at(next), at);
         }
         if let Some(trail) = on(at) {
-            stand.pulls = trail.pulls(trail.seat(m));
+            stand.pulls = m.shafts(trail.most).has;
             stand.follows = !stand.pulls;
             if stand.pulls {
                 let cart = trail.cart(at, stand.at);
@@ -158,7 +206,7 @@ impl Lane {
     }
 
     /// Someone who left the file, with what they carry.
-    fn stands_apart(&self, a: &Agent, m: Member, sim: DVec3) -> Stand {
+    fn stands_apart(&self, a: &Agent, m: Member<'_>, sim: DVec3) -> Stand {
         let leg = self.leg_for(a);
         let trip = &leg.forecast;
         let travelled = trip.goal(a.elapsed).min(trip.distance);
@@ -168,13 +216,9 @@ impl Lane {
         // Whoever walked behind the vehicle is seen further back than their
         // own place. They stay there until their way home comes past it.
         let recall = a.recall.as_ref().expect("withdrawn");
-        let own = Member {
-            left: usize::from(recall.left).min(m.number),
-            ..m
-        };
         let left_at = trip.goal(recall.from).min(trip.distance);
         let seen = if self.flow.cargo.is_some() {
-            travelled.min(leg.drawn(own, left_at).max(0.))
+            travelled.min(leg.drawn(m, left_at).max(0.))
         } else {
             travelled
         };
@@ -209,7 +253,7 @@ impl Lane {
                 ahead
             };
         }
-        let keeps = |t: &&Trail| t.covers(travelled) && a.keeps_cart(m.number, t.most);
+        let keeps = |t: &&Trail| t.covers(travelled) && m.shafts(t.most).has;
         if self.flow.cargo.is_some()
             && let Some(trail) = leg.trails.iter().find(keeps)
         {

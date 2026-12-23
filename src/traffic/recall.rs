@@ -28,13 +28,10 @@ const STEP: f64 = 0.3;
 pub struct Recall {
     #[serde(flatten)]
     pub phase: Phase,
-    /// How many directly ahead in the crew had left the file before them,
-    /// and how many places behind them someone still walked in it. The next
-    /// at a vehicle takes it over; with nobody left it goes home with them.
+    /// They were the nth of the crew to leave the file, from 1. All there is
+    /// to know of who has a vehicle: see `Member::shafts`.
     #[serde(skip)]
-    pub(super) left: u16,
-    #[serde(skip)]
-    pub(super) heir: Option<u16>,
+    pub(super) order: u16,
     /// How far they had come when they left the file.
     #[serde(skip)]
     pub(super) from: u64,
@@ -99,8 +96,7 @@ impl Recall {
     pub(super) fn new(phase: Phase) -> Box<Self> {
         Box::new(Self {
             phase,
-            left: 0,
-            heir: None,
+            order: 0,
             from: 0,
         })
     }
@@ -127,35 +123,21 @@ impl Agent {
     }
 
     /// The last one of a crew still on the way out, if anyone withdraws.
-    /// Settles who takes over from those who have just left the file.
-    pub(super) fn last_coming(people: &mut [Self]) -> Option<Option<u64>> {
+    pub(super) fn last_coming(people: &[Self]) -> Option<Option<u64>> {
         if !people.iter().any(Self::withdrawn) {
             return None;
-        }
-        for i in 0..people.len() {
-            let (ahead, rest) = people.split_at_mut(i);
-            let Some((a, behind)) = rest.split_first_mut() else {
-                break;
-            };
-            if let Some(recall) = a.recall.as_deref_mut()
-                && let Phase::Aside { stepped: 0, .. } = recall.phase
-            {
-                recall.left = ahead.iter().rev().take_while(|b| b.withdrawn()).count() as u16;
-                recall.heir = (behind.iter().position(|b| b.coming().is_some()))
-                    .map(|places| places as u16 + 1);
-            }
         }
         people.iter().filter_map(Self::coming).min()
     }
 
-    /// Whether a vehicle with this many at its bed goes home with someone
-    /// who left the file at this place in the crew.
-    pub(super) fn keeps_cart(&self, number: usize, most: usize) -> bool {
-        let first = number - number % most;
-        self.recall.as_ref().is_some_and(|r| {
-            number - usize::from(r.left).min(number) <= first
-                && (r.heir).is_none_or(|places| number + usize::from(places) >= first + most)
-        })
+    /// Which one of their crew they were to leave the file, if they did.
+    pub(super) fn left_as(&self) -> Option<u16> {
+        (self.recall.as_ref().filter(|_| self.withdrawn())).map(|r| r.order)
+    }
+
+    /// Which one the next of this crew to leave the file will be.
+    pub(super) fn next_to_leave(people: &[Self]) -> u16 {
+        people.iter().filter_map(Self::left_as).max().unwrap_or(0) + 1
     }
 
     pub(super) fn turning(&self, leg: &Leg) -> Option<Turn> {
@@ -171,15 +153,19 @@ impl Agent {
         })
     }
 
-    /// Leave the file on reaching the spot to turn at.
-    pub(super) fn step_out(&mut self) {
+    /// Leave the file on reaching the spot to turn at, as the nth of the
+    /// crew to do so. Whether they did.
+    pub(super) fn step_out(&mut self, order: u16) -> bool {
         if let Some(recall) = self.recall.as_deref_mut()
             && let Phase::On { turn, side } = recall.phase
             && self.elapsed >= turn
         {
             recall.phase = Phase::Aside { side, stepped: 0 };
             recall.from = self.elapsed;
+            recall.order = order;
+            return true;
         }
+        false
     }
 
     /// One tick of someone who has left the file. Whether they moved.
@@ -347,7 +333,11 @@ impl Traffic {
     fn past_the_last(&self, id: usize) -> Option<u64> {
         let (_, member, a) = self.members().nth(id)?;
         let leg = self.lanes[a.lane].leg_for(a);
-        let Some(turn) = member.taking else {
+        let lane = &self.lanes[a.lane];
+        let Some(turn) = (leg.trails.iter())
+            .filter_map(|t| member.shafts(t.most).from)
+            .find_map(|before| lane.turning(before))
+        else {
             return Some(a.elapsed);
         };
         let reach = (leg.trails.iter().map(|t| f64::from(t.reach))).fold(0., f64::max);
@@ -447,12 +437,15 @@ impl Traffic {
             self.reassign(id, None)?;
             (Outcome::Unreserved, None)
         };
+        let first = self.agents.partition_point(|b| b.lane < a.lane);
+        let crew = usize::from(self.lanes[a.lane].flow.count);
+        let order = Agent::next_to_leave(&self.agents[first..first + crew]);
         let a = &mut self.agents[id];
         a.off = !on;
         // Whoever has not left the file yet just walks on with it.
         if !a.withdrawn() {
             a.recall = recall.map(Recall::new);
-            a.step_out();
+            a.step_out(order);
         }
         if a.withdrawn() && a.state == State::Blocked {
             a.state = State::Waiting;

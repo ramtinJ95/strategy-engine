@@ -33,12 +33,7 @@ record!(super::migration::Tail: leg, remaining, count, distance_um, traversal);
 
 impl Canonical for &Recall {
     fn feed(&self, out: &mut Section) {
-        let Recall {
-            phase,
-            left,
-            heir,
-            from,
-        } = self;
+        let Recall { phase, order, from } = self;
         match phase {
             Leaving::On { turn, side } => {
                 0u8.feed(out);
@@ -53,8 +48,7 @@ impl Canonical for &Recall {
             Leaving::Home => 2u8.feed(out),
             Leaving::Back => 3u8.feed(out),
         }
-        left.feed(out);
-        heir.feed(out);
+        order.feed(out);
         from.feed(out);
     }
 }
