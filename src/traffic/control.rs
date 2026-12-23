@@ -155,7 +155,7 @@ impl Traffic {
                 // street. Keep its original bounds for later trips too.
                 self.districts.partition(&self.lanes);
                 if reserve {
-                    super::priority::admit(&mut self.lanes, None);
+                    super::priority::admit(&mut self.lanes, &mut self.agents, None);
                 }
             }
         }

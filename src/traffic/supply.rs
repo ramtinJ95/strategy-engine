@@ -268,7 +268,7 @@ crate::fingerprint::record!(Delivery: request, credited);
 impl Lane {
     /// How many of its people take a load.
     pub(super) fn hands(&self, people: &[super::Agent]) -> u16 {
-        self.flow.count - people.iter().filter(|a| a.off).count() as u16
+        self.flow.count - people.iter().filter(|a| a.away()).count() as u16
     }
 
     // Both automatic dispatch and a manual switch use the current compiled
@@ -629,7 +629,7 @@ impl Traffic {
                 self.districts.partition(&self.lanes);
             }
             if board.right_of_way {
-                super::priority::reassign(&mut self.lanes, crew);
+                super::priority::reassign(&mut self.lanes, &mut self.agents, crew);
             }
             Some(custody.reserve_one(self.tick, resident, id))
         } else {
@@ -641,7 +641,7 @@ impl Traffic {
                 self.districts.partition(&self.lanes);
             }
             if board.right_of_way {
-                super::priority::admit(&mut self.lanes, None);
+                super::priority::admit(&mut self.lanes, &mut self.agents, None);
             }
             None
         };
@@ -809,7 +809,7 @@ impl Traffic {
             self.districts.partition(&self.lanes);
         }
         if changed && board.right_of_way {
-            super::priority::admit(&mut self.lanes, Some(tick));
+            super::priority::admit(&mut self.lanes, &mut self.agents, Some(tick));
         }
         // A refused load must not consume the pending dispatch wake.
         board.wake = false;
@@ -923,7 +923,7 @@ impl Supply {
         let mut s = SupplyTotals::default();
         for l in lanes {
             s.idle += usize::from(l.flow.count - l.active);
-            s.yielding_crews += usize::from(l.yield_to.is_some());
+            s.yielding_crews += usize::from(l.waits());
             if let Some(m) = &l.manifest {
                 s.carried += m.carried;
                 s.reserved += m.at_source;

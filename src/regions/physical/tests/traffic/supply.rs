@@ -1775,9 +1775,151 @@ fn a_carrier_taken_off_anywhere_on_the_way_never_stops_the_delivery() {
                     return Some(format!("{id} at {tick}: two carts at {}", t.tick));
                 }
             }
-            t.duty(id, true, |_, _| None).unwrap();
+            t.back_to_work(id);
             t.advance(100_000).unwrap();
             (stock(&t) != end).then(|| format!("{id} at {tick}: {:?} {:?}", t.status, stock(&t)))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
+}
+
+/// How far someone's body is from the middle of the nearest road or door path.
+fn off_road(s: &mut Stream, at: glam::DVec3) -> f64 {
+    let nav = s.navigation().unwrap();
+    let lines = nav.roads().map(|(_, r)| r);
+    (lines.chain(nav.paths.values().filter_map(|p| p.road.as_ref())))
+        .map(|line| crate::routes::closest(at.xz(), line).distance(at.xz()))
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn someone_off_the_job_walks_where_they_are_sent_waits_there_and_comes_back() {
+    use crate::traffic::walk::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    s.execute(action(
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":3}],
+        "stock":[{"site":"plot1","good":"grain","units":5}],
+        "requests":[{"from":"plot1","to":"plot2","good":"grain","units":5}]}}),
+    ))
+    .unwrap();
+    fn order(s: &mut Stream, order: serde_json::Value) -> String {
+        let reply = serde_json::to_value(s.execute(action(order)).unwrap()).unwrap();
+        reply["outcome"].as_str().unwrap().to_owned()
+    }
+    let phase = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        t.agents[2].walk.as_ref().map(|w| (w.phase, w.position))
+    };
+    let until = |s: &mut Stream, done: &dyn Fn(&mut Stream) -> bool| {
+        for _ in 0..4000 {
+            if done(s) {
+                return;
+            }
+            s.execute(Action::Step { ticks: 5 }).unwrap();
+        }
+        panic!("not within 20000 ticks");
+    };
+    let mill = json!({"op":"send","resident":2,"to":{"site":"plot2"}});
+    assert!(s.execute(action(mill.clone())).is_err(), "still at work");
+    order(&mut s, json!({"op":"duty","resident":2,"on":false}));
+    // The crew has the road first, and all of its trip: then they go.
+    assert_eq!(order(&mut s, mill.clone()), "waits_for_road");
+    until(&mut s, &|s| matches!(phase(s), Some((Phase::Walks, _))));
+    until(&mut s, &|s| matches!(phase(s), Some((Phase::Stands, _))));
+    let at = phase(&mut s).unwrap().1.unwrap();
+    assert!(off_road(&mut s, at) >= 1.25 - 1e-6);
+    // Sent on, and elsewhere again on the way: the save knows all of it.
+    let gate = json!({"op":"send","resident":2,"to":{"road":[136.0,-20.0]}});
+    order(&mut s, gate);
+    until(&mut s, &|s| matches!(phase(s), Some((Phase::Walks, _))));
+    s.execute(Action::Step { ticks: 300 }).unwrap();
+    s.execute(action(json!({"op":"save_slot","slot":"out"})))
+        .unwrap();
+    let saved = told(&mut s);
+    order(&mut s, mill);
+    until(&mut s, &|s| matches!(phase(s), Some((Phase::Stands, _))));
+    assert!(phase(&mut s).unwrap().1.unwrap().distance(at) < 1e-6);
+    s.execute(action(json!({"op":"load_slot","slot":"out"})))
+        .unwrap();
+    assert_eq!(told(&mut s), saved);
+    // Called back on the way, they work again and the order is filled.
+    let on = json!({"op":"duty","resident":2,"on":true});
+    assert_eq!(order(&mut s, on), "back_to_work");
+    until(&mut s, &|s| phase(s).is_none());
+    until(&mut s, &|s| {
+        s.cache.traffic().unwrap().status == TrafficStatus::Complete
+    });
+    let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+    assert_eq!([board.stock[0].units, board.stock[1].units], [0, 5]);
+}
+
+#[test]
+fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
+    use crate::traffic::walk::{Phase, Place};
+    use rayon::prelude::*;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let bread = include_str!("../../../../../scenes/production.jsonl");
+    let bread = (bread.lines().last().unwrap())
+        .replace("\"store\"", "\"plot1\"")
+        .replace("\"mill\"", "\"plot2\"")
+        .replace("\"bakery\"", "\"plot3\"");
+    s.execute(serde_json::from_str(&bread).unwrap()).unwrap();
+    let places = [
+        Place::Site("plot3".into()),
+        Place::Site("plot2".into()),
+        Place::Road([136., -20.]),
+    ];
+    let mut sent = Vec::new();
+    loop {
+        s.execute(Action::Step { ticks: 1500 }).unwrap();
+        let before = s.cache.prepared.clone();
+        let t = s.cache.traffic().unwrap();
+        if !t.moving() {
+            break;
+        }
+        let (tick, count) = (t.tick, t.agents.len());
+        for resident in 0..count {
+            // Two go at once, to one place.
+            let to = &places[(resident + sent.len()) % places.len()];
+            for resident in [resident, (resident + 3) % count] {
+                let off = Action::Duty {
+                    resident,
+                    on: false,
+                };
+                s.execute(off).unwrap();
+                let to = to.clone();
+                s.execute(Action::Send { resident, to }).unwrap();
+            }
+            sent.push((tick, resident, s.cache.traffic().unwrap().clone()));
+            s.cache.prepared = before.clone();
+        }
+    }
+    assert!(!sent.is_empty());
+    let bad: Vec<_> = (sent.into_par_iter())
+        .filter_map(|(tick, id, mut t)| {
+            let pair = [id, (id + 3) % t.agents.len()];
+            let there = |t: &crate::traffic::Traffic, id: usize| {
+                (t.agents[id].walk.as_ref()).is_some_and(|w| w.phase == Phase::Stands)
+            };
+            while t.moving() {
+                t.advance(1).unwrap();
+                let out: Vec<_> = t.agents.iter().filter_map(|a| a.at()).collect();
+                let within = crate::traffic::WIDTH;
+                let close = |p: glam::DVec3, q: glam::DVec3| (p - q).abs().max_element() < within;
+                let near =
+                    (out.iter().enumerate()).any(|(i, &p)| out[..i].iter().any(|&q| close(p, q)));
+                if near {
+                    return Some(format!("{id} at {tick}: two in one place at {}", t.tick));
+                }
+            }
+            // Everything is over: both got there, and no crew is stuck.
+            let done = pair.iter().all(|&id| there(&t, id));
+            (!done || t.status == TrafficStatus::Stalled)
+                .then(|| format!("{id} at {tick}: {:?} at {}", t.status, t.tick))
         })
         .collect();
     assert!(bad.is_empty(), "{} {bad:#?}", bad.len());

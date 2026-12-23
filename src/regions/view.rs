@@ -913,7 +913,8 @@ impl Live {
             | Action::FitOpening { .. }
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
-            | Action::Duty { .. } => {
+            | Action::Duty { .. }
+            | Action::Send { .. } => {
                 self.pending = Some(self.cache.request_live(action)?);
                 self.clear_feedback();
             }

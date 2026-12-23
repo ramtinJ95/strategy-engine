@@ -281,6 +281,10 @@ enum Operation {
         resident: usize,
         on: bool,
     },
+    Send {
+        resident: usize,
+        to: traffic::walk::Place,
+    },
     SupplyPlan {},
     CustodyTrace {
         since: Option<u64>,
@@ -429,6 +433,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::Restock { stock } => Self::Restock { stock },
             Operation::Reorder { request, units } => Self::Reorder { request, units },
             Operation::Duty { resident, on } => Self::Duty { resident, on },
+            Operation::Send { resident, to } => Self::Send { resident, to },
             Operation::SupplyPlan {} => Self::SupplyPlan {},
             Operation::CustodyTrace { since, limit } => Self::CustodyTrace { since, limit },
             Operation::Probe { query } => Self::Probe { query },

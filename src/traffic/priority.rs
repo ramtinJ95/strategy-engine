@@ -1,13 +1,13 @@
 //! Grant one convoy at a time on shared single-file segments. Even two
 //! groups going the same way can interleave and steal each other's turning
 //! space. Arbitrate only when legs change, never per person or per step.
-use super::{Lane, Leg};
+use super::{Agent, Lane, Leg, walk::Phase};
 use glam::DVec3;
 
 impl Leg {
     // Look for a common line segment walked in either direction.
     // Different routes may split the same road at different junctions.
-    fn shares_road(&self, other: &Self) -> bool {
+    pub(super) fn shares_road(&self, other: &Self) -> bool {
         let (lo, hi) = self.bounds;
         let (min, max) = other.bounds;
         if lo.cmpgt(max).any() || min.cmpgt(hi).any() {
@@ -39,42 +39,80 @@ fn overlap(origin: DVec3, unit: DVec3, length: f64, start: DVec3, end: DVec3) ->
 // Legs in progress keep their grant. Waiting groups are ordered by the
 // tick they first requested passage, then by crew ID. A later departure
 // cannot keep joining a stream and starve an older opposing request.
-pub(super) fn admit(lanes: &mut [Lane], started_now: Option<u64>) {
-    arbitrate(lanes, |_, l| Some(l.started_at) == started_now);
+// Someone walking alone asks and waits like a crew of one.
+pub(super) fn admit(lanes: &mut [Lane], agents: &mut [Agent], started_now: Option<u64>) {
+    arbitrate(lanes, agents, |_, l| Some(l.started_at) == started_now);
 }
 
 // An order between ticks cannot revoke a grant from someone who
 // already stepped onto the street this tick.
-pub(super) fn reassign(lanes: &mut [Lane], crew: usize) {
-    arbitrate(lanes, |i, _| i == crew);
+pub(super) fn reassign(lanes: &mut [Lane], agents: &mut [Agent], crew: usize) {
+    arbitrate(lanes, agents, |i, _| i == crew);
 }
 
-fn arbitrate(lanes: &mut [Lane], new: impl Fn(usize, &Lane) -> bool) {
+// Who comes first: the lowest.
+type Turn = (bool, u64, usize);
+
+fn arbitrate(lanes: &mut [Lane], agents: &mut [Agent], new: impl Fn(usize, &Lane) -> bool) {
+    let n = lanes.len();
     // At most one entry per validated flow (one per crew in supply).
-    let mut order: arrayvec::ArrayVec<_, { super::MAX_FLOWS }> = (0..lanes.len())
-        .filter(|&i| lanes[i].active > lanes[i].arrived)
+    let mut crews: arrayvec::ArrayVec<(Turn, usize), { super::MAX_FLOWS }> =
+        (lanes.iter().enumerate())
+            .filter(|(_, l)| l.active > l.arrived)
+            .map(|(i, l)| ((l.waits() || new(i, l), l.started_at, i), i))
+            .collect();
+    crews.sort_unstable();
+    let mut alone: Vec<(Turn, usize)> = (agents.iter().enumerate())
+        .filter_map(|(id, a)| {
+            let walk = a.walk.as_ref()?;
+            let pending = match walk.phase {
+                Phase::Waits => true,
+                Phase::Walks => false,
+                Phase::Pending | Phase::Stands => return None,
+            };
+            Some(((pending, walk.asked, n + id), id))
+        })
         .collect();
-    let pending = |i, l: &Lane| l.yield_to.is_some() || new(i, l);
-    order.sort_unstable_by_key(|&i| (pending(i, &lanes[i]), lanes[i].started_at, i));
-    for (rank, &i) in order.iter().enumerate() {
-        if !pending(i, &lanes[i]) {
-            continue;
-        }
-        lanes[i].yield_to = order[..rank]
-            .iter()
-            .copied()
-            .find(|&j| lanes[i].conflicts(&lanes[j]));
+    alone.sort_unstable();
+    let leg = |id: usize| &agents[id].walk.as_ref().expect("a walker").way.leg;
+    let before = |turn: Turn, conflicts: &dyn Fn(&Leg) -> bool| {
+        let crew = (crews.iter().take_while(|c| c.0 < turn).map(|c| c.1))
+            .find(|&j| lanes[j].active_legs().any(|l| conflicts(l)));
+        let walker =
+            (alone.iter().take_while(|w| w.0 < turn).map(|w| w.1)).find(|&id| conflicts(leg(id)));
+        (crew, walker)
+    };
+    let yields: arrayvec::ArrayVec<_, { super::MAX_FLOWS }> = (crews.iter())
+        .filter(|c| c.0.0)
+        .map(|&(turn, i)| {
+            let lane = &lanes[i];
+            (
+                i,
+                before(turn, &|l| lane.active_legs().any(|a| a.shares_road(l))),
+            )
+        })
+        .collect();
+    let granted: Vec<_> = (alone.iter())
+        .filter(|w| w.0.0)
+        .filter(|&&(turn, id)| before(turn, &|l| leg(id).shares_road(l)) == (None, None))
+        .map(|w| w.1)
+        .collect();
+    for (i, (crew, walker)) in yields {
+        (lanes[i].yield_to, lanes[i].yield_walker) = (crew, walker);
+    }
+    for id in granted {
+        agents[id].walk.as_mut().expect("a walker").phase = Phase::Walks;
     }
 }
 
 // A carrier already on the road cannot be sent back to the queue. A
 // waiting crew, however, can change its request and arbitrate again.
 pub(super) fn check_detour(lanes: &[Lane], i: usize, next: &Leg) -> Result<(), String> {
-    if lanes[i].yield_to.is_none()
+    if !lanes[i].waits()
         && let Some((j, _)) = lanes.iter().enumerate().find(|(j, l)| {
             i != *j
                 && l.active > l.arrived
-                && l.yield_to.is_none()
+                && !l.waits()
                 && l.active_legs().any(|old| next.shares_road(old))
         })
     {
@@ -84,6 +122,11 @@ pub(super) fn check_detour(lanes: &[Lane], i: usize, next: &Leg) -> Result<(), S
 }
 
 impl Lane {
+    /// Whether the crew lets someone else use the road first.
+    pub(super) fn waits(&self) -> bool {
+        self.yield_to.is_some() || self.yield_walker.is_some()
+    }
+
     pub(super) fn conflicts(&self, other: &Self) -> bool {
         self.active_legs()
             .any(|a| other.active_legs().any(|b| a.shares_road(b)))

@@ -99,6 +99,20 @@ enum Line {
 }
 
 impl Stand {
+    /// Someone on foot with empty hands.
+    pub fn alone(at: DVec3, facing: DVec3, walked: f64, walking: Option<u64>) -> Self {
+        Self {
+            at,
+            facing,
+            cart: None,
+            pulls: false,
+            follows: false,
+            line: walking.map_or(Line::Straight, |_| Line::Leg(DVec3::ZERO)),
+            walked,
+            walking,
+        }
+    }
+
     /// The far end of the vehicle at this place, if there is one.
     pub fn rear(&self) -> Option<DVec3> {
         let cart = self.cart.as_ref()?;
@@ -138,6 +152,9 @@ impl Lane {
     /// Where someone of this crew is seen. None while they are still behind
     /// the door they walk out of, or in a building.
     pub(super) fn stands(&self, a: &Agent, m: Member<'_>) -> Option<Stand> {
+        if let Some(stand) = a.walk.as_ref().and_then(|w| w.stand()) {
+            return Some(stand);
+        }
         let sim = a.position?;
         if a.withdrawn() {
             return Some(self.stands_apart(a, m, sim));
