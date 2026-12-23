@@ -399,8 +399,9 @@ fn live_rain_wets_the_open_ground_and_a_floor_only_once_its_roof_is_broken() {
     ] {
         act(line);
     }
-    // How much of the whole picture, and of the floor in its middle, the
-    // same spot of ground is darker for being wet.
+    // The shares of the scene and of the floorboards beside the hearth that
+    // are darker for being wet.
+    const WIDE: usize = 1160;
     let darkened = |act: &mut dyn FnMut(&str) -> Option<Vec<u8>>| {
         let [dry, wet] = [0, 100].map(|wet| {
             act(&format!(
@@ -410,15 +411,18 @@ fn live_rain_wets_the_open_ground_and_a_floor_only_once_its_roof_is_broken() {
             act(r#"{"op":"capture"}"#).unwrap()
         });
         let darker = |x: usize, y: usize| {
-            let at = (y * 1160 + x) * 4 + 1;
-            wet[at] + 6 < dry[at]
+            let at = (y * WIDE + x) * 4 + 1;
+            wet[at].saturating_add(6) < dry[at]
         };
         let share = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
             let all = xs.len() * ys.len();
             let dark = ys.flat_map(|y| xs.clone().map(move |x| (x, y)));
             dark.filter(|&(x, y)| darker(x, y)).count() as f32 / all as f32
         };
-        (share(0..1160, 0..740), share(560..600, 350..390))
+        (
+            share(0..WIDE, 0..dry.len() / 4 / WIDE),
+            share(600..660, 200..240),
+        )
     };
     let whole = darkened(&mut act);
     act(r#"{"op":"control","control":"break","id":"plot8","part":"roof_front"}"#);

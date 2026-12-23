@@ -1134,7 +1134,7 @@ impl Air {
 
     /// How much thicker rain makes the haze.
     fn veil(rain: f32) -> f32 {
-        1. + 4. * rain
+        1. + 2.5 * rain
     }
 }
 
