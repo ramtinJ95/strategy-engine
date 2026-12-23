@@ -102,8 +102,8 @@ pub(crate) struct RoomWall {
 }
 
 impl Site {
-    /// The walls round the rooms of a building. Where a wing joins the
-    /// body there is none, so the two are one room.
+    /// The walls round the rooms of a building: each side of its body,
+    /// which runs on behind a wing, and the outside of every wing.
     pub(crate) fn room_walls(&self) -> Vec<RoomWall> {
         let kit = crate::kit::kit().expect("building kit validated at placement");
         let Some(door) = self.door else {
@@ -128,16 +128,8 @@ impl Site {
         for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
             let along = UP.cross(n);
             let (line, reach) = (n * half.dot(n.abs()), half.dot(along.abs()));
-            let mut joins: Vec<_> = wings.iter().filter_map(|w| w.join(n)).collect();
-            joins.sort_by(|a, b| a[0].total_cmp(&b[0]));
-            let mut from = -reach;
-            for [a, b] in joins.into_iter().chain([[reach; 2]]) {
-                if a > from + 1e-3 {
-                    let ends = [from, a].map(|s| line + along * s);
-                    add(ends, wall, on_side(WALLS, front, n));
-                }
-                from = b;
-            }
+            let ends = [-reach, reach].map(|s| line + along * s);
+            add(ends, wall, on_side(WALLS, front, n));
         }
         for wing in &wings {
             for ends in wing.outline() {

@@ -9,12 +9,15 @@ struct Streak {
 
 // What the lamps in the open add to a drop.
 fn drop_light(p: vec3f) -> vec3f {
-    let uv = clip(sky.light, p).xy * vec2f(0.5, -0.5) + 0.5;
     var sum = vec3f(0.);
-    if !effect(128u) || lamps.count == 0u || any(uv < vec2f(0.)) || any(uv >= vec2f(1.)) {
+    if !effect(128u) {
         return sum;
     }
-    let cell = vec2u(uv * f32(LAMP_GRID));
+    let spot = (p.xz - lamps.low) / lamps.side;
+    if any(spot < vec2f(0.)) || any(spot >= vec2f(f32(LAMP_GRID))) {
+        return sum;
+    }
+    let cell = vec2u(spot);
     let place = cell.y * LAMP_GRID + cell.x;
     for (var i = 0u; i < LAMP_CELL; i++) {
         let index = (lamps.cells[place][i / 16u][i / 4u % 4u] >> (8u * (i % 4u))) & 255u;

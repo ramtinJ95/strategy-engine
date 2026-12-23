@@ -172,6 +172,8 @@ pub struct DrawStats {
     pub last_static: StaticTriangles,
     pub last_upload: StaticUpload,
     pub dynamic_upload_bytes: u64,
+    /// The list of lamps, which goes up again only when it changes.
+    pub lamp_upload_bytes: u64,
     pub scene_vertex_bytes: u64,
     pub scene_index_bytes: u64,
     pub atlas: AtlasStats,
@@ -1319,15 +1321,18 @@ impl Renderer {
         if !mapped {
             drawn.set(effects::Effect::Sky, false);
         }
+        let grid = lamps::Grid::new(sky, origin);
         let lit = if drawn.on(effects::Effect::Lamps) {
             let lights = geometry.pages().flat_map(|p| &p.lights);
-            lamps::burning(lights, frame.lamps, sky, origin)
+            lamps::burning(lights, frame.lamps, grid, sky, origin)
         } else {
             Vec::new()
         };
-        let (lamps, bytes) = (self.lamplight).write(&self.queue, &lit, sky, origin, mapped);
-        stats.lamps = lamps;
-        stats.dynamic_upload_bytes += bytes;
+        if lit.is_empty() {
+            drawn.set(effects::Effect::Lamps, false);
+        }
+        (stats.lamps, stats.lamp_upload_bytes) =
+            (self.lamplight).write(&self.queue, &lit, grid, origin, mapped);
         let mut data = SceneUniform {
             seconds: frame.seconds,
             exposure: frame.exposure,
@@ -1795,6 +1800,8 @@ impl Renderer {
         frame: &Frame,
     ) -> Result<Capture, String> {
         let target = self.target(camera.size);
+        // A capture reports what it takes to draw it, whatever came before.
+        self.lamplight.forget();
         let stats = self.draw(geometry, camera, &target, cutaway.as_deref(), frame);
         Ok(Capture {
             camera,

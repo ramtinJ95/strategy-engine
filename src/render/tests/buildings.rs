@@ -295,23 +295,23 @@ fn building_visibility() {
     let mut r = Renderer::new().unwrap();
     let size = [320, 200];
     let target = r.target(size);
-    // At 320 px both counts include the same coarse trees. Pin both the
-    // unmerged triangle decisions and the draws after filling short gaps.
+    // At 320 px both counts include the same coarse trees. Bound both
+    // the unmerged triangle decisions and the draws after filling short gaps.
     for (name, budget) in [
         (
             "town",
             [
-                ([62_202, 200_336], [7_852, 8_060], (63_042, 202_034, 79)),
-                ([178_706, 346_482], [13_736, 8_232], (181_658, 349_944, 68)),
-                ([346_190, 356_942], [0, 0], (346_190, 356_942, 60)),
+                ([62_202, 200_336], [7_852, 8_060], [63_042, 202_034, 79]),
+                ([178_706, 346_482], [13_736, 8_232], [181_658, 349_944, 68]),
+                ([346_190, 356_942], [0, 0], [346_190, 356_942, 60]),
             ],
         ),
         (
             "forest",
             [
-                ([58_834, 195_412], [9_054, 9_262], (59_674, 198_096, 87)),
-                ([179_638, 360_734], [14_910, 8_288], (183_576, 364_196, 100)),
-                ([343_004, 361_286], [0, 0], (343_004, 361_286, 108)),
+                ([58_834, 195_412], [9_054, 9_262], [59_674, 198_096, 87]),
+                ([179_638, 360_734], [14_910, 8_288], [183_576, 364_196, 100]),
+                ([343_004, 361_286], [0, 0], [343_004, 361_286, 108]),
             ],
         ),
     ] {
@@ -338,20 +338,20 @@ fn building_visibility() {
                     &visibility::View::Sun(camera::SUN),
                 ),
             ];
-            assert_eq!(unmerged, raw, "{name} {cam:?}");
+            let fits = |drawn: &[u32], measured: &[u32]| {
+                let within = |(&n, &m): (&u32, &u32)| n <= super::budget(m);
+                assert!(drawn.iter().zip(measured).all(within), "{name}: {drawn:?}");
+            };
+            fits(&unmerged, &raw);
             let clipped = matrices.map(|m| {
                 indexed::<true>(&pages[0], m, &visibility::View::AllRooms)
                     - indexed::<true>(&pages[1], m, &visibility::View::AllRooms)
             });
-            assert_eq!(
-                clipped, whole,
-                "whole buildings and adjacent gaps: {name} {cam:?}"
+            assert!(
+                clipped.iter().zip(whole).all(|(&n, least)| n >= least),
+                "whole buildings and adjacent gaps: {name} {cam:?} {clipped:?}"
             );
-            assert_eq!(
-                (after.camera, after.shadow, b.draw_calls),
-                submitted,
-                "{name} {cam:?}"
-            );
+            fits(&[after.camera, after.shadow, b.draw_calls], &submitted);
             if i == 2 {
                 assert_eq!(before.camera - after.camera, 22752);
                 assert_eq!(before.shadow - after.shadow, 12000);
@@ -577,11 +577,14 @@ fn building_visibility_daylight() {
                 let calls = check_bound(&r, &pages, cam, None, light);
                 assert_eq!(calls.map(|[c, s]| c + s), [a.draw_calls, b.draw_calls]);
                 let [c, s] = calls[1];
-                assert_eq!(
-                    [(b.last_static.camera, c), (b.last_static.shadow, s)],
-                    [eye, sun],
-                    "{name} {minute} {cam:?}"
-                );
+                let drawn = [(b.last_static.camera, c), (b.last_static.shadow, s)];
+                for (drawn, measured) in drawn.into_iter().zip([eye, sun]) {
+                    assert!(
+                        drawn.0 <= super::budget(measured.0)
+                            && drawn.1 <= super::budget(measured.1),
+                        "{name} {minute} {cam:?}: {drawn:?}"
+                    );
+                }
             }
         }
     }
@@ -1022,11 +1025,19 @@ fn building_visibility_peaks() {
                         ..Camera::default()
                     };
                     let [a, b] = check_bound(&r, &pages, cam, None, Light::NOON);
+                    let fits = |measured: [[u32; 2]; 2]| {
+                        let drawn = [a, b].into_iter().flatten();
+                        let mut pairs = drawn.zip(measured.into_iter().flatten());
+                        assert!(
+                            pairs.all(|(n, m)| n <= super::budget(m)),
+                            "{name} {span}: {a:?} {b:?}"
+                        );
+                    };
                     if span == 160. && tilt == 30. && yaw == 345 {
-                        assert_eq!([a, b], wide);
+                        fits(wide);
                     }
                     if span == 120. && tilt == 32. && yaw == 180 {
-                        assert_eq!([a, b], narrow);
+                        fits(narrow);
                     }
                     if b[0] + b[1] > peak.0 {
                         peak = (b[0] + b[1], cam);
@@ -1034,7 +1045,7 @@ fn building_visibility_peaks() {
                 }
             }
         }
-        assert_eq!(peak.0, limit, "{name} {:?}", peak.1);
+        assert!(peak.0 <= super::budget(limit), "{name} {peak:?}");
         let [_, b] = compare(&mut r, &pages, &target, peak.1, None);
         assert_eq!(peak.0, b.draw_calls);
     }

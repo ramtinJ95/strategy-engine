@@ -53,6 +53,9 @@ pub(super) struct Worker {
     staged: Option<Loaded>,
     pub pending: Option<(Key, i64)>,
     pub navigation: Option<Arc<super::Navigation>>,
+    /// The package's road beds and decks as baked. Navigation carries what
+    /// play has laid since; a package without one keeps these.
+    pub laid: Arc<super::navigation::Laid>,
     #[cfg(test)]
     pub requests: u64,
 }
@@ -117,7 +120,7 @@ impl Worker {
                     }
                     nav.laid = sim.laid.clone();
                 }
-                let _ = start.send(navigation);
+                let _ = start.send(navigation.map(|nav| (nav, sim.laid.clone())));
                 loop {
                     // Between CPU pages service one pending load/save, then
                     // advance the cast even under sustained camera movement.
@@ -204,11 +207,14 @@ impl Worker {
             staged: None,
             pending: None,
             navigation: None,
+            laid: Arc::default(),
             #[cfg(test)]
             requests: 0,
         };
         // Opening is a barrier. On rejection Drop joins the storage owner.
-        worker.navigation = opened.recv().map_err(|e| e.to_string())??.map(Arc::new);
+        let (navigation, laid) = opened.recv().map_err(|e| e.to_string())??;
+        worker.navigation = navigation.map(Arc::new);
+        worker.laid = laid;
         Ok(worker)
     }
 
