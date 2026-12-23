@@ -704,6 +704,7 @@ impl Renderer {
                 let mut blocks = super::mesh::Blocks::default();
                 blocks.placed = base.blocks.placed;
                 blocks.placed_bounds = base.blocks.placed_bounds;
+                blocks.lights = base.blocks.lights;
                 return Ok(Surface::Packed {
                     base: Mesh {
                         vertices: base.vertices,
@@ -846,6 +847,7 @@ impl Renderer {
                             // The yard props are the background's instances.
                             mesh.blocks.placed = base.blocks.placed.clone();
                             mesh.blocks.placed_bounds = base.blocks.placed_bounds.clone();
+                            mesh.blocks.lights = base.blocks.lights.clone();
                             self.page(carry(
                                 mesh.with_sites::<REFERENCE>(&mut group),
                                 before,
@@ -1084,7 +1086,7 @@ impl Renderer {
             blocks,
             vertices,
             serial: next_serial(),
-            lights: mesh.lights.into(),
+            lights: mesh.blocks.lights.into(),
             #[cfg(any(test, feature = "viewer"))]
             water,
             count: mesh.indices.len() as u32,

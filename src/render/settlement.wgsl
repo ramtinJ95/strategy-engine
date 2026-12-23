@@ -785,7 +785,7 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     let size = vec2f(textureDimensions(sky_map));
     let range = -1. / rows[2].y;
     let top = rows[2].w * range;
-    let steps = clamp(ceil(run / 0.35), 3., 28.);
+    let steps = clamp(ceil(run / 0.45), 3., 20.);
     let pace = run / steps;
     var open = false;
     var covered = 0.;
@@ -828,6 +828,7 @@ struct Lamplight {
 // Every lamp that reaches `p`, whose face looks along `n` and whose painted
 // relief is lit along `normal`.
 fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
+    const FAINT = 0.012;
     var sum = Lamplight(vec3f(0.), vec3f(0.), vec3f(0.));
     let uv = clip(sky.light, p).xy * vec2f(0.5, -0.5) + 0.5;
     if !effect(128u) || lamps.count == 0u || any(uv < vec2f(0.)) || any(uv >= vec2f(1.)) {
@@ -873,8 +874,19 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool) -> Lamplight {
             continue;
         }
         let rim = 1. - d2 * d2 / (reach2 * reach2);
-        let fall = rim * rim / (d2 + 0.35);
-        sum.lit += lamp.light * (facing * side * fall * lamp_shadow(from_face, lamp.at));
+        let share = facing * side * rim * rim / (d2 + 0.35);
+        // Let light too faint to see fade out before it costs a shadow.
+        let seen = share - FAINT / strongest;
+        if seen <= 0. {
+            continue;
+        }
+        // A window lights the few metres before its own wall, and that wall
+        // stops the rest. Only a lamp in the open looks for what hides it.
+        var open = 1.;
+        if all(lamp.out == vec3f(0.)) {
+            open = lamp_shadow(from_face, lamp.at);
+        }
+        sum.lit += lamp.light * (seen * open);
     }
     return sum;
 }

@@ -221,6 +221,8 @@ pub(super) struct Blocks {
     pub placed: Vec<(crate::kit::parts::PartId, Placed)>,
     /// World bounds each placement can occupy, for culling.
     pub placed_bounds: Vec<[DVec3; 2]>,
+    /// The lights those placements carry.
+    pub lights: Vec<Lit>,
     /// Placements in each site's roof, which the eye hides with the roof.
     pub placed_roofs: std::collections::BTreeMap<String, Vec<u32>>,
     pub chunks: Vec<Chunk>,
@@ -472,8 +474,6 @@ pub(super) struct Mesh<'a> {
     /// chunk of them with its bounds.
     pub wet: Vec<u32>,
     pub wet_chunks: Vec<(usize, [DVec3; 2])>,
-    /// Lights of the placed parts, wherever they stand.
-    pub lights: Vec<Lit>,
     /// The solved water that turns rotors on instanced shells.
     pub flow: Option<&'a (dyn Fn(DVec2) -> Option<crate::terrain::Water> + Sync)>,
 }
@@ -1224,7 +1224,7 @@ impl<'a> Mesh<'a> {
             let at = center + turn(c.anchor * half + c.offset);
             // Any even spread over the lamps of a street will do.
             let lead = (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.);
-            self.lights.push(Lit {
+            self.blocks.lights.push(Lit {
                 at,
                 out: light.out.map_or(Vec3::ZERO, |o| turn(o.into())),
                 lead,

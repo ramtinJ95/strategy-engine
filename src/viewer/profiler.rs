@@ -279,6 +279,7 @@ mod tests {
             },
             estimated_renderer_bytes: 26000000,
             sky: Default::default(),
+            lamps: Default::default(),
         }
         .cached();
         assert_eq!(cached.last_static.shadow, 184);

@@ -701,9 +701,10 @@ impl Deck {
         &kits()[self.kit].1
     }
 
-    /// Where a lamp stands on each corner's kerb, `inset` along the deck
-    /// from its end.
-    pub(crate) fn corners(&self, inset: f64) -> [glam::DVec3; 4] {
+    /// Where lamps stand on the kerbs, `inset` along the deck from its ends:
+    /// a pair at each, or one at each of a deck too short to need more.
+    pub(crate) fn corners(&self, inset: f64) -> impl Iterator<Item = glam::DVec3> {
+        const SHORT: f64 = 8.;
         let (length, side) = (self.len(), self.half - self.kerb() * 0.5);
         let along = (self.b - self.a) / length;
         let at = |s: f64, side: f64| {
@@ -711,12 +712,10 @@ impl Deck {
             glam::DVec3::new(p.x, self.top(s), p.y)
         };
         let far = length - inset;
-        [
-            at(inset, -side),
-            at(inset, side),
-            at(far, -side),
-            at(far, side),
-        ]
+        let pairs = (length > SHORT).then(|| [at(inset, side), at(far, -side)]);
+        [at(inset, -side), at(far, side)]
+            .into_iter()
+            .chain(pairs.into_iter().flatten())
     }
 
     pub(crate) fn kerb(&self) -> f64 {

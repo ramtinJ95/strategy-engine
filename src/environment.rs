@@ -376,7 +376,6 @@ impl Canonical for Environment {
 // Rain falls at 8 m/s. Use the same units as the horizontal wind components.
 const RAIN_FALL_CM_S: f64 = 800.;
 
-/// Derived inputs for one instant, independent of any camera or renderer.
 /// How the lamps burn now: each through its own hours, or all at one level.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Lamps {
@@ -403,6 +402,7 @@ impl Lamps {
     }
 }
 
+/// Derived inputs for one instant, independent of any camera or renderer.
 #[derive(Clone, Copy)]
 pub(crate) struct Snapshot {
     pub light: Light,
