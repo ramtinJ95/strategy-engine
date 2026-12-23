@@ -53,7 +53,7 @@ impl Hud {
 #[derive(Default)]
 pub(super) struct Hud {
     pub(super) drawer: Option<Drawer>,
-    /// What the Scenario panel is asking the player to confirm.
+    /// What the Scenario panel or a card is asking the player to confirm.
     pub(super) asking: Option<Ask>,
     pub(super) debug_map: bool,
     /// Panels already drawn over the scene in this pass.
@@ -202,6 +202,7 @@ impl Survey {
                         ))
                     })
                 })
+                .or_else(|| self.shortfall())
                 .unwrap_or_else(|| "Delivery short of supplies".into()),
             TrafficStatus::Stalled => "Delivery blocked".into(),
             // Time runs on after it, so this one goes once the player knows.

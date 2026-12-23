@@ -54,7 +54,7 @@ pub(super) fn package_name(path: &Path) -> String {
 }
 
 /// What starting work again costs.
-const AGAIN: &str = "Discards stock, needs and counts · Every building joins";
+const AGAIN: &str = "Discards stock, needs and counts";
 
 impl Stage for Survey {
     fn environment(&self) -> crate::Environment {
@@ -287,6 +287,9 @@ impl Stage for Survey {
         self.navigation.release();
         self.live.roads.selected = None;
         self.refitting = false;
+        if self.selected != id {
+            self.hud.asking = None;
+        }
         if self.selected != id && self.live.roads.tool.is_none() && self.live.editing_site() {
             self.live.clear_feedback();
         }

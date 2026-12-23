@@ -16,7 +16,11 @@
 {"op":"settle"}
 {"op":"world_pointer","at":[147.5,3],"action":"click"}
 {"op":"settle"}
-{"op":"control","control":"start_work"}
+{"op":"control","control":"select","id":"site2"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Start again…"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Start work again"}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"working","id":"site2"},"max_frames":1500}

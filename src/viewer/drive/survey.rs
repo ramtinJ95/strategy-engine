@@ -1949,7 +1949,7 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
                 assert_eq!(board.production[1].process.site, "plot5");
             }
             15 => {
-                let reason = |(s, _): &(String, _)| s == "No other building makes or keeps bread";
+                let reason = |(s, _): &(String, _)| s == "No other building makes bread or has any";
                 assert!(f.view.labels.iter().any(reason) && f.traffic.is_none());
             }
             _ => unreachable!(),

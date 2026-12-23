@@ -162,7 +162,7 @@ impl Survey {
     }
 
     /// What a building does by its role, and why it does not.
-    pub(super) fn work_card(&self, ui: &mut Ui, id: &str) -> Option<Control> {
+    pub(super) fn work_card(&mut self, ui: &mut Ui, id: &str) -> Option<Control> {
         let role = self.live.role(id)?.entry();
         if let Some(makes) = &role.makes {
             let list = |amounts: &[crate::traffic::Amount]| {
@@ -189,7 +189,7 @@ impl Survey {
             ui.colored_label(Color32::WHITE, format!("Keeps {keeps}"));
         }
         if let Some(good) = crate::roles::unsupplied(id, &self.live.cache.roles()) {
-            let why = format!("No other building makes or keeps {}", good.id);
+            let why = format!("No other building makes {} or has any", good.id);
             ui.colored_label(GOLD, why);
         }
         let idle = role.makes.is_none() && role.keeps.is_empty() && role.uses.is_empty();
@@ -199,10 +199,9 @@ impl Survey {
             return None;
         }
         ui.colored_label(GOLD, "Not part of the work under way");
-        let start = ui.button("Start again…").on_hover_text(super::AGAIN);
-        (start.clicked()).then_some(Control::Drawer {
-            panel: Some(super::controls::Drawer::Scenario),
-        })
+        let (open, yes) = ("Start again…", "Start work again");
+        let sure = (self.hud).ask(ui, super::hud::Ask::Start, open, super::AGAIN, yes);
+        sure.then_some(Control::StartWork {})
     }
 
     /// What a building uses up, with the controls to change it.

@@ -279,7 +279,8 @@ pub(crate) fn unsupplied(at: &str, buildings: &[(&str, Role)]) -> Option<&'stati
     })
 }
 
-/// Share `units` out in `lots` over the places, from the first round again.
+/// Share `units` out evenly in lots over the places. The first ones get what is
+/// left over.
 fn deal<'a>(units: u32, lot: u32, places: &[&'a str]) -> Vec<(&'a str, u32)> {
     let mut shares: Vec<_> = places.iter().map(|&at| (at, 0)).collect();
     let mut left = units;
@@ -297,8 +298,9 @@ fn deal<'a>(units: u32, lot: u32, places: &[&'a str]) -> Vec<(&'a str, u32)> {
 
 /// The work these buildings have for each other, in the order given. Goods go
 /// from who makes them to who keeps them and on to who needs them, or
-/// straight there where nobody keeps them. Where several could give or take,
-/// each has a share, the nearest first. `far` is the way between two of them,
+/// straight there where nobody keeps them. Several who could give or take share
+/// evenly, however far they are; only what does not divide goes to the nearest.
+/// `far` is the way between two of them,
 /// or None without one: whoever no way leads to neither gives, takes nor
 /// makes anything, and only uses up what it has.
 pub(crate) fn plan(
