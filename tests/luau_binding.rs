@@ -1,4 +1,4 @@
-//! Full draft path, including the separately built strict checker.
+//! Scripts through the built engine, with the strict checker beside it.
 #![cfg(feature = "luau-dispatch")]
 mod common;
 
@@ -8,6 +8,10 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
+
+#[path = "../src/dispatch/check.rs"]
+mod client;
 
 const ENGINE: &str = env!("CARGO_BIN_EXE_strategy-engine");
 const STREET: &str = include_str!("dispatch/working-street.jsonl");
@@ -18,7 +22,6 @@ const REFERENCE: &str = include_str!("dispatch/working-street.luau");
 #[test]
 #[ignore = "offscreen draft controls require a wgpu adapter"]
 fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
-    use strategy_engine::viewer::drive::{Action, Driver};
     let dir = TempDir::new("viewer-dispatch");
     let script = dir.0.join("street.luau");
     fs::write(&script, REFERENCE).unwrap();
@@ -28,12 +31,11 @@ fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
         format!("{scene}\n{}\n", json!({"op":"step","ticks":2226})),
     )
     .unwrap();
-    let mut driver = Driver::at_rate(Some(&script), 60).unwrap();
-    let mut send = |action| serde_json::to_value(driver.execute(action).unwrap()).unwrap();
-    let apply = || Action::Click {
-        label: "Apply dispatch".into(),
-    };
-    let before = send(Action::ReplayState {})["replay_state"].clone();
+    let mut viewer = Viewer::open(Some(&script), 60);
+    let mut send = |action| viewer.send(action);
+    let apply = || json!({"op":"click","label":"Apply dispatch"});
+    let state = || json!({"op":"replay_state"});
+    let before = send(state())["replay_state"].clone();
     fs::write(&script, "--!strict\nreturn false\n").unwrap();
     let refused = send(apply());
     assert!(
@@ -42,20 +44,12 @@ fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
             .unwrap()
             .contains("strict type check failed")
     );
-    send(Action::Click {
-        label: "Rejected script (rule kept)".into(),
-    });
-    assert_eq!(send(Action::ReplayState {})["replay_state"], before);
+    send(json!({"op":"click","label":"Rejected script (rule kept)"}));
+    assert_eq!(send(state())["replay_state"], before);
     fs::write(&script, "--!strict\nreturn 99\n").unwrap();
     assert!(send(apply())["editor_error"].is_null());
-    assert_eq!(
-        send(Action::Key {
-            key: "P".into(),
-            hold: 0
-        })["playing"],
-        true
-    );
-    let stopped = send(Action::Advance { frames: 5 });
+    assert_eq!(send(json!({"op":"key","key":"P"}))["playing"], true);
+    let stopped = send(json!({"op":"advance","frames":5}));
     assert_eq!(stopped["playing"], false);
     assert_eq!(stopped["traffic"]["tick"], 2227);
     assert_eq!(
@@ -64,10 +58,7 @@ fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
     );
     fs::write(&script, "--!strict\nreturn 1\n").unwrap();
     assert_eq!(send(apply())["playing"], false);
-    let next = send(Action::Key {
-        key: "N".into(),
-        hold: 0,
-    });
+    let next = send(json!({"op":"key","key":"N"}));
     assert_eq!(next["traffic"]["tick"], 2228);
     assert_eq!(next["traffic"]["lanes"][0]["active"], 1);
 }
@@ -75,17 +66,13 @@ fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
 /// The roadmap's exit check, in the default valley.
 #[cfg(feature = "viewer")]
 #[test]
-#[ignore = "needs the strict checker (docs/testing.md) and a wgpu adapter"]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
 fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
-    use strategy_engine::viewer::drive::Driver;
     let play = |lines: &str| -> Vec<Value> {
-        let mut driver = Driver::at_rate(None, 4).unwrap();
-        let mut act = |line: &str| {
-            let action = serde_json::from_str(line).unwrap();
-            let reply = driver.execute(action);
-            serde_json::to_value(reply.unwrap_or_else(|e| panic!("{line}: {e}"))).unwrap()
-        };
-        lines.lines().map(&mut act).collect()
+        let mut viewer = Viewer::open(None, 4);
+        (lines.lines())
+            .map(|line| viewer.send(serde_json::from_str(line).unwrap()))
+            .collect()
     };
     let end = |f: &Value| {
         (
@@ -123,18 +110,55 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     assert!(end(last).0.as_u64() > end(&built_in[0]).0.as_u64());
 }
 
+/// The built viewer, offscreen.
+#[cfg(feature = "viewer")]
+struct Viewer {
+    child: std::process::Child,
+    replies: std::io::Lines<BufReader<std::process::ChildStdout>>,
+}
+
+#[cfg(feature = "viewer")]
+impl Viewer {
+    fn open(file: Option<&Path>, hz: u32) -> Self {
+        let mut child = Command::new(ENGINE)
+            .env_remove("STRATEGY_DISPATCH_CHECK")
+            .env("STRATEGY_DRIVE_HZ", hz.to_string())
+            .arg("--drive")
+            .args(file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let replies = BufReader::new(child.stdout.take().unwrap()).lines();
+        Self { child, replies }
+    }
+
+    fn send(&mut self, action: Value) -> Value {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{action}").unwrap();
+        let reply = self.replies.next().expect("a reply").unwrap();
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_ne!(reply["result"], "error", "{action}: {reply}");
+        reply
+    }
+}
+
+#[cfg(feature = "viewer")]
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
 fn draft(path: &Path) -> Command {
-    let checker = std::env::var_os("STRATEGY_DISPATCH_CHECK")
-        .expect("build tools/dispatch-check and set STRATEGY_DISPATCH_CHECK (docs/testing.md)");
     let mut cmd = Command::new(ENGINE);
-    cmd.env("STRATEGY_DISPATCH_CHECK", checker)
+    cmd.env_remove("STRATEGY_DISPATCH_CHECK")
         .arg("--apply-dispatch")
         .arg(path);
     cmd
 }
 
 #[test]
-#[ignore = "needs the strict checker (docs/testing.md)"]
 fn scripted_working_street_matches_every_native_byte() {
     for workers in ["1", "4"] {
         let out = draft(Path::new("tests/dispatch/working-street.luau"))
@@ -156,7 +180,6 @@ fn scripted_working_street_matches_every_native_byte() {
 }
 
 #[test]
-#[ignore = "needs the strict checker (docs/testing.md)"]
 fn fingerprint_uses_the_canonical_module_not_file_bytes_or_path() {
     let dir = TempDir::new("dispatch-identity");
     let street = STREET.lines().take(5).collect::<Vec<_>>().join("\n");
@@ -189,7 +212,6 @@ fn fingerprint_uses_the_canonical_module_not_file_bytes_or_path() {
 }
 
 #[test]
-#[ignore = "needs the strict checker (docs/testing.md)"]
 fn apply_replaces_only_a_checked_rule_between_ticks() {
     let dir = TempDir::new("apply-dispatch");
     let path = dir.0.join("street.luau");
@@ -274,7 +296,6 @@ fn apply_replaces_only_a_checked_rule_between_ticks() {
 }
 
 #[test]
-#[ignore = "needs the strict checker (docs/testing.md)"]
 fn typed_row_names_the_candidate_not_the_original_plan() {
     // Crew 0 first reserves two of five. Crew 1 skips the first request,
     // then sees the remainder at the same bin, not its starting stock.
@@ -307,10 +328,9 @@ return 99
 }
 
 #[test]
-#[ignore = "needs the strict checker (docs/testing.md)"]
 fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
     let path = Path::new("tests/dispatch/working-street.luau");
-    // Named, as a real checker may stand beside the tested engine.
+    // Named, as the real checker stands beside the tested engine.
     let dir = TempDir::new("missing-checker");
     let missing = dir.0.join("dispatch-check");
     let result = draft(path)
@@ -365,4 +385,53 @@ fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
         replies.lines().last().unwrap(),
         r#"{"result":"error","error":"crew 0: load exceeds stock, demand or crew capacity"}"#
     );
+}
+
+#[test]
+fn only_the_expected_healthy_checker_passes() {
+    const HELPER: &str = env!("CARGO_BIN_EXE_dispatch-check");
+    const LIMIT: Duration = Duration::from_secs(10);
+    let probe = |cmd: &mut Command, limit| {
+        let good = "--!strict\nlocal x: DispatchV1 = function() return 1 end\nreturn x";
+        client::check(cmd, good, limit)
+    };
+    // On a loaded Mac the first launch spent over 10 s in dyld before
+    // main. Require a valid cold reply too, then test the normal deadline.
+    let cold = Duration::from_secs(60);
+    assert_eq!(probe(&mut Command::new(HELPER), cold), Ok(()));
+    assert_eq!(probe(&mut Command::new(HELPER), LIMIT), Ok(()));
+    let wrong = "--!strict\nlocal x: DispatchV1 = false";
+    assert_eq!(
+        client::check(&mut Command::new(HELPER), wrong, LIMIT),
+        Err("strict type check failed")
+    );
+    assert_eq!(
+        probe(&mut Command::new(HELPER), Duration::ZERO),
+        Err("checker timed out")
+    );
+    // The test harness is a portable wrong executable: either a successful
+    // but unrelated listing, or a failed process with no valid reply.
+    let exe = std::env::current_exe().unwrap();
+    assert_eq!(
+        probe(Command::new(&exe).arg("--list"), LIMIT),
+        Err("checker mismatch")
+    );
+    assert_eq!(
+        probe(Command::new(exe).arg("--invalid-option"), LIMIT),
+        Err("checker failed")
+    );
+}
+
+#[test]
+fn reported_luau_version_requires_the_compared_checker_sources() {
+    // Luck doesn't expose the Luau tag. Repeat the source comparison in
+    // docs/testing.md before accepting a new release or version string.
+    let package = include_str!("../Cargo.lock")
+        .split("[[package]]")
+        .find(|p| p.contains("name = \"luck_type_checker\""))
+        .unwrap();
+    assert!(package.contains("version = \"0.7.0\""));
+    assert!(package.contains(
+        "checksum = \"090c1d94177c8c2f1bfa7fff078f43dd64145317708d76263a7c5ca5fb892caa\""
+    ));
 }

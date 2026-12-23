@@ -196,7 +196,7 @@ pub(crate) fn unavailable() -> Option<&'static str> {
     #[cfg(feature = "luau-dispatch")]
     return crate::dispatch::checker()
         .err()
-        .map(|_| "The script checker is missing · Put dispatch-check beside the game");
+        .map(|_| "The script checker is missing · Run cargo build to make it");
     #[cfg(not(feature = "luau-dispatch"))]
     Some("This build runs only the built-in rule")
 }
