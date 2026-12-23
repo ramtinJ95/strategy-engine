@@ -82,7 +82,7 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     let end = |f: &Value| {
         let requests = f["traffic"]["supply"]["requests"].as_array().unwrap();
         let delivered = requests.iter().map(|r| r["delivered"].as_u64().unwrap());
-        (f["traffic"]["tick"].clone(), delivered.sum::<u64>())
+        (f["traffic"]["tick"].clone(), delivered.collect::<Vec<_>>())
     };
     let shortage = r#"{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}"#;
     let built_in = play(shortage);
@@ -109,9 +109,11 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
         after["playing"] == true
             && after["traffic"]["tick"].as_u64() > before["traffic"]["tick"].as_u64()
     );
-    let last = frames.last().unwrap();
-    assert_eq!(end(last).1, end(&built_in[0]).1);
-    assert!(end(last).0.as_u64() > end(&built_in[0]).0.as_u64());
+    // A slower rule brings the same loaves, though not to the same houses.
+    let ((late, slow), (tick, own)) = (end(frames.last().unwrap()), end(&built_in[0]));
+    assert_eq!(slow[..3], own[..3]);
+    assert_eq!(slow.iter().sum::<u64>(), own.iter().sum::<u64>());
+    assert!(late.as_u64() > tick.as_u64());
 
     // An arrival leads to an order, a wrong type is refused with its line,
     // and a loop that never ends gives way to the script before it.
@@ -135,14 +137,14 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     // they are back. Then the script orders what it lacks.
     let frames = play(include_str!("traces/live-needs.jsonl"));
     assert!(frames.iter().all(|f| f["editor_error"].is_null()));
-    let mut lacks = (frames.iter())
-        .filter_map(|f| f["unmet"]["latest"].as_array())
-        .flatten();
-    let lack = lacks.find(|l| l["site"] == "plot4").unwrap();
-    assert_eq!(
-        (&lack["order"], &lack["cause"]),
-        (&json!(3), &json!("no_carrier"))
-    );
+    // Every house misses the same meal, each for want of a carrier on its order.
+    let short = |f: &&Value| f["unmet"]["latest"].is_array();
+    let first = frames.iter().find(short).unwrap();
+    for lack in first["unmet"]["latest"].as_array().unwrap() {
+        let order = lack["order"].as_u64().unwrap() as usize;
+        let to = &first["traffic"]["supply"]["requests"][order]["to"];
+        assert_eq!((to, &lack["cause"]), (&lack["site"], &json!("no_carrier")));
+    }
     let orders = frames.last().unwrap()["script"]["orders"]
         .as_array()
         .unwrap();
