@@ -58,8 +58,9 @@ const COMMON_SLOT: u32 = 0x434f_4d4d;
 const SHORE: f64 = 1.;
 /// A common keeps this far inside its junction's region: no site owned
 /// by a neighbour region reaches further in with its setback, so the
-/// region holding the junction decides the common alone.
-const SEAM: f64 = crate::MAX_BAKED_PARCEL * 0.5 + SETBACK;
+/// region holding the junction decides the common alone. No yard reaches
+/// further out of its building's region either.
+pub(crate) const SEAM: f64 = crate::MAX_BAKED_PARCEL * 0.5 + SETBACK;
 
 /// What is broken of every prop, by its id: its building's and its own name
 /// in the kit, as `store/stall`. A yard laid out anew keeps it.

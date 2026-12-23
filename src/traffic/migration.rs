@@ -289,6 +289,16 @@ impl Traffic {
         None
     }
 
+    /// Every stretch of an old route that a carrier has yet to walk.
+    pub(crate) fn retained_ways(&self) -> Vec<[glam::DVec2; 2]> {
+        let ways = std::cell::RefCell::new(Vec::new());
+        self.retained_carrier(|a, b| {
+            ways.borrow_mut().push([a, b]);
+            false
+        });
+        ways.into_inner()
+    }
+
     pub(crate) fn check_retained_paths(&self, area: crate::spatial::Rect) -> Result<(), String> {
         let keep_clear = area.expanded(crate::routes::PATH_RADIUS);
         if self

@@ -830,14 +830,7 @@ impl<'a> Stage<'a> {
     where
         'a: 'm,
     {
-        Map {
-            sim,
-            store,
-            nav: self.nav,
-            revision: self.revision,
-            cost: Cost::default(),
-            owners: Owners([0; 64]),
-        }
+        Map::new(sim, store, self.nav, self.revision, Owners([0; 64]))
     }
 
     fn building(
@@ -1327,7 +1320,7 @@ fn migrate(
     prepared: &mut Option<Prepared>,
     report: &mut RoadClosure,
     nav: &Navigation,
-) {
+) -> Result<(), String> {
     let navigation = map.nav;
     if let Some(Prepared {
         trial: Trial::Traffic(t),
@@ -1353,7 +1346,11 @@ fn migrate(
             |g| g.gate_closed(),
         );
         report.accepted(previous);
+        if report.stranded.is_empty() {
+            map.check_yards(t)?;
+        }
     }
+    Ok(())
 }
 
 fn prepare_edit(
@@ -1370,17 +1367,9 @@ fn prepare_edit(
         ..
     } = *stage;
     let trial = prepared.as_ref().map(|p| &p.trial);
-    let mut map = Map {
-        sim,
-        store,
-        nav,
-        revision,
-        cost: Cost::default(),
-        // Past-fork tails still use their old profiles and save guards.
-        owners: prepared
-            .as_ref()
-            .map_or(Owners([0; 64]), |p| (*p.owners).clone()),
-    };
+    // Past-fork tails still use their old profiles and save guards.
+    let owners = (prepared.as_ref()).map_or(Owners([0; 64]), |p| (*p.owners).clone());
+    let mut map = Map::new(sim, store, nav, revision, owners);
     let site_change = match &action {
         Action::RefitSite(edit) => {
             let Plot::Building { site, .. } = &store.plots[&edit.id] else {
@@ -1520,7 +1509,7 @@ fn prepare_edit(
             return Err(error);
         }
     }
-    migrate(&mut map, &mut prepared, &mut report, nav);
+    migrate(&mut map, &mut prepared, &mut report, nav)?;
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {
             return Err(format!("cannot edit {}: {}", report.id, no.error));

@@ -302,6 +302,22 @@ impl Cast {
     }
 }
 
+impl Cast {
+    /// The contacts with sites alone, wherever they stand.
+    pub(crate) fn sweep_sites<'a>(
+        self,
+        sites: impl Iterator<Item = (&'a String, &'a crate::PlacedSite)>,
+        mut emit: impl FnMut(f64, Hit),
+    ) {
+        Self::contacts(
+            [self],
+            |_| None,
+            sites,
+            |_, (t, id, part, _)| emit(t, self.hit(t, id, part, None)),
+        );
+    }
+}
+
 impl World {
     fn nearest<const N: usize>(&self, casts: [Cast; N]) -> [Option<Contact<'_>>; N] {
         let mut nearest: [Option<Contact<'_>>; N] = [None; N];

@@ -6,9 +6,12 @@ use super::{
 };
 use crate::{
     Hit, Motion, Route, RoutePoint, Support, Trial, World,
+    dressing::{Clearance, Placed},
+    geometry::contact_order,
     motion::Reads,
     network::Routing,
-    regions::Navigation,
+    regions::{Navigation, start},
+    spatial::Bounds,
     terrain::{Deck, Decks, GROUND, Ground},
     traffic::{Flow, Leg, SupplyMap, SupplyPlan, Traffic},
 };
@@ -53,6 +56,9 @@ struct Map<'a> {
     revision: i64,
     cost: Cost,
     owners: Owners,
+    /// What this layout's yards keep clear of, and those worked out so far.
+    clear: Option<Clearance<'a>>,
+    yards: BTreeMap<Key, Vec<Placed>>,
 }
 
 impl Forecast {
@@ -133,14 +139,7 @@ impl Request {
         nav: &Navigation,
         revision: i64,
     ) -> Result<Prepared, String> {
-        let mut map = Map {
-            sim,
-            store,
-            nav,
-            revision,
-            owners: Owners([0; 64]),
-            cost: Cost::default(),
-        };
+        let mut map = Map::new(sim, store, nav, revision, Owners([0; 64]));
         let answer = self.compile(&mut map);
         map.sim.stats.forecast = map.cost;
         answer.map(|trial| Prepared {
@@ -259,6 +258,67 @@ impl Setup for Map<'_> {
 }
 
 impl<'a> Map<'a> {
+    /// Reads of one layout, with no path or page charged to it yet. `owners`
+    /// are the regions a delivery already on its way still answers for.
+    fn new(
+        sim: &'a mut Simulation,
+        store: &'a Store,
+        nav: &'a Navigation,
+        revision: i64,
+        owners: Owners,
+    ) -> Self {
+        Self {
+            sim,
+            store,
+            nav,
+            revision,
+            cost: Cost::default(),
+            owners,
+            clear: None,
+            yards: BTreeMap::new(),
+        }
+    }
+
+    /// Everything set out in a region beside its buildings and streets.
+    fn yard(&mut self, key: Key) -> Result<&[Placed], String> {
+        if !self.yards.contains_key(&key) {
+            let nav = self.nav;
+            let clear = self.clear.take().unwrap_or_else(|| nav.clearance());
+            let page = self.page(key)?;
+            let sites = page.sites.iter().map(|(id, site)| (id, site));
+            let yard = crate::dressing::region_props(sites, &page.grid, &clear, &nav.props);
+            self.clear = Some(clear);
+            self.yards.insert(key, yard);
+        }
+        Ok(&self.yards[&key])
+    }
+
+    /// The regions whose yards may stand in a place that `touches` tells.
+    fn yards_near(&self, touches: impl Fn(Bounds) -> bool) -> Vec<Key> {
+        let side = self.sim.side;
+        let regions = 0..side / crate::regions::SIDE;
+        let keys = (regions.clone()).flat_map(|z| regions.clone().map(move |x| [x, z]));
+        keys.filter(|&key| {
+            let min = start(side, key);
+            let max = min + DVec2::splat(crate::regions::SIDE.into());
+            touches(Bounds { min, max }.expanded(crate::dressing::SEAM))
+        })
+        .collect()
+    }
+
+    /// Refuse a layout whose yards stand in the way of a carrier still on
+    /// the old one. They keep clear of every way of their own layout.
+    fn check_yards(&mut self, t: &Traffic) -> Result<(), String> {
+        let ways = t.retained_ways();
+        let keys = self.yards_near(|area| ways.iter().any(|[a, b]| area.cuts(*a, *b)));
+        for key in keys {
+            for (_, prop) in self.yard(key)? {
+                t.check_retained_paths(prop.padded(0.))?;
+            }
+        }
+        Ok(())
+    }
+
     fn page(&mut self, key: Key) -> Result<&Page, String> {
         if self.cost.visits == VISITS {
             return Err("forecast exceeds page budget".into());
@@ -377,16 +437,35 @@ impl Reads<'static> for &mut Map<'_> {
         let mut query =
             Query::cast(Some(self.store), side, self.revision, cast).map_err(|e| e.to_string())?;
         let mut contacts = self.cost.contacts;
-        while let Some(key) = query.next() {
+        let mut first = loop {
+            let key = query.next().ok_or("physical read has no owner")?;
             let answer = query.visit(side, self.page(key)?, &mut contacts);
             self.cost.contacts = contacts;
             if let Some(Reading::Sweep { impacts }) = answer.map_err(|e| e.to_string())? {
-                return Ok(impacts.into_iter().next().map(|i| {
-                    self.cost.owner = Some(i.owner);
-                    (i.time, i.hit)
-                }));
+                break impacts.into_iter().next().map(|i| (i.owner, i.time, i.hit));
             }
+        };
+        let reach = cast.any_way();
+        let near = self.yards_near(|Bounds { min, max }| {
+            reach.reaches([
+                DVec3::new(min.x, f64::NEG_INFINITY, min.y),
+                DVec3::new(max.x, f64::INFINITY, max.y),
+            ])
+        });
+        for key in near {
+            let props = self.yard(key)?.iter().map(|(id, prop)| (id, prop));
+            cast.sweep_sites(props, |time, hit| {
+                let sooner = |(_, t, old): &(Key, f64, Hit)| {
+                    contact_order((time, &hit.site), (*t, &old.site)).is_lt()
+                };
+                if first.as_ref().is_none_or(sooner) {
+                    first = Some((key, time, hit));
+                }
+            });
         }
-        Err("physical read has no owner".into())
+        Ok(first.map(|(owner, time, hit)| {
+            self.cost.owner = Some(owner);
+            (time, hit)
+        }))
     }
 }

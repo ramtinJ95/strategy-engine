@@ -325,16 +325,6 @@ impl Map<'_> {
         Ok(planned)
     }
 
-    /// Everything set out in a region beside its buildings and streets.
-    fn yard(&mut self, key: crate::regions::Key) -> Result<Vec<crate::dressing::Placed>, String> {
-        let (clear, damage) = (self.nav.clearance(), &self.nav.props);
-        let page = self.page(key)?;
-        let sites = page.sites.iter().map(|(id, site)| (id, site));
-        Ok(crate::dressing::region_props(
-            sites, &page.grid, &clear, damage,
-        ))
-    }
-
     /// A prop where the layout puts it, if it does.
     fn prop(&mut self, id: &str) -> Result<Option<crate::Site>, String> {
         let keys = match crate::dressing::host(id) {
@@ -346,8 +336,8 @@ impl Map<'_> {
             }
         };
         for key in keys {
-            if let Some((_, site)) = self.yard(key)?.into_iter().find(|(name, _)| name == id) {
-                return Ok(Some(site.plan));
+            if let Some((_, site)) = self.yard(key)?.iter().find(|(name, _)| name == id) {
+                return Ok(Some(site.plan.clone()));
             }
         }
         Ok(None)
