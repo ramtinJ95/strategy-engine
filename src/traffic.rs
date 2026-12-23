@@ -1829,7 +1829,7 @@ mod scale {
                 pool.install(|| batch.run_ticks(n, true)).unwrap();
                 serial.assert_same_state(&batch);
             }
-            assert!(!serial.moving());
+            assert_ne!(serial.status, TrafficStatus::Running);
         }
     }
 

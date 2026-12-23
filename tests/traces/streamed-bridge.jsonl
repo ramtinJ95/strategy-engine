@@ -18,7 +18,6 @@
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"click","label":"Scenario"}
 {"op":"settle"}
-{"op":"key","key":"P"}
 {"op":"wait_for","until":{"state":"walking","agent":1},"max_frames":1800}
 {"op":"control","control":"select_road","id":"bridge"}
 {"op":"click","label":"Close road · carriers detour"}

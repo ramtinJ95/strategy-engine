@@ -1494,6 +1494,57 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
     assert_eq!(shot, 9);
 }
 
+/// Only the player pauses: with no delivery, over a delivery that is done or
+/// short, and when one starts or ends.
+#[test]
+#[ignore = "the clock with and without a delivery; requires a wgpu adapter"]
+fn live_clock_runs_until_the_player_pauses() {
+    use crate::traffic::TrafficStatus;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut playing, mut minute, mut shot) = (true, 720, 0);
+    let mut done = None;
+    for line in include_str!("../../../tests/traces/live-clock.jsonl").lines() {
+        let act: serde_json::Value = serde_json::from_str(line).unwrap();
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        match (act["control"].as_str(), act["key"].as_str()) {
+            (Some("speed"), _) => playing = act["rate"] != 0,
+            (_, Some("P")) => playing = !playing,
+            (_, Some("N")) => playing = false,
+            // Paused once the saved valley is there, which `settle` waits for.
+            (Some("load"), _) => playing = false,
+            _ => assert_eq!(f.view.playing, playing, "{line}"),
+        }
+        if act["frames"].as_u64() >= Some(20) {
+            assert_eq!(f.view.minute != minute, playing, "{line}");
+        }
+        minute = f.view.minute;
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let status = f.traffic.map(|t| t.status);
+        let at = f.traffic.map(|t| (t.tick, minute));
+        match shot {
+            1 | 2 | 9 | 11 => assert_eq!(status, None),
+            3 | 10 => assert_eq!(status, Some(TrafficStatus::Running)),
+            4 => assert_eq!(status, Some(TrafficStatus::Shortage)),
+            5 => {
+                assert_eq!(status, Some(TrafficStatus::Complete));
+                done = at;
+            }
+            6 | 7 => {
+                assert_eq!(status, Some(TrafficStatus::Shortage));
+                let waits = "1 grain at Store waits for a carrier";
+                assert!(f.view.labels.iter().any(|l| l.0 == waits));
+            }
+            8 => assert_eq!(at, done, "as it was saved"),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 11);
+}
+
 #[test]
 #[ignore = "wall and gate tools by their dock labels; requires a wgpu adapter"]
 fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {

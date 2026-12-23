@@ -217,7 +217,7 @@ fn switchback_queues_preserve_clearance_and_account_for_every_lost_tick() {
         })
         .unwrap();
     step(&mut batch, 3600);
-    step(&mut batch, 3600);
+    step(&mut batch, 1100);
     assert_eq!(snapshot(&s), snapshot(&batch));
 }
 
@@ -253,9 +253,14 @@ fn stairs_follow_the_solo_forecast_and_opposing_flows_do_not_pass_through_each_o
     assert_eq!(stuck.status, TrafficStatus::Stalled);
     assert!(stuck.agents.iter().all(|a| a.state == State::Waiting));
     assert!(stuck.first_blocker().is_none());
-    let frozen = snapshot(&s);
+    // Time goes on, and nobody gets by.
+    let at = |s: &Session| {
+        let agents = &s.traffic().unwrap().agents;
+        agents.iter().map(|a| a.position).collect::<Vec<_>>()
+    };
+    let stood = at(&s);
     step(&mut s, 20);
-    assert_eq!(snapshot(&s), frozen);
+    assert_eq!(at(&s), stood);
 }
 
 #[test]
@@ -289,7 +294,7 @@ fn freight_is_conserved_in_queues_at_the_door_and_on_arrival() {
                 manifest.at_source + manifest.carried + manifest.delivered,
                 12
             );
-            if !t.moving() {
+            if t.status != TrafficStatus::Running {
                 break;
             }
             step(&mut s, 1);
@@ -306,7 +311,7 @@ fn freight_is_conserved_in_queues_at_the_door_and_on_arrival() {
         batch
             .execute(Command::Traffic { flows: vec![load] })
             .unwrap();
-        step(&mut batch, 3600);
+        step(&mut batch, t.tick as u32);
         assert_eq!(snapshot(&batch), snapshot(&s));
     }
 }
@@ -330,7 +335,7 @@ fn loaded_and_empty_walkers_share_clearance_but_not_deliveries() {
         let t = s.traffic().unwrap();
         let delta = (t.agents[0].position.unwrap() - t.agents[1].position.unwrap()).abs();
         assert!(delta.max_element() >= 0.7);
-        if !t.moving() {
+        if t.status != TrafficStatus::Running {
             break;
         }
         step(&mut s, 1);

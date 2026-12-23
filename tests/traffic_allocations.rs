@@ -44,19 +44,14 @@ fn step(s: &mut Session) {
 }
 
 fn run(s: &mut Session, expected: TrafficStatus) {
-    assert!(s.traffic().unwrap().moving());
+    assert_eq!(s.traffic().unwrap().status, TrafficStatus::Running);
     for _ in 0..12000 {
         step(s);
-        if !s.traffic().unwrap().moving() {
+        if s.traffic().unwrap().status != TrafficStatus::Running {
             break;
         }
     }
     assert_eq!(s.traffic().unwrap().status, expected);
-    if expected == TrafficStatus::Complete {
-        let tick = s.traffic().unwrap().tick;
-        step(s);
-        assert_eq!(s.traffic().unwrap().tick, tick);
-    }
 }
 
 // Use a fresh process for each process-wide worker limit and allocator.

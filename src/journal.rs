@@ -912,37 +912,6 @@ impl Trace {
 
 #[cfg(test)]
 #[test]
-fn journal_rejects_an_early_terminal_even_with_a_matching_head() {
-    let mut live = Session::recording().unwrap();
-    for line in include_str!("../scenes/production.jsonl").lines() {
-        live.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
-    for _ in 0..4 {
-        live.execute(Command::Step { ticks: 3600 }).unwrap();
-    }
-    let bytes = serde_json::to_vec(live.export_journal().unwrap()).unwrap();
-    let mut trace: Trace = serde_json::from_slice(&bytes).unwrap();
-    let tick = trace.target.tick;
-    assert!(!live.traffic().unwrap().moving());
-    let last = trace.checks.last_mut().unwrap();
-    last.cursor.tick += 1;
-    trace.target = last.cursor;
-    trace.head = trace.digest();
-    let Err(reason) = live.replay_journal(trace) else {
-        panic!("accepted early terminal")
-    };
-    assert!(
-        reason.contains(&format!(
-            "early terminal: expected {}, actual {tick}",
-            tick + 1
-        )),
-        "{reason}"
-    );
-    assert_eq!(live.traffic().unwrap().tick, tick);
-}
-
-#[cfg(test)]
-#[test]
 fn restore_validates_the_last_command_and_target_even_with_a_matching_head() {
     let start = || {
         let mut s = Session::recording().unwrap();
