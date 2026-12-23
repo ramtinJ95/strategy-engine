@@ -355,7 +355,9 @@ fn live_lamps_light_the_town_and_the_bridge_by_night_only() {
         shots.push((lamps, green));
     }
     let [noon, town, dark, bridge, dark_bridge] = shots.try_into().ok().unwrap();
-    for (lamps, _) in [&noon, &dark, &dark_bridge] {
+    // Only hearths burn by day.
+    assert!(noon.0.burning * 4 < town.0.burning, "{:?}", noon.0);
+    for (lamps, _) in [&dark, &dark_bridge] {
         assert_eq!((lamps.burning, lamps.drawn), (0, 0));
     }
     for ((lit, on), (_, off), least) in [(town, dark, 30), (bridge, dark_bridge, 2)] {
