@@ -70,10 +70,13 @@ fn module(text: &str) -> Result<String, &'static str> {
     Err("missing final return")
 }
 
+/// Names a checker to use instead of the one beside the engine.
+pub(crate) const NAMED: &str = "STRATEGY_DISPATCH_CHECK";
+
 /// The strict checker: a program of its own, named by the environment or
 /// found beside this one.
 pub(crate) fn checker() -> Result<PathBuf, &'static str> {
-    if let Some(named) = std::env::var_os("STRATEGY_DISPATCH_CHECK") {
+    if let Some(named) = std::env::var_os(NAMED) {
         let named = PathBuf::from(named);
         if !named.is_absolute() {
             return Err("STRATEGY_DISPATCH_CHECK must be an absolute path");

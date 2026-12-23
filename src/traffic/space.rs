@@ -92,6 +92,9 @@ pub(super) struct Districts {
     ids: Vec<usize>,
     parts: Box<arrayvec::ArrayVec<Part, { super::MAX_FLOWS }>>,
     storage: Storage,
+    /// Someone walks where no crew's route tells of them: everyone moves in
+    /// one step.
+    joined: bool,
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -176,6 +179,7 @@ impl Districts {
             ids: (0..count).collect(),
             parts,
             storage: Storage::new(len),
+            joined: false,
         }
     }
 
@@ -189,13 +193,22 @@ impl Districts {
         self.parts.len()
     }
 
+    pub fn join(&mut self, joined: bool, lanes: &[Lane]) {
+        if self.joined != joined {
+            self.joined = joined;
+            self.partition(lanes);
+        }
+    }
+
     // One label and at most one district per validated lane. A destination
     // change only regroups the same residents, never grows the grid.
     pub fn partition(&mut self, lanes: &[Lane]) {
         debug_assert_eq!(self.ids.len(), lanes.len());
         let mut labels: arrayvec::ArrayVec<_, { super::MAX_FLOWS }> = (0..lanes.len()).collect();
-        // At most six pairs: skip building and sorting the sweep table.
-        if lanes.len() <= 4 {
+        if self.joined {
+            labels.fill(0);
+        } else if lanes.len() <= 4 {
+            // At most six pairs: skip building and sorting the sweep table.
             for i in 1..lanes.len() {
                 let prefix = &mut labels[..=i];
                 for j in 0..i {
@@ -464,7 +477,7 @@ impl Grid<'_> {
             let size = g.lane.leg.forecast.size;
             for a in g.agents.iter() {
                 self.entries[i].body = None;
-                if let Some(p) = a.position {
+                if let Some(p) = a.at() {
                     self.set(i, Some(p), size);
                 }
                 i += 1;

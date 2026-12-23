@@ -692,6 +692,12 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         "A carrier is under it · Try again soon"
     } else if has("wait for carrier ") && has(" to turn back") {
         "A carrier is about to turn back · Try again soon"
+    } else if has("carrier ") && has(" stands there") {
+        "A carrier waits there · Send them on first"
+    } else if has("carrier ") && has(" is to stand there") {
+        "A carrier is on the way there · Send them elsewhere first"
+    } else if has("carrier ") && has(" would have no way") {
+        "A carrier needs this way"
     } else if has("a carrier still on the old route") {
         "A carrier is still on its way through · Try again soon"
     } else if has("no road connection from ") {

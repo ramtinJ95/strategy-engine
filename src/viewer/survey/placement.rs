@@ -11,6 +11,7 @@ use crate::{
         RefitSite, SiteEdit,
         view::{Drawn, SiteTool},
     },
+    traffic::walk::Place,
 };
 
 fn refit(
@@ -615,6 +616,7 @@ impl Survey {
         self.hovered = None;
         self.hovered_carrier = None;
         self.live.roads.hovered = None;
+        self.nowhere = false;
         if self.hud.hidden {
             // An edit nobody can see must not start or land.
             if cancel {
@@ -622,6 +624,10 @@ impl Survey {
             } else if response.clicked() {
                 self.hud.hint_start = None;
             }
+            return;
+        }
+        if (cancel || response.secondary_clicked()) && self.sending.take().is_some() {
+            response.ctx.request_repaint();
             return;
         }
         if cancel || response.secondary_clicked() {
@@ -772,6 +778,21 @@ impl Survey {
                 return;
             }
             let at = pixel(pos);
+            if let Some(carrier) = self.sending() {
+                response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                match self.place_at(camera, at.as_dvec2()) {
+                    Some(to) if clicked => {
+                        self.control(Control::Send { carrier, to });
+                        response.ctx.request_repaint();
+                    }
+                    Some(Place::Site(id)) => self.hovered = Some(id),
+                    Some(Place::Road(at)) => {
+                        self.live.roads.hovered = self.road_under(at.into());
+                    }
+                    None => self.nowhere = true,
+                }
+                return;
+            }
             // What stands under the pointer, then the way through a gate,
             // then someone close by, then the road. Only buildings drag.
             let (cache, spot) = (&self.live.cache, at.as_dvec2());

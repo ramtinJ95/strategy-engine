@@ -40,7 +40,11 @@ enum Dock {
 impl Survey {
     pub(super) fn pick_road(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<String> {
         let ground = self.live.cache.ground_pick(camera, pixel)?;
-        let at = glam::dvec2(ground.x, ground.z);
+        self.road_under(glam::dvec2(ground.x, ground.z))
+    }
+
+    /// The road this point is on.
+    pub(super) fn road_under(&self, at: glam::DVec2) -> Option<String> {
         self.live
             .roads
             .lines
@@ -631,6 +635,8 @@ impl Survey {
         let delivery = self.live.cache.delivery();
         let mut anchor = None;
         let mut subject = Rect::NOTHING;
+        let send =
+            (self.sending()).map(|id| format!("Click to send {} here", super::carriers::name(id)));
         if let Some(camera) = self.displayed {
             if let Some(preview) = &roads.preview
                 && let Some(site) = &preview.plan
@@ -684,7 +690,9 @@ impl Survey {
                     }
                     let name = self.site_name(id);
                     let state = (self.live.cache.loaded_site(id)).and_then(super::barriers::state);
-                    let status = if self.live.locked.is_some() {
+                    let status = if let Some(send) = &send {
+                        send
+                    } else if self.live.locked.is_some() {
                         "Click for details"
                     } else if let Some(state) = state {
                         &format!("{state} · Click for options")
@@ -753,7 +761,19 @@ impl Survey {
                         "Open"
                     };
                     let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
-                    hint = Some((at, format!("{} · {state}", self.road_name(id))));
+                    let name = self.road_name(id);
+                    let text = match &send {
+                        Some(send) => format!("{name}\n{send}"),
+                        None => format!("{name} · {state}"),
+                    };
+                    hint = Some((at, text));
+                }
+                if self.nowhere
+                    && send.is_some()
+                    && let Some(pos) = p.ctx().pointer_hover_pos()
+                {
+                    let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
+                    hint = Some((at, "No road here\nClick a building or a road".into()));
                 }
                 if let Some(id) = self.hovered_carrier
                     && let Some(pos) = p.ctx().pointer_hover_pos()

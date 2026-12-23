@@ -21,6 +21,7 @@ mod barrier;
 mod bend;
 mod plots;
 mod undo;
+mod ways;
 use plots::Plots;
 pub(in crate::regions) use undo::Undo;
 
@@ -58,6 +59,8 @@ pub(in crate::regions) enum Update {
     Delivery(Prepared),
     /// The delivery with one carrier taken off the job or put back.
     Duty(Prepared, crate::traffic::recall::Duty),
+    /// The delivery with one of those off the job sent somewhere.
+    Send(Prepared, crate::traffic::walk::Sent),
     Preview(Box<SitePreview>),
     RoadPreview {
         points: Vec<[f64; 2]>,
@@ -693,7 +696,7 @@ pub(in crate::regions) fn prepare(
     if matches!(action, Action::UndoLayout {}) {
         return Undo::apply(store, sim, nav, revision, prepared);
     }
-    if let Action::Duty { resident, on } = action {
+    if matches!(action, Action::Duty { .. } | Action::Send { .. }) {
         if sim.revision != revision {
             return Err("stale physical read".into());
         }
@@ -703,14 +706,20 @@ pub(in crate::regions) fn prepare(
         };
         let mut map = stage.map(sim, store);
         map.owners = (*prepared.owners).clone();
-        let duty = t.duty(resident, on, |road, side| {
-            crate::traffic::recall::roadside(&mut map, road, side)
-        })?;
+        let (mut duty, mut sent) = (None, None);
+        match action {
+            Action::Duty { resident, on } => duty = Some(t.duty(resident, on, &mut map)?),
+            Action::Send { resident, to } => sent = Some(t.send(resident, to, &mut map)?),
+            _ => unreachable!("an order to a carrier"),
+        }
         if map.cost.visits == super::VISITS {
             return Err("forecast exceeds page budget".into());
         }
         prepared.owners = map.owners.into();
-        return Ok(Update::Duty(prepared, duty));
+        return Ok(match (duty, sent) {
+            (Some(duty), _) => Update::Duty(prepared, duty),
+            (_, sent) => Update::Send(prepared, sent.expect("one order")),
+        });
     }
     if let Action::PreviewRoadWidth { id, width } = action {
         let edit = Action::RoadWidth {
@@ -1356,12 +1365,17 @@ fn migrate(
             let (from, to, width) = leg.endpoints();
             profiles.leg(from, to, width)
         });
-        *owners = map.owners.clone().into();
         if report.closed
             && let Some(gate) = navigation.passages.get(&report.id)
         {
             t.check_gate(gate, report);
         }
+        if report.stranded.is_empty()
+            && let Err((id, error)) = t.rewalk(map)
+        {
+            report.stranded.push(t.left_out(id, error));
+        }
+        *owners = map.owners.clone().into();
         let previous = nav.passages.get(&report.id).map_or_else(
             || nav.closed.as_ref() == Some(&report.id),
             |g| g.gate_closed(),

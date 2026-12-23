@@ -47,6 +47,48 @@ pub enum Route {
     },
     /// Mixed levels. Switch only via paired stair or grade landings.
     Via(Vec<Waypoint>),
+    /// Along the roads from any end to any other, with the way solved.
+    #[serde(skip)]
+    Walk { from: End, to: End },
+}
+
+/// Where a walk along the roads starts or ends.
+#[derive(Clone, Debug, PartialEq)]
+pub enum End {
+    /// Inside a building's door.
+    Door(String),
+    /// On the ground beside a point of a road.
+    Beside { road: DVec2, side: DVec2 },
+    /// On the road itself.
+    Here(DVec2),
+}
+
+impl End {
+    // What they stand on off the road's own line, if they do.
+    fn resolve<'a>(
+        &self,
+        read: &mut impl Reads<'a>,
+        y: f64,
+    ) -> Result<Option<Resolved<'a>>, String> {
+        let (pos, level, ribbon) = match self {
+            Self::Door(id) => {
+                let (_, inside, level) = read.entry(id, y)?;
+                (inside, level, Ribbon::Graded)
+            }
+            Self::Beside { side, .. } => {
+                let support = read.support(*side, None)?;
+                let at = DVec3::new(side.x, y + support.elevation, side.y);
+                (at, support.level, Ribbon::Native)
+            }
+            Self::Here(_) => return Ok(None),
+        };
+        Ok(Some(Resolved {
+            pos,
+            level,
+            ribbon,
+            fitted: false,
+        }))
+    }
 }
 
 // A caller may already have the layout or the exact door-to-door solve.
@@ -674,6 +716,18 @@ impl Motion {
                     .chain([Ok(end)])
                     .collect::<Result<_, _>>()?
             }
+            Route::Walk { from, to } => {
+                let Between::Solved(path) = source else {
+                    return Err("a walk along the roads needs its way solved".into());
+                };
+                let mut points = Vec::with_capacity(path.len() + 2);
+                points.extend(from.resolve(&mut read, y)?);
+                for (p, ribbon) in path {
+                    points.push(p.lift(&mut read, y, ribbon)?);
+                }
+                points.extend(to.resolve(&mut read, y)?);
+                points
+            }
             Route::Points(points) | Route::On { points, .. } => {
                 route.custom_points(&mut read, y, points.iter().copied())?
             }
@@ -722,6 +776,14 @@ impl Motion {
             Route::Between { from, to } => {
                 fit(from, true, false)?;
                 fit(to, false, false)?;
+            }
+            Route::Walk { from, to } => {
+                if let End::Door(id) = from {
+                    fit(id, true, false)?;
+                }
+                if let End::Door(id) = to {
+                    fit(id, false, false)?;
+                }
             }
             _ => {}
         }
