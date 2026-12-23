@@ -63,8 +63,11 @@ impl Survey {
     fn sight_name(&self, viewer: &Viewer) -> String {
         match viewer {
             Viewer::Person(id) => {
-                let seat = self.live.cache.delivery().and_then(|t| t.seat(id));
-                seat.map_or_else(|| id.to_string(), |seat| self.carrier_name(seat))
+                let trial = self.live.cache.delivery();
+                match trial.and_then(|t| t.seat(id)) {
+                    Some(_) => self.carrier_called(id),
+                    None => (self.live.cache.name(id)).map_or("Someone".into(), Into::into),
+                }
             }
             Viewer::Tower(id) => self.site_name(id),
         }

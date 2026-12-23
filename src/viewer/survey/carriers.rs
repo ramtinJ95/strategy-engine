@@ -50,7 +50,7 @@ impl Survey {
         person.map_or("Carrier".into(), |id| self.carrier_called(id))
     }
 
-    fn carrier_called(&self, id: &PersonId) -> String {
+    pub(super) fn carrier_called(&self, id: &PersonId) -> String {
         let name = self.live.cache.name(id);
         name.map_or("Carrier".into(), |name| format!("Carrier {name}"))
     }
