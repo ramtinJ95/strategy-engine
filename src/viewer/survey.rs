@@ -333,6 +333,9 @@ impl PlaybackTarget for Live {
     fn reorder(&mut self, request: usize) {
         self.error = self.execute(Action::Reorder { request, units: 1 }).err();
     }
+    fn orders(&self) -> Vec<crate::traffic::custody::Ordered<'_>> {
+        self.cache.orders().collect()
+    }
     fn clear(&mut self) {
         self.error = self.execute(Action::ClearMotion {}).err();
     }
@@ -587,7 +590,7 @@ impl Survey {
         self.live.poll();
         self.check_carrier();
         self.poll_script(std::time::Duration::ZERO);
-        self.tell_failure();
+        self.tell_trouble();
         if self.checking_script() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));

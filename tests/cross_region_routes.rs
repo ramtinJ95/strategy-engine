@@ -236,8 +236,19 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
     );
     let resident_supply = run(&format!("{generate}\n{supply}"), "1", false);
     let (_, expected) = resident_supply.split_once('\n').unwrap();
+    // The trace is last. Only the streamed session has a log to list the
+    // two orders from.
+    let split = |replies: &str| {
+        let (rest, trace) = replies.trim_end().rsplit_once('\n').unwrap();
+        let trace: Value = serde_json::from_str(trace).unwrap();
+        (rest.to_owned(), trace)
+    };
+    let expected = split(expected);
     for workers in ["1", "4"] {
-        assert_eq!(run(supply, workers, true), expected);
+        let (rest, mut trace) = split(&run(supply, workers, true));
+        let orders = trace.as_object_mut().unwrap().remove("orders").unwrap();
+        assert_eq!(orders.as_array().unwrap().len(), 2);
+        assert_eq!((rest, trace), expected);
     }
 }
 

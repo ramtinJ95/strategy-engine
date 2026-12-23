@@ -1,6 +1,6 @@
 //! The viewer supplies time, never a variable physics delta. A trace opens
 //! paused at its recorded tick. Losing focus never queues a burst of ticks.
-mod custody;
+pub(super) mod custody;
 #[cfg(test)]
 mod slot;
 
@@ -8,6 +8,7 @@ use super::{
     Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once,
     recording::Recorder,
 };
+use crate::traffic::custody::Ordered;
 use crate::{
     Command, MotionStatus, Route, TICK_HZ, Trial,
     traffic::{Stock, TrafficStatus},
@@ -47,6 +48,10 @@ pub(super) trait PlaybackTarget {
     fn reorder(&mut self, request: usize);
     fn clear(&mut self);
     fn show_error(&mut self, error: String);
+    /// The orders the delivery took, oldest first, where they are kept.
+    fn orders(&self) -> Vec<Ordered<'_>> {
+        Vec::new()
+    }
 }
 
 impl PlaybackTarget for Editor {
@@ -827,7 +832,7 @@ impl Playback {
         let mut restock = None;
         let mut reorder = false;
         ui.add_enabled_ui(enabled, |ui| {
-            custody::heading(ui, t);
+            custody::heading(ui, t, &player.orders());
             let label = |i: usize| {
                 let r = &board.requests[i];
                 format!(

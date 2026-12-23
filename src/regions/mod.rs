@@ -4,6 +4,7 @@ mod decode;
 mod large;
 mod navigation;
 mod physical;
+mod rules;
 mod saves;
 mod storage;
 #[cfg(feature = "viewer")]
@@ -1042,6 +1043,8 @@ pub(crate) struct Cache {
     /// Decides what every crew loads. Not part of the delivery itself, so
     /// it changes between two ticks and outlives a delivery.
     slot: crate::script::Slot,
+    /// Who gives the orders taken now, when it is not the player.
+    giver: Option<crate::script::Giver>,
     /// Where this valley's named saves are kept.
     pub(crate) saves: Option<std::path::PathBuf>,
     /// Session lighting. The package stays read only; reopening starts at noon.
@@ -1161,6 +1164,7 @@ impl Cache {
             prepared: None,
             played: None,
             slot: Default::default(),
+            giver: None,
             saves: None,
             environment: crate::Environment::default(),
             window: Window {
@@ -1418,7 +1422,7 @@ impl Cache {
         let requested = action.clone();
         let pending = match action {
             Action::Supply { plan } => {
-                let request = physical::Request::Supply(plan, self.slot.again()?);
+                let request = physical::Request::Supply(plan, Box::new(self.slot.again()?));
                 self.worker.start(self.revision, request)
             }
             edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
@@ -1647,7 +1651,7 @@ impl Cache {
     /// Note a command the delivery took, on the tick it took it.
     fn ordered(&mut self, action: &Action) {
         match (self.trial_tick(), &mut self.played) {
-            (Some(tick), Some(played)) => played.order(tick, action.clone()),
+            (Some(tick), Some(played)) => played.order(tick, action.clone(), self.giver.clone()),
             _ => self.played = None,
         }
     }
@@ -1672,16 +1676,23 @@ impl Cache {
         self.rule()
     }
 
-    /// The last script that failed, until another rule is applied.
+    /// The last script that failed, until another rule is applied or a
+    /// delivery starts.
     #[cfg(feature = "viewer")]
     pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failure> {
         self.slot.failed()
     }
 
+    /// The last orders of the running script that were refused.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn order_refused(&self) -> Option<&crate::script::Refused> {
+        self.slot.refused()
+    }
+
     /// What there is to try a script on before it is applied.
     pub(crate) fn tryout(&self) -> Option<traffic::Tryout> {
         match &self.prepared.as_ref()?.trial {
-            Trial::Traffic(t) => t.tryout(),
+            Trial::Traffic(t) => Some(t.tryout()),
             Trial::Solo(_) => None,
         }
     }
@@ -1911,7 +1922,7 @@ impl Cache {
                 }
                 let start = Action::Supply { plan: plan.clone() };
                 let slot = self.slot.again()?;
-                return self.start_trial(start, physical::Request::Supply(plan, slot));
+                return self.start_trial(start, physical::Request::Supply(plan, Box::new(slot)));
             }
             Action::Restock { stock } => {
                 if !self.navigation_enabled {
@@ -1941,10 +1952,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("custody trace unsupported outside a resident session".into());
                 }
-                return self
-                    .supply_trial()?
-                    .custody_trace(since, limit)
-                    .map(Reply::CustodyTrace);
+                return self.custody(since, limit).map(Reply::CustodyTrace);
             }
             Action::Step { ticks } | Action::StepCensus { ticks } => {
                 if !self.navigation_enabled {
@@ -1955,16 +1963,18 @@ impl Cache {
                 let before = trial.clock().0;
                 let compact = matches!(action, Action::StepCensus { .. });
                 let result = match trial {
-                    Trial::Traffic(t) => {
-                        (self.slot.advance(t, ticks)).map(|()| compact.then(|| t.census()))
+                    Trial::Traffic(_) => self.play(ticks),
+                    _ => {
+                        (trial.advance(ticks, compact, &mut traffic::Dispatcher::Native)).map(drop)
                     }
-                    _ => trial.advance(ticks, compact, &mut traffic::Dispatcher::Native),
                 };
+                let trial = &self.prepared.as_ref().expect("the trial played").trial;
                 self.environment.advance((trial.clock().0 - before) as u32);
-                if let Some(census) = result? {
-                    return Ok(Reply::Census(census));
-                }
-                return Ok(Reply::trial(trial));
+                result?;
+                return Ok(match trial {
+                    Trial::Traffic(t) if compact => Reply::Census(t.census()),
+                    trial => Reply::trial(trial),
+                });
             }
             Action::Convoy { lane, action } => {
                 self.traffic()?.control(None, lane, action.clone())?;

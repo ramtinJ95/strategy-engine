@@ -1,73 +1,47 @@
-//! Checked Luau rules. Published revisions, journals and saves have no
-//! script identity yet.
-use crate::{Session, scenario::read_regular, traffic::Dispatcher};
+//! Rules in Luau. A module is one table: the version of the API it is
+//! written for, and a function for each thing it decides or hears. `api`
+//! lists them, `vm` runs them and `check` holds a script to their types.
+//!
+//! A script is all of strict Luau with no library, so there is no clock, no
+//! randomness and no file to reach. The module starts afresh for each call:
+//! it keeps nothing, and a rule that has to remember needs a place in the
+//! engine. Published revisions, journals and saves have no script identity
+//! yet.
+use crate::{
+    Session,
+    regions::Action,
+    scenario::read_regular,
+    script::News,
+    traffic::{Dispatcher, Job, Reason, Traffic},
+};
+use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+mod api;
 mod check;
 mod vm;
 
-pub(crate) const CALLS_PER_TICK: u32 = 1024;
-const STEPS_PER_CALL: u32 = 32;
+#[cfg(feature = "viewer")]
+pub(crate) use api::definitions;
+
+/// Luau instructions for all loads of one tick, and as many again for all
+/// news of one tick. A host function costs `vm::HOST_STEPS`.
+const STEPS_PER_TICK: u64 = 32_768;
 const CAP: usize = 1 << 20;
-const MAX_SOURCE: usize = 4096;
-const HEADER: &str = "--!strict
-local d: DispatchV1 = function(crew: number, capacity: number, request: number, source: number, target: number, free: number, unclaimed: number, delivered: number, last_eligible: boolean): number
-";
+const MAX_SOURCE: usize = 16 << 10;
 
-// A line is an early return or the final return. Individual tokens cannot
-// introduce a directive, call, capture, assignment, new scope or expression
-// with side effects. Luck still has to check every predicate and result.
-fn atom(token: &str) -> bool {
-    matches!(
-        token,
-        "crew"
-            | "capacity"
-            | "request"
-            | "source"
-            | "target"
-            | "free"
-            | "unclaimed"
-            | "delivered"
-            | "last_eligible"
-            | "true"
-            | "false"
-    ) || (token.bytes().all(|b| b.is_ascii_digit()) && token.parse::<u32>().is_ok())
-}
-
-fn module(text: &str) -> Result<String, &'static str> {
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    if lines.next() != Some("--!strict") {
-        return Err("expected --!strict");
-    }
-    let mut lines = lines.peekable();
-    let mut module = HEADER.to_owned();
-    while let Some(line) = lines.next() {
-        let tokens: Vec<_> = line.split_ascii_whitespace().collect();
-        match tokens.as_slice() {
-            ["return", value] if atom(value) && lines.peek().is_none() => {
-                module.push_str(&format!("return {value}\nend\nreturn d\n"));
-                return Ok(module);
-            }
-            ["if", predicate @ .., "then", "return", value, "end"]
-                if atom(value)
-                    && !predicate.is_empty()
-                    && predicate.iter().all(|t| {
-                        atom(t)
-                            || matches!(
-                                *t,
-                                "and" | "or" | "not" | "==" | "~=" | ">" | "<" | ">=" | "<="
-                            )
-                    }) =>
-            {
-                module.push_str(&tokens.join(" "));
-                module.push('\n');
-            }
-            _ => return Err("expected a scalar DispatchV1 return or guard"),
-        }
-    }
-    Err("missing final return")
+/// The script as the checker sees it: a function that returns `Rules`. The
+/// VM compiled the script on its own first, so it cannot end this function
+/// early, and every line keeps its number.
+fn typed(source: &str) -> Result<String, &'static str> {
+    let body = (source.strip_prefix("--!strict"))
+        .and_then(|rest| rest.strip_prefix("\r\n").or(rest.strip_prefix('\n')))
+        .ok_or("expected --!strict")?;
+    Ok(format!(
+        "--!strict\nlocal function rules(): Rules {body}\nend\nreturn rules\n"
+    ))
 }
 
 /// Names a checker to use instead of the one beside the engine.
@@ -91,59 +65,109 @@ pub(crate) fn checker() -> Result<PathBuf, &'static str> {
         .ok_or("checker unavailable")
 }
 
+/// What a handler ordered, or why the engine takes none of it.
+pub(crate) type Orders = Result<Vec<Action>, String>;
+
 pub(crate) struct Draft {
     /// The file a draft session rereads.
     path: Option<PathBuf>,
     source: String,
-    module: String,
     vm: vm::Vm,
+    /// The handlers it has.
+    handlers: Vec<&'static CStr>,
+    loads: vm::Budget,
+    news: vm::Budget,
     pub(crate) rejected: Option<String>,
-    /// Whether it has made a decision.
+    /// Whether it has made a decision, or heard news without a mistake.
     pub(crate) decided: bool,
     #[cfg(test)]
     pub(crate) attempts: usize,
 }
 
+fn full() -> vm::Budget {
+    vm::Budget {
+        steps: STEPS_PER_TICK,
+        collect: true,
+    }
+}
+
 impl Draft {
     /// A rule from this text, or why it is none.
-    pub(crate) fn admit(source: String) -> Result<Self, &'static str> {
+    pub(crate) fn admit(source: String) -> Result<Self, String> {
         if source.len() > MAX_SOURCE {
-            return Err("longer than 4096 bytes");
+            return Err(format!("longer than {MAX_SOURCE} bytes"));
         }
         if vm::version() != Some("0.748") {
-            return Err("VM version mismatch");
+            return Err("VM version mismatch".into());
         }
-        let module = module(&source)?;
+        let module = typed(&source)?;
+        // Its own compiler and shape first: they need no other program.
+        let draft = Self::prepare(source)?;
         let helper = checker()?;
-        check::check(&mut Command::new(helper), &module, Duration::from_secs(10))?;
-        Self::prepare(source, module)
+        let input = format!("{}\0{module}", api::definitions());
+        check::check(&mut Command::new(helper), &input, Duration::from_secs(10))?;
+        Ok(draft)
     }
 
-    fn stage(path: &Path, text: &str) -> Result<Self, &'static str> {
+    fn stage(path: &Path, text: &str) -> Result<Self, String> {
+        let draft = Self::admit(text.to_owned())?;
+        // A resident scene has no command log to put a script's orders in.
+        if draft.handlers.iter().any(|h| *h != api::LOAD) {
+            return Err("a draft session has only the load handler".into());
+        }
         Ok(Self {
             path: Some(path.to_owned()),
-            ..Self::admit(text.to_owned())?
+            ..draft
         })
     }
 
     /// The same checked module in a VM of its own.
-    pub(crate) fn again(&self) -> Result<Self, &'static str> {
+    pub(crate) fn again(&self) -> Result<Self, String> {
         Ok(Self {
             decided: self.decided,
-            ..Self::prepare(self.source.clone(), self.module.clone())?
+            ..Self::prepare(self.source.clone())?
         })
     }
 
-    fn prepare(source: String, module: String) -> Result<Self, &'static str> {
-        let mut vm = vm::Vm::load(CAP, &module)?;
-        // Prewarm before publishing. Only numeric loads and branches are
-        // admitted, so the stack size cannot depend on the taken path.
-        vm.call([0.; 8], false, STEPS_PER_CALL)?;
+    fn prepare(source: String) -> Result<Self, String> {
+        let mut vm = vm::Vm::load(CAP, &source)?;
+        let mut version = None;
+        let mut handlers = Vec::new();
+        vm.entries(&mut full(), &mut |_, entry| {
+            match *entry {
+                [vm::Value::Text("version"), vm::Value::Number(n)] => version = Some(n),
+                [vm::Value::Text(name), vm::Value::Function] => {
+                    let known = (api::HANDLERS.iter()).find(|h| h.name.to_str() == Ok(name));
+                    handlers.push(
+                        known
+                            .ok_or_else(|| format!("no handler is named {name}"))?
+                            .name,
+                    );
+                }
+                [vm::Value::Text(name), _] => {
+                    return Err(format!("{name} is neither the version nor a handler"));
+                }
+                _ => return Err("a module has only named entries".into()),
+            }
+            Ok(vm::Value::Nil)
+        })?;
+        match version {
+            Some(n) if n == f64::from(api::VERSION) => {}
+            Some(n) => {
+                return Err(format!(
+                    "written for version {n} of the rules, and this is version {}",
+                    api::VERSION
+                ));
+            }
+            None => return Err(format!("it needs version = {}", api::VERSION)),
+        }
         Ok(Self {
             path: None,
             source,
-            module,
             vm,
+            handlers,
+            loads: full(),
+            news: full(),
             rejected: None,
             decided: false,
             #[cfg(test)]
@@ -151,57 +175,98 @@ impl Draft {
         })
     }
 
-    /// Fault injection after admission, including VM errors unreachable in the grammar.
+    /// A script without the checker's pass, also for faults it would refuse.
     #[cfg(test)]
-    pub(crate) fn fixture(body: &str) -> Dispatcher {
-        let module = format!("{HEADER}{body}\nend\nreturn d\n");
-        Dispatcher::Luau(Box::new(Self::prepare(body.into(), module).unwrap()))
+    pub(crate) fn fixture(source: &str) -> Dispatcher {
+        Dispatcher::Luau(Box::new(Self::prepare(source.into()).unwrap()))
     }
 
     /// A script that comes with the game, without the checker's pass.
     #[cfg(test)]
     pub(crate) fn shipped(name: &str) -> Dispatcher {
-        let (_, text) = *(crate::script::LIBRARY.iter())
-            .find(|s| s.0 == name)
-            .unwrap();
-        Dispatcher::Luau(Box::new(
-            Self::prepare(text.into(), module(text).unwrap()).unwrap(),
-        ))
+        Self::fixture(
+            (crate::script::LIBRARY.iter())
+                .find(|s| s.0 == name)
+                .unwrap()
+                .1,
+        )
     }
 
     pub(crate) fn source(&self) -> &str {
         &self.source
     }
 
-    pub(crate) fn identity(&self) -> &str {
-        &self.module
+    /// Whether it decides loads. Without, the built-in rule does.
+    pub(crate) fn loads(&self) -> bool {
+        self.handlers.contains(&api::LOAD)
     }
 
-    pub(crate) fn decide(
-        &mut self,
-        row: [f64; 8],
-        last: bool,
-        calls: &mut u32,
-    ) -> Result<u32, &'static str> {
-        *calls = calls.checked_sub(1).ok_or("dispatch call budget")?;
+    /// Whether there is any news it wants to hear.
+    pub(crate) fn listens(&self) -> bool {
+        self.handlers.iter().any(|h| *h != api::LOAD)
+    }
+
+    /// Start a tick's loads on a full budget.
+    pub(crate) fn begin_loads(&mut self) {
+        self.loads = full();
+    }
+
+    pub(crate) fn decide(&mut self, job: &Job<'_>) -> Result<u32, Reason> {
         #[cfg(test)]
         {
             self.attempts += 1;
         }
-        // Keep the 1 MiB cap even on faults. A protected call may need to
-        // allocate its error text; don't turn a script error into false OOM.
-        let before = self.vm.requests();
-        let n = self.vm.call(row, last, STEPS_PER_CALL)?;
-        if self.vm.requests() != before {
-            return Err("dispatch allocated");
-        }
+        let ask = vm::Ask {
+            handler: api::LOAD,
+            facts: &job.facts(),
+            questions: &[],
+            orders: &[],
+        };
+        let none = &mut |_: usize, _: &[vm::Value<'_>]| unreachable!("no host function was given");
+        let n = (self.vm.call(&ask, &mut self.loads, none)?).ok_or("expected one number")?;
         // Reject fractions, negatives, infinities, NaN and overflow before
         // the ordinary stock, demand, capacity and skip checks.
-        let load = n as u32;
-        if f64::from(load) != n {
-            return Err("expected a u32 load");
+        Ok(api::whole(n).map_err(|_| "expected a u32 load")?)
+    }
+
+    /// Tell the handler for this news, if there is one. Its orders are tried
+    /// in turn on a copy of the board and none is taken here. An error is
+    /// the script's own: it stopped, or ran over its budget. The `first` news
+    /// of a tick starts that tick's budget.
+    pub(crate) fn hear(&mut self, t: &Traffic, news: &News, first: bool) -> Result<Orders, String> {
+        let (handler, facts) = api::told(news);
+        if !self.handlers.contains(&handler) {
+            return Ok(Ok(Vec::new()));
         }
-        Ok(load)
+        if first {
+            self.news = full();
+        }
+        let questions: Vec<_> = api::QUESTIONS.iter().map(|h| h.name).collect();
+        let orders: Vec<_> = api::ORDERS.iter().map(|h| h.name).collect();
+        let ask = vm::Ask {
+            handler,
+            facts: &facts,
+            questions: &questions,
+            orders: &orders,
+        };
+        let mut board = None;
+        let mut given = Ok(Vec::new());
+        self.vm.call(&ask, &mut self.news, &mut |row, args| {
+            let Some(order) = row.checked_sub(api::QUESTIONS.len()) else {
+                return (api::QUESTIONS[row].run)(t, args);
+            };
+            let supply = t.supply.as_ref().ok_or("no supply to order for")?;
+            let board = board.get_or_insert_with(|| supply.clone());
+            if let Ok(orders) = &mut given {
+                match (api::ORDERS[order].run)(board, args) {
+                    Ok(action) => orders.push(action),
+                    Err(why) => given = Err(why),
+                }
+            }
+            Ok(vm::Value::Nil)
+        })?;
+        self.decided = true;
+        Ok(given)
     }
 }
 
@@ -213,7 +278,7 @@ impl Session {
             return Err("select a .luau draft beside its .jsonl scene".into());
         }
         let source = read_regular(path, "dispatch script", MAX_SOURCE as u64)?;
-        let draft = Draft::stage(path, &source).map_err(|why| rejected(path, why, &source))?;
+        let draft = Draft::stage(path, &source).map_err(|why| rejected(path, &why, &source))?;
         Ok(Self {
             dispatcher: Dispatcher::Luau(Box::new(draft)),
             ..Self::default()
@@ -234,7 +299,7 @@ impl Session {
                 Ok(())
             }
             Err(why) => {
-                let error = rejected(&path, why, &source);
+                let error = rejected(&path, &why, &source);
                 current.rejected = Some(source);
                 Err(error)
             }
@@ -251,15 +316,17 @@ fn rejected(path: &Path, reason: &str, source: &str) -> String {
 }
 
 #[test]
-fn dispatch_cap_and_zero_row_step_boundary_are_fixed() {
-    assert_eq!(CAP, 1_048_576);
-    let warm = |count| {
-        let guards = "if delivered == 1 then return 2 end\n".repeat(count);
-        let source = format!("--!strict\n{guards}return 1\n");
-        Draft::prepare(source.clone(), module(&source).unwrap()).map(|_| ())
-    };
-    // This boundary fails at O0. O2 is step-equivalent for the admitted
-    // cases tested; the step count alone cannot pin the bytecode.
-    assert_eq!(warm(30), Ok(()));
-    assert_eq!(warm(31), Err("step budget"));
+fn a_module_states_its_version_and_only_known_handlers() {
+    let refusal = |body: &str| Draft::prepare(body.into()).err();
+    assert_eq!(refusal("return { version = 1 }"), None);
+    for body in [
+        "return { version = 2 }",
+        "return {}",
+        "return { version = 1, arival = function() end }",
+        "return 1",
+        "x = 1 return { version = 1 }",
+        "while true do end",
+    ] {
+        assert!(refusal(body).is_some(), "{body}");
+    }
 }

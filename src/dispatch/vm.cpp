@@ -1,5 +1,9 @@
-// Part of the dispatch VM module. luau0-src builds these 0.748 APIs
+// Part of the rules VM module. luau0-src builds these 0.748 APIs
 // with C linkage but doesn't export an include directory to consumers.
+//
+// Everything that can raise a Luau error is here, under lua_cpcall: Rust
+// frames are never unwound. Rust only fills in a Call and answers a host
+// function, and neither can raise.
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -8,38 +12,241 @@ extern "C" {
 struct lua_State;
 struct lua_Debug;
 struct lua_CompileOptions;
+typedef int (*lua_CFunction)(lua_State*);
+typedef int (*lua_Continuation)(lua_State*, int);
 char* luau_compile(const char*, size_t, lua_CompileOptions*, size_t*);
 int luau_load(lua_State*, const char*, const char*, size_t, int);
 void* lua_getthreaddata(lua_State*);
-void lua_pushnil(lua_State*);
+void lua_setthreaddata(lua_State*, void*);
+int lua_cpcall(lua_State*, lua_CFunction, void*);
+void lua_call(lua_State*, int, int);
 [[noreturn]] void lua_error(lua_State*);
+[[noreturn]] void luaL_errorL(lua_State*, const char*, ...);
+int lua_gc(lua_State*, int, int);
+int lua_gettop(lua_State*);
+void lua_settop(lua_State*, int);
+int lua_type(lua_State*, int);
+double lua_tonumberx(lua_State*, int, int*);
+const char* lua_tolstring(lua_State*, int, size_t*);
+int lua_toboolean(lua_State*, int);
+void lua_pushnil(lua_State*);
+void lua_pushnumber(lua_State*, double);
+void lua_pushlstring(lua_State*, const char*, size_t);
+void lua_pushboolean(lua_State*, int);
+void lua_pushcclosurek(lua_State*, lua_CFunction, const char*, int, lua_Continuation);
+void lua_createtable(lua_State*, int, int);
+void lua_rawset(lua_State*, int);
+void lua_rawsetfield(lua_State*, int, const char*);
+int lua_rawgetfield(lua_State*, int, const char*);
+void lua_setreadonly(lua_State*, int, int);
+int lua_next(lua_State*, int);
 
+// The same values and layouts as in vm.rs.
+constexpr int REGISTRY = -1000000 - 2000;
+constexpr int GLOBALS = REGISTRY - 2;
+constexpr int GCCOLLECT = 2;
+enum Type { TNIL = 0, TBOOLEAN = 1, TNUMBER = 3, TSTRING = 5, TTABLE = 6, TFUNCTION = 7 };
+enum Kind : uint32_t { NIL, NUMBER, TEXT, FLAG, FUNCTION, OTHER, REFUSED };
+
+struct Value {
+    uint32_t kind;
+    double number;
+    const char* text;
+    size_t len;
+};
+
+struct Call {
+    uint64_t fuel;
+    // Steps that one host function costs.
+    uint64_t host_steps;
+    // Null to list what the module declares.
+    const char* handler;
+    // Name, value, name, value.
+    const Value* facts;
+    size_t fact_values;
+    // The names of the host functions: the questions, then the orders.
+    const Value* hosts;
+    size_t questions;
+    size_t orders;
+    // Rust, and it never raises. A REFUSED reply holds the reason.
+    void (*answer)(void*, size_t, const Value*, size_t, Value*);
+    void* context;
+    Value result;
+    bool collect;
+};
+
+struct Chunk {
+    const char* code;
+    size_t size;
+};
+}
+
+namespace {
+void charge(lua_State* state, uint64_t steps) {
+    auto& call = *static_cast<Call*>(lua_getthreaddata(state));
+    if (call.fuel < steps) {
+        call.fuel = UINT64_MAX;
+        lua_pushnil(state); // a hook or a C function has LUA_MINSTACK slots
+        lua_error(state);
+    }
+    call.fuel -= steps;
+}
+
+// Text stays valid while its value is on the stack.
+Value peek(lua_State* state, int at) {
+    Value value = {NIL, 0, nullptr, 0};
+    switch (lua_type(state, at)) {
+    case TNIL:
+        break;
+    case TNUMBER:
+        value.kind = NUMBER;
+        value.number = lua_tonumberx(state, at, nullptr);
+        break;
+    case TSTRING:
+        value.kind = TEXT;
+        value.text = lua_tolstring(state, at, &value.len);
+        break;
+    case TBOOLEAN:
+        value.kind = FLAG;
+        value.number = lua_toboolean(state, at);
+        break;
+    default:
+        value.kind = lua_type(state, at) == TFUNCTION ? FUNCTION : OTHER;
+    }
+    return value;
+}
+
+void push(lua_State* state, const Value& value) {
+    switch (value.kind) {
+    case NUMBER:
+        return lua_pushnumber(state, value.number);
+    case TEXT:
+        return lua_pushlstring(state, value.text, value.len);
+    case FLAG:
+        return lua_pushboolean(state, value.number != 0);
+    case REFUSED:
+        luaL_errorL(state, "%.*s", int(value.len), value.text);
+    default:
+        return lua_pushnil(state);
+    }
+}
+
+// Every host function: its row is its upvalue.
+int host(lua_State* state) {
+    auto& call = *static_cast<Call*>(lua_getthreaddata(state));
+    charge(state, call.host_steps);
+    Value args[4];
+    const int count = lua_gettop(state);
+    if (count > 4)
+        luaL_errorL(state, "too many arguments");
+    for (int i = 0; i < count; ++i)
+        args[i] = peek(state, i + 1);
+    const auto row = size_t(lua_tonumberx(state, GLOBALS - 1, nullptr));
+    Value reply = {NIL, 0, nullptr, 0};
+    call.answer(call.context, row, args, size_t(count), &reply);
+    push(state, reply);
+    return 1;
+}
+
+void host_table(lua_State* state, const Call& call, size_t from, size_t to) {
+    lua_createtable(state, 0, int(to - from));
+    for (size_t row = from; row < to; ++row) {
+        push(state, call.hosts[row]);
+        lua_pushnumber(state, double(row));
+        lua_pushcclosurek(state, host, nullptr, 1, nullptr);
+        lua_rawset(state, -3);
+    }
+    lua_setreadonly(state, -1, 1);
+}
+
+int install(lua_State* state) {
+    const auto& chunk = *static_cast<const Chunk*>(lua_getthreaddata(state));
+    if (luau_load(state, "=line", chunk.code, chunk.size, 0) != 0)
+        lua_error(state);
+    lua_rawsetfield(state, REGISTRY, "module");
+    // With its globals read-only and a fresh start for every call, nothing
+    // that a script writes outlives the call.
+    lua_setreadonly(state, GLOBALS, 1);
+    return 0;
+}
+
+int enter(lua_State* state) {
+    auto& call = *static_cast<Call*>(lua_getthreaddata(state));
+    if (call.collect)
+        lua_gc(state, GCCOLLECT, 0);
+    lua_settop(state, 0);
+    lua_rawgetfield(state, REGISTRY, "module");
+    lua_call(state, 0, -1);
+    if (lua_gettop(state) != 1 || lua_type(state, 1) != TTABLE) {
+        const Value wrong = {REFUSED, 0, "a module returns one table", 26};
+        push(state, wrong);
+    }
+    if (!call.handler) {
+        lua_pushnil(state);
+        while (lua_next(state, 1)) {
+            const Value entry[2] = {peek(state, 2), peek(state, 3)};
+            Value reply = {NIL, 0, nullptr, 0};
+            call.answer(call.context, 0, entry, 2, &reply);
+            push(state, reply);
+            lua_settop(state, 2);
+        }
+        return 0;
+    }
+    lua_rawgetfield(state, 1, call.handler);
+    lua_createtable(state, 0, int(call.fact_values / 2));
+    for (size_t i = 0; i < call.fact_values; i += 2) {
+        push(state, call.facts[i]);
+        push(state, call.facts[i + 1]);
+        lua_rawset(state, -3);
+    }
+    lua_setreadonly(state, -1, 1);
+    int args = 1;
+    if (call.questions + call.orders != 0) {
+        host_table(state, call, 0, call.questions);
+        host_table(state, call, call.questions, call.questions + call.orders);
+        args = 3;
+    }
+    lua_call(state, args, -1);
+    // Only a lone number is a result; text would not outlive the stack.
+    if (lua_gettop(state) == 2 && lua_type(state, 2) == TNUMBER)
+        call.result = peek(state, 2);
+    return 0;
+}
+} // namespace
+
+extern "C" {
 // The compiler can throw (e.g. std::bad_alloc) and has no protected API.
 // Only pass bytecode produced here, never a buffer supplied by the caller.
-bool dispatch_load(lua_State* state, const char* text, size_t len,
-                   lua_CompileOptions* options) noexcept {
+// A failure leaves its message on the stack, if it has one.
+int dispatch_load(lua_State* state, const char* text, size_t len,
+                  lua_CompileOptions* options) noexcept {
+    Chunk chunk = {nullptr, 0};
     char* code = nullptr;
-    bool ok = false;
     try {
-        size_t size = 0;
-        code = luau_compile(text, len, options, &size);
-        ok = code && luau_load(state, "dispatch", code, size, 0) == 0;
+        code = luau_compile(text, len, options, &chunk.size);
     } catch (...) {
         // Compilation and loading are one staging failure.
     }
+    if (!code)
+        return -1;
+    chunk.code = code;
+    lua_setthreaddata(state, &chunk);
+    const int status = lua_cpcall(state, install, nullptr);
+    lua_setthreaddata(state, nullptr);
     std::free(code);
-    return ok;
+    return status;
 }
 
-// Runs only inside lua_pcall. lua_error throws to Luau's protected
+int dispatch_call(lua_State* state, Call* call) noexcept {
+    lua_setthreaddata(state, call);
+    const int status = lua_cpcall(state, enter, nullptr);
+    lua_setthreaddata(state, nullptr);
+    return status;
+}
+
+// Runs only inside lua_cpcall. lua_error throws to Luau's protected
 // frame; raising it in a Rust hook would unwind through Rust instead.
 void dispatch_step(lua_State* state, lua_Debug*) {
-    auto& fuel = *static_cast<uint64_t*>(lua_getthreaddata(state));
-    if (fuel == 0) {
-        fuel = UINT64_MAX;
-        lua_pushnil(state); // the debug hook has LUA_MINSTACK slots
-        lua_error(state);
-    }
-    --fuel;
+    charge(state, 1);
 }
 }

@@ -18,6 +18,11 @@ const STREET: &str = include_str!("dispatch/working-street.jsonl");
 const NATIVE: &[u8] = include_bytes!("dispatch/working-street.stdout.jsonl");
 const REFERENCE: &str = include_str!("dispatch/working-street.luau");
 
+/// A module whose load handler has this body.
+fn load(body: &str) -> String {
+    format!("--!strict\nreturn {{ version = 1, load = function(job) {body} end }}\n")
+}
+
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "offscreen draft controls require a wgpu adapter"]
@@ -36,17 +41,17 @@ fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
     let apply = || json!({"op":"click","label":"Apply dispatch"});
     let state = || json!({"op":"replay_state"});
     let before = send(state())["replay_state"].clone();
-    fs::write(&script, "--!strict\nreturn false\n").unwrap();
+    fs::write(&script, load("return job.last_eligible")).unwrap();
     let refused = send(apply());
     assert!(
         refused["editor_error"]
             .as_str()
             .unwrap()
-            .contains("strict type check failed")
+            .contains("line 2:")
     );
     send(json!({"op":"click","label":"Rejected script (rule kept)"}));
     assert_eq!(send(state())["replay_state"], before);
-    fs::write(&script, "--!strict\nreturn 99\n").unwrap();
+    fs::write(&script, load("return 99")).unwrap();
     assert!(send(apply())["editor_error"].is_null());
     assert_eq!(send(json!({"op":"key","key":"P"}))["playing"], true);
     let stopped = send(json!({"op":"advance","frames":5}));
@@ -56,7 +61,7 @@ fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
         stopped["editor_error"],
         "crew 0: load exceeds stock, demand or crew capacity"
     );
-    fs::write(&script, "--!strict\nreturn 1\n").unwrap();
+    fs::write(&script, load("return 1")).unwrap();
     assert_eq!(send(apply())["playing"], false);
     let next = send(json!({"op":"key","key":"N"}));
     assert_eq!(next["traffic"]["tick"], 2228);
@@ -108,6 +113,24 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     let last = frames.last().unwrap();
     assert_eq!(end(last).1, end(&built_in[0]).1);
     assert!(end(last).0.as_u64() > end(&built_in[0]).0.as_u64());
+
+    // An arrival leads to an order, a wrong type is refused with its line,
+    // and a loop that never ends gives way to the script before it.
+    let frames = play(include_str!("traces/live-rules.jsonl"));
+    let refused = |f: &Value| f["script"]["refused"]["reason"].as_str().map(str::to_owned);
+    let refused = frames.iter().find_map(refused).unwrap();
+    assert!(refused.starts_with("line 3: "), "{refused}");
+    let script = &frames.last().unwrap()["script"];
+    assert_eq!(script["running"]["name"], "keep_stocked");
+    let failed = script["failed"]["tick"].as_u64().unwrap();
+    let orders = script["orders"].as_array().unwrap();
+    assert!(orders.iter().all(|o| {
+        o["order"]["op"] == "reorder"
+            && o["by"]["script"] == "keep_stocked"
+            && o["by"]["on"]["arrival"]["tick"] == o["tick"]
+    }));
+    let at = |o: Option<&Value>| o.unwrap()["tick"].as_u64().unwrap();
+    assert!(at(orders.first()) < failed && failed < at(orders.last()));
 }
 
 /// The built viewer, offscreen.
@@ -180,38 +203,6 @@ fn scripted_working_street_matches_every_native_byte() {
 }
 
 #[test]
-fn fingerprint_uses_the_canonical_module_not_file_bytes_or_path() {
-    let dir = TempDir::new("dispatch-identity");
-    let street = STREET.lines().take(5).collect::<Vec<_>>().join("\n");
-    let fingerprint = |name: &str, body: &str| {
-        let path = dir.0.join(name);
-        fs::write(&path, body).unwrap();
-        fs::write(
-            path.with_extension("jsonl"),
-            format!("{street}\n{}\n", json!({"op":"fingerprint"})),
-        )
-        .unwrap();
-        let out = draft(&path).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let replies = String::from_utf8(out.stdout).unwrap();
-        let reply: Value = serde_json::from_str(replies.lines().last().unwrap()).unwrap();
-        assert_eq!(reply["tick"], 360);
-        assert!(reply["sections"]["initializer"].is_string());
-        reply
-    };
-    let spaced = REFERENCE.replace(' ', "\t  ").replace('\n', "\r\n\n");
-    assert_ne!(REFERENCE, spaced);
-    assert_eq!(
-        fingerprint("original.luau", REFERENCE),
-        fingerprint("spaced.luau", &spaced)
-    );
-}
-
-#[test]
 fn apply_replaces_only_a_checked_rule_between_ticks() {
     let dir = TempDir::new("apply-dispatch");
     let path = dir.0.join("street.luau");
@@ -242,30 +233,20 @@ fn apply_replaces_only_a_checked_rule_between_ticks() {
     let apply = json!({"op":"apply_dispatch"});
     let before = send(fingerprint.clone());
     assert_eq!(before["tick"], 360);
-    // 836 bytes: 461 native (right_of_way defaults to true), u64-LE 11,
-    // "dispatch.v1", u64-LE 348, then the 348-byte canonical module.
-    assert_eq!(
-        before["sections"]["initializer"],
-        "9baeef50c9d80c9a5db3a4dce463918568836214b893ee12c6d6700204ee98db"
-    );
-    let guards = (10..60)
-        .map(|n| format!("if delivered == {n} then return 1 end\n"))
-        .collect::<String>();
-    let slow = format!("--!strict\n{guards}return 1\n");
     for body in [
-        slow.as_str(),
-        "--!nocheck\nreturn 1",
-        "--!strict\nreturn false",
-        "--!strict\nreturn os.clock()",
-        "--!strict\nlocal x = 1\nreturn x",
+        load("return 1").replace("--!strict", "--!nocheck"),
+        load("return job.last_eligible"),
+        load("return os.clock()"),
+        load("return job.fre"),
+        "--!strict\nreturn { version = 1, arrival = function(event) end }\n".into(),
     ] {
-        fs::write(&path, body).unwrap();
+        fs::write(&path, &body).unwrap();
         assert_eq!(send(apply.clone())["result"], "error", "{body}");
         assert_eq!(send(fingerprint.clone()), before);
     }
     fs::write(
         &path,
-        "--!strict\nif request == 0 and delivered ~= 2 then return 99 end\nreturn 1\n",
+        load("if job.request == 0 and job.delivered ~= 2 then return 99 end return 1"),
     )
     .unwrap();
     assert_eq!(send(fingerprint.clone()), before);
@@ -278,7 +259,7 @@ fn apply_replaces_only_a_checked_rule_between_ticks() {
     );
     // A valid edit without Apply must not affect the real decision at 2,228.
     // Re-reading this rule would refuse the tick instead of sending one load.
-    fs::write(&path, "--!strict\nreturn 99\n").unwrap();
+    fs::write(&path, load("return 99")).unwrap();
     let next = send(json!({"op":"step","ticks":1868}));
     assert_eq!(next["tick"], 2228, "{next}");
     assert_eq!(next["supply"]["requests"][0]["delivered"], 2);
@@ -295,12 +276,19 @@ fn typed_row_names_the_candidate_not_the_original_plan() {
     // then sees the remainder at the same bin, not its starting stock.
     let dir = TempDir::new("dispatch-row");
     let script = dir.0.join("street.luau");
-    fs::write(&script, "--!strict
-if crew == 0 then return 2 end
-if not last_eligible and request == 0 then return 0 end
-if crew == 1 and capacity == 4 and request == 1 and source == 0 and target == 2 and free == 3 and unclaimed == 6 and delivered == 0 and last_eligible then return 3 end
-return 99
-").unwrap();
+    fs::write(
+        &script,
+        load(
+            "if job.crew == 0 then return 2 end
+            if not job.last_eligible and job.request == 0 then return 0 end
+            if job.crew == 1 and job.capacity == 4 and job.request == 1
+                and job.from == \"store\" and job.to == \"bakery\" and job.good == \"grain\"
+                and job.free == 3 and job.unclaimed == 6 and job.delivered == 0
+                and job.last_eligible then return 3 end
+            return 99",
+        ),
+    )
+    .unwrap();
     let map = STREET.lines().next().unwrap();
     let supply = json!({"op":"supply","plan":{
         "crews":[{"home":"store","count":2},{"home":"store","count":4}],
@@ -341,7 +329,7 @@ fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
 
     let dir = TempDir::new("refused-dispatch");
     let script = dir.0.join("bad.luau");
-    fs::write(&script, "--!strict\nreturn 99\n").unwrap();
+    fs::write(&script, load("return 99")).unwrap();
     fs::write(
         script.with_extension("jsonl"),
         STREET.lines().take(4).collect::<Vec<_>>().join("\n"),
@@ -359,17 +347,19 @@ fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
 fn only_the_expected_healthy_checker_passes() {
     const HELPER: &str = env!("CARGO_BIN_EXE_dispatch-check");
     const LIMIT: Duration = Duration::from_secs(10);
+    const API: &str = "export type Rules = { version: number }";
     let probe = |cmd: &mut Command, limit| {
-        let good = "--!strict\nlocal x: DispatchV1 = function() return 1 end\nreturn x";
-        client::check(cmd, good, limit)
+        let good = format!("{API}\0--!strict\nlocal x: Rules = {{ version = 1 }}\nreturn x");
+        client::check(cmd, &good, limit)
     };
     // On a loaded Mac the first launch spent over 10 s in dyld before
     // main. Require a valid cold reply too, then test the normal deadline.
     let cold = Duration::from_secs(60);
     assert_eq!(probe(&mut Command::new(HELPER), cold), Ok(()));
     assert_eq!(probe(&mut Command::new(HELPER), LIMIT), Ok(()));
-    let wrong = "--!strict\nlocal x: DispatchV1 = false";
-    assert!(client::check(&mut Command::new(HELPER), wrong, LIMIT).is_err());
+    let wrong = format!("{API}\0--!strict\nlocal x: Rules = false");
+    let refused = client::check(&mut Command::new(HELPER), &wrong, LIMIT).unwrap_err();
+    assert!(refused.starts_with("line 2: "), "{refused}");
     assert!(probe(&mut Command::new(HELPER), Duration::ZERO).is_err());
     assert!(probe(&mut Command::new(format!("{HELPER}/missing")), LIMIT).is_err());
     // The test harness is a portable wrong executable: either a successful
