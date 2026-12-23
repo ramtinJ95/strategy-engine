@@ -33,8 +33,8 @@ struct Band {
     /// This band's share of the sound of still-flowing water, and of a fall.
     calm: f64,
     rough: f64,
-    /// What the air takes from it over each metre.
-    air_db_m: f64,
+    /// What the air and the ground take from it over each metre.
+    lost_db_m: f64,
 }
 
 /// How strongly a sound comes and goes by itself, and over how long.
@@ -140,7 +140,7 @@ impl Levels {
                     let part = band.calm + (band.rough - band.calm) * w.rough();
                     // Sound from the ground spreads over half a sphere.
                     let spread = w.watts * recipe.efficiency / (std::f64::consts::TAU * far * far);
-                    spread * part * 10f64.powf(-band.air_db_m * far / 10.)
+                    spread * part * 10f64.powf(-band.lost_db_m * far / 10.)
                 })
                 .sum();
             // From watts a square metre to a share of full output.
@@ -162,39 +162,43 @@ impl Levels {
 /// Noise between two pitches, at an even loudness of 1.
 struct Voice {
     noise: Stream,
-    /// Feed and feedback of a two-pole band-pass filter, and its memory.
+    /// Feed and feedback of a two-pole band-pass filter that the noise goes
+    /// through twice, and what each pass remembers: the last two samples in
+    /// and out.
     feed: f32,
     back: [f32; 2],
-    was: [f32; 2],
-    ago: [f32; 2],
+    memory: [[f32; 4]; 2],
+    /// Brings the noise that is left to a loudness of 1.
+    lift: f32,
     gain: f32,
 }
 
 impl Voice {
     fn new(seed: u32, slot: u32, [low, high]: [f32; 2], rate: f32) -> Self {
         let mid = (low * high).sqrt();
-        let turn = TAU * mid / rate;
-        let alpha = turn.sin() * (high - low) / (2. * mid);
-        // White noise of ±1 has a power of 1/3, spread to half the rate; the
-        // filter lets through pi/2 of its width.
-        let through = TAU / 4. * (high - low) / (rate / 2.) / 3.;
+        let alpha = (TAU * mid / rate).sin() * (high - low) / (2. * mid);
+        let back = [-2. * (TAU * mid / rate).cos(), 1. - alpha].map(|a| a / (1. + alpha));
+        // White noise of ±1 has a power of 1/3, spread to half the rate. Two
+        // passes let through a quarter of pi of the filter's width.
+        let through = TAU / 8. * (high - low) / (rate / 2.) / 3.;
         Self {
             noise: Stream::new(seed, slot),
-            feed: alpha / (1. + alpha) / through.sqrt(),
-            back: [-2. * turn.cos(), 1. - alpha].map(|a| a / (1. + alpha)),
-            was: [0.; 2],
-            ago: [0.; 2],
+            feed: alpha / (1. + alpha),
+            back,
+            memory: [[0.; 4]; 2],
+            lift: through.sqrt().recip(),
             gain: 0.,
         }
     }
 
     fn next(&mut self) -> f32 {
-        let x = self.noise.pick(1 << 16) as f32 / (1 << 15) as f32 - 1.;
-        let y =
-            self.feed * (x - self.was[1]) - self.back[0] * self.ago[0] - self.back[1] * self.ago[1];
-        self.was = [x, self.was[0]];
-        self.ago = [y, self.ago[0]];
-        y
+        let mut x = self.noise.pick(1 << 16) as f32 / (1 << 15) as f32 - 1.;
+        for [x1, x2, y1, y2] in &mut self.memory {
+            let y = self.feed * (x - *x2) - self.back[0] * *y1 - self.back[1] * *y2;
+            [*x1, *x2, *y1, *y2] = [x, *x1, y, *y1];
+            x = y;
+        }
+        x * self.lift
     }
 }
 
