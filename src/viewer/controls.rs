@@ -3,7 +3,7 @@
 //! `--drive` all reach it here, so a new control lands in every scene.
 use super::{GOLD, MUTED, Ui, egui};
 use crate::render::{EFFECTS, Effect, Effects, Skips};
-use crate::{Environment, Piece, Prop, Quantity, Site, Trial, environment::Key};
+use crate::{Environment, PersonId, Piece, Prop, Quantity, Site, Trial, environment::Key};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -123,13 +123,13 @@ pub enum Control {
     /// Play the delivery at 1, 2 or 4 times its pace, or pause it with 0.
     /// The tick stays the same, so every speed ends the same way.
     Speed { rate: u32 },
-    /// Select a carrier of the delivery by the number its agents list has.
-    SelectCarrier { id: usize },
+    /// Select someone who carries in the delivery.
+    SelectCarrier { id: PersonId },
     /// Select a carrier and keep the view on them until it is moved, or
     /// stop following with null.
-    Follow { carrier: Option<usize> },
+    Follow { carrier: Option<PersonId> },
     /// Take a carrier off the job, wherever they are, or put them back.
-    Duty { carrier: usize, on: bool },
+    Duty { carrier: PersonId, on: bool },
     /// Let a building use up a good on a schedule from now on, or no longer
     /// with null.
     SetNeed {
@@ -141,7 +141,7 @@ pub enum Control {
     Reorder { request: usize, units: u32 },
     /// Send a carrier who is off the job to a building or a point of a road.
     Send {
-        carrier: usize,
+        carrier: PersonId,
         to: crate::traffic::walk::Place,
     },
     /// Turn all sound on or off, in every scene.
@@ -273,13 +273,13 @@ pub(super) trait Stage {
     fn set_speed(&mut self, _rate: u32) -> Result<(), String> {
         Err("play speed requires the live valley".into())
     }
-    fn select_carrier(&mut self, _id: usize) -> Result<(), String> {
+    fn select_carrier(&mut self, _id: PersonId) -> Result<(), String> {
         Err("carrier selection requires the live valley".into())
     }
-    fn follow(&mut self, _carrier: Option<usize>) -> Result<(), String> {
+    fn follow(&mut self, _carrier: Option<PersonId>) -> Result<(), String> {
         Err("following a carrier requires the live valley".into())
     }
-    fn duty(&mut self, _carrier: usize, _on: bool) -> Result<(), String> {
+    fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
         Err("taking a carrier off the job requires the live valley".into())
     }
     fn set_need(
@@ -293,7 +293,7 @@ pub(super) trait Stage {
     fn reorder(&mut self, _request: usize, _units: u32) -> Result<(), String> {
         Err("adding to a request requires the live valley".into())
     }
-    fn send(&mut self, _carrier: usize, _to: crate::traffic::walk::Place) -> Result<(), String> {
+    fn send(&mut self, _carrier: PersonId, _to: crate::traffic::walk::Place) -> Result<(), String> {
         Err("taking a carrier off the job requires the live valley".into())
     }
     fn apply_script(&mut self, _script: crate::Script) -> Result<(), String> {

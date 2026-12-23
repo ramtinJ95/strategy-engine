@@ -631,7 +631,7 @@ impl Survey {
         let mut anchor = None;
         let mut subject = Rect::NOTHING;
         let send =
-            (self.sending()).map(|id| format!("Click to send {} here", super::carriers::name(id)));
+            (self.sending()).map(|id| format!("Click to send {} here", self.carrier_name(id)));
         if let Some(camera) = self.displayed {
             if let Some(preview) = &roads.preview
                 && let Some(site) = &preview.plan
@@ -775,7 +775,7 @@ impl Survey {
                     && let Some(pos) = p.ctx().pointer_hover_pos()
                 {
                     let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
-                    let name = super::carriers::name(id);
+                    let name = self.carrier_name(id);
                     hint = Some((at, format!("{name}\nClick for details")));
                 }
             }

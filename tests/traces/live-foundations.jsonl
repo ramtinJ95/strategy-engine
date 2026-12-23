@@ -53,7 +53,7 @@
 {"op":"click","label":"Scenario"}
 {"op":"settle"}
 {"op":"key","key":"P"}
-{"op":"wait_for","until":{"state":"at_door","agent":0,"id":"site2"},"max_frames":1600}
+{"op":"wait_for","until":{"state":"at_door","agent":"site1.1","id":"site2"},"max_frames":1600}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"wait_for","until":{"state":"complete"},"max_frames":2100}

@@ -29,6 +29,7 @@ mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
     kit::{vehicles::VEHICLES, villagers::VILLAGERS},
+    people::{At, PersonId},
     render::{Frame, Load, Rigid, Walker},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -262,6 +263,7 @@ impl Lane {
             off: false,
             recall: None,
             walk: None,
+            person: None,
         }
     }
 
@@ -318,6 +320,7 @@ impl Lane {
             let mut next = self.agent(a.lane, place);
             next.off = a.off;
             next.walk = a.walk.take();
+            next.person = a.person.take();
             if keep_roster {
                 next.state = if a.state == State::Arrived {
                     State::Queued
@@ -816,6 +819,9 @@ pub struct Agent {
     /// Out alone, or about to be. The crew sees them idle at home.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub walk: Option<Box<walk::Walk>>,
+    /// Who they are. A load trial walks nobody in particular.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<PersonId>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -1016,6 +1022,43 @@ impl Traffic {
     /// leaves it to be opened again.
     pub(crate) fn open(&mut self, rule: &mut Dispatcher) -> Result<(), Refusal> {
         self.update(0, false, rule)
+    }
+
+    /// The crews by the site they work from, in the order of their seats.
+    pub(crate) fn crews(&self) -> Vec<(&str, u16)> {
+        (self.lanes.iter())
+            .map(|lane| (lane.flow.from.as_str(), lane.flow.count))
+            .collect()
+    }
+
+    /// Give every seat its person, before the first tick.
+    pub(crate) fn staff(&mut self, people: Vec<PersonId>) {
+        debug_assert_eq!(people.len(), self.agents.len());
+        for (agent, person) in self.agents.iter_mut().zip(people) {
+            agent.person = Some(person);
+        }
+    }
+
+    /// Which seat of this delivery a person has.
+    pub(crate) fn seat(&self, person: &PersonId) -> Option<usize> {
+        (self.agents.iter()).position(|a| a.person.as_ref() == Some(person))
+    }
+
+    /// The building someone is in while nobody sees them on a road.
+    pub(crate) fn inside(&self, id: usize) -> Result<&str, String> {
+        let r = self.resident(id)?;
+        Ok(match r.agent.state {
+            State::Arrived => r.to,
+            _ => r.from,
+        })
+    }
+
+    /// Where someone is, on the ground or in a building.
+    pub(crate) fn whereabouts(&self, id: usize) -> Result<At, String> {
+        Ok(match self.resident(id)?.agent.at() {
+            Some(at) => At::ground(at),
+            None => At::Site(self.inside(id)?.into()),
+        })
     }
 
     pub fn resident(&self, id: usize) -> Result<Resident<'_>, String> {

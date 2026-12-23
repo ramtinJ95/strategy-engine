@@ -234,7 +234,7 @@ enum Operation {
     },
     Census {},
     Resident {
-        id: usize,
+        id: crate::people::PersonId,
     },
     LaneDistance {},
     StepCensus {
@@ -283,11 +283,11 @@ enum Operation {
         schedule: Option<traffic::Schedule>,
     },
     Duty {
-        resident: usize,
+        resident: crate::people::PersonId,
         on: bool,
     },
     Send {
-        resident: usize,
+        resident: crate::people::PersonId,
         to: traffic::walk::Place,
     },
     SupplyPlan {},

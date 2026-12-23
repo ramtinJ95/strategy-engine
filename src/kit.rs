@@ -383,6 +383,9 @@ struct Building {
     /// when absent.
     #[serde(default)]
     wings: Vec<WingSize>,
+    /// Fewest and most people who live in one; nobody when absent.
+    #[serde(default)]
+    household: Option<[u16; 2]>,
 }
 
 /// A wing's plan, its width along the body's wall and depth away from
@@ -619,6 +622,9 @@ impl BuildingKit {
                     return Err(format!("{name}.{field} needs at least one choice"));
                 }
             }
+            if (b.household).is_some_and(|[min, max]| min < 1 || max > 12 || min > max) {
+                return Err(format!("{name}.household needs an ordered range in 1..12"));
+            }
             if (b.wings.iter()).any(|w| w.width < 2.5 || w.depth < 2. || w.depth > 3.) {
                 return Err(format!(
                     "{name}.wings need 2.5 m of width and 2..3 m of depth"
@@ -659,6 +665,18 @@ impl BuildingKit {
             Archetype::Bakery => &self.bakery,
             Archetype::Store => &self.store,
         }
+    }
+
+    /// How many people live in the building `id` of this kind in a valley of
+    /// this seed. On a stream of its own, so that it moves no other roll.
+    pub(crate) fn household(&self, archetype: Archetype, seed: u32, id: &str) -> u16 {
+        let Some([min, max]) = self.building(archetype).household else {
+            return 0;
+        };
+        let slot = (id.bytes()).fold(0x811c_9dc5_u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+        min + Stream::new(seed, slot).pick(u32::from(max - min) + 1) as u16
     }
 
     /// The wings a generated building of this kind may grow.
