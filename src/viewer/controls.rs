@@ -120,8 +120,9 @@ pub enum Control {
         id: String,
         action: crate::ClosureAction,
     },
-    /// Play the delivery at 1, 2 or 4 times its pace, or pause it with 0.
-    /// The tick stays the same, so every speed ends the same way.
+    /// Let time run at 1, 2 or 4 times its pace, or pause it with 0. It runs
+    /// until it is paused, with or without a delivery. The tick stays the
+    /// same, so every speed ends the same way.
     Speed { rate: u32 },
     /// Select a carrier of the delivery by the number its agents list has.
     SelectCarrier { id: usize },
@@ -235,7 +236,7 @@ pub(super) trait Stage {
     fn trial(&self) -> Option<&Trial>;
     /// Whether playing would move the scene's clock on.
     fn advances(&self) -> bool {
-        self.trial().is_some_and(|t| t.clock().1)
+        self.trial().is_some()
     }
     fn tunnel(&self, _id: &str) -> bool {
         false

@@ -159,7 +159,7 @@ fn play_to<S: Retake>(next: &mut S, tick: u64) -> Result<(), String> {
         let ticks = tick.saturating_sub(now).min(3600) as u32;
         next.take(Action::Step { ticks })?;
         if next.as_mut().trial_tick() == Some(now) {
-            return Err(format!("its delivery stopped at tick {now}"));
+            return Err(format!("its delivery is at tick {now}, past {tick}"));
         }
     }
 }
@@ -211,7 +211,7 @@ fn read<T: DeserializeOwned>(sections: &mut Map<String, Value>, name: &str) -> R
 
 impl Cache {
     pub(super) fn trial_tick(&self) -> Option<u64> {
-        Some(self.prepared.as_ref()?.trial.clock().0)
+        Some(self.prepared.as_ref()?.trial.tick())
     }
 
     fn plan(&self) -> Result<Plan, String> {
@@ -307,7 +307,7 @@ impl Cache {
         let delivery = match (&self.prepared, &self.played) {
             (None, _) => None,
             (Some(p), Some(played)) => Some(Delivery {
-                tick: p.trial.clock().0,
+                tick: p.trial.tick(),
                 played: played.clone(),
             }),
             (Some(_), None) => return Err("A solo walk is not saved; clear it first".into()),

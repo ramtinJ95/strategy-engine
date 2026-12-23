@@ -1459,8 +1459,7 @@ refused with the reason, and the running valley stays as it is.
 
 A site can use up any good on a schedule: so many units, every so many ticks.
 What it has it takes, and what lacks goes on record. Nothing is ordered by
-itself; that is for you or a script. Time runs on for as long as any site uses
-up goods, also when the work is done or short, and the notice says so.
+itself; that is for you or a script.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-needs.jsonl > target/live-needs.jsonl

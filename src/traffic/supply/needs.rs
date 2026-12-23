@@ -205,12 +205,6 @@ impl Supply {
         self.next_need = due.map(|n| n.due).min();
     }
 
-    /// Whether any site still uses something up, so that time goes on when
-    /// the work is done.
-    pub(crate) fn in_use(&self) -> bool {
-        self.next_need.is_some()
-    }
-
     /// Count what was taken, and keep each lack with what it waited for.
     pub(super) fn record_needs(&mut self, tick: u64, taken: &Taken) {
         for &(id, n) in taken {

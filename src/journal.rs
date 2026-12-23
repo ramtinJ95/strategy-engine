@@ -301,8 +301,8 @@ impl Recorder {
         if self.stopped.is_some() {
             return Ok(None);
         }
-        // A replay-only recording must take the same preflight (including
-        // the finish-at-the-limit probe) as a standalone journal.
+        // A replay-only recording must take the same preflight as a
+        // standalone journal.
         let compact = self
             .slot
             .as_ref()
@@ -336,7 +336,7 @@ impl Recorder {
                 }
             }
             Command::Step { ticks } | Command::StepCensus { ticks }
-                if (1..=3600).contains(ticks) && t.moving() =>
+                if (1..=3600).contains(ticks) =>
             {
                 if compact {
                     if t.tick > compact::LAST_TICK - u64::from(*ticks) {
@@ -347,13 +347,6 @@ impl Recorder {
                 if trace.checks.len() - trace.count > MAX_STOPS {
                     "256 clock stops"
                 } else if t.tick + u64::from(*ticks) > MAX_TICK {
-                    // A request past the bound may finish *at* it. Probe
-                    // only this crossing, without partially advancing live.
-                    let mut probe = t.clone();
-                    probe.advance((MAX_TICK - t.tick) as u32)?;
-                    if !probe.moving() {
-                        return Ok(Some(Pending::Clock));
-                    }
                     "11889 ticks"
                 } else {
                     return Ok(Some(Pending::Clock));
