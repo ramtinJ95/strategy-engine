@@ -192,13 +192,19 @@ impl Script {
 
 /// Why no script can be applied here, whatever its text.
 #[cfg(feature = "viewer")]
-pub(crate) fn unavailable() -> Option<&'static str> {
+pub(crate) fn unavailable() -> Option<String> {
     #[cfg(feature = "luau-dispatch")]
-    return crate::dispatch::checker()
-        .err()
-        .map(|_| "The script checker is missing · Put dispatch-check beside the game");
+    return crate::dispatch::checker().err().map(|_| {
+        use crate::dispatch::NAMED;
+        match std::env::var_os(NAMED) {
+            Some(path) => format!(
+                "{NAMED} is {path:?}, not the full path of a script checker · Correct it or unset it"
+            ),
+            None => "The script checker is missing · Run cargo build to make it".into(),
+        }
+    });
     #[cfg(not(feature = "luau-dispatch"))]
-    Some("This build runs only the built-in rule")
+    Some("This build runs only the built-in rule".into())
 }
 
 impl Dispatcher {

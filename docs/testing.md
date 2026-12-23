@@ -1367,18 +1367,18 @@ refused with the reason, and the running valley stays as it is.
 
 ## Apply a script during live play
 
-A script can decide how many units each crew loads. The default build holds
-the VM; the strict type checker is a program of its own that needs clang to
-build, looked for beside the engine. Without it the valley plays by the
-built-in rule and the panel says what is missing.
+A script can decide how many units each crew loads. `cargo build` makes the
+strict type checker, `dispatch-check`, beside the engine; it is C++ and needs
+clang. `cargo run` alone builds only the engine: without the checker the
+valley plays by the built-in rule and the panel says what is missing. An
+engine copied elsewhere needs `dispatch-check` copied with it, or its absolute
+path in `STRATEGY_DISPATCH_CHECK`.
 
 ```sh
 cargo build --locked --release
-cargo build --locked --release --manifest-path tools/dispatch-check/Cargo.toml --target-dir target/checker
-cp target/checker/release/dispatch-check target/release/
 STRATEGY_DRIVE_HZ=4 target/release/strategy-engine --drive < tests/traces/live-script.jsonl > target/live-script.jsonl
 jq -c '[.traffic.tick, .playing, .script.running.name, .script.refused.reason, .editor_error]' target/live-script.jsonl | uniq
-STRATEGY_DISPATCH_CHECK="$PWD/target/release/dispatch-check" cargo test --locked --test luau_binding -- --ignored
+cargo test --locked --test luau_binding -- --include-ignored
 ```
 
 The trace applies `one_carrier` mid-delivery, then a script that returns a
@@ -1403,15 +1403,11 @@ leaves the delivery as it was, so it can be saved on the built-in rule.
 
 ## Apply a local dispatch draft
 
-A resident scene can also follow a script file. For local drafts build
-a separate trusted type checker (C++17 with exceptions; clang++ or clang-cl
-for the checker). Give the helper's absolute path. Use a copy so edits
-don't change the [reference rule](../tests/dispatch/working-street.luau).
+A resident scene can also follow a script file. Use a copy so edits don't
+change the [reference rule](../tests/dispatch/working-street.luau).
 
 ```sh
 cargo build --locked --target-dir target/draft
-cargo build --locked --manifest-path tools/dispatch-check/Cargo.toml --target-dir target/checker
-export STRATEGY_DISPATCH_CHECK="$PWD/target/checker/debug/dispatch-check"
 draft=$(mktemp -d)
 head -5 tests/dispatch/working-street.jsonl > "$draft/street.jsonl"
 cp tests/dispatch/working-street.luau "$draft/street.luau"
@@ -1439,7 +1435,7 @@ guards (`if … then return … end`) and a final return. Stay within available
 stock, unclaimed demand and crew capacity. The VM has an instruction budget
 and a 1 MiB heap cap. Scripts aren't general Luau modules.
 
-**Only when upgrading Luau:** the [checker version test](../tools/dispatch-check/tests/process.rs)
+**Only when upgrading Luau:** the [checker version test](../tests/luau_binding.rs)
 relies on a source check. Compare `VM`, `Compiler`, `Ast`, `Bytecode`,
 `Common` and `Config` in both crates' bundled `luau/` trees (`luau0-src` and
 `luck_type_checker`), plus the checker's `Analysis`, against the matching
