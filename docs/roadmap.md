@@ -3,7 +3,7 @@
 **Current focus: Milestone A — Playable Riverside Valley.**
 We start building [*A siege on the river*](design.md) when **one siege day runs in the default valley with every rule in Luau**. People with homes and day jobs feed a household. Some are called from work to the gate. A second kind of actor crosses open ground and breaks a wall. The survivors stand down and repair it. The engine supplies the mechanisms as general parts and data. The rules of the day are a reference script, not game content.
 
-The valley can already be read, shaped, lit, rained on, breached, saved and given one scripted delivery rule (see [Built](#built-the-valley-so-far)). It runs six carriers, who are seats in a crew and not people. Nothing in it eats, builds, sees or attacks. Milestone A builds those mechanisms. Work that only improves the picture waits until the day runs (see [Finish](#finish-after-the-first-siege-day)).
+The valley can already be read, shaped, lit, rained on, breached, saved and given one scripted delivery rule (see [Built](#built-the-valley-so-far)). It runs six carriers, who are people with a home and a workplace. Nothing in it eats, builds, sees or attacks. Milestone A builds those mechanisms. Work that only improves the picture waits until the day runs (see [Finish](#finish-after-the-first-siege-day)).
 
 | Part | Status | Goal |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 
 **To build:**
 - [ ] **Persons, homes and a census:** Give every person an id that lasts through jobs, crews, saves and loads, with a home and a workplace. Houses hold households. Answer who lives, works and stands where.
-  - *Not started.* Default valley: six carriers, each a seat in a crew, with an id that is its index for one run. No house has a resident.
+  - *Partly.* Default valley: every house has a household of two to four, set by data, and the six carriers come from those houses. Their id, home and workplace are on their card, and last off the job, through building changes, a save and a load. The census says where each person is. Missing: people without work are listed at home and are neither drawn nor walked.
 - [ ] **Interrupt & reassign a working carrier:** Support reassigning an active carrier before pickup, in transit, and after hand-off (releasing reservations, tracking dropped/held cargo, and keeping the resident's identity across jobs).
   - *Partly.* Default valley: any carrier can be taken off the job before pickup, in transit or after hand-off, and put back to work. What was set aside is free again, a load in hand goes back to its source for the next free carrier, or is delivered first where there is no room to turn. Off the job they go where they are sent and are still themselves. Missing: giving them another job.
 - [ ] **Staffed work:** A process runs only while the workers its role names are at the site. Taking a worker away stops the output and shows why.
