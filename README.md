@@ -16,7 +16,8 @@ to choose a question and a comparison when working on a specific system.
 ## Play the river valley
 
 Building needs Rust, and clang (`clang++`, on Windows `clang-cl`) for the
-checker of the game's scripts.
+checker of the game's scripts. On Linux the viewer also needs ALSA: its headers
+and `pkg-config` to build, and `libasound` to start.
 
 ```sh
 cargo build --release --locked
@@ -26,7 +27,7 @@ target/release/strategy-engine --viewer
 The first launch of each build prepares the [river](scenes/river.jsonl)
 in the user cache. Damaged packages rebuild automatically.
 Six carriers start the grain → flour → bread run. The top strip shows
-store stock, time of day and the compass. Click the clock for the time, light and air,
+store stock, time of day and the compass. Click the clock for the time, light, air and sound,
 **Pause** (Space or P) to stop, **Step** (N) for one tick, or **Home** to
 return to the settlement. At a shortage, open **Orders** to add fuel and
 resume play. **Scenario** holds the full order controls.
@@ -412,7 +413,7 @@ parallel sessions and how new features should be tested.
 | Physics and simulation | Custom Rust |
 | World editor | egui |
 | Windowing | winit via eframe |
-| Audio | Kira |
+| Audio | Samples made in code, played through cpal |
 | Math | glam |
 | World definitions | JSON and Serde |
 | Regional saves | SQLite (door angles and prop overrides) |

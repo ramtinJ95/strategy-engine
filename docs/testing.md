@@ -208,6 +208,7 @@ after its effect lands, so captions and controls match the world.
 | `{"op":"advance","frames":60}` | Run 1–1,200 display frames. Read the trial tick rather than assuming it advanced. |
 | `{"op":"settle"}` | On a package, wait for camera motion, prefetch and delivery setup. Playback keeps ticking if playing. |
 | `{"op":"capture"}` | Return the current frame with `png_base64` without advancing. |
+| `{"op":"listen","seconds":3}` | Run 0.1 to 60 seconds of display frames and return what was heard as `wav_base64`. |
 
 Use `--drive --compact` for large crowds; `{"op":"inspect"}` still returns
 one full frame. `replay_state` reads resident traffic or supply at the
@@ -1240,11 +1241,47 @@ authored haze and mist:
 ```
 
 The quantities are `sun` (and moon), `sky`, `lamps`, `exposure`, `mist`,
-`haze`, `cloud`, `rain` and `wet`. For the last three 100 is a covered sky, the
-hardest rain and soaked ground. Lamps burn through their own hours, or all at the held level. In
+`haze`, `cloud`, `rain`, `wet` and `river`. For `cloud`, `rain` and `wet` 100 is
+a covered sky, the hardest rain and soaked ground; for `river` it is as loud as
+its water makes it, up to 200. Lamps burn through their own hours, or all at the held level. In
 the viewer the same names work as `control`, F6 has a row for each, and every
 frame reply carries them in `environment`. All of it is in the plan's
 `environment`. None of it moves a tick, a carrier or any stock.
+
+### Listen to the valley
+
+The river sounds where its water loses its fall: each stretch by its depth,
+speed and drop, less with distance and duller from afar. The listener hangs over
+the middle of the picture, higher the more land it shows. A pause leaves the
+river running, in the picture and in the sound.
+
+`listen` runs display frames as `advance` does and returns what was heard as a
+WAV file. It opens no sound device, so `sound.output` says `No sound output`
+under `--drive`.
+
+```sh
+{
+  echo '{"op":"settle"}'
+  echo '{"op":"control","control":"go_to","place":"Bridge"}'
+  echo '{"op":"settle"}'
+  echo '{"op":"listen","seconds":3}'
+} | "$bin" --drive > target/bridge.jsonl
+tail -1 target/bridge.jsonl | jq .sound
+tail -1 target/bridge.jsonl | jq -r .wav_base64 | base64 -d > target/bridge.wav
+```
+
+`sound.levels_db` is each source's level in dB below full output, before the
+volume, and null where it is silent. As controls:
+
+```json
+{"op":"control","control":"sound","on":false}
+{"op":"control","control":"volume","percent":40}
+{"op":"control","control":"hold","quantity":"river","value":0}
+```
+
+F6 has the same switches. Without a sound device the viewer runs on and the
+panel says `No sound output`; turn **Sound** off and on to look for one again.
+[sounds.json](../assets/sounds.json) holds the recipe the samples are made from.
 
 ### Set a resident weather preset
 
@@ -1261,7 +1298,7 @@ thousandths. `set_weather` replaces all three fields without advancing time.
 
 `rain_sample` with `at:[x,y,z]` says whether the rain falling now, slanted by the
 wind, reaches a point, and what stands over it. The wind moves nothing in the
-picture yet, and there is no sound.
+picture yet, and rain makes no sound yet.
 
 `"course":"afternoon shower"` names a day in `assets/weather.json`, whose clouds
 and rain then come and go with the clock; `rain_permille` is how hard its showers

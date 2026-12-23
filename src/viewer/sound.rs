@@ -101,19 +101,29 @@ impl Sound {
     pub fn rows(&mut self, ui: &mut Ui) {
         let mut change = None;
         ui.horizontal(|ui| {
+            let mut percent = self.volume;
+            // In line with the rows above: a name, a slider, a reading.
+            let [name, reading] = [98., 66. + 48.];
+            let rest = ui.available_width() - name - reading;
+            ui.spacing_mut().slider_width = (rest - 3. * ui.spacing().item_spacing.x).max(60.);
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            let label = ui.allocate_ui_with_layout(egui::vec2(name, 24.), left, |ui| {
+                ui.set_min_width(name);
+                ui.label("Volume").id
+            });
+            let slider = egui::Slider::new(&mut percent, 0..=100).suffix(" %");
+            if ui.add(slider).labelled_by(label.inner).changed() {
+                change = Some(Control::Volume { percent });
+            }
+        });
+        ui.horizontal(|ui| {
             let mut on = self.on;
             if ui.checkbox(&mut on, "Sound").changed() {
                 change = Some(Control::Sound { on });
             }
-            let mut percent = self.volume;
-            let name = ui.label("Volume").id;
-            let slider = egui::Slider::new(&mut percent, 0..=100).suffix(" %");
-            if ui.add(slider).labelled_by(name).changed() {
-                change = Some(Control::Volume { percent });
-            }
+            ui.label(egui::RichText::new(self.output()).color(MUTED))
+                .on_hover_text("Turn sound off and on to look for a device again");
         });
-        ui.label(egui::RichText::new(self.output()).color(MUTED))
-            .on_hover_text("Turn sound off and on to look for a device again");
         if let Some(control) = change {
             self.set(&control).expect("the slider keeps to its range");
         }
