@@ -288,6 +288,7 @@ impl Survey {
             return egui::Rect::NOTHING;
         }
         let corner = super::hud::CARD[self.hud.card];
+        let room = rect.height() - 2. * hud::MARGIN - 24.;
         egui::Area::new(egui::Id::unique("selection"))
             .pivot(corner)
             .fixed_pos(corner.pos_in_rect(&rect.shrink(hud::MARGIN)))
@@ -302,33 +303,41 @@ impl Survey {
                     .show(ui, |ui| {
                         ui.set_width(super::hud::CARD_WIDTH - 24.);
                         ui.spacing_mut().interact_size.y = 32.;
-                        if tool {
-                            ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
-                                self.tool_actions(ui)
+                        ui.set_max_height(room);
+                        egui::ScrollArea::vertical()
+                            .max_height(room)
+                            .show(ui, |ui| {
+                                if tool {
+                                    ui.add_enabled_ui(
+                                        !self.busy() && !self.live.committing(),
+                                        |ui| self.tool_actions(ui),
+                                    );
+                                    return;
+                                }
+                                ui.add_enabled_ui(
+                                    !self.busy()
+                                        && (!self.live.preparing() || self.live.roads.checking),
+                                    |ui| {
+                                        let shown = self.selected.as_ref();
+                                        let shown = shown.or(self.live.roads.selected.as_ref());
+                                        if let Some(id) = shown.cloned()
+                                            && self.exhibit(&id).is_some()
+                                        {
+                                            self.kit_card(ui, &id);
+                                        } else if let Some(id) = self.selected.clone() {
+                                            self.building_controls(ui, &id);
+                                        } else if let Some(id) = self.live.roads.selected.clone() {
+                                            self.road_card(ui, &id);
+                                        } else if let Some(id) = self.carrier() {
+                                            self.carrier_card(ui, id);
+                                        }
+                                        if let Some(command) = controls::lower_other_roof(ui, self)
+                                        {
+                                            self.control(command);
+                                        }
+                                    },
+                                );
                             });
-                            return;
-                        }
-                        ui.add_enabled_ui(
-                            !self.busy() && (!self.live.preparing() || self.live.roads.checking),
-                            |ui| {
-                                let shown = self.selected.as_ref();
-                                let shown = shown.or(self.live.roads.selected.as_ref());
-                                if let Some(id) = shown.cloned()
-                                    && self.exhibit(&id).is_some()
-                                {
-                                    self.kit_card(ui, &id);
-                                } else if let Some(id) = self.selected.clone() {
-                                    self.building_controls(ui, &id);
-                                } else if let Some(id) = self.live.roads.selected.clone() {
-                                    self.road_card(ui, &id);
-                                } else if let Some(id) = self.carrier() {
-                                    self.carrier_card(ui, id);
-                                }
-                                if let Some(command) = controls::lower_other_roof(ui, self) {
-                                    self.control(command);
-                                }
-                            },
-                        );
                     });
             })
             .response
