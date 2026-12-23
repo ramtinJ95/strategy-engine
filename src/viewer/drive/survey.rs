@@ -341,6 +341,7 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     let act = |line: &str| serde_json::from_str::<Action>(line).unwrap();
     let load = r#"{"op":"control","control":"load","slot":"slot1"}"#;
     let turn = r#"{"op":"control","control":"turn_site","id":"plot6","turn":30}"#;
+    let cancel = r#"{"op":"control","control":"cancel_wait"}"#;
     for line in [
         r#"{"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":800}"#,
         r#"{"op":"control","control":"save","slot":"slot1"}"#,
@@ -375,11 +376,16 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     assert_eq!(state(&mut driver), held);
 
     // Cancelled, the valley goes on from there and takes edits again.
-    driver.frame(act(r#"{"op":"key","key":"Escape"}"#)).unwrap();
+    driver.frame(act(cancel)).unwrap();
     driver.viewer.gate().unwrap();
     driver.frame(act(r#"{"op":"advance","frames":5}"#)).unwrap();
     let on = state(&mut driver);
     assert!(on.0 > held.0 && on.0 <= held.0 + 60 && on.1 == 1, "{on:?}");
+    let f = driver.frame(act(cancel)).unwrap();
+    assert!(f.view.editor_error.is_some(), "nothing was left to cancel");
+    driver.frame(act(load)).unwrap();
+    driver.frame(act(r#"{"op":"key","key":"Escape"}"#)).unwrap();
+    driver.viewer.gate().unwrap();
 
     driver.frame(act(load)).unwrap();
     let f = driver.frame(Action::Settle {}).unwrap();

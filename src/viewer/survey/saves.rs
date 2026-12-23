@@ -95,8 +95,8 @@ impl Survey {
 
     /// Forget the save being loaded, if there is one: nobody listens when
     /// its thread is done.
-    pub fn cancel_load(&mut self) -> bool {
-        self.saves.loading.take().is_some()
+    pub fn cancel_load(&mut self) {
+        self.saves.loading = None;
     }
 
     fn note(&mut self, note: String) {

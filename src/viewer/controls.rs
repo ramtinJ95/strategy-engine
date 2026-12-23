@@ -91,6 +91,9 @@ pub enum Control {
     /// Put back a valley saved on this plan, paused. It is built beside the
     /// running one, which stays as it is if the save cannot be taken.
     Load { slot: String },
+    /// Stop waiting for the save being loaded or the scene being opened,
+    /// and stay in the shown one. The only control taken while either is.
+    CancelWait {},
     /// Open or close one gate.
     Gate {
         id: String,
@@ -292,6 +295,8 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
         Control::Save { slot } => stage.save(&slot)?,
         Control::Load { slot } => stage.load(&slot)?,
+        // The viewer takes it while there is a wait, before any stage.
+        Control::CancelWait {} => return Err("nothing is loading or opening".into()),
         Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,
     }
     Ok(None)

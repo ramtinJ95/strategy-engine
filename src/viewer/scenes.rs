@@ -206,19 +206,25 @@ impl Viewer {
     }
 
     /// Stay in the held scene, which goes on from where it was.
-    fn cancel(&mut self) -> Result<(), String> {
-        if let Mode::Survey(s) = &mut self.mode
-            && s.cancel_load()
-        {
-            self.resume();
-            return Ok(());
+    fn stay(&mut self) {
+        if let Mode::Survey(s) = &mut self.mode {
+            s.cancel_load();
         }
-        self.select_scene(self.scene().expect("built-in scenes"))
+        if let Some(scenes) = &mut self.scenes {
+            scenes.opening = None;
+        }
+        self.resume();
     }
 
     /// Run a control from outside the scene's own interface.
     pub(super) fn control(&mut self, control: Control) -> Result<(), String> {
-        self.gate()?;
+        if let Err(held) = self.gate() {
+            if control != (Control::CancelWait {}) {
+                return Err(held);
+            }
+            self.stay();
+            return Ok(());
+        }
         let menu = Some(Drawer::Scenes);
         if self.scenes.is_none() && matches!(&control, Control::Drawer { panel } if *panel == menu)
         {
@@ -254,8 +260,8 @@ impl Viewer {
             .as_mut()
             .ok_or("scene switch requires the built-in valley")?;
         if scenes.shown == scene {
-            if scenes.opening.take().is_some() {
-                self.resume();
+            if scenes.opening.is_some() {
+                return self.control(Control::CancelWait {});
             }
             return Ok(());
         }
@@ -374,7 +380,7 @@ impl Viewer {
             let pressed = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
             if ui.input(|i| hud::CANCEL.hit(i)) {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                self.cancel()?;
+                self.control(Control::CancelWait {})?;
             } else if !pressed && let Err(error) = self.poll(Duration::ZERO) {
                 self.mode.stage().report(Some(error));
             }
@@ -418,7 +424,7 @@ impl Viewer {
         };
         self.paint_picture(ui, rect, Some(text));
         if cancel {
-            self.cancel()?;
+            self.control(Control::CancelWait {})?;
         } else if let Some(scene) = picked {
             self.select_scene(scene)?;
         }
