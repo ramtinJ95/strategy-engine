@@ -99,6 +99,13 @@ impl Laid {
         }
     }
 
+    /// Stand the crossings' lamps.
+    pub fn light(&self, clear: &mut crate::dressing::Clearance<'_>) {
+        if let Some(field) = &self.ground {
+            clear.decks(field, &self.legs);
+        }
+    }
+
     pub fn decks(&self) -> &[Deck] {
         self.ground.as_ref().map_or(&[], |f| &f.decks)
     }
@@ -146,6 +153,9 @@ const REACH: f64 = 3.;
 pub struct Navigation {
     pub(super) laid: Arc<Laid>,
     pub(crate) graph: Network<'static>,
+    /// Where the streets meet as they are laid. What is closed or barred for
+    /// now changes the graph, not these.
+    junctions: Vec<DVec2>,
     pub(crate) inputs: Inputs,
     road_ids: Vec<String>,
     pub(super) bench: Option<crate::Bench>,
@@ -299,6 +309,8 @@ impl Navigation {
             terrace: None,
             spans: Vec::new(),
         };
+        let laid = Network::build_bounded(&inputs, |_| GROUND, limit).map_err(|e| e.to_string())?;
+        let junctions = laid.junctions();
         let build = |roads| {
             let mut active = Inputs {
                 roads,
@@ -308,7 +320,11 @@ impl Navigation {
             active.cut_barred(passages.values().map(|g| g.as_ref()));
             Network::build_bounded(&active, |_| GROUND, limit).map_err(|e| e.to_string())
         };
-        let full = build(inputs.roads.clone())?;
+        let full = if passages.is_empty() {
+            laid
+        } else {
+            build(inputs.roads.clone())?
+        };
         if closed.is_some() || !passages.is_empty() {
             self.check_refits(&full, &paths)?;
         }
@@ -327,6 +343,7 @@ impl Navigation {
         pinned.retain(|id| road_ids.binary_search(id).is_ok());
         Ok(Self {
             graph,
+            junctions,
             inputs,
             road_ids,
             pinned,
@@ -343,8 +360,8 @@ impl Navigation {
     /// region of it, so a neighbour region's door counts without loading it.
     pub(super) fn clearance(&self) -> crate::dressing::Clearance<'_> {
         let mut clear = crate::dressing::Clearance::default();
-        clear.junctions(&self.graph);
-        clear.decks(self.laid.decks());
+        clear.junctions(&self.junctions);
+        self.laid.light(&mut clear);
         for (_, road) in self.roads() {
             clear.road(road);
         }
@@ -769,6 +786,7 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
         closed: None,
         passages: BTreeMap::new(),
         props: BTreeMap::new(),
+        junctions: graph.junctions(),
         graph,
     }))
 }

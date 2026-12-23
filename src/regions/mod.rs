@@ -895,7 +895,7 @@ fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
         spans: Vec::new(),
     };
     if let Ok(network) = crate::network::Network::build(&inputs, |id| id) {
-        clear.junctions(&network);
+        clear.junctions(&network.junctions());
     }
     for road in &baked.roads {
         clear.road(road);
@@ -903,7 +903,7 @@ fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
     for path in &baked.paths {
         clear.path(path);
     }
-    clear.decks(worker.laid.decks());
+    worker.laid.light(&mut clear);
     clear
 }
 

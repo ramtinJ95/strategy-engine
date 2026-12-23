@@ -97,6 +97,14 @@
         "post": { "name": "post", "on": ["foot"], "falls": "boards" },
         "lantern": { "name": "lantern", "on": ["post"], "falls": "sticks" }
       }
+    },
+    "pier_lamp": {
+      "name": "lamp post", "part": "lamp post", "size": [0.3, 1.7, 0.3], "placed": [150, 143, 128],
+      "parts": {
+        "foot": { "name": "foot", "falls": "stones" },
+        "post": { "name": "post", "on": ["foot"], "falls": "boards" },
+        "lantern": { "name": "lantern", "on": ["post"], "falls": "sticks" }
+      }
     }
   },
   "rubble": {

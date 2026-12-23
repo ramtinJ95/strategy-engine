@@ -247,11 +247,12 @@ impl<'a> Clearance<'a> {
         }
     }
 
-    /// Every junction of a street network, less any within [`APART`] of
+    /// Every junction of the streets as laid, less any within [`APART`] of
     /// one taken before it. This reads the streets alone, so every region
-    /// of a package takes the same junctions.
-    pub(crate) fn junctions(&mut self, network: &crate::network::Network) {
-        for at in network.junctions() {
+    /// of a package takes the same junctions, and closing a road or a gate
+    /// moves nothing.
+    pub(crate) fn junctions(&mut self, streets: &[DVec2]) {
+        for &at in streets {
             if self.junctions.iter().all(|j| j.distance(at) >= APART) {
                 self.junctions.push(at);
             }
@@ -259,12 +260,13 @@ impl<'a> Clearance<'a> {
     }
 
     /// The lamps at the corners of each deck or flight whose kit has them.
-    pub(crate) fn decks(&mut self, decks: &[crate::terrain::Deck]) {
-        for deck in decks {
+    /// `legs` are the ways walked over the land, with their widest bodies.
+    pub(crate) fn decks(&mut self, field: &crate::terrain::Field, legs: &[([DVec2; 2], f64)]) {
+        for deck in field.decks.iter() {
             if let Some(name) = &deck.kit().lamp {
                 let inset = f64::from(DRESSING.props[name].size[0]);
                 self.lamps
-                    .extend(deck.corners(inset).map(|foot| (foot, &**name)));
+                    .extend(deck.corners(inset, field, legs).map(|foot| (foot, &**name)));
             }
         }
     }
@@ -664,15 +666,17 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
     if let Some(terrace) = world.terrace {
         clear.flight(terrace.flight());
     }
-    if let Some(field) = &world.relief {
-        clear.decks(&field.decks);
+    if let Some(field) = &world.relief
+        && !field.decks.is_empty()
+    {
+        clear.decks(field, &scene.walked_bodies());
     }
     for (id, site) in &world.sites {
         clear.site(id, site);
     }
-    let inputs = crate::network::Inputs::from(scene);
+    let inputs = crate::network::Inputs::laid(scene);
     if let Ok(network) = crate::network::Network::build(&inputs, |id| id) {
-        clear.junctions(&network);
+        clear.junctions(&network.junctions());
     }
     let damage = &world.props;
     let mut out = Vec::new();

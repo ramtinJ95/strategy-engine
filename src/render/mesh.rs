@@ -724,14 +724,7 @@ impl<'a> Mesh<'a> {
         {
             // A deck's sides stay open wherever an admitted leg meets them.
             // Only a decked world is admitted with its graph.
-            let legs: Vec<_> = (scene.walked_legs())
-                .expect("a decked world was admitted with its graph")
-                .into_iter()
-                .map(|(leg, ribbon)| {
-                    let widest = crate::traffic::bodies(ribbon).fold(0., f64::max);
-                    (leg, widest)
-                })
-                .collect();
+            let legs = scene.walked_bodies();
             for deck in field.decks.iter() {
                 self.deck(deck, field, &legs, |_| true);
             }
@@ -1653,7 +1646,7 @@ impl<'a> Mesh<'a> {
             Vec3::new(p.x as f32, y as f32, p.y as f32)
         };
         let half = deck.half as f32;
-        let wall = (deck.kerb() * 0.75) as f32;
+        let wall = deck.cheek() as f32;
         let low = deck.top(0.).min(deck.top(deck.len()));
         let foot = low - 0.35;
         let mut solid =
@@ -1676,8 +1669,7 @@ impl<'a> Mesh<'a> {
         let inner = half - wall;
         for (k, (_, level)) in deck.treads().enumerate() {
             let from = k as f64 * tread;
-            // The top tread is the last course of the landing above it.
-            let level = if k == 0 { level + 0.04 } else { level };
+            let level = level + crate::terrain::lip(k);
             let [r, g, b, finish] = kit.tread_paint();
             let shade = |c: u8| c.saturating_add_signed(((k * 7) % 3) as i8 * 4 - 4);
             let slab = 0.05;
@@ -2099,7 +2091,7 @@ impl<'a> Mesh<'a> {
                     let cap = strip(inner, inner + size + proud);
                     let top = kit.parapet + tall;
                     stone(self, [s, s + size], post, [-0.6, top], wall.pier_paint());
-                    let slab = [top, top + 0.1];
+                    let slab = [top, top + crate::terrain::PIER_LID];
                     let lid = [s - proud, s + size + proud];
                     stone(self, lid, cap, slab, wall.cope_paint());
                 }

@@ -302,9 +302,10 @@ pub(crate) struct Inputs {
     pub spans: Vec<(String, Crossing)>,
 }
 
-impl From<&Snapshot<'_>> for Inputs {
-    fn from(map: &Snapshot<'_>) -> Self {
-        let mut inputs = Self {
+impl Inputs {
+    /// The streets as they are laid, whatever bars them for now.
+    pub(crate) fn laid(map: &Snapshot<'_>) -> Self {
+        Self {
             roads: map.roads().cloned().collect(),
             terrace: map.stair_link,
             spans: map
@@ -312,7 +313,13 @@ impl From<&Snapshot<'_>> for Inputs {
                 .iter()
                 .map(|(&id, &c)| (id.into(), c))
                 .collect(),
-        };
+        }
+    }
+}
+
+impl From<&Snapshot<'_>> for Inputs {
+    fn from(map: &Snapshot<'_>) -> Self {
+        let mut inputs = Self::laid(map);
         inputs.cut_barred(map.world.sites.values().map(|s| &s.plan));
         inputs
     }

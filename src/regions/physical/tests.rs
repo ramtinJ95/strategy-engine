@@ -1978,16 +1978,32 @@ fn a_sign_falls_with_the_wall_it_hangs_on_and_a_stall_loses_what_a_post_held() {
     assert_eq!(hung.iter().filter(|gone| **gone).count(), 1);
     // The stall is still as it was broken, until that is undone too.
     run(&mut s, wreck("plot1/stall", "canopy")).unwrap_err();
-    run(&mut s, undo).unwrap();
+    run(&mut s, undo.clone()).unwrap();
     run(&mut s, wreck("plot1/stall", "canopy")).unwrap();
     // A well at a junction and a lamp on a crossing are no building's.
     let world = pkg.resident().world;
     let props = crate::dressing::resident(&world.snapshot());
-    for (kind, part, falls) in [("well", "beam", "bucket"), ("lamp_post", "post", "lantern")] {
+    for (kind, part, falls) in [
+        ("well", "beam", "bucket"),
+        ("lamp_post", "post", "lantern"),
+        ("pier_lamp", "post", "lantern"),
+    ] {
         let of = format!("commons/{kind}_");
         let (id, _) = props.iter().find(|p| p.0.starts_with(&of)).unwrap();
         let fell = run(&mut s, wreck(id, part)).unwrap();
         assert_eq!(fell["dropped"], json!([falls]), "{id}");
+        run(&mut s, undo.clone()).unwrap();
+    }
+    // Closing a road at the well's junction leaves the well where it is.
+    let (well, _) = props.iter().find(|p| p.0.starts_with("commons/")).unwrap();
+    for id in ["ramp", "stairs", "bridge"] {
+        for action in ["close", "open"] {
+            run(&mut s, json!({"op":"road_closure","id":id,"action":action})).unwrap();
+            let nav = s.navigation().unwrap();
+            assert_eq!(nav.closed.is_some(), action == "close");
+            run(&mut s, wreck(well, "beam")).unwrap();
+            run(&mut s, undo.clone()).unwrap();
+        }
     }
 }
 

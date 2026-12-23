@@ -4,7 +4,7 @@
     "max_span": 32,
     "kerb": 0.36,
     "landing_step": 0.1,
-    "lamp": "lamp_post",
+    "lamp": "pier_lamp",
     "loads": ["foot", "cart"],
     "rank": 2,
     "form": {
