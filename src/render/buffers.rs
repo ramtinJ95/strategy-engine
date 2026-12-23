@@ -37,6 +37,7 @@ pub(crate) struct Page {
     /// pass after every solid surface. Empty without water.
     pub(super) water_run: Range<u32>,
     pub(super) kind: Kind,
+    pub(super) lights: Box<[super::mesh::Lit]>,
     /// Unique in this process. A page never changes after upload, so a
     /// different list of serials is a different resident scene.
     pub(super) serial: u64,
@@ -593,7 +594,7 @@ impl RegionMeshes {
             flow: Some(&water),
             ..Mesh::default()
         };
-        let mesh = flowing.with_sites::<REFERENCE>(&mut members, None);
+        let mesh = flowing.with_sites::<REFERENCE>(&mut members);
         let roofs = roof_ranges(&mesh);
         let Mesh {
             blocks,
@@ -625,126 +626,6 @@ impl RegionMeshes {
     }
 }
 
-#[test]
-fn emission_cache_survives_refusal_but_not_new_lamps_or_a_renderer_reset() {
-    // A packed prefix with no site pages makes the cache observable
-    // without creating a device. Nothing in this test renders the marker.
-    let cached = || Geometry {
-        heights: [0.; 2],
-        terrain: Default::default(),
-        ribbons: Arc::new(Ribbons {
-            auto: false,
-            roads: BTreeMap::new(),
-            plots: Vec::new(),
-            can_pack: true,
-            surface: Surface::Packed {
-                base: Mesh::default(),
-                terrain_bytes: 0,
-            },
-        }),
-        sites: BTreeMap::new(),
-        upload: StaticUpload::default(),
-        disable_culling: false,
-    };
-    let mut s = crate::Session {
-        world: super::tests::load("grade"),
-        ..Default::default()
-    };
-    let both = include_str!("../../scenes/emission.json");
-    s.load_emission_fixture(both).unwrap();
-    s.emission.as_mut().unwrap().geometry = Some(cached());
-    assert_eq!(
-        s.load_wear_fixture_file("scenes/wear.json".as_ref())
-            .unwrap_err(),
-        super::MIXED_FIXTURES
-    );
-    assert!(
-        s.emission.as_ref().unwrap().geometry.is_some(),
-        "refused wear"
-    );
-    s.load_emission_fixture(both).unwrap();
-    assert!(
-        s.emission.as_ref().unwrap().geometry.is_some(),
-        "same lamps"
-    );
-    // Change one selection bit at a time, keeping the very same sites.
-    for next in [
-        r#"{"lantern_caps":true,"door_glass":false}"#,
-        both,
-        r#"{"lantern_caps":false,"door_glass":true}"#,
-    ] {
-        s.load_emission_fixture(next).unwrap();
-        let fixture = s.emission.as_mut().unwrap();
-        assert!(fixture.geometry.is_none(), "new lamps: {next}");
-        fixture.geometry = Some(cached());
-    }
-    s.reset_renderer();
-    assert!(
-        s.emission.as_ref().unwrap().geometry.is_none(),
-        "renderer reset"
-    );
-}
-
-#[test]
-#[ignore = "exercise the moving bit in the real vertex shader; requires a wgpu adapter"]
-fn daylight_emission_uses_the_low_byte_on_a_moving_quad() {
-    let mut r = Renderer::new().unwrap();
-    let mut g = r.upload(&World::default(), None).unwrap();
-    let c = crate::Camera {
-        size: [64; 2],
-        ..Default::default()
-    }
-    .resolve()
-    .unwrap();
-    let target = r.target(c.size);
-    let mut frame = super::Frame::default();
-    frame.prepare(crate::Environment::new(1320).unwrap().sample());
-    // One black quad. Moving all four vertices sets first_moving to zero
-    // so project() adds bit 8 to the finish, without changing its pigment.
-    let mut draw = |finish, moving| {
-        let mut mesh = Mesh::datum(None);
-        for v in &mut mesh.vertices {
-            v.paint = [0, 0, 0, finish];
-        }
-        mesh.moving_vertices = moving;
-        Arc::get_mut(&mut g.ribbons).unwrap().surface = Surface::Separate {
-            ground: Arc::new(r.page(mesh).unwrap()),
-            roads: None,
-        };
-        r.draw(&g, c, &target, None, &frame);
-        r.readback(&target.output).unwrap()
-    };
-    let red = (32 * 64 + 32) * 4;
-    let lit = draw(131, 0);
-    assert!(lit[red] > 180);
-    assert!(lit == draw(131, 4), "moving bit suppressed emission");
-    // Night mist lifts even a black quad, so compare with the still one,
-    // and keep a quad that never emits well below the lit one.
-    let dark = draw(0, 0);
-    assert!(dark[red] < lit[red] / 2, "{} vs {}", dark[red], lit[red]);
-    assert!(draw(0, 4) == dark, "moving bit alone emitted");
-}
-
-impl super::Emission {
-    // The tags occupy existing site vertices. Keep one set of pages for this
-    // fixture only, reusing exactly the viewer's edit and upload accounting.
-    pub(crate) fn upload(
-        &mut self,
-        renderer: &Renderer,
-        world: &World,
-    ) -> Result<&Geometry, String> {
-        let previous = self.geometry.as_ref();
-        let next = renderer.upload_sites::<false>(
-            world,
-            previous,
-            site_groups(world, previous),
-            Some(self.lamps),
-            0.,
-        )?;
-        Ok(self.geometry.insert(next))
-    }
-}
-
 impl Renderer {
     pub(crate) fn upload(
         &self,
@@ -762,12 +643,12 @@ impl Renderer {
         previous: Option<&Geometry>,
         clock: f32,
     ) -> Result<Geometry, String> {
-        self.upload_sites::<false>(world, previous, site_groups(world, previous), None, clock)
+        self.upload_sites::<false>(world, previous, site_groups(world, previous), clock)
     }
 
     #[cfg(test)]
     pub(super) fn upload_reference(&self, world: &World) -> Result<Geometry, String> {
-        self.upload_sites::<true>(world, None, site_groups(world, None), None, 0.)
+        self.upload_sites::<true>(world, None, site_groups(world, None), 0.)
     }
 
     // The pre-instancing layout, for paired draws on
@@ -798,7 +679,7 @@ impl Renderer {
                 groups.insert((cell, i + 1), group);
             }
         }
-        self.upload_sites::<false>(world, None, groups, None, 0.)
+        self.upload_sites::<false>(world, None, groups, 0.)
     }
 
     fn surface(
@@ -823,6 +704,7 @@ impl Renderer {
                 let mut blocks = super::mesh::Blocks::default();
                 blocks.placed = base.blocks.placed;
                 blocks.placed_bounds = base.blocks.placed_bounds;
+                blocks.lights = base.blocks.lights;
                 return Ok(Surface::Packed {
                     base: Mesh {
                         vertices: base.vertices,
@@ -860,7 +742,6 @@ impl Renderer {
         world: &World,
         previous: Option<&Geometry>,
         groups: Groups<'_>,
-        lamps: Option<super::emission::Lamps>,
         clock: f32,
     ) -> Result<Geometry, String> {
         let mut upload = StaticUpload::default();
@@ -947,7 +828,7 @@ impl Renderer {
                 let page = match kind {
                     Batch::Solid => match &ribbons.surface {
                         Surface::Separate { .. } => self.page(carry(
-                            flowing.with_sites::<REFERENCE>(&mut group, lamps),
+                            flowing.with_sites::<REFERENCE>(&mut group),
                             before,
                             clock,
                         ))?,
@@ -966,8 +847,9 @@ impl Renderer {
                             // The yard props are the background's instances.
                             mesh.blocks.placed = base.blocks.placed.clone();
                             mesh.blocks.placed_bounds = base.blocks.placed_bounds.clone();
+                            mesh.blocks.lights = base.blocks.lights.clone();
                             self.page(carry(
-                                mesh.with_sites::<REFERENCE>(&mut group, lamps),
+                                mesh.with_sites::<REFERENCE>(&mut group),
                                 before,
                                 clock,
                             ))?
@@ -977,11 +859,8 @@ impl Renderer {
                         // One contiguous eye-only cut per cap, however many
                         // props it carries. The sun pass keeps the whole page.
                         let id = group[0].1.owner();
-                        let mut mesh = carry(
-                            flowing.with_sites::<REFERENCE>(&mut group, lamps),
-                            before,
-                            clock,
-                        );
+                        let mut mesh =
+                            carry(flowing.with_sites::<REFERENCE>(&mut group), before, clock);
                         mesh.sections.push(super::mesh::Section {
                             id,
                             part: Part::Roof,
@@ -1094,6 +973,7 @@ impl Renderer {
         Ok(Page {
             blocks: None,
             serial: next_serial(),
+            lights: Box::default(),
             vertices: self
                 .device
                 .create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -1206,6 +1086,7 @@ impl Renderer {
             blocks,
             vertices,
             serial: next_serial(),
+            lights: mesh.blocks.lights.into(),
             #[cfg(any(test, feature = "viewer"))]
             water,
             count: mesh.indices.len() as u32,

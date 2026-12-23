@@ -1,6 +1,5 @@
 mod buildings;
 mod daylight;
-mod emission;
 mod native;
 mod night;
 mod vegetation;
@@ -110,6 +109,12 @@ fn stacked_prop_culling_cutaway_and_level_edit() {
     assert_eq!(closed.shadow, open.shadow);
     assert_eq!(open.camera, draw(&lower, Some("pass")).0.camera);
     assert!(draw(&edited, None).1 == draw(&fresh, None).1);
+}
+
+/// The most a count may come to that was `measured` once: a seventh more,
+/// so the kits can grow by a part without every scene being counted again.
+fn budget(measured: u32) -> u32 {
+    measured + measured / 7
 }
 
 // Exercise the real material lookup, filtering, relief and lighting. Only the

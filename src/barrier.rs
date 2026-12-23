@@ -373,6 +373,11 @@ pub(crate) struct Opening {
     pub rise: f32,
     pub form: OpeningForm,
     pub parts: Parts,
+    /// Lamps hung on both faces of either post, as the parts `lamp_a` and
+    /// `lamp_b`. `at` is along the line from the middle of the road, up from
+    /// the ground, and out along the road to the face it hangs on.
+    #[serde(default)]
+    pub lamps: Vec<crate::kit::parts::Fitting>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -595,6 +600,9 @@ impl Kit {
                 return Err("a frame tower needs posts narrower than half its plot".into());
             }
             _ => {}
+        }
+        for lamp in &self.opening.lamps {
+            lamp.check().map_err(|e| format!("an opening {e}"))?;
         }
         match &self.opening.form {
             OpeningForm::Arch if (self.opening.width, self.opening.depth) != (4., 3.) => {

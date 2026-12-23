@@ -28,14 +28,18 @@
       ]
     } } },
     "seating": { "follows": { "slope": 0.5, "bow": 0.4, "fall": 1.2 } },
-    "opening": { "width": 3.5, "depth": 3, "rise": 0.4, "parts": {
+    "opening": { "width": 3.5, "depth": 3, "rise": 0.4,
+      "lamps": [{ "part": "bracket lantern", "size": [0.3, 0.6, 0.5], "at": [1.575, 2.75, 0.175] }],
+      "parts": {
       "post_a": { "name": "post", "end": "first", "falls": "logs" },
       "post_b": { "name": "post", "end": "last", "falls": "logs" },
       "walk": { "name": "wall walk", "on": ["post_a", "post_b"], "needs": 2, "falls": "logs" },
       "hinge_a": { "name": "hinge", "end": "first", "on": ["post_a"], "falls": "sticks" },
       "hinge_b": { "name": "hinge", "end": "last", "on": ["post_b"], "falls": "sticks" },
       "leaf_a": { "name": "leaf", "end": "first", "on": ["hinge_a"], "falls": "boards" },
-      "leaf_b": { "name": "leaf", "end": "last", "on": ["hinge_b"], "falls": "boards" }
+      "leaf_b": { "name": "leaf", "end": "last", "on": ["hinge_b"], "falls": "boards" },
+      "lamp_a": { "name": "lantern", "end": "first", "on": ["post_a"], "falls": "sticks" },
+      "lamp_b": { "name": "lantern", "end": "last", "on": ["post_b"], "falls": "sticks" }
     }, "form": { "frame": {
       "post": 0.35, "height": 5.0, "walk": 3.7,
       "top": [
@@ -86,7 +90,9 @@
       "roof": { "name": "roof", "on": ["posts"], "falls": "tiles" }
     } },
     "seating": { "steps": { "fall": 1.2 } },
-    "opening": { "width": 4, "depth": 3, "rise": 0.4, "form": "arch", "parts": {
+    "opening": { "width": 4, "depth": 3, "rise": 0.4, "form": "arch",
+      "lamps": [{ "part": "bracket lantern", "size": [0.3, 0.6, 0.5], "at": [1.66, 2.55, 1.38] }],
+      "parts": {
       "jamb_a": { "name": "post", "end": "first", "falls": "masonry" },
       "jamb_b": { "name": "post", "end": "last", "falls": "masonry" },
       "vault": { "name": "arch", "on": ["jamb_a", "jamb_b"], "needs": 2, "falls": "masonry" },
@@ -94,7 +100,9 @@
       "hinge_a": { "name": "hinge", "end": "first", "on": ["jamb_a"], "falls": "boards" },
       "hinge_b": { "name": "hinge", "end": "last", "on": ["jamb_b"], "falls": "boards" },
       "leaf_a": { "name": "leaf", "end": "first", "on": ["hinge_a"], "falls": "boards" },
-      "leaf_b": { "name": "leaf", "end": "last", "on": ["hinge_b"], "falls": "boards" }
+      "leaf_b": { "name": "leaf", "end": "last", "on": ["hinge_b"], "falls": "boards" },
+      "lamp_a": { "name": "lantern", "end": "first", "on": ["jamb_a"], "falls": "boards" },
+      "lamp_b": { "name": "lantern", "end": "last", "on": ["jamb_b"], "falls": "boards" }
     } },
     "rubble": {
       "masonry": { "chunk": [0.58, 0.34, 0.44], "bulk": 0.5, "most": 110, "height": 1.6, "way": 2.1, "spread": 1.2, "ragged": 0.4 },

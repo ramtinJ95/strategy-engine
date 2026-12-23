@@ -10,14 +10,15 @@
     "store sign": {"part": "sign", "size": [0.9, 2.3, 0.3], "placed": [96, 110, 104]},
     "bakery sign": {"part": "sign", "size": [0.9, 2.3, 0.3], "placed": [180, 152, 108]},
     "mill sign": {"part": "sign", "size": [0.9, 2.3, 0.3], "placed": [196, 186, 164]},
-    "well": {"part": "well", "size": [1.2, 1.9, 1.2], "placed": [118, 100, 84]}
+    "well": {"part": "well", "size": [1.2, 1.9, 1.2], "placed": [118, 100, 84]},
+    "lamp post": {"part": "lamp post", "size": [0.3, 2.7, 0.3], "placed": [150, 143, 128]}
   },
   "commons": ["well"],
   "yards": {
     "house": [["flowers"], ["woodpile", "barrel"], ["barrel"]],
-    "store": [["stall", "store sign"], ["apples", "cabbages", "barrel"], ["turnips", "barrel"]],
-    "bakery": [["bakery sign", "flowers"], ["woodpile", "woodpile"], ["barrel"]],
-    "mill": [["mill sign"], ["barrel", "turnips"]],
-    "watermill": [["barrel", "apples"], ["flowers"]]
+    "store": [["stall", "store sign", "lamp post"], ["apples", "cabbages", "barrel"], ["turnips", "barrel"]],
+    "bakery": [["bakery sign", "lamp post"], ["woodpile", "woodpile"], ["barrel"]],
+    "mill": [["mill sign", "lamp post"], ["barrel", "turnips"]],
+    "watermill": [["barrel", "lamp post"], ["flowers"]]
   }
 }

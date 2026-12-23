@@ -99,6 +99,10 @@ impl Profiler {
             "Sky map {} draws · {} tri",
             d.sky.draw_calls, d.sky.triangles
         ));
+        header.push(format!(
+            "Lamps {} of {} burning · limit {}",
+            d.lamps.drawn, d.lamps.burning, d.lamps.budget
+        ));
         // GPU and sky lines sit under the title. The panel grows upward to
         // fit them, so everything below keeps its place.
         let extra = 17. * header.len() as f32;
@@ -182,7 +186,7 @@ impl Profiler {
             150. + extra,
             format!(
                 "Dynamic {} B  ·  mesh {:.2} MiB",
-                d.dynamic_upload_bytes,
+                d.dynamic_upload_bytes + d.lamp_upload_bytes,
                 mib(d.scene_vertex_bytes + d.scene_index_bytes)
             ),
             Color32::WHITE,
@@ -267,6 +271,7 @@ mod tests {
                 shadow: 184,
             },
             dynamic_upload_bytes: 144,
+            lamp_upload_bytes: 72,
             scene_vertex_bytes: 12000,
             scene_index_bytes: 3000,
             atlas: crate::AtlasStats {
@@ -275,6 +280,7 @@ mod tests {
             },
             estimated_renderer_bytes: 26000000,
             sky: Default::default(),
+            lamps: Default::default(),
         }
         .cached();
         assert_eq!(cached.last_static.shadow, 184);

@@ -34,7 +34,7 @@ pub(super) struct WingFrame {
     along: Vec3,
     width: f32,
     depth: f32,
-    wall: f32,
+    pub(super) wall: f32,
     rise: f32,
     /// The body's side bays, which the wing repeats.
     bay: Bay,
@@ -93,6 +93,25 @@ impl WingFrame {
             min: center - half,
             max: center + half,
         }
+    }
+
+    /// The outside of its walls in plan, in the body's frame.
+    pub(super) fn outline(&self) -> Vec<[Vec3; 2]> {
+        let side = self.along * (self.width * 0.5);
+        let [mut a, end] = [self.root() - side, self.root() + side];
+        let turns: Vec<Vec3> = match self.plan {
+            Plan::Round => {
+                let (radius, _, center) = self.round();
+                let corner = |k| center + self.toward(Self::corner(k)) * radius;
+                (0..=FACES).map(corner).chain([end]).collect()
+            }
+            _ => {
+                let out = self.out * self.depth;
+                vec![a + out, end + out, end]
+            }
+        };
+        let step = |b| [std::mem::replace(&mut a, b), b];
+        turns.into_iter().map(step).collect()
     }
 
     /// Where the wing meets the body's wall, on the floor.

@@ -152,7 +152,7 @@ impl Recorder {
         self.lap(|p| &mut p.scene_ns);
         // Only a fresh draw reaches here; sum its writes across layout reruns.
         if let Some(bytes) = self.uploads() {
-            bytes.dynamic += result.dynamic_upload_bytes;
+            bytes.dynamic += result.dynamic_upload_bytes + result.lamp_upload_bytes;
         }
         result
     }

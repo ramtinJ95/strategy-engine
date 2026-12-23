@@ -1203,7 +1203,8 @@ authored haze and mist:
 {"op":"hold","quantity":"mist","value":null}
 ```
 
-The quantities are `sun` (and moon), `sky`, `exposure`, `mist` and `haze`. In
+The quantities are `sun` (and moon), `sky`, `lamps`, `exposure`, `mist` and
+`haze`. Lamps burn through their own hours, or all at the held level. In
 the viewer the same names work as `control`, F6 has a row for each, and every
 frame reply carries them in `environment`. All of it is in the plan's
 `environment`. None of it moves a tick, a carrier or any stock.
