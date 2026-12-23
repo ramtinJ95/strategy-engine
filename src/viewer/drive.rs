@@ -168,6 +168,15 @@ pub enum Action {
     Observe {},
     /// Full inspection, even under --compact. Never repaints or advances.
     Inspect {},
+    /// Ask what a person or a tower's lookout sees now: one point, for
+    /// someone standing there or at a height above sea level in metres, or
+    /// without `at` all the ground and everyone in reach. Never repaints or
+    /// advances. The overlay and this get the same answer.
+    Sight {
+        viewer: crate::regions::Viewer,
+        at: Option<[f64; 2]>,
+        height: Option<f64>,
+    },
     /// Read GPU probe support, pressure and errors, and the GPU time of each
     /// scene pass, without painting or waiting.
     GpuStatus {},
@@ -342,6 +351,12 @@ struct View<'a> {
     effects_off: Vec<crate::render::Effect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     heatmap: Option<super::heatmap::Summary>,
+    /// What the shown person or tower sees, while the overlay is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sight: Option<super::survey::Shown<'a>>,
+    /// The answer to a `sight` question.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sees: Option<serde_json::Value>,
     /// The valley brush while its Paint section is open: where a stroke
     /// would land, drawn on the ground as its footprint.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -675,6 +690,7 @@ impl Driver {
         let point = |p| pixel(p, size).map(|pos| pos / scale);
         let mut png_base64 = None;
         let mut wav_base64 = None;
+        let mut sees = None;
         let mut gpu = None;
         let mut replay_state = None;
         let serial = self.viewer.recording.serial;
@@ -713,6 +729,12 @@ impl Driver {
                 self.input(vec![])?;
             }
             Action::Observe {} | Action::Inspect {} => {}
+            Action::Sight { viewer, at, height } => {
+                let Mode::Survey(s) = &mut self.viewer.mode else {
+                    return Err("sight requires the live valley".into());
+                };
+                sees = Some(s.ask_sight(&viewer, at, height)?);
+            }
             Action::GpuStatus {} => gpu = Some(&self.probes),
             Action::ReplayState {} => {
                 let Mode::Edit(w) = &self.viewer.mode else {
@@ -1038,6 +1060,11 @@ impl Driver {
                     .shown()
                     .heatmap()
                     .and_then(|id| v.mode.shown().land().summary(id, camera?.target)),
+                sight: match &v.mode {
+                    Mode::Survey(s) => s.sight_state(),
+                    Mode::Edit(_) => None,
+                },
+                sees,
                 brush: match &v.mode {
                     Mode::Edit(w) => w.brush.as_ref(),
                     Mode::Survey(s) => s.brush.as_ref(),
@@ -1527,6 +1554,8 @@ fn view_without_a_slot_omits_saved() {
         cutaway: None,
         effects_off: Vec::new(),
         heatmap: None,
+        sight: None,
+        sees: None,
         brush: None,
         minute: crate::Environment::NOON,
         environment: crate::Environment::default().report(),

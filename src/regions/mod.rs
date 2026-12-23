@@ -6,6 +6,8 @@ mod navigation;
 mod physical;
 mod rules;
 mod saves;
+pub(crate) mod sight;
+pub use sight::Viewer;
 mod storage;
 #[cfg(feature = "viewer")]
 pub(crate) use storage::Overview;

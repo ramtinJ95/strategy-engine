@@ -14,9 +14,11 @@ mod preview;
 mod roads;
 mod saves;
 mod script;
+mod sight;
 pub(super) use carriers::{Household, Picked};
 pub(super) use saves::Outcome as SlotOutcome;
 pub(super) use script::State as ScriptState;
+pub(super) use sight::Shown;
 
 use super::{
     Camera, Frame, GOLD, INK, MUTED, Navigation, Playback, Rect, Renderer, Target, Ui,
@@ -343,6 +345,9 @@ impl Stage for Survey {
     fn set_heatmap(&mut self, field: Option<String>) {
         self.heatmap = field;
     }
+    fn set_sight(&mut self, viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
+        self.watch(viewer)
+    }
 }
 
 impl PlaybackTarget for Live {
@@ -404,6 +409,7 @@ pub(super) struct Survey {
     cutaway: Option<String>,
     pub(super) effects: crate::render::Effects,
     heatmap: Option<String>,
+    sight: sight::Sight,
     scene_dirty: bool,
     pub navigation: Navigation,
     pub status: Option<Status>,
@@ -521,6 +527,7 @@ impl Survey {
             cutaway: None,
             effects: Default::default(),
             heatmap: None,
+            sight: Default::default(),
             scene_dirty: false,
             navigation,
             status: None,
@@ -594,6 +601,7 @@ impl Survey {
         !self.moving
             && self.status.as_ref().is_some_and(|s| s.ready)
             && self.loading().is_none()
+            && self.sight_settled()
             && !self.valley.as_ref().is_some_and(land::Valley::solving)
     }
 
@@ -615,6 +623,10 @@ impl Survey {
             self.playback.begin_frame(ui, &mut self.live, recording);
         }
         self.live.poll();
+        if self.poll_sight(None) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(8));
+        }
         self.check_carrier();
         self.poll_script(std::time::Duration::ZERO);
         self.tell_trouble();
@@ -660,7 +672,9 @@ impl Survey {
     }
 
     pub fn stage(&mut self, deadline: std::time::Instant) -> Result<(), String> {
-        self.live.stage(deadline)
+        self.live.stage(deadline)?;
+        self.poll_sight(Some(deadline));
+        Ok(())
     }
 
     pub fn prepare(
@@ -1079,6 +1093,9 @@ impl Survey {
         }
         if let (Some(brush), Some(camera)) = (&self.brush, self.displayed) {
             self.land().footprint(&p, rect, camera, brush);
+        }
+        if let Some(camera) = self.displayed {
+            self.paint_sight(&p, rect, camera);
         }
         let card = self.selection(ui, rect);
         if self.hud.selection.replace(card) != Some(card) && self.hud.drawer.is_some() {
