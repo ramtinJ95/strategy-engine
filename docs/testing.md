@@ -865,6 +865,23 @@ jq -se 'all(.[]; .error == null and .editor_error == null) and
    any(.[-1].traffic.supply.stock[]; .site == "plot2" and .good == "grain" and .units == 2))' target/bridge.jsonl
 ```
 
+### Follow a carrier during a streamed delivery
+
+Click a carrier or the cart they pull. The card says what they do and carry,
+between which buildings and for which order. **Follow** keeps the view on them
+until you move it; zooming keeps following. The button beside **Step** plays
+at 1, 2 or 4 times the pace. The tick stays the same, so every speed ends at
+the same tick with the same stock.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-carrier.jsonl > target/live-carrier.jsonl
+jq -c '[.traffic.tick, .speed, .carrier.name, .carrier.following, .carrier.resident.carrying]' target/live-carrier.jsonl | uniq
+```
+
+As controls: `{"op":"control","control":"speed","rate":4}`, with 0 to pause,
+`select_carrier` with the agent's `id`, and `follow` with `carrier`, or null to
+let go. The reply's `carrier` holds the picked carrier's own state.
+
 ### Draw a wall and fit a gate in the streamed valley
 
 Open **Live valley** without a file. The street's houses leave no room for a

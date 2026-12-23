@@ -1370,6 +1370,17 @@ impl Traffic {
         })
     }
 
+    /// Everyone out on the land as they are drawn: who, the middle of their
+    /// body, and the far end of a vehicle they pull. Nobody behind a door.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn figures(&self) -> impl Iterator<Item = (usize, DVec3, Option<DVec3>)> {
+        self.members().filter_map(|(id, i, a)| {
+            let lane = &self.lanes[a.lane];
+            let (at, p, trail) = lane.stands(a, i, a.position?)?;
+            Some((id, p, trail.and_then(|t| t.rear(i, at, p))))
+        })
+    }
+
     pub(crate) fn poses(
         &self,
         world: &World,

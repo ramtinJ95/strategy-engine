@@ -33,14 +33,23 @@ pub(super) struct Played {
     /// The layout edits in force when it began.
     #[serde(skip)]
     layout: Vec<Action>,
+    /// Which delivery this is of all this program started, in any valley.
+    /// Carriers are numbered within one, so alone their number is nobody.
+    #[cfg(feature = "viewer")]
+    #[serde(skip)]
+    pub run: u64,
     start: Action,
     orders: Vec<(u64, Action)>,
 }
 
 impl Played {
     pub fn new(layout: &[Action], start: Action) -> Self {
+        #[cfg(feature = "viewer")]
+        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             layout: layout.to_vec(),
+            #[cfg(feature = "viewer")]
+            run: RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             start,
             orders: Vec::new(),
         }

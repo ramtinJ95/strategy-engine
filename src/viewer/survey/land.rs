@@ -135,11 +135,13 @@ impl Survey {
         self.show_live(live)
     }
 
-    /// Show another session: its doors, roads and regions replace these.
+    /// Show another session: its doors, roads and regions replace these,
+    /// and nothing picked in the one before stays picked.
     pub(super) fn show_live(&mut self, live: Live) -> Live {
         let previous = std::mem::replace(&mut self.live, live);
         self.live.entrances_changed = true;
         self.scene_dirty = true;
+        super::controls::Stage::set_selected(self, None);
         previous
     }
 

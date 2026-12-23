@@ -355,7 +355,8 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
         let script = crate::dispatch::Draft::shipped("one_carrier");
         s.live.cache.apply_rule(script);
     }
-    assert!(driver.frame(act(save)).is_err());
+    let refused = driver.frame(act(save)).unwrap().view.editor_error;
+    assert!(refused.is_some_and(|why| why.contains("script")));
     driver.frame(act(built_in)).unwrap();
     driver.frame(act(save)).unwrap();
     let clock = |driver: &Driver| driver.viewer.mode.shown().environment();
@@ -1218,6 +1219,57 @@ fn live_breach_opens_a_way_for_a_delivery_and_undo_mends_the_gate() {
         }
     }
     assert_eq!(shot, 7);
+}
+
+#[test]
+#[ignore = "a carrier picked and followed at speed; requires a wgpu adapter"]
+fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-carrier.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let picked = serde_json::to_value(&f.view.carrier).unwrap();
+        // The tower beside a carrier takes its own click, and the carrier of
+        // the same number in a loaded delivery is not the one followed here.
+        if matches!(shot, 2 | 6) {
+            assert!(picked.is_null(), "{picked}");
+            assert_eq!(f.view.selected, (shot == 2).then_some("watch"));
+            continue;
+        }
+        assert_eq!(picked["name"], "Carrier 1");
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0 == text);
+        let t = f.traffic.unwrap();
+        // How far the view's centre is from whom it follows.
+        let off = || {
+            let (at, view) = (t.agents[0].position.unwrap(), f.view.camera.unwrap().target);
+            (at.x as f32 - view[0]).hypot(at.z as f32 - view[1])
+        };
+        match shot {
+            1 => {
+                assert!(says("1 grain") && says("Store to Watermill"));
+                assert_eq!(picked["following"], false);
+            }
+            3 => {
+                assert!(says("Walks home to Store") && says("Nothing"));
+                assert!(picked["following"] == true && off() < 0.5, "{}", off());
+            }
+            4 => assert!(picked["following"] == false && off() > 1., "{}", off()),
+            // The bread is home, as at any other speed.
+            5 => {
+                let supply = t.supply.as_ref().unwrap();
+                let bread = |b: &&crate::traffic::Stock| b.site == "plot1" && b.good == "bread";
+                assert_eq!(supply.stock.iter().find(bread).unwrap().units, 2);
+                assert!(f.view.speed == 4 && says("At home · Nothing left to carry"));
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 6);
 }
 
 #[test]
