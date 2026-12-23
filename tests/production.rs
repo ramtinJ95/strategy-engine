@@ -139,7 +139,6 @@ fn completions_publish_before_ordered_claims_and_cannot_double_spend() {
     assert_eq!(jobs[0].due, Some(5));
     assert_eq!(jobs[2].due, None);
     step(&mut s, 10);
-    assert_eq!(s.traffic().unwrap().tick, 5);
     assert_eq!(stock(&s, "mill", "brick"), 2);
     assert_eq!(stock(&s, "mill", "iron"), 0);
 }

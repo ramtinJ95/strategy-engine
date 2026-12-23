@@ -138,12 +138,7 @@ impl Survey {
                 self.hovered = None;
                 self.cutaway = None;
                 self.hud.asking = None;
-                let paused = if report.tick.is_some() {
-                    " · Paused"
-                } else {
-                    ""
-                };
-                self.note(format!("Loaded {}{paused}{rule}", label(&report.slot)));
+                self.note(format!("Loaded {} · Paused{rule}", label(&report.slot)));
                 self.saves.outcome = Some(Outcome::Loaded(report));
             }
             Err(error) => {

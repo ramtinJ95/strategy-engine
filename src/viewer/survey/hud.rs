@@ -144,9 +144,9 @@ pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui
 }
 
 impl Survey {
-    /// Running deliveries need no extra HUD. A stopped one, or an order
-    /// whose carriers are all off the job, should say why, even when the
-    /// camera is nowhere near.
+    /// Running deliveries need no extra HUD. One that is done, short or
+    /// stuck, or an order whose carriers are all off the job, should say
+    /// why, even when the camera is nowhere near.
     pub(super) fn delivery_notice(&mut self, ui: &Ui, rect: Rect) {
         use crate::traffic::TrafficStatus;
         if self.hud.drawer.is_some() {
@@ -160,7 +160,7 @@ impl Survey {
             format!("{units} {} at {from} waits for a carrier", order.good)
         });
         let text = match t.status {
-            // The clock stopped for this, whatever else waits.
+            // Nothing gets by until the player acts, whatever else waits.
             _ if let Some(id) = t.holds_up() => {
                 format!("{} is held up · Send them elsewhere", self.carrier_name(id))
             }
@@ -185,9 +185,10 @@ impl Survey {
                 })
                 .unwrap_or_else(|| "Delivery short of supplies".into()),
             TrafficStatus::Stalled => "Delivery blocked".into(),
+            // Time runs on after it, so this one goes once the player knows.
+            TrafficStatus::Complete if self.live.result_seen => return,
             TrafficStatus::Complete => "Delivery complete".into(),
         };
-        let runs_on = self.time_runs_on();
         let color = if t.status == TrafficStatus::Complete && self.shortfall().is_none() {
             ACCENT
         } else {
@@ -214,9 +215,6 @@ impl Survey {
                             self.toggle(Drawer::Scenario);
                         }
                     });
-                    if let Some(why) = runs_on {
-                        ui.colored_label(MUTED, why);
-                    }
                 });
         });
         self.hud.panels.push(shown.response.rect);
