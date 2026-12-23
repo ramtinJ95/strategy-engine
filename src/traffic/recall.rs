@@ -5,7 +5,7 @@
 //! a spot with room beside the road and lets them by.
 use super::{
     Agent, HEIGHT, LOADED_WIDTH, LOOK, Lane, Leg, SPEED, State, Traffic, TrafficStatus, custody,
-    gap, priority,
+    gap, priority, walk::Ways,
 };
 use crate::{Motion, MotionStatus, Route, motion::Between};
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -16,7 +16,7 @@ use serde::Serialize;
 const HANDOVER: u16 = 90;
 /// From the middle of the road to where a file and its cart pass, at any
 /// angle of the road: bodies keep apart along the map's axes.
-const SIDESTEP: f64 = 1.25;
+pub(crate) const SIDESTEP: f64 = 1.25;
 const CLEAR: u16 = HANDOVER + (SIDESTEP / SPEED * crate::TICK_HZ as f64) as u16 + 1;
 /// How far apart the spots tried along the road are, in ticks of walking.
 const TRY: usize = 15;
@@ -35,6 +35,9 @@ pub struct Recall {
     /// How far they had come when they left the file.
     #[serde(skip)]
     pub(super) from: u64,
+    /// Whether someone out alone still comes up behind them, by the tick.
+    #[serde(skip)]
+    pub(super) trailed: bool,
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -98,6 +101,7 @@ impl Recall {
             phase,
             order: 0,
             from: 0,
+            trailed: false,
         })
     }
 
@@ -175,8 +179,8 @@ impl Agent {
         last: Option<Option<u64>>,
         occupied: impl Fn(DVec3) -> bool,
     ) -> bool {
-        let behind = last.is_some_and(|at| at < Some(self.elapsed));
         let recall = self.recall.as_deref_mut().expect("withdrawn");
+        let behind = recall.trailed || last.is_some_and(|at| at < Some(self.elapsed));
         let next_to_road =
             matches!(recall.phase, Phase::Aside { stepped, .. } if stepped >= HANDOVER);
         let step = match recall.phase {
@@ -244,7 +248,7 @@ impl Leg {
     /// next one closed up behind, and back in past another closed up on the
     /// way home. On a slanted road or a bend one of the two sides leads
     /// towards them along the map's axes, and both would wait for good.
-    fn lets_out(&self, at: f64, side: DVec2) -> bool {
+    pub(super) fn lets_out(&self, at: f64, side: DVec2) -> bool {
         const STEPS: usize = 10;
         let room = gap(self.forecast.size).x;
         let road = self.point(at).0.xz();
@@ -282,7 +286,7 @@ impl Lane {
     pub(super) fn disband(&mut self, tick: u64) -> bool {
         self.delivery = None;
         self.manifest = None;
-        self.yield_to = None;
+        (self.yield_to, self.yield_walker) = (None, None);
         self.held = false;
         // Sit out the dispatch caused by this release. Other crews
         // can claim the unit before this crew rejoins the pool.
@@ -379,12 +383,14 @@ impl Traffic {
         })
     }
 
-    /// Whether someone of the same crew still comes up behind on the way out.
+    /// Whether someone still comes up behind on the way out, of the same crew
+    /// or alone.
     pub(crate) fn followed(&self, id: usize) -> bool {
         let a = &self.agents[id];
         (self.agents.iter().filter(|b| b.lane == a.lane))
             .filter_map(Agent::coming)
             .any(|at| at < Some(a.elapsed))
+            || self.trailed(id)
     }
 
     /// Take a carrier off the job, wherever they are on a trip, or put them
@@ -393,7 +399,7 @@ impl Traffic {
         &mut self,
         id: usize,
         on: bool,
-        roadside: impl FnMut(DVec3, DVec2) -> Option<DVec3>,
+        ways: &mut impl Ways,
     ) -> Result<Duty, String> {
         let custody = self.custody.as_ref().ok_or("start a supply trial first")?;
         let a = (self.agents.get(id)).ok_or_else(|| format!("unknown resident {id}"))?;
@@ -409,6 +415,18 @@ impl Traffic {
             return Err("a carrier cannot turn back while distance is tracked".into());
         }
         let ticket = custody.tickets(id..id + 1).pop();
+        if on && self.call_home(id, ways)? {
+            // They are out alone: the crew has them once they are home.
+            self.agents[id].off = false;
+            return Ok(Duty {
+                tick: self.tick,
+                resident: id,
+                on,
+                outcome: Outcome::BackToWork,
+                ticket,
+            });
+        }
+        let a = &self.agents[id];
         let (outcome, recall) = if on {
             (Outcome::BackToWork, None)
         } else if ticket.is_none() {
@@ -420,7 +438,13 @@ impl Traffic {
             } else {
                 self.past_the_last(id).and_then(|from| {
                     if behind {
-                        self.spot(id, from, roadside)
+                        let taken: Vec<_> = self.claimed(id).collect();
+                        let free = |side: DVec2| {
+                            (taken.iter()).all(|p| (*p - side).abs().max_element() >= SIDESTEP)
+                        };
+                        self.spot(id, from, |road, side| {
+                            ways.roadside(road, side).filter(|_| free(side))
+                        })
                     } else {
                         Some((from, self.lanes[a.lane].leg_for(a).sample(from).0))
                     }
@@ -460,6 +484,14 @@ impl Traffic {
             outcome,
             ticket,
         })
+    }
+
+    /// Back to work for someone who is with their crew.
+    #[cfg(test)]
+    pub(crate) fn back_to_work(&mut self, id: usize) {
+        assert!(self.agents[id].walk.is_none());
+        self.duty(id, true, &mut crate::traffic::walk::Nowhere)
+            .unwrap();
     }
 
     /// Whoever came home with a load this tick puts it back where it came
@@ -511,7 +543,7 @@ impl Traffic {
             self.districts.partition(&self.lanes);
         }
         if self.supply.as_ref().is_some_and(|b| b.right_of_way) {
-            priority::admit(&mut self.lanes, None);
+            priority::admit(&mut self.lanes, &self.agents, None);
         }
     }
 }

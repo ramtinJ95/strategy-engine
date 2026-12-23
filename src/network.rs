@@ -224,7 +224,7 @@ pub(crate) trait Routing<'a> {
         from: &str,
         to: &str,
         width: f64,
-        mut resolve: impl FnMut(RoutePoint<'a>, Ribbon) -> T,
+        resolve: impl FnMut(RoutePoint<'a>, Ribbon) -> T,
     ) -> Result<Vec<T>, String> {
         if from == to {
             return Err("choose two different buildings".into());
@@ -236,14 +236,26 @@ pub(crate) trait Routing<'a> {
                 return Err(format!("{id} disconnected from roads"));
             }
         }
-        let start = self.path(from)?;
-        let end = self.path(to)?;
+        let [start, end] = [from, to].map(|id| {
+            let path = self.path(id)?;
+            Ok::<Vec<_>, String>(path.on_level(self.level(path)).collect())
+        });
+        self.join(&start?, &end?, [from, to], width, resolve)
+    }
+
+    /// The way along the roads between two points on them, with what leads
+    /// from each to its own end: both come in towards the road, and are at
+    /// least the point on it.
+    fn join<T>(
+        &self,
+        start: &[RoutePoint<'a>],
+        end: &[RoutePoint<'a>],
+        [from, to]: [&str; 2],
+        width: f64,
+        mut resolve: impl FnMut(RoutePoint<'a>, Ribbon) -> T,
+    ) -> Result<Vec<T>, String> {
         let graph = self.graph()?;
-        let endpoint = |path: &Road| RoutePoint {
-            at: *path.last().expect("connected path"),
-            level: self.level(path),
-        };
-        let (a, b) = (endpoint(start), endpoint(end));
+        let [a, b] = [start, end].map(|path| *path.last().expect("connected path"));
         let road = if width > crate::traffic::WIDTH {
             graph.hauled(a, b)
         } else {
@@ -277,11 +289,9 @@ pub(crate) trait Routing<'a> {
         });
         let mut route = Vec::with_capacity(start.len() + road.len() + end.len());
         let mut last: Option<RoutePoint<'a>> = None;
-        for (p, ribbon) in start
-            .on_level(a.level)
-            .map(|p| (p, Ribbon::Graded))
+        for (p, ribbon) in (start.iter().map(|&p| (p, Ribbon::Graded)))
             .chain(legs)
-            .chain(end.on_level(b.level).rev().map(|p| (p, Ribbon::Graded)))
+            .chain(end.iter().rev().map(|&p| (p, Ribbon::Graded)))
         {
             if last.is_some_and(|q| p.level == q.level && p.at.distance(q.at) <= EPS) {
                 continue;

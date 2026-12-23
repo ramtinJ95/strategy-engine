@@ -235,6 +235,9 @@ impl Traffic {
     // takes up its way from where it is seen, and all it tows behind it.
     fn retained_carrier(&self, meets: impl Fn(glam::DVec2, glam::DVec2) -> bool) -> Option<usize> {
         use glam::Vec3Swizzles;
+        if let Some((id, ..)) = self.walkers().find(|(_, _, at)| meets(at.xz(), at.xz())) {
+            return Some(id);
+        }
         for (i, member, a) in self.members() {
             let Some(sim) = a.position else { continue };
             let lane = &self.lanes[a.lane];
@@ -322,6 +325,17 @@ impl Traffic {
             }
         }
         Ok(())
+    }
+
+    /// What an edit reports about someone out alone whom it would strand.
+    pub(crate) fn left_out(&self, id: usize, error: String) -> Stranded {
+        Stranded {
+            lane: Some(self.agents[id].lane),
+            request: None,
+            returning: false,
+            error,
+            tickets: Vec::new(),
+        }
     }
 
     pub(crate) fn check_gate(&self, gate: &crate::Site, reply: &mut RoadClosure) {
@@ -421,11 +435,11 @@ impl Traffic {
                 for (i, lane) in self.lanes.iter().enumerate() {
                     let end = first + usize::from(lane.flow.count);
                     if lane.active > lane.arrived
-                        && lane.yield_to.is_none()
+                        && !lane.waits()
                         && let Some((j, _)) = self.lanes.iter().enumerate().find(|(j, other)| {
                             i != *j
                                 && other.active > other.arrived
-                                && other.yield_to.is_none()
+                                && !other.waits()
                                 && lane.conflicts(other)
                         })
                     {
@@ -439,7 +453,7 @@ impl Traffic {
                     }
                     first = end;
                 }
-                priority::admit(&mut self.lanes, None);
+                priority::admit(&mut self.lanes, &self.agents, None);
             }
         }
         if !reply.stranded.is_empty() {
@@ -484,7 +498,7 @@ impl Traffic {
         if changed {
             self.districts.partition(&self.lanes);
             if self.supply.as_ref().is_some_and(|b| b.right_of_way) {
-                priority::admit(&mut self.lanes, None);
+                priority::admit(&mut self.lanes, &self.agents, None);
             }
         }
     }
