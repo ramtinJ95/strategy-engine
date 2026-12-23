@@ -123,7 +123,7 @@ impl Use {
 
 impl Request {
     /// Units ordered and not yet there.
-    pub(crate) fn coming(&self) -> u32 {
+    fn coming(&self) -> u32 {
         self.demand.units - self.delivered
     }
 }
@@ -304,14 +304,19 @@ impl Supply {
         !self.missed(tick).is_empty()
     }
 
-    fn unmet(&self, tick: u64, bin: usize, units: u32, request: Option<usize>) -> UnmetNeed {
+    /// Units ordered to a bin and not yet there.
+    fn coming_to(&self, bin: usize) -> u32 {
         let to = self.requests.iter().filter(|r| r.target == bin);
+        to.fold(0, |n, r| n.saturating_add(r.coming()))
+    }
+
+    fn unmet(&self, tick: u64, bin: usize, units: u32, request: Option<usize>) -> UnmetNeed {
         UnmetNeed {
             tick,
             site: self.stock[bin].site.clone(),
             good: self.stock[bin].good.clone(),
             units,
-            coming: to.fold(0, |n, r| n.saturating_add(r.coming())),
+            coming: self.coming_to(bin),
             request,
         }
     }
@@ -385,7 +390,12 @@ impl Supply {
     /// The latest misses, oldest first, and how many came before them.
     pub(crate) fn miss_rows(&self, limit: usize) -> (u64, Vec<MissRow<'_>>) {
         let skip = self.misses.len().saturating_sub(limit);
-        let rows = self.misses[skip..].iter().map(|m| MissRow {
+        let rows = self.misses[skip..].iter().map(|m| self.row(m));
+        (self.misses_dropped + skip as u64, rows.collect())
+    }
+
+    fn row(&self, m: &Miss) -> MissRow<'_> {
+        MissRow {
             tick: m.tick,
             site: &self.stock[m.bin].site,
             good: &self.stock[m.bin].good,
@@ -395,8 +405,17 @@ impl Supply {
             cause: m.cause,
             cause_good: &self.stock[m.at].good,
             cause_site: &self.stock[m.at].site,
-        });
-        (self.misses_dropped + skip as u64, rows.collect())
+        }
+    }
+
+    /// What a need waits for at this tick, as if it went short now, and the
+    /// units on order for it.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn lack(&self, tick: u64, need: &Use) -> (MissRow<'_>, u32) {
+        let takes = need.schedule.map_or(0, |s| s.units);
+        let units = takes.saturating_sub(self.stock[need.bin].units);
+        let now = self.trace(tick, need.bin, units);
+        (self.row(&now), self.coming_to(need.bin))
     }
 
     /// What a site uses up, each with the units it has of it and whether it

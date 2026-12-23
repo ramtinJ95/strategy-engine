@@ -5,7 +5,7 @@ use crate::{
     TICK_HZ,
     traffic::{
         Schedule,
-        needs::{Cause, MissRow},
+        needs::{Cause, MissRow, Use},
     },
 };
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
@@ -27,14 +27,23 @@ fn time(ticks: u64) -> String {
     }
 }
 
-/// What a missing good waited for, with each site by its name.
-pub(in crate::viewer) fn cause(miss: &MissRow<'_>, name: impl Fn(&str) -> String) -> String {
+/// What a missing good waits for now, or waited for when it was missed, with
+/// each site by its name.
+pub(in crate::viewer) fn cause(
+    miss: &MissRow<'_>,
+    now: bool,
+    name: impl Fn(&str) -> String,
+) -> String {
     let (good, site) = (miss.cause_good, name(miss.cause_site));
+    let (is, waits) = match now {
+        true => ("is", "waits"),
+        false => ("was", "waited"),
+    };
     match miss.cause {
-        Cause::NothingComing => format!("no {good} is coming to {site}"),
-        Cause::NoCarrier => format!("{good} at {site} waits for a carrier"),
-        Cause::OnTheWay => format!("{good} is on the way to {site}"),
-        Cause::Making => format!("{site} is making {good}"),
+        Cause::NothingComing => format!("no {good} {is} coming to {site}"),
+        Cause::NoCarrier => format!("{good} at {site} {waits} for a carrier"),
+        Cause::OnTheWay => format!("{good} {is} on the way to {site}"),
+        Cause::Making => format!("{site} {is} making {good}"),
     }
 }
 
@@ -111,20 +120,31 @@ impl Survey {
         (!latest.is_empty()).then_some(Unmet { older, latest })
     }
 
-    /// The first site that is short, and why it was the last time.
+    /// What a short need lacks and what that waits for, both as of now, and
+    /// the order that brings it.
+    fn lack(&self, need: &Use) -> Option<(String, Option<usize>)> {
+        let t = self.live.cache.delivery()?;
+        let (row, coming) = t.supply.as_deref()?.lack(t.tick, need);
+        let ordered = match coming {
+            0 => String::new(),
+            n => format!("{n} on order · "),
+        };
+        let why = cause(&row, true, |id| self.site_name(id));
+        Some((
+            format!("short of {} · {ordered}{why}", need.good),
+            row.order,
+        ))
+    }
+
+    /// The first site that is short, and what it waits for.
     pub(super) fn shortfall(&self) -> Option<String> {
         let board = self.board()?;
         let need = board.needs.iter().find(|n| {
             let mut uses = board.uses(&n.site);
             uses.any(|(u, _, _, short)| short && u.good == n.good)
         })?;
-        let rows = board.miss_rows(usize::MAX).1;
-        let miss = (rows.iter().rev()).find(|m| m.site == need.site && m.good == need.good);
-        let why = miss.map_or_else(String::new, |m| {
-            format!(" · {}", cause(m, |id| self.site_name(id)))
-        });
         let site = self.site_name(&need.site);
-        Some(format!("{site} is short of {}{why}", need.good))
+        Some(format!("{site} is {}", self.lack(need)?.0))
     }
 
     /// Why time runs on when the work does not, or would if it were not
@@ -176,28 +196,28 @@ impl Survey {
             );
             let next = time(need.due - t.tick);
             let count = format!("Had it {} times, went without {}", need.met, need.missed);
-            if short {
+            if short && let Some((lack, request)) = self.lack(need) {
+                ui.colored_label(GOLD, format!("Now {lack}"));
+                if let Some(request) = request
+                    && ui
+                        .button(format!("Order +1 {good}"))
+                        .on_hover_text(format!("Add one unit to request {request}"))
+                        .clicked()
+                {
+                    order = Some(Control::Reorder { request, units: 1 });
+                }
                 let rows = board.miss_rows(usize::MAX).1;
                 let last = (rows.iter().rev()).find(|m| m.site == id && m.good == *good);
                 if let Some(miss) = last {
-                    let why = cause(miss, |id| self.site_name(id));
-                    let from = miss.order.map_or("no order brings it".into(), |i| {
-                        let r = &board.requests[i];
-                        let from = self.site_name(&r.demand.from);
-                        format!("request {i} from {from}, {} to come", r.coming())
+                    let why = cause(miss, false, |id| self.site_name(id));
+                    let from = miss.order.map_or("no order brought it".into(), |i| {
+                        let from = &board.requests[i].demand.from;
+                        format!("request {i} from {}", self.site_name(from))
                     });
                     ui.colored_label(
-                        GOLD,
-                        format!("Short of {good} at tick {} · {from} · {why}", miss.tick),
+                        MUTED,
+                        format!("Went short at tick {} · {from} · {why}", miss.tick),
                     );
-                    if let Some(request) = miss.order
-                        && ui
-                            .button(format!("Order +1 {good}"))
-                            .on_hover_text(format!("Add one unit to request {request}"))
-                            .clicked()
-                    {
-                        order = Some(Control::Reorder { request, units: 1 });
-                    }
                 }
             }
             ui.colored_label(MUTED, format!("{count} · next in {next}"));

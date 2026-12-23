@@ -99,7 +99,8 @@ fn unmet(ui: &mut Ui, rows: &[MissRow<'_>], dropped: u64, names: &Names) {
                     }
                     (Some(order), _) => format!("request {order}"),
                 };
-                let why = crate::viewer::survey::needs::cause(m, |id| names.of(id).to_owned());
+                let why =
+                    crate::viewer::survey::needs::cause(m, false, |id| names.of(id).to_owned());
                 line(
                     ui,
                     format!(
