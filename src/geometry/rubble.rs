@@ -836,17 +836,18 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
                 assert!(lights(&hit) < lights(&site), "{name}: {part}");
             }
             // Light inside meets a wall every way out, and gets past only
-            // those that fell.
+            // those that fell: a wing gone leaves the wall behind it.
             let (walls, middle) = (hit.room_walls(), hit.body().center.as_vec2());
             for k in 0..64 {
                 let way = Vec2::from_angle(k as f32 * 0.098 + 0.01) * 20.;
-                let met = walls.iter().filter(|w| {
+                let mut met = walls.iter().filter(|w| {
                     let [a, e] = [w.ends[0] - middle, w.ends[1] - w.ends[0]];
                     let turn = way.perp_dot(e);
                     let [ray, along] = [a.perp_dot(e) / turn, a.perp_dot(way) / turn];
                     ray > 0. && (0. ..=1.).contains(&along)
                 });
-                assert!(met.count() > 0, "{name}: {part}, way {k}");
+                let kept = met.any(|w| w.up || part.starts_with("wall_"));
+                assert!(kept, "{name}: {part}, way {k}");
             }
             let down = walls.iter().any(|w| !w.up);
             let wall =
