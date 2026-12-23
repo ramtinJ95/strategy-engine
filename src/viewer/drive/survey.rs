@@ -374,7 +374,7 @@ fn live_lamps_light_the_town_and_the_bridge_by_night_only() {
 
 #[test]
 #[ignore = "rain in the live valley; requires a wgpu adapter"]
-fn live_rain_wets_the_open_ground_and_a_floor_only_once_its_roof_is_broken() {
+fn live_rain_wets_the_open_ground_and_a_room_only_once_its_roof_is_broken() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let mut act = |line: &str| {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -399,7 +399,7 @@ fn live_rain_wets_the_open_ground_and_a_floor_only_once_its_roof_is_broken() {
     ] {
         act(line);
     }
-    // The shares of the scene and of the floorboards beside the hearth that
+    // The shares of the scene and of the table in the front of the room that
     // are darker for being wet.
     const WIDE: usize = 1160;
     let darkened = |act: &mut dyn FnMut(&str) -> Option<Vec<u8>>| {
@@ -421,7 +421,7 @@ fn live_rain_wets_the_open_ground_and_a_floor_only_once_its_roof_is_broken() {
         };
         (
             share(0..WIDE, 0..dry.len() / 4 / WIDE),
-            share(600..660, 200..240),
+            share(552..628, 260..284),
         )
     };
     let whole = darkened(&mut act);
