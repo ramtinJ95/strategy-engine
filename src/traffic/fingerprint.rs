@@ -49,6 +49,10 @@ impl Canonical for End {
                 2u8.feed(out);
                 at.feed(out);
             }
+            Self::At(at) => {
+                3u8.feed(out);
+                at.feed(out);
+            }
         }
     }
 }
@@ -73,6 +77,7 @@ impl Canonical for &Walk {
             then,
             stuck,
             former,
+            barred: _, // After everyone's walks, once anyone is.
         } = self;
         (*phase as u8).feed(out);
         position.feed(out);
@@ -246,6 +251,14 @@ impl Traffic {
             }
             for lane in lanes {
                 lane.yield_walker.feed(&mut residents);
+            }
+        }
+        // Optional, so a walk from before open ground keeps its bytes.
+        let barred = |a: &super::Agent| a.walk.as_ref().is_some_and(|w| w.barred);
+        if agents.iter().any(barred) {
+            "barred.v1".feed(&mut residents);
+            for agent in agents {
+                barred(agent).feed(&mut residents);
             }
         }
 

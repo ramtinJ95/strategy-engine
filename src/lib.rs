@@ -444,7 +444,7 @@ pub(crate) const MIN_SITE: f64 = 1.0;
 /// half of it more and the view's reach would leave its two prefetch rings.
 pub(crate) const MAX_BAKED_PARCEL: f64 = 7.;
 
-#[derive(Clone, Debug, JsonSchema, Serialize)]
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
     /// Dry span support: ground or a span ID for boulders; ground for a house inside an opening.

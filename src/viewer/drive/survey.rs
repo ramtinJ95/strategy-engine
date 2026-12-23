@@ -1546,6 +1546,69 @@ fn live_clock_runs_until_the_player_pauses() {
 }
 
 #[test]
+#[ignore = "one person over open ground, a breach and shut gates; requires a wgpu adapter"]
+fn live_open_ground_is_crossed_round_walls_and_through_what_opens() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut lengths) = (0, Vec::new());
+    for line in include_str!("../../../tests/traces/live-open-ground.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        let walk = f.traffic.as_ref().unwrap().agents[0].walk.as_ref();
+        let near = |x: f64, z: f64| {
+            let at = walk.unwrap().position.unwrap();
+            (at.x - x).hypot(at.z - z) < 3.
+        };
+        match shot {
+            // Round the palisade, through its breach, round it once mended,
+            // over the bridge, and through a gate drawn since.
+            1 | 4 | 5 | 7 | 8 | 10 | 13 => {
+                let aim = f.view.roads.as_ref().unwrap().send_preview.as_ref();
+                let way = &aim.unwrap().way;
+                assert!(aim.unwrap().found && way.refusal.is_none());
+                let far: f64 = way.points.windows(2).map(|p| p[0].distance(p[1])).sum();
+                assert!((40. ..250.).contains(&far), "{shot}: {far}");
+                lengths.push(far);
+            }
+            // The bank is too steep, and the tool stays in hand after the click.
+            3 => {
+                let aim = f.view.roads.as_ref().unwrap().send_preview.as_ref();
+                assert!(aim.unwrap().way.refusal.is_some() && says("too steep"));
+            }
+            2 => assert!(near(110., 30.)),
+            6 | 11 => assert!(walk.unwrap().phase == crate::traffic::walk::Phase::Walks),
+            // On the deck, above the water.
+            9 => assert!(walk.unwrap().position.unwrap().y > 1.8 && near(127., -56.)),
+            12 => assert!(near(136., 5.)),
+            14 => {
+                assert!(walk.unwrap().barred && !near(98., -68.));
+                assert!(says("Goes on once a way opens"));
+            }
+            15 => assert!(!walk.unwrap().barred && near(98., -68.)),
+            // Aimed once and walked on since: the way still starts at them.
+            16 => {
+                let aim = f.view.roads.as_ref().unwrap().send_preview.as_ref();
+                let start = aim.unwrap().way.points[0];
+                assert!(aim.unwrap().found && near(start.x, start.z) && !near(98., -68.));
+            }
+            // The tool put down by its own button takes the way with it.
+            17 => {
+                let roads = f.view.roads.as_ref().unwrap();
+                assert!(roads.send_preview.is_none() && !says("Click to send"));
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 17);
+    // The breach saves a detour, and mending it brings the detour back.
+    assert!(lengths[2] < lengths[1] - 20. && lengths[3] > lengths[2] + 20.);
+}
+
+#[test]
 #[ignore = "one person through jobs, a save and a load; requires a wgpu adapter"]
 fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

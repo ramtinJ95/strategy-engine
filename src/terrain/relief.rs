@@ -721,6 +721,34 @@ impl Lattice {
             .map(|p| p.map(|i| self.vertex(i)))
     }
 
+    /// Every piece of open water over this window's own tiles.
+    pub(crate) fn wet_faces(&self) -> impl Iterator<Item = [Vec3; 3]> {
+        (self.tiles.iter().filter(|t| t.wet))
+            .flat_map(|tile| self.tile(tile, &[]))
+            .flat_map(|face| self.water_faces(face))
+    }
+
+    /// The steepest rise per metre of any facet between two corners, as far
+    /// as this window knows.
+    pub(crate) fn steepest(&self, lo: DVec2, hi: DVec2) -> f64 {
+        let last = DVec2::splat((self.stride - 2) as f64);
+        let [a, b] = [lo, hi].map(|p| (p - self.origin).floor().clamp(DVec2::ZERO, last));
+        let h = |x: usize, z: usize| f64::from(self.heights[z * self.stride + x]);
+        let mut steepest = 0_f64;
+        for z in a.y as usize..=b.y as usize {
+            for x in a.x as usize..=b.x as usize {
+                let (nw, ne) = (h(x, z), h(x + 1, z));
+                let (sw, se) = (h(x, z + 1), h(x + 1, z + 1));
+                let rises = [[ne - nw, se - ne], [se - sw, sw - nw]];
+                steepest = rises
+                    .map(|r| r[0].hypot(r[1]))
+                    .into_iter()
+                    .fold(steepest, f64::max);
+            }
+        }
+        steepest
+    }
+
     /// Project the identical clipped shoreline used by the renderer.
     /// A stationary parcel is a sweep of length zero.
     pub(crate) fn wet_footprint(&self, a: DVec2, b: DVec2, size: DVec2) -> bool {

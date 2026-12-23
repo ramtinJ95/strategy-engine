@@ -624,7 +624,7 @@ impl Survey {
         p: &egui::Painter,
         rect: Rect,
         card: Rect,
-    ) -> (Rect, Option<(Rect, String)>) {
+    ) -> (Rect, Option<(Rect, String, egui::Color32)>) {
         let mut hint = None;
         let roads = &self.live.roads;
         let delivery = self.live.cache.delivery();
@@ -715,7 +715,8 @@ impl Survey {
                         .filter(|bin| &bin.site == id)
                         .map(|bin| format!("  ·  {} {}", bin.units, bin.good))
                         .collect();
-                    hint = Some((bounds, format!("{name}{stock}\n{shortage}{status}")));
+                    let text = format!("{name}{stock}\n{shortage}{status}");
+                    hint = Some((bounds, text, egui::Color32::WHITE));
                 }
             }
             let pixel = |v: glam::DVec3| {
@@ -762,21 +763,15 @@ impl Survey {
                         Some(send) => format!("{name}\n{send}"),
                         None => format!("{name} · {state}"),
                     };
-                    hint = Some((at, text));
-                }
-                if self.nowhere
-                    && send.is_some()
-                    && let Some(pos) = p.ctx().pointer_hover_pos()
-                {
-                    let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
-                    hint = Some((at, "No road here\nClick a building or a road".into()));
+                    hint = Some((at, text, egui::Color32::WHITE));
                 }
                 if let Some(id) = self.hovered_carrier
                     && let Some(pos) = p.ctx().pointer_hover_pos()
                 {
                     let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
                     let name = self.carrier_name(id);
-                    hint = Some((at, format!("{name}\nClick for details")));
+                    let text = format!("{name}\nClick for details");
+                    hint = Some((at, text, egui::Color32::WHITE));
                 }
             }
             // A road as wide as it is paved, seen from this camera.
@@ -820,6 +815,52 @@ impl Survey {
                         Rect::from_center_size(center, egui::Vec2::splat(paved(aim.width)));
                     let text = format!("{text}\n{} cancel", CANCEL.name());
                     super::preview::caption(p, rect, card, bounds, text, color);
+                }
+            }
+            let profile = |way: &[glam::DVec3]| -> Vec<_> {
+                let raised = |p: &glam::DVec3| (glam::dvec2(p.x, p.z), Some(p.y + 0.1));
+                way.iter().map(raised).collect()
+            };
+            // The rest of the way of whoever is picked and out alone.
+            if roads.send_preview.is_none()
+                && let Some(id) = self.carrier()
+                && let Some(t) = self.live.cache.delivery()
+            {
+                let line = profile(&t.line_ahead(id));
+                let color = super::preview::CLEAR.gamma_multiply(0.6);
+                stroke(&line, egui::Stroke::new(3., color));
+            }
+            if let Some(aim) = &roads.send_preview {
+                let refused = aim.way.refusal.is_some();
+                let color = match (refused, aim.found) {
+                    (true, _) => super::preview::BLOCKED,
+                    (_, false) => GOLD,
+                    _ => super::preview::CLEAR,
+                };
+                // The way as it lies on the ground, then where it ends.
+                let line = profile(&aim.way.points);
+                if !refused {
+                    stroke(&line, egui::Stroke::new(7., INK));
+                    stroke(&line, egui::Stroke::new(4., color));
+                }
+                let there = match &aim.way.to {
+                    crate::traffic::walk::Place::Ground(p) => {
+                        self.live.cache.ground_line(&[(*p).into()], 0.).pop()
+                    }
+                    crate::traffic::walk::Place::Site(id) => (self.live.cache.loaded_site(id))
+                        .and_then(|s| self.live.cache.ground_line(&[s.center], 0.).pop()),
+                };
+                let end = line.last().copied().filter(|_| !refused && aim.found);
+                if let Some(center) = end.or(there).and_then(&at) {
+                    if refused {
+                        super::preview::cross(p, center);
+                    } else {
+                        p.circle_stroke(center, 9., egui::Stroke::new(6., INK));
+                        p.circle_stroke(center, 9., egui::Stroke::new(3., color));
+                    }
+                    let bounds = Rect::from_center_size(center, egui::Vec2::splat(24.));
+                    // In place of the card of what is under the pointer.
+                    hint = Some((bounds, self.send_text(aim), color));
                 }
             }
             if let Some(preview) = &roads.preview {

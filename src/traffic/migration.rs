@@ -45,7 +45,7 @@ impl Leg {
     }
 
     /// The leg from one distance along it to another.
-    fn between_places(&self, from: f64, to: f64) -> Vec<DVec3> {
+    pub(super) fn between_places(&self, from: f64, to: f64) -> Vec<DVec3> {
         let inner = (self.offsets.iter().zip(&self.forecast.points))
             .filter(|(at, _)| from < **at && **at < to)
             .map(|(_, &p)| p);

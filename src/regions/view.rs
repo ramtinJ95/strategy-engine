@@ -86,6 +86,20 @@ pub(crate) struct WidthAim {
     pub refusal: Option<String>,
 }
 
+/// Where someone would be sent, and the way there once it is found.
+#[derive(Serialize)]
+pub(crate) struct SendAim {
+    pub way: crate::traffic::walk::Outlook,
+    /// Whether the way is to this place, not the last one asked about.
+    pub found: bool,
+    /// Where they were when it was last asked for.
+    #[serde(skip)]
+    from: Option<DVec3>,
+}
+
+/// How far someone goes on before the way shown for them is looked up again.
+const MOVED_ON: f64 = 1.;
+
 /// The latest accepted change to one road or one door's path.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,6 +133,7 @@ pub(crate) struct Roads {
     /// The width the Draw road tool paves.
     pub width: f64,
     pub width_preview: Option<WidthAim>,
+    pub send_preview: Option<SendAim>,
     /// Roads that later edits leave as they are.
     pub pinned: BTreeSet<String>,
     /// Buildings a carrier can walk to from each door.
@@ -363,6 +378,7 @@ impl Live {
         self.roads.last_refit = None;
         self.roads.road_preview = None;
         self.roads.width_preview = None;
+        self.roads.send_preview = None;
         self.roads.last_link = None;
         self.roads.last_wall = None;
         self.roads.last_break = None;
@@ -389,6 +405,17 @@ impl Live {
 
     pub fn preparing(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Whether the next edit can start at once.
+    pub fn idle(&self) -> bool {
+        !self.preparing() || self.seeking()
+    }
+
+    /// Whether all that is under way is the search for a way someone may be
+    /// sent.
+    pub fn seeking(&self) -> bool {
+        self.roads.checking && self.roads.send_preview.is_some() && !self.roads.confirming
     }
 
     /// Display the exact shell now. Only the worker judges clearance,
@@ -669,12 +696,72 @@ impl Live {
             Action::PreviewWall {
                 edit: p.preview.edit.clone(),
             }
+        } else if let Some(p) = &self.roads.send_preview {
+            Action::PreviewSend {
+                resident: p.way.resident.clone(),
+                to: p.way.to.clone(),
+            }
         } else {
             return Ok(());
         };
+        let from = match &action {
+            Action::PreviewSend { resident, .. } => self.whereabouts(resident),
+            _ => None,
+        };
         self.pending = Some(self.cache.request_live(action)?);
         self.roads.checking = true;
+        if let Some(aim) = &mut self.roads.send_preview {
+            aim.from = from;
+        }
         Ok(())
+    }
+
+    /// Look for the way someone would take to a place. The last one stays in
+    /// view until it is found.
+    pub fn aim_send(
+        &mut self,
+        resident: crate::people::PersonId,
+        to: crate::traffic::walk::Place,
+    ) -> Result<(), String> {
+        if (self.roads.send_preview.as_ref())
+            .is_some_and(|p| p.way.resident == resident && p.way.to == to)
+        {
+            return Ok(());
+        }
+        let old = self.roads.send_preview.take();
+        let points = old.map_or_else(Vec::new, |p| p.way.points);
+        self.roads.send_preview = Some(SendAim {
+            way: crate::traffic::walk::Outlook {
+                resident,
+                to,
+                points,
+                refusal: None,
+            },
+            found: false,
+            from: None,
+        });
+        self.check_aim()
+    }
+
+    /// Whom a way is shown for may walk on meanwhile, and a click sends them
+    /// from where they are by then. An order or an edit drops the way itself.
+    fn follow_aim(&mut self) -> Result<(), String> {
+        let Some(aim) = self.roads.send_preview.as_ref().filter(|p| p.found) else {
+            return Ok(());
+        };
+        let moved = match (aim.from, self.whereabouts(&aim.way.resident)) {
+            (Some(a), Some(b)) => a.distance(b) >= MOVED_ON,
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        if moved && !self.preparing() {
+            return self.check_aim();
+        }
+        Ok(())
+    }
+
+    fn whereabouts(&self, who: &crate::people::PersonId) -> Option<DVec3> {
+        let t = self.cache.delivery()?;
+        t.agents[t.seat(who)?].at()
     }
 
     /// The first wall id no road, loaded site or session wall uses, even
@@ -893,13 +980,21 @@ impl Live {
             && !(self.roads.checking
                 && matches!(
                     action,
-                    Action::PreviewSite { .. } | Action::Step { .. } | Action::ClearMotion {}
+                    Action::PreviewSite { .. }
+                        | Action::PreviewSend { .. }
+                        | Action::Step { .. }
+                        | Action::ClearMotion {}
                 ))
         {
+            // Nobody waits for the way of a hover: what they do next follows it.
+            if self.seeking() {
+                return self.after_preview(action);
+            }
             return Err("checking routes".into());
         }
         match action {
             Action::PreviewSite { edit } => return self.preview(edit),
+            Action::PreviewSend { resident, to } => return self.aim_send(resident, to),
             Action::Supply { .. }
             | Action::PlaceSite { .. }
             | Action::RefitSite(_)
@@ -987,13 +1082,17 @@ impl Live {
     }
 
     pub fn poll(&mut self) {
-        let Some(rx) = &self.pending else { return };
-        let result = match rx.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(e) => Err(e.to_string()),
-        };
-        self.finish(result);
+        if let Some(rx) = &self.pending {
+            let result = match rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(e) => Err(e.to_string()),
+            };
+            self.finish(result);
+        }
+        if let Err(e) = self.follow_aim() {
+            self.error = Some(e);
+        }
     }
 
     // Only the explicit settle barrier waits; normal paints use poll.
@@ -1045,6 +1144,14 @@ impl Live {
                 self.roads.preview = Some(preview);
                 if std::mem::take(&mut self.roads.confirming) {
                     self.error = self.confirm().err();
+                }
+                return;
+            }
+            Reply::SendPreview(way) => {
+                let aim = self.roads.send_preview.as_mut();
+                match aim.filter(|p| p.way.resident == way.resident && p.way.to == way.to) {
+                    Some(aim) => (aim.way, aim.found) = (*way, true),
+                    None => self.error = self.check_aim().err(),
                 }
                 return;
             }

@@ -140,8 +140,14 @@ pub enum Control {
     },
     /// Add units to a request of the delivery, by its place in the plan.
     Reorder { request: usize, units: u32 },
-    /// Send a carrier who is off the job to a building or a point of a road.
+    /// Send a carrier who is off the job to a building or a point of the
+    /// ground, on a road or off it.
     Send {
+        carrier: PersonId,
+        to: crate::traffic::walk::Place,
+    },
+    /// Show the way they would take there, or why they would not go.
+    AimSend {
         carrier: PersonId,
         to: crate::traffic::walk::Place,
     },
@@ -297,6 +303,13 @@ pub(super) trait Stage {
     fn send(&mut self, _carrier: PersonId, _to: crate::traffic::walk::Place) -> Result<(), String> {
         Err("taking a carrier off the job requires the live valley".into())
     }
+    fn aim_send(
+        &mut self,
+        _carrier: PersonId,
+        _to: crate::traffic::walk::Place,
+    ) -> Result<(), String> {
+        Err("taking a carrier off the job requires the live valley".into())
+    }
     fn apply_script(&mut self, _script: crate::Script) -> Result<(), String> {
         Err("scripts during play require the live valley".into())
     }
@@ -411,6 +424,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         } => stage.set_need(site, good, schedule)?,
         Control::Reorder { request, units } => stage.reorder(request, units)?,
         Control::Send { carrier, to } => stage.send(carrier, to)?,
+        Control::AimSend { carrier, to } => stage.aim_send(carrier, to)?,
         // The viewer owns the sound, whatever scene it shows.
         Control::Sound { .. } | Control::Volume { .. } => {
             return Err("sound is set on the viewer".into());
