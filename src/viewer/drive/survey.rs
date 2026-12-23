@@ -355,7 +355,8 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
         let script = crate::dispatch::Draft::shipped("one_carrier");
         s.live.cache.apply_rule(script);
     }
-    assert!(driver.frame(act(save)).is_err());
+    let refused = driver.frame(act(save)).unwrap().view.editor_error;
+    assert!(refused.is_some_and(|why| why.contains("script")));
     driver.frame(act(built_in)).unwrap();
     driver.frame(act(save)).unwrap();
     let clock = |driver: &Driver| driver.viewer.mode.shown().environment();
