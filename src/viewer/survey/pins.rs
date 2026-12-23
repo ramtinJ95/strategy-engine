@@ -145,7 +145,7 @@ impl Survey {
                 let selected = match &place.thing {
                     Thing::Site(id) => self.selected.as_ref() == Some(id),
                     Thing::Road(id) => roads.selected.as_ref() == Some(id),
-                    Thing::Carrier(id) => self.carrier == Some(*id),
+                    Thing::Carrier(id) => self.carrier() == Some(*id),
                     Thing::Ground => false,
                 };
                 (point(&place), selected, place)

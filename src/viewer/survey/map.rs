@@ -220,7 +220,7 @@ impl Survey {
         // Whom the player picked, unless they are stopped and named below.
         let blocked = |a: &crate::traffic::Agent| a.state == State::Blocked;
         let delivery = self.live.cache.delivery();
-        if let Some(id) = self.carrier
+        if let Some(id) = self.carrier()
             && delivery.is_some_and(|t| t.agents.get(id).is_some_and(|a| !blocked(a)))
             && let Some(at) = self.carrier_at(id)
         {

@@ -1186,6 +1186,13 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
         }
         shot += 1;
         let picked = serde_json::to_value(&f.view.carrier).unwrap();
+        // The tower beside a carrier takes its own click, and the carrier of
+        // the same number in a loaded delivery is not the one followed here.
+        if matches!(shot, 2 | 6) {
+            assert!(picked.is_null(), "{picked}");
+            assert_eq!(f.view.selected, (shot == 2).then_some("watch"));
+            continue;
+        }
         assert_eq!(picked["name"], "Carrier 1");
         let says = |text: &str| f.view.labels.iter().any(|l| l.0 == text);
         let t = f.traffic.unwrap();
@@ -1199,13 +1206,13 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
                 assert!(says("1 grain") && says("Store to Watermill"));
                 assert_eq!(picked["following"], false);
             }
-            2 => {
+            3 => {
                 assert!(says("Walks home to Store") && says("Nothing"));
                 assert!(picked["following"] == true && off() < 0.5, "{}", off());
             }
-            3 => assert!(picked["following"] == false && off() > 1., "{}", off()),
+            4 => assert!(picked["following"] == false && off() > 1., "{}", off()),
             // The bread is home, as at any other speed.
-            4 => {
+            5 => {
                 let supply = t.supply.as_ref().unwrap();
                 let bread = |b: &&crate::traffic::Stock| b.site == "plot1" && b.good == "bread";
                 assert_eq!(supply.stock.iter().find(bread).unwrap().units, 2);
@@ -1214,7 +1221,7 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 4);
+    assert_eq!(shot, 6);
 }
 
 #[test]

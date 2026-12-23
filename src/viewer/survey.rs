@@ -334,10 +334,12 @@ pub(super) struct Survey {
     frame: Frame,
     last_frame: Frame,
     selected: Option<String>,
-    /// The picked carrier. Never beside a selected site or road.
-    carrier: Option<usize>,
+    /// The picked carrier, by their delivery and their number in it. Never
+    /// beside a selected site or road. Read it through `carrier()`.
+    carrier: Option<(u64, usize)>,
     refitting: bool,
     pub(super) hovered: Option<String>,
+    hovered_carrier: Option<usize>,
     /// The parts of a site that the menu entry under the pointer would drop.
     pub(super) falling: Option<(String, Vec<String>)>,
     cutaway: Option<String>,
@@ -448,6 +450,7 @@ impl Survey {
             carrier: None,
             refitting: false,
             hovered: None,
+            hovered_carrier: None,
             falling: None,
             cutaway: None,
             effects: Default::default(),

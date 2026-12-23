@@ -1254,6 +1254,24 @@ impl crate::motion::Footing for Cache {
     }
 }
 
+/// What a click can take that stands on the land.
+pub(crate) enum Drawn {
+    Site(String),
+    Carrier(usize),
+}
+
+/// A part of a carrier by a pixel: how far off in metres, and where.
+struct Near {
+    id: usize,
+    off: f64,
+    at: DVec3,
+}
+
+/// How far along a ray a point beside it is.
+fn depth(ray: crate::geometry::Cast, p: DVec3) -> f64 {
+    (p - ray.start).dot(ray.delta) / ray.delta.length_squared()
+}
+
 impl Cache {
     /// Every drawn wall piece, tower and gate.
     pub(crate) fn barriers(&self) -> impl Iterator<Item = (&String, &crate::PlacedSite)> {
@@ -1308,45 +1326,87 @@ impl Cache {
         pixel: DVec2,
         cutaway: Option<&str>,
     ) -> Option<String> {
-        let mut ray = camera.ray(pixel, self.window.bounds);
-        if let Some(depth) = self.ground_depth(ray) {
-            ray.limit = ray.limit.min(depth);
-        }
-        let sites = self.window.drawn().flat_map(|r| r.chunk.sites.iter());
-        crate::render::pick_sites(sites, ray, cutaway).map(|(id, _)| id)
+        self.site_before(self.land_ray(camera, pixel), cutaway)
     }
 
-    /// The carrier drawn nearest a pixel, on foot or by the cart they pull,
-    /// unless land or a building stands before them.
-    pub(crate) fn pick_carrier(
+    /// What is drawn under a pixel, whichever stands in front: a building
+    /// or a carrier, on foot or by the cart they pull.
+    pub(crate) fn pick(
+        &self,
+        camera: Camera,
+        pixel: DVec2,
+        cutaway: Option<&str>,
+    ) -> Option<Drawn> {
+        let mut ray = self.land_ray(camera, pixel);
+        let body = (self.carriers_by(camera, pixel))
+            .filter(|c| c.off <= 0.5 * crate::traffic::LOADED_WIDTH)
+            .map(|c| (depth(ray, c.at), c.id))
+            .filter(|c| c.0 < ray.limit)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        if let Some((depth, _)) = body {
+            ray.limit = depth;
+        }
+        (self.site_before(ray, cutaway).map(Drawn::Site)).or(body.map(|c| Drawn::Carrier(c.1)))
+    }
+
+    /// The carrier drawn nearest a pixel that nothing stands on, if they are
+    /// close to it and the land and buildings leave that side of them in view.
+    pub(crate) fn carrier_near(
         &self,
         camera: Camera,
         pixel: DVec2,
         cutaway: Option<&str>,
     ) -> Option<usize> {
-        let metre = f64::from(camera.size[0] as f32 / camera.span);
-        let on = |p: DVec3| camera.project(p.as_vec3()).as_dvec2();
-        let seen = |p: DVec3| {
-            let mut ray = camera.ray(on(p), self.window.bounds);
-            let depth = (p - ray.start).dot(ray.delta) / ray.delta.length_squared();
-            // The land under the feet of a walker is behind their middle.
-            if self.ground_depth(ray).is_some_and(|land| land < depth) {
-                return false;
-            }
-            ray.limit = ray.limit.min(depth);
-            let sites = self.window.drawn().flat_map(|r| r.chunk.sites.iter());
-            crate::render::pick_sites(sites, ray, cutaway).is_none()
-        };
-        let mut near: Vec<_> = (self.delivery()?.figures())
-            .filter_map(|(id, p, rear)| {
-                let (a, b) = (on(p), rear.map_or(on(p), on));
-                let along = (pixel - a).dot(b - a) / (b - a).length_squared().max(1e-9);
-                let off = pixel.distance(a.lerp(b, along.clamp(0., 1.)));
-                (off <= (0.9 * metre).max(12.)).then_some((off, id, p))
-            })
+        let reach = (12. * f64::from(camera.span) / f64::from(camera.size[0])).max(0.9);
+        let mut near: Vec<_> = (self.carriers_by(camera, pixel))
+            .filter(|c| c.off <= reach)
             .collect();
-        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        near.into_iter().find(|n| seen(n.2)).map(|n| n.1)
+        near.sort_by(|a, b| a.off.total_cmp(&b.off).then(a.id.cmp(&b.id)));
+        let seen = |c: &Near| {
+            let mut ray = self.land_ray(camera, camera.project(c.at.as_vec3()).as_dvec2());
+            let depth = depth(ray, c.at);
+            let clear = depth < ray.limit;
+            ray.limit = ray.limit.min(depth);
+            clear && self.site_before(ray, cutaway).is_none()
+        };
+        near.into_iter().find(seen).map(|c| c.id)
+    }
+
+    /// The body of each carrier in view, and the cart of each who pulls one,
+    /// at its point nearest a pixel.
+    fn carriers_by(&self, camera: Camera, pixel: DVec2) -> impl Iterator<Item = Near> {
+        let metre = f64::from(camera.size[0]) / f64::from(camera.span);
+        let on = move |p: DVec3| camera.project(p.as_vec3()).as_dvec2();
+        let up = DVec3::Y * 0.5 * (crate::traffic::BODY.y - crate::traffic::LOADED_WIDTH);
+        (self.delivery().into_iter())
+            .flat_map(|t| t.figures())
+            .flat_map(move |(id, p, rear)| {
+                let parts = [Some((p - up, p + up)), rear.map(|rear| (p, rear))];
+                parts.into_iter().flatten().map(move |(from, to)| {
+                    let (a, b) = (on(from), on(to));
+                    let along = (pixel - a).dot(b - a) / (b - a).length_squared().max(1e-9);
+                    let along = along.clamp(0., 1.);
+                    Near {
+                        id,
+                        off: pixel.distance(a.lerp(b, along)) / metre,
+                        at: from.lerp(to, along),
+                    }
+                })
+            })
+    }
+
+    /// The ray through a pixel as far as the drawn land.
+    fn land_ray(&self, camera: Camera, pixel: DVec2) -> crate::geometry::Cast {
+        let mut ray = camera.ray(pixel, self.window.bounds);
+        if let Some(depth) = self.ground_depth(ray) {
+            ray.limit = ray.limit.min(depth);
+        }
+        ray
+    }
+
+    fn site_before(&self, ray: crate::geometry::Cast, cutaway: Option<&str>) -> Option<String> {
+        let sites = self.window.drawn().flat_map(|r| r.chunk.sites.iter());
+        crate::render::pick_sites(sites, ray, cutaway).map(|(id, _)| id)
     }
 
     /// The drawn ground under a pixel, by the resident pick's rule: the
@@ -1373,6 +1433,11 @@ impl Cache {
 
     pub(crate) fn trial(&self) -> Option<&Trial> {
         self.prepared.as_ref().map(|p| &p.trial)
+    }
+
+    /// Which delivery is playing, never the same for two of them.
+    pub(crate) fn run(&self) -> Option<u64> {
+        self.played.as_ref().map(|played| played.run)
     }
 
     pub(crate) fn delivery(&self) -> Option<&Traffic> {

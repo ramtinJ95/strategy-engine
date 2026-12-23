@@ -20,8 +20,14 @@ pub(super) fn name(id: usize) -> String {
 }
 
 impl Survey {
+    /// Whom the player picked, while the delivery they work in plays.
+    pub(super) fn carrier(&self) -> Option<usize> {
+        let (run, id) = self.carrier?;
+        (self.live.cache.run() == Some(run)).then_some(id)
+    }
+
     pub fn picked(&self) -> Option<Picked<'_>> {
-        let id = self.carrier?;
+        let id = self.carrier()?;
         Some(Picked {
             name: name(id),
             following: self.navigation.leading(),
@@ -46,9 +52,9 @@ impl Survey {
     pub(super) fn pick_carrier(&mut self, id: usize) -> Result<(), String> {
         let t = self.live.cache.delivery().ok_or("no delivery is running")?;
         t.resident(id)?;
-        if self.carrier != Some(id) {
+        if self.carrier() != Some(id) {
             super::controls::Stage::set_selected(self, None);
-            self.carrier = Some(id);
+            self.carrier = self.live.cache.run().map(|run| (run, id));
         }
         Ok(())
     }
@@ -70,7 +76,7 @@ impl Survey {
     /// Move the view along with whom it follows, before input is read.
     pub(super) fn lead_view(&mut self) {
         if self.navigation.leading()
-            && let Some(at) = self.carrier.and_then(|id| self.carrier_at(id))
+            && let Some(at) = self.carrier().and_then(|id| self.carrier_at(id))
         {
             self.navigation.lead(at);
         }
@@ -78,12 +84,8 @@ impl Survey {
 
     /// Nobody stays picked once their delivery is gone.
     pub(super) fn check_carrier(&mut self) {
-        let delivery = self.live.cache.delivery();
-        if let Some(id) = self.carrier
-            && delivery.is_none_or(|t| t.resident(id).is_err())
-        {
-            self.carrier = None;
-            self.navigation.release();
+        if self.carrier.is_some() && self.carrier().is_none() {
+            super::controls::Stage::set_selected(self, None);
         }
     }
 
