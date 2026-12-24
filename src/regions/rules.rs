@@ -110,6 +110,7 @@ impl Cache {
                     | Action::Convoy { .. }
                     | Action::Duty { .. }
                     | Action::Send { .. }
+                    | Action::Group { .. }
                     | Action::PutPerson { .. }
                     | Action::RemovePerson { .. }
             )
@@ -120,11 +121,9 @@ impl Cache {
     fn tellers(&self) -> Tellers {
         let mut tellers = Tellers::new();
         for o in self.orders().rev() {
-            if let Some(who) = o.order.told()
-                && !tellers.contains_key(who)
-            {
-                let by = o.by.map_or("player", |by| &by.script).into();
-                tellers.insert(who.clone(), by);
+            let by = o.by.map_or("player", |by| &by.script);
+            for who in o.order.told() {
+                tellers.entry(who.clone()).or_insert_with(|| by.into());
             }
         }
         tellers

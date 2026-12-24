@@ -257,12 +257,13 @@ impl Survey {
         let mut news: Vec<(&PersonId, &Action, &Giver)> = Vec::new();
         let scripted = || (cache.orders().rev()).filter_map(|o| Some((o.order, o.by?)));
         for (order, by) in scripted().take_while(|(_, by)| Some(*by) != told) {
-            if let Some(who) = order
-                .told()
-                .filter(|_| running.as_ref() == Some(&by.identity))
-                && !news.iter().any(|n| n.0 == who)
-            {
-                news.push((who, order, by));
+            if running.as_ref() != Some(&by.identity) {
+                continue;
+            }
+            for who in order.told() {
+                if !news.iter().any(|n| n.0 == who) {
+                    news.push((who, order, by));
+                }
             }
         }
         news.reverse();
@@ -309,7 +310,7 @@ impl Survey {
     /// Who last took someone off the job, sent them or put them back.
     pub(super) fn told_by(&self, id: &PersonId) -> Option<String> {
         let last = self.live.cache.orders().rev();
-        let last = { last }.find(|o| o.order.told() == Some(id))?;
+        let last = { last }.find(|o| o.order.told().contains(id))?;
         Some(match last.by {
             None => "You".into(),
             Some(by) if self.runs(by) => self.giver(by),
@@ -332,7 +333,7 @@ impl Survey {
         off.filter_map(|a| {
             let id = a.person.as_ref()?;
             let mut orders = self.live.cache.orders().rev();
-            let by = orders.find(|o| o.order.told() == Some(id))?.by?;
+            let by = orders.find(|o| o.order.told().contains(id))?.by?;
             (!self.runs(by)).then(|| (label(&by.script).to_owned(), id.clone()))
         })
         .collect()

@@ -2011,7 +2011,8 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
         orders(s).as_array().unwrap().len()
     };
     assert_eq!(later(&mut s), 3);
-    s.execute(action(json!({"op":"duty","resident":sent,"on":false})))
+    let people = [&sent, &who(&mut s, 1)];
+    s.execute(action(json!({"op":"group","people":people,"order":"hold"})))
         .unwrap();
     assert_eq!(later(&mut s), 4);
 }
@@ -4019,4 +4020,219 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     assert_eq!(hands(&s), 0);
     run(&mut s, json!({"op":"undo_layout"}));
     assert_eq!(s.cache.people, employed);
+}
+
+fn group_order(people: &[crate::PersonId], order: Value) -> Action {
+    action(json!({"op":"group","people":people,"order":order}))
+}
+
+#[test]
+fn one_order_calls_people_from_work_or_nobody_and_they_go_back_to_it() {
+    use crate::traffic::group::Waits;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    s.execute(bread(1)).unwrap();
+    let carries = |t: &crate::traffic::Traffic| (0..4).any(|i| t.resident(i).unwrap().carrying);
+    step_until(&mut s, carries);
+    let seats = s.cache.traffic().unwrap().agents.len();
+    let makers = Vec::from_iter((0..seats).filter(|&i| {
+        let t = s.cache.traffic().unwrap();
+        t.works_on(i).is_some()
+    }));
+    let six = Vec::from_iter((0..4).chain(makers.clone()).map(|seat| who(&mut s, seat)));
+    assert_eq!(six.len(), 6);
+    let jobs = |s: &Stream| Vec::from_iter(six.iter().map(|id| s.cache.person(id).unwrap().work));
+    let (before, worked) = (told(&mut s), jobs(&s));
+    // One who cannot go keeps all of them at work, and is named.
+    let idle = s
+        .cache
+        .listing()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.work.is_none());
+    let idle = idle.unwrap().id;
+    let gate = json!({"go":{"ground":[136,2]}});
+    let seven = [six.clone(), vec![idle.clone()]].concat();
+    assert!(s.execute(group_order(&seven, gate.clone())).is_err());
+    let look = json!({"op":"preview_group","people":seven,"order":gate});
+    match s.execute(action(look)).unwrap() {
+        Reply::GroupPreview(p) => {
+            assert!(p.ways.is_empty() && p.refused.len() == 1);
+            assert_eq!(p.refused[0].resident, idle);
+        }
+        _ => panic!("another reply"),
+    }
+    let river = json!({"go":{"ground":[102,-78]}});
+    assert!(s.execute(group_order(&six, river)).is_err());
+    assert_eq!(told(&mut s), before);
+    assert!(s.cache.groups().is_empty());
+
+    s.execute(group_order(&six, gate)).unwrap();
+    step_until(&mut s, |t| t.groups()[0].people.iter().all(|p| p.holds));
+    let groups = s.cache.groups();
+    assert_eq!((groups.len(), groups[0].people.len()), (1, 6));
+    for p in &groups[0].people {
+        let at = six.iter().position(|id| *id == p.resident).unwrap();
+        assert_eq!(p.site, worked[at]);
+    }
+    let waits =
+        |what: fn(&Waits) -> bool| (groups[0].people.iter()).any(|p| p.waits.iter().any(what));
+    assert!(waits(|w| matches!(w, Waits::Process { .. })));
+    assert!(waits(|w| matches!(w, Waits::Order { .. })));
+    run(&mut s, json!({"op":"save_slot","slot":"held"}));
+    run(&mut s, json!({"op":"load_slot","slot":"held"}));
+    assert_eq!(s.cache.groups(), groups);
+
+    s.execute(group_order(&six, json!("stand_down"))).unwrap();
+    assert!(s.cache.groups().is_empty());
+    assert_eq!(jobs(&s), worked);
+    let made = |t: &crate::traffic::Traffic, seat| t.works_on(seat).unwrap().finished;
+    step_until(&mut s, |t| makers.iter().all(|&seat| made(t, seat) > 0));
+
+    // Who loses their group with the delivery is on record, and why.
+    s.execute(group_order(&six, json!("hold"))).unwrap();
+    run(&mut s, json!({"op":"clear_motion"}));
+    let groups = s.cache.groups();
+    assert!(groups[0].people.is_empty() && groups[0].parted.len() == 6);
+    run(&mut s, json!({"op":"save_slot","slot":"parted"}));
+    run(&mut s, json!({"op":"load_slot","slot":"parted"}));
+    assert_eq!(s.cache.groups(), groups);
+}
+
+#[test]
+fn a_group_order_loses_no_look_and_its_people_tell_their_news_on_arrival() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":2}],
+            "stock":[{"site":"plot1","good":"grain","units":2}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":2}]}}),
+    );
+    run(
+        &mut s,
+        json!({"op":"put_person","kind":"stranger","at":[112,0]}),
+    );
+    let two = [0, 1].map(|seat| who(&mut s, seat));
+    let out = json!({"go":{"ground":[108,-34]}});
+    s.execute(group_order(&two, out)).unwrap();
+    // Off the beat of the looks, so that one is always under way.
+    run(&mut s, json!({"op":"step","ticks":2130}));
+    let known = |s: &Stream, of| s.cache.told(of, None).unwrap().sightings.len();
+    assert!(two.iter().any(|id| known(&s, Some(id)) == 1) && known(&s, None) == 0);
+    // Asked, refused and given: the look and the news are as they were.
+    let river = json!({"go":{"ground":[102,-78]}});
+    run(
+        &mut s,
+        json!({"op":"preview_group","people":two,"order":river}),
+    );
+    assert!(s.execute(group_order(&two, river)).is_err());
+    let kept = |s: &mut Stream| serde_json::to_value(s.cache.keep().unwrap()).unwrap();
+    let before = kept(&mut s);
+    assert!(before["due"].is_object(), "{before}");
+    s.execute(group_order(&two, json!("hold"))).unwrap();
+    s.execute(group_order(&two, json!("stand_down"))).unwrap();
+    assert_eq!(kept(&mut s), before);
+    for _ in 0..100 {
+        run(&mut s, json!({"op":"step","ticks":60}));
+        if known(&s, None) == 1 {
+            return;
+        }
+    }
+    panic!("nobody came home with news");
+}
+
+#[test]
+fn a_group_whose_way_is_walled_off_says_so_indoors_too_and_goes_on_once_it_opens() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    s.execute(bread(1)).unwrap();
+    // Two carriers are on their way back to the Store by now.
+    run(&mut s, json!({"op":"step","ticks":2400}));
+    let t = s.cache.traffic().unwrap();
+    let makers = Vec::from_iter((0..t.agents.len()).filter(|&i| t.works_on(i).is_some()));
+    let six = Vec::from_iter((0..4).chain(makers).map(|seat| who(&mut s, seat)));
+    let there = json!({"go":{"ground":[98,-68]}});
+    s.execute(group_order(&six, there.clone())).unwrap();
+    let wall = json!({"op":"wall","id":"w1","kit":"palisade",
+        "points":[[107,-80],[107,-74],[107,-58]]});
+    run(&mut s, wall);
+    let all = |t: &crate::traffic::Traffic, is: fn(&crate::traffic::group::Mustered) -> bool| {
+        t.groups()[0].people.iter().all(is)
+    };
+    // Those two have not set out, and never do. All six are told of the same,
+    // at once and when the two are indoors.
+    let indoors = |t: &crate::traffic::Traffic| {
+        let idle = |p: &&crate::traffic::group::Mustered| p.doing == Doing::Idle;
+        t.groups()[0].people.iter().filter(idle).count()
+    };
+    let t = s.cache.traffic().unwrap();
+    assert!(all(t, |p| p.stopped && !p.holds) && indoors(t) == 0);
+    step_until(&mut s, |t| indoors(t) == 2);
+    assert!(all(s.cache.traffic().unwrap(), |p| p.stopped && !p.holds));
+    // One search tells of them all, and of the next who ask.
+    let dear = |s: &mut Stream| {
+        let floods = |s: &Stream| s.cache.worker.run(|sim, _, _| sim.floods);
+        let before = floods(s);
+        assert!(s.execute(group_order(&six, there.clone())).is_err());
+        floods(s) - before
+    };
+    assert!(dear(&mut s) <= 2);
+    assert_eq!(dear(&mut s), 0);
+    run(&mut s, json!({"op":"undo_layout"}));
+    step_until(&mut s, |t| all(t, |p| p.holds && !p.stopped));
+}
+
+#[test]
+fn a_group_without_work_holds_through_a_delivery_and_goes_back_where_it_stood() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let group = Vec::from_iter((0..12).map(|n| {
+        let at = [100. + 4. * f64::from(n % 4), 20. + 4. * f64::from(n / 4)];
+        let kind = "stranger".parse().unwrap();
+        match s.execute(Action::PutPerson { kind, at }).unwrap() {
+            Reply::PersonPut { resident, .. } => resident,
+            _ => panic!("another reply"),
+        }
+    }));
+    let left = places(&mut s, &group);
+    let to = [112., 0.];
+    s.execute(group_order(&group, json!({"go":{"ground":to}})))
+        .unwrap();
+    s.execute(Action::Step { ticks: 300 }).unwrap();
+    s.execute(bread(1)).unwrap();
+    // Somebody of the crews comes along and is gone with the delivery.
+    let carrier = who(&mut s, 0);
+    let all = [group.clone(), vec![carrier.clone()]].concat();
+    s.execute(group_order(&all, json!("hold"))).unwrap();
+    let held = stops(&mut s, &group);
+    assert!(held.iter().all(|p| p.xz().distance(to.into()) < 13.));
+    s.execute(action(json!({"op":"clear_motion"}))).unwrap();
+    let now = s.cache.groups();
+    assert_eq!((now.len(), now[0].people.len()), (1, 12));
+    assert_eq!(now[0].parted[0].resident, carrier);
+    assert_eq!(places(&mut s, &group), held);
+    // Sent alone, one of them is on their own.
+    let (resident, there) = (group[0].clone(), [100., 10.]);
+    let place = crate::traffic::walk::Place::Ground(there);
+    s.execute(Action::Send {
+        resident,
+        to: place,
+    })
+    .unwrap();
+    assert_eq!(s.cache.groups()[0].people.len(), 11);
+    s.execute(group_order(&group[1..], json!("stand_down")))
+        .unwrap();
+    assert!(s.cache.groups().is_empty());
+    let back = stops(&mut s, &group[1..]);
+    assert!(
+        back.iter()
+            .zip(&left[1..])
+            .all(|(a, b)| a.distance(*b) < 3.)
+    );
 }

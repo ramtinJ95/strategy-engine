@@ -13,7 +13,10 @@ use crate::{
         worker::Hearing,
     },
     routes,
-    traffic::{Bound, SupplyMap},
+    traffic::{
+        Bound, SupplyMap,
+        group::{GroupOrder, GroupOutlook, Grouped, Refused, WayThere},
+    },
 };
 use glam::DVec2;
 use std::{collections::BTreeMap, sync::Arc};
@@ -65,6 +68,9 @@ pub(in crate::regions) enum Update {
     Duty(Prepared, crate::traffic::recall::Duty),
     /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, crate::traffic::walk::Sent),
+    /// The delivery with one order given to several people.
+    Group(Prepared, crate::traffic::group::Grouped),
+    GroupPreview(Box<crate::traffic::group::GroupOutlook>),
     /// The delivery with somebody new on the ground, and where.
     Put(Prepared, crate::motion::End),
     /// The way someone would take, or why they would not.
@@ -741,10 +747,23 @@ pub(in crate::regions) fn prepare(
             },
         )));
     }
+    if matches!(action, Action::Group { .. } | Action::PreviewGroup { .. }) {
+        // Many ask for one place: only the first without a way is dear.
+        super::Closed::keep(&mut sim.closed, nav, revision);
+    }
+    if let Action::PreviewGroup { people, order } = action {
+        return preview_group(people, order, prepared, &stage, sim, store)
+            .map(|look| Update::GroupPreview(Box::new(look)));
+    }
+    if let Action::Group { people, order } = &action {
+        let given = group_order(people, order, prepared, &stage, sim, store)?;
+        let (prepared, given) = given.map_err(|no| crate::traffic::group::refusal(&no))?;
+        return Ok(Update::Group(prepared, given));
+    }
     if let Action::PreviewPut { kind, at } = action {
         let put = Action::PutPerson { kind, at };
         let put = prepare(put, prepared, sim, store, nav, header, revision).map(|u| match u {
-            Update::Put(_, end) => crate::people::Out { at: end, to: None },
+            Update::Put(_, end) => crate::people::Out::at(end),
             _ => unreachable!("put"),
         });
         return Ok(Update::PutPreview(Box::new(
@@ -916,6 +935,64 @@ pub(in crate::regions) fn prepare(
     result
 }
 
+/// An order to several people on this copy of the delivery, or everyone who
+/// cannot follow it.
+fn group_order(
+    people: &[crate::PersonId],
+    order: &GroupOrder,
+    prepared: Option<Prepared>,
+    stage: &Stage<'_>,
+    sim: &mut Simulation,
+    store: &Store,
+) -> Result<Result<(Prepared, Grouped), Vec<Refused>>, String> {
+    if sim.revision != stage.revision {
+        return Err("stale physical read".into());
+    }
+    if people.is_empty() {
+        return Err("Choose somebody first".into());
+    }
+    let mut prepared = prepared.ok_or("start a supply trial first")?;
+    let Trial::Traffic(t) = &mut prepared.trial else {
+        return Err("start a supply trial first".into());
+    };
+    let mut map = stage.map(sim, store);
+    map.owners = (*prepared.owners).clone();
+    let given = t.order_group(people, order, &mut map);
+    prepared.owners = map.owners.into();
+    Ok(given.map(|given| (prepared, given)))
+}
+
+fn preview_group(
+    people: Vec<crate::PersonId>,
+    order: GroupOrder,
+    prepared: Option<Prepared>,
+    stage: &Stage<'_>,
+    sim: &mut Simulation,
+    store: &Store,
+) -> Result<GroupOutlook, String> {
+    let given = group_order(&people, &order, prepared, stage, sim, store)?;
+    let (ways, were_off, refused) = match given {
+        Ok((prepared, given)) => {
+            let Trial::Traffic(t) = &prepared.trial else {
+                unreachable!("a delivery")
+            };
+            let way = |resident: &crate::PersonId| WayThere {
+                resident: resident.clone(),
+                points: t.line_ahead(t.seat(resident).expect("whoever was ordered")),
+            };
+            (people.iter().map(way).collect(), given.were_off, Vec::new())
+        }
+        Err(refused) => (Vec::new(), Vec::new(), refused),
+    };
+    Ok(GroupOutlook {
+        people,
+        order,
+        ways,
+        were_off,
+        refused,
+    })
+}
+
 /// What became of an order to one person.
 enum Given {
     Duty(crate::traffic::recall::Duty),
@@ -935,9 +1012,17 @@ fn carrier_order(
             .ok_or_else(|| format!("{id} has no work in this delivery"))
     };
     let given = match order {
-        Action::Duty { resident, on } => Given::Duty(t.duty(seat(t, resident)?, *on, map)?),
+        Action::Duty { resident, on } => {
+            let seat = seat(t, resident)?;
+            let duty = t.duty(seat, *on, map)?;
+            t.leave_group(seat);
+            Given::Duty(duty)
+        }
         Action::Send { resident, to } => {
-            Given::Send(t.send(seat(t, resident)?, to.clone(), map)?)
+            let seat = seat(t, resident)?;
+            let sent = t.send(seat, to.clone(), map)?;
+            t.leave_group(seat);
+            Given::Send(sent)
         }
         Action::PutPerson { kind, at } => Given::Put(t.put(*kind, *at, map)?),
         _ => unreachable!("an order to one person"),

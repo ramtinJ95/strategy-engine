@@ -33,6 +33,19 @@ record!(Lane: flow, leg, reverse, active, delivery, yield_to, held, detour, mani
     returning, started_at, arrived, ready_at; skip level_names, tails, yield_walker);
 record!(super::migration::Tail: leg, remaining, count, distance_um, traversal);
 
+impl Canonical for &super::group::Called {
+    fn feed(&self, out: &mut Section) {
+        let super::group::Called {
+            group,
+            left,
+            was_off,
+        } = self;
+        group.feed(out);
+        left.feed(out);
+        was_off.feed(out);
+    }
+}
+
 impl Canonical for End {
     fn feed(&self, out: &mut Section) {
         match self {
@@ -219,6 +232,7 @@ impl Traffic {
             off: _,
             recall: _,
             walk: _,
+            called: _,
             person: _,
             kind: _,
         } in agents
@@ -270,6 +284,14 @@ impl Traffic {
             for agent in agents {
                 agent.lane.is_none().feed(&mut residents);
                 agent.kind.feed(&mut residents);
+            }
+        }
+
+        // Optional: nobody was ever ordered with others.
+        if agents.iter().any(|a| a.called.is_some()) {
+            "group.v1".feed(&mut residents);
+            for agent in agents {
+                agent.called.as_deref().feed(&mut residents);
             }
         }
 

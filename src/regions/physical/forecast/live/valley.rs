@@ -61,8 +61,9 @@ impl Ground for Here<'_, '_> {
 }
 
 /// What someone is about, as their card says it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Doing {
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Doing {
     /// They have no part in the delivery.
     Home,
     /// Indoors with nothing to carry or make.
@@ -339,7 +340,7 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
     let mut orders = Vec::new();
     for (n, news) in news.iter().enumerate() {
         if let Some((given, by)) = slot.hear(&mut valley, news, n == 0)? {
-            for who in given.iter().filter_map(Action::told) {
+            for who in given.iter().flat_map(Action::told) {
                 valley.tellers.insert(who.clone(), by.script.clone());
             }
             orders.extend(given.into_iter().map(|order| (order, by.clone())));
