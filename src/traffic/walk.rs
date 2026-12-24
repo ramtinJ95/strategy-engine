@@ -1828,6 +1828,7 @@ impl Traffic {
                 })
             })
             .collect();
+        let mut again = Vec::new();
         for (id, goes_on) in goes_on.iter_mut().enumerate() {
             if let Some(old) = self.agents[id].walk.clone() {
                 ways.anew();
@@ -1837,6 +1838,7 @@ impl Traffic {
                 if stopped && !walk.barred {
                     // Out once more, also where nobody else was left moving.
                     self.status = TrafficStatus::Running;
+                    again.push(id);
                 }
                 self.agents[id].walk = Some(Box::new(walk));
             }
@@ -1874,6 +1876,9 @@ impl Traffic {
                     return Err((id, on_the_way(&a.who(id))));
                 }
             }
+        }
+        for id in 0..self.agents.len() {
+            self.opened(id, again.contains(&id));
         }
         self.settle_roads();
         Ok(())

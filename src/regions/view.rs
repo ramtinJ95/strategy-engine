@@ -166,6 +166,10 @@ pub(crate) struct Roads {
     pub selected: Option<String>,
     pub hovered: Option<String>,
     pub gates: BTreeMap<String, bool>,
+    /// Every wall piece that somebody can pass where it broke, and where it
+    /// is. Asked when the layout changes.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub breached: BTreeMap<String, DVec2>,
     pub tool: Option<SiteTool>,
     /// Preview geometry is synchronous; access is unknown until checked.
     pub checking: bool,
@@ -495,6 +499,13 @@ impl Live {
         let nav = self.cache.worker.navigation.as_deref();
         nav.into_iter()
             .flat_map(|nav| nav.gates().map(|(id, gate)| (id.as_str(), gate.center)))
+    }
+
+    /// Where a building or a piece of a wall stands, loaded or not.
+    pub fn stands_at(&self, id: &str) -> Option<DVec2> {
+        let nav = self.cache.worker.navigation.as_deref()?;
+        let piece = nav.passages.get(id).map(|site| site.center);
+        piece.or_else(|| Some(nav.paths.get(id)?.center))
     }
 
     pub fn snap(&self, at: DVec2) -> DVec2 {
@@ -1110,6 +1121,8 @@ impl Live {
                 .gates()
                 .map(|(id, gate)| (id.clone(), gate.gate_closed()))
                 .collect();
+            let breaches = nav.breaches().map(|(id, at)| (id.clone(), at));
+            self.roads.breached = breaches.collect();
         }
     }
 

@@ -300,6 +300,15 @@ mod tests {
         let mut kit: serde_json::Value = serde_json::from_str(json).unwrap();
         kit["loads"]["bread"]["parts"] = serde_json::json!([]);
         assert!(VillagerKit::parse(&kit.to_string()).is_err());
+        // In the dark only the shape of a mark tells two kinds apart.
+        let mut kit: serde_json::Value = serde_json::from_str(json).unwrap();
+        kit["kinds"][1]["mark"]["corners"] = kit["kinds"][0]["mark"]["corners"].clone();
+        assert!(VillagerKit::parse(&kit.to_string()).is_err());
+        // Whoever adds a kind reads which one lacks something.
+        let kind = kit["kinds"][1].as_object_mut().unwrap();
+        kind.remove("mark");
+        let e = VillagerKit::parse(&kit.to_string()).err().unwrap();
+        assert!(e.contains("stranger"), "{e}");
         assert_eq!(Load::for_good("bread"), Load(2));
         assert_eq!(Load::for_good("cheese"), Load::UNKNOWN);
         // A second vehicle in data is towed on the road kind it names.
