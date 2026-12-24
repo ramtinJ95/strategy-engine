@@ -39,7 +39,9 @@ mod price {
 
 /// Take what a host function costs out of the steps that are left.
 pub(super) fn charge(left: &mut u64, steps: u64) -> Result<(), String> {
-    *left = left.checked_sub(steps).ok_or(if steps >= price::WAY {
+    *left = left.checked_sub(steps).ok_or(if steps > price::WAY {
+        "too many people ordered in one tick: a group takes one search and 1,024 steps more for each further person, so 26 at most"
+    } else if steps == price::WAY {
         "too many ways in one tick: five searches fit, and send, strike, group and back to work take one each"
     } else {
         "too many questions and orders in one tick"

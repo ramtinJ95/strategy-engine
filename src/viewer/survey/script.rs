@@ -393,14 +393,16 @@ impl Survey {
         let Some(t) = self.live.cache.delivery() else {
             return Vec::new();
         };
-        let off = (t.agents.iter()).filter(|a| a.off && a.lane.is_some() && a.fallen.is_none());
-        off.filter_map(|a| {
-            let id = a.person.as_ref()?;
-            let mut orders = self.live.cache.orders().rev();
-            let by = orders.find(|o| o.order.told().contains(id))?.by?;
-            (!self.runs(by)).then(|| (self.rule_name(&by.script, Some(&by.identity)), id.clone()))
-        })
-        .collect()
+        let off = (t.agents.iter().enumerate()).filter(|&(seat, _)| t.off_work(seat));
+        off.filter(|(_, a)| a.fallen.is_none())
+            .filter_map(|(_, a)| {
+                let id = a.person.as_ref()?;
+                let mut orders = self.live.cache.orders().rev();
+                let by = orders.find(|o| o.order.told().contains(id))?.by?;
+                (!self.runs(by))
+                    .then(|| (self.rule_name(&by.script, Some(&by.identity)), id.clone()))
+            })
+            .collect()
     }
 
     /// The same for the end of a notice.

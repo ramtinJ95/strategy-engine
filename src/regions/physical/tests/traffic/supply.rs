@@ -2260,6 +2260,28 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     };
     assert_eq!(news.blow.outcome, crate::harm::Outcome::Breaks);
     assert_eq!((news.blow.tick, last.order.told()), (last.tick, &raid[..]));
+
+    // Whoever puts it up again has that for work, though they are on no crew:
+    // called away they are off it, and the same script stands them down.
+    let work = json!({"kind":"repair","id":"watch2-b3","part":"stakes"});
+    let takes = json!({"goods":[],"ticks":1200});
+    s.execute(action(json!({"op":"order_work","work":work,"takes":takes})))
+        .unwrap();
+    step_until(&mut s, |t| t.builds()[0].phase.name() == "runs");
+    let builder = s.cache.traffic().unwrap().builds()[0].worker.clone();
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+            local one = ask.person('{0}')
+            if not one.told_by and one.doing ~= 'working' then one.wrong() end
+            order.group({{'{0}'}}, one.off and 'stand_down' or 'hold')
+        end }}",
+        builder.unwrap()
+    )));
+    for away in [true, false] {
+        s.execute(Action::Step { ticks: 60 }).unwrap();
+        assert!(s.cache.slot.failed().is_none(), "at work, or not");
+        assert_eq!(s.cache.traffic().unwrap().builds()[0].resting, away);
+    }
 }
 
 /// An aim that the player drops while a rule is being heard stays dropped. An

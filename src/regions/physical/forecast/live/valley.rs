@@ -73,7 +73,7 @@ pub enum Doing {
     Home,
     /// Indoors with nothing to carry or make.
     Idle,
-    /// Out with the crew without a load, or making something.
+    /// Out with the crew without a load, or making or building something.
     Working,
     Carrying,
     /// Out alone, or about to be.
@@ -218,8 +218,7 @@ impl<'a> Valley<'a> {
                 Some(seat) => t.doing(seat)?,
                 None => Doing::Home,
             },
-            // Whoever is on no crew has no job to be off.
-            off: agent.is_some_and(|a| a.off && a.lane.is_some()),
+            off: seat.is_some_and(|seat| t.off_work(seat)),
             told_by: self.tellers.get(id).cloned(),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),
