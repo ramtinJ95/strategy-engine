@@ -9,7 +9,9 @@ use mlua_sys as lua;
 mod tests;
 
 use std::alloc::{Layout, alloc, dealloc, realloc};
+use std::any::Any;
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{NonNull, null, null_mut};
 
 /// What passes between a script and the engine. Same layout as in vm.cpp.
@@ -29,7 +31,9 @@ pub(super) enum Value<'a> {
     Text(&'a str),
     Flag(bool),
     Function,
-    /// A table, or text that is not UTF-8.
+    /// A table with items from 1 on, and nothing else.
+    List(&'a [Value<'a>]),
+    /// Any other table, one within a list, or text that is not UTF-8.
     Other,
 }
 
@@ -49,7 +53,7 @@ pub(super) enum Answer {
 impl From<Value<'_>> for Answer {
     fn from(value: Value<'_>) -> Self {
         match value {
-            Value::Nil | Value::Function | Value::Other => Self::Nil,
+            Value::Nil | Value::Function | Value::List(_) | Value::Other => Self::Nil,
             Value::Number(n) => Self::Number(n),
             Value::Flag(on) => Self::Flag(on),
             Value::Text(text) => Self::Text(text.into()),
@@ -93,7 +97,7 @@ impl Value<'_> {
             Self::Text(text) => (2, 0., text),
             Self::Flag(on) => (3, f64::from(u8::from(on)), ""),
             Self::Function => (4, 0., ""),
-            Self::Other => (5, 0., ""),
+            Self::List(_) | Self::Other => (5, 0., ""),
         };
         Raw {
             kind,
@@ -194,7 +198,8 @@ struct Context<'a, 'b> {
 
 /// # Safety
 /// vm.cpp calls it during `dispatch_call`, with the context of that call and
-/// `count` values from the script's stack. A panic here aborts.
+/// `count` values from the script's stack: up to four, and what the lists
+/// among them hold after each. A panic must not leave it, as that aborts.
 unsafe extern "C" fn answer(
     context: *mut c_void,
     row: usize,
@@ -213,13 +218,29 @@ unsafe extern "C" fn answer(
         };
         (&mut *context.cast::<Context>(), args, &mut *fuel)
     };
-    let mut args = [Value::Nil; 4];
-    for (arg, raw) in args.iter_mut().zip(raw) {
-        // SAFETY: the text is on the script's stack until this returns.
-        *arg = unsafe { raw.value() };
+    // SAFETY: the text is on the script's stack until this returns.
+    let values: Vec<_> = raw.iter().map(|raw| unsafe { raw.value() }).collect();
+    let mut args: ArrayVec<Value<'_>, 4> = ArrayVec::new();
+    let mut at = 0;
+    while at < count && !args.is_full() {
+        let items = if raw[at].kind == 7 {
+            raw[at].number as usize
+        } else {
+            0
+        };
+        let held = &values[at + 1..][..items];
+        args.push(if raw[at].kind == 7 {
+            Value::List(held)
+        } else {
+            values[at]
+        });
+        at += 1 + items;
     }
     context.laid.clear();
-    context.last = (context.asked)(row, &args[..count.min(4)], fuel);
+    // The script fails on a panic, and what that left half done goes with it:
+    // with no `pcall`, nothing of the script runs on.
+    let asked = AssertUnwindSafe(|| (context.asked)(row, &args, fuel));
+    context.last = catch_unwind(asked).unwrap_or_else(|panic| Err(broke(&*panic)));
     match &context.last {
         Ok(answer) => answer.lay(&mut context.laid),
         // Raises this reason in the script.
@@ -231,6 +252,13 @@ unsafe extern "C" fn answer(
     // SAFETY: vm.cpp passes a live length.
     unsafe { *length = context.laid.len() };
     context.laid.as_ptr()
+}
+
+/// A panic of the engine, as the reason why a script failed.
+fn broke(panic: &(dyn Any + Send)) -> String {
+    let text = (panic.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| panic.downcast_ref::<&str>().copied());
+    format!("the engine broke on this: {}", text.unwrap_or("a panic"))
 }
 
 /// One call of a handler.

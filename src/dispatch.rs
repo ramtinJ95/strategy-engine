@@ -9,10 +9,10 @@
 //! journals and saves do not yet.
 use crate::{
     Session,
-    regions::{Action, Valley},
+    regions::Valley,
     scenario::read_regular,
-    script::{MAX_SOURCE, News},
-    traffic::{Dispatcher, Job, Reason, Traffic},
+    script::{MAX_SOURCE, News, Orders},
+    traffic::{Dispatcher, Job, Reason, group},
 };
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
@@ -68,10 +68,6 @@ pub(crate) fn checker() -> Result<PathBuf, &'static str> {
 
 /// The most often that a script can hear the time: once a second of play.
 const EVERY: u32 = crate::TICK_HZ;
-
-/// What a handler ordered and the delivery with all of it taken, or why the
-/// engine takes none of it.
-pub(crate) type Orders = Result<(Vec<Action>, Option<Traffic>), String>;
 
 pub(crate) struct Draft {
     /// The file a draft session rereads.
@@ -265,7 +261,9 @@ impl Draft {
     }
 
     /// Tell the handler for this news, if there is one. Its orders are tried
-    /// in turn on a copy of the delivery and none is taken here. An error is
+    /// in turn on a copy of the delivery and none is taken here. A group order
+    /// that somebody cannot follow is given to nobody and the script goes on;
+    /// any other refusal drops all that it ordered. An error is
     /// the script's own: it stopped, or ran over its budget. The `first` news
     /// of a tick starts that tick's budget, whether or not it wants to hear it.
     pub(crate) fn hear(
@@ -278,7 +276,7 @@ impl Draft {
             self.news = full();
         }
         if !self.hears(news) {
-            return Ok(Ok((Vec::new(), None)));
+            return Ok(Orders::default());
         }
         let (handler, facts) = api::told(news);
         let questions: Vec<_> = api::QUESTIONS.iter().map(|h| h.name).collect();
@@ -291,6 +289,7 @@ impl Draft {
         };
         let mut copy = None;
         let mut given = Ok(Vec::new());
+        let mut left_out = Vec::new();
         self.vm.call(&ask, &mut self.news, &mut |row, args, left| {
             let Some(order) = row.checked_sub(api::QUESTIONS.len()) else {
                 let question = &api::QUESTIONS[row];
@@ -299,19 +298,39 @@ impl Draft {
             };
             let order = &api::ORDERS[order];
             api::charge(left, (order.steps)(args))?;
+            let mut refused = Vec::new();
             if let Ok(orders) = &mut given {
                 let copy = copy.get_or_insert_with(|| valley.traffic.clone());
-                let taken =
-                    (order.run)(args).and_then(|order| valley.take(copy, &order).map(|()| order));
+                let taken = (order.run)(args)
+                    .and_then(|order| valley.take(copy, &order).map(|no| (order, no)));
                 match taken {
-                    Ok(order) => orders.push(order),
+                    Ok((order, no)) if no.is_empty() => orders.push(order),
+                    Ok((_, no)) => {
+                        left_out.push(group::refusal(&no));
+                        refused = no;
+                    }
                     Err(why) => given = Err(why),
                 }
             }
-            Ok(vm::Answer::Nil)
+            Ok(if order.name == api::GROUP {
+                api::cannot(&refused)
+            } else {
+                vm::Answer::Nil
+            })
         })?;
         self.decided = true;
-        Ok(given.map(|orders| (orders, copy)))
+        let (taken, after) = match given {
+            Ok(orders) => (orders, copy),
+            Err(why) => {
+                left_out.push(why);
+                (Vec::new(), None)
+            }
+        };
+        Ok(Orders {
+            taken,
+            after,
+            refused: left_out,
+        })
     }
 }
 

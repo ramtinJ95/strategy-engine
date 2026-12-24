@@ -170,6 +170,11 @@ impl Update {
 }
 
 impl Map<'_> {
+    /// Look again for a script, with nothing left of an order that broke off.
+    fn afresh(&mut self) {
+        (self.cost, self.within, self.tried) = Default::default();
+    }
+
     /// The ground under the package now with its road beds dug: the same
     /// final ground the resident world judges edits against.
     fn dug(&mut self, header: &Header) -> Result<Option<Arc<crate::terrain::Field>>, String> {
@@ -983,6 +988,9 @@ pub(in crate::regions) fn prepare(
     result
 }
 
+/// Why an order to several people without any is refused.
+const NOBODY: &str = "Choose somebody first";
+
 /// An order to several people on this copy of the delivery, or everyone who
 /// cannot follow it.
 fn group_order(
@@ -997,7 +1005,7 @@ fn group_order(
         return Err("stale physical read".into());
     }
     if people.is_empty() {
-        return Err("Choose somebody first".into());
+        return Err(NOBODY.into());
     }
     let mut prepared = prepared.ok_or("start a supply trial first")?;
     let Trial::Traffic(t) = &mut prepared.trial else {

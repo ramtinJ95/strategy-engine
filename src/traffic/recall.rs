@@ -459,12 +459,8 @@ impl Traffic {
             }
         })?;
         if a.off != on {
-            return Err(if on {
-                "They are at work already"
-            } else {
-                "They are off the job already"
-            }
-            .into());
+            let now = if on { "at work" } else { "off the job" };
+            return Err(format!("{} is {now} already", a.who(id)));
         }
         if self.distance.is_some() {
             return Err("nobody can turn back while distance is tracked".into());
