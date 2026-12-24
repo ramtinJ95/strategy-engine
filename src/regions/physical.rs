@@ -10,11 +10,13 @@ use crate::{
     Hit, PlacedSite, Support, Water,
     geometry::{Cast, contact_order},
     sight::Tile,
+    state::{Saved, state},
     terrain::Lattice,
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -138,9 +140,30 @@ pub(super) struct Prepared {
     /// Everyone here with the work this trial gave them, until the session
     /// that began it takes them over.
     pub hired: Option<Box<crate::people::People>>,
-    /// The tick of the trial before it on which whoever was under way went
-    /// over into this one, as they were.
-    pub since: Option<u64>,
+}
+
+state!(Prepared { kept: trial, owners; passing: hired; });
+
+impl Saved for Owners {
+    fn write(&self) -> std::result::Result<Value, String> {
+        self.0.to_vec().write()
+    }
+    fn read(from: Value) -> std::result::Result<Self, String> {
+        let rows: Vec<u64> = Saved::read(from)?;
+        Ok(Self(rows.try_into().map_err(|_| "is of other land")?))
+    }
+}
+
+impl Saved for crate::Trial {
+    fn write(&self) -> std::result::Result<Value, String> {
+        match self {
+            Self::Traffic(t) => t.write(),
+            Self::Solo(_) => Err("is a solo walk".into()),
+        }
+    }
+    fn read(from: Value) -> std::result::Result<Self, String> {
+        Saved::read(from).map(Self::Traffic)
+    }
 }
 
 struct Query {

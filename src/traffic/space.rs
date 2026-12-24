@@ -189,6 +189,14 @@ impl Districts {
         result
     }
 
+    /// The same for lanes from a save.
+    pub fn again(lanes: &[Lane], len: usize) -> Result<Self, String> {
+        if lanes.len() > super::MAX_FLOWS || len > super::MAX_AGENTS {
+            return Err("holds more crews or people than a delivery can".into());
+        }
+        Ok(Self::new(lanes, len))
+    }
+
     pub fn len(&self) -> usize {
         self.parts.len()
     }

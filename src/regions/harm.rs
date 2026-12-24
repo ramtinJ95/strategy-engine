@@ -1,12 +1,13 @@
 //! What the blows of a delivery do. They land between two ticks: a part that
-//! can take no more breaks by the player's own command, and a body falls. A
-//! save holds the order to strike and nothing of what follows from it, for a
-//! replay makes the same of it.
+//! can take no more breaks by the player's own command, and a body falls. The
+//! record of orders has the order to strike and nothing of what follows from
+//! it.
 use super::{Action, Cache, Reply, physical, worker::LiveResult};
 use crate::{
     Trial,
     harm::{Blow, Condition, Outcome, Target},
     people::PersonId,
+    state::state,
     traffic::{Traffic, strike::Swing},
 };
 use std::{
@@ -27,7 +28,7 @@ pub(super) type Part = (String, String);
 #[derive(Clone, Default)]
 pub(super) struct Harm {
     /// Every part that was hit and stands, and who struck it last.
-    parts: BTreeMap<Part, (Condition, PersonId)>,
+    pub(super) parts: BTreeMap<Part, (Condition, PersonId)>,
     /// Those of them that can take no more, and why they have not come down.
     giving: BTreeMap<Part, Giving>,
     log: VecDeque<Blow>,
@@ -51,6 +52,12 @@ struct Giving {
     why: String,
 }
 
+state!(Harm {
+    kept: parts, giving, log;
+    made: #[cfg(feature = "viewer")] marks = Default::default();
+});
+state!(Giving { kept: next, tries, why; });
+
 /// A part that was hit and stands.
 #[derive(Clone, Copy)]
 pub(crate) struct Harmed<'a> {
@@ -63,21 +70,6 @@ pub(crate) struct Harmed<'a> {
 }
 
 impl Harm {
-    /// As a save holds it: every part hit so far, what is left of it and who
-    /// struck it last.
-    pub fn saved(&self) -> Vec<(Part, (Condition, PersonId))> {
-        self.parts.clone().into_iter().collect()
-    }
-
-    pub fn restored(saved: Vec<(Part, (Condition, PersonId))>) -> Self {
-        let mut harm = Self {
-            parts: saved.into_iter().collect(),
-            ..Self::default()
-        };
-        harm.restart();
-        harm
-    }
-
     /// The ticks of another delivery begin.
     pub fn restart(&mut self) {
         self.log.clear();
@@ -219,7 +211,7 @@ impl Cache {
             Ok(found) => found,
         };
         let Following { action, .. } = self.following.take().expect("one");
-        self.follow_from(action, found?);
+        self.follow_from(action, found)?;
         Ok(true)
     }
 
@@ -308,14 +300,12 @@ impl Cache {
         false
     }
 
-    /// Do what follows from an order that is on record: a replay does it
-    /// again, so this is not. It waits for whatever is being looked at.
+    /// Do what follows from an order that is on record, and so is not. It waits for whatever is being looked at.
     fn derive(&mut self, action: Action) -> Result<(), String> {
         // Nobody still looks at the land before it.
         self.await_look()?;
         let answer = self.ask(&action)?;
-        let update = answer.recv().map_err(|e| e.to_string())??;
-        self.follow_from(action, update);
+        self.follow_from(action, answer.recv().map_err(|e| e.to_string()).flatten())?;
         Ok(())
     }
 
@@ -326,11 +316,11 @@ impl Cache {
     pub(super) fn follow_from(
         &mut self,
         action: Action,
-        update: physical::Update,
-    ) -> Option<Reply<'static>> {
+        answer: LiveResult,
+    ) -> Result<Option<Reply<'static>>, String> {
         let waiting = self.requested.replace(action);
         self.derives = true;
-        let reply = self.apply_live(update);
+        let reply = self.apply_live(answer);
         self.derives = false;
         self.requested = waiting;
         reply

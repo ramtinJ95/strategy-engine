@@ -179,6 +179,8 @@ pub struct Takes {
     pub ticks: u32,
 }
 
+crate::state::state!(plain Takes);
+
 impl Takes {
     pub(crate) fn add(&mut self, other: &Self) -> Result<(), String> {
         const MUCH: &str = "that is too much work for one order";

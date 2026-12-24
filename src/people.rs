@@ -9,6 +9,7 @@ use crate::{
     generate::Stream,
     harm::Condition,
     motion::End,
+    state::state,
     traffic::{group::Called, strike::Fallen, walk::Place},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -124,81 +125,40 @@ impl Canonical for PersonId {
 }
 
 /// What someone's work is: at which site, and what they make there.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(from = "Written")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Job {
     pub site: String,
     /// The good a process there turns out. None for whoever carries.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub makes: Option<String>,
 }
 
-/// A job as a save holds it. Before anyone but carriers had work, it was
-/// the site alone.
-#[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum Written {
-    Site(String),
-    Job {
-        site: String,
-        #[serde(default)]
-        makes: Option<String>,
-    },
-}
-
-impl From<Written> for Job {
-    fn from(written: Written) -> Self {
-        let (site, makes) = match written {
-            Written::Site(site) => (site, None),
-            Written::Job { site, makes } => (site, makes),
-        };
-        Self { site, makes }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Person {
     /// What they are, for good.
-    #[serde(default, skip_serializing_if = "Kind::is_first")]
     pub kind: Kind,
     /// What everyone calls them, given once when they are registered. A
-    /// command that renames someone would set this and nothing else. A save
-    /// keeps everyone's apart, as they are when it is written, and nobody has
-    /// one while it is played back.
-    #[serde(skip)]
+    /// command that renames someone would set this and nothing else.
     pub name: String,
     pub home: Option<String>,
     pub work: Option<Job>,
     /// Put on the ground rather than in a house. A trial that runs knows
     /// better where they are by now.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out: Option<Out>,
     /// The harm done to them. Whoever has taken all that their kind takes has
     /// fallen, and lies where `out` says.
-    #[serde(default, skip_serializing_if = "is_zero")]
     pub hurt: u32,
     /// Who struck them last.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub struck_by: Option<PersonId>,
     /// How they lie once they have fallen.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lies: Option<Box<Fallen>>,
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
 /// Where someone is on the ground, and where they are on their way to.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Out {
     pub at: End,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Place>,
     /// The group they are of, if they were ordered with others.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub called: Option<Called>,
 }
 
@@ -279,8 +239,7 @@ impl Listed {
 }
 
 /// Where someone lived and worked before an edit.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Was {
     home: Option<String>,
     work: Option<Job>,
@@ -289,8 +248,7 @@ struct Was {
 /// Everyone a layout edit changed, as they were. None is someone it
 /// registered. The edit it belongs to keeps it, so whatever can be undone in
 /// the layout can be undone here.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(transparent)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Moved(BTreeMap<PersonId, Option<Was>>);
 
 impl Moved {
@@ -300,9 +258,14 @@ impl Moved {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(transparent)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct People(BTreeMap<PersonId, Person>);
+
+state!(Job { kept: site, makes; });
+state!(Person { kept: kind, name, home, work, out, hurt, struck_by, lies; });
+state!(Out { kept: at, to, called; });
+state!(Was { kept: home, work; });
+state!(around Moved, People);
 
 impl People {
     pub(crate) fn get(&self, id: &PersonId) -> Option<&Person> {
@@ -430,24 +393,11 @@ impl People {
         self.0.get_mut(id).expect("registered")
     }
 
-    /// What everyone registered is called, for a save.
+    /// What everyone registered is called.
     pub(crate) fn names(&self) -> BTreeMap<&PersonId, &str> {
         (self.0.iter())
             .map(|(id, p)| (id, p.name.as_str()))
             .collect()
-    }
-
-    /// Call everyone what a save says, whatever the list holds by now. Only
-    /// whom it has no name for, as from before people had any, is given one.
-    pub(crate) fn restore_names(&mut self, mut saved: BTreeMap<PersonId, String>, seed: u32) {
-        for (id, person) in &mut self.0 {
-            person.name = saved.remove(id).unwrap_or_default();
-        }
-        let nameless = self.0.iter().filter(|(_, p)| p.name.is_empty());
-        for id in nameless.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
-            let name = self.pick(&NAMES, &id, seed);
-            self.0.get_mut(&id).expect("registered").name = name;
-        }
     }
 
     /// Follow the layout: `sites` holds every building and how many people
@@ -630,78 +580,6 @@ impl People {
     }
 }
 
-// Of the first kind and in a house, as everyone once was: else see `People`.
-crate::fingerprint::record!(Person: home, work; skip kind, name, out, hurt, struck_by, lies);
-crate::fingerprint::record!(Was: home, work);
-
-impl Canonical for Job {
-    fn feed(&self, out: &mut Section) {
-        self.site.feed(out);
-        // Optional: a carrier's job reads as it did when it was a site.
-        if let Some(good) = &self.makes {
-            "makes.v1".feed(out);
-            good.feed(out);
-        }
-    }
-}
-
-impl Canonical for People {
-    fn feed(&self, out: &mut Section) {
-        self.0.len().feed(out);
-        for (id, person) in &self.0 {
-            id.feed(out);
-            person.feed(out);
-        }
-        for (id, Person { kind, out: on, .. }) in &self.0 {
-            if kind.is_first() && on.is_none() {
-                continue;
-            }
-            "kind.v1".feed(out);
-            id.feed(out);
-            kind.feed(out);
-            if let Some(Out { at, to, called }) = on {
-                at.feed(out);
-                match to {
-                    None => 0u8.feed(out),
-                    Some(Place::Site(site)) => {
-                        1u8.feed(out);
-                        site.feed(out);
-                    }
-                    Some(Place::Ground(at)) => {
-                        2u8.feed(out);
-                        at.feed(out);
-                    }
-                }
-                if let Some(called) = called {
-                    "group.v1".feed(out);
-                    called.feed(out);
-                }
-            }
-        }
-        // Optional: nobody was ever hurt.
-        for (id, person) in self.0.iter().filter(|(_, p)| p.hurt > 0) {
-            "harm.v1".feed(out);
-            id.feed(out);
-            person.hurt.feed(out);
-            person.struck_by.feed(out);
-            if let Some(fallen) = &person.lies {
-                fallen.at.feed(out);
-                fallen.load.feed(out);
-            }
-        }
-    }
-}
-
-impl Canonical for Moved {
-    fn feed(&self, out: &mut Section) {
-        self.0.len().feed(out);
-        for (id, was) in &self.0 {
-            id.feed(out);
-            was.feed(out);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -737,25 +615,6 @@ mod tests {
         for bad in ["b", "b.0", "b.01", "b.+1", ".1", "b c.1"] {
             assert!(bad.parse::<PersonId>().is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn a_save_from_when_work_was_a_site_holds_the_same_carriers() {
-        let old = r#"{"a.1":{"home":"a","work":"mill"},"b.1":{"home":"b","work":null}}"#;
-        let people: People = serde_json::from_str(old).unwrap();
-        let carrier = people.get(&"a.1".parse().unwrap()).unwrap();
-        assert_eq!(carrier.work, Some(crew(None, 1).0));
-        // The outcome such a save was written with is still what they make.
-        let digest = |feed: &dyn Fn(&mut Section)| {
-            let mut out = Section::new("person");
-            feed(&mut out);
-            out.finish()
-        };
-        let then = digest(&|out| {
-            Some("a".to_owned()).feed(out);
-            Some("mill".to_owned()).feed(out);
-        });
-        assert_eq!(digest(&|out| carrier.feed(out)), then);
     }
 
     #[test]

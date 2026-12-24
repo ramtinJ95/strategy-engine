@@ -30,7 +30,7 @@ impl Order {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Preparing,
@@ -52,6 +52,9 @@ pub struct Assignment {
     /// Time left on the current preparation or production unit.
     pub ticks_left: u32,
 }
+
+crate::state::state!(plain Phase, Work);
+crate::state::state!(Assignment { kept: order, phase, units_done, ticks_left; });
 
 impl Assignment {
     pub(super) fn new(order: usize) -> Self {
@@ -99,7 +102,7 @@ impl Assignment {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Work {
     pub assigned: usize,
     pub preparing: usize,

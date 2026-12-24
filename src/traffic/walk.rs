@@ -10,7 +10,7 @@ use super::{
     Agent, Lane, Leg, State, Traffic, TrafficStatus, build, gap, priority, recall::SIDESTEP,
     stand::Stand,
 };
-use crate::{Kind, motion::End, people::PersonId, regions::Doing};
+use crate::{Kind, motion::End, people::PersonId, regions::Doing, state::state};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ pub enum Place {
     Ground([f64; 2]),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     /// Still on the way home with the crew. They set out from there.
@@ -151,6 +151,16 @@ pub struct Walk {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub barred: bool,
 }
+
+state!(plain Place, Phase);
+state!(Way { kept: leg, road, room, past, turns; });
+state!(Aside { kept: side, stepped, back; });
+state!(Next { kept: to, goal, way, at, then; });
+state!(Former { kept: way, from, goal, at, former; });
+state!(Walk {
+    kept: phase, to, waits_for, position, from, goal, way, elapsed, next, until, aside, asked,
+        then, stuck, former, barred;
+});
 
 /// What someone does first about an order to go somewhere.
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]

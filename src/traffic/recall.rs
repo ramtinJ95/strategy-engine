@@ -10,7 +10,7 @@ use super::{
 use crate::{Motion, MotionStatus, Route, motion::Between};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Standing to take the load over, before the first step out of the file.
 const HANDOVER: u16 = 90;
@@ -41,7 +41,7 @@ pub struct Recall {
 }
 
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum Phase {
     /// In the file still, as far as the spot with room.
@@ -53,6 +53,9 @@ pub enum Phase {
     /// Home, their load in the source. The crew's trip is not over.
     Back,
 }
+
+crate::state::state!(plain Phase);
+crate::state::state!(Recall { kept: phase, order, from, trailed; });
 
 /// What became of the work of a carrier who was taken off the job.
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]

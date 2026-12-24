@@ -670,6 +670,8 @@ pub(super) struct Store {
     db: Connection,
     pub(super) plots: BTreeMap<String, Plot>,
     pub(super) undo: std::collections::VecDeque<super::physical::Undo>,
+    /// Layout edits in force, also those too old to undo.
+    pub(super) edits: usize,
     side: i32,
     halo: i32,
     legacy: bool,
@@ -823,6 +825,7 @@ impl Store {
                 db,
                 plots: BTreeMap::new(),
                 undo: Default::default(),
+                edits: 0,
                 side: recipe.side.into(),
                 halo: halo(recipe),
                 legacy,

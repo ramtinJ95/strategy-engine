@@ -21,6 +21,8 @@ pub(super) struct Detour {
     pub original: std::sync::Arc<Leg>,
 }
 
+crate::state::state!(Detour { kept: avoid, original; });
+
 #[cfg(feature = "viewer")]
 pub(crate) struct Convoy<'a> {
     pub request: Option<usize>,

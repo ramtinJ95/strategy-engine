@@ -148,6 +148,10 @@ impl Freight {
                 .ok_or("unknown checkpoint bin")?;
             balance[i] += i128::from(item.units);
         }
+        b.restocked = (folds.restocked.iter().enumerate())
+            .filter(|&(_, &units)| units != 0)
+            .map(|(bin, &units)| Ok((bin, units.try_into().map_err(|_| "too much restocked")?)))
+            .collect::<Result<_, &str>>()?;
         b.next_due = None;
         b.pending_output = 0;
         for (p, (finished, due)) in b.production.iter_mut().zip(self.jobs) {
