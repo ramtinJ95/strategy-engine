@@ -22,13 +22,20 @@ pub(in crate::viewer) enum Outcome {
     Loaded(SlotReport),
 }
 
-type Built = Result<(Live, SlotReport), String>;
+/// What takes the place of the running valley.
+pub(super) enum Next {
+    Saved(Box<Live>, SlotReport),
+    Game(Box<super::game::Game>),
+}
+
+type Built = Result<Next, String>;
 
 #[derive(Default)]
 pub(super) struct Saves {
     /// The slot the panel's buttons act on.
     chosen: usize,
-    /// The slot asked for and the thread that builds it.
+    /// The save or new game asked for, as the player knows it, and the thread
+    /// that builds it.
     loading: Option<(String, mpsc::Receiver<Built>)>,
     outcome: Option<Outcome>,
 }
@@ -46,9 +53,9 @@ impl Survey {
         self.saves.outcome.as_ref()
     }
 
-    /// The save being loaded, as the panel names it.
+    /// The save or new game being loaded, as the panel names it.
     pub fn loading(&self) -> Option<String> {
-        Some(label(&self.saves.loading.as_ref()?.0))
+        Some(self.saves.loading.as_ref()?.0.clone())
     }
 
     /// Why this scene cannot be saved or replaced now.
@@ -74,7 +81,8 @@ impl Survey {
         Ok(())
     }
 
-    pub(super) fn load(&mut self, slot: &str) -> Result<(), String> {
+    /// Whether another valley can take the place of this one now.
+    pub(super) fn replaceable(&self) -> Result<(), String> {
         self.slots_open()?;
         // The held session has nothing in flight, so replacing it never
         // waits for a route check and none lands in the wrong one.
@@ -84,7 +92,23 @@ impl Survey {
         if self.checking_script() {
             return Err("a script is being checked".into());
         }
+        Ok(())
+    }
+
+    pub(super) fn load(&mut self, slot: &str) -> Result<(), String> {
+        self.replaceable()?;
         let build = self.live.cache.load_slot::<Live>(slot, true)?;
+        self.replace_with(label(slot), || {
+            build().map(|(live, report)| Next::Saved(Box::new(live), report))
+        })
+    }
+
+    /// Build another valley off the frame thread, and hold this one for it.
+    pub(super) fn replace_with(
+        &mut self,
+        name: String,
+        build: impl FnOnce() -> Built + Send + 'static,
+    ) -> Result<(), String> {
         let (tx, built) = mpsc::channel();
         std::thread::Builder::new()
             .name("load".into())
@@ -92,7 +116,7 @@ impl Survey {
                 let _ = tx.send(build());
             })
             .map_err(|e| format!("Cannot start loading: {e}"))?;
-        self.saves.loading = Some((slot.to_owned(), built));
+        self.saves.loading = Some((name, built));
         Ok(())
     }
 
@@ -120,19 +144,27 @@ impl Survey {
             Err(mpsc::RecvTimeoutError::Disconnected) => Err("Loading stopped".into()),
         };
         self.saves.loading = None;
-        let ready = built.and_then(|(mut live, report)| {
-            live.clear_feedback();
-            live.cache.lay_base(renderer)?;
-            Ok((live, report))
-        });
-        match ready {
-            Ok((live, report)) => {
+        let shown = built.and_then(|next| self.show_next(next, renderer));
+        if let Err(error) = shown {
+            self.live.clear_feedback();
+            self.live.error = Some(error);
+        }
+        true
+    }
+
+    fn show_next(&mut self, next: Next, renderer: &Renderer) -> Result<(), String> {
+        match next {
+            Next::Game(game) => self.begin(game.open(renderer)?),
+            Next::Saved(mut live, report) => {
+                live.clear_feedback();
+                live.cache.lay_base(renderer)?;
                 let rule = if self.live.cache.rule().source.is_some() {
                     " · Crews follow the built-in rule"
                 } else {
                     ""
                 };
-                self.show_live(live);
+                self.show_live(*live);
+                self.began_from(label(&report.slot));
                 self.playback.pause();
                 self.autoplay = false;
                 self.hovered = None;
@@ -141,12 +173,8 @@ impl Survey {
                 self.note(format!("Loaded {} · Paused{rule}", label(&report.slot)));
                 self.saves.outcome = Some(Outcome::Loaded(report));
             }
-            Err(error) => {
-                self.live.clear_feedback();
-                self.live.error = Some(error);
-            }
         }
-        true
+        Ok(())
     }
 
     pub(super) fn save_controls(&mut self, ui: &mut Ui) {

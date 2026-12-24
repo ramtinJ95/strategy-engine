@@ -1,13 +1,49 @@
 //! Disposable built-in valley only. Never sweep custom packages or saves.
 use super::super::Temporary;
 use super::{Cache, Canonical, File, Path, Recipe, Result, Section, Store, read_only, recipe_id};
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, sync::Arc};
 
 // Drop after the worker closes SQLite. Other viewers can share the same
 // immutable package, but only an unused generation can be collected.
 pub(crate) struct Lease {
     _reader: File,
-    _temporary: Option<Temporary>,
+    place: Place,
+}
+
+/// Where the live valley keeps what it bakes, its saves and the published
+/// revisions that a new game can start on.
+#[derive(Clone)]
+pub(crate) struct Place {
+    root: PathBuf,
+    saves: PathBuf,
+    pub revisions: PathBuf,
+    // One nobody named is gone with the last valley that was opened in it.
+    _temporary: Option<Arc<Temporary>>,
+}
+
+impl Lease {
+    pub fn place(&self) -> &Place {
+        &self.place
+    }
+}
+
+impl Place {
+    pub fn new(
+        root: Option<PathBuf>,
+        saves: Option<PathBuf>,
+        revisions: Option<PathBuf>,
+    ) -> std::result::Result<Self, String> {
+        let temporary = (root.is_none().then(Temporary::new).transpose())
+            .map_err(|e| format!("Temporary valley: {e}"))?
+            .map(Arc::new);
+        let root = root.unwrap_or_else(|| temporary.as_ref().expect("made above").0.clone());
+        Ok(Self {
+            saves: saves.unwrap_or_else(|| root.join("saves")),
+            revisions: revisions.unwrap_or_else(|| root.join("revisions")),
+            root,
+            _temporary: temporary,
+        })
+    }
 }
 
 fn lock_file(path: &Path) -> std::io::Result<File> {
@@ -39,12 +75,7 @@ fn seal(path: &Path, key: &str) -> Result<String> {
     Ok(hash.file(file)?)
 }
 
-fn load(
-    dir: &Path,
-    key: &str,
-    recipe: Recipe,
-    renderer: Option<&crate::render::Renderer>,
-) -> Result<Cache> {
+fn load(dir: &Path, key: &str, recipe: Recipe, render: bool) -> Result<Cache> {
     let expected = seal(&dir.join("regions.sqlite"), key)?;
     let seal = dir.join("seal");
     let info = seal.symlink_metadata()?;
@@ -58,10 +89,7 @@ fn load(
     if recipe_id(header.recipe)? != recipe_id(recipe)? {
         return Err("wrong river recipe".into());
     }
-    let mut cache = Cache::from_store(store, header, renderer.is_some())?;
-    if let Some(renderer) = renderer {
-        cache.lay_base(renderer)?;
-    }
+    let cache = Cache::from_store(store, header, render)?;
     cache.worker.navigation()?;
     Ok(cache)
 }
@@ -111,12 +139,7 @@ fn sweep(root: &Path, keep: &Path) -> Result<()> {
     Ok(())
 }
 
-fn package(
-    root: &Path,
-    recipe: Recipe,
-    build: &str,
-    renderer: Option<&crate::render::Renderer>,
-) -> Result<(Cache, File)> {
+fn package(root: &Path, recipe: Recipe, build: &str, render: bool) -> Result<(Cache, File)> {
     let key = key(recipe, build);
     let dir = root.join(format!("river-{key}"));
     fs::create_dir_all(root)?;
@@ -130,7 +153,7 @@ fn package(
     remove_staging(&dir)?;
     let reader = lock_file(&dir.join("readers"))?;
     let path = dir.join("regions.sqlite");
-    let cache = match load(&dir, &key, recipe, renderer) {
+    let cache = match load(&dir, &key, recipe, render) {
         Ok(cache) => cache,
         Err(e) => {
             if path.try_exists()? {
@@ -155,7 +178,7 @@ fn package(
             fs::write(dir.join("seal"), digest)?;
             fs::rename(tmp, path)?;
             reader.unlock()?;
-            load(&dir, &key, recipe, renderer)?
+            load(&dir, &key, recipe, render)?
         }
     };
     reader.lock_shared()?;
@@ -165,28 +188,21 @@ fn package(
     Ok((cache, reader))
 }
 
+/// The valley of a recipe, for any thread. `render` prepares pages for a
+/// renderer, whose owner lays the base.
 pub(crate) fn open(
-    root: Option<PathBuf>,
-    saves: Option<PathBuf>,
+    place: &Place,
     recipe: Recipe,
-    renderer: &crate::render::Renderer,
+    render: bool,
 ) -> std::result::Result<(Cache, Lease), String> {
-    let temporary = root
-        .is_none()
-        .then(Temporary::new)
-        .transpose()
-        .map_err(|e| format!("Temporary valley: {e}"))?;
-    let root = root
-        .as_deref()
-        .unwrap_or_else(|| &temporary.as_ref().unwrap().0);
-    let (mut cache, reader) = package(root, recipe, env!("VALLEY_BUILD"), Some(renderer))
-        .map_err(|e| format!("River cache {}: {e}", root.display()))?;
-    cache.saves = Some(saves.unwrap_or_else(|| root.join("saves")));
+    let (mut cache, reader) = package(&place.root, recipe, env!("VALLEY_BUILD"), render)
+        .map_err(|e| format!("River cache {}: {e}", place.root.display()))?;
+    cache.saves = Some(place.saves.clone());
     Ok((
         cache,
         Lease {
             _reader: reader,
-            _temporary: temporary,
+            place: place.clone(),
         },
     ))
 }
@@ -200,7 +216,7 @@ fn another_build_cannot_supply_the_valley_even_if_renamed() {
     };
     let root = Temporary::new().unwrap();
     let dir = |build| root.0.join(format!("river-{}", key(recipe, build)));
-    let old = package(&root.0, recipe, "previous build", None).unwrap();
+    let old = package(&root.0, recipe, "previous build", false).unwrap();
     let current = dir("current build");
     fs::create_dir(&current).unwrap();
     for file in ["regions.sqlite", "seal"] {
@@ -209,11 +225,11 @@ fn another_build_cannot_supply_the_valley_even_if_renamed() {
     let stale = fs::read(current.join("seal")).unwrap();
     let interrupted = current.join("bake-interrupted.sqlite");
     File::create_new(&interrupted).unwrap();
-    drop(package(&root.0, recipe, "current build", None).unwrap());
+    drop(package(&root.0, recipe, "current build", false).unwrap());
     assert_ne!(stale, fs::read(current.join("seal")).unwrap());
     assert!(!interrupted.exists());
     assert!(dir("previous build").exists());
     drop(old);
-    drop(package(&root.0, recipe, "current build", None).unwrap());
+    drop(package(&root.0, recipe, "current build", false).unwrap());
     assert!(!dir("previous build").exists());
 }

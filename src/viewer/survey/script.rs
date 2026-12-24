@@ -31,6 +31,11 @@ pub(in crate::viewer) struct Refused {
 #[derive(Serialize)]
 pub(in crate::viewer) struct State<'a> {
     running: Rule,
+    /// The revision or save this valley began from, with its rule then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    began: Option<&'a super::game::Began>,
+    /// Whether the running rule is that one.
+    as_began: bool,
     /// Whether a script is being checked.
     checking: bool,
     /// How long the running script has been at the news of this tick. The
@@ -61,6 +66,8 @@ type Admitted = Result<Dispatcher, String>;
 pub(super) struct Scripts {
     /// The editor's text.
     text: String,
+    /// What a new game put there: the script that it began with.
+    placed: Option<String>,
     checking: Option<(Script, mpsc::Receiver<Admitted>)>,
     refused: Option<Refused>,
     /// The failure the player was last told of.
@@ -77,6 +84,7 @@ impl Default for Scripts {
     fn default() -> Self {
         Self {
             text: script::LIBRARY[0].1.into(),
+            placed: None,
             checking: None,
             refused: None,
             told: None,
@@ -87,8 +95,27 @@ impl Default for Scripts {
     }
 }
 
+impl Scripts {
+    /// The editor for a new game: it shows the script that runs, unless the
+    /// player has written in it.
+    pub fn carry(&mut self, runs: Option<String>) -> Self {
+        let text = std::mem::take(&mut self.text);
+        let shipped = script::LIBRARY.iter().any(|s| s.1 == text);
+        let mut next = Self::default();
+        if !shipped && self.placed.as_ref() != Some(&text) {
+            next.text = text;
+        } else if let Some(runs) = runs {
+            next.text.clone_from(&runs);
+            next.placed = Some(runs);
+        } else if shipped {
+            next.text = text;
+        }
+        next
+    }
+}
+
 /// A script's name as the panel shows it.
-fn label(name: &str) -> &str {
+pub(super) fn label(name: &str) -> &str {
     match name {
         "built_in" => "Built-in rule",
         "full_loads" => "Full loads",
@@ -122,6 +149,8 @@ impl Survey {
     pub fn script_state(&self) -> State<'_> {
         State {
             running: self.live.cache.rule(),
+            began: self.began.as_ref(),
+            as_began: self.on_first_rule(),
             checking: self.scripts.checking.is_some(),
             hearing_ms: (self.live.cache.hearing_for()).map(|t| t.as_millis() as u64),
             orders: {
@@ -188,7 +217,10 @@ impl Survey {
                 let rule = self.live.cache.apply_rule(rule);
                 self.live.error = None;
                 let left = self.left_off();
-                self.note(format!("Crews now follow: {}{left}", label(&rule.name)));
+                self.note(format!(
+                    "Crews now follow: {}{left}",
+                    self.rule_name(&rule.name, rule.identity.as_deref())
+                ));
             }
             Err(reason) => {
                 self.live.error = Some(format!("Script not applied: {}", explain(&reason)));
@@ -212,9 +244,8 @@ impl Survey {
             self.scripts.refused_on = report;
             self.scripts.told_refusal = why;
             if let Some(why) = &self.scripts.told_refusal {
-                let name = self.live.cache.rule().name;
                 let why = self.with_names(why);
-                let note = format!("{} · Order refused · {why}", label(&name));
+                let note = format!("{} · Order refused · {why}", self.running_rule());
                 self.note_on(on.as_ref(), note);
             }
         }
@@ -228,7 +259,7 @@ impl Survey {
                 "{} failed · {} · Crews now follow: {}{}",
                 label(&failed.name),
                 self.with_names(explain(&failed.reason)),
-                label(&self.live.cache.rule().name),
+                self.running_rule(),
                 self.left_off(),
             );
             let on = match &failed.at {
@@ -272,7 +303,7 @@ impl Survey {
             let alone = self.said(&by.on).is_none() && news.iter().all(|n| n.2 == by);
             let mut note = match alone {
                 true => self.giver(by),
-                false => label(&by.script).into(),
+                false => self.rule_name(&by.script, Some(&by.identity)),
             };
             for &(who, order, _) in &news {
                 let who = self.person_name(who);
@@ -304,7 +335,7 @@ impl Survey {
                 )
             }
         };
-        format!("{} {on}", label(&by.script))
+        format!("{} {on}", self.rule_name(&by.script, Some(&by.identity)))
     }
 
     /// Who last took someone off the job, sent them or put them back.
@@ -334,7 +365,7 @@ impl Survey {
             let id = a.person.as_ref()?;
             let mut orders = self.live.cache.orders().rev();
             let by = orders.find(|o| o.order.told().contains(id))?.by?;
-            (!self.runs(by)).then(|| (label(&by.script).to_owned(), id.clone()))
+            (!self.runs(by)).then(|| (self.rule_name(&by.script, Some(&by.identity)), id.clone()))
         })
         .collect()
     }
@@ -370,15 +401,27 @@ impl Survey {
         );
         let running = self.live.cache.rule();
         ui.label(match running.tick {
-            Some(tick) => format!("Running: {} · since tick {tick}", label(&running.name)),
-            None => format!("Running: {}", label(&running.name)),
+            Some(tick) => format!("Running: {} · since tick {tick}", self.running_rule()),
+            None => format!("Running: {}", self.running_rule()),
         });
+        if let Some(origin) = self.rule_origin() {
+            ui.colored_label(MUTED, origin);
+        }
         ui.separator();
         ui.horizontal(|ui| {
             for (name, text) in script::LIBRARY {
                 let shown = self.scripts.text == text;
                 if ui.selectable_label(shown, label(name)).clicked() {
                     self.scripts.text = text.into();
+                }
+            }
+            // One that did not come with the game can be read as well.
+            if let Some(text) = &running.source
+                && !script::LIBRARY.iter().any(|s| s.1 == text)
+            {
+                let shown = self.scripts.text == *text;
+                if ui.selectable_label(shown, self.running_rule()).clicked() {
+                    self.scripts.text.clone_from(text);
                 }
             }
         });

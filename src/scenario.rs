@@ -1,14 +1,16 @@
 //! Headless, immutable scenario revisions with separate, private play saves.
 mod authored;
 mod slots;
+#[cfg(any(test, feature = "viewer"))]
+mod start;
 use crate::{
-    Command, Recipe, Session,
+    Command, Recipe, Script, Session,
     fingerprint::{Canonical, Section, VERSION},
     regions::{
         Stream,
         identity::{self, Bake},
     },
-    validate_id,
+    script, validate_id,
 };
 pub use authored::{AuthoredBounds, AuthoredDescription, AuthoredIdentity, AuthoredSource};
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) use slots::tests::{common::TempDir, fixture};
 pub use slots::{Play, recovery};
 pub(crate) use slots::{fetch, store};
+#[cfg(any(test, feature = "viewer"))]
+pub(crate) use start::Start;
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -24,6 +28,12 @@ use std::{
 
 const FORMAT: u32 = 1;
 const BAKED: u32 = 2;
+/// A valley that is baked from its recipe where it is played, and the script
+/// a new game there starts on. What it holds is checked by content, so
+/// another build of the engine opens it too.
+const VALLEY: u32 = 3;
+/// The script beside a valley's plan.
+const RULES: &str = "rules.luau";
 
 pub enum Candidate {
     Resident(Box<Session>),
@@ -36,7 +46,6 @@ pub struct Scenario {
     build: String,
 }
 
-// Reserve scripts (module content + API identity) for a later format.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -52,12 +61,51 @@ pub struct Manifest {
         deserialize_with = "present_bake"
     )]
     bake: Option<Bake>,
+    /// The script a new game starts on. Without one it is the built-in rule.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_script"
+    )]
+    script: Option<Rules>,
+}
+
+/// What `rules.luau` was when its revision was published.
+#[derive(Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Rules {
+    /// The digest that `Rule` gives as its identity.
+    digest: String,
+    /// The version of the API it is written for.
+    api: u32,
 }
 
 fn present_bake<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Bake>, D::Error> {
     Bake::deserialize(d)
         .map(Some)
         .map_err(|e| serde::de::Error::custom(format!("invalid bake identity: {e}")))
+}
+
+fn present_script<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Rules>, D::Error> {
+    Rules::deserialize(d)
+        .map(Some)
+        .map_err(|e| serde::de::Error::custom(format!("invalid script identity: {e}")))
+}
+
+/// A valley's recipe, from the text of its plan.
+fn valley(command: &Command) -> Option<Recipe> {
+    match command {
+        Command::Generate { recipe } if !Recipe::bake_only(recipe.side) => Some(*recipe),
+        _ => None,
+    }
+}
+
+/// The text of a revision's script, if it has one.
+fn rules(dir: &Path) -> Result<Option<String>, String> {
+    match dir.join(RULES).symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        _ => read(dir, RULES, script::MAX_SOURCE as u64).map(Some),
+    }
 }
 
 impl Scenario {
@@ -90,7 +138,24 @@ impl Scenario {
     }
 
     pub fn describe_with_bake(&self, revision: &str, bake: bool) -> Result<Manifest, String> {
-        let (_, manifest) = self.prepare(revision, &self.directory(revision)?, bake, None)?;
+        let dir = self.directory(revision)?;
+        let (command, source) = load(&dir, None)?;
+        if let Some(recipe) = valley(&command).filter(|_| !bake) {
+            let script = rules(&dir)?;
+            let described = script.as_deref().map(Rules::of).transpose()?;
+            Script::from(script).admit(None).map_err(refused)?;
+            return Ok(Manifest {
+                format: VALLEY,
+                revision: revision.into(),
+                build: self.build.clone(),
+                fingerprint_version: VERSION,
+                source,
+                layout: identity::recipe_id(recipe)?,
+                bake: None,
+                script: described,
+            });
+        }
+        let (_, manifest) = self.prepare(revision, &dir, bake, None)?;
         Ok(manifest)
     }
 
@@ -104,11 +169,14 @@ impl Scenario {
 
     pub fn candidate(&self, revision: &str) -> Result<(Candidate, Manifest), String> {
         let dir = self.directory(revision)?;
-        let manifest: Manifest = serde_json::from_str(&read(&dir, "manifest.json", 4096)?)
-            .map_err(|e| format!("invalid manifest: {e}"))?;
+        let manifest = Manifest::read(&dir)?;
+        if manifest.format == VALLEY {
+            return Err("a valley's revision opens as a new game in the live valley".into());
+        }
         let baked = manifest.bake.is_some();
         if manifest.format != (if baked { BAKED } else { FORMAT })
             || manifest.fingerprint_version != VERSION
+            || manifest.script.is_some()
         {
             return Err("unsupported scenario or fingerprint version".into());
         }
@@ -129,6 +197,10 @@ impl Scenario {
         expected: Option<&Manifest>,
     ) -> Result<(Candidate, Manifest), String> {
         let (command, source) = load(dir, expected.map(|m| m.source.as_str()))?;
+        // These sessions hear no news and keep no script with their journal.
+        if rules(dir)?.is_some() {
+            return Err(format!("only a valley's revision can have {RULES}"));
+        }
         let (session, layout) = match command {
             Command::Map { .. } => {
                 let mut session = Box::<Session>::default();
@@ -172,9 +244,30 @@ impl Scenario {
                 source,
                 layout,
                 bake,
+                script: None,
             },
         ))
     }
+}
+
+impl Manifest {
+    fn read(dir: &Path) -> Result<Self, String> {
+        serde_json::from_str(&read(dir, "manifest.json", 4096)?)
+            .map_err(|e| format!("invalid manifest: {e}"))
+    }
+}
+
+impl Rules {
+    fn of(source: &str) -> Result<Self, String> {
+        Ok(Self {
+            digest: script::identity(source),
+            api: script::api_version().ok_or(script::NO_SCRIPTS)?,
+        })
+    }
+}
+
+fn refused(reason: String) -> String {
+    format!("{RULES}: {reason}")
 }
 
 fn read(dir: &Path, name: &str, limit: u64) -> Result<String, String> {

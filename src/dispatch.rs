@@ -5,13 +5,13 @@
 //! A script is all of strict Luau with no library, so there is no clock, no
 //! randomness and no file to reach. The module starts afresh for each call:
 //! it keeps nothing, and a rule that has to remember needs a place in the
-//! engine. Published revisions, journals and saves have no script identity
-//! yet.
+//! engine. A valley's published revision has a script (`scenario::Start`);
+//! journals and saves do not yet.
 use crate::{
     Session,
     regions::{Action, Valley},
     scenario::read_regular,
-    script::News,
+    script::{MAX_SOURCE, News},
     traffic::{Dispatcher, Job, Reason, Traffic},
 };
 use std::ffi::CStr;
@@ -23,6 +23,8 @@ mod api;
 mod check;
 mod vm;
 
+/// The version of the API that a script is written for.
+pub(crate) const API: u32 = api::VERSION;
 #[cfg(feature = "viewer")]
 pub(crate) use api::definitions;
 
@@ -30,7 +32,6 @@ pub(crate) use api::definitions;
 /// news of one tick. `api` says what a host function costs.
 const STEPS_PER_TICK: u64 = 32_768;
 const CAP: usize = 1 << 20;
-const MAX_SOURCE: usize = 16 << 10;
 
 /// The script as the checker sees it: a function that returns `Rules`. The
 /// VM compiled the script on its own first, so it cannot end this function
