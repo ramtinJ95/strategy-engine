@@ -275,11 +275,16 @@ impl Cache {
             return Some((left, Outcome::Holds));
         }
         let t = self.struck_in().expect("a delivery with blows");
+        // They never came to the job they were about to take up.
+        let had = (t.agents[seat].moves).and_then(|_| t.job(seat));
         t.fall(seat);
         t.hold_all(|target| matches!(target, Target::Person(p) if p == who));
         let a = &t.agents[seat];
         let fallen = a.fallen.as_deref().expect("they fell").clone();
         let called = a.called.as_deref().cloned();
+        if let Some(job) = had {
+            self.people.employ(who, job);
+        }
         self.people.lay(who, &fallen, called);
         self.silence(who);
         Some((left, Outcome::Falls))

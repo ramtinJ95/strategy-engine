@@ -1491,6 +1491,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     });
     let seats = [0, 4, 5, 3].map(|seat| who(&mut s, seat));
     let [struck, two @ .., scout] = &seats;
+    let [carrier, miller] = [1, 6].map(|seat| who(&mut s, seat));
     // The rule of the first two saves gives every order a script can give.
     // Another is refused, and past the second save it fails.
     let since = s.cache.traffic().unwrap().tick;
@@ -1544,7 +1545,13 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             ),
             step(191),
         ],
-        vec![], // Until the last of the first crew is in, below.
+        // One of the first crew is given other work while they are out.
+        vec![
+            json!({"op":"duty","resident":miller,"on":false}),
+            json!({"op":"employ","resident":carrier,"site":"plot2","makes":"flour","instead_of":miller}),
+            step(1),
+        ],
+        vec![], // Until they are in, below.
         vec![
             json!({"op":"group","people":two,"order":"stand_down"}),
             json!({"op":"send","resident":scout,"to":{"site":"plot1"}}),
@@ -1560,31 +1567,35 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     };
     let package = std::fs::read(&pkg.0).unwrap();
     let mut hit = 0;
-    let saved: Vec<_> = (["one", "two", "three", "four"].into_iter().zip(&mut parts))
-        .map(|(slot, part)| {
-            play(&mut s, part);
-            // The very tick, before the crew sets out again: they came by the
-            // way round, longer than the road there is now.
-            while slot == "four" && s.cache.traffic().unwrap().agents[1].arrived_at.is_none() {
-                assert!(part.len() < 2400, "they are not in");
-                part.push(step(1));
-                play(&mut s, &part[part.len() - 1..]);
-            }
-            let held = whole(&mut s);
-            s.execute(action(json!({"op":"save_slot","slot":slot})))
-                .unwrap();
-            assert!(whole(&mut s) == held, "{slot}: a save changed something");
-            let rule = s.cache.rule().source.unwrap();
-            let failed = s.cache.slot.failed().map(|f| f.text.source.clone());
-            match slot {
-                "one" | "two" => assert!(rule == second && failed.is_none(), "{slot}"),
-                _ => assert!(rule == first && failed.as_ref() == Some(&second), "{slot}"),
-            }
-            assert_eq!(s.cache.slot.refused().is_some(), slot == "two");
-            hit = hit.max(s.cache.harm().parts.len());
-            (slot, held)
-        })
-        .collect();
+    let saved: Vec<_> = (["one", "two", "three", "four", "five"]
+        .into_iter()
+        .zip(&mut parts))
+    .map(|(slot, part)| {
+        play(&mut s, part);
+        // The very tick, before the crew sets out again: they came by the
+        // way round, longer than the road there is now.
+        while slot == "five" && s.cache.traffic().unwrap().agents[1].arrived_at.is_none() {
+            assert!(part.len() < 2400, "they are not in");
+            part.push(step(1));
+            play(&mut s, &part[part.len() - 1..]);
+        }
+        let held = whole(&mut s);
+        s.execute(action(json!({"op":"save_slot","slot":slot})))
+            .unwrap();
+        assert!(whole(&mut s) == held, "{slot}: a save changed something");
+        let rule = s.cache.rule().source.unwrap();
+        let failed = s.cache.slot.failed().map(|f| f.text.source.clone());
+        match slot {
+            "one" | "two" => assert!(rule == second && failed.is_none(), "{slot}"),
+            _ => assert!(rule == first && failed.as_ref() == Some(&second), "{slot}"),
+        }
+        assert_eq!(s.cache.slot.refused().is_some(), slot == "two");
+        hit = hit.max(s.cache.harm().parts.len());
+        (slot, held)
+    })
+    .collect();
+    let moves = |s: &mut Stream| s.cache.traffic().unwrap().agents[1].moves;
+    assert_eq!(moves(&mut s), Some(6));
     // There was something to lose.
     let given: std::collections::BTreeSet<_> = (s.cache.orders())
         .filter(|o| o.by.is_some())
@@ -1611,7 +1622,8 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         matches!(half[..], [Phase::Runs { .. }, Phase::Gathers]),
         "{half:?}"
     );
-    play(&mut s, &parts[4]);
+    play(&mut s, &parts[5]);
+    assert_eq!(moves(&mut s), None);
     let first = phases(&mut s).swap_remove(0);
     assert!(matches!(first, Phase::Stands { .. }), "{first:?}");
     let end = ("end", whole(&mut s));
@@ -4765,6 +4777,102 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     assert_eq!(s.cache.people, employed);
 }
 
+#[test]
+fn work_that_somebody_leaves_goes_to_another_and_everyone_has_theirs_the_next_day() {
+    use crate::people::At;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let made = |t: &crate::traffic::Traffic, job: usize| {
+        let job = &t.supply.as_ref().unwrap().production[job];
+        (job.finished, job.process.batches)
+    };
+    s.execute(bread(1)).unwrap();
+    // Three crews of two carry. Then come the miller and the baker.
+    let [miller, baker] = [6, 7].map(|seat| who(&mut s, seat));
+    let job = |s: &Stream, id: &crate::PersonId| {
+        let p = s.cache.person(id).unwrap();
+        (p.work, p.makes)
+    };
+    let [mill, bakery] = [&miller, &baker].map(|id| job(&s, id));
+    let give = |who: &crate::PersonId, (site, makes): &(Option<String>, Option<String>)| json!({"op":"employ","resident":who,"site":site,"makes":makes});
+    let idle = (s.cache.listing().unwrap().into_iter())
+        .find(|p| p.work.is_none() && p.home.is_some())
+        .unwrap()
+        .id;
+    // The baker is struck down off the job. Somebody without any has that work
+    // now, and comes from their house.
+    let one = striker(&mut s, [106., 20.]);
+    run(&mut s, json!({"op":"duty","resident":baker,"on":false}));
+    run(
+        &mut s,
+        json!({"op":"send","resident":baker,"to":{"ground":[100,20]}}),
+    );
+    step_until(&mut s, |t| {
+        (t.agents[7].walk.as_ref()).is_some_and(|w| w.phase == crate::traffic::walk::Phase::Stands)
+    });
+    strike(&mut s, &one, crate::harm::Target::Person(baker.clone())).unwrap();
+    step_until(&mut s, |t| t.agents[7].fallen.is_some());
+    // Neither a stranger nor a place that is taken: nothing changes.
+    let before = told(&mut s);
+    for no in [give(&one, &bakery), give(&idle, &mill), give(&baker, &mill)] {
+        assert!(s.execute(action(no.clone())).is_err(), "{no}");
+        assert_eq!(told(&mut s), before);
+    }
+    run(&mut s, give(&idle, &bakery));
+    let home = s.cache.person(&idle).unwrap();
+    assert_eq!(home.at, At::Site(home.home.clone().unwrap()));
+    assert_eq!(job(&s, &idle), bakery);
+    // Whoever fell lies there still, and had that work.
+    assert!(s.cache.person(&baker).unwrap().condition.unwrap().spent());
+
+    // A carrier with a load takes over from the miller once they are home.
+    run(&mut s, json!({"op":"duty","resident":miller,"on":false}));
+    step_until(&mut s, |t| {
+        (0..6).any(|seat| t.resident(seat).unwrap().carrying)
+    });
+    let t = s.cache.traffic().unwrap();
+    let seat = (0..6).find(|&seat| t.resident(seat).unwrap().carrying);
+    let carrier = who(&mut s, seat.unwrap());
+    let crew = job(&s, &carrier);
+    assert!(s.execute(action(give(&carrier, &mill))).is_err());
+    let mut order = give(&carrier, &mill);
+    order["instead_of"] = json!(miller);
+    run(&mut s, order);
+    let duty = json!({"op":"duty","resident":carrier,"on":true});
+    assert!(s.execute(action(duty)).is_err());
+    run(&mut s, json!({"op":"save_slot","slot":"between"}));
+    let saved = told(&mut s);
+    run(&mut s, json!({"op":"step","ticks":600}));
+    run(&mut s, json!({"op":"load_slot","slot":"between"}));
+    assert_eq!(told(&mut s), saved);
+    step_until(&mut s, |t| t.seat(&carrier) == Some(6));
+    // The one who lost it has no work, and takes the seat that is free now.
+    assert_eq!(job(&s, &miller), (None, None));
+    run(&mut s, give(&miller, &crew));
+    // All the flour is made, and bread until the fuel here is used up.
+    step_until(&mut s, |t| made(t, 0).0 == made(t, 0).1 && made(t, 1).0 > 0);
+    step_until(&mut s, |t| t.status == TrafficStatus::Shortage);
+    // What the seat did before is still on record as the other's.
+    let trace = s
+        .execute(action(json!({"op":"custody_trace","limit":256})))
+        .unwrap();
+    let trace = serde_json::to_value(trace).unwrap();
+    let rows = trace["events"].as_array().unwrap();
+    let of = |who: &crate::PersonId| rows.iter().any(|r| r["person"] == json!(who));
+    assert!(of(&carrier) && of(&miller), "{trace}");
+
+    // The next delivery finds everyone at what they were given.
+    s.execute(bread(1)).unwrap();
+    for (id, had) in [(&idle, &bakery), (&carrier, &mill), (&miller, &crew)] {
+        assert_eq!(&job(&s, id), had, "{id}");
+        let t = s.cache.traffic().unwrap();
+        assert!(t.agents[t.seat(id).unwrap()].lane.is_some());
+    }
+}
+
 fn group_order(people: &[crate::PersonId], order: Value) -> Action {
     action(json!({"op":"group","people":people,"order":order}))
 }
@@ -5415,6 +5523,10 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
             .goods
             .is_empty()
     );
+    // It gets that and no more, whoever asks: nothing is on the way to it
+    // when it is done.
+    let timber = s.cache.traffic().unwrap().builds()[2].requests[0];
+    assert!(run(&mut s, json!({"op":"reorder","request":timber,"units":1})).is_err());
     let by = striker(&mut s, [148., -30.]);
     run(&mut s, json!({"op":"save_slot","slot":"ordered"})).unwrap();
     let saved = told(&mut s);

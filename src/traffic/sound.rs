@@ -33,6 +33,9 @@ impl Traffic {
         check(people.iter().all(|a| a.lane.is_none()), || {
             "someone is on a crew that is not there".into()
         })?;
+        check(self.changes_fit(), || {
+            "someone is to have a job that is not free".into()
+        })?;
         match (&self.supply, &self.custody) {
             (Some(board), Some(custody)) => {
                 board.sound(&self.lanes)?;
@@ -53,7 +56,7 @@ impl Traffic {
 }
 
 impl Lane {
-    fn under_way(&self) -> u32 {
+    pub(super) fn under_way(&self) -> u32 {
         self.manifest
             .as_ref()
             .map_or(0, |m| m.at_source + m.carried)
