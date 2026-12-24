@@ -154,12 +154,5 @@
     "canvas": { "takes": 120, "chunk": [0.9, 0.05, 0.45], "bulk": 0.6, "most": 4, "height": 0.3, "way": 0, "spread": 0.15 },
     "stones": { "takes": 1400, "chunk": [0.36, 0.2, 0.26], "bulk": 0.8, "most": 26, "height": 0.5, "way": 0, "spread": 0.3 }
   },
-  "commons": ["well"],
-  "yards": {
-    "house": [["flowers"], ["woodpile", "barrel"], ["barrel"]],
-    "store": [["store_sign"], ["stall", "lamp_post"], ["apples", "cabbages", "barrels"], ["turnips", "barrel"]],
-    "bakery": [["bakery_sign"], ["flowers", "lamp_post"], ["woodpile", "woodpile"], ["barrel"]],
-    "mill": [["mill_sign"], ["lamp_post"], ["barrels", "turnips"]],
-    "watermill": [["barrels", "lamp_post"], ["apples", "flowers"]]
-  }
+  "commons": ["well"]
 }

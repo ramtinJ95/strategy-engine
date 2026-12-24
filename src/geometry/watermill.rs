@@ -4,6 +4,7 @@ use super::{
     Model, Paint, STONE, Site, TIMBER, finish,
     house::{ROOFS, RoofFrame, bays, clear, on_side},
 };
+use crate::kit::Fixture;
 use glam::Vec3;
 use std::f32::consts::PI;
 
@@ -158,7 +159,7 @@ impl Model {
                         IRON,
                     );
                 }
-                if door && site.watermill() {
+                if door && site.carries().iter().any(|p| matches!(p, Fixture::Wheat)) {
                     self.ear_of_wheat(port + n * 0.124, n);
                 }
             } else {
@@ -253,14 +254,8 @@ impl Model {
         });
     }
 
-    /// What the mill adds to its roof, each part named by what it stands on.
-    pub(super) fn mill_roof(
-        &mut self,
-        frame: &RoofFrame,
-        kit: &crate::kit::BuildingKit,
-        door: Vec3,
-        tile: Paint,
-    ) {
+    /// A coped ridge and braced gables, each part named by what it stands on.
+    pub(super) fn dressed_gables(&mut self, frame: &RoofFrame, door: Vec3, tile: Paint) {
         let RoofFrame {
             axis,
             eaves,
@@ -268,7 +263,6 @@ impl Model {
             depth,
             rise,
             lip,
-            plaster,
             ..
         } = *frame;
         let front = axis.cross(UP);
@@ -323,9 +317,21 @@ impl Model {
             }
             self.mark(on_side(ROOFS, door, n), start);
         }
-        // Stepped flue over the shared hearth.
+    }
+
+    /// Stepped flue over the shared hearth.
+    pub(super) fn flue(&mut self, frame: &RoofFrame, kit: &crate::kit::BuildingKit) {
+        let RoofFrame {
+            axis,
+            eaves,
+            depth,
+            rise,
+            ..
+        } = *frame;
+        let front = axis.cross(UP);
+        let size = |w, h, d| axis.abs() * w + UP * h + front.abs() * d;
         let start = self.pieces.len();
-        let flue = eaves - front * (run - 0.55);
+        let flue = eaves - front * (depth * 0.5 - 0.55);
         self.block(flue + UP * (rise * 0.5), size(0.68, rise, 0.66), STONE);
         self.block(flue + UP * (rise - 0.16), size(0.82, 0.16, 0.8), ASHLAR);
         let pot = (
@@ -337,9 +343,23 @@ impl Model {
             self.block(flue + UP * (rise + 0.45), size(0.4, 0.04, 0.4), IRON);
         }
         self.mark("chimney", start);
+    }
 
-        // A projecting hoist loft straddles the front slope. Its cheeks
-        // start at the tiles, so that nothing of it hangs into the room.
+    /// A projecting hoist loft straddles the front slope. Its cheeks
+    /// start at the tiles, so that nothing of it hangs into the room.
+    pub(super) fn hoist_loft(&mut self, frame: &RoofFrame, tile: Paint) {
+        let RoofFrame {
+            axis,
+            eaves,
+            depth,
+            rise,
+            lip,
+            plaster,
+            ..
+        } = *frame;
+        let front = axis.cross(UP);
+        let size = |w, h, d| axis.abs() * w + UP * h + front.abs() * d;
+        let run = depth * 0.5;
         let start = self.pieces.len();
         let face = eaves + front * (run + lip);
         let h = rise * 0.78;

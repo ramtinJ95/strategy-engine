@@ -623,8 +623,8 @@ fn kit_comparisons_name_every_kit_take_no_edit_and_return_to_the_same_tick() {
         panic!("{} captures", shots.len())
     };
     for (shot, scene, least) in [
-        (noon, Buildings, crate::Archetype::ALL.len()),
-        (dusk, Buildings, crate::Archetype::ALL.len()),
+        (noon, Buildings, crate::Archetype::all().len()),
+        (dusk, Buildings, crate::Archetype::all().len()),
         (walls, Barriers, crate::barrier::kit_names().count()),
         (crossings, Crossings, crate::DeckPlan::variants().count()),
     ] {
@@ -2417,6 +2417,41 @@ fn live_roles_put_a_second_mill_and_a_workshop_to_work() {
     assert_eq!(shot, 4);
 }
 
+/// A kiln in a shape that only assets/buildings.json knows, of parts that
+/// other shapes carry too: it works, breaks by its supports and is saved so.
+#[test]
+#[ignore = "a shape from data in the default valley; requires a wgpu adapter"]
+fn live_shapes_put_a_building_of_known_parts_to_work_and_in_a_save() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut done) = (0, Vec::new());
+    for line in include_str!("../../../tests/traces/live-shapes.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let supply = f.traffic.unwrap().supply.as_ref().unwrap();
+        let mut works = supply.production.iter();
+        let work = works.find(|p| p.process.site == "site1").unwrap();
+        assert!(work.due().is_some() || work.finished > 0);
+        done.push(work.finished);
+        let super::Mode::Survey(s) = &driver.viewer.mode else {
+            unreachable!()
+        };
+        let kiln = s.live.cache.loaded_site("site1").unwrap();
+        assert_eq!(kiln.shape(), crate::kit::shape("shed"));
+        assert_eq!(kiln.role().id(), "kiln");
+        let up = kiln.standing_parts();
+        let stands = |part: &str| up.contains(&part);
+        assert!(stands("wall_left") && stands("canopy"));
+        // Its stack rests on the back of its roof, and falls with it.
+        assert_eq!([stands("roof_back"), stands("stack_back")], [shot == 1; 2]);
+    }
+    // After the load the kiln goes on.
+    assert!(shot == 3 && done[2] > done[1], "{done:?}");
+}
+
 #[test]
 #[ignore = "wall and gate tools by their dock labels; requires a wgpu adapter"]
 fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {
@@ -2512,7 +2547,7 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
             1 => assert!(clear && roads.last_refit.is_none()),
             2 => {
                 let fit = roads.last_refit.as_ref().unwrap();
-                assert_eq!(fit.shell, crate::Archetype::Bakery);
+                assert_eq!(fit.shell, crate::kit::shape("bakery"));
             }
             3 => assert!(clear && roads.reaches["plot10"] > 0),
             4 => assert!(roads.reaches["plot10"] == 0 && f.view.selected == Some("plot10")),
@@ -2662,7 +2697,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                 assert_eq!(fit.door, crate::Side::North);
                 assert_eq!(fit.size, [4., 4.]);
                 assert!(frame.view.playing && !fit.production_changed);
-                assert_eq!(fit.shell, crate::Archetype::Bakery);
+                assert_eq!(fit.shell, crate::kit::shape("bakery"));
                 assert_eq!(t.census().supply.unwrap().carried, 2);
             }
             5 => {
@@ -2759,7 +2794,7 @@ fn streamed_vacancy_becomes_a_working_store() {
             6 => {
                 let placed = edits.last_place.as_ref().unwrap();
                 assert_eq!(placed.center, center);
-                assert_eq!(placed.role, crate::Role::of(crate::Archetype::Store));
+                assert_eq!(placed.role, crate::Role::of(crate::kit::shape("store")));
                 assert!(frame.view.playing);
                 assert_eq!(t.census().supply.unwrap().carried, 2);
             }
@@ -3474,7 +3509,10 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
                 };
                 // On the dry pass there is no water to drive the mill.
                 let mill = s.live.cache.loaded_site("plot2").unwrap();
-                assert_eq!(mill.construction.unwrap().archetype, crate::Archetype::Mill);
+                assert_eq!(
+                    mill.construction.unwrap().archetype,
+                    crate::kit::shape("mill")
+                );
             }
         }
     }
