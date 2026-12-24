@@ -75,7 +75,7 @@ impl Survey {
         let job = t.works_on(seat);
         let what = match job {
             Some(job) => super::barriers::title(&job.process.output.good) + " maker",
-            None if t.builds_on(id).is_some() => "Builder".into(),
+            None if t.hired_for(id).is_some() => "Builder".into(),
             None => "Carrier".into(),
         };
         let name = self.live.cache.name(id);

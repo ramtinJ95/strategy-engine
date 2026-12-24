@@ -432,10 +432,7 @@ impl Traffic {
             }
             self.head_for(seat, Some(place), spot, ways)?;
             self.hold(seat);
-            // Whoever left their house for the work before goes back there.
-            let works = self.supply.iter_mut().flat_map(|board| &mut board.works);
-            let mut before = works.filter(|b| b.worker.as_ref() == Some(&person));
-            house = before.find_map(|b| b.house.take());
+            house = None;
         } else {
             let home = home.ok_or("they are not here")?;
             if self.agents.len() == super::MAX_AGENTS {
@@ -451,8 +448,15 @@ impl Traffic {
             self.recount();
             house = Some(home);
         }
-        let b = &mut self.supply.as_mut().expect("supply trial").works[build];
-        (b.worker, b.house, b.spot) = (Some(person), house, at);
+        let works = &mut self.supply.as_mut().expect("supply trial").works;
+        // Work they did before has no more claim on them. Whoever is out
+        // still since then goes back to the house they left for it.
+        let before = works
+            .iter_mut()
+            .filter(|b| b.worker.as_ref() == Some(&person));
+        let left = before.filter_map(|b| b.house.take()).last();
+        let b = &mut works[build];
+        (b.worker, b.house, b.spot) = (Some(person), house.or(left), at);
         self.status = TrafficStatus::Running;
         Ok(())
     }
