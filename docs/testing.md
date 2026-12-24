@@ -1996,6 +1996,13 @@ then has the strangers strike a panel of the palisade and pass where it stood,
 on the blow that broke it. The trace loads and tries an order that cannot be
 followed, and plays it a last time without a script, where nobody moves.
 
+[`siege-day.luau`](../assets/scripts/siege-day.luau) runs a whole day.
+`tests/traces/live-day.jsonl` plays it from a scout's report to the repair at
+the next dawn, saves that dawn, applies another rule and loads the save. The
+player puts the raiders on the ground, sends the scout, takes the miller off
+work, adds the fuel and orders the repair; the script does the rest. Play it at
+4 Hz, which takes about a minute.
+
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-raid.jsonl > target/live-raid.jsonl
 jq -c 'select(.script.orders) | .script.orders[] | [.tick, .by.script, (.by.on|keys[0]), .order.op, .order.people]' target/live-raid.jsonl | uniq
