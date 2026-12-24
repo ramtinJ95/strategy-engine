@@ -344,8 +344,9 @@ impl Cache {
 
     pub(crate) fn save_slot(&mut self, slot: &str) -> Result<SlotReport, String> {
         let dir = self.slots()?.to_owned();
-        // A replay does not stop between a tick and what follows from it.
-        self.follow_out(None)?;
+        // A replay does not stop between a tick and what follows from it, nor
+        // before it is told what was seen by then.
+        self.hear_out(None)?;
         if (self.edits.iter()).any(|(edit, _)| matches!(edit, Action::Save { .. })) {
             return Err(
                 "This session has written changes into its package; open it again to save".into(),

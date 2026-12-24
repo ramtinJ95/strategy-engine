@@ -800,6 +800,17 @@ fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 }
 
 impl Action {
+    /// Whom an order is about: one person, a group, or nobody.
+    pub(crate) fn told(&self) -> &[PersonId] {
+        match self {
+            Self::Duty { resident, .. }
+            | Self::Send { resident, .. }
+            | Self::Strike { resident, .. } => std::slice::from_ref(resident),
+            Self::Group { people, .. } => people,
+            _ => &[],
+        }
+    }
+
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<NavigationReply>();
@@ -1190,7 +1201,8 @@ pub(crate) struct Cache {
     /// from there with what comes back, and until then nothing changes it.
     hearing: Option<rules::Hearing>,
     following: Option<harm::Following>,
-    /// The rule has yet to hear of the last tick.
+    /// Nobody has told yet what they saw by the last tick, nor has the rule
+    /// heard of it.
     untold: bool,
     /// How long a step waits for that before it leaves the rest to a later
     /// one. None is until it is there: only a window has frames to draw.
@@ -1493,11 +1505,15 @@ impl Cache {
 
     /// The census: everyone who lives or works here, by id.
     pub(crate) fn listing(&self) -> Result<Vec<Listed>, String> {
-        let seats: BTreeMap<_, _> = (self.walked().into_iter())
+        Self::census(&self.people, self.walked())
+    }
+
+    fn census(people: &People, walked: Option<&traffic::Traffic>) -> Result<Vec<Listed>, String> {
+        let seats: BTreeMap<_, _> = (walked.into_iter())
             .flat_map(|t| t.agents.iter().enumerate().map(move |(i, a)| (i, a, t)))
             .filter_map(|(i, a, t)| Some((a.person.as_ref()?, (t, i))))
             .collect();
-        (self.people.iter())
+        (people.iter())
             .map(|(id, person)| Self::listed(id, person, seats.get(id).copied()))
             .collect()
     }
@@ -2230,6 +2246,7 @@ impl Cache {
             traffic: Box::new(self.walked()?.clone()),
             people: self.people.clone(),
             navigation: self.worker.navigation.clone()?,
+            side: self.side,
         })
     }
 

@@ -87,6 +87,11 @@ pub struct Moment {
 }
 
 impl Moment {
+    /// Civil minutes that the valley has lived.
+    pub(crate) fn minutes(&self) -> f64 {
+        self.lived as f64 / f64::from(60 * crate::TICK_HZ)
+    }
+
     /// Whole civil minutes from `then` until this moment.
     pub fn since(&self, then: u64) -> u64 {
         self.lived.saturating_sub(then) / (60 * u64::from(crate::TICK_HZ))
@@ -156,11 +161,16 @@ impl Ground {
         if self.seen.is_empty() {
             return None;
         }
+        let seen = self.seen[self.square_of(p)];
+        (seen > 0).then_some(seen)
+    }
+
+    /// The square of ground that `p` is in.
+    fn square_of(&self, p: DVec2) -> usize {
         let cell = ((p - self.corner()) / f64::from(self.square)).floor();
         let last = (self.across() - 1) as f64;
         let cell = cell.clamp(DVec2::ZERO, DVec2::splat(last)).as_uvec2();
-        let seen = self.seen[cell.y as usize * self.across() + cell.x as usize];
-        (seen > 0).then_some(seen)
+        cell.y as usize * self.across() + cell.x as usize
     }
 
     fn see(&mut self, squares: &[u32], lived: u64) {
@@ -270,15 +280,17 @@ impl Book {
     }
 
     /// `by` tells all they have seen. Older news of somebody than the valley
-    /// has already changes nothing.
-    pub fn hand_in(&mut self, by: &PersonId, now: Moment) {
+    /// has already changes nothing. Of whom it was news.
+    pub fn hand_in(&mut self, by: &PersonId, now: Moment) -> Vec<PersonId> {
+        let mut news = Vec::new();
         let Some(told) = self.carried.remove(by) else {
-            return;
+            return news;
         };
         for (who, mut sighted) in told.people {
             let known = self.known.people.get(&who);
             if known.is_none_or(|k| k.seen.lived < sighted.seen.lived) {
                 sighted.reported = Some(now);
+                news.push(who.clone());
                 self.known.people.insert(who, sighted);
             }
         }
@@ -287,6 +299,27 @@ impl Book {
         let places = self.places();
         self.known.empty.retain(|(at, _)| places.contains(at));
         self.known.ground.learn(told.ground);
+        news
+    }
+
+    /// What `person` has yet to tell. None if there is nothing.
+    #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
+    pub fn untold<'a>(
+        &self,
+        person: &PersonId,
+        now: Moment,
+        called: impl Fn(&PersonId) -> Result<(&'a str, Kind), String>,
+    ) -> Result<Option<Untold>, String> {
+        /// How many of them the card names.
+        const NAMED: usize = 3;
+        let Some(own) = self.carried.get(person) else {
+            return Ok(None);
+        };
+        let mut people = own.list(now, called)?;
+        let more = people.len().saturating_sub(NAMED);
+        people.truncate(NAMED);
+        let any = !people.is_empty() || own.told_of()[0] > 0;
+        Ok(any.then_some(Untold { people, more }))
     }
 
     /// Everyone named in it.
@@ -331,8 +364,9 @@ impl Account {
     }
 }
 
-/// One sighting as the player and the driver read it.
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+/// One sighting as the player, the driver and a script read it.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Sighting {
     pub who: PersonId,
     pub name: String,
@@ -348,7 +382,7 @@ pub struct Sighting {
     /// Civil minutes since they were seen.
     pub age_minutes: u64,
     /// Civil minutes since that very place was seen with nobody there.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gone_minutes: Option<u64>,
 }
 
@@ -362,6 +396,27 @@ pub enum Known {
     Clear { age_minutes: u64 },
     /// Somebody was seen here, and their place not seen empty since.
     Taken { age_minutes: u64 },
+}
+
+/// What the valley was told of the ground around a point.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Around {
+    /// Squares of ground there, and how many of them somebody told of.
+    pub squares: usize,
+    pub told: usize,
+    /// Civil minutes since any of those was last seen, and since each was.
+    pub newest: Option<u64>,
+    pub oldest: Option<u64>,
+    /// Whoever was last seen there, newest first.
+    pub people: Vec<Sighting>,
+}
+
+/// What somebody has seen and not told yet, as their card says it: neither
+/// where, nor who the rest are.
+pub(crate) struct Untold {
+    pub people: Vec<Sighting>,
+    /// How many people they saw besides.
+    pub more: usize,
 }
 
 /// The answer to what the valley knows, or what one person has yet to tell.
@@ -427,6 +482,41 @@ impl Account {
             },
             (None, None) => Known::Unseen,
         }
+    }
+
+    /// What was told of the ground within so many metres of `p`, and of the
+    /// square that `p` is in. `blank` is the same ground with nothing told.
+    #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+    pub fn around<'a>(
+        &self,
+        p: DVec2,
+        metres: f64,
+        blank: &Ground,
+        now: Moment,
+        called: impl Fn(&PersonId) -> Result<(&'a str, Kind), String>,
+    ) -> Result<Around, String> {
+        let ground = match self.ground.seen.is_empty() {
+            true => blank,
+            false => &self.ground,
+        };
+        let own = ground.square_of(p);
+        let near = ground
+            .squares()
+            .filter(|(i, at, _)| *i == own || at.distance(p) <= metres);
+        let seen: Vec<_> = near.map(|(.., seen)| seen).collect();
+        let told = || seen.iter().flatten();
+        let mut people = self.list(now, called)?;
+        people.retain(|s| {
+            let at = DVec2::from(s.at);
+            at.distance(p) <= metres || ground.square_of(at) == own
+        });
+        Ok(Around {
+            squares: seen.len(),
+            told: told().count(),
+            newest: told().max().map(|&lived| now.since(lived)),
+            oldest: told().min().map(|&lived| now.since(lived)),
+            people,
+        })
     }
 
     /// Squares told of, of how many.
@@ -504,6 +594,18 @@ mod tests {
         let clear = Known::Clear { age_minutes: 61 };
         assert_eq!(book.known.ground_at(DVec2::splat(-20.), now), clear);
         assert_eq!(book.known.ground_at(DVec2::splat(-4.), now), Known::Unseen);
+        // The same of the squares around a point, and whoever was seen there.
+        let around = |p, metres| {
+            let called = |_: &PersonId| Ok(("", Kind::default()));
+            let blank = book.blank(48);
+            (book.known.around(p, metres, &blank, now, called)).unwrap()
+        };
+        let near = around(DVec2::splat(-20.), 8.);
+        assert_eq!((near.squares, near.told, near.oldest), (3, 1, Some(61)));
+        assert!(near.people.is_empty() && around(DVec2::new(4., 4.), 0.).newest.is_none());
+        // They stood at 20, 0: the far side of the square that 17, 7 is in.
+        assert_eq!(around(DVec2::new(17., 7.), 0.).people.len(), 1);
+        assert!(around(DVec2::new(15., 1.), 0.).people.is_empty());
         // Ground seen all around them does not empty their place. That the
         // very place is seen with nobody there does.
         let all: Vec<_> = (0..36).collect();
