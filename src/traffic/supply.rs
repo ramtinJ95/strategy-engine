@@ -420,6 +420,7 @@ impl Lane {
     // Both automatic dispatch and a manual switch use the current compiled
     // routes, including any road closures. The crew stays at its own depot.
     fn assign(&mut self, id: usize, request: &Request, units: u32) -> bool {
+        self.barred = false;
         let rerouted = self.head_for(request);
         self.delivery = Some(Delivery {
             request: id,
@@ -1267,6 +1268,7 @@ impl Supply {
                 let r = &self.requests[id];
                 candidate.unclaimed[id] != 0
                     && candidate.free[r.source] != 0
+                    && !r.route.barred
                     && self.next_in_line(id, &candidate.unclaimed)
             })
             .collect();

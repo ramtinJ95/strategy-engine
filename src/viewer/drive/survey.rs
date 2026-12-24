@@ -945,7 +945,7 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
 
 #[test]
 #[ignore = "streamed deck, feet and live closure; requires a wgpu adapter"]
-fn streamed_bridge_carries_flour_and_reports_a_stranded_load() {
+fn streamed_bridge_carries_flour_and_lets_whoever_is_on_it_over() {
     use glam::Vec3Swizzles;
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let mut shot = 0;
@@ -987,12 +987,9 @@ fn streamed_bridge_carries_flour_and_reports_a_stranded_load() {
             2 | 4 | 5 => {
                 let edit = f.view.roads.unwrap().last_edit.as_ref().unwrap();
                 assert!(f.view.playing && edit.id == "bridge");
-                assert_eq!(edit.closed, shot == 4);
-                if shot == 2 {
-                    assert!(edit.stranded.iter().any(|lane| !lane.tickets.is_empty()));
-                } else {
-                    assert!(edit.stranded.is_empty());
-                }
+                assert_eq!(edit.closed, shot != 5);
+                assert!(edit.stranded.is_empty());
+                assert_eq!(edit.past_fork.is_empty(), shot != 2);
             }
             6 => {
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
@@ -1376,8 +1373,8 @@ fn live_walls_step_down_a_slope_and_gate_the_ramp_during_a_delivery() {
                 let aim = roads.wall_preview.as_ref().unwrap();
                 assert!(aim.preview.refusal.as_ref().unwrap().contains("too steep"));
             }
-            // The bridge is the only way over: its gate stays open.
-            4 => assert!(ramp == Some(&false) && bridge == Some(&false)),
+            // There is a long way round the river: the bridge gate shuts.
+            4 => assert!(ramp == Some(&false) && bridge == Some(&true)),
             5 | 6 => {
                 let edit = edit.unwrap();
                 assert!(ramp == Some(&true) && edit.closed && edit.stranded.is_empty());
@@ -1760,6 +1757,56 @@ fn live_open_ground_is_crossed_round_walls_and_through_what_opens() {
     assert_eq!(shot, 17);
     // The breach saves a detour, and mending it brings the detour back.
     assert!(lengths[2] < lengths[1] - 20. && lengths[3] > lengths[2] + 20.);
+}
+
+#[test]
+#[ignore = "loads round a shut gate, a closed bridge and a mended breach; requires a wgpu adapter"]
+fn live_crews_leave_the_road_where_it_is_shut() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut saved, mut far) = (0, None, Vec::new());
+    for line in include_str!("../../../tests/traces/live-crews-off-road.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let t = f.traffic.as_ref().unwrap();
+        let at = t.agents[0].position;
+        let off = at.is_some_and(|p| p.x > 143.5 && p.z > -27. && p.z < -12.);
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        let roads = f.view.roads.as_ref().unwrap();
+        // The way of the flour over the bridge, by the one of its crew who
+        // is still at the door: whoever is past the wall keeps theirs.
+        let flour = t.crew_legs()[3].as_ref().unwrap().length();
+        match shot {
+            1 => assert!(!off && !says("open ground")),
+            2 => {
+                assert!(!roads.last_edit.as_ref().unwrap().rerouted.is_empty());
+                assert!(says("over open ground · Watch gate is closed"));
+            }
+            3 | 4 => {
+                assert!(off && *saved.get_or_insert(at) == at);
+            }
+            // Open again: what sent them round is told as it was.
+            5 => {
+                assert!(off && roads.gates.values().all(|shut| !shut));
+                assert!(says("over open ground · Watch gate was closed"));
+            }
+            // Round the river and the end of a wall, through its breach, and
+            // round it again once that is mended, which nobody can refuse.
+            6..=8 => {
+                assert!(roads.closed_road.as_deref() == Some("bridge"));
+                far.push(flour);
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 8);
+    assert!(
+        far[0] > 250. && far[1] < far[0] && far[2] > far[1],
+        "{far:?}"
+    );
 }
 
 #[test]
@@ -2809,7 +2856,13 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
         match shot {
             1 => {
                 assert!(frame.view.playing && !change.closed);
-                assert_eq!(change.stranded[0].tickets.len(), 2);
+                // The grain has a way round. Only somebody on foot to work,
+                // whose stretch that way would cross, has to pass first.
+                assert!(!change.stranded.is_empty());
+                for no in &change.stranded {
+                    let walks = |a: &crate::traffic::Agent| a.lane == no.lane && a.walk.is_some();
+                    assert!(no.request.is_none() && t.agents.iter().any(walks), "{no:?}");
+                }
             }
             2 => {
                 assert!(s.evicted > 0 && !frame.view.playing);

@@ -35,7 +35,12 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 120);
     same(&mut s, &mut r, gate("watch-gate2", "close")).unwrap();
-    same(&mut s, &mut r, gate("watch-gate1", "close")).unwrap();
+    // Only a streamed crew leaves the road for it, and comes back.
+    let Reply::GateClosure(shut) = s.execute(action(gate("watch-gate1", "close"))).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!((shut.rerouted.len(), shut.stranded.len()), (2, 0));
+    s.execute(action(gate("watch-gate1", "open"))).unwrap();
     let nav = s.navigation().unwrap();
     assert!(
         nav.passages["watch-gate2"].gate_closed() && !nav.passages["watch-gate1"].gate_closed()
@@ -65,6 +70,19 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     same(&mut s, &mut r, route("plot4")).unwrap();
     same(&mut s, &mut r, gate("watch-gate1", "open")).unwrap();
     same(&mut s, &mut r, route("plot2")).unwrap();
+
+    // A day that starts with the gate shut brings its bread all the same.
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    for line in [gate("watch-gate1", "close"), json!({"op":"start_work"})] {
+        s.execute(action(line)).unwrap();
+    }
+    step_until(&mut s, |t| {
+        let board = t.supply.as_ref().unwrap();
+        let house = |to: &str| board.needs.iter().any(|n| n.site == to);
+        (board.requests.iter())
+            .any(|r| r.demand.good == "bread" && house(&r.demand.to) && r.delivered > 0)
+    });
 }
 
 #[test]
@@ -428,10 +446,8 @@ fn a_new_approach_must_keep_the_active_load_connected() {
     step(&mut s, &mut r, 40);
     // The isolated stroke attracts plot1's door but strands its grain.
     let island = json!({"op":"road","id":"spur","points":[[1,-7],[1,-5]]});
-    let Reply::Road(no) = s.execute(action(island)).unwrap() else {
-        unreachable!()
-    };
-    assert_eq!(no.stranded[0].tickets.len(), 1);
+    let why = s.execute(action(island)).unwrap_err();
+    assert!(why.contains("plot1"), "{why}");
     same(
         &mut s,
         &mut r,
@@ -1238,9 +1254,14 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
     assert_eq!(ribbon(&s), crate::routes::Ribbon::Graded);
     same(&mut s, &mut r, closure_of("bank_loop", "open")).unwrap();
 
-    // Closing the street leaves only the climb over the bank, across the
-    // z = -48 seam. Forecast, profile and delivery tick must all agree.
-    same(&mut s, &mut r, closure_of("pass", "close")).unwrap();
+    // A shut gate in the street leaves only the climb over the bank, across
+    // the z = -48 seam. Forecast, profile and delivery tick must all agree.
+    let wall = json!({"op":"wall","id":"bar","openings":[[136,-35]],
+        "points":[[120,-35],[124,-35],[148,-35]]});
+    s.execute(action(wall.clone())).unwrap();
+    r.execute(serde_json::from_value(wall).unwrap()).unwrap();
+    let shut = json!({"op":"gate_closure","id":"bar-gate1","action":"close"});
+    same(&mut s, &mut r, shut).unwrap();
     let trip = json!({"op":"forecast","route":{"between":{"from":"plot1","to":"plot3"}},
         "speed":2.,"width":0.8,"height":1.8});
     same(&mut s, &mut r, trip.clone()).unwrap();
@@ -1524,9 +1545,11 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             json!({"op":"duty","resident":scout,"on":false}),
             json!({"op":"send","resident":scout,"to":{"ground":[108,-34]}}),
             json!({"op":"road_closure","id":"stairs","action":"close"}),
+            json!({"op":"gate_closure","id":"watch-gate1","action":"close"}),
             step(47),
         ],
         vec![
+            json!({"op":"gate_closure","id":"watch-gate1","action":"open"}),
             json!({"op":"set_need","site":"plot8","good":"bread","schedule":{"units":1,"ticks":300}}),
             strike("stranger#2", panel("watch2-b4")),
             strike("stranger#3", json!({"person":struck})),
@@ -1604,6 +1627,12 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         .collect();
     assert_eq!(given.len(), 6, "{given:?}");
     assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
+    // A crew was out on a way that an edit had led round over open ground.
+    assert!(
+        saved
+            .iter()
+            .any(|(_, held)| held[3].contains("cause: Some("))
+    );
     let news = s.cache.told(Some(scout), None).unwrap().sightings.len();
     let fallen = s.cache.people.get(struck).unwrap().fallen();
     let groups = s.cache.groups().len();
@@ -4047,6 +4076,31 @@ fn a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_deli
     let ends = brought(&mut s);
     run(&mut s, json!({"op":"load_slot","slot":"taken"}));
     assert_eq!(brought(&mut s), ends);
+    // Whoever is stopped with it goes on if there is a way.
+    run(&mut s, json!({"op":"load_slot","slot":"taken"}));
+    s.execute(Action::Step { ticks: 120 }).unwrap();
+    let t = s.cache.traffic().unwrap();
+    let seat = t.seat(&other).unwrap();
+    t.agents[seat].walk.as_mut().unwrap().cut();
+    s.execute(Action::Step { ticks: 60 }).unwrap();
+    let t = s.cache.traffic().unwrap();
+    let on = matches!(now(t), Now::Carried { .. }) && !stands(t, seat);
+    assert!(on, "{:?} {:?}", now(t), t.agents[seat].walk);
+    // With none it lies where they stand, also in the next delivery, and
+    // somebody else can bring it.
+    let at = t.agents[seat].at();
+    t.lift(seat, &mut crate::traffic::walk::Nowhere);
+    let left = |t: &crate::traffic::Traffic| (now(t), Some(t.losses()[0].at));
+    assert_eq!(left(t), (Now::Lies, at));
+    run(&mut s, json!({"op":"clear_motion"}));
+    s.execute(bread(1)).unwrap();
+    assert_eq!(left(s.cache.traffic().unwrap()), (Now::Lies, at));
+    let placed = json!({"op":"put_person","kind":"villager","at":[131., -14.]});
+    let Reply::PersonPut { resident, .. } = s.execute(action(placed)).unwrap() else {
+        panic!("somebody was put")
+    };
+    take(&mut s, &resident).unwrap();
+    brought(&mut s);
 }
 
 /// Work gets another load for the one that fell. That one goes back to the

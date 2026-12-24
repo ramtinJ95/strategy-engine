@@ -5,7 +5,7 @@
       "can": {"carry": true, "work": true, "home": true, "strike": null, "see": true, "tell": true},
       "takes": 100,
       "heals": {"harm": 1, "ticks": 300, "when": "off_the_job"},
-      "gait": {"slope": 0.5, "open": 1.5, "steps": 1},
+      "gait": {"wide": 0.6, "slope": 0.5, "open": 1.5, "steps": 1},
       "tunics": [[193,167,128],[105,76,53],[88,105,126],[58,104,144],[100,119,84],[190,161,120],[75,100,107],[150,142,123]],
       "caps": [[84,70,55],[119,85,69],[157,132,88],[162,66,47],[73,96,98],[110,74,58]],
       "outfit": [
@@ -30,7 +30,7 @@
       "can": {"carry": false, "work": false, "home": false, "strike": {"reach": 2.6, "force": 40, "ticks": 40}, "see": true, "tell": false},
       "takes": 100,
       "heals": null,
-      "gait": {"slope": 0.5, "open": 0.5, "steps": 1},
+      "gait": {"wide": 0.6, "slope": 0.5, "open": 0.5, "steps": 1},
       "tunics": [[112,82,56],[126,92,60],[98,76,56]],
       "caps": [[146,96,58],[132,84,54]],
       "outfit": [
@@ -50,8 +50,8 @@
     }
   ],
   "gaits": {
-    "crew": {"slope": 0, "open": null, "steps": 1},
-    "laden": {"slope": 0, "open": null, "steps": 1000}
+    "crew": {"wide": 0.6, "slope": 0.5, "open": 6, "steps": 1},
+    "laden": {"wide": 0.8, "slope": 0.35, "open": 6, "steps": 5}
   },
   "sleeve": {"at": [0,0.15,0], "size": [0.15,0.3,0.22], "paint": "tunic"},
   "hand": {"at": [0,-0.025,0.025], "size": [0.145,0.077,0.19], "paint": {"plain": [235,166,112]}},

@@ -50,10 +50,22 @@ impl Navigation {
     }
 
     /// How wide the road is that this point is on the middle of, if any.
-    fn road_under(&self, p: DVec2) -> Option<f64> {
+    pub(in crate::regions::physical::forecast) fn road_under(&self, p: DVec2) -> Option<f64> {
         (self.road_at(p, EPS))
             .filter(|(on, _)| routes::closest(p, on).distance(p) <= 1e-6)
             .map(|(on, _)| on.width())
+    }
+
+    /// Where whoever comes out of a door here goes on: along the road, or
+    /// over the ground of a closed one.
+    pub(in crate::regions::physical::forecast) fn joins(&self, at: DVec2) -> Spot {
+        let on = (self.roads())
+            .filter(|(id, _)| self.closed.as_deref() != Some(*id))
+            .any(|(_, road)| routes::closest(at, road).distance(at) <= EPS);
+        Spot {
+            road: on.then_some(at),
+            open: (!on).then_some(at),
+        }
     }
 
     /// Whether someone here is off every road and door path, and this far off
@@ -77,8 +89,8 @@ impl Navigation {
             End::Door(id) => {
                 let point = |&at| crate::RoutePoint { at, level: GROUND };
                 let path: Vec<_> = self.path(id)?.iter().map(point).collect();
-                let landing = path.last().map(|p| p.at);
-                (path, spot(landing, None))
+                let landing = path.last().ok_or("a door needs a path")?.at;
+                (path, self.joins(landing))
             }
             End::Beside { road, side } => (vec![], spot(Some(*road), Some(*side))),
             End::At(at) => (vec![], spot(None, Some(*at))),

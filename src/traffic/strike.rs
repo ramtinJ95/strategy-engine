@@ -435,6 +435,7 @@ impl Traffic {
                 fallen.known = a.person.clone().map(|load| Known {
                     load,
                     bound: bound.clone(),
+                    at: None,
                 });
                 board.lost.push(Loss {
                     tick: self.tick,

@@ -875,8 +875,8 @@ seed refits the town and the panel reports a missing bridge. Other
 terrain edits keep the town in place and cannot drain a built bridge.
 
 On **Live valley**, click the bridge and choose **Close road · carriers detour** while flour is on
-the deck. The closure would strand that load, so the route stays open
-and the viewer names the missing connection. Watch the bread come back.
+the deck. Whoever is on it walks over, and the next loads go round the
+river, a long way. Reopen it and watch the bread come back.
 Then **Scenario → Clear… → End delivery**, **Deliver 2 grain**; the clock keeps
 running. This trip stays on the mill bank, so you can close and reopen the
 bridge during the delivery.
@@ -885,8 +885,8 @@ bridge during the delivery.
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-bridge.jsonl > target/bridge.jsonl
 jq -se 'all(.[]; .error == null and .editor_error == null) and
   ([.[] | select(.png_base64)] |
-   (.[1].roads.last_edit.closed | not) and
-   any(.[1].roads.last_edit.stranded[]; (.tickets | length) > 0) and
+   .[1].roads.last_edit.closed and
+   (.[1].roads.last_edit.past_fork | length) > 0 and
    .[3].playing and .[3].roads.last_edit.closed and
    .[4].playing and (.[4].roads.last_edit.closed | not) and
    .[-1].traffic.status == "complete" and
@@ -944,8 +944,22 @@ from wherever they are, and **Back to work** walks them home to their crew.
 An edit under way looks for a new way at once: a wall or a closed gate sends
 them round, a breach or a new gate lets them through. With no way left they
 stop where they are, and go on once another edit opens one. Only an edit that
-would take the ground they stand on is refused. Crews and laden carriers keep
-to the roads.
+would take the ground they stand on is refused.
+
+Crews and laden carriers keep to the roads as long as those lead there without
+a long detour: the kit's `gaits` price a metre of open ground at six of road
+for them, and tell how steep and how narrow a way may be. Shut the watch gate
+with a load on its way: the crew leaves the street in front of the wall, goes
+round its end in file and is back on the road behind it. Its card says why, and
+the line shows where. Two crews never meet off the road: one waits at its door,
+and its pin says for whom. An edit that leaves a crew no way at all is refused
+and says who needs it. What nobody can refuse, a part that is struck down or
+work that comes to stand, sends them round, or stops them until a way opens.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-crews-off-road.jsonl > target/crews.jsonl
+jq -c 'select(.png_base64) | [.traffic.tick, .roads.last_edit.rerouted, .editor_error]' target/crews.jsonl
+```
 
 As a control, with a building's ID or a point [x,z] of a road or of open ground:
 `{"op":"control","control":"send","carrier":"plot12.1","to":{"site":"plot2"}}`,
@@ -1033,8 +1047,10 @@ the clock, never the picture, once `window_pace` is on as in a window.
 whoever fell. It keeps the name of whom it fell from first, in every delivery.
 As they take it up it is settled where it goes: to its order while that wants
 one more, else back to where it came from. They follow no other order until it
-is there, and no delivery ends or starts before. `traffic.supply.lost` in the reply has every load that fell, and
-`now`: it `lies`, `awaits` or is `carried` by its `taker`, or was `brought`.
+is there, and no delivery ends or starts before. With no way on and none back
+they set it down where they stand, for anybody to take. `traffic.supply.lost` in
+the reply has every load that fell, and `now`: it `lies`, `awaits` or is
+`carried` by its `taker`, or was `brought`.
 
 ```json
 {"op":"control","control":"take_load","carrier":"villager#1","load":"plot12.2"}
@@ -1244,8 +1260,8 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-wall-tools.jsonl > targe
 ```
 
 The slope trace lays a stone wall down a hillside, is refused on a steeper
-one, and gates the cart ramp and the bridge road. Closing the bridge gate is
-refused because nothing goes round it. The ramp gate closes on two carriers
+one, and gates the cart ramp and the bridge road. With the bridge gate closed
+the next loads go round the river. The ramp gate closes on two carriers
 under way: they take the stairs, it reopens, and the grain arrives.
 
 ```sh
@@ -1323,7 +1339,9 @@ the last point or press **Enter** to build the confirmed points, excluding
 any unclicked hover. The viewer names new roads `road1`, `road2`,
 and so on. Each can have 2–32 points, up to 16 roads including the bake.
 
-Click the road for **Close road** or **Reopen road**. The drive control
+Click the road for **Close road** or **Reopen road**. A closed road is open
+ground, also in front of a door on it. A closed crossing has only water under
+it: whoever is on the deck walks over, and the next go round the river. The drive control
 `{"op":"control","control":"select_road","id":"pass"}` selects the same road.
 In `--regions --navigation`, `preview_road` takes `id` and `points` like
 `road`, starting with one point. See `refusal` before extending it.

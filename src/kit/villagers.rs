@@ -251,6 +251,8 @@ pub(crate) struct Gaits {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Gait {
+    /// How wide they are, with what they carry.
+    pub wide: f64,
     /// The steepest open ground they take, as rise per metre.
     pub slope: f64,
     /// A metre of open ground. None: they keep to the roads.
@@ -263,7 +265,7 @@ impl Gait {
     fn check(&self) -> Result<(), String> {
         // On anything steeper the ground meets a corner of the body, however
         // the slope lies.
-        let rise = self.slope * crate::traffic::WIDTH * std::f64::consts::FRAC_1_SQRT_2;
+        let rise = self.slope * self.wide * std::f64::consts::FRAC_1_SQRT_2;
         if !(0. ..crate::geometry::BODY_CLEARANCE).contains(&rise) {
             return Err("nobody can stand on ground that steep".into());
         }
@@ -384,11 +386,11 @@ impl VillagerKit {
             }
             kind.check().map_err(|e| format!("{}: {e}", kind.name))?;
         }
-        // Lanes, carts and the right of way of a crew follow roads.
         let Gaits { crew, laden } = &kit.gaits;
         crew.check().and(laden.check())?;
-        if crew.open.or(laden.open).is_some() {
-            return Err("a crew keeps to the roads".into());
+        // Every leg is swept with one of these two bodies.
+        if [crew.wide, laden.wide] != [crate::traffic::WIDTH, crate::traffic::LOADED_WIDTH] {
+            return Err("a crew is as wide on open ground as on a road".into());
         }
         let holds = kit.holds.iter().map(|(name, parts)| (name.as_str(), parts));
         let loads = kit.recipes().map(|(good, r)| (good, &r.parts));

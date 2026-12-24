@@ -35,6 +35,8 @@ pub struct Known {
     /// Whom it fell from first, which is its name.
     pub load: PersonId,
     pub bound: Option<Bound>,
+    /// Where somebody set it down. None if it lies beside this body.
+    pub at: Option<DVec3>,
 }
 
 /// A load on its way that ended where its carrier fell.
@@ -123,10 +125,11 @@ impl Loss {
         }
     }
 
-    fn known(&self) -> Option<Known> {
+    fn known(&self, at: Option<DVec3>) -> Option<Known> {
         Some(Known {
             load: self.by.clone()?,
             bound: self.bound.clone(),
+            at,
         })
     }
 }
@@ -257,9 +260,10 @@ impl Traffic {
     /// bring, or lies beside them.
     pub(crate) fn keeps_load(&self, seat: usize) -> Option<String> {
         let a = &self.agents[seat];
-        let lies = a
-            .lies_with()
-            .map(|load| format!("the load of {load} lies there"));
+        let theirs = |l: &&Loss| l.out() && l.by.is_some() && l.by == a.person;
+        let lies = (a.lies_with())
+            .or_else(|| self.losses().iter().find(theirs)?.by.as_ref())
+            .map(|load| format!("the load of {load} is not brought yet"));
         self.hands_full(seat).or(lies)
     }
 
@@ -384,15 +388,21 @@ impl Traffic {
     }
 
     /// Somebody stands by a load: they take it up and set out with it, if it
-    /// has somewhere to go and a way leads there. Else they try again.
+    /// has somewhere to go and a way leads there. Else they try again. Whoever
+    /// has it in hand and no way on goes elsewhere with it, or sets it down.
     pub(crate) fn lift(&mut self, seat: usize, ways: &mut impl Ways) {
         let taker = self.agents[seat].person.clone();
-        let board = self.supply.as_ref().expect("a load is on record");
-        let awaited =
-            |l: &Loss| matches!(l.now, Now::Awaits { .. }) && l.now.taker() == taker.as_ref();
-        let Some(row) = board.lost.iter().position(awaited) else {
+        let board = self.supply.as_mut().expect("a load is on record");
+        let theirs = |l: &Loss| taker.is_some() && l.now.taker() == taker.as_ref();
+        let Some(row) = board.lost.iter().position(theirs) else {
             return;
         };
+        let held = board.lost[row].carried();
+        if held {
+            let request = board.lost[row].counts_for();
+            board.lose(request);
+            board.lost[row].now = Now::Lies;
+        }
         let goals = board.goals(&board.lost[row]);
         let sent = goals.into_iter().find(|(to, _)| {
             ways.anew();
@@ -403,6 +413,9 @@ impl Traffic {
         let loss = &mut board.lost[row];
         let Some((to, request)) = sent else {
             loss.look = self.tick + RETRY;
+            if held {
+                self.set_down(seat, row);
+            }
             return;
         };
         let taker = taker.expect("whoever takes it is somebody");
@@ -414,6 +427,29 @@ impl Traffic {
         if let Some(fallen) = beside.and_then(|a| a.fallen.as_deref_mut()) {
             (fallen.load, fallen.known) = (None, None);
         }
+    }
+
+    /// Somebody leaves a load where they stand, and goes nowhere any more.
+    /// Whoever it fell from first has it on record, as nobody lies there.
+    fn set_down(&mut self, seat: usize, row: usize) {
+        let a = &mut self.agents[seat];
+        let at = a.at().expect("they stand there");
+        let walk = a.walk.as_mut().expect("they stand there");
+        (walk.to, walk.barred) = (None, false);
+        let loss = &mut self.supply.as_mut().expect("a load is on record").lost[row];
+        loss.at = at;
+        let first = self.agents.iter_mut().find(|a| a.person == loss.by);
+        let fallen = first.and_then(|a| a.fallen.as_deref_mut());
+        let fallen = fallen.expect("nobody leaves whose load is about");
+        (fallen.load, fallen.known) = (Some(loss.good.clone()), loss.known(Some(at)));
+    }
+
+    /// The load somebody set down where they stand still.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn has_set_down(&self, seat: usize) -> Option<&Loss> {
+        let at = self.agents[seat].at()?;
+        let lies = |l: &&Loss| l.now == Now::Lies && l.at == at;
+        self.losses().iter().find(lies)
     }
 
     /// After a tick: loads that are where they were to go, and whoever has
@@ -439,6 +475,10 @@ impl Traffic {
                     board.put_in(row, self.tick);
                     board.lost[row].at = at;
                     self.status = TrafficStatus::Running;
+                } else if walk.is_some_and(|w| w.phase == Phase::Stands) {
+                    // They were stopped on the way.
+                    self.status = TrafficStatus::Running;
+                    lift = lift.or(Some(seat));
                 }
                 continue;
             } else {
@@ -471,7 +511,7 @@ impl Traffic {
             return None;
         };
         loss.at = at;
-        let load = (loss.good.clone(), loss.known());
+        let load = (loss.good.clone(), loss.known(None));
         board.lose(request);
         Some(load)
     }
@@ -490,7 +530,7 @@ impl Traffic {
             tick: 0,
             ticket: None,
             good: good.clone(),
-            at: fallen.at,
+            at: fallen.apart().unwrap_or(fallen.at),
             by: Some(load.clone()),
             bound: fallen.known.as_ref().and_then(|k| k.bound.clone()),
             now: Now::Lies,
@@ -499,8 +539,16 @@ impl Traffic {
     }
 }
 
+impl Fallen {
+    /// Where the load on record with them was set down, if not beside them.
+    pub(crate) fn apart(&self) -> Option<DVec3> {
+        self.known.as_ref()?.at
+    }
+}
+
 impl Agent {
-    /// The name of the load that lies beside them.
+    /// The name of the load on record with them, which lies beside them or
+    /// where somebody set it down.
     fn lies_with(&self) -> Option<&PersonId> {
         let Fallen { load, known, .. } = self.fallen.as_deref()?;
         load.as_ref()?;
