@@ -5,13 +5,13 @@
 //! A script is all of strict Luau with no library, so there is no clock, no
 //! randomness and no file to reach. The module starts afresh for each call:
 //! it keeps nothing, and a rule that has to remember needs a place in the
-//! engine. A valley's published revision has a script (`scenario::Start`);
-//! journals and saves do not yet.
+//! engine. A valley's published revision has a script (`scenario::Start`), and
+//! a save has the one in force (`script::Slot`); journals do not yet.
 use crate::{
     Session,
     regions::Valley,
     scenario::read_regular,
-    script::{MAX_SOURCE, News, Orders},
+    script::{LIBRARY, MAX_SOURCE, News, Orders},
     traffic::{Dispatcher, Job, Reason, group},
 };
 use std::ffi::CStr;
@@ -45,6 +45,26 @@ fn typed(source: &str) -> Result<String, &'static str> {
     ))
 }
 
+/// The same for a text that may be a script here.
+fn module(source: &str) -> Result<String, String> {
+    if source.len() > MAX_SOURCE {
+        return Err(format!("longer than {MAX_SOURCE} bytes"));
+    }
+    if vm::version() != Some("0.748") {
+        return Err("VM version mismatch".into());
+    }
+    Ok(typed(source)?)
+}
+
+fn strict(module: &str) -> Result<(), String> {
+    let input = format!("{}\0{module}", api::definitions());
+    check::check(
+        &mut Command::new(checker()?),
+        &input,
+        Duration::from_secs(10),
+    )
+}
+
 /// Names a checker to use instead of the one beside the engine.
 pub(crate) const NAMED: &str = "STRATEGY_DISPATCH_CHECK";
 
@@ -72,6 +92,9 @@ const EVERY: u32 = crate::TICK_HZ;
 pub(crate) struct Draft {
     /// The file a draft session rereads.
     path: Option<PathBuf>,
+    /// As in `Rule`. A save keeps it: a script that comes with the game may
+    /// have another text by the time it is loaded.
+    pub(crate) name: String,
     source: String,
     vm: vm::Vm,
     /// The handlers it has.
@@ -97,19 +120,31 @@ fn full() -> vm::Budget {
 impl Draft {
     /// A rule from this text, or why it is none.
     pub(crate) fn admit(source: String) -> Result<Self, String> {
-        if source.len() > MAX_SOURCE {
-            return Err(format!("longer than {MAX_SOURCE} bytes"));
-        }
-        if vm::version() != Some("0.748") {
-            return Err("VM version mismatch".into());
-        }
-        let module = typed(&source)?;
+        let module = module(&source)?;
         // Its own compiler and shape first: they need no other program.
         let draft = Self::prepare(source)?;
-        let helper = checker()?;
-        let input = format!("{}\0{module}", api::definitions());
-        check::check(&mut Command::new(helper), &input, Duration::from_secs(10))?;
+        strict(&module)?;
         Ok(draft)
+    }
+
+    /// The rule of a save, by its own compiler and shape. It is in force only
+    /// once it has passed `check_again` too.
+    pub(crate) fn saved(name: String, source: String, decided: bool) -> Result<Self, String> {
+        Ok(Self {
+            name,
+            decided,
+            ..Self::prepare(source)?
+        })
+    }
+
+    /// Hold it to the types of this engine's API once more. Takes as long as
+    /// the checker does.
+    pub(crate) fn check_again(&self) -> Result<(), String> {
+        // The checker stands beside the built engine, not beside a unit test.
+        if cfg!(test) {
+            return Ok(());
+        }
+        strict(&module(&self.source)?)
     }
 
     fn stage(path: &Path, text: &str) -> Result<Self, String> {
@@ -126,10 +161,7 @@ impl Draft {
 
     /// The same checked module in a VM of its own.
     pub(crate) fn again(&self) -> Result<Self, String> {
-        Ok(Self {
-            decided: self.decided,
-            ..Self::prepare(self.source.clone())?
-        })
+        Self::saved(self.name.clone(), self.source.clone(), self.decided)
     }
 
     fn prepare(source: String) -> Result<Self, String> {
@@ -175,8 +207,10 @@ impl Draft {
             }
             None => return Err(format!("it needs version = {}", api::VERSION)),
         }
+        let shipped = LIBRARY.iter().find(|s| s.1 == source);
         Ok(Self {
             path: None,
+            name: shipped.map_or("edited", |s| s.0).into(),
             source,
             vm,
             handlers,
@@ -199,12 +233,7 @@ impl Draft {
     /// A script that comes with the game, without the checker's pass.
     #[cfg(test)]
     pub(crate) fn shipped(name: &str) -> Dispatcher {
-        Self::fixture(
-            (crate::script::LIBRARY.iter())
-                .find(|s| s.0 == name)
-                .unwrap()
-                .1,
-        )
+        Self::fixture((LIBRARY.iter()).find(|s| s.0 == name).unwrap().1)
     }
 
     pub(crate) fn source(&self) -> &str {
