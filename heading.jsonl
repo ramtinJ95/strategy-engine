@@ -1,0 +1,15 @@
+{"op":"settle"}
+{"op":"control","control":"new_game","revision":"a"}
+{"op":"settle"}
+{"op":"control","control":"save","slot":"slot2"}
+{"op":"settle"}
+{"op":"control","control":"new_game","revision":"b"}
+{"op":"settle"}
+{"op":"key","key":"F4"}
+{"op":"advance","frames":2}
+{"op":"capture"}
+{"op":"control","control":"load","slot":"slot2"}
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":"script"}
+{"op":"advance","frames":3}
+{"op":"capture"}
