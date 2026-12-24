@@ -104,11 +104,13 @@ pub(crate) struct Opening {
     pub comer: Option<PersonId>,
     /// Whether its holder can be told to leave it for somebody else.
     pub yields: bool,
+    /// Whether it is free once its holder is home from their trip.
+    pub leaves: bool,
 }
 
 impl Traffic {
     /// What the work at a seat is.
-    fn job(&self, seat: usize) -> Option<Job> {
+    pub(crate) fn job(&self, seat: usize) -> Option<Job> {
         Some(Job {
             site: self.lanes[self.agents[seat].lane?].flow.from.clone(),
             makes: (self.works_on(seat)).map(|job| job.process.output.good.clone()),
@@ -144,6 +146,35 @@ impl Traffic {
             return Some(format!("{who} has {order} to do: cancel it first"));
         }
         self.changes_job(seat)
+    }
+
+    /// Why somebody cannot be given this job, whether or not it is free.
+    pub(crate) fn bars(&self, who: &PersonId, kind: Kind, job: &Job) -> Option<String> {
+        let (able, what) = match job.makes {
+            Some(_) => (kind.works(), "work"),
+            None => (kind.carries(), "carry"),
+        };
+        if !able {
+            return Some(format!("{who} cannot {what}"));
+        }
+        let seat = self.seat(who)?;
+        if self.agents[seat].fallen.is_some() {
+            return Some(format!("{who} has fallen"));
+        }
+        let has = || format!("{who} has that job already");
+        (self.held(seat)).or_else(|| (self.job(seat).as_ref() == Some(job)).then(has))
+    }
+
+    /// How many carriers a site is short of.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn carriers_short(&self, site: &str) -> usize {
+        let here = |a: &Agent| {
+            a.lane
+                .is_some_and(|lane| self.lanes[lane].flow.from == site)
+        };
+        (self.agents.iter().enumerate())
+            .filter(|(seat, a)| here(a) && self.works_on(*seat).is_none() && self.free(*seat))
+            .count()
     }
 
     /// Whether a place is nobody's, or of somebody who fell.
@@ -186,13 +217,21 @@ impl Traffic {
             return self.stays_on(seat).map_or(Ok(seat), Err);
         }
         (seats.iter().copied().find(|&seat| self.free(seat))).ok_or_else(|| {
+            let who = |seat: &usize| self.agents[*seat].who(*seat);
             let off = seats.iter().find(|&&seat| self.stays_on(seat).is_none());
-            match off {
-                Some(&seat) => format!(
+            let leaves = seats
+                .iter()
+                .find(|&&seat| self.agents[seat].moves.is_some());
+            match (off, leaves) {
+                (Some(seat), _) => format!(
                     "it is still the job of {}, who is off it: say that they lose it",
-                    self.agents[seat].who(seat)
+                    who(seat)
                 ),
-                None => format!("every place at {} is taken", job.site),
+                (_, Some(seat)) => format!(
+                    "{} has that place until their trip ends, and then it is free",
+                    who(seat)
+                ),
+                _ => format!("every place at {} is taken", job.site),
             }
         })
     }
@@ -217,26 +256,11 @@ impl Traffic {
         if self.distance.is_some() {
             return Err("nobody changes jobs while distance is tracked".into());
         }
-        let (able, what) = match job.makes {
-            Some(_) => (who.kind.works(), "work"),
-            None => (who.kind.carries(), "carry"),
-        };
-        if !able {
-            return Err(format!("{} cannot {what}", who.id));
+        if let Some(why) = self.bars(&who.id, who.kind, job) {
+            return Err(why);
         }
         let seat = self.seat(&who.id);
-        if let Some(seat) = seat {
-            if self.agents[seat].fallen.is_some() {
-                return Err(format!("{} has fallen", who.id));
-            }
-            if let Some(why) = self.held(seat) {
-                return Err(why);
-            }
-        }
         let old = seat.and_then(|seat| self.job(seat));
-        if old.as_ref() == Some(job) {
-            return Err(format!("{} has that job already", who.id));
-        }
         let place = self.place(job, instead_of.as_ref().map(|k| &k.id))?;
         let before = self.agents[place].person.clone();
         // What they built is over, and has no claim on them any more.
@@ -302,6 +326,9 @@ impl Traffic {
     ) -> Result<(), String> {
         if self.agents[seat].person.is_none() {
             return Ok(());
+        }
+        if self.agents.len() == super::MAX_AGENTS {
+            return Err(super::loose::TOO_MANY.into());
         }
         let site = self.job(seat).expect("a place at a job").site;
         let mut gone = self.rise(seat, self.tick);
@@ -443,6 +470,21 @@ impl Traffic {
         self.status = TrafficStatus::Running;
     }
 
+    /// Whether what a save says of changes can be: everybody comes to a place
+    /// at a job that is nobody's, and nobody else does.
+    pub(super) fn changes_fit(&self) -> bool {
+        let place = |seat: usize| self.agents.get(seat).filter(|a| a.lane.is_some());
+        let mut to: Vec<_> = self.agents.iter().filter_map(|a| a.moves).collect();
+        let vacant = |&seat: &usize| place(seat).is_some_and(|a| a.person.is_none());
+        let moves = to.len();
+        to.sort_unstable();
+        to.dedup();
+        to.len() == moves
+            && to.iter().all(vacant)
+            && self.handed.kept.len() <= HISTORY
+            && (self.handed.kept.iter()).all(|h| h.tick <= self.tick && place(h.seat).is_some())
+    }
+
     /// Before a tick: whoever is home from their last trip takes up the work
     /// they were given on it.
     pub(super) fn take_places(&mut self) {
@@ -488,14 +530,21 @@ impl Traffic {
     /// Every place at a job here, in the order of the seats.
     #[cfg(feature = "viewer")]
     pub(crate) fn openings(&self) -> Vec<Opening> {
-        let one = |seat: usize| {
+        let mut comers = vec![None; self.agents.len()];
+        for a in &self.agents {
+            if let Some(to) = a.moves {
+                comers[to].clone_from(&a.person);
+            }
+        }
+        let mut one = |seat: usize| {
             let a = &self.agents[seat];
-            let comer = self.comer(seat).and_then(|c| self.agents[c].person.clone());
+            let comer = comers[seat].take();
             Some(Opening {
                 job: self.job(seat)?,
                 holder: a.person.clone().filter(|_| a.fallen.is_none()),
                 comer,
                 yields: a.person.is_some() && self.stays_on(seat).is_none(),
+                leaves: a.moves.is_some(),
             })
         };
         (0..self.agents.len()).filter_map(one).collect()

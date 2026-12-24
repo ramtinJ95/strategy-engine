@@ -30,6 +30,15 @@ pub(in crate::viewer) struct LeftWork {
     pub makes: Option<String>,
 }
 
+impl Vacancy {
+    fn job(&self) -> Job {
+        Job {
+            site: self.site.clone(),
+            makes: self.makes.clone(),
+        }
+    }
+}
+
 impl Survey {
     fn openings(&self) -> Vec<Opening> {
         self.live
@@ -63,14 +72,6 @@ impl Survey {
         all
     }
 
-    /// How many carriers a building is short of.
-    pub(super) fn carriers_short(&self, site: &str) -> usize {
-        (self.openings().iter())
-            .filter(|o| o.job.site == site && o.job.makes.is_none())
-            .filter(|o| o.holder.is_none() && o.comer.is_none())
-            .count()
-    }
-
     fn job_words(&self, site: &str, makes: Option<&str>) -> String {
         match makes {
             Some(good) => format!("making {good} at {}", self.site_name(site)),
@@ -78,24 +79,41 @@ impl Survey {
         }
     }
 
-    /// Everyone who can be given this work now, whoever has none first.
-    fn candidates(&self, job: &Vacancy) -> Vec<Listed> {
-        let mut people = self.live.cache.listing().unwrap_or_default();
-        people.retain(|p| self.can_take(p, job));
-        people.sort_by_key(|p| p.work.is_some());
-        people
+    /// Why somebody cannot be given this work, as the order itself would say.
+    fn bars(&self, p: &Listed, job: &Job) -> Option<String> {
+        self.live.cache.delivery()?.bars(&p.id, p.kind, job)
     }
 
-    fn can_take(&self, p: &Listed, job: &Vacancy) -> bool {
-        let able = match job.makes {
-            Some(_) => p.kind.works(),
-            None => p.kind.carries(),
-        };
-        let has = p.work.as_ref() == Some(&job.site) && p.makes == job.makes;
+    /// Whether somebody still has the place at their work. Nobody who fell
+    /// does once it was given on.
+    pub(super) fn has_place(&self, p: &Listed) -> bool {
         let t = self.live.cache.delivery();
-        let agent = t.and_then(|t| Some((t, t.seat(&p.id)?)));
-        let held = agent.is_some_and(|(t, seat)| t.held(seat).is_some());
-        able && !has && !held && !p.fallen()
+        let seat = t.and_then(|t| Some(&t.agents[t.seat(&p.id)?]));
+        !p.fallen() || seat.is_some_and(|a| a.lane.is_some())
+    }
+
+    pub(super) fn works_at(&self, p: &Listed) -> &'static str {
+        if self.has_place(p) {
+            "Works at"
+        } else {
+            "Worked at"
+        }
+    }
+
+    /// Everyone who can be given this work now, whoever has none first, and
+    /// then whoever could if they were not under an order, with why.
+    fn candidates(&self, job: &Vacancy) -> Vec<(Listed, Option<String>)> {
+        let people = self.live.cache.listing().unwrap_or_default();
+        let t = self.live.cache.delivery();
+        let held =
+            |p: &Listed| t.is_some_and(|t| t.seat(&p.id).is_some_and(|s| t.held(s).is_some()));
+        let mut people: Vec<_> = (people.into_iter())
+            .map(|p| (self.bars(&p, &job.job()), p))
+            .filter(|(why, p)| why.is_none() || held(p) && !p.fallen())
+            .map(|(why, p)| (p, why))
+            .collect();
+        people.sort_by_key(|(p, why)| (why.is_some(), p.work.is_some()));
+        people
     }
 
     fn employ(&self, who: &PersonId, job: Vacancy) -> Control {
@@ -111,7 +129,7 @@ impl Survey {
     /// the house they live in.
     pub(super) fn work_menu(&self, ui: &mut Ui, who: &Listed) -> Option<Control> {
         let mut jobs = self.vacancies();
-        jobs.retain(|job| self.can_take(who, job));
+        jobs.retain(|job| self.bars(who, &job.job()).is_none());
         let mut control = None;
         ui.add_enabled_ui(!jobs.is_empty(), |ui| {
             let menu = ui.menu_button("Give work…", |ui| {
@@ -127,8 +145,16 @@ impl Survey {
                     }
                 }
             });
-            menu.response
-                .on_disabled_hover_text("No work is free · Take somebody off theirs first");
+            menu.response.on_disabled_hover_ui(|ui| {
+                // Nothing here is for them, or nothing is free.
+                let all = self.openings();
+                let mut why = all.iter().map(|o| self.bars(who, &o.job));
+                let why = why.next().flatten().filter(|_| why.all(|w| w.is_some()));
+                ui.label(why.map_or(
+                    "No work is free · Take somebody off theirs first".into(),
+                    |why| self.blocker(&why),
+                ));
+            });
         });
         control
     }
@@ -136,6 +162,15 @@ impl Survey {
     /// The work at a building that waits for somebody, and who could do it.
     pub(super) fn vacancy_lines(&self, ui: &mut Ui, site: &str) -> Option<Control> {
         let mut control = None;
+        let openings = self.openings();
+        for o in openings.iter().filter(|o| o.leaves && o.job.site == site) {
+            if let Some(who) = &o.holder {
+                let who = self.person_name(who);
+                ui.label(format!(
+                    "{who} leaves · Their place is free after this trip"
+                ));
+            }
+        }
         for job in self.vacancies().into_iter().filter(|v| v.site == site) {
             let what = match &job.makes {
                 Some(good) => format!("to make {good}"),
@@ -160,7 +195,12 @@ impl Survey {
                             if people.is_empty() {
                                 ui.colored_label(MUTED, "Nobody here can do it");
                             }
-                            for who in people {
+                            for (who, why) in people {
+                                if let Some(why) = why {
+                                    let row = egui::Button::new(self.blocker(&why));
+                                    ui.add_enabled(false, row);
+                                    continue;
+                                }
                                 let now = match &who.work {
                                     Some(site) => self.job_words(site, who.makes.as_deref()),
                                     None => "without work".into(),

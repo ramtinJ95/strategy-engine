@@ -189,7 +189,7 @@ impl Survey {
         }
         let t = self.live.cache.delivery()?;
         let board = t.supply.as_ref()?;
-        let short = || match self.carriers_short(id) {
+        let short = || match t.carriers_short(id) {
             0 => None,
             1 => Some(Sign::Waits("1 carrier short".into())),
             n => Some(Sign::Waits(format!("{n} carriers short"))),

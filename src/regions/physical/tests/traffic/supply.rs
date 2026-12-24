@@ -1494,6 +1494,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     });
     let seats = [0, 4, 5, 3].map(|seat| who(&mut s, seat));
     let [struck, two @ .., scout] = &seats;
+    let [carrier, miller] = [1, 6].map(|seat| who(&mut s, seat));
     let mut parts = [
         vec![
             json!({"op":"group","people":two,"order":{"go":{"ground":[98,-68]}}}),
@@ -1524,6 +1525,12 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             step(191),
         ],
         vec![], // Until the last of the first crew is in, below.
+        // On the way home from there they are given other work.
+        vec![
+            step(60),
+            json!({"op":"duty","resident":miller,"on":false}),
+            json!({"op":"employ","resident":carrier,"site":"plot2","makes":"flour","instead_of":miller}),
+        ],
         vec![
             json!({"op":"group","people":two,"order":"stand_down"}),
             json!({"op":"send","resident":scout,"to":{"site":"plot1"}}),
@@ -1539,24 +1546,28 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     };
     let package = std::fs::read(&pkg.0).unwrap();
     let mut hit = 0;
-    let saved: Vec<_> = (["one", "two", "three", "four"].into_iter().zip(&mut parts))
-        .map(|(slot, part)| {
-            play(&mut s, part);
-            // The very tick, before the crew sets out again: they came by the
-            // way round, longer than the road there is now.
-            while slot == "four" && s.cache.traffic().unwrap().agents[1].arrived_at.is_none() {
-                assert!(part.len() < 2400, "they are not in");
-                part.push(step(1));
-                play(&mut s, &part[part.len() - 1..]);
-            }
-            let held = whole(&mut s);
-            s.execute(action(json!({"op":"save_slot","slot":slot})))
-                .unwrap();
-            assert!(whole(&mut s) == held, "{slot}: a save changed something");
-            hit = hit.max(s.cache.harm().parts.len());
-            (slot, held)
-        })
-        .collect();
+    let saved: Vec<_> = (["one", "two", "three", "four", "five"]
+        .into_iter()
+        .zip(&mut parts))
+    .map(|(slot, part)| {
+        play(&mut s, part);
+        // The very tick, before the crew sets out again: they came by the
+        // way round, longer than the road there is now.
+        while slot == "four" && s.cache.traffic().unwrap().agents[1].arrived_at.is_none() {
+            assert!(part.len() < 2400, "they are not in");
+            part.push(step(1));
+            play(&mut s, &part[part.len() - 1..]);
+        }
+        let held = whole(&mut s);
+        s.execute(action(json!({"op":"save_slot","slot":slot})))
+            .unwrap();
+        assert!(whole(&mut s) == held, "{slot}: a save changed something");
+        hit = hit.max(s.cache.harm().parts.len());
+        (slot, held)
+    })
+    .collect();
+    let moves = |s: &mut Stream| s.cache.traffic().unwrap().agents[1].moves;
+    assert_eq!(moves(&mut s), Some(6));
     // There was something to lose.
     assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
     let news = s.cache.told(Some(scout), None).unwrap().sightings.len();
@@ -1578,7 +1589,8 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         matches!(half[..], [Phase::Runs { .. }, Phase::Gathers]),
         "{half:?}"
     );
-    play(&mut s, &parts[4]);
+    play(&mut s, &parts[5]);
+    assert_eq!(moves(&mut s), None);
     let first = phases(&mut s).swap_remove(0);
     assert!(matches!(first, Phase::Stands { .. }), "{first:?}");
     let end = ("end", whole(&mut s));

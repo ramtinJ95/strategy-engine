@@ -149,9 +149,7 @@ impl Survey {
         self.live.role(id)?;
         let people = self.live.cache.listing().ok()?;
         let of = |place: fn(&Listed) -> &Option<String>| {
-            (people.iter().filter(|p| place(p).as_deref() == Some(id)))
-                .cloned()
-                .collect()
+            (people.iter().filter(move |p| place(p).as_deref() == Some(id))).cloned()
         };
         let delivery = self.live.cache.delivery();
         let jobs = (delivery.iter()).flat_map(|t| {
@@ -168,8 +166,8 @@ impl Survey {
             vacancies: (self.vacancies().into_iter())
                 .filter(|v| v.site == id)
                 .collect(),
-            lives: of(|p| &p.home),
-            works: of(|p| &p.work),
+            lives: of(|p| &p.home).collect(),
+            works: of(|p| &p.work).filter(|p| self.has_place(p)).collect(),
         })
     }
 
@@ -191,7 +189,8 @@ impl Survey {
             for person in people {
                 let site = |id: &Option<String>| id.as_deref().map(|id| self.site_name(id));
                 let tie = if title == "Lives here" {
-                    site(&person.work).map_or("No work".into(), |s| format!("Works at {s}"))
+                    let works = self.works_at(&person);
+                    site(&person.work).map_or("No work".into(), |s| format!("{works} {s}"))
                 } else if let Some(good) = &person.makes {
                     format!("Makes {good}")
                 } else {
@@ -405,9 +404,10 @@ impl Survey {
         if let Some(called) = &agent.called {
             facts.push(("Group", super::groups::title(called.group)));
         }
+        let works = self.works_at(&person);
         let site = |id: Option<String>| id.map(|id| self.site_name(&id));
         facts.push(("Home", site(person.home).unwrap_or("No house".into())));
-        facts.push(("Works at", site(person.work).unwrap_or("Nowhere".into())));
+        facts.push((works, site(person.work).unwrap_or("Nowhere".into())));
         Some(facts)
     }
 

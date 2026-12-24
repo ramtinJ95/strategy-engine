@@ -12,7 +12,7 @@ use crate::{
 };
 use glam::{DVec3, Vec3Swizzles};
 
-const TOO_MANY: &str = "there are too many people here already";
+pub(super) const TOO_MANY: &str = "there are too many people here already";
 
 impl Agent {
     pub(super) fn loose(kind: Kind, walk: Option<Walk>) -> Self {
