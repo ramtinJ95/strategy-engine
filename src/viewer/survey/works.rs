@@ -237,10 +237,11 @@ impl Survey {
             let who = b.worker.as_ref().map(|id| self.person_name(id));
             let sign = match (&b.phase, who) {
                 (Phase::Held { why, .. }, _) => {
-                    // Who is in the way. What to do about it is with the order.
-                    let who = super::barriers::person_refusal(&self.with_names(why));
-                    let who = who.and_then(|w| w.split(" · ").next().map(str::to_owned));
-                    Sign::Blocked(who.unwrap_or("cannot stand yet".into()))
+                    // Who or what is in the way. What to do about it is with
+                    // the order.
+                    let why = self.blocker(why);
+                    let mut parts = why.split(" · ").filter(|p| !p.ends_with(" unchanged"));
+                    Sign::Blocked(parts.next().unwrap_or("cannot stand yet").into())
                 }
                 (_, None) => Sign::Waits("waits for a builder".into()),
                 (_, Some(who)) if b.resting || self.barred(b) => {
