@@ -12,7 +12,7 @@ use crate::{
         sight::{self, Asked, Ground, Question},
     },
     routes,
-    script::{Giver, Slot},
+    script::{Giver, Slot, Tellers},
     sight::{Eye, Look, Stands, Tile},
     sightings::{Around, Book, Moment, Sighting, Untold},
     traffic::{
@@ -38,6 +38,9 @@ pub(crate) struct Valley<'a> {
     now: Moment,
     /// What it was told of by now, and what people carry.
     book: &'a Book,
+    /// By the orders up to here, and which script asks now.
+    tellers: Tellers,
+    pub asks: Option<String>,
     /// None where a script is only tried before it is applied.
     land: Option<RefCell<Map<'a>>>,
     /// The layout and the air on this tick, for whoever looks.
@@ -93,6 +96,8 @@ pub(crate) struct Found {
     pub off: bool,
     /// The building they were sent to.
     pub to: Option<String>,
+    /// Who gave them their last order, if anyone did.
+    pub told_by: Option<Option<(String, String)>>,
 }
 
 /// The delivery after a rule heard the news of a tick, and what it ordered.
@@ -119,6 +124,8 @@ impl<'a> Valley<'a> {
             side,
             now: Moment::default(),
             book,
+            tellers: Tellers::new(),
+            asks: None,
             land: None,
             asked: None,
         }
@@ -201,6 +208,7 @@ impl<'a> Valley<'a> {
             },
             // Whoever is on no crew has no job to be off.
             off: agent.is_some_and(|a| a.off && a.lane.is_some()),
+            told_by: self.tellers.get(id).cloned(),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),
                 _ => None,
@@ -309,6 +317,7 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
         people,
         now,
         book,
+        tellers,
         asked,
     } = hearing;
     let Trial::Traffic(traffic) = prepared.trial else {
@@ -325,12 +334,18 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
         side: map.sim.side,
         now,
         book: &book,
+        tellers,
+        asks: None,
         land: Some(map.into()),
         asked: Some(&asked),
     };
     let mut orders = Vec::new();
     for (n, news) in news.iter().enumerate() {
         if let Some((given, by)) = slot.hear(&mut valley, news, n == 0)? {
+            for who in given.iter().filter_map(Action::told) {
+                let by = (by.script.clone(), by.identity.clone());
+                valley.tellers.insert(who.clone(), Some(by));
+            }
             orders.extend(given.into_iter().map(|order| (order, by.clone())));
         }
     }

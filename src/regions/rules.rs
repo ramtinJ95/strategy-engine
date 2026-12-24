@@ -6,7 +6,7 @@
 use super::{Action, Cache, worker};
 use crate::{
     Trial,
-    script::{News, Report, Tick},
+    script::{News, Report, Tellers, Tick},
     traffic::custody::{Ordered, Trace},
 };
 use std::{
@@ -54,6 +54,7 @@ impl Cache {
             people: self.people.clone(),
             now,
             book: self.sightings.book.clone(),
+            tellers: self.tellers(),
             asked: self.asked()?,
         };
         self.hearing = Some(Hearing {
@@ -113,6 +114,20 @@ impl Cache {
                     | Action::RemovePerson { .. }
             )
         })
+    }
+
+    /// Who gave everyone the last order they had, as their card says it.
+    fn tellers(&self) -> Tellers {
+        let mut tellers = Tellers::new();
+        for o in self.orders().rev() {
+            if let Some(who) = o.order.told()
+                && !tellers.contains_key(who)
+            {
+                let by = o.by.map(|by| (by.script.clone(), by.identity.clone()));
+                tellers.insert(who.clone(), by);
+            }
+        }
+        tellers
     }
 
     pub(super) fn custody(

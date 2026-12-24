@@ -67,6 +67,8 @@ pub(super) struct Scripts {
     told: Option<script::Failure>,
     /// Why orders were refused, as the player was last told.
     told_refusal: Option<String>,
+    /// And the last report that they were given on.
+    refused_on: Option<News>,
     /// The last news on which a script gave orders, once they were told.
     told_orders: Option<Giver>,
 }
@@ -79,6 +81,7 @@ impl Default for Scripts {
             refused: None,
             told: None,
             told_refusal: None,
+            refused_on: None,
             told_orders: None,
         }
     }
@@ -112,14 +115,6 @@ fn explain(reason: &str) -> &str {
         "cannot skip the last eligible request" => "It returned 0 with no other job left to take",
         "checker unavailable" => "The script checker is missing",
         other => other,
-    }
-}
-
-/// Whom an order is about, if it is one to a person.
-fn ordered(order: &Action) -> Option<&PersonId> {
-    match order {
-        Action::Duty { resident, .. } | Action::Send { resident, .. } => Some(resident),
-        _ => None,
     }
 }
 
@@ -207,10 +202,15 @@ impl Survey {
     pub(super) fn tell_trouble(&mut self) {
         self.tell_orders();
         let refused = self.live.cache.order_refused();
-        let why = refused.map(|r| &r.reason);
-        if why != self.scripts.told_refusal.as_ref() {
-            let on = refused.map(|r| r.by.on.clone());
-            self.scripts.told_refusal = why.cloned();
+        let on = refused.map(|r| r.by.on.clone());
+        let why = refused.map(|r| r.reason.clone());
+        // Again for each report, which the player reads too. Not each time
+        // that a script tries once more by itself.
+        let report = on.clone().filter(|on| matches!(on, News::Sighting(_)));
+        let again = report.is_some() && report != self.scripts.refused_on;
+        if why != self.scripts.told_refusal || again {
+            self.scripts.refused_on = report;
+            self.scripts.told_refusal = why;
             if let Some(why) = &self.scripts.told_refusal {
                 let name = self.live.cache.rule().name;
                 let why = self.with_names(why);
@@ -257,7 +257,9 @@ impl Survey {
         let mut news: Vec<(&PersonId, &Action, &Giver)> = Vec::new();
         let scripted = || (cache.orders().rev()).filter_map(|o| Some((o.order, o.by?)));
         for (order, by) in scripted().take_while(|(_, by)| Some(*by) != told) {
-            if let Some(who) = ordered(order).filter(|_| running.as_ref() == Some(&by.identity))
+            if let Some(who) = order
+                .told()
+                .filter(|_| running.as_ref() == Some(&by.identity))
                 && !news.iter().any(|n| n.0 == who)
             {
                 news.push((who, order, by));
@@ -307,7 +309,7 @@ impl Survey {
     /// Who last took someone off the job, sent them or put them back.
     pub(super) fn told_by(&self, id: &PersonId) -> Option<String> {
         let last = self.live.cache.orders().rev();
-        let last = { last }.find(|o| ordered(o.order) == Some(id))?;
+        let last = { last }.find(|o| o.order.told() == Some(id))?;
         Some(match last.by {
             None => "You".into(),
             Some(by) if self.runs(by) => self.giver(by),
@@ -330,7 +332,7 @@ impl Survey {
         off.filter_map(|a| {
             let id = a.person.as_ref()?;
             let mut orders = self.live.cache.orders().rev();
-            let by = orders.find(|o| ordered(o.order) == Some(id))?.by?;
+            let by = orders.find(|o| o.order.told() == Some(id))?.by?;
             (!self.runs(by)).then(|| (label(&by.script).to_owned(), id.clone()))
         })
         .collect()

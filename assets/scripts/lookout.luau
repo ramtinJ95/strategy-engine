@@ -2,8 +2,9 @@
 -- From one minute of the day to another, a carrier leaves the job and keeps a
 -- lookout on the far bank. If there is no way out there, they stand beside
 -- the bakery. When the hours are over they go back to work.
--- A script remembers nothing from one call to the next: the lookout is
--- whoever is off the job, and nobody else is sent while there is one.
+-- A script remembers nothing from one call to the next, but the orders are on
+-- record: the lookout is whoever is off the job by an order of this script,
+-- and nobody else is sent while there is one.
 local FROM, UNTIL = 780, 960
 local FAR_BANK = { x = 98, z = -68 }
 local BY_THE_BAKERY = { x = 110, z = -90 }
@@ -17,7 +18,7 @@ return {
 		local least = 0
 		for _, one in ask.people() do
 			local now = ask.person(one.id)
-			if now.off then
+			if now.off and now.mine then
 				if not time then
 					order.duty(one.id, true)
 				end
@@ -26,7 +27,7 @@ return {
 			local x, z = now.x - FAR_BANK.x, now.z - FAR_BANK.z
 			local far = x * x + z * z
 			local carries = one.work ~= nil and one.makes == nil
-			local free = now.doing == "idle" or now.doing == "working"
+			local free = not now.off and (now.doing == "idle" or now.doing == "working")
 			if carries and free and (nearest == nil or far < least) then
 				nearest, least = one.id, far
 			end

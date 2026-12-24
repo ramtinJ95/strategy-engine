@@ -1759,7 +1759,9 @@ return {
   yet to tell it, or that their news was lost.
 - **Questions:** `stock`; `people`, everyone by id with kind, home, work and
   what they make there, also those only out on the ground; `person`,
-  where someone is and what they are doing; `way`, how many metres someone (or
+  where someone is, what they are doing, and who last told them what to do in
+  this delivery, as their card says it: `told_by` is `player` or a script's
+  name, and `mine` says that it was the script that asks; `way`, how many metres someone (or
   anyone from the door of a building) would walk to a building or a point, or
   why they cannot, by the search that draws the player's preview. The first
   answer without a way is dear: it goes through all the land they can reach.
@@ -1808,9 +1810,8 @@ nobody an order twice.
 `tests/traces/live-reports.jsonl` applies it: a scout comes home and tells of
 three strangers, and two carriers leave their work for the gate until the news
 is two hours old. While it is younger they also go in a delivery that begins
-later, and when the player puts them back to work. A script remembers nothing,
-so it puts back whoever of the two is off the job and stands at their post, and
-leaves alone whom the player sent elsewhere. The trace loads and plays it again with a gate closed on the
+later. It puts back only whom it sent itself, wherever they stand, and leaves
+alone whomever the player told last in this delivery, at work or off it. The trace loads and plays it again with a gate closed on the
 scout's way, and a third time without the script.
 
 ```sh

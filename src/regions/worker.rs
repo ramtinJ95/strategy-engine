@@ -95,6 +95,7 @@ pub(super) struct Hearing {
     /// air that anybody looks at.
     pub now: crate::sightings::Moment,
     pub book: crate::sightings::Book,
+    pub tellers: crate::script::Tellers,
     pub asked: super::sight::Asked,
 }
 

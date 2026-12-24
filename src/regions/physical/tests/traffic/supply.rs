@@ -1992,6 +1992,30 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     }
     assert_eq!(orders(&mut s), given);
     assert!(metres(&mut s).is_some());
+
+    // Another script of the same name takes over from it once, and leaves
+    // alone whom the player told since.
+    let takes_over = format!(
+        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+            local now = ask.person('{sent}')
+            if now.told_by == 'edited' and not now.mine then
+                order.duty('{sent}', now.off)
+            end
+        end }}"
+    );
+    let rule = crate::dispatch::Draft::fixture(&takes_over);
+    s.cache.apply_rule(rule);
+    let later = |s: &mut Stream| {
+        let until = s.cache.traffic().unwrap().tick + 130;
+        while s.cache.traffic().unwrap().tick < until {
+            s.execute(Action::Step { ticks: 10 }).unwrap();
+        }
+        orders(s).as_array().unwrap().len()
+    };
+    assert_eq!(later(&mut s), 3);
+    s.execute(action(json!({"op":"duty","resident":sent,"on":false})))
+        .unwrap();
+    assert_eq!(later(&mut s), 4);
 }
 
 /// A rule hears whom a scout saw once the scout is home and not before, and

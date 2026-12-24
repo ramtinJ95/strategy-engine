@@ -762,6 +762,14 @@ fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 }
 
 impl Action {
+    /// Whom an order is about, if it is one to a person.
+    pub(crate) fn told(&self) -> Option<&PersonId> {
+        match self {
+            Self::Duty { resident, .. } | Self::Send { resident, .. } => Some(resident),
+            _ => None,
+        }
+    }
+
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<NavigationReply>();

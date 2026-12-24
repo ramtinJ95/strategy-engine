@@ -139,6 +139,12 @@ struct Whereabouts {
     off: bool,
     /// The building they were sent to.
     to: Option<String>,
+    /// Who last told them what to do in this delivery, as their card has it:
+    /// `player`, or a script by its name.
+    told_by: Option<String>,
+    /// Whether that was the script that asks. Every edited script has the
+    /// same name.
+    mine: bool,
 }
 
 /// How far it is to a place, or why nobody can go there now.
@@ -251,7 +257,11 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 return Err("person takes the id of a person".into());
             };
             let found = valley.whereabouts(&id.parse()?)?;
+            let script = found.told_by.as_ref().and_then(|by| by.as_ref());
             let whereabouts = Whereabouts {
+                mine: script.is_some_and(|(_, id)| valley.asks.as_ref() == Some(id)),
+                told_by: (found.told_by.as_ref())
+                    .map(|_| script.map_or("player".into(), |(name, _)| name.clone())),
                 site: match found.at {
                     At::Site(site) => Some(site),
                     At::Ground(_) => None,
@@ -645,6 +655,8 @@ facts!(Whereabouts {
     doing: Doing,
     off: bool,
     to: Option<String>,
+    told_by: Option<String>,
+    mine: bool,
 });
 facts!(Way {
     metres: Option<f64>,
