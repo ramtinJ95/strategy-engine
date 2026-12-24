@@ -65,6 +65,8 @@ pub(crate) struct Foundation {
     pub sill: f64,
 }
 
+crate::state::state!(Foundation { kept: elevation, bottom, steps, drop, sill, pads; });
+
 impl Foundation {
     const RUN: f64 = 0.26;
     const SILL: f64 = 0.5;

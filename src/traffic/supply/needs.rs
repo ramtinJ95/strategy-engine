@@ -22,8 +22,7 @@ pub struct Schedule {
 
 /// A good that a site uses up. It takes the first units one period after it
 /// is set, and a change of schedule does not start that wait again.
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Need {
     pub site: String,
@@ -74,6 +73,8 @@ pub enum Cause {
     Making,
     /// Everything to make it is there but whoever does it.
     NoWorker,
+    /// It lies there and no way leads from there to where it is to go.
+    NoWay,
 }
 
 /// Units that a need did not get. Sites and goods go by their bin.
@@ -104,6 +105,7 @@ impl crate::fingerprint::Canonical for Cause {
             Self::OnTheWay => 2,
             Self::Making => 3,
             Self::NoWorker => 4,
+            Self::NoWay => 5,
         };
         tag.feed(out);
     }
@@ -298,7 +300,10 @@ impl Supply {
                 }
                 miss.at = r.source;
                 if self.stock[r.source].units != 0 {
-                    miss.cause = Cause::NoCarrier;
+                    miss.cause = match r.route.barred {
+                        true => Cause::NoWay,
+                        false => Cause::NoCarrier,
+                    };
                     return miss;
                 }
                 continue;

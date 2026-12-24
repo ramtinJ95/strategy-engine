@@ -9,16 +9,17 @@
 use crate::Kind;
 use crate::harm::{Blow, Condition, Outcome, Target};
 use crate::people::{People, PersonId};
-use crate::regions::{Action, Valley};
+use crate::regions::{Action, Tried, Valley};
 use crate::sightings::{Moment, Sighting};
 use crate::state::Saved;
-use crate::traffic::{Dispatcher, Reason, Traffic, Tryout, group::NEXT_REASON};
+use crate::traffic::{Dispatcher, Reason, Serves, Traffic, Tryout, group::NEXT_REASON};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// The scripts that come with the game, by name.
-pub(crate) const LIBRARY: [(&str, &str); 9] = [
+pub(crate) const LIBRARY: [(&str, &str); 10] = [
     (
         "full_loads",
         include_str!("../assets/scripts/full-loads.luau"),
@@ -37,6 +38,10 @@ pub(crate) const LIBRARY: [(&str, &str); 9] = [
     ),
     ("lookout", include_str!("../assets/scripts/lookout.luau")),
     ("stand_to", include_str!("../assets/scripts/stand-to.luau")),
+    (
+        "gatekeeper",
+        include_str!("../assets/scripts/gatekeeper.luau"),
+    ),
     ("muster", include_str!("../assets/scripts/muster.luau")),
     ("breach", include_str!("../assets/scripts/breach.luau")),
     (
@@ -74,7 +79,7 @@ pub enum Script {
     BuiltIn,
     /// A script that comes with the game: `full_loads`,
     /// `one_carrier`, `keep_stocked`, `feed_the_short`, `lookout`,
-    /// `stand_to`, `muster` or `breach`.
+    /// `stand_to`, `gatekeeper`, `muster` or `breach`.
     Named(String),
     /// The text of a script.
     Source(String),
@@ -107,6 +112,9 @@ pub struct Arrival {
     pub site: String,
     pub good: String,
     pub units: u32,
+    /// `stock` also in a save from before a script was told of it.
+    #[serde(default)]
+    pub serves: Serves,
 }
 
 /// Units that a site was to use up and did not have.
@@ -269,16 +277,45 @@ pub struct Giver {
     pub on: News,
 }
 
-/// Who last told each person what to do in this delivery: `player`, or a
-/// script by its name.
-pub(crate) type Tellers = std::collections::BTreeMap<PersonId, String>;
+/// Who gave the orders of this delivery, by its log: `player`, or a script by
+/// its name.
+#[derive(Default)]
+pub(crate) struct Tellers {
+    /// Who last told each person what to do.
+    pub people: BTreeMap<PersonId, String>,
+    /// Who ordered each piece of work, the oldest first.
+    pub works: Vec<String>,
+    /// Every gate and road that was closed or opened.
+    pub turned: BTreeMap<String, Turned>,
+}
+
+#[derive(Clone, Default)]
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Turned {
+    /// Who last did, of the orders that no Undo took back.
+    pub told_by: Option<String>,
+    /// The valley's time since when it is as it is, if a save kept that.
+    pub since: Option<f64>,
+}
+
+impl Tellers {
+    /// The next order, and who gave it.
+    pub fn note(&mut self, order: &Action, by: &str) {
+        for who in order.told() {
+            self.people.insert(who.clone(), by.into());
+        }
+        if let Action::OrderWork { .. } = order {
+            self.works.push(by.into());
+        }
+    }
+}
 
 /// What a script did on one piece of news.
 #[derive(Default)]
 pub(crate) struct Orders {
     /// What the engine takes of it, and the delivery after that.
     pub taken: Vec<Action>,
-    pub after: Option<Traffic>,
+    pub after: Option<Tried>,
     /// Why it takes no more.
     pub refused: Vec<String>,
 }
@@ -605,7 +642,7 @@ impl Slot {
                         on: news.clone(),
                     };
                     if let Some(after) = orders.after {
-                        valley.traffic = after;
+                        valley.accept(after);
                     }
                     if !orders.refused.is_empty() {
                         let reason = orders.refused.join(NEXT_REASON);

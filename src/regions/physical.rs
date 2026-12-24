@@ -26,9 +26,9 @@ mod forecast;
 mod ground;
 pub use forecast::Forecast;
 pub(super) use forecast::live::{
-    Broken, Heard, RoadChange, SiteChange, Undo, Update, hear, prepare, stand,
+    Broken, Closure, Heard, RoadChange, SiteChange, Stood, Town, Undo, Update, hear, prepare, stand,
 };
-pub(crate) use forecast::live::{Doing, Valley};
+pub(crate) use forecast::live::{Doing, Tried, Valley};
 pub(super) use forecast::{Folk, Request, Walks, probe_props};
 #[cfg(test)]
 mod tests;
@@ -72,6 +72,9 @@ pub enum Reading {
 // most 1 MiB each, evict before decoding. Reserve 512 KiB for decode
 // scratch (57² samples x 24 bytes, one plan/model and vector growth).
 const ENTRIES: usize = 2;
+/// The pages held while an edit finds the ways of crews anew: a way round
+/// goes over a dozen of them, and is read there and back, and by each crew.
+const WAY: usize = 16;
 const PAGE_BYTES: usize = 1 << 20;
 const DECODE: usize = 512 << 10;
 const MAX_PAGES: u32 = 512;
@@ -140,9 +143,12 @@ pub(super) struct Prepared {
     /// Everyone here with the work this trial gave them, until the session
     /// that began it takes them over.
     pub hired: Option<Box<crate::people::People>>,
+    /// The next edit is nobody's choice: a crew that it leaves no way stops
+    /// until there is one again, and does not hold the edit up.
+    pub must: bool,
 }
 
-state!(Prepared { kept: trial, owners; passing: hired; });
+state!(Prepared { kept: trial, owners; passing: hired, must; });
 
 impl Saved for Owners {
     fn write(&self) -> std::result::Result<Value, String> {
@@ -191,16 +197,16 @@ impl Query {
                 for point in [from, to] {
                     check_point(side, DVec3::from(point).xz())?;
                 }
-                Self::cast(Some(store), side, revision, cast)
+                Self::cast(Some(&store.side_owners()?), side, revision, cast)
             }
         }
     }
 
     // Water uses the same footprint but needs no overhanging site owners.
-    fn cast(store: Option<&Store>, side: i32, revision: i64, cast: Cast) -> Result<Self> {
+    fn cast(sides: Option<&[[Key; 3]]>, side: i32, revision: i64, cast: Cast) -> Result<Self> {
         let mut cells = Owners([0; 64]);
         // A box meets each building square to its plot.
-        let reach = store.map_or(cast, |_| cast.any_way());
+        let reach = sides.map_or(cast, |_| cast.any_way());
         let touches = |lo, hi| {
             let a = start(side, lo);
             let b = start(side, hi) + DVec2::splat(SIDE.into());
@@ -218,12 +224,10 @@ impl Query {
         }
         // Reach into neighbouring owners, including just-touching
         // foliage and roof overhangs. Each owner is processed once.
-        if let Some(store) = store {
-            store.side_owners(|key, lo, hi| {
-                if touches(lo, hi) {
-                    cells.mark(key)
-                }
-            })?;
+        for &[key, lo, hi] in sides.unwrap_or_default() {
+            if touches(lo, hi) {
+                cells.mark(key)
+            }
         }
         if cells.0.iter().map(|r| r.count_ones()).sum::<u32>() > MAX_PAGES {
             return Err("physical sweep exceeds region budget".into());
@@ -325,13 +329,16 @@ pub(super) struct Simulation {
     side: i32,
     pub revision: i64,
     pages: VecDeque<Page>,
+    /// How many pages it may hold now.
+    room: usize,
     active: Option<Query>,
     pub stats: Stats,
     /// The package's ground after its road beds were dug and its decks
     /// laid, rebuilt once from its header when first needed (None: neither).
     ground: Option<Option<Arc<crate::terrain::Field>>>,
-    /// Where people can stand, as far as anyone has asked.
-    tracts: Option<ground::Tracts>,
+    /// Where people can stand, as far as anyone has asked: for each width of
+    /// body, the one last asked about last.
+    tracts: Vec<ground::Tracts>,
     /// Where there is no way in the published layout, as far as a rule asked.
     closed: Option<forecast::Closed>,
     /// What stands on the ground of a layout and a save revision, for sight,
@@ -350,10 +357,11 @@ impl Simulation {
             side: header.recipe.side.into(),
             revision: header.revision,
             pages: VecDeque::with_capacity(ENTRIES),
+            room: ENTRIES,
             active: None,
             stats: Stats::default(),
             ground: None,
-            tracts: None,
+            tracts: Vec::new(),
             closed: None,
             tiles: None,
             #[cfg(test)]
@@ -374,8 +382,8 @@ impl Simulation {
             let ground = header.ground()?.map(Arc::new);
             sim.laid = Arc::new(Laid {
                 ground: ground.clone(),
-                legs: Vec::new(),
                 roads: header.roads.clone(),
+                ..Laid::default()
             });
             sim.ground = Some(ground);
         }
@@ -393,6 +401,12 @@ impl Simulation {
     pub fn start(&mut self, store: &Store, revision: i64, probe: Probe) -> Result<()> {
         self.active = Some(Query::new(store, self.side, revision, probe)?);
         Ok(())
+    }
+
+    /// Hold so many pages from now on, the last ones read.
+    fn hold(&mut self, room: usize) {
+        self.room = room;
+        self.pages.drain(..self.pages.len().saturating_sub(room));
     }
 
     fn load_page(&mut self, store: &Store, key: Key) -> Result<Page> {
@@ -416,7 +430,7 @@ impl Simulation {
         let page = if let Some(i) = i {
             &self.pages[i]
         } else {
-            if self.pages.len() == ENTRIES {
+            if self.pages.len() == self.room {
                 self.pages.pop_front();
             }
             let page = self.load_page(store, key)?;

@@ -6,7 +6,7 @@ use super::super::playback::custody::facts;
 use super::{GOLD, MUTED, Survey, Ui, controls::Control};
 use crate::viewer::{egui, hud::SMALL};
 use crate::{
-    PersonId, Rule, Script,
+    ClosureAction, PersonId, Rule, Script,
     environment::hour,
     regions::{Action, Cache},
     script::{self, Giver, News, Task},
@@ -153,6 +153,7 @@ pub(super) fn label(name: &str) -> &str {
         "feed_the_short" => "Feed the short",
         "lookout" => "Lookout",
         "stand_to" => "Stand to",
+        "gatekeeper" => "Gatekeeper",
         "muster" => "Muster",
         "breach" => "Breach",
         "siege_day" => "Siege day",
@@ -311,7 +312,7 @@ impl Survey {
             self.scripts.refused_on = report;
             self.scripts.told_refusal = why;
             if let Some(why) = &self.scripts.told_refusal {
-                let why = self.with_names(why);
+                let why = self.refusal(why);
                 let note = format!("{} · Order refused · {why}", self.running_rule());
                 self.note_on(on.as_ref(), note);
             }
@@ -346,8 +347,9 @@ impl Survey {
     }
 
     /// Tell the player whom the running script gave an order since they were
-    /// last told, and which was the last that each of them had. Orders that
-    /// came with a save are no news.
+    /// last told, and which was the last that each of them had, and what work,
+    /// gates and roads it gave one for. Orders that came with a save are no
+    /// news.
     fn tell_orders(&mut self) {
         let cache = &self.live.cache;
         let running = cache.rule().identity;
@@ -360,7 +362,15 @@ impl Survey {
             }
             let mut who: Vec<_> = order.told().iter().collect();
             who.retain(|who| !news.iter().any(|n| n.0.contains(who)));
-            if !who.is_empty() {
+            let about = match order {
+                Action::GateClosure { id, .. } | Action::RoadClosure { id, .. } => {
+                    let later = |n: &(_, &Action, _)| n.1.closes() == Some(id);
+                    !news.iter().any(later)
+                }
+                Action::OrderWork { .. } | Action::CancelWork { .. } => true,
+                _ => !who.is_empty(),
+            };
+            if about {
                 news.push((who, order, by));
             }
         }
@@ -375,28 +385,7 @@ impl Survey {
             // Those who were told the same stand together.
             let mut lines: Vec<(Vec<String>, String)> = Vec::new();
             for (who, order, _) in &news {
-                let told = match order {
-                    Action::Send { to, .. }
-                    | Action::Group {
-                        order: GroupOrder::Go(to),
-                        ..
-                    } => format!("sent to {}", self.place_name(to)),
-                    Action::Group {
-                        order: GroupOrder::Hold,
-                        ..
-                    } => "told to hold".into(),
-                    Action::Group {
-                        order: GroupOrder::StandDown,
-                        ..
-                    } => "told to stand down".into(),
-                    Action::Strike {
-                        target: Some(target),
-                        ..
-                    } => format!("told to strike {}", self.target_name(target)),
-                    Action::Strike { target: None, .. } => "told to strike no more".into(),
-                    Action::Duty { on: false, .. } => "taken off the job".into(),
-                    _ => "back to work".into(),
-                };
+                let told = self.what(order);
                 let who = who.iter().map(|who| self.person_name(who));
                 match lines.last_mut().filter(|line| line.1 == told) {
                     Some(line) => line.0.extend(who),
@@ -404,13 +393,26 @@ impl Survey {
                 }
             }
             for (who, told) in lines {
-                note += &format!(" · {} {told}", who.join(", "));
+                note += " · ";
+                if !who.is_empty() {
+                    note += &format!("{} ", who.join(", "));
+                }
+                note += &told;
             }
             (by.on.clone(), note)
         });
         self.scripts.told_orders = scripted().next().map(|(_, by)| by.clone());
         if let Some((on, note)) = note {
             self.note_on(Some(&on), note);
+        }
+    }
+
+    /// Why a script's order was refused, in the words of the player's own.
+    fn refusal(&self, reason: &str) -> String {
+        // Several can be refused on one piece of news. A group's names whom.
+        match reason.contains(crate::traffic::group::CANNOT) {
+            true => self.with_names(reason),
+            false => self.blocker(reason),
         }
     }
 
@@ -440,11 +442,29 @@ impl Survey {
     pub(super) fn told_by(&self, id: &PersonId) -> Option<String> {
         let last = self.live.cache.orders().rev();
         let last = { last }.find(|o| o.order.told().contains(id))?;
-        Some(match last.by {
+        Some(self.teller(last.by))
+    }
+
+    /// Who ordered this work, by its place among all that was ordered.
+    pub(super) fn work_told_by(&self, order: &str) -> Option<String> {
+        let mut works = self.live.cache.delivery()?.builds().iter();
+        let nth = works.position(|b| b.id == order)?;
+        let orders = self.live.cache.orders();
+        let mut orders = orders.filter(|o| matches!(o.order, Action::OrderWork { .. }));
+        Some(self.teller(orders.nth(nth)?.by))
+    }
+
+    /// Who last closed or opened this gate or road.
+    pub(super) fn closed_by(&self, id: &str) -> Option<String> {
+        Some(self.teller(self.live.cache.turned_by(id)?))
+    }
+
+    fn teller(&self, by: Option<&Giver>) -> String {
+        match by {
             None => "You".into(),
             Some(by) if self.runs(by) => self.giver(by),
             Some(by) => format!("{} · No longer runs", self.giver(by)),
-        })
+        }
     }
 
     fn runs(&self, by: &Giver) -> bool {
@@ -481,6 +501,45 @@ impl Survey {
         }
     }
 
+    /// What an order for people, work, gates or roads tells them to do.
+    fn what(&self, order: &Action) -> String {
+        match order {
+            Action::Send { to, .. }
+            | Action::Group {
+                order: GroupOrder::Go(to),
+                ..
+            } => format!("sent to {}", self.place_name(to)),
+            Action::Group {
+                order: GroupOrder::Hold,
+                ..
+            } => "told to hold".into(),
+            Action::Group {
+                order: GroupOrder::StandDown,
+                ..
+            } => "told to stand down".into(),
+            Action::Strike {
+                target: Some(target),
+                ..
+            } => format!("told to strike {}", self.target_name(target)),
+            Action::Strike { target: None, .. } => "told to strike no more".into(),
+            Action::Duty { on: false, .. } => "taken off the job".into(),
+            Action::OrderWork { work, .. } => format!("{} ordered", self.job_name(work)),
+            Action::CancelWork { order } => {
+                let work = self.work_name(order);
+                let lost = self.lost_with(order);
+                format!("{} called off{lost}", work.as_deref().unwrap_or(order))
+            }
+            Action::GateClosure { id, action } | Action::RoadClosure { id, action } => {
+                let now = match action {
+                    ClosureAction::Close => "closed",
+                    ClosureAction::Open => "opened",
+                };
+                format!("{} {now}", self.road_name(id))
+            }
+            _ => "back to work".into(),
+        }
+    }
+
     /// An order as the player would say it.
     fn command(&self, order: &Action) -> String {
         if let Action::Reorder { request, units } = order
@@ -490,7 +549,16 @@ impl Survey {
             let site = self.site_name(&r.demand.to);
             return format!("{units} more {} to {site}", r.demand.good);
         }
-        facts(order, &self.names())
+        if let Action::SetNeed { .. } | Action::Reorder { .. } = order {
+            return facts(order, &self.names());
+        }
+        let who: Vec<_> = (order.told().iter())
+            .map(|who| self.person_name(who))
+            .collect();
+        [who.join(", "), self.what(order)]
+            .join(" ")
+            .trim_start()
+            .into()
     }
 
     pub(super) fn script_panel(&mut self, ui: &mut Ui) {
@@ -616,7 +684,7 @@ impl Survey {
                 GOLD,
                 format!(
                     "Order refused at tick {tick} · {}",
-                    self.with_names(&refused.reason)
+                    self.refusal(&refused.reason)
                 ),
             );
         }

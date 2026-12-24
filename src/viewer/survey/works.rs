@@ -23,6 +23,7 @@ const LOG: Color32 = Color32::from_rgb(196, 146, 88);
 const PLAN: Color32 = Color32::from_rgb(226, 238, 240);
 /// How near to where an order is worked on somebody is there.
 const BY: f64 = 5.;
+const LOST: &str = "What came for it is lost";
 /// Units drawn at a site before the rest is only counted.
 const LOGS: u32 = 8;
 
@@ -65,14 +66,6 @@ pub(super) fn repair_menu(ui: &mut Ui, id: &str, site: &Site) -> Option<Control>
 }
 
 impl Build {
-    /// The site it is about, which may not stand yet.
-    fn on_site(&self) -> &str {
-        match &self.work {
-            Job::Repair { id, .. } | Job::Wall { id, .. } | Job::Building { id, .. } => id,
-            Job::FitOpening { wall, .. } => wall,
-        }
-    }
-
     /// Whose card shows it: that of the site under repair, or its own.
     pub(super) fn card(&self) -> &str {
         match &self.work {
@@ -96,6 +89,18 @@ impl Survey {
     fn build(&self, order: &str) -> Option<&Build> {
         let t = self.live.cache.delivery()?;
         t.builds().iter().find(|b| b.id == order)
+    }
+
+    /// What to say of goods that a call-off threw away, if any had come.
+    pub(super) fn lost_with(&self, order: &str) -> String {
+        let came = (self.build(order)).is_some_and(|b| {
+            let board = self.live.cache.delivery().and_then(|t| t.supply.as_ref());
+            board.is_some_and(|board| board.came_for(b) > 0)
+        });
+        match came {
+            true => format!(" · {LOST}"),
+            false => String::new(),
+        }
     }
 
     /// What an order for work is called, by its site in the delivery.
@@ -132,6 +137,7 @@ impl Survey {
             let sign = match row.cause {
                 Cause::NothingComing => Sign::Short(good.clone()),
                 Cause::NoCarrier if t.nobody_takes(r) => Sign::Waits("waits for a carrier".into()),
+                Cause::NoWay => Sign::Blocked("no way for the goods".into()),
                 Cause::NoCarrier => Sign::Goes(format!("{good} waits for a carrier")),
                 Cause::OnTheWay => Sign::Goes(format!("{good} on the way")),
                 Cause::Making => Sign::Goes(format!("{good} being made")),
@@ -222,6 +228,9 @@ impl Survey {
             for line in lines {
                 ui.colored_label(if stuck { GOLD } else { MUTED }, line);
             }
+            if let Some(by) = self.work_told_by(&b.id) {
+                ui.colored_label(MUTED, format!("Told by {by}"));
+            }
             ui.horizontal(|ui| {
                 if let Some(who) = &b.worker {
                     if ui.button(self.person_name(who)).clicked() {
@@ -239,10 +248,7 @@ impl Survey {
                         });
                     }
                 }
-                if (ui.button("Call off"))
-                    .on_hover_text("What came for it is lost")
-                    .clicked()
-                {
+                if (ui.button("Call off")).on_hover_text(LOST).clicked() {
                     control = Some(Control::CancelWork {
                         order: b.id.clone(),
                     });

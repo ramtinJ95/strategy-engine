@@ -278,6 +278,9 @@ impl Survey {
                     action,
                 });
             }
+            if let Some(by) = self.closed_by(id) {
+                ui.colored_label(MUTED, format!("Told by {by}"));
+            }
         }
         ui.horizontal(|ui| {
             for (label, help, whole, blocked) in [
@@ -744,6 +747,29 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
     {
         return Some(format!("{} cannot close · A leaf is down", name(id)));
     }
+    for (before, after, says) in [
+        (
+            "gate ",
+            " is already in that position",
+            " stands that way already",
+        ),
+        ("road ", " is already closed", " is closed already"),
+        (
+            "",
+            " takes no more than it needs",
+            " takes no more than it needs",
+        ),
+    ] {
+        let id = (reason.strip_prefix(before)).and_then(|rest| rest.strip_suffix(after));
+        if let Some(id) = id {
+            return Some(name(id) + says);
+        }
+    }
+    if let Some(id) = (reason.strip_prefix("unknown authored road "))
+        .or_else(|| reason.strip_prefix("unknown gate "))
+    {
+        return Some(format!("There is no {id} here"));
+    }
     if let Some((_, id)) = reason.split_once(" would block the approach to ") {
         return Some(format!("Blocks the path to the {}", name(id)));
     }
@@ -786,7 +812,7 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         "This wall has gaps · Remove it and draw it again"
     } else if has(" before taking it down") {
         "Reopen the gate first"
-    } else if has("no road connection from ") {
+    } else if has("no road connection from ") || has("no open way from ") {
         "A delivery needs this way"
     } else if has("is broken and cannot be laid again") {
         "The wall is broken here · Remove the broken piece first"

@@ -156,30 +156,31 @@ impl Survey {
                 });
             }
         }
+        if let Some(by) = self.closed_by(id) {
+            ui.colored_label(MUTED, format!("Told by {by}"));
+        }
         let closed = self.live.roads.closed_road.as_deref();
         let reopen = closed == Some(id);
-        let label = if reopen {
-            "Reopen road"
-        } else {
-            "Close road · carriers detour"
+        // The ground of a closed road can still be walked on, water cannot.
+        let crosses = (self.live.roads.lines.get(id)).is_some_and(|l| crossing_label(l).is_some());
+        let label = match (reopen, crosses) {
+            (true, _) => "Reopen road",
+            (_, true) => "Close road · carriers detour",
+            (_, false) => "Close road · leaves open ground",
         };
         if ui
             .add_enabled(closed.is_none() || reopen, egui::Button::new(label))
             .on_disabled_hover_text("Reopen the closed road first")
             .clicked()
         {
-            self.live.error = self
-                .live
-                .execute(Action::RoadClosure {
-                    id: id.into(),
-                    action: if reopen {
-                        ClosureAction::Open
-                    } else {
-                        ClosureAction::Close
-                    },
-                })
-                .err();
-            ui.ctx().request_repaint();
+            self.control(super::controls::Control::CloseRoad {
+                id: id.into(),
+                action: if reopen {
+                    ClosureAction::Open
+                } else {
+                    ClosureAction::Close
+                },
+            });
         }
     }
 
@@ -526,7 +527,13 @@ impl Survey {
         let reason = reason.as_str();
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
         let reason = named.map_or(reason, |(_, why)| why);
-        if let Some(words) = super::barriers::refusal(reason, &|id| self.site_name(id)) {
+        let name = |id: &str| match id {
+            // Walls, gates and people have their names by now.
+            _ if id.contains(' ') => id.into(),
+            _ if self.live.roads.lines.contains_key(id) => self.road_name(id),
+            _ => self.site_name(id),
+        };
+        if let Some(words) = super::barriers::refusal(reason, &name) {
             return words;
         }
         if let Some(id) = reason.strip_prefix("road would cross site ") {
@@ -558,10 +565,11 @@ impl Survey {
         }
         if let Some((from, to)) = reason
             .strip_prefix("no road connection from ")
+            .or_else(|| reason.strip_prefix("no open way from "))
             .and_then(|route| route.split_once(" to "))
         {
             return format!(
-                "No detour from the {} to the {}",
+                "No way from the {} to the {}",
                 self.site_name(from),
                 self.site_name(to)
             );
@@ -795,10 +803,11 @@ impl Survey {
                 if let Some(id) = &roads.hovered
                     && let Some(pos) = p.ctx().pointer_hover_pos()
                 {
-                    let state = if roads.closed_road.as_ref() == Some(id) {
-                        "Closed"
-                    } else {
-                        "Open"
+                    let crosses = |id| roads.lines.get(id).and_then(crossing_label).is_some();
+                    let state = match roads.closed_road.as_ref() == Some(id) {
+                        true if crosses(id) => "Closed",
+                        true => "Closed · Walked as open ground",
+                        false => "Open",
                     };
                     let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
                     let name = self.road_name(id);
@@ -864,13 +873,17 @@ impl Survey {
                 let raised = |p: &glam::DVec3| (glam::dvec2(p.x, p.z), Some(p.y + 0.1));
                 way.iter().map(raised).collect()
             };
-            // The rest of the way of whoever is picked and out alone.
+            // The rest of the way of whoever is picked.
             if roads.send_preview.is_none()
                 && let Some(id) = self.carrier()
                 && let Some(t) = self.live.cache.delivery()
                 && !t.no_way_there(id)
             {
-                let line = profile(&t.line_ahead(id));
+                let line = match t.crew_ahead(id) {
+                    Some(ahead) if ahead.stopped => Vec::new(),
+                    Some(ahead) => profile(&ahead.line),
+                    None => profile(&t.line_ahead(id)),
+                };
                 let color = super::preview::CLEAR.gamma_multiply(0.6);
                 stroke(&line, egui::Stroke::new(3., color));
             }

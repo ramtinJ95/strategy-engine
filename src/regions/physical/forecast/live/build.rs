@@ -140,17 +140,17 @@ fn traffic(prepared: &mut Prepared) -> Result<&mut Traffic, String> {
 pub(super) fn order(
     stage: &Stage<'_>,
     asked: Asked,
+    people: &People,
     mut prepared: Prepared,
     sim: &mut Simulation,
     store: &mut Store,
-) -> Result<Update, String> {
+) -> Result<(Prepared, Taken), String> {
     let Asked {
         work,
         worker,
         takes,
         from,
     } = asked;
-    let people = (prepared.hired.take()).expect("everyone here comes with an order");
     let owners = (*prepared.owners).clone();
     let t = traffic(&mut prepared)?;
     let lot = lot(stage, work, sim, store)?;
@@ -176,9 +176,9 @@ pub(super) fn order(
     };
     t.order_work(ordered, &mut Profiles::new(&mut map))?;
     let build = t.builds().len() - 1;
-    let worker = hire(&mut map, t, &people, build, worker, &spot)?;
+    let worker = hire(&mut map, t, people, build, worker, &spot)?;
     prepared.owners = map.owners.into();
-    Ok(Update::Ordered(
+    Ok((
         prepared,
         Taken {
             order: id,
@@ -484,7 +484,8 @@ fn source(
         .filter_map(|(id, door)| Some((known(id)?, door.center.distance(to), id.clone())))
         .collect();
     places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let mut cut_off = false;
+    let name = crate::roles::good(good).map_or(good, |g| &g.name);
+    let mut cut_off = None;
     let mut best: Option<((bool, bool), f64, String)> = None;
     for (class, straight, id) in places {
         // No road is shorter than the straight line.
@@ -496,15 +497,16 @@ fn source(
                 best = Some((class, leg.length(), id));
             }
             Ok(_) => {}
-            Err(_) => cut_off = true,
+            Err(why) if why == super::super::TOO_LONG => cut_off = Some(why),
+            Err(_) => {
+                cut_off.get_or_insert(format!("No road there that {name} can be brought by"));
+            }
         }
     }
     best.map(|(.., id)| id).ok_or_else(|| {
-        let name = crate::roles::good(good).map_or(good, |g| &g.name);
-        if cut_off {
-            return format!("No road there that {name} can be brought by");
-        }
-        format!("Nobody here keeps or makes {name} and carries it out")
+        cut_off.unwrap_or(format!(
+            "Nobody here keeps or makes {name} and carries it out"
+        ))
     })
 }
 
@@ -630,6 +632,7 @@ pub(in crate::regions) fn stand(
     }
     let edit = Action::from(t.builds()[build].work.clone());
     let before = prepared.clone();
+    prepared.must = true;
     let made = prepare(edit, Some(prepared), sim, store, nav, header, revision);
     let mut update = match made {
         Ok(update) => update,
