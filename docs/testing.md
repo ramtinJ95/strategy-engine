@@ -118,7 +118,7 @@ Effects change only the picture, never the world.
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-away.jsonl > target/live-away.jsonl
 jq -se '[.[] | select(.png_base64)] | length == 5 and
   ([.[1:4][] | .regions.requested[0] < -144] | all) and
-  .[2].traffic.status == "shortage" and .[3].traffic.status == "complete" and
+  .[2].traffic.status == "shortage" and .[3].traffic.status == "shortage" and
   .[3].traffic.supply.requests[2].delivered == 4 and .[4].regions.requested == .[0].regions.requested' target/live-away.jsonl
 ```
 
@@ -614,7 +614,7 @@ head -3 tests/traces/regions.jsonl | "$bin" --regions "$dir/map.sqlite" |
 ### Play a streamed delivery
 
 Bake [river](../scenes/river.jsonl) with navigation. The viewer detects
-it automatically. Open **Scenario**. Choose a source and first stop or keep
+it automatically. Open **Scenario**. Choose **From** and **To** or keep
 the defaults (Store to Watermill). **Deliver 2 grain** checks both routes against the package and
 its saved edits, then opens paused. Press **P** to play or pause and **N**
 to step. Click the overview to leave the pass; **F4** outlines the carriers'
@@ -640,12 +640,34 @@ the two carriers straddle the seam while the camera is on a ridge.
 Check `regions.pins` against `regions.resident`, then watch both carriers
 deliver and return empty. This is a dry road, not a river crossing.
 
-With three connected buildings, choose **Scenario → Make bread**.
-The [bread plan](../scenes/valley-bread.json) now uses the selected
-store, mill and bakery (by default `plot1`, `plot2` and `plot3`) and the first
-house (`plot4`). Press **P**. Six carriers move grain through the gate, flour
-across the bridge, bread back and some of it on to the house, which
-[eats it](#let-a-building-use-up-goods).
+Choose **Scenario → Start work** (control `start_work`, action `start_work`).
+The supply plan follows from the layout: [roles.json](../assets/roles.json)
+says what a building of each role keeps, makes and uses up, with how many
+workers and carriers, and every good there is. Whoever makes a good sends it
+to the buildings that keep it, or straight to whoever needs it where nobody
+does. Several share the work evenly, however far they are, and only what does
+not divide goes to the nearest. A building off the road gives
+and takes nothing, and its card says so. Press **P**. Grain goes through the
+gate, flour across the bridge, bread back and on to the houses, which
+[eat it](#let-a-building-use-up-goods). More houses order bread than two
+batches bake, so the work ends short.
+
+The plan is taken when work starts. A building placed or given a role later
+joins when it starts again: **Start again…** on its card or under **Scenario**.
+A building that only receives can be vacated, disconnected or given another
+role during a delivery, once nobody is on the way to it: its orders and needs
+end, and what lies there goes with it. **Undo** gives all of it back, and a need
+goes on with the wait it had left. A new role in `assets/roles.json` needs no Rust: name
+its shape, goods and process, and it is in the build bar and the **Role** menu.
+The workshop is such a role. The [roles trace](../tests/traces/live-roles.jsonl)
+places it and a second mill, starts work again, and shows both staffed and at
+work:
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-roles.jsonl > target/roles.jsonl
+jq -c '[.traffic.tick, [.traffic.supply.production[]? | [.site, .finished]], .editor_error]' target/roles.jsonl | uniq
+```
+
 Open **F4** and press **F7** to see who has each load. At a shortage click
 **Orders → Add 1 fuel**.
 
@@ -661,7 +683,7 @@ jq -se 'all(.[]; .editor_error == null) and
    .[4].traffic.status == "shortage" and
    .[5].regions.requested[0] < -144 and (.[5].regions.pins | length) == 1 and
    (.[6].regions.pins | length) >= 2 and
-   .[-1].traffic.status == "complete" and .[-1].regions.pins == [] and
+   .[-1].traffic.status == "shortage" and .[-1].regions.pins == [] and
    .[-1].traffic.supply.requests[2].delivered == 4)' target/bread.jsonl
 ```
 
@@ -818,7 +840,7 @@ the new centre on dry, gentle ground. A busy door, running
 batch, collision, blocked approach or broken route refuses the edit without
 ending the trial. Moves last for this session, including after camera eviction.
 
-The [move trace](../tests/traces/streamed-move.jsonl) starts **Make bread**,
+The [move trace](../tests/traces/streamed-move.jsonl) chooses **Start work**,
 tries to move the occupied mill, then moves the idle bakery two metres.
 After leaving and returning to the pass, capture 5 shows flour arriving at
 the new door. Use the same command headlessly:
@@ -966,7 +988,7 @@ gets their name when they are registered, from the list in `assets/names.json`:
 the valley's seed and their id say where in it to look for one that nobody has.
 When every name is given, the list goes round again as "Alda 2". A save keeps
 everyone's name, so another list changes nobody in it. A house holds as many
-people as `household` in `assets/buildings.json` allows, by one roll on the
+people as `household` in `assets/roles.json` allows, by one roll on the
 valley's seed. A delivery fills its crews with the free people who live
 nearest by road; hands who find no house are registered under their workplace.
 Click a building for who lives and works there, and a carrier for their home
@@ -1035,7 +1057,7 @@ and `minute` of the clock) and `age_minutes`; `at` is `unseen`, `clear` or
 trace waits for a report with
 `{"op":"wait_for","until":{"state":"reported","person":"stranger#1"},"max_frames":1500}`.
 How often people look, how far and who does is in `assets/sightings.json`, and
-`reports` in `assets/buildings.json` says which buildings take reports.
+`reports` in `assets/roles.json` says which buildings take reports.
 
 The trace sends a scout past the palisade to three strangers, saves, and walks
 the scout home. Then it loads, closes the gate behind the scout and waits for
@@ -1048,8 +1070,8 @@ jq -c 'select(.sightings) | .sightings | [.now.tick, .at, (.sightings[] | [.who,
 
 ### Take the miller off work in the streamed valley
 
-Open the default viewer. A process of the supply plan states its `workers`; the
-bread plan asks for one at the mill and one at the bakery. They set out from
+Open the default viewer. A role states the `workers` of what it makes: one at
+the mill and one at the bakery. They set out from
 home when the delivery starts, and are drawn beside the door while they work
 inside. Select the mill, choose its worker under **Works here** and **Take off
 the job**. The batch stops where it is, the mill's card and pin say whom it
@@ -1203,7 +1225,8 @@ keeps road edits for the next delivery, not for the next session.
 The [closure trace](../tests/traces/streamed-closure.jsonl) draws a bypass
 west of the houses, closes the gate and resumes play. Capture 4 shows two
 grain carriers taking the bypass. They are past the fork when the gate
-reopens, but return empty on the main road in capture 6.
+reopens, but return empty on the main road in capture 6. Both then haul a
+load over that road, and all the grain and flour has arrived in capture 7.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-closure.jsonl > target/closure.jsonl
@@ -1213,8 +1236,8 @@ jq -se 'all(.[]; .editor_error == null) and
    .[1].roads.last_edit.rerouted[0].ids == [0,1] and
    (.[2].regions.pins | length) >= 2 and .[3].roads.gates["watch-gate1"] and
    (.[4].roads.gates["watch-gate1"] | not) and .[4].roads.last_edit.past_fork[0].ids == [0,1] and
-   .[-1].traffic.status == "complete" and
-   .[-1].traffic.supply.requests[2].delivered == 4)' target/closure.jsonl
+   ([.[-1].traffic.supply.requests[] | select(.good == "grain" or .good == "flour") |
+     .delivered == .units] | length > 1 and all))' target/closure.jsonl
 ```
 
 On the navigation package, compare the route to the mill with the gate
@@ -1642,7 +1665,8 @@ jq -c '[.traffic.tick, .traffic.status, .unmet.latest[-1]]' target/live-needs.js
 
 The trace takes the store's carriers off the job until the house has eaten its
 bread, reads the lack on the roof, on the card and in the custody list, and
-puts them back. Then `feed_the_short` orders the next loaf.
+puts them back. Then `feed_the_short` orders the next loaf. The bakery gets fuel,
+and its bread goes first to the houses that have had none.
 
 - **On the map:** a pip over the roof for each unit, up to five. When the site
   went short the empty pip has a gold ring and the name says what it needs,

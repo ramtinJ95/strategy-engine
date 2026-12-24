@@ -174,7 +174,7 @@ fn canopy_feet_on_a_slope_reach_the_ground_beside_the_stairs() {
     stream
         .execute(Action::PlaceSite {
             id: "site1".into(),
-            role: crate::Archetype::Store,
+            role: crate::Role::of(crate::Archetype::Store),
             center: [112., -48.],
             door: Some(crate::Side::East),
             turn: None,
@@ -231,7 +231,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         door: None,
         turn: None,
         id: "new_bakery".into(),
-        role: crate::Archetype::Bakery,
+        role: crate::Role::of(crate::Archetype::Bakery),
         center: at.to_array(),
     };
     stream.execute(place(bakery.center - across * 6.)).unwrap();
@@ -261,7 +261,7 @@ fn riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade() {
         size: None,
         door: None,
         turn: None,
-        role: Some(crate::Archetype::Watermill),
+        role: Some(crate::Role::of(crate::Archetype::Watermill)),
     });
     let Ok(Reply::SiteRefitted(fit)) = stream.execute(wheel) else {
         panic!("refit refused")

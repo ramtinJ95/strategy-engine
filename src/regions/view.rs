@@ -1,7 +1,7 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
 use super::{
     Action, Cache, Carried, Crossing, Key, Renderer, Reply, SIDE, Scene, SiteEdit, SitePreview,
-    WallEdit, WallPreview, worker::LiveResult,
+    WallEdit, WallPreview, numbered, worker::LiveResult,
 };
 use crate::{
     Camera, Road, RoadClosure, Site, Trial, World, render::Frame, traffic::Traffic, wall::line_of,
@@ -26,7 +26,7 @@ pub(crate) struct SiteLocation {
 pub(crate) struct Placement {
     pub id: String,
     pub center: [f64; 2],
-    pub role: crate::Archetype,
+    pub role: crate::Role,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dry: Option<String>,
 }
@@ -37,7 +37,7 @@ pub(crate) struct Placement {
 pub(crate) enum SiteTool {
     Place {
         id: String,
-        role: crate::Archetype,
+        role: crate::Role,
         /// Line up with the street it comes near, until the player turns it.
         square: bool,
         repeat: bool,
@@ -259,11 +259,6 @@ fn edit_name(edit: &Action) -> &'static str {
     }
 }
 
-fn numbered(id: &str) -> (&str, usize) {
-    let prefix = id.trim_end_matches(|c: char| c.is_ascii_digit());
-    (prefix, id[prefix.len()..].len())
-}
-
 impl super::saves::Retake for Live {
     fn over(cache: Cache) -> Self {
         Self::new(cache)
@@ -337,7 +332,7 @@ impl Live {
             .unwrap()
     }
 
-    pub fn role(&self, id: &str) -> Option<crate::Archetype> {
+    pub fn role(&self, id: &str) -> Option<crate::Role> {
         Some(self.cache.worker.navigation.as_ref()?.paths.get(id)?.role)
     }
 
@@ -1099,6 +1094,10 @@ impl Live {
             return Err("checking routes".into());
         }
         match action {
+            Action::StartWork {} => {
+                let plan = self.cache.work()?;
+                return self.execute(Action::Supply { plan });
+            }
             Action::PreviewSite { edit } => return self.preview(edit),
             Action::PreviewSend { resident, to } => return self.aim_send(resident, to),
             Action::PreviewPut { kind, at } => return self.aim_put(kind, at),

@@ -58,7 +58,7 @@
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"standing","agent":"villager#1"},"max_frames":600}
 {"op":"control","control":"speed","rate":0}
-{"op":"click","label":"Make bread"}
+{"op":"click","label":"Start work"}
 {"op":"settle"}
 {"op":"advance","frames":2}
 {"op":"inspect"}

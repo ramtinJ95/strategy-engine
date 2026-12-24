@@ -438,7 +438,7 @@ fn swing((door, start): (DVec2, DVec2)) -> Rect {
 /// Door leaves are left to [`swing`]. All lie in the plot's own frame.
 fn low_parts(site: &PlacedSite, floor: f32, proud: f64) -> Vec<(Bounds, [f64; 2])> {
     let floor = f64::from(floor);
-    let props = DRESSING.yards.get(&site.role()).into_iter().flatten();
+    let props = DRESSING.yards.get(&site.shape()).into_iter().flatten();
     let tall = props.flatten().map(|name| DRESSING.props[name].top());
     let top = floor + tall.fold(0., f64::max);
     // A yard is laid out once, for the whole building: what breaks later
@@ -485,7 +485,7 @@ pub(crate) fn yard(
     let Some(door) = site.door else {
         return;
     };
-    let archetype = site.role();
+    let archetype = site.shape();
     let Some(groups) = DRESSING.yards.get(&archetype) else {
         return;
     };
@@ -811,7 +811,7 @@ pub(crate) type YardKey = (Archetype, u32, Vec<(Bounds, [f64; 2])>, Vec<String>)
 pub(crate) fn yard_key(world: &crate::World, id: &str, site: &PlacedSite) -> Option<YardKey> {
     site.door?;
     let floor = floor(world, site)?;
-    let archetype = site.role();
+    let archetype = site.shape();
     let parts = low_parts(site, floor, GAP);
     Some((archetype, seed(id, site), parts, site.broken.clone()))
 }
