@@ -644,7 +644,7 @@ impl Survey {
             "point outside baked terrain" => "Outside the valley",
             _ if reason.starts_with("site would overlap a road") => "Too close to the road",
             _ if reason.starts_with("loaded approach") => "Not enough space for a delivery",
-            _ => reason,
+            _ => return self.with_sites(reason),
         }
         .to_owned()
     }

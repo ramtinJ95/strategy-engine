@@ -164,6 +164,15 @@ pub enum Control {
     StartWork {},
     /// Take a carrier off the job, wherever they are, or put them back.
     Duty { carrier: PersonId, on: bool },
+    /// Give somebody a job: to make a good at a building, or without one to
+    /// carry from it. It has to be free, or of somebody off the job whom
+    /// `instead_of` names and who loses it.
+    Employ {
+        carrier: PersonId,
+        site: String,
+        makes: Option<String>,
+        instead_of: Option<PersonId>,
+    },
     /// Let a building use up a good on a schedule from now on, or no longer
     /// with null.
     SetNeed {
@@ -374,6 +383,14 @@ pub(super) trait Stage {
     fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
         Err("taking someone off the job requires the live valley".into())
     }
+    fn employ(
+        &mut self,
+        _carrier: PersonId,
+        _job: (String, Option<String>),
+        _instead_of: Option<PersonId>,
+    ) -> Result<(), String> {
+        Err("giving somebody a job requires the live valley".into())
+    }
     fn put_person(&mut self, _kind: crate::Kind, _at: [f64; 2]) -> Result<(), String> {
         Err("putting people on the ground requires the live valley".into())
     }
@@ -555,6 +572,12 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Follow { carrier } => stage.follow(carrier)?,
         Control::StartWork {} => stage.start_work()?,
         Control::Duty { carrier, on } => stage.duty(carrier, on)?,
+        Control::Employ {
+            carrier,
+            site,
+            makes,
+            instead_of,
+        } => stage.employ(carrier, (site, makes), instead_of)?,
         Control::SetNeed {
             site,
             good,

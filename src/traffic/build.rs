@@ -482,6 +482,9 @@ impl Traffic {
             if !self.agents[seat].off {
                 return Err("Take them off the job first".into());
             }
+            if let Some(why) = self.changes_job(seat) {
+                return Err(why);
+            }
             self.head_for(seat, Some(place), spot, ways)?;
             self.hold(seat);
             house = None;
@@ -494,7 +497,7 @@ impl Traffic {
             let way = ways.way(kind, &ends[0], &ends[1], &self.claims(self.agents.len()))?;
             let mut walk = Walk::new(Going::Waits, ends, way, self.tick);
             walk.to = Some(place);
-            let mut agent = Agent::loose(kind, walk);
+            let mut agent = Agent::loose(kind, Some(walk));
             agent.person = Some(person.clone());
             self.agents.push(agent);
             self.recount();
@@ -655,6 +658,13 @@ impl Traffic {
     }
 
     fn close_build(&mut self, build: usize, ways: &mut impl Ways) {
+        let on_it = |r: usize| self.builds()[build].requests.contains(&r);
+        debug_assert!(
+            !(self.lanes.iter()).any(
+                |l| l.under_way() != 0 && l.delivery.as_ref().is_some_and(|d| on_it(d.request))
+            ),
+            "a load is on the way to work that ends"
+        );
         let board = self.supply.as_mut().expect("supply trial");
         let b = &board.works[build];
         let id = b.id.clone();
@@ -711,10 +721,11 @@ impl Traffic {
         }
     }
 
-    /// Whoever came home from a piece of work is no part of this any more.
-    pub(super) fn builders_home(&mut self) {
+    /// Whoever is on no crew and came home, from a piece of work or from a job
+    /// they lost, is no part of this any more.
+    pub(super) fn come_home(&mut self) {
         while let Some(seat) = (self.agents.iter())
-            .position(|a| a.lane.is_none() && a.walk.is_none() && self.hired_out(a))
+            .position(|a| a.lane.is_none() && a.walk.is_none() && a.fallen.is_none())
         {
             self.take_away(seat);
         }
