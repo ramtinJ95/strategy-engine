@@ -188,6 +188,8 @@ pub(crate) struct Roads {
     /// The last order for work that was taken.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_order: Option<crate::traffic::build::Taken>,
+    /// What is placed is ordered as work, and does not stand at once.
+    pub as_work: bool,
     pub wall_preview: Option<WallAim>,
     pub undo_depth: usize,
     pub undone: Option<String>,
@@ -253,16 +255,17 @@ pub(crate) struct Live {
     pub error: Option<String>,
     /// How what is ordered will look, by order, on the layout it was drawn
     /// for.
-    drafts: (u64, BTreeMap<String, Draft>),
+    drafts: (u64, BTreeMap<String, Vec<Draft>>),
     /// Why nothing here may be edited, in a player's words. Only the light
     /// changes then.
     pub locked: Option<&'static str>,
 }
 
-/// The parts of a site that are still to be put up, as they will stand.
+/// Something that is still to be put up, as it will stand.
 pub(crate) struct Draft {
     pub model: crate::geometry::Model,
-    pub parts: Vec<String>,
+    /// The parts that are to come. None if all of it is.
+    pub parts: Option<Vec<String>>,
 }
 
 /// What a layout edit did, for the player who takes it back.
@@ -348,11 +351,26 @@ impl Live {
         (1..)
             .map(|i| format!("site{i}"))
             .find(|id| {
-                !self.cache.reserved_ids.contains(id)
+                !self.names_work(id)
+                    && !self.cache.reserved_ids.contains(id)
                     && !nav.paths.contains_key(id)
                     && !self.roads.lines.contains_key(id)
             })
             .unwrap()
+    }
+
+    /// Have what is placed from now on ordered as work, or stand at once. An
+    /// aim in hand was checked for the other, and is taken anew.
+    pub fn build_as(&mut self, work: bool) {
+        if std::mem::replace(&mut self.roads.as_work, work) != work {
+            self.roads.preview = None;
+            self.roads.wall_preview = None;
+        }
+    }
+
+    /// Whether something that is still to be built will have this name.
+    fn names_work(&self, id: &str) -> bool {
+        self.works().any(|b| b.work.names() == Some(id))
     }
 
     /// What was ordered to be built and does not stand yet.
@@ -375,27 +393,66 @@ impl Live {
         self.drafts = (self.cache.layout, kept);
     }
 
-    pub fn draft(&self, order: &str) -> Option<&Draft> {
-        self.drafts.1.get(order)
+    pub fn drafts(&self, order: &str) -> &[Draft] {
+        self.drafts.1.get(order).map_or(&[], Vec::as_slice)
     }
 
-    fn draw_up(&self, work: &crate::traffic::build::Job) -> Option<Draft> {
-        let crate::traffic::build::Job::Repair { id, part } = work;
-        let placed = self.cache.window.drawn().find_map(|r| r.site(id))?;
-        let mut site = placed.plan.clone();
-        let mut parts = site.mend_part(part).ok()?;
-        parts.push(part.clone());
-        let model = match &site.barrier {
-            Some(barrier) => {
-                crate::geometry::Model::barrier(&site, barrier, &self.cache.seat(&site)?)
-            }
-            None => {
-                let level = placed.support.as_ref()?.elevation as f32;
-                let placed = crate::PlacedSite::assemble(id, site, level, None);
-                std::sync::Arc::unwrap_or_clone(placed.model)
-            }
+    fn draw_up(&self, work: &crate::traffic::build::Job) -> Option<Vec<Draft>> {
+        use crate::traffic::build::Job;
+        let draft = |id: &str, site: Site, level: Option<f32>, parts| {
+            let model = match &site.barrier {
+                Some(barrier) => {
+                    crate::geometry::Model::barrier(&site, barrier, &self.cache.seat(&site)?)
+                }
+                None => {
+                    let level = level.or_else(|| self.cache.rest(site.center))?;
+                    let placed = crate::PlacedSite::assemble(id, site, level, None);
+                    std::sync::Arc::unwrap_or_clone(placed.model)
+                }
+            };
+            Some(Draft { model, parts })
         };
-        Some(Draft { model, parts })
+        match work {
+            Job::Repair { id, part } => {
+                let placed = self.cache.window.drawn().find_map(|r| r.site(id))?;
+                let mut site = placed.plan.clone();
+                let mut parts = site.mend_part(part).ok()?;
+                parts.push(part.clone());
+                let level = placed.support.as_ref().map(|s| s.elevation as f32);
+                Some(vec![draft(id, site, level, Some(parts))?])
+            }
+            Job::Wall {
+                id,
+                points,
+                openings,
+                kit,
+                top,
+            } => (crate::wall::lay(kit, *top, id, points, openings)
+                .ok()?
+                .into_iter())
+            .map(|(id, site)| draft(&id, site, None, None))
+            .collect(),
+            Job::FitOpening { wall, at } => {
+                let tower = self.cache.loaded_site(wall)?;
+                let axis = usize::from(f64::from(at[1]) != tower.center.y);
+                let site = crate::wall::opening(tower.barrier.as_ref()?.kit, *at, axis);
+                Some(vec![draft(wall, site, None, None)?])
+            }
+            Job::Building {
+                id,
+                role,
+                center,
+                door,
+                turn,
+            } => {
+                let (nav, seed) = (
+                    self.cache.worker.navigation().ok()?,
+                    self.cache.source.0.seed,
+                );
+                let site = nav.new_building(id, seed, *role, (*center).into(), *door, *turn);
+                Some(vec![draft(id, site.ok()?, None, None)?])
+            }
+        }
     }
 
     pub fn role(&self, id: &str) -> Option<crate::Role> {
@@ -827,6 +884,7 @@ impl Live {
         }
         let action = if let Some(p) = &self.roads.preview {
             Action::PreviewSite {
+                ordered: self.roads.as_work && matches!(p.edit, SiteEdit::PlaceSite { .. }),
                 edit: p.edit.clone(),
             }
         } else if let Some(p) = &self.roads.road_preview {
@@ -843,6 +901,7 @@ impl Live {
             }
         } else if let Some(p) = &self.roads.wall_preview {
             Action::PreviewWall {
+                ordered: self.roads.as_work && !matches!(p.preview.edit, WallEdit::Break { .. }),
                 edit: p.preview.edit.clone(),
             }
         } else if let Some(p) = &self.roads.send_preview {
@@ -1001,6 +1060,7 @@ impl Live {
             .map(|i| format!("wall{i}"))
             .find(|id| {
                 !laid(id)
+                    && !self.names_work(id)
                     && self.cache.loaded_site(id).is_none()
                     && !self.roads.lines.contains_key(id)
                     && !self.cache.reserved_ids.contains(id)
@@ -1200,6 +1260,15 @@ impl Live {
         if let Some(why) = self.locked {
             return Err(why.into());
         }
+        let action = match action.as_job().filter(|_| self.roads.as_work) {
+            None => action,
+            Some(work) => Action::OrderWork {
+                work,
+                worker: None,
+                takes: None,
+                from: None,
+            },
+        };
         if self.hearing() {
             match action {
                 // An aim is no order: it shows at once, and is gone when dropped.
@@ -1237,7 +1306,7 @@ impl Live {
                 let plan = self.cache.work()?;
                 return self.execute(Action::Supply { plan });
             }
-            Action::PreviewSite { edit } => return self.preview(edit),
+            Action::PreviewSite { edit, .. } => return self.preview(edit),
             Action::PreviewSend { resident, to } => return self.aim_send(resident, to),
             Action::PreviewPut { kind, at } => return self.aim_put(kind, at),
             Action::PreviewGroup { people, order } => return self.aim_group(people, order),
@@ -1616,6 +1685,11 @@ impl Live {
             }
             Reply::WorkOrdered(taken) => {
                 self.roads.last_order = Some(taken);
+                // The next one gets a name of its own.
+                let next = self.new_site_id();
+                if let Some(SiteTool::Place { id, .. }) = &mut self.roads.tool {
+                    *id = next;
+                }
                 return;
             }
             Reply::WorkCancelled { order } => {

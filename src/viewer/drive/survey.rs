@@ -1474,19 +1474,74 @@ fn live_repair_is_ordered_supplied_worked_on_and_closes_the_breach() {
                 let now = serde_json::to_value(works).unwrap();
                 assert_eq!(*half.get_or_insert(now.clone()), now);
             }
-            // More than the store has left: it is taken, and says what it lacks.
-            8 => {
-                assert_eq!((works.len(), phase), (3, Some("gathers")));
-                assert!(there("needs timber"));
-            }
             _ => unreachable!(),
         }
         if shot == 7 {
             assert_eq!(phase, Some("stands"));
         }
     }
-    assert_eq!(shot, 8);
+    assert_eq!(shot, 7);
     assert!(lengths[1] > lengths[0] + 20., "{lengths:?}");
+}
+
+#[test]
+#[ignore = "a wall and a house ordered as work, beside a delivery; requires a wgpu adapter"]
+fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bars() {
+    use crate::traffic::build::Phase;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut lengths, mut as_work) = (0, Vec::new(), false);
+    let mut opened = false;
+    for line in include_str!("../../../tests/traces/live-placing.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if let Some(roads) = &f.view.roads {
+            as_work = roads.as_work;
+        }
+        opened |= f.view.selected == Some("build#2");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let roads = f.view.roads.as_ref().unwrap();
+        assert!(as_work);
+        let works = f.traffic.as_ref().unwrap().builds();
+        let phase = |i: usize| works[i].phase.name();
+        let there = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        // Over the ground of the wall, and round it once it stands.
+        if matches!(shot, 1 | 4) {
+            let way = &roads.send_preview.as_ref().unwrap().way;
+            assert!(way.refusal.is_none());
+            let legs = way.points.windows(2).map(|p| p[0].distance(p[1]));
+            lengths.push(legs.sum::<f64>());
+        }
+        match shot {
+            // Somebody stood where the house was clicked.
+            1 => {
+                assert!(there("New palisade wall") && there("New house"));
+                assert_eq!((phase(0), phase(1)), ("gathers", "gathers"));
+            }
+            2 => assert!(phase(0) == "runs" && there("at work")),
+            // It knows who is in the way.
+            3 => {
+                // Called off by its card, which a click on its outline opened.
+                assert!(opened && f.view.selected.is_none());
+                assert_eq!((phase(0), phase(1)), ("held", "cancelled"));
+                let Phase::Held { why, .. } = &works[0].phase else {
+                    unreachable!("held");
+                };
+                assert!(why.contains("villager#1"), "{why}");
+            }
+            4 => assert_eq!(phase(0), "stands"),
+            // The store had enough for one house, not for the other.
+            5 => {
+                assert_eq!((phase(2), phase(3)), ("stands", "gathers"));
+                assert!(there("needs timber"));
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert!(shot == 5 && !as_work);
+    assert!(lengths[1] > lengths[0] + 3., "{lengths:?}");
 }
 
 #[test]

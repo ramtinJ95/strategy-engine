@@ -144,6 +144,8 @@ enum Operation {
     },
     PreviewSite {
         edit: super::SiteEdit,
+        #[serde(default)]
+        ordered: bool,
     },
     PlaceSite {
         id: String,
@@ -215,6 +217,8 @@ enum Operation {
     },
     PreviewWall {
         edit: super::WallEdit,
+        #[serde(default)]
+        ordered: bool,
     },
     Break {
         id: String,
@@ -402,7 +406,7 @@ impl<'de> Deserialize<'de> for Action {
                 }
             }
             Operation::Step { ticks } => Self::Step { ticks },
-            Operation::PreviewSite { edit } => Self::PreviewSite { edit },
+            Operation::PreviewSite { edit, ordered } => Self::PreviewSite { edit, ordered },
             Operation::PlaceSite {
                 id,
                 role,
@@ -474,7 +478,7 @@ impl<'de> Deserialize<'de> for Action {
                 top,
             },
             Operation::FitOpening { wall, at } => Self::FitOpening { wall, at },
-            Operation::PreviewWall { edit } => Self::PreviewWall { edit },
+            Operation::PreviewWall { edit, ordered } => Self::PreviewWall { edit, ordered },
             Operation::RemoveBarrier { id, line } => Self::RemoveBarrier { id, line },
             Operation::Break { id, part } => Self::Break { id, part },
             Operation::Repair { id, part } => Self::Repair { id, part },

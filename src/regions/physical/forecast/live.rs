@@ -725,15 +725,10 @@ pub(in crate::regions) fn prepare(
     header: &Header,
     revision: i64,
 ) -> Result<Update, String> {
-    let mut stage = Stage {
-        nav,
-        header,
-        revision,
-        preview: None,
-        fitted: None,
-    };
+    let mut stage = Stage::new(nav, header, revision);
     if matches!(action, Action::UndoLayout {}) {
-        return Undo::apply(store, sim, nav, revision, prepared);
+        stage.mind_orders(prepared.as_ref(), sim, store);
+        return Undo::apply(&stage, store, sim, prepared);
     }
     if let Action::PreviewSend { resident, to } = action {
         let place = to.clone();
@@ -849,6 +844,13 @@ pub(in crate::regions) fn prepare(
             Given::Moved => Update::Moved(prepared),
         });
     }
+    stage.mind_orders(prepared.as_ref(), sim, store);
+    // Whoever is in the place of an order holds it once it is to stand.
+    let ordered = matches!(
+        action,
+        Action::PreviewSite { ordered: true, .. } | Action::PreviewWall { ordered: true, .. }
+    );
+    let prepared = prepared.filter(|_| !ordered);
     if let Action::OrderWork {
         work,
         worker,
@@ -925,7 +927,7 @@ pub(in crate::regions) fn prepare(
             refusal: fit.err(),
         });
     }
-    let preview = if let Action::PreviewWall { edit } = &action {
+    let preview = if let Action::PreviewWall { edit, .. } = &action {
         Some(edit)
     } else {
         None
@@ -965,7 +967,7 @@ pub(in crate::regions) fn prepare(
         })));
     }
     let inverse = Undo::capture(&action, nav, store, revision);
-    let action = if let Action::PreviewSite { edit } = action {
+    let action = if let Action::PreviewSite { edit, .. } = action {
         let commit = edit.clone().into();
         stage.preview = Some(Box::new(SitePreview::new(edit)));
         commit
@@ -1169,16 +1171,13 @@ pub(in crate::regions) fn hear(
     let layout = hearing.asked.layout.clone();
     let (nav, revision) = (&*layout, hearing.asked.revision);
     super::Closed::keep(&mut sim.closed, &layout, revision);
-    let stage = Stage {
-        nav,
-        header,
-        revision,
-        preview: None,
-        fitted: None,
-    };
+    let stage = Stage::new(nav, header, revision);
     let map = stage.map(sim, store);
     valley::hear(hearing, &stage, map)
 }
+
+/// How many buildings a streamed town has room for.
+const MOST_BUILDINGS: usize = 16;
 
 struct Stage<'a> {
     nav: &'a Navigation,
@@ -1187,9 +1186,30 @@ struct Stage<'a> {
     revision: i64,
     preview: Option<Box<SitePreview>>,
     fitted: Option<Navigation>,
+    /// What is ordered to be built, and has to have room after the edit.
+    orders: Vec<Job>,
+    /// How many buildings are ordered, each of which has its place in the
+    /// town.
+    buildings: usize,
+    /// The place of a building was settled when it was ordered. It stands
+    /// there or not at all.
+    settled: bool,
 }
 
 impl<'a> Stage<'a> {
+    fn new(nav: &'a Navigation, header: &'a Header, revision: i64) -> Self {
+        Self {
+            nav,
+            header,
+            revision,
+            preview: None,
+            fitted: None,
+            orders: Vec::new(),
+            buildings: 0,
+            settled: false,
+        }
+    }
+
     /// Reads of the live layout, with no path or page charged to it yet.
     fn map<'m>(&self, sim: &'m mut Simulation, store: &'m Store) -> Map<'m>
     where
@@ -1268,11 +1288,11 @@ fn prepare_layout(
             {
                 return Err(format!("{id} is already in use"));
             }
-            if nav.paths.len() >= 16 {
+            if nav.paths.len() >= MOST_BUILDINGS {
                 return Err("at most 16 streamed buildings".into());
             }
             let site = nav.new_building(id, recipe.seed, *role, at, *door, *turn)?;
-            let plot = stage.building(sim, store, id, site, None, true)?;
+            let plot = stage.building(sim, store, id, site, None, !stage.settled)?;
             (id.clone(), owner(sim.side, at), plot)
         }
         Action::MoveSite { id, .. }
@@ -1702,21 +1722,6 @@ fn check_width(width: Option<f64>) -> Result<f64, String> {
     }
 }
 
-/// Refuse an edit after which there is nothing left to do for an order: the
-/// thing is gone, or whole. Not the edit that such work itself ends in.
-fn keeps_work(t: &crate::traffic::Traffic, store: &Store) -> Result<(), String> {
-    let broken = |work: &Job| {
-        let Job::Repair { id, part } = work;
-        let site = store.plots.get(id).and_then(Plot::site);
-        site.is_some_and(|site| site.broken.contains(part))
-    };
-    let mut open = t.builds().iter().filter(|b| b.open());
-    if t.due_build().is_none() && open.any(|b| !broken(&b.work)) {
-        return Err("Its repair is ordered · Call it off first".into());
-    }
-    Ok(())
-}
-
 fn migrate(
     map: &mut Map<'_>,
     prepared: &mut Option<Prepared>,
@@ -1730,7 +1735,6 @@ fn migrate(
         ..
     }) = prepared
     {
-        keeps_work(t, map.store)?;
         let crews = t.crew_legs();
         map.drops = t.drops();
         let mut profiles = Profiles::new(map);
@@ -1930,6 +1934,7 @@ fn prepare_edit(
             return Err(error);
         }
     }
+    stage.keeps_orders(&mut map)?;
     migrate(&mut map, &mut prepared, &mut report, nav)?;
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {

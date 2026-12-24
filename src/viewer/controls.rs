@@ -110,8 +110,12 @@ pub enum Control {
     },
     /// Break one standing part of a site, by the name its kit gives it.
     Break { id: String, part: String },
-    /// Have a broken part put up again as work, for which goods and a worker
-    /// have to come. Without a worker it is the nearest who is free.
+    /// Have walls, gates and buildings ordered as work when they are placed,
+    /// or let them stand at once and for nothing.
+    BuildAs { work: bool },
+    /// Have a broken part put up again, or something new built, as work, for
+    /// which goods and a worker have to come, whatever the switch says.
+    /// Without a worker it is the nearest who is free.
     OrderWork {
         work: crate::traffic::build::Job,
         worker: Option<PersonId>,
@@ -251,6 +255,7 @@ pub(super) enum WallEdit {
 
 /// What is said of work that was ordered, or is to be.
 pub(super) enum WorkEdit {
+    As(bool),
     Order(crate::traffic::build::Job, Option<PersonId>),
     Cancel(String),
 }
@@ -324,6 +329,10 @@ pub(super) trait Stage {
         false
     }
     fn selected(&self) -> Option<&str>;
+    /// Whether this is an order for work that is still open.
+    fn open_order(&self, _id: &str) -> bool {
+        false
+    }
     /// The open drawer.
     fn drawer(&self) -> Option<Drawer>;
     fn set_drawer(&mut self, panel: Option<Drawer>) -> Result<(), String>;
@@ -502,6 +511,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Select { id } => {
             if let Some(id) = &id
                 && stage.site(id).is_none()
+                && !stage.open_order(id)
             {
                 return Err(format!("no loaded site: {id}"));
             }
@@ -545,6 +555,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::FitGate { wall, at } => stage.wall(WallEdit::Fit { wall, at })?,
         Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
         Control::Break { id, part } => stage.wall(WallEdit::Break { id, part })?,
+        Control::BuildAs { work } => stage.work(WorkEdit::As(work))?,
         Control::OrderWork { work, worker } => stage.work(WorkEdit::Order(work, worker))?,
         Control::CancelWork { order } => stage.work(WorkEdit::Cancel(order))?,
         Control::Save { slot } => stage.save(&slot)?,
