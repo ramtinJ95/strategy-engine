@@ -3340,6 +3340,23 @@ fn out_and_about(a: &crate::traffic::Agent) -> bool {
     (a.walk.as_ref()).is_some_and(|w| matches!(w.phase, Waits | Walks))
 }
 
+/// Where everyone out of doors is.
+fn whereabouts(t: &crate::traffic::Traffic) -> Vec<Option<DVec3>> {
+    t.agents.iter().map(|a| a.at()).collect()
+}
+
+/// Who got further from where they were than these ticks allow. A step aside
+/// onto open ground is up to twice as quick as a walk.
+fn jumps(t: &crate::traffic::Traffic, last: &[Option<DVec3>], ticks: u32) -> Option<String> {
+    let most = f64::from(ticks) * 2. * crate::traffic::SPEED / f64::from(crate::TICK_HZ);
+    let moved = |(i, (a, b)): (usize, (&Option<DVec3>, &Option<DVec3>))| {
+        let far = a.as_ref()?.xz().distance(b.as_ref()?.xz());
+        (far > most + 1e-6).then(|| format!("{} jumps {far} m", t.agents[i].who(i)))
+    };
+    let now = whereabouts(t);
+    last.iter().zip(&now).enumerate().find_map(moved)
+}
+
 /// What is wrong with how people walk or stand just now, if anything.
 fn amiss(t: &crate::traffic::Traffic, shut: &[crate::spatial::Rect]) -> Option<String> {
     let out = Vec::from_iter((0..t.agents.len()).filter_map(|i| Some((i, t.agents[i].at()?))));
@@ -3356,12 +3373,25 @@ fn amiss(t: &crate::traffic::Traffic, shut: &[crate::spatial::Rect]) -> Option<S
     None
 }
 
+/// How many of this group are not at the place they were all sent to, and how
+/// many others are still out or were stopped.
+fn astray(t: &crate::traffic::Traffic, group: &[crate::PersonId], to: [f64; 2]) -> usize {
+    let there = |id: &&crate::PersonId| {
+        let who = t.seat(id).unwrap();
+        let near = |p: DVec3| p.xz().distance(to.into()) < 13.;
+        stands(t, who) && t.agents[who].at().is_some_and(near)
+    };
+    let stopped = |a: &crate::traffic::Agent| a.walk.as_ref().is_some_and(|w| w.barred);
+    let out = (t.agents.iter()).filter(|a| out_and_about(a) || stopped(a));
+    group.iter().filter(|id| !there(id)).count() + out.count()
+}
+
 /// A march that an edit cuts, and is undone, at one moment after another.
 struct March {
     name: &'static str,
     s: Stream,
     group: Vec<crate::PersonId>,
-    to: crate::traffic::walk::Place,
+    to: [f64; 2],
     edit: Value,
     /// What is solid before the edit and after it.
     solid: [Vec<crate::spatial::Rect>; 2],
@@ -3385,7 +3415,7 @@ impl March {
             name,
             s,
             group: Vec::new(),
-            to: crate::traffic::walk::Place::Ground([0.; 2]),
+            to: [0.; 2],
             edit,
             solid: [before, solid(&valley.world)],
         }
@@ -3393,7 +3423,7 @@ impl March {
 
     /// People of both kinds by turns, sent to one place.
     fn sent(mut self, from: &[[f64; 2]], count: usize, to: [f64; 2]) -> Self {
-        self.to = crate::traffic::walk::Place::Ground(to);
+        self.to = to;
         for (n, &at) in from.iter().cycle().take(count).enumerate() {
             let kind = ["stranger", "villager"][n % 2].parse().unwrap();
             match self.s.execute(Action::PutPerson { kind, at }).unwrap() {
@@ -3401,29 +3431,30 @@ impl March {
                 _ => panic!("another reply"),
             }
         }
-        self.send();
+        send_all(&mut self.s, &self.group, to).unwrap();
         self
     }
 
-    fn send(&mut self) {
-        for resident in self.group.clone() {
-            let to = self.to.clone();
-            // Refused where there is no way left.
-            let _ = self.s.execute(Action::Send { resident, to });
+    /// The same order once more. Refused where there is no way left.
+    fn again(&mut self) {
+        for id in &self.group {
+            let _ = send_all(&mut self.s, std::slice::from_ref(id), self.to);
         }
     }
 
     /// Play a little with the edit in force, and what goes wrong meanwhile.
     fn play(&mut self, ticks: u32) -> Option<String> {
         (0..ticks / 5).find_map(|_| {
+            let last = whereabouts(self.s.cache.traffic().unwrap());
             self.s.execute(Action::Step { ticks: 5 }).unwrap();
-            amiss(self.s.cache.traffic().unwrap(), &self.solid[1])
+            let t = self.s.cache.traffic().unwrap();
+            jumps(t, &last, 5).or_else(|| amiss(t, &self.solid[1]))
         })
     }
 
-    /// Cut at up to this many moments. Every run goes on to its end. What went
-    /// wrong.
-    fn sweep(mut self, every: u32, moments: usize) -> Vec<String> {
+    /// Cut at up to this many moments, for at least so many runs. Every run
+    /// goes on to its end. What went wrong.
+    fn sweep(mut self, every: u32, moments: usize, least: usize) -> Vec<String> {
         use rayon::prelude::*;
         let undo = || Action::UndoLayout {};
         let (mut runs, mut bad, mut refused) = (Vec::new(), Vec::new(), [0, 0]);
@@ -3437,6 +3468,7 @@ impl March {
                 let again = (n + usize::from(undone)) % 3 == 0;
                 let name = format!("{} at {tick}, undone {undone}, again {again}", self.name);
                 // A gate that cannot close is an answer, not an error.
+                let last = whereabouts(self.s.cache.traffic().unwrap());
                 let taken = (self.s.execute(action(self.edit.clone()))).is_ok_and(|r| {
                     match serde_json::to_value(&r).unwrap().get("stranded") {
                         Some(who) => who == &json!([]),
@@ -3448,16 +3480,19 @@ impl March {
                     break;
                 }
                 if again {
-                    self.send();
+                    self.again();
                 }
-                let mut wrong = None;
+                let mut wrong = jumps(self.s.cache.traffic().unwrap(), &last, 0);
                 let mut stays = true;
                 if undone {
-                    wrong = self.play(120 * (1 + n as u32 % 3));
+                    wrong = wrong.or_else(|| self.play(120 * (1 + n as u32 % 3)));
+                    let last = whereabouts(self.s.cache.traffic().unwrap());
                     stays = self.s.execute(undo()).is_err();
+                    let t = self.s.cache.traffic().unwrap();
+                    wrong = wrong.or_else(|| jumps(t, &last, 0));
                     refused[1] += usize::from(stays);
                     if again {
-                        self.send();
+                        self.again();
                     }
                 }
                 match wrong {
@@ -3475,20 +3510,24 @@ impl March {
             self.s.execute(Action::Step { ticks }).unwrap();
         }
         let count = runs.len() + bad.len();
+        let (group, to) = (self.group, self.to);
         let on: Vec<_> = (runs.into_par_iter())
             .filter_map(|(name, mut t, stays)| {
                 let end = t.tick + 30_000;
-                while t.agents.iter().any(out_and_about) && t.tick < end {
-                    t.advance(5).unwrap();
+                while astray(&t, &group, to) > 0 && t.tick < end {
+                    for _ in 0..5 {
+                        let last = whereabouts(&t);
+                        t.advance(1).unwrap();
+                        if let Some(what) = jumps(&t, &last, 1) {
+                            return Some(format!("{name}: {what} at {}", t.tick));
+                        }
+                    }
                     if let Some(what) = amiss(&t, &self.solid[usize::from(stays)]) {
                         return Some(format!("{name}: {what} at {}", t.tick));
                     }
                 }
                 // There is always a way round.
-                let lost = |a: &&crate::traffic::Agent| {
-                    out_and_about(a) || a.walk.as_ref().is_some_and(|w| w.barred)
-                };
-                let lost = t.agents.iter().filter(lost).count();
+                let lost = astray(&t, &group, to);
                 (lost > 0).then(|| format!("{name}: {lost} never get there"))
             })
             .collect();
@@ -3497,6 +3536,7 @@ impl March {
             "{}: {count} runs, {} edits and {} undos refused",
             self.name, refused[0], refused[1]
         );
+        assert!(count >= least, "{}: {count} runs", self.name);
         bad
     }
 }
@@ -3516,7 +3556,7 @@ const PAST_THE_GATE: [f64; 2] = [136., -34.];
 fn whenever_the_gate_shuts_on_a_march_everyone_gets_there_the_way_round() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let march = through_the_gate("gate", &pkg).sent(&AT_THE_GATE, 6, PAST_THE_GATE);
-    let bad = march.sweep(480, 4);
+    let bad = march.sweep(480, 4, 6);
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
@@ -3535,14 +3575,14 @@ fn everyone_on_the_march_gets_there_whenever_an_edit_cuts_their_way() {
     ];
     let stakes = json!({"op":"break","id":"watch2-b3","part":"stakes"});
     let breach = March::new("break", &pkg, &[], stakes).sent(&west, 12, [121., 0.]);
-    let mut bad = breach.sweep(EVERY, 100);
+    let mut bad = breach.sweep(EVERY, 100, 80);
     let points = [[126, -48], [118, -48], [110, -48]];
     let wall = json!({"op":"wall","id":"wall1","kit":"palisade","points":points});
     let south = [[119., -28.], [122., -26.], [116., -30.]];
     let wall = March::new("wall", &pkg, &[], wall).sent(&south, 12, [119., -60.]);
-    bad.extend(wall.sweep(EVERY, 100));
+    bad.extend(wall.sweep(EVERY, 100, 10));
     let gate = through_the_gate("gate", &pkg).sent(&AT_THE_GATE, 6, PAST_THE_GATE);
-    bad.extend(gate.sweep(EVERY, 100));
+    bad.extend(gate.sweep(EVERY, 100, 20));
     // A delivery, and those who walk to their work by themselves.
     let mut crew = through_the_gate("delivery", &pkg);
     crew.s.execute(bread(1)).unwrap();
@@ -3550,7 +3590,10 @@ fn everyone_on_the_march_gets_there_whenever_an_edit_cuts_their_way() {
     let (resident, on) = (who(&mut crew.s, 1), false);
     crew.group.push(resident.clone());
     crew.s.execute(Action::Duty { resident, on }).unwrap();
-    bad.extend(crew.sent(&AT_THE_GATE, 2, PAST_THE_GATE).sweep(EVERY, 100));
+    bad.extend(
+        crew.sent(&AT_THE_GATE, 2, PAST_THE_GATE)
+            .sweep(EVERY, 100, 80),
+    );
     assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
 }
 
