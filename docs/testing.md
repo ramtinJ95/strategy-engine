@@ -2069,9 +2069,9 @@ jq -c 'select(.script.orders) | .script.orders[] | [.tick, .order, .by.script]' 
 `tests/traces/live-stand-in.jsonl` applies it: a stranger fells the baker, the
 script gives the bakery to somebody without work, and the same batch goes on.
 Without a script it stays empty. `tests/traces/live-script-build.jsonl` has a
-script of its own order a piece of wall and a workshop as work, and the workshop
-is staffed when work starts again. A place that is taken and a building in the
-river are refused, and nothing changes.
+script of its own order a piece of wall and a workshop as work. When work starts
+again the workshop is staffed, and a gate is fitted into the palisade. A place
+that is taken and a building in the river are refused, and nothing changes.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-stand-in.jsonl > target/live-stand-in.jsonl
@@ -2103,8 +2103,8 @@ has told of anything and nobody sees anything. One that fails later hands that s
 that worked, and play goes on. The viewer says so once, the panel keeps the
 reason until the next Apply or delivery, and `script.failed` holds the name,
 tick, reason and what it failed at. An order that the engine refuses is no
-failure: the script stays, and a notice, the panel and `script.order_refused`
-say why.
+failure: the script stays, and a notice and the panel say what it ordered and
+why not. `script.order_refused` has each such order and its reason in `tried`.
 
 A save holds the script in force and the rule before it, and a load puts them
 back (`tests/traces/live-rule-save.jsonl`). If the load refuses a script, the

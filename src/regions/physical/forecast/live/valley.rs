@@ -590,13 +590,8 @@ impl<'a> Valley<'a> {
                 let people = copy.people.as_ref().unwrap_or(&self.people);
                 let before = prepared(copy, land);
                 stage.mind_orders(Some(&before), land.sim, land.store);
-                let (after, taken) = build::order(
-                    &stage, asked, people, before, land.sim, land.store,
-                )
-                .map_err(|why| match &*work {
-                    Job::Repair { id, .. } => format!("{id}: {why}"),
-                    _ => why,
-                })?;
+                let (after, taken) =
+                    build::order(&stage, asked, people, before, land.sim, land.store)?;
                 order.settle(&taken);
                 after
             }

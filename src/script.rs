@@ -313,21 +313,45 @@ pub(crate) struct Orders {
     /// What the engine takes of it, and the delivery after that.
     pub taken: Vec<Action>,
     pub after: Option<Tried>,
-    /// Why it takes no more.
-    pub refused: Vec<String>,
+    /// What it does not take.
+    pub refused: Vec<Untaken>,
+}
+
+/// An order that the engine refused, and why.
+#[derive(Clone, Debug, JsonSchema, Serialize)]
+pub struct Untaken {
+    /// None if what the script asked for is no order at all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<Action>,
+    pub reason: String,
+}
+
+crate::state::state!(Untaken { kept: order, reason; });
+
+#[cfg(test)]
+impl PartialEq for Untaken {
+    fn eq(&self, other: &Self) -> bool {
+        format!("{self:?}") == format!("{other:?}")
+    }
 }
 
 /// Orders of a script that the engine refused. It took none that the script
 /// gave on the same news, but for a group order: only that one is dropped.
 /// The script stays in force.
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, JsonSchema, Serialize)]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct Refused {
     #[serde(flatten)]
     pub by: Giver,
+    /// Every reason below in one text.
     pub reason: String,
+    pub tried: Vec<Untaken>,
 }
 
-crate::state::state!(Refused { kept: by, reason; });
+// A save from before `tried` has the reasons alone.
+crate::state::state!(Refused {
+    kept: by, reason, tried = vec![Untaken { order: None, reason: reason.clone() }];
+});
 
 /// A script that failed. The rule before it took over what it failed at.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
@@ -642,9 +666,13 @@ impl Slot {
                         valley.accept(after);
                     }
                     if !orders.refused.is_empty() {
-                        let reason = orders.refused.join(NEXT_REASON);
-                        let by = by.clone();
-                        self.refuse(&mut valley.traffic, Refused { by, reason });
+                        let reasons: Vec<_> = orders.refused.iter().map(|no| &*no.reason).collect();
+                        let refused = Refused {
+                            by: by.clone(),
+                            reason: reasons.join(NEXT_REASON),
+                            tried: orders.refused,
+                        };
+                        self.refuse(&mut valley.traffic, refused);
                     }
                     return Ok(Some((orders.taken, by)));
                 }

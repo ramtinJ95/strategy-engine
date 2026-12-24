@@ -380,7 +380,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             };
             let people = valley.people.iter().map(|(id, p)| {
                 let person = Person {
-                    id: id.to_string(),
+                    id: named(id),
                     kind: p.kind.to_string(),
                     home: p.home.clone(),
                     work: p.work.as_ref().map(|job| job.site.clone()),
@@ -436,8 +436,8 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 site: o.job.site,
                 makes: o.job.makes,
                 free: o.free,
-                who: o.holder.as_ref().map(ToString::to_string),
-                comes: o.comer.as_ref().map(ToString::to_string),
+                who: o.holder.as_ref().map(named),
+                comes: o.comer.as_ref().map(named),
                 yields: o.yields && o.holder.is_some(),
             });
             Ok(Answer::List(places.map(|p| p.facts()).collect()))
@@ -620,7 +620,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                     phase: Phase(b.phase.name()),
                     takes: b.takes.goods.iter().map(|a| a.units).sum(),
                     came: board.map_or(0, |board| board.came_for(b)),
-                    worker: b.worker.as_ref().map(ToString::to_string),
+                    worker: b.worker.as_ref().map(named),
                     ordered: b.ordered,
                     over: match b.phase {
                         build::Phase::Stands { tick } | build::Phase::Cancelled { tick } => {
@@ -1038,6 +1038,11 @@ fn place(args: &[Value<'_>]) -> Option<Place> {
         [Value::Number(x), Value::Number(z)] => Some(Place::Ground([x, z])),
         _ => None,
     }
+}
+
+/// Somebody of the valley, as every answer about its people names them.
+fn named(who: &PersonId) -> String {
+    who.to_string()
 }
 
 /// Text, or none.

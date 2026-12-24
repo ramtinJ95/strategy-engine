@@ -10,7 +10,11 @@ use crate::{
     environment::hour,
     regions::{Action, Cache},
     script::{self, Giver, News, Task},
-    traffic::{Dispatcher, custody::Ordered, group::GroupOrder},
+    traffic::{
+        Dispatcher,
+        custody::Ordered,
+        group::{CANNOT, GroupOrder, NEXT_REASON},
+    },
     viewer::controls::Stage,
 };
 use schemars::JsonSchema;
@@ -77,9 +81,9 @@ pub(super) struct Scripts {
     refused: Option<Refused>,
     /// The failure the player was last told of.
     told: Option<script::Failure>,
-    /// Why orders were refused, as the player was last told.
+    /// Which orders were refused and why, as the player was last told.
     told_refusal: Option<String>,
-    /// And the last report that they were given on.
+    /// The last news on which any were.
     refused_on: Option<News>,
     /// The last news on which a script gave orders, once they were told.
     told_orders: Option<Giver>,
@@ -128,16 +132,14 @@ impl Scripts {
             Some(saved) => (saved.clone(), Some(saved)),
             None => (self.text, self.placed),
         };
-        let refused = cache.order_refused();
-        let on = refused.map(|r| r.by.on.clone());
         Self {
             text,
             placed,
             checking: None,
             refused: None,
             told: cache.rule_failed().map(|f| f.failure.clone()),
-            told_refusal: refused.map(|r| r.reason.clone()),
-            refused_on: on.filter(|on| matches!(on, News::Sighting(_))),
+            told_refusal: None,
+            refused_on: cache.order_refused().map(|r| r.by.on.clone()),
             told_orders: cache.orders().rev().find_map(|o| o.by.cloned()),
         }
     }
@@ -303,22 +305,22 @@ impl Survey {
     }
 
     /// Tell the player once when a script failed and another rule went on,
-    /// or when the engine refuses its orders, once for each reason in turn.
+    /// or when the engine refuses its orders, once while it tries the same in
+    /// vain.
     pub(super) fn tell_trouble(&mut self) {
         self.tell_orders();
         let refused = self.live.cache.order_refused();
         let on = refused.map(|r| r.by.on.clone());
-        let why = refused.map(|r| r.reason.clone());
-        // Again for each report, which the player reads too. Not each time
-        // that a script tries once more by itself.
-        let report = on.clone().filter(|on| matches!(on, News::Sighting(_)));
-        let again = report.is_some() && report != self.scripts.refused_on;
-        if why != self.scripts.told_refusal || again {
-            self.scripts.refused_on = report;
-            self.scripts.told_refusal = why;
-            if let Some(why) = &self.scripts.told_refusal {
-                let why = self.refusal(why);
-                let note = format!("{} · Order refused · {why}", self.running_rule());
+        if on != self.scripts.refused_on {
+            let tried = refused.map(|r| self.refusal(r));
+            // Again for each report, which the player reads too. Not each time
+            // that a script tries once more by itself.
+            let again = matches!(on, Some(News::Sighting(_)));
+            let news = again || tried != self.scripts.told_refusal;
+            self.scripts.refused_on.clone_from(&on);
+            self.scripts.told_refusal.clone_from(&tried);
+            if let Some(tried) = tried.filter(|_| news) {
+                let note = format!("{} · {tried}", self.running_rule());
                 self.note_on(on.as_ref(), note);
             }
         }
@@ -413,13 +415,19 @@ impl Survey {
         }
     }
 
-    /// Why a script's order was refused, in the words of the player's own.
-    fn refusal(&self, reason: &str) -> String {
+    /// What a script ordered in vain, and why, in the words of the player's own.
+    fn refusal(&self, refused: &script::Refused) -> String {
         // Several can be refused on one piece of news. A group's names whom.
-        match reason.contains(crate::traffic::group::CANNOT) {
-            true => self.with_names(reason),
-            false => self.blocker(reason),
-        }
+        let one = |no: &script::Untaken| {
+            let why = match no.reason.contains(CANNOT) {
+                true => self.with_names(&no.reason),
+                false => self.blocker(&no.reason),
+            };
+            let order = no.order.as_ref().map(|order| self.command(order));
+            format!("{} · refused: {why}", order.as_deref().unwrap_or("Order"))
+        };
+        let all: Vec<_> = refused.tried.iter().map(one).collect();
+        all.join(NEXT_REASON)
     }
 
     /// A script, and the news on which it gave an order.
@@ -701,13 +709,7 @@ impl Survey {
         }
         if let Some(refused) = self.live.cache.order_refused() {
             let tick = refused.by.on.tick();
-            ui.colored_label(
-                GOLD,
-                format!(
-                    "Order refused at tick {tick} · {}",
-                    self.refusal(&refused.reason)
-                ),
-            );
+            ui.colored_label(GOLD, format!("Tick {tick} · {}", self.refusal(refused)));
         }
         if let Some(script) = apply {
             self.control(Control::ApplyScript { script });
