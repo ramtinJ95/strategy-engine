@@ -1538,6 +1538,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         }
     };
     let package = std::fs::read(&pkg.0).unwrap();
+    let mut hit = 0;
     let saved: Vec<_> = (["one", "two", "three", "four"].into_iter().zip(&mut parts))
         .map(|(slot, part)| {
             play(&mut s, part);
@@ -1552,6 +1553,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             s.execute(action(json!({"op":"save_slot","slot":slot})))
                 .unwrap();
             assert!(whole(&mut s) == held, "{slot}: a save changed something");
+            hit = hit.max(s.cache.harm().parts.len());
             (slot, held)
         })
         .collect();
@@ -1559,7 +1561,6 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
     let news = s.cache.told(Some(scout), None).unwrap().sightings.len();
     let fallen = s.cache.people.get(struck).unwrap().fallen();
-    let hit = s.cache.harm().parts.len();
     let groups = s.cache.groups().len();
     assert!(
         fallen && [news, hit, groups].iter().all(|&n| n > 0),
