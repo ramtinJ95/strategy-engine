@@ -128,6 +128,8 @@ pub struct Mustered {
     pub doing: Doing,
     /// Whether they are where they hold.
     pub holds: bool,
+    /// Whether they have no way there, be they out or still indoors.
+    pub stopped: bool,
     /// The work they left: where, and what they make there unless they carry.
     pub site: Option<String>,
     pub makes: Option<String>,
@@ -144,7 +146,8 @@ pub struct Group {
 
 /// Somebody a delivery took out of their group as it ended, or as the next
 /// one began: their seat was in it.
-#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Parted {
     pub group: u16,
     pub resident: PersonId,
@@ -350,6 +353,12 @@ impl Traffic {
         }
     }
 
+    /// Whether somebody has no way to where they were ordered, though they may
+    /// not have set out: they go on once one opens.
+    pub(crate) fn no_way_there(&self, seat: usize) -> bool {
+        (self.agents[seat].walk.as_ref()).is_some_and(|walk| walk.barred)
+    }
+
     pub(crate) fn mustered(&self, seat: usize) -> Option<Mustered> {
         let a = &self.agents[seat];
         let job = self.works_on(seat);
@@ -376,6 +385,7 @@ impl Traffic {
             resident: a.person.clone()?,
             doing: self.doing(seat).ok()?,
             holds: self.holds_there(seat),
+            stopped: self.no_way_there(seat),
             site: a.lane.map(|lane| self.lanes[lane].flow.from.clone()),
             makes: job.map(|job| job.process.output.good.clone()),
             waits,

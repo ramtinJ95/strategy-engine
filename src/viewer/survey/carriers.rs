@@ -479,7 +479,12 @@ impl Survey {
         let mut facts = vec![("Now", now)];
         if let Some(walk) = &r.agent.walk {
             let to = walk.to.as_ref().map_or("the road".into(), place);
-            facts.push(("Then", format!("Off the job · Walks to {to}")));
+            let then = if walk.barred {
+                format!("Off the job · No way to {to} yet")
+            } else {
+                format!("Off the job · Walks to {to}")
+            };
+            facts.push(("Then", then));
         } else if off && state != State::Idle {
             facts.push(("Then", "Off the job".into()));
         }

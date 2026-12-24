@@ -745,6 +745,10 @@ pub(in crate::regions) fn prepare(
             },
         )));
     }
+    if matches!(action, Action::Group { .. } | Action::PreviewGroup { .. }) {
+        // Many ask for one place: only the first without a way is dear.
+        super::Closed::keep(&mut sim.closed, nav, revision);
+    }
     if let Action::PreviewGroup { people, order } = action {
         return preview_group(people, order, prepared, &stage, sim, store)
             .map(|look| Update::GroupPreview(Box::new(look)));

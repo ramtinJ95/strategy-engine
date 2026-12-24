@@ -3824,6 +3824,51 @@ fn one_order_calls_people_from_work_or_nobody_and_they_go_back_to_it() {
     run(&mut s, json!({"op":"clear_motion"}));
     let groups = s.cache.groups();
     assert!(groups[0].people.is_empty() && groups[0].parted.len() == 6);
+    run(&mut s, json!({"op":"save_slot","slot":"parted"}));
+    run(&mut s, json!({"op":"load_slot","slot":"parted"}));
+    assert_eq!(s.cache.groups(), groups);
+}
+
+#[test]
+fn a_group_whose_way_is_walled_off_says_so_indoors_too_and_goes_on_once_it_opens() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    s.execute(bread(1)).unwrap();
+    // Two carriers are on their way back to the Store by now.
+    run(&mut s, json!({"op":"step","ticks":2400}));
+    let t = s.cache.traffic().unwrap();
+    let makers = Vec::from_iter((0..t.agents.len()).filter(|&i| t.works_on(i).is_some()));
+    let six = Vec::from_iter((0..4).chain(makers).map(|seat| who(&mut s, seat)));
+    let there = json!({"go":{"ground":[98,-68]}});
+    s.execute(group_order(&six, there.clone())).unwrap();
+    let wall = json!({"op":"wall","id":"w1","kit":"palisade",
+        "points":[[107,-80],[107,-74],[107,-58]]});
+    run(&mut s, wall);
+    let all = |t: &crate::traffic::Traffic, is: fn(&crate::traffic::group::Mustered) -> bool| {
+        t.groups()[0].people.iter().all(is)
+    };
+    // Those two have not set out, and never do. All six are told of the same,
+    // at once and when the two are indoors.
+    let indoors = |t: &crate::traffic::Traffic| {
+        let idle = |p: &&crate::traffic::group::Mustered| p.doing == Doing::Idle;
+        t.groups()[0].people.iter().filter(idle).count()
+    };
+    let t = s.cache.traffic().unwrap();
+    assert!(all(t, |p| p.stopped && !p.holds) && indoors(t) == 0);
+    step_until(&mut s, |t| indoors(t) == 2);
+    assert!(all(s.cache.traffic().unwrap(), |p| p.stopped && !p.holds));
+    // One search tells of them all, and of the next who ask.
+    let dear = |s: &mut Stream| {
+        let floods = |s: &Stream| s.cache.worker.run(|sim, _, _| sim.floods);
+        let before = floods(s);
+        assert!(s.execute(group_order(&six, there.clone())).is_err());
+        floods(s) - before
+    };
+    assert!(dear(&mut s) <= 2);
+    assert_eq!(dear(&mut s), 0);
+    run(&mut s, json!({"op":"undo_layout"}));
+    step_until(&mut s, |t| all(t, |p| p.holds && !p.stopped));
 }
 
 #[test]

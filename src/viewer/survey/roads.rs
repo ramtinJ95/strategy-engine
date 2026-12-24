@@ -833,6 +833,7 @@ impl Survey {
             if roads.send_preview.is_none()
                 && let Some(id) = self.carrier()
                 && let Some(t) = self.live.cache.delivery()
+                && !t.no_way_there(id)
             {
                 let line = profile(&t.line_ahead(id));
                 let color = super::preview::CLEAR.gamma_multiply(0.6);

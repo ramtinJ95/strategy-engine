@@ -350,8 +350,8 @@ impl Survey {
                 continue;
             }
             let holds = t.holds_there(seat);
-            let stopped = t.doing(seat) == Ok(Doing::Stopped);
-            if chosen && !holds && aim.is_none() {
+            let stopped = t.no_way_there(seat);
+            if chosen && !holds && !stopped && aim.is_none() {
                 let line = profile(&t.line_ahead(seat));
                 stroke(&line, Stroke::new(3., CLEAR.gamma_multiply(0.6)));
             }
@@ -504,7 +504,8 @@ impl Survey {
             .filter(|g| groups.contains(&g.group))
             .flat_map(|g| g.parted)
             .collect();
-        let any_off = rows.iter().any(|r| r.1.is_some() || r.2);
+        // Somebody without a job here who was never ordered has nowhere to go back to.
+        let any_off = (rows.iter()).any(|r| r.1.is_some() || r.2 && r.0.site.is_some());
         self.card_title(ui, heading);
         if !groups.is_empty() {
             ui.colored_label(MUTED, tally(rows.iter().map(|r| (&r.0, r.1.is_some()))));
@@ -692,7 +693,9 @@ fn camera_right(camera: Camera) -> DVec3 {
 
 fn state(who: &Mustered, ordered: bool, off: bool) -> &'static str {
     match who.doing {
-        Doing::Stopped => "Stopped · No way there",
+        Doing::Carrying if who.stopped => "Sees to the load first · No way there",
+        Doing::Working if who.stopped => "Finishes up first · No way there",
+        _ if who.stopped => "Stopped · No way there",
         _ if ordered && who.holds => "Holds",
         Doing::Carrying if off => "Sees to the load first",
         _ if ordered => "On the way",
@@ -710,7 +713,7 @@ fn tally<'a>(people: impl Iterator<Item = (&'a Mustered, bool)>) -> String {
     for (who, ordered) in people {
         n[match who.doing {
             _ if !ordered => 3,
-            Doing::Stopped => 2,
+            _ if who.stopped => 2,
             _ if who.holds => 0,
             _ => 1,
         }] += 1;
