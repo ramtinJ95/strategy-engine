@@ -3,12 +3,14 @@
 //! these rows, so the two cannot differ.
 use super::vm::{Answer, Value};
 use crate::{
-    people::At,
+    people::{At, PersonId},
     regions::{Action, Doing, Valley},
-    script::{Arrival, News, Tick, UnmetNeed},
+    script::{Arrival, News, Report, Tick, UnmetNeed},
+    sight::Look,
+    sightings::Sighting,
     traffic::{Job, Schedule, walk::Place},
 };
-use arrayvec::ArrayVec;
+use glam::DVec2;
 use std::ffi::CStr;
 use std::fmt::Write;
 
@@ -19,10 +21,12 @@ pub(super) const VERSION: u32 = 1;
 /// What the host functions cost in Luau instructions, out of the budget of a
 /// tick. Placeholders. One looks through a delivery or the register, and one
 /// also searches the land for a way. The clock stands for that, and longest
-/// where there is no way, so only five fit in a tick. An answer costs one more
-/// for each value in it.
+/// where there is no way, so only five fit in a tick. Someone's sight reads
+/// the ground around them once for each layout, and is quick from then on. An
+/// answer costs one more for each value in it.
 mod price {
     pub const LOOK: u64 = 64;
+    pub const SIGHT: u64 = 1_024;
     pub const WAY: u64 = 6_144;
 }
 
@@ -83,6 +87,13 @@ pub(super) const HANDLERS: &[Handler] = &[
         fields: UnmetNeed::FIELDS,
         signature: "(event: UnmetNeed, ask: Ask, order: Order) -> ()",
     },
+    // Once for each person who tells of anyone seen later than was known.
+    Handler {
+        name: c"sighting",
+        facts: "Report",
+        fields: Report::FIELDS,
+        signature: "(event: Report, ask: Ask, order: Order) -> ()",
+    },
     // Every so many ticks of the delivery as the module's `every` says.
     Handler {
         name: TICK,
@@ -97,6 +108,12 @@ const ANSWERS: &[(&str, &[(&str, &str)])] = &[
     ("Person", Person::FIELDS),
     ("Whereabouts", Whereabouts::FIELDS),
     ("Way", Way::FIELDS),
+    ("Sighting", Told::FIELDS),
+    ("Untold", Untold::FIELDS),
+    ("Someone", Someone::FIELDS),
+    ("Ground", Ground::FIELDS),
+    ("Seen", Seen::FIELDS),
+    ("Look", Point::FIELDS),
 ];
 
 /// Someone who lives or works here, or is out on the ground.
@@ -128,6 +145,64 @@ struct Whereabouts {
 struct Way {
     metres: Option<f64>,
     refusal: Option<String>,
+}
+
+/// Someone who was seen, as the valley was told.
+struct Told {
+    who: String,
+    kind: String,
+    /// Where they were then. They may be anywhere by now.
+    x: f64,
+    z: f64,
+    /// None once whoever told it was taken out of the valley.
+    by: Option<String>,
+    /// The valley's time when they were seen, and when it was told.
+    seen: f64,
+    told: Option<f64>,
+    /// Whole civil minutes since they were seen, and since that very place
+    /// was seen with nobody there.
+    age: u64,
+    gone: Option<u64>,
+}
+
+/// What a person has seen and not told: what their card says, and no more.
+struct Untold {
+    people: Vec<Someone>,
+    /// How many people they saw besides.
+    more: usize,
+}
+
+struct Someone {
+    who: String,
+    kind: String,
+    age: u64,
+}
+
+/// What the valley was told of the ground around a point. Nothing is known of
+/// squares that nobody told of, and none is ever called safe.
+struct Ground {
+    squares: usize,
+    told: usize,
+    /// Whole civil minutes since any of it was last seen, and since all was.
+    newest: Option<u64>,
+    oldest: Option<u64>,
+    people: Vec<Sighting>,
+}
+
+/// Someone whom a person or a tower sees now.
+struct Seen {
+    who: String,
+    kind: String,
+    x: f64,
+    z: f64,
+}
+
+/// How a person who stood at a point would look from there now.
+struct Point {
+    look: Look,
+    /// What stands in the way, as the player's question names it.
+    behind: Option<String>,
+    metres: f64,
 }
 
 pub(super) const QUESTIONS: &[Host<Question>] = &[
@@ -162,7 +237,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                     work: p.work.as_ref().map(|job| job.site.clone()),
                     makes: p.work.as_ref().and_then(|job| job.makes.clone()),
                 };
-                answer(person.facts())
+                person.facts()
             });
             Ok(Answer::List(people.collect()))
         },
@@ -187,7 +262,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 off: found.off,
                 to: found.to,
             };
-            Ok(answer(whereabouts.facts()))
+            Ok(whereabouts.facts())
         },
     },
     // From a person, from where they are now, or from the door of a building.
@@ -205,7 +280,103 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 Ok(metres) => (Some(metres), None),
                 Err(why) => (None, Some(why)),
             };
-            Ok(answer(Way { metres, refusal }.facts()))
+            Ok(Way { metres, refusal }.facts())
+        },
+    },
+    // Newest first, as the player's map has them.
+    Host {
+        name: "sightings",
+        signature: "() -> {Sighting}",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [] = *args else {
+                return Err("sightings takes nothing".into());
+            };
+            Ok(valley.sightings()?.value())
+        },
+    },
+    Host {
+        name: "untold",
+        signature: "(person: string) -> Untold?",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(person)] = *args else {
+                return Err("untold takes a person".into());
+            };
+            let Some(untold) = valley.untold(&person.parse()?)? else {
+                return Ok(Answer::Nil);
+            };
+            let someone = |s: Sighting| Someone {
+                who: s.who.to_string(),
+                kind: s.kind.to_string(),
+                age: s.age_minutes,
+            };
+            Ok(Untold {
+                people: untold.people.into_iter().map(someone).collect(),
+                more: untold.more,
+            }
+            .facts())
+        },
+    },
+    // Without metres, of the one square that the point is in.
+    Host {
+        name: "ground",
+        signature: "(x: number, z: number, metres: number?) -> Ground",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let (x, z, metres) = match *args {
+                [Value::Number(x), Value::Number(z)]
+                | [Value::Number(x), Value::Number(z), Value::Nil] => (x, z, 0.),
+                [Value::Number(x), Value::Number(z), Value::Number(metres)] => (x, z, metres),
+                _ => return Err("ground takes x and z, and how many metres around".into()),
+            };
+            let around = valley.around(DVec2::new(x, z), metres)?;
+            Ok(Ground {
+                squares: around.squares,
+                told: around.told,
+                newest: around.newest,
+                oldest: around.oldest,
+                people: around.people,
+            }
+            .facts())
+        },
+    },
+    // Whom a person or a tower sees now, or how one point looks to them.
+    Host {
+        name: "sight",
+        signature: "((viewer: string) -> {Seen}) & ((viewer: string, x: number, z: number) -> Look)",
+        steps: |_| price::SIGHT,
+        run: |valley, args| match *args {
+            [Value::Text(viewer)] => {
+                let seen = valley.sight(viewer, None)?.people.into_iter();
+                let seen = seen.filter_map(|p| match p.at {
+                    At::Ground([x, z]) => Some(
+                        Seen {
+                            who: p.id.to_string(),
+                            kind: p.kind.to_string(),
+                            x,
+                            z,
+                        }
+                        .facts(),
+                    ),
+                    At::Site(_) => None,
+                });
+                Ok(Answer::List(seen.collect()))
+            }
+            [Value::Text(viewer), Value::Number(x), Value::Number(z)] => {
+                let point = valley.sight(viewer, Some(DVec2::new(x, z)))?.point;
+                let (look, behind, metres) = match point {
+                    Some(p) => (p.look, p.behind.map(|b| b.id), p.distance),
+                    None => (Look::Unknown, None, 0.),
+                };
+                Ok(Point {
+                    look,
+                    behind,
+                    metres,
+                }
+                .facts())
+            }
+            _ => Err("sight takes a person or a tower, and x and z for one point".into()),
         },
     },
 ];
@@ -295,10 +466,11 @@ fn place(args: &[Value<'_>]) -> Option<Place> {
 }
 
 /// The handler for a kind of news, and what it is told.
-pub(super) fn told(news: &News) -> (&'static CStr, Facts<'_>) {
+pub(super) fn told(news: &News) -> (&'static CStr, Answer) {
     match news {
         News::Arrival(arrival) => (c"arrival", arrival.facts()),
         News::UnmetNeed(need) => (c"unmet_need", need.facts()),
+        News::Sighting(report) => (c"sighting", report.facts()),
         News::Tick(tick) => (TICK, tick.facts()),
     }
 }
@@ -346,36 +518,18 @@ pub(crate) fn definitions() -> String {
     out
 }
 
-/// Names and values by turns.
-pub(super) type Facts<'a> = ArrayVec<Value<'a>, 32>;
-
-/// A table for a script.
-fn answer(facts: Facts<'_>) -> Answer {
-    let one = |value: &Value<'_>| match *value {
-        Value::Number(n) => Answer::Number(n),
-        Value::Flag(on) => Answer::Flag(on),
-        Value::Text(text) => Answer::Text(text.into()),
-        _ => Answer::Nil,
-    };
-    let fields = facts.chunks(2).map(|field| match field {
-        [Value::Text(name), value] => ((*name).to_owned(), one(value)),
-        _ => unreachable!("a name and its value"),
-    });
-    Answer::Record(fields.collect())
-}
-
 trait Fact {
     const TYPE: &'static str;
-    fn value(&self) -> Value<'_>;
+    fn value(&self) -> Answer;
 }
 
 macro_rules! fact {
     ($($ty:ty: $name:literal, |$v:ident| $value:expr;)*) => {$(
         impl Fact for $ty {
             const TYPE: &'static str = $name;
-            fn value(&self) -> Value<'_> {
+            fn value(&self) -> Answer {
                 let $v = self;
-                $value
+                $value.into()
             }
         }
     )*};
@@ -388,9 +542,11 @@ fact! {
     bool: "boolean", |on| Value::Flag(*on);
     &str: "string", |text| Value::Text(text);
     String: "string", |text| Value::Text(text);
+    PersonId: "string", |id| Value::Text(&id.to_string());
     f64: "number", |n| Value::Number(*n);
     Option<usize>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(n as f64));
     Option<f64>: "number?", |n| n.map_or(Value::Nil, Value::Number);
+    Option<u64>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(n as f64));
     Option<String>: "string?", |text| text.as_deref().map_or(Value::Nil, Value::Text);
     Doing: "\"home\" | \"idle\" | \"working\" | \"carrying\" | \"walking\" | \"waiting\" | \"stopped\"",
         |doing| Value::Text(match doing {
@@ -402,6 +558,26 @@ fact! {
             Doing::Waiting => "waiting",
             Doing::Stopped => "stopped",
         });
+    Look: "\"seen\" | \"hidden\" | \"dark\" | \"far\" | \"unknown\"",
+        |look| Value::Text(match look {
+            Look::Seen => "seen",
+            Look::Hidden => "hidden",
+            Look::Dark => "dark",
+            Look::Far => "far",
+            Look::Unknown => "unknown",
+        });
+    Vec<Sighting>: "{Sighting}", |list| Answer::List(list.iter().map(|s| Told {
+        who: s.who.to_string(),
+        kind: s.kind.to_string(),
+        x: s.at[0],
+        z: s.at[1],
+        by: s.by.as_ref().map(ToString::to_string),
+        seen: s.seen.minutes(),
+        told: s.reported.map(|told| told.minutes()),
+        age: s.age_minutes,
+        gone: s.gone_minutes,
+    }.facts()).collect());
+    Vec<Someone>: "{Someone}", |list| Answer::List(list.iter().map(Someone::facts).collect());
 }
 
 /// Name and type the fields of a record that a handler is given.
@@ -411,12 +587,11 @@ macro_rules! facts {
             const FIELDS: &'static [(&'static str, &'static str)] =
                 &[$((stringify!($field), <$ty as Fact>::TYPE)),*];
 
-            pub(super) fn facts(&self) -> Facts<'_> {
+            pub(super) fn facts(&self) -> Answer {
                 let Self { $($field),* } = self;
-                let mut facts = Facts::new();
-                $(facts.push(Value::Text(stringify!($field)));
-                facts.push(<$ty as Fact>::value($field));)*
-                facts
+                Answer::Record(vec![
+                    $((stringify!($field), <$ty as Fact>::value($field))),*
+                ])
             }
         }
     };
@@ -451,6 +626,7 @@ facts!(UnmetNeed {
 facts!(Tick {
     tick: u64,
     minute: u16,
+    time: f64,
 });
 facts!(Person {
     id: String,
@@ -470,4 +646,50 @@ facts!(Whereabouts {
 facts!(Way {
     metres: Option<f64>,
     refusal: Option<String>,
+});
+facts!(Report {
+    tick: u64,
+    minute: u16,
+    time: f64,
+    by: PersonId,
+    site: String,
+    people: Vec<Sighting>,
+});
+facts!(Told {
+    who: String,
+    kind: String,
+    x: f64,
+    z: f64,
+    by: Option<String>,
+    seen: f64,
+    told: Option<f64>,
+    age: u64,
+    gone: Option<u64>,
+});
+facts!(Untold {
+    people: Vec<Someone>,
+    more: usize,
+});
+facts!(Someone {
+    who: String,
+    kind: String,
+    age: u64,
+});
+facts!(Ground {
+    squares: usize,
+    told: usize,
+    newest: Option<u64>,
+    oldest: Option<u64>,
+    people: Vec<Sighting>,
+});
+facts!(Seen {
+    who: String,
+    kind: String,
+    x: f64,
+    z: f64,
+});
+facts!(Point {
+    look: Look,
+    behind: Option<String>,
+    metres: f64,
 });

@@ -93,6 +93,7 @@ fn label(name: &str) -> &str {
         "keep_stocked" => "Keep stocked",
         "feed_the_short" => "Feed the short",
         "lookout" => "Lookout",
+        "stand_to" => "Stand to",
         "edited" => "Edited script",
         other => other,
     }
@@ -275,6 +276,13 @@ impl Survey {
             News::Tick(on) => format!("at {}", hour(on.minute)),
             News::Arrival(on) => format!("as {} came to {}", on.good, self.site_name(&on.site)),
             News::UnmetNeed(on) => format!("as {} lacked {}", self.site_name(&on.site), on.good),
+            News::Sighting(on) => {
+                format!(
+                    "as {} told of {}",
+                    self.person_name(&on.by),
+                    self.seen(&on.people)
+                )
+            }
         };
         format!("{} {on}", label(&by.script))
     }
@@ -338,7 +346,7 @@ impl Survey {
         ui.heading("Crew script");
         ui.colored_label(
             MUTED,
-            "What crews take, and what is ordered when a load comes in, a need is not met or time has passed",
+            "What crews take, and what is ordered when a load comes in, a need is not met, someone tells whom they saw or time has passed",
         );
         let running = self.live.cache.rule();
         ui.label(match running.tick {

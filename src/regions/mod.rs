@@ -1398,11 +1398,15 @@ impl Cache {
 
     /// The census: everyone who lives or works here, by id.
     pub(crate) fn listing(&self) -> Result<Vec<Listed>, String> {
-        let seats: BTreeMap<_, _> = (self.walked().into_iter())
+        Self::census(&self.people, self.walked())
+    }
+
+    fn census(people: &People, walked: Option<&traffic::Traffic>) -> Result<Vec<Listed>, String> {
+        let seats: BTreeMap<_, _> = (walked.into_iter())
             .flat_map(|t| t.agents.iter().enumerate().map(move |(i, a)| (i, a, t)))
             .filter_map(|(i, a, t)| Some((a.person.as_ref()?, (t, i))))
             .collect();
-        (self.people.iter())
+        (people.iter())
             .map(|(id, person)| Self::listed(id, person, seats.get(id).copied()))
             .collect()
     }
@@ -2029,6 +2033,7 @@ impl Cache {
             traffic: Box::new(self.walked()?.clone()),
             people: self.people.clone(),
             navigation: self.worker.navigation.clone()?,
+            side: self.side,
         })
     }
 

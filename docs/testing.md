@@ -1713,15 +1713,26 @@ return {
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
   64 of them for a question or an order that looks something up, and 6,144 for
   one that searches the land (`way`, `send`, and `duty` back to work), so five
-  searches fit in a tick. Taking someone off the job is only a look: a muster
-  of six takes all six off and sends five on one event, the sixth on the next. Each value in an answer costs one more. A 1 MiB heap and 16 KiB of text.
+  searches fit in a tick. `sight` costs 1,024. Taking someone off the job is
+  only a look: a muster of six takes all six off and sends five on one event,
+  the sixth on the next. Each value in an answer costs one more. A 1 MiB heap
+  and 16 KiB of text.
 - **Events:** `arrival` is a load that came in, `unmet_need` a good that a site
   was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
   answers the second with a reorder. `tick` is time that has passed: the module
   states `every`, at least 60 ticks, and hears of each tick that divides by it,
   with the minute of the day. Ticks are the delivery's own and start at 0 with
   each. With no delivery they count for whoever is out on the ground; with
-  nobody out either, nothing is heard.
+  nobody out either, nothing is heard. `time` is the valley's own, in civil
+  minutes, and goes on across deliveries.
+- **`sighting`** is somebody who comes home and tells whom they saw: `by`, the
+  `site`, and `people`, each with kind, place, `seen` and `told` (as `time`)
+  and `age` in minutes. It comes once for each teller, on the tick it is told
+  and before `tick`, and only for people seen later than the valley knew. Two
+  who tell on one tick are heard by id, on one budget. Whoever keeps an eye on
+  somebody from a door that takes reports tells it anew at each look, so check
+  who is off the job already. No event says that someone saw something and has
+  yet to tell it, or that their news was lost.
 - **Questions:** `stock`; `people`, everyone by id with kind, home, work and
   what they make there, also those only out on the ground; `person`,
   where someone is and what they are doing; `way`, how many metres someone (or
@@ -1730,6 +1741,15 @@ return {
   answer without a way is dear: it goes through all the land they can reach.
   That is kept until the layout changes, so the next ones cost next to nothing.
   Where people stand in the way it is kept until any who stand about change.
+- **Questions about what is known** read the records behind the player's Map,
+  never where people are: `sightings`, everyone the valley was told of, newest
+  first; `ground`, how many of the 8 m squares within so many metres of a point
+  were told of, how long ago, and who was last seen there; `untold`, what
+  somebody's card says they have yet to tell, without the places.
+- **`sight`** is whom a person or a tower sees now, or how one point looks to
+  them, as `{"op":"sight"}` answers it. The places, the light and the land are
+  those of the event's tick, so it is the same at any speed. It is answered
+  within the event.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
   tick. `duty` takes someone off the job or puts them back, and `send` sends
@@ -1758,14 +1778,26 @@ with a shut gate closes the bridgehead off and the hours are edited, and the
 next lookout finds no way and stands by the bakery. A save and a load give
 nobody an order twice.
 
+[`stand-to.luau`](../assets/scripts/stand-to.luau) uses the reports.
+`tests/traces/live-reports.jsonl` applies it: a scout comes home and tells of
+three strangers, and two carriers leave their work for the gate until the news
+is two hours old. The trace loads and plays it again with a gate closed on the
+scout's way, and a third time without the script.
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-reports.jsonl > target/live-reports.jsonl
+jq -c 'select(.script.orders) | .script.orders[] | [.tick, .order.op, .order.resident, .by.on.sighting.by]' target/live-reports.jsonl | uniq
+```
+
 In `--drive` each frame waits for the script, so a trace plays the same on any
 machine. After `{"op":"window_pace","on":true}` a frame waits no longer than a
 window's does. `tests/traces/live-thinking.jsonl` goes through a hold that way:
 `script.hearing_ms` and `wait_for` with `hearing` and `heard` show it.
 
 Before it is applied, a script is asked once for every crew on the jobs on
-offer and told of one arrival for each request and of one tick, so `return 0`
-is refused there. No way is searched for in that trial. One that fails later hands that same decision or event to the last rule
+offer and told of one arrival for each request, of one report and of one tick,
+so `return 0` is refused there. No way is searched for in that trial, nobody
+has told of anything and nobody sees anything. One that fails later hands that same decision or event to the last rule
 that worked, and play goes on. The viewer says so once, the panel keeps the
 reason until the next Apply or delivery, and `script.failed` holds the name,
 tick, reason and what it failed at. An order that the engine refuses is no

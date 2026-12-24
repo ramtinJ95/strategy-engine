@@ -78,6 +78,12 @@ impl Survey {
         }
     }
 
+    /// Whoever was seen, in as few words as a notice has room for.
+    pub(super) fn seen(&self, people: &[Sighting]) -> String {
+        let people: Vec<_> = people.iter().map(|s| self.titled(s.clone())).collect();
+        who(&people)
+    }
+
     /// The last known places, newest first, each of all who were seen there
     /// and either may still be there or are known to be gone.
     fn groups(&self) -> Vec<Vec<Sighting>> {
@@ -124,16 +130,13 @@ impl Survey {
 
     /// What someone has seen and still has to tell, for their card.
     pub(super) fn untold(&self, person: &PersonId) -> Option<String> {
-        let told = self.live.cache.told(Some(person), None).ok()?;
-        if told.sightings.is_empty() && told.squares[0] == 0 {
-            return None;
-        }
-        let mut seen: Vec<_> = (told.sightings.iter().take(3))
+        let untold = self.live.cache.untold(person).ok()??;
+        let mut seen: Vec<_> = (untold.people.into_iter())
+            .map(|s| self.titled(s))
             .map(|s| format!("{} {}", s.name, ago(s.age_minutes)))
             .collect();
-        let more = told.sightings.len() - seen.len();
-        if more > 0 {
-            seen.push(format!("{more} more"));
+        if untold.more > 0 {
+            seen.push(format!("{} more", untold.more));
         }
         if seen.is_empty() {
             seen.push("Nobody".into());

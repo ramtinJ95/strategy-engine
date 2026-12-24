@@ -1999,6 +1999,103 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     assert!(metres(&mut s).is_some());
 }
 
+/// A rule hears whom a scout saw once the scout is home and not before, and
+/// what it asks then is what the player reads. A frame that does not wait for
+/// the rule comes to the same.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees() {
+    use crate::traffic::walk::Place;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let play = |patience| {
+        let mut s = pkg.stream();
+        bread_without(&mut s, [0]);
+        let scout = who(&mut s, 0);
+        for at in [[112., 0.], [115., 3.]] {
+            let kind = "stranger".parse().unwrap();
+            s.execute(Action::PutPerson { kind, at }).unwrap();
+        }
+        // Whatever is known too early, or not as it was told, stops the rule.
+        s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+            "return {{ version = 1, every = 60,
+                tick = function(event, ask)
+                    local there = ask.ground(112, 0, 8)
+                    local known = #ask.sightings() + there.told + #there.people
+                    local carried = ask.untold('{scout}')
+                    if carried and #carried.people > 0 and known > 0 then known.early() end
+                end,
+                sighting = function(event, ask, order)
+                    local one = event.people[1]
+                    local there = ask.ground(one.x, one.z)
+                    if #event.people ~= 2 or #ask.sightings() ~= 2 or ask.untold('{scout}')
+                        or event.by ~= '{scout}' or one.told ~= event.time or one.seen >= one.told
+                        or one.age ~= (one.told - one.seen) // 1
+                        or there.told ~= 1 or there.people[1].who ~= one.who
+                    then one.wrong() end
+                    local units = 1 + #ask.sight('watch')
+                    if ask.sight('watch', 128, -31).look == 'seen' then units += 4 end
+                    order.reorder(0, units)
+                end }}"
+        )));
+        s.cache.patience = patience;
+        let send = |s: &mut Stream, to| {
+            assert!(s.cache.hear_out(None).unwrap());
+            let resident = scout.clone();
+            s.execute(Action::Send { resident, to }).unwrap();
+        };
+        // To the very tick. A step on which the rule is still heard plays none.
+        let until = |s: &mut Stream, done: &dyn Fn(&Stream) -> bool| {
+            while !done(s) {
+                s.execute(Action::Step { ticks: 1 }).unwrap();
+                assert!(s.cache.trial_tick().unwrap() < 24_000);
+            }
+        };
+        send(&mut s, Place::Ground([108., -34.]));
+        until(&mut s, &|s| {
+            let t = s.cache.delivery().unwrap();
+            stands(t, t.seat(&scout).unwrap())
+        });
+        send(&mut s, Place::Site("plot12".into()));
+        until(&mut s, &|s| {
+            s.cache.slot.failed().is_some() || s.cache.orders().any(|o| o.by.is_some())
+        });
+        assert!(
+            s.cache.slot.failed().is_none(),
+            "{:?}",
+            s.cache.slot.failed()
+        );
+        let given = s.cache.orders().find(|o| o.by.is_some()).expect("an order");
+        let (tick, given) = (given.tick, serde_json::to_value(given).unwrap());
+        (s, tick, given)
+    };
+    let (_, _, hurried) = play(Some(std::time::Duration::ZERO));
+    let (mut s, tick, given) = play(None);
+    assert_eq!(given, hurried);
+    let told = s.cache.told(None, None).unwrap().sightings;
+    assert_eq!(
+        given["by"]["on"]["sighting"]["people"]
+            .as_array()
+            .unwrap()
+            .len(),
+        told.len()
+    );
+    assert_eq!(told[0].reported.unwrap().tick, s.cache.now().tick);
+    // The clock stands at the tick of the telling.
+    assert_eq!(s.cache.traffic().unwrap().tick, tick);
+    let tower = crate::regions::Viewer::Tower("watch".into());
+    let looks = s.cache.sight(&tower, None).unwrap().people;
+    let seen = looks
+        .values()
+        .filter(|l| **l == crate::sight::Look::Seen)
+        .count();
+    let point = s
+        .cache
+        .sight(&tower, Some(([128., -31.].into(), None)))
+        .unwrap();
+    let point = u32::from(point.point.unwrap().look == crate::sight::Look::Seen);
+    assert_eq!(given["order"]["units"], 1 + seen as u32 + 4 * point);
+}
+
 /// An aim that the player drops while a rule is being heard stays dropped. An
 /// order given meanwhile waits, and has no answer yet.
 #[cfg(all(feature = "luau-dispatch", feature = "viewer"))]

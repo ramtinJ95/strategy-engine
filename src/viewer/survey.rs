@@ -683,8 +683,9 @@ impl Survey {
         self.check_carrier();
         self.check_order();
         self.poll_script(std::time::Duration::ZERO);
-        self.tell_trouble();
+        // What a script orders on news says the news too, so that comes last.
         self.tell_news();
+        self.tell_trouble();
         if self.checking_script() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));

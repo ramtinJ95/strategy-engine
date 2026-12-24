@@ -6,13 +6,16 @@
 //! which switches to it between two ticks. A script that fails later gives
 //! the decision or the news to the rule before it, and says so. An order
 //! that the engine refuses is no failure: it is reported, as a player's is.
+use crate::Kind;
+use crate::people::{People, PersonId};
 use crate::regions::{Action, Valley};
+use crate::sightings::{Moment, Sighting};
 use crate::traffic::{Dispatcher, Reason, Traffic, Tryout};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The scripts that come with the game, by name.
-pub(crate) const LIBRARY: [(&str, &str); 5] = [
+pub(crate) const LIBRARY: [(&str, &str); 6] = [
     (
         "full_loads",
         include_str!("../assets/scripts/full-loads.luau"),
@@ -30,6 +33,7 @@ pub(crate) const LIBRARY: [(&str, &str); 5] = [
         include_str!("../assets/scripts/feed-the-short.luau"),
     ),
     ("lookout", include_str!("../assets/scripts/lookout.luau")),
+    ("stand_to", include_str!("../assets/scripts/stand-to.luau")),
 ];
 
 /// A rule to apply.
@@ -39,7 +43,8 @@ pub enum Script {
     /// The rule compiled into the engine. It needs no checker.
     BuiltIn,
     /// A script that comes with the game: `full_loads`,
-    /// `one_carrier`, `keep_stocked`, `feed_the_short` or `lookout`.
+    /// `one_carrier`, `keep_stocked`, `feed_the_short`, `lookout` or
+    /// `stand_to`.
     Named(String),
     /// The text of a script.
     Source(String),
@@ -93,11 +98,69 @@ pub struct UnmetNeed {
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tick {
-    /// The delivery's own, counted from 0 where it began. The valley has no
-    /// count of its own, and without a delivery nothing is heard.
+    /// The delivery's own, counted from 0 where it began, or that of whoever
+    /// is out on the ground without one. With nobody out nothing is heard.
     pub tick: u64,
     /// The time of day, 0 to 1439.
     pub minute: u16,
+    /// The valley's own time, in the civil minutes it has lived. It goes on
+    /// across deliveries, and setting the clock does not change it. 0 in a
+    /// save from before a script was told of it.
+    #[serde(default)]
+    pub time: f64,
+}
+
+/// What somebody told the valley when they came to where reports are handed
+/// in: everyone they had seen later than the valley knew of.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    /// As in `Tick`, when it was told.
+    pub tick: u64,
+    pub minute: u16,
+    pub time: f64,
+    /// Who told it, and in which building.
+    pub by: PersonId,
+    pub site: String,
+    /// Newest first.
+    pub people: Vec<Sighting>,
+}
+
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+impl Report {
+    /// One to try a script on: somebody here tells of one of each kind that
+    /// there is news of. None if nobody lives here.
+    pub(crate) fn imagined(people: &People) -> Option<Self> {
+        let (by, site) = people.iter().find_map(|(id, p)| {
+            let tells = p.kind.sees() && p.kind.tells();
+            Some((id, p.home.as_ref().filter(|_| tells)?))
+        })?;
+        let now = Moment::default();
+        let seen = |kind: Kind| {
+            Some(Sighting {
+                who: format!("{kind}#1").parse().ok()?,
+                name: kind.to_string(),
+                kind,
+                at: [0.; 2],
+                by: Some(by.clone()),
+                by_name: None,
+                seen: now,
+                reported: Some(now),
+                age_minutes: 0,
+                gone_minutes: None,
+            })
+        };
+        Some(Self {
+            tick: 0,
+            minute: 0,
+            time: 0.,
+            by: by.clone(),
+            site: site.clone(),
+            people: (Kind::all().filter(|k| !k.tells()))
+                .filter_map(seen)
+                .collect(),
+        })
+    }
 }
 
 /// What happened on a tick that a script can hear.
@@ -106,6 +169,7 @@ pub struct Tick {
 pub enum News {
     Arrival(Arrival),
     UnmetNeed(UnmetNeed),
+    Sighting(Report),
     Tick(Tick),
 }
 
@@ -114,6 +178,7 @@ impl News {
         match self {
             Self::Arrival(on) => on.tick,
             Self::UnmetNeed(on) => on.tick,
+            Self::Sighting(on) => on.tick,
             Self::Tick(on) => on.tick,
         }
     }

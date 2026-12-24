@@ -150,6 +150,8 @@ pub(crate) struct Tryout {
     pub traffic: Box<Traffic>,
     pub people: crate::people::People,
     pub navigation: std::sync::Arc<crate::regions::Navigation>,
+    /// Metres across the land.
+    pub side: i32,
 }
 
 #[cfg(feature = "luau-dispatch")]
@@ -157,10 +159,11 @@ impl Tryout {
     /// Ask a script what each crew would take now, busy or not, by the
     /// checks a decision makes. A job still waiting for its goods is offered
     /// as if they had come. Then tell it of a unit come in for each request,
-    /// and of a tick.
+    /// of someone seen, and of a tick.
     pub(crate) fn ask(self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
-        let valley =
-            crate::regions::Valley::imagined(*self.traffic, &self.people, &self.navigation);
+        let book = Default::default();
+        let (people, nav) = (&self.people, &self.navigation);
+        let valley = crate::regions::Valley::imagined(*self.traffic, people, nav, self.side, &book);
         let t = &valley.traffic;
         let Some(board) = &t.supply else {
             return Ok(());
@@ -181,8 +184,14 @@ impl Tryout {
             }
         }
         let arrivals = (0..board.requests.len()).map(|request| t.arrival(request, 1));
-        let tick = News::Tick(crate::script::Tick { tick: 0, minute: 0 });
-        for news in (arrivals.chain(t.if_unmet().map(News::UnmetNeed))).chain([tick]) {
+        let tick = News::Tick(crate::script::Tick {
+            tick: 0,
+            minute: 0,
+            time: 0.,
+        });
+        let told = crate::script::Report::imagined(people).map(News::Sighting);
+        let news = arrivals.chain(t.if_unmet().map(News::UnmetNeed));
+        for news in news.chain(told).chain([tick]) {
             // Only whether the script fails counts here, and a refused order
             // is no failure.
             let _refused = script.hear(&valley, &news, true)?;
