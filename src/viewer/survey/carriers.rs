@@ -70,9 +70,11 @@ impl Survey {
             return self.person_name(id);
         };
         let job = t.works_on(seat);
-        let what = job.map_or("Carrier".into(), |job| {
-            super::barriers::title(&job.process.output.good) + " maker"
-        });
+        let what = match job {
+            Some(job) => super::barriers::title(&job.process.output.good) + " maker",
+            None if t.builds_on(id).is_some() => "Builder".into(),
+            None => "Carrier".into(),
+        };
         let name = self.live.cache.name(id);
         name.map_or(what.clone(), |name| format!("{what} {name}"))
     }
@@ -86,7 +88,8 @@ impl Survey {
     pub(super) fn names(&self) -> Names {
         let sites = (self.entrances.iter()).map(|id| (id.clone(), self.site_name(id)));
         let people = self.live.cache.names();
-        Names(Some(sites.chain(people).collect()))
+        let works = (self.live.works()).map(|b| (b.id.clone(), self.job_name(&b.work)));
+        Names(Some(sites.chain(works).chain(people).collect()))
     }
 
     /// An engine text about people, with what their cards call them for
@@ -387,6 +390,15 @@ impl Survey {
         let stuck = (t.status == TrafficStatus::Stalled)
             .then(|| t.held_up_by(id))
             .flatten();
+        let builds = self.person(id).and_then(|who| t.builds_on(who));
+        if let Some(b) = builds.map(|b| &t.builds()[b]).filter(|b| !b.resting) {
+            let there = (r.agent.walk.as_deref()).is_some_and(|w| w.phase == walk::Phase::Stands);
+            let now = match there {
+                true => self.work_state(b).0.join(" · "),
+                false => "Walks to the work".into(),
+            };
+            return Some(vec![("Now", now), ("Builds", self.job_name(&b.work))]);
+        }
         if let Some(walk) = r.agent.walk.as_deref()
             && walk.phase != walk::Phase::Pending
         {
@@ -524,9 +536,13 @@ impl Survey {
             self.control(control);
         }
         let following = self.navigation.leading();
+        let builds = (self.live.cache.delivery())
+            .and_then(|t| Some(t.builds()[t.builds_on(&person)?].resting));
         let (off, crew) = (self.live.cache.delivery())
             .and_then(|t| t.agents.get(id))
             .map_or((false, false), |a| (a.off, a.lane.is_some()));
+        // Whoever builds has that for a job, whatever else they have.
+        let (off, crew) = builds.map_or((off, crew), |resting| (resting, true));
         ui.horizontal(|ui| {
             let button = egui::Button::new("Follow").selected(following);
             if ui

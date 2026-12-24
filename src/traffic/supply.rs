@@ -1181,6 +1181,17 @@ impl Traffic {
 }
 
 impl Supply {
+    /// Whether no older piece of work still wants what this order brings to
+    /// one. Shared out between them, the last units would let none stand.
+    fn next_in_line(&self, order: usize, unclaimed: &[u32]) -> bool {
+        let Some(work) = self.works.iter().position(|b| b.requests.contains(&order)) else {
+            return true;
+        };
+        let source = self.requests[order].source;
+        (self.works[..work].iter().flat_map(|b| &b.requests))
+            .all(|&r| unclaimed[r] == 0 || self.requests[r].source != source)
+    }
+
     fn choose_load(
         &self,
         crew: usize,
@@ -1191,7 +1202,9 @@ impl Supply {
         let mut eligible: ArrayVec<usize, MAX_FLOWS> = (self.choices[crew].iter().copied())
             .filter(|&id| {
                 let r = &self.requests[id];
-                candidate.unclaimed[id] != 0 && candidate.free[r.source] != 0
+                candidate.unclaimed[id] != 0
+                    && candidate.free[r.source] != 0
+                    && self.next_in_line(id, &candidate.unclaimed)
             })
             .collect();
         if self.fair {

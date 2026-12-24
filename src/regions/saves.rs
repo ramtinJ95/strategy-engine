@@ -329,6 +329,7 @@ impl Cache {
 
     pub(crate) fn save_slot(&mut self, slot: &str) -> Result<SlotReport, String> {
         let dir = self.slots()?.to_owned();
+        self.let_stand()?;
         if (self.edits.iter()).any(|(edit, _)| matches!(edit, Action::Save { .. })) {
             return Err(
                 "This session has written changes into its package; open it again to save".into(),

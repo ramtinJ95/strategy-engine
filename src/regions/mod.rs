@@ -371,10 +371,6 @@ pub enum WallEdit {
         id: String,
         part: String,
     },
-    Repair {
-        id: String,
-        part: String,
-    },
 }
 
 impl WallEdit {
@@ -400,10 +396,6 @@ impl WallEdit {
                 at: *at,
             },
             Self::Break { id, part } => Action::Break {
-                id: id.clone(),
-                part: part.clone(),
-            },
-            Self::Repair { id, part } => Action::Repair {
                 id: id.clone(),
                 part: part.clone(),
             },
@@ -1179,9 +1171,14 @@ pub(crate) struct Cache {
     /// Decides what every crew loads. Not part of the delivery itself, so
     /// it changes between two ticks and outlives a delivery.
     slot: crate::script::Slot,
-    /// The rule hears the news of the tick the delivery is at. It goes on
-    /// from there with what comes back, and until then nothing changes it.
-    hearing: Option<rules::Hearing>,
+    /// A part is put up on the tick the delivery is at, or the rule hears
+    /// the news of it. It goes on from there with what comes back, and until
+    /// then nothing changes it.
+    awaited: Option<rules::Awaited>,
+    /// The minute of that tick, while the rule has not heard of it.
+    unheard: Option<u16>,
+    /// What the clock put up, until whoever shows it has taken note.
+    stood: Vec<Reply<'static>>,
     /// How long a step waits for that before it leaves the rest to a later
     /// one. None is until it is there: only a window has frames to draw.
     pub(crate) patience: Option<std::time::Duration>,
@@ -1319,7 +1316,9 @@ impl Cache {
             people: People::default(),
             played: None,
             slot: Default::default(),
-            hearing: None,
+            awaited: None,
+            unheard: None,
+            stood: Vec::new(),
             patience: None,
             by_clock: false,
             giver: None,
@@ -1744,9 +1743,7 @@ impl Cache {
         if !looks {
             self.await_look()?;
         }
-        if matches!(action, Action::UndoLayout {}) {
-            self.still_damaged()?;
-        }
+        self.leave_to_work(&action)?;
         let requested = action.clone();
         let pending = match action {
             Action::OrderWork { .. } => {
@@ -1767,11 +1764,15 @@ impl Cache {
         Ok(pending)
     }
 
-    // Both the CLI barrier and viewer poll publish a complete snapshot.
-    fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
+    /// Both the CLI barrier and viewer poll publish a complete snapshot. None
+    /// if the delivery itself is all there is to tell.
+    fn apply_live(&mut self, update: physical::Update) -> Option<Reply<'static>> {
         let mut action = self.requested.take().expect("a live request");
-        match update {
-            physical::Update::Delivery(p) => self.begin(p, action),
+        Some(match update {
+            physical::Update::Delivery(p) => {
+                self.begin(p, action);
+                return None;
+            }
             physical::Update::Duty(p, duty) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
@@ -1801,12 +1802,13 @@ impl Cache {
                 // All that was worked out goes on record, whatever the kits
                 // say by then.
                 if let Action::OrderWork {
+                    work,
                     worker,
                     takes,
                     from,
-                    ..
                 } = &mut action
                 {
+                    work.clone_from(&taken.work);
                     worker.clone_from(&taken.worker);
                     (*takes, *from) = (Some(taken.takes.clone()), Some(taken.from.clone()));
                 }
@@ -1823,7 +1825,7 @@ impl Cache {
             }
             physical::Update::Held(p) => {
                 self.prepared = Some(p);
-                Reply::Applied
+                return None;
             }
             physical::Update::Put(mut p, at) => {
                 let Action::PutPerson { kind, .. } = action else {
@@ -2045,7 +2047,7 @@ impl Cache {
                     None => Reply::Plots { added, removed },
                 }
             }
-        }
+        })
     }
 
     /// Publish a layout edit, or the undo of the last one, with what it
@@ -2089,7 +2091,7 @@ impl Cache {
         }
     }
 
-    fn begin(&mut self, mut prepared: physical::Prepared, start: Action) -> Reply<'_> {
+    fn begin(&mut self, mut prepared: physical::Prepared, start: Action) {
         match &prepared.hired {
             // They went on since it was asked for, and it has them back there.
             Some(people) => self.people.note_as_in(people),
@@ -2118,7 +2120,6 @@ impl Cache {
         }
         self.prepared = Some(prepared);
         self.gather(true);
-        Reply::trial(&self.prepared.as_ref().expect("just begun").trial)
     }
 
     /// Load by another rule from the next tick on, or from the start of the
@@ -2281,7 +2282,8 @@ impl Cache {
         request: physical::Request,
     ) -> Result<Reply<'_>, String> {
         let prepared = self.worker.prepare(self.revision, request)?;
-        Ok(self.begin(prepared, start))
+        self.begin(prepared, start);
+        Ok(Reply::trial(self.trial().expect("just begun")))
     }
 
     fn traffic(&mut self) -> Result<&mut traffic::Traffic, String> {
@@ -2384,7 +2386,10 @@ impl Cache {
                     .request_live(action)?
                     .recv()
                     .map_err(|e| e.to_string())??;
-                return Ok(self.apply_live(update));
+                return Ok(match self.apply_live(update) {
+                    Some(reply) => reply,
+                    None => Reply::trial(self.trial().expect("a delivery")),
+                });
             }
             Action::Traffic { flows } => {
                 if !self.navigation_enabled {
@@ -2577,10 +2582,11 @@ impl Cache {
                 if let Some(rest) = self.after_delivery() {
                     return self.execute(rest, renderer).map(|_| Reply::Applied);
                 }
+                self.let_stand()?;
                 self.prepared = None;
                 self.played = None;
                 // Whatever a rule still answers is about a delivery that is over.
-                self.hearing = None;
+                (self.awaited, self.unheard) = (None, None);
                 self.gather(false);
                 return Ok(Reply::Applied);
             }

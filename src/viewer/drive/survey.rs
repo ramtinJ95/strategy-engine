@@ -1438,6 +1438,58 @@ fn live_breach_opens_a_way_for_a_delivery_and_undo_mends_the_gate() {
 }
 
 #[test]
+#[ignore = "a repair ordered as work, beside a delivery; requires a wgpu adapter"]
+fn live_repair_is_ordered_supplied_worked_on_and_closes_the_breach() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut lengths, mut half) = (0, Vec::new(), None);
+    for line in include_str!("../../../tests/traces/live-build.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let roads = f.view.roads.as_ref().unwrap();
+        let works = f.traffic.as_ref().unwrap().builds();
+        let phase = works.last().map(|b| b.phase.name());
+        let there = |id: &str| f.view.labels.iter().any(|l| l.0.contains(id));
+        match shot {
+            1 => assert!(works.is_empty()),
+            // Through the breach, and round the palisade once it is mended.
+            2 | 7 => {
+                let way = &roads.send_preview.as_ref().unwrap().way;
+                assert!(way.refusal.is_none());
+                lengths.push(
+                    way.points
+                        .windows(2)
+                        .map(|p| p[0].distance(p[1]))
+                        .sum::<f64>(),
+                );
+            }
+            3 => assert!(phase == Some("gathers") && there("0 of 2 timber")),
+            4 => assert!(phase == Some("runs") && there("works on it")),
+            // Saved and loaded there, it is the same moment.
+            5 | 6 => {
+                assert!(phase == Some("waits") && there("Off the job"));
+                let now = serde_json::to_value(works).unwrap();
+                assert_eq!(*half.get_or_insert(now.clone()), now);
+            }
+            // More than the store has left: it is taken, and says what it lacks.
+            8 => {
+                assert_eq!((works.len(), phase), (3, Some("gathers")));
+                assert!(there("needs timber"));
+            }
+            _ => unreachable!(),
+        }
+        if shot == 7 {
+            assert_eq!(phase, Some("stands"));
+        }
+    }
+    assert_eq!(shot, 8);
+    assert!(lengths[1] > lengths[0] + 20., "{lengths:?}");
+}
+
+#[test]
 #[ignore = "props broken by their menus beside a delivery; requires a wgpu adapter"]
 fn live_props_break_by_their_parts_and_a_delivery_goes_on() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

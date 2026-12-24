@@ -495,8 +495,11 @@ impl Survey {
                     let (broken, parts) =
                         super::barriers::break_menu(ui, &self.live.cache, id, site);
                     control = broken.or(control.take());
+                    let mended = super::works::repair_menu(ui, id, site);
+                    control = mended.or(control.take());
                     falling = parts;
                 });
+                control = self.work_rows(ui, Some(id)).or(control.take());
                 if let Some(reason) = reason {
                     ui.colored_label(
                         GOLD,

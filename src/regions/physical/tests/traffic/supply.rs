@@ -3956,3 +3956,25 @@ fn a_repair_stands_by_the_clock_and_a_load_and_an_undo_agree_on_it() {
     run(&mut s, json!({"op":"undo_layout"})).unwrap();
     assert_eq!(digest(&s), undone);
 }
+
+#[test]
+fn the_last_timber_goes_to_the_older_of_two_repairs() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let mut run = |cmd| s.execute(action(cmd)).map(drop).unwrap();
+    run(json!({"op":"start_work"}));
+    // The store has four, and each takes three of them.
+    for id in ["watch2-b3", "watch2-b4"] {
+        run(json!({"op":"break","id":id,"part":"stakes"}));
+        run(
+            json!({"op":"order_work","work":{"kind":"repair","id":id,"part":"stakes"},
+            "takes":{"goods":[{"good":"timber","units":3}],"ticks":60}}),
+        );
+    }
+    step_until(&mut s, |t| {
+        matches!(t.builds()[0].phase, Phase::Stands { .. })
+    });
+    let t = s.cache.traffic().unwrap();
+    assert_eq!(t.builds()[1].phase, Phase::Gathers);
+}

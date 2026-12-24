@@ -14,15 +14,40 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) struct Hearing {
+/// The answer, if it comes in time. Without a limit it is waited for.
+fn within<T>(
+    answer: &Receiver<Result<T, String>>,
+    patience: Option<Duration>,
+) -> Option<Result<T, String>> {
+    let answer = match patience {
+        None => (answer.recv()).map_err(|_| RecvTimeoutError::Disconnected),
+        Some(wait) => answer.recv_timeout(wait),
+    };
+    match answer {
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => Some(Err("the region worker stopped".into())),
+        Ok(answer) => Some(answer),
+    }
+}
+
+/// What the delivery stands still for at its tick.
+pub(super) struct Awaited {
     since: Instant,
-    heard: Receiver<worker::Heard>,
+    what: What,
+}
+
+enum What {
+    /// The rule hears the news.
+    Heard(Receiver<worker::Heard>),
+    /// A piece of work that is done is put up. The edit that does it.
+    Stood(Action, Receiver<worker::LiveResult>),
 }
 
 impl Cache {
-    /// Play a delivery. After a tick with news the rule hears it, and what
-    /// it orders holds from the next tick on. A window does not wait long for
-    /// that: the delivery then stands at that tick until `hear_out`.
+    /// Play a delivery. After each tick, what is built through stands, and
+    /// then a rule hears the news: what it orders holds from the next tick
+    /// on. A window does not wait long for either: the delivery then stands
+    /// at that tick until `hear_out`.
     pub(super) fn play(&mut self, ticks: u32) -> Result<(), String> {
         let began = self.trial_tick().unwrap_or(0);
         let goal = began + u64::from(ticks);
@@ -33,112 +58,150 @@ impl Cache {
             let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
                 return Ok(());
             };
-            if let Some(build) = t.due_build() {
-                self.stand(build)?;
-                continue;
-            }
             if t.tick >= goal {
                 return Ok(());
             }
             self.slot.advance(t, goal)?;
-            if !self.slot.listens() {
-                continue;
+            if self.slot.listens() {
+                // The clock moves on with the ticks, once they are played.
+                let mut clock = self.environment;
+                clock.advance((t.tick - began) as u32);
+                self.unheard = Some(clock.minute());
             }
-            // The clock moves on with the ticks, once they are played.
-            let mut clock = self.environment;
-            clock.advance((t.tick - began) as u32);
+        }
+    }
+
+    /// Whatever has to be over before the delivery goes on from its tick, or
+    /// takes an order. The order is the same in a replay, which has what a
+    /// rule ordered in its log.
+    fn next_awaited(&mut self) -> Result<Option<Awaited>, String> {
+        let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) else {
+            self.unheard = None;
+            return Ok(None);
+        };
+        let what = if let Some(build) = t.due_build() {
+            let edit = Action::from(t.builds()[build].work.clone());
+            self.await_look()?;
+            let prepared = self.prepared.as_ref().expect("a delivery");
+            What::Stood(edit, self.worker.stand(self.revision, build, prepared)?)
+        } else if let Some(minute) = self.unheard.take() {
             let tick = News::Tick(Tick {
                 tick: t.tick,
-                minute: clock.minute(),
+                minute,
             });
             let mut news: Vec<_> = t.news().chain([tick]).collect();
             if !news.iter().any(|news| self.slot.hears(news)) {
-                continue;
+                return Ok(None);
             }
             // Only a rule that hears of this tick is told of it.
             if !news.last().is_some_and(|tick| self.slot.hears(tick)) {
                 news.pop();
             }
-            let hearing = worker::Hearing {
+            What::Heard(self.worker.hear(worker::Hearing {
                 news,
                 slot: self.slot.again()?,
                 prepared: self.prepared.clone().expect("a delivery"),
                 people: self.people.clone(),
-                navigation: (self.worker.navigation.clone())
-                    .ok_or("package has no navigation section")?,
+                navigation:
+                    (self.worker.navigation.clone()).ok_or("package has no navigation section")?,
                 revision: self.revision,
-            };
-            self.hearing = Some(Hearing {
-                since: Instant::now(),
-                heard: self.worker.hear(hearing)?,
-            });
-        }
+            })?)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(Awaited {
+            since: Instant::now(),
+            what,
+        }))
     }
 
-    /// Let a piece of work that is done stand, on the tick it is done.
-    fn stand(&mut self, build: usize) -> Result<(), String> {
-        let prepared = self.prepared.as_ref().expect("a delivery");
-        let Trial::Traffic(t) = &prepared.trial else {
-            unreachable!("a delivery with work")
-        };
-        let edit = Action::from(t.builds()[build].work.clone());
-        let stood = (self.worker).stand(self.revision, build, prepared)?;
-        let update = stood.recv().map_err(|e| e.to_string())??;
-        // A look that is still being worked out keeps its place.
-        let look = self.requested.replace(edit);
-        self.by_clock = true;
-        self.apply_live(update);
-        self.by_clock = false;
-        self.requested = look;
-        Ok(())
-    }
-
-    /// Refuse to take back the damage that somebody is to repair.
-    pub(super) fn still_damaged(&self) -> Result<(), String> {
-        let last = self.edits.last().map(|(edit, _)| edit);
-        let (Some(Action::Break { id, part }), Some(t)) = (last, self.walked()) else {
-            return Ok(());
-        };
+    /// Refuse to mend at once, or to take back, the damage that somebody is
+    /// to repair.
+    pub(super) fn leave_to_work(&self, action: &Action) -> Result<(), String> {
         use crate::traffic::build::Job;
+        let last = self.edits.last().map(|(edit, _)| edit);
+        let (id, part) = match (action, last) {
+            (Action::Repair { id, part }, _)
+            | (Action::UndoLayout {}, Some(Action::Break { id, part })) => (id, part),
+            _ => return Ok(()),
+        };
         let mends =
             |work: &Job| matches!(work, Job::Repair { id: i, part: p } if i == id && p == part);
-        match t.builds().iter().find(|b| b.open() && mends(&b.work)) {
+        let mut builds = self.walked().into_iter().flat_map(|t| t.builds());
+        match builds.find(|b| b.open() && mends(&b.work)) {
             Some(b) => Err(format!("Its repair is ordered · Cancel {} first", b.id)),
             None => Ok(()),
         }
     }
 
-    /// Go on from what the rule ordered, if it is through. Whether nothing is
-    /// still being heard. It waits this long at most, or until it is there.
+    /// Go on from what the delivery stands still for, if that is through.
+    /// Whether nothing is left of it. Each part of it is waited for this long
+    /// at most, or until it is there.
     pub(crate) fn hear_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
-        let Some(hearing) = &self.hearing else {
-            self.notice()?;
-            return Ok(true);
-        };
-        let heard = match patience {
-            None => (hearing.heard.recv()).map_err(|_| RecvTimeoutError::Disconnected),
-            Some(wait) => hearing.heard.recv_timeout(wait),
-        };
-        let heard = match heard {
-            Err(RecvTimeoutError::Timeout) => return Ok(false),
-            Err(RecvTimeoutError::Disconnected) => Err("the region worker stopped".into()),
-            Ok(heard) => heard,
-        };
-        self.hearing = None;
-        let heard = heard?;
-        (self.prepared, self.slot) = (Some(heard.prepared), heard.slot);
-        for (order, by) in heard.orders {
-            self.giver = Some(by);
-            self.ordered(&order);
+        loop {
+            if self.awaited.is_none() {
+                self.awaited = self.next_awaited()?;
+            }
+            match &self.awaited {
+                None => {
+                    self.notice()?;
+                    return Ok(true);
+                }
+                Some(Awaited {
+                    what: What::Heard(heard),
+                    ..
+                }) => {
+                    let Some(heard) = within(heard, patience) else {
+                        return Ok(false);
+                    };
+                    self.awaited = None;
+                    let heard = heard?;
+                    (self.prepared, self.slot) = (Some(heard.prepared), heard.slot);
+                    for (order, by) in heard.orders {
+                        self.giver = Some(by);
+                        self.ordered(&order);
+                    }
+                    self.giver = None;
+                }
+                Some(Awaited {
+                    what: What::Stood(edit, stood),
+                    ..
+                }) => {
+                    let Some(stood) = within(stood, patience) else {
+                        return Ok(false);
+                    };
+                    let edit = edit.clone();
+                    self.awaited = None;
+                    // A look that is still being worked out keeps its place.
+                    let look = self.requested.replace(edit);
+                    self.by_clock = true;
+                    let stood = stood.map(|update| self.apply_live(update));
+                    self.by_clock = false;
+                    self.requested = look;
+                    self.stood.extend(stood?);
+                }
+            }
         }
-        self.giver = None;
-        self.notice()?;
-        Ok(true)
+    }
+
+    /// Whether the delivery stands still at its tick for something.
+    pub(crate) fn waits(&self) -> bool {
+        self.awaited.is_some()
+    }
+
+    /// Leave nothing half done on the land: a part that is being put up
+    /// stands first.
+    pub(super) fn let_stand(&mut self) -> Result<(), String> {
+        if matches!(&self.awaited, Some(a) if matches!(a.what, What::Stood(..))) {
+            self.hear_out(None)?;
+        }
+        Ok(())
     }
 
     /// How long the rule has been hearing the news of this tick.
     pub(crate) fn hearing_for(&self) -> Option<Duration> {
-        self.hearing.as_ref().map(|h| h.since.elapsed())
+        let heard = |a: &&Awaited| matches!(a.what, What::Heard(_));
+        (self.awaited.as_ref().filter(heard)).map(|a| a.since.elapsed())
     }
 
     /// Every order this delivery took, oldest first. The log holds the

@@ -92,6 +92,11 @@ pub enum Milestone {
     },
     /// It is through.
     Heard,
+    /// An order for work is in this phase, as the trace names it.
+    Work {
+        order: String,
+        phase: String,
+    },
 }
 
 impl Milestone {
@@ -167,6 +172,14 @@ impl Milestone {
                 (cache.hearing_for()).is_some_and(|t| t.as_millis() >= u128::from(*ms))
             }
             Self::Heard => cache.hearing_for().is_none(),
+            Self::Work { order, phase } => {
+                let build = t.builds().iter().find(|b| b.id == *order);
+                build
+                    .ok_or_else(|| format!("no order {order}"))?
+                    .phase
+                    .name()
+                    == phase
+            }
         })
     }
 }

@@ -227,7 +227,7 @@ impl Cache {
             (self.sightings.now).pass(passed.into(), self.environment);
             self.sightings.unnoticed = true;
             result?;
-            if self.hearing.is_some() {
+            if self.awaited.is_some() {
                 return Ok(());
             }
             self.notice()?;

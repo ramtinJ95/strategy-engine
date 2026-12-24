@@ -16,6 +16,7 @@ mod saves;
 mod script;
 mod sight;
 mod sightings;
+mod works;
 pub(super) use carriers::{Household, Picked};
 pub(super) use saves::Outcome as SlotOutcome;
 pub(super) use script::State as ScriptState;
@@ -55,7 +56,8 @@ pub(super) fn package_name(path: &Path) -> String {
 }
 
 /// What starting work again costs.
-const AGAIN: &str = "Discards stock, needs and counts · Everyone goes back to work";
+const AGAIN: &str =
+    "Discards stock, needs, counts and ordered repairs · Everyone goes back to work";
 
 impl Stage for Survey {
     fn environment(&self) -> crate::Environment {
@@ -105,6 +107,9 @@ impl Stage for Survey {
                 Some(part) => format!("{} · {}", kit.name, controls::kind(part)),
                 None => kit.name.clone(),
             };
+        }
+        if let Some(name) = self.work_name(id) {
+            return name;
         }
         if let Some(role) = self.live.role(id) {
             let peers = self
@@ -218,7 +223,18 @@ impl Stage for Survey {
             WallEdit::Remove { id, line } => Action::RemoveBarrier { id, line },
             WallEdit::Closure { id, action } => Action::GateClosure { id, action },
             WallEdit::Break { id, part } => Action::Break { id, part },
-            WallEdit::Repair { id, part } => Action::Repair { id, part },
+        })
+    }
+    fn work(&mut self, edit: controls::WorkEdit) -> Result<(), String> {
+        use controls::WorkEdit;
+        self.live.execute(match edit {
+            WorkEdit::Order(work, worker) => Action::OrderWork {
+                work,
+                worker,
+                takes: None,
+                from: None,
+            },
+            WorkEdit::Cancel(order) => Action::CancelWork { order },
         })
     }
     fn save(&mut self, slot: &str) -> Result<(), String> {
@@ -856,6 +872,9 @@ impl Survey {
             };
             let who = |id: &PersonId| people.of(&id.to_string()).to_owned();
             self.playback.orders(ui, &mut self.live, site, who);
+            if let Some(control) = self.work_rows(ui, None) {
+                self.control(control);
+            }
             if let Some(why) = self.shortfall() {
                 ui.colored_label(GOLD, why);
                 let mut short: Vec<_> = self.short().iter().map(|n| n.site.clone()).collect();
@@ -886,7 +905,7 @@ impl Survey {
                 ui,
                 hud::Ask::Clear,
                 "Clear…",
-                "Discards stock, needs and counts",
+                "Discards stock, needs, counts and ordered repairs",
                 "End delivery",
             ) {
                 self.live.clear();
@@ -1082,6 +1101,7 @@ impl Survey {
         if let Some(camera) = self.displayed {
             self.paint_reported(&p, rect, camera);
             self.paint_sight(&p, rect, camera);
+            self.paint_works(&p, rect, camera);
         }
         let card = self.selection(ui, rect);
         if self.hud.selection.replace(card) != Some(card) && self.hud.drawer.is_some() {

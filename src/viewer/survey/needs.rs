@@ -18,7 +18,7 @@ const PIP: f32 = 4.;
 const HELD: Color32 = Color32::from_rgb(232, 206, 158);
 
 /// Ticks as a player reads them, at normal speed.
-fn time(ticks: u64) -> String {
+pub(super) fn time(ticks: u64) -> String {
     let seconds = ticks.div_ceil(u64::from(TICK_HZ));
     match (seconds / 60, seconds % 60) {
         (0, s) => format!("{s} s"),

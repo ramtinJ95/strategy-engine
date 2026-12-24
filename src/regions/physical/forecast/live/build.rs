@@ -26,23 +26,8 @@ const REACH: f64 = 1.;
 
 impl From<Job> for Action {
     fn from(job: Job) -> Self {
-        match job {
-            Job::Repair { id, part } => Self::Repair { id, part },
-            Job::Wall {
-                id,
-                points,
-                openings,
-                kit,
-                top,
-            } => Self::Wall {
-                id,
-                points,
-                openings,
-                kit,
-                top,
-            },
-            Job::FitOpening { wall, at } => Self::FitOpening { wall, at },
-        }
+        let Job::Repair { id, part } = job;
+        Self::Repair { id, part }
     }
 }
 
@@ -62,7 +47,7 @@ struct Lot {
 
 impl Lot {
     fn clear(&self, p: DVec2) -> bool {
-        (self.pieces.iter()).all(|b| (p - p.clamp(b.min, b.max)).length() >= 0.5 * REACH)
+        (self.pieces.iter()).all(|b| (p - p.clamp(b.min, b.max)).length() >= routes::SETBACK)
     }
 }
 
@@ -111,7 +96,7 @@ pub(super) fn order(
     };
     let spot = spot(&mut map, t, &lot, drop)?;
     let ordered = Ordered {
-        work,
+        work: work.clone(),
         takes: takes.clone(),
         from: from.clone(),
         drop,
@@ -125,6 +110,7 @@ pub(super) fn order(
         prepared,
         Taken {
             order: id,
+            work,
             takes,
             from,
             worker,
@@ -149,7 +135,7 @@ fn lot(
         let Some(site) = plot.as_ref().and_then(Plot::site) else {
             continue;
         };
-        pieces.push(site.parcel(0.).bounds());
+        pieces.push(site.padded(0.).bounds());
         takes.add(&match &planned.broken {
             Some(b) => {
                 let parts = std::iter::once(&b.part).chain(&b.dropped);
@@ -284,7 +270,6 @@ fn hire(
 
 /// Make the edit a piece of work ends in, or hold it until the place is
 /// free. The update is that edit's own.
-#[expect(clippy::too_many_arguments, reason = "all that the worker holds")]
 pub(in crate::regions) fn stand(
     build: usize,
     prepared: Prepared,

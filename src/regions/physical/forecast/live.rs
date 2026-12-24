@@ -994,6 +994,11 @@ fn carrier_order(
             t.cancel_build(order, map)?;
             Given::Cancelled
         }
+        Action::Send { resident, .. }
+            if (t.builds_on(resident)).is_some_and(|b| !t.builds()[b].resting) =>
+        {
+            return Err("Take them off the job first".into());
+        }
         Action::Send { resident, to } => {
             Given::Send(t.send(seat(t, resident)?, to.clone(), map)?)
         }

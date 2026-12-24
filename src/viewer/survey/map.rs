@@ -267,6 +267,7 @@ impl Survey {
                 sign: Some(Sign::Blocked),
             })
         }));
+        spots.extend(self.work_places());
         spots.extend(self.last_seen());
         spots.extend(places);
         spots

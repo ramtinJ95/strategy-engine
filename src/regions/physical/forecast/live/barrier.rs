@@ -91,7 +91,6 @@ impl<'a> From<&'a WallEdit> for Edit<'a> {
             },
             WallEdit::FitOpening { wall, at } => Self::Fit { wall, at: *at },
             WallEdit::Break { id, part } => Self::Break { id, part },
-            WallEdit::Repair { id, part } => Self::Repair { id, part },
         }
     }
 }

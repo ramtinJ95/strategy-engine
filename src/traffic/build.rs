@@ -30,24 +30,7 @@ const MOST: usize = 64;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Job {
     /// Put a broken part of a site up again, whatever broke it.
-    Repair {
-        id: String,
-        part: String,
-    },
-    /// A whole wall line, as one piece of work.
-    Wall {
-        id: String,
-        points: [[i32; 2]; 3],
-        #[serde(default)]
-        openings: Vec<[i32; 2]>,
-        #[serde(default = "crate::barrier::default_kit")]
-        kit: String,
-        top: Option<crate::barrier::Top>,
-    },
-    FitOpening {
-        wall: String,
-        at: [i32; 2],
-    },
+    Repair { id: String, part: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -73,6 +56,20 @@ pub enum Phase {
     Cancelled {
         tick: u64,
     },
+}
+
+impl Phase {
+    #[cfg(feature = "viewer")]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Gathers => "gathers",
+            Self::Runs { .. } => "runs",
+            Self::Waits { .. } => "waits",
+            Self::Held { .. } => "held",
+            Self::Stands { .. } => "stands",
+            Self::Cancelled { .. } => "cancelled",
+        }
+    }
 }
 
 /// Where a load is set down: off the road beside a point of it.
@@ -168,6 +165,7 @@ pub(crate) struct Ordered {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Taken {
     pub order: String,
+    pub work: Job,
     pub takes: Takes,
     pub from: Vec<String>,
     pub worker: Option<PersonId>,
@@ -312,8 +310,9 @@ impl Traffic {
             self.recount();
             house = Some(home);
         }
-        let board = self.supply.as_mut().expect("supply trial");
-        (board.works[build].worker, board.works[build].house) = (Some(person), house);
+        let b = &mut self.supply.as_mut().expect("supply trial").works[build];
+        (b.worker, b.house, b.spot) = (Some(person), house, at);
+        self.status = TrafficStatus::Running;
         Ok(())
     }
 
@@ -450,7 +449,7 @@ impl Traffic {
     fn close_build(&mut self, build: usize, ways: &mut impl Ways) {
         let board = self.supply.as_mut().expect("supply trial");
         let b = &board.works[build];
-        let (id, worker, house) = (b.id.clone(), b.worker.clone(), b.house.clone());
+        let id = b.id.clone();
         for &r in &b.requests {
             let r = &mut board.requests[r];
             (r.demand.units, r.unclaimed, r.closed) = (r.delivered, 0, true);
@@ -475,7 +474,14 @@ impl Traffic {
             self.districts.partition(&self.lanes);
         }
         self.status = TrafficStatus::Running;
-        // Whoever has another job, or no house, stays where they are.
+        self.go_home(build, ways);
+    }
+
+    /// Send its worker home. Whoever has another job, or no house, stays
+    /// where they are.
+    fn go_home(&mut self, build: usize, ways: &mut impl Ways) {
+        let b = &self.builds()[build];
+        let (worker, house) = (b.worker.clone(), b.house.clone());
         let Some((seat, home)) = worker.and_then(|p| Some((self.seat(&p)?, End::Door(house?))))
         else {
             return;

@@ -176,6 +176,35 @@ impl Survey {
 
     /// What the last wall edit did, for the notice.
     pub(super) fn wall_outcome(&self) -> Option<String> {
+        if let Some(taken) = &self.live.roads.last_order {
+            let who = match &taken.worker {
+                Some(id) => format!("{} builds it", self.person_name(id)),
+                None => "Nobody is free to build it".into(),
+            };
+            let goods: Vec<_> = (taken.takes.goods.iter().zip(&taken.from))
+                .map(|(a, from)| format!("{} {} from {}", a.units, a.good, self.site_name(from)))
+                .collect();
+            let goods = goods.join(", ");
+            return Some(format!(
+                "Ordered · {} · {goods} · {who}",
+                self.job_name(&taken.work)
+            ));
+        }
+        if let Some(repaired) = &self.live.roads.last_repair {
+            let site = self.live.cache.loaded_site(&repaired.id)?;
+            let with = match repaired.raised.as_slice() {
+                [] => String::new(),
+                raised => format!(
+                    " · With it: {}",
+                    part_list(&self.live.cache, &repaired.id, site, raised)
+                ),
+            };
+            return Some(format!(
+                "{} · {} repaired{with}",
+                self.site_name(&repaired.id),
+                title(&site.part_called(&repaired.part)),
+            ));
+        }
         if let Some(broken) = &self.live.roads.last_break {
             let site = self.live.cache.loaded_site(&broken.id)?;
             let also = match broken.dropped.as_slice() {
@@ -280,10 +309,13 @@ impl Survey {
             control = super::controls::roof_button(ui, self, id).or(control.take());
             let (broken, aimed) = break_menu(ui, &self.live.cache, id, &site);
             (control, falling) = (broken.or(control.take()), aimed);
+            let mended = super::works::repair_menu(ui, id, &site);
+            control = mended.or(control.take());
             if ui.button("Focus").clicked() {
                 control = Some(Control::Focus { id: id.into() });
             }
         });
+        control = self.work_rows(ui, Some(id)).or(control);
         if site.tower() {
             let sight = self.sight_button(ui, crate::regions::Viewer::Tower(id.into()));
             control = sight.or(control);
@@ -310,10 +342,13 @@ impl Survey {
         let (mut control, mut falling) = (None, Vec::new());
         ui.horizontal(|ui| {
             (control, falling) = break_menu(ui, &self.live.cache, id, site);
+            let mended = super::works::repair_menu(ui, id, site);
+            control = mended.or(control.take());
             if ui.button("Focus").clicked() {
                 control = Some(Control::Focus { id: id.into() });
             }
         });
+        control = self.work_rows(ui, Some(id)).or(control);
         self.aim_break(ui, falling);
         if let Some(control) = control {
             self.control(control);
@@ -533,7 +568,7 @@ impl Survey {
             }
         }
         let (at, text) = match &aim.preview.edit {
-            WallEdit::Break { .. } | WallEdit::Repair { .. } => return Rect::NOTHING,
+            WallEdit::Break { .. } => return Rect::NOTHING,
             WallEdit::FitOpening { at, .. } => (*at, "Click to fit a gate".into()),
             WallEdit::Wall {
                 points, openings, ..
