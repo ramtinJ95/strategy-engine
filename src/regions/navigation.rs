@@ -208,19 +208,27 @@ impl Navigation {
     }
 
     /// The building by whose door those without a home stay: the first one
-    /// whose role says so, or else the first one there is.
+    /// whose role says so. None where nothing built does.
     pub(super) fn gathers(&self) -> Option<&str> {
         let sites = self.paths.iter();
-        let first =
-            sites.min_by_key(|(id, door)| (!door.role.entry().gathers, super::numbered(id)));
+        let first = sites
+            .filter(|(_, door)| door.role.entry().gathers)
+            .min_by_key(|(id, _)| super::numbered(id));
         first.map(|(id, _)| id.as_str())
     }
 
-    /// The way between two buildings in metres, if a road joins them.
+    /// How far it is between two buildings, for whoever plans who works for
+    /// whom: along the roads, or straight over open ground at its price where
+    /// none leads there now. The way itself, or that there is none, comes from
+    /// the search. None for a building that was taken off the roads.
     pub(super) fn far(&self, from: &str, to: &str) -> Option<f64> {
         use crate::network::Routing;
-        let way = self.route(from, to).ok()?;
-        Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum())
+        if let Ok(way) = self.route(from, to) {
+            return Some(way.windows(2).map(|p| p[0].at.distance(p[1].at)).sum());
+        }
+        let [a, b] = self.doors(from, to).ok()?;
+        let price = crate::kit::villagers::VILLAGERS.gaits.crew.open?;
+        Some(a.last()?.at.distance(b.last()?.at) * price)
     }
 
     // A stroke may stand alone, but it may not steal a door from the

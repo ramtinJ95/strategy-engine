@@ -1,7 +1,7 @@
 //! The one search for a way: along the roads, and over open ground between
 //! and beside them for a body that may leave them. What each costs whom, and
-//! what they can climb, is their [`Gait`], data of the kit. A crew has no
-//! price for open ground, so for it the roads are all there is.
+//! what they can climb, is their [`Gait`], data of the kit. Open ground is so
+//! dear for a crew that it leaves a road only where that is shut.
 use super::{
     super::ground::{Bar, Body, Survey, Tracts, cell, middle},
     Map,
@@ -251,14 +251,19 @@ impl<'a> Map<'a> {
         gait: &Gait,
         ask: impl FnOnce(&mut Survey<'a>, &mut super::Simulation) -> Result<T, String>,
     ) -> Result<T, String> {
-        let (size, lift) = Motion::body(traffic::SPEED, traffic::WIDTH, traffic::HEIGHT)?;
+        let (size, lift) = Motion::body(traffic::SPEED, gait.wide, traffic::HEIGHT)?;
         let body = Body { size, lift };
-        if !(self.sim.tracts.as_ref()).is_some_and(|t| t.serve(body, self.revision)) {
+        let tracts = &mut self.sim.tracts;
+        let known = tracts.iter().position(|t| t.of(body));
+        let old = known.map(|i| tracts.remove(i));
+        let tract = old.filter(|t| t.serve(self.revision)).unwrap_or_else(|| {
             // What this search still needs is worked out anew.
-            self.survey.clear();
-            self.sim.tracts = Some(Tracts::new(body, self.revision));
-        }
-        let known = self.survey.iter().position(|s| s.0 == gait.slope);
+            self.survey.retain(|s| s.0[0] != gait.wide);
+            Tracts::new(body, self.revision)
+        });
+        tracts.push(tract);
+        let asks = [gait.wide, gait.slope];
+        let known = self.survey.iter().position(|s| s.0 == asks);
         let mut survey = match known {
             Some(i) => self.survey.swap_remove(i).1,
             None => {
@@ -270,7 +275,7 @@ impl<'a> Map<'a> {
         };
         survey.pass(&[], DVec2::ZERO);
         let answer = ask(&mut survey, &mut *self.sim);
-        self.survey.push((gait.slope, survey));
+        self.survey.push((asks, survey));
         answer
     }
 
@@ -283,6 +288,22 @@ impl<'a> Map<'a> {
         gait: &'static Gait,
         others: &[DVec2],
     ) -> Result<Result<Vec<Turn>, Lost>, String> {
+        let file = std::mem::take(&mut self.file);
+        let mut all = others.to_vec();
+        all.extend(&file);
+        let found = self.seek_past(start, goal, gait, [&all, &file]);
+        self.file = file;
+        found
+    }
+
+    /// The same past `others`. Those of a file are on a road too.
+    fn seek_past(
+        &mut self,
+        start: Spot,
+        goal: Spot,
+        gait: &'static Gait,
+        [others, file]: [&[DVec2]; 2],
+    ) -> Result<Result<Vec<Turn>, Lost>, String> {
         let ends: Vec<DVec2> = [start.road, goal.road].into_iter().flatten().collect();
         let step = gait.open.map_or(f64::INFINITY, |_| LEAVE);
         let roads = self.nav.graph()?.stations(step, gait.steps, &ends);
@@ -293,7 +314,11 @@ impl<'a> Map<'a> {
         let source = (start.open.or(start.road)).ok_or("a way needs a start")?;
         let far = |p: &DVec2| (p - source).abs().max_element() >= traffic::walk::PAST;
         let stand = others.iter().all(far).then_some(others);
-        if self.closed(&roads, [(start, from), (goal, to)], gait, stand)? {
+        let free = |p: DVec2| {
+            let near = |q: &DVec2| (p - q).abs().max_element() < traffic::walk::PAST;
+            !file.iter().any(near)
+        };
+        if file.is_empty() && self.closed(&roads, [(start, from), (goal, to)], gait, stand)? {
             return Ok(Err(Lost::NoWay));
         }
         let n = roads.at.len();
@@ -306,7 +331,7 @@ impl<'a> Map<'a> {
         };
         let mut looked = 0;
         let mut lost = Lost::NoWay;
-        let keeps = self.keeps_closed();
+        let keeps = file.is_empty() && self.keeps_closed();
         let mut shut = None;
         let trail = self.ask(gait, |land, sim| {
             land.pass(others, source);
@@ -428,6 +453,9 @@ impl<'a> Map<'a> {
                 if let Some(here) = place {
                     for &(to, price) in &roads.next[id as usize] {
                         let at = roads.at[to];
+                        if !free(at) {
+                            continue;
+                        }
                         let cost = cost + here.distance(at) * price;
                         reach(&mut known, &mut queue, id, to as Id, at, cost);
                     }
@@ -437,7 +465,7 @@ impl<'a> Map<'a> {
                         reach(&mut known, &mut queue, id, last, aim, cost);
                     }
                 } else {
-                    for &to in from {
+                    for &to in from.iter().filter(|&&to| free(roads.at[to])) {
                         let at = roads.at[to];
                         let off = start.open.map_or(0., |p| p.distance(at));
                         let cost = if off > 0. { off * open } else { 0. };
@@ -554,7 +582,7 @@ impl<'a> Map<'a> {
         (0..way.len()).map(move |i| {
             let Turn { at, open } = way[i];
             let ribbon = match i.checked_sub(1) {
-                _ if open => Ribbon::Native,
+                _ if open => Ribbon::Open,
                 Some(last) => nav.ribbon(way[last].at, at),
                 None => Ribbon::Graded,
             };

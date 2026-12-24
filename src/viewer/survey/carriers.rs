@@ -11,6 +11,7 @@ use crate::regions::{Action, view::Drawn};
 use crate::traffic::{
     Resident, State, TrafficStatus,
     recall::Phase,
+    round::Ahead,
     strike::{Closing, Wait},
     walk::{self, Place},
 };
@@ -501,6 +502,28 @@ impl Survey {
         }
     }
 
+    /// Why somebody's way leaves the roads, as far as it was an edit.
+    fn why_open(&self, ahead: &Ahead) -> String {
+        let roads = &self.live.roads;
+        let gate = |id| Some((id, *roads.gates.get(id)?));
+        let round = "Goes round over open ground";
+        let (how, name, closed) = match &ahead.cause {
+            Some(id) if let Some((id, closed)) = gate(id) => (round, self.barrier_name(id), closed),
+            Some(id) if roads.lines.contains_key(id) => {
+                let closed = roads.closed_road.as_ref() == Some(id);
+                ("Over open ground", self.road_name(id), closed)
+            }
+            _ => return round.into(),
+        };
+        match closed {
+            true => format!("{how} · {name} is closed"),
+            false if ahead.once => {
+                format!("{how} · {name} was closed · The next trip this way goes by road")
+            }
+            false => format!("{how} · {name} was closed"),
+        }
+    }
+
     /// What they are doing now.
     fn errand(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let name = |id| self.carrier_name(id);
@@ -539,9 +562,7 @@ impl Survey {
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));
         let off = r.agent.off;
-        let stuck = (t.status == TrafficStatus::Stalled)
-            .then(|| t.held_up_by(id))
-            .flatten();
+        let stuck = t.held_up_by(id);
         let builds = self.person(id).and_then(|who| t.builds_on(who));
         if let Some(b) = builds.map(|b| &t.builds()[b]).filter(|b| !b.resting) {
             let there = (r.agent.walk.as_deref()).is_some_and(|w| w.phase == walk::Phase::Stands);
@@ -607,6 +628,7 @@ impl Survey {
                 ),
             ]);
         }
+        let ahead = t.crew_ahead(id);
         let now = match state {
             _ if let Some(recall) = r.agent.recall.as_deref()
                 && r.agent.position.is_some() =>
@@ -641,8 +663,13 @@ impl Survey {
             State::Queued if let Some(who) = r.yield_walker => {
                 format!("Lets {} by first", name(who))
             }
-            State::Queued if r.yield_to.is_some() => "Lets another crew through first".into(),
+            State::Queued if let Some(who) = r.yield_to.and_then(|l| t.first_of(l)) => {
+                format!("Lets the crew of {} through first", name(who))
+            }
             State::Queued => "About to set out".into(),
+            _ if ahead.as_ref().is_some_and(|a| a.stopped) => {
+                format!("Stopped · No way to {}", end(r.to))
+            }
             State::Walking if r.returning => format!("Walks back to {}", end(r.to)),
             State::Walking => format!("Walks to {}", end(r.to)),
             State::Waiting if let Some(who) = stuck => {
@@ -665,6 +692,8 @@ impl Survey {
             facts.push(("Then", then));
         } else if off && state != State::Idle {
             facts.push(("Then", "Off the job".into()));
+        } else if ahead.as_ref().is_some_and(|a| a.stopped) {
+            facts.push(("Then", "Goes on once a way opens".into()));
         }
         let load = match order {
             Some(order) if r.carrying => format!("1 {}", order.demand.good),
@@ -676,7 +705,11 @@ impl Survey {
         };
         facts.push(("Carries", load));
         if state != State::Idle {
-            facts.push(("Way", format!("{} to {}", end(r.from), end(r.to))));
+            let mut way = format!("{} to {}", end(r.from), end(r.to));
+            if let Some(ahead) = ahead.filter(|a| a.open && !a.stopped) {
+                way = format!("{way} · {}", self.why_open(&ahead));
+            }
+            facts.push(("Way", way));
         }
         if let Some(order) = order {
             let d = &order.demand;

@@ -496,9 +496,8 @@ impl Traffic {
                 self.past_the_last(id).and_then(|from| {
                     if behind {
                         let others = self.claims(id);
-                        let free = |side| others.leave(side, SIDESTEP);
                         self.spot(id, from, |road, side| {
-                            ways.roadside(road, side).filter(|_| free(side))
+                            (ways.roadside(road, side)).filter(|&at| others.aside(road, at))
                         })
                     } else {
                         Some((from, self.lanes[lane].leg_for(a).sample(from).0))

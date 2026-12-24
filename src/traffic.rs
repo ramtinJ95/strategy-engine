@@ -19,6 +19,7 @@ mod migration;
 mod place;
 mod priority;
 pub(crate) mod recall;
+pub(crate) mod round;
 mod sound;
 mod space;
 mod stand;
@@ -176,6 +177,9 @@ struct Lane {
     #[serde(skip_serializing_if = "Option::is_none")]
     yield_walker: Option<usize>,
     held: bool,
+    /// An edit left no way from their door. Nobody sets out until one opens.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    barred: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     detour: Option<Box<control::Detour>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,7 +196,7 @@ state!(plain Cargo, Flow, State, TrafficStatus);
 state!(Manifest { kept: at_source, carried, delivered; });
 state!(Lane {
     kept: flow, leg, reverse, tails, active, delivery, yield_to, yield_walker, held, detour,
-        manifest, trip, returning, started_at, arrived, ready_at;
+        manifest, trip, returning, started_at, arrived, ready_at, barred = false;
     made: level_names = Vec::new();
 });
 
@@ -248,6 +252,7 @@ impl Lane {
             reverse,
             tails: Vec::new(),
             held: false,
+            barred: false,
             detour: None,
             manifest,
             trip: 1,
@@ -421,12 +426,18 @@ pub(crate) struct Leg {
     offsets: Vec<f64>,
     #[serde(skip)]
     trails: Vec<Trail>,
+    #[serde(skip)]
+    course: round::Course,
+    /// The edit that took it off the roads, by what that was made to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<String>,
 }
 
 // An older layout's leg is not on any road of this one, so its line is kept.
 state!(Leg {
-    kept: forecast;
-    made: bounds, corridor, offsets, trails by Leg::along(forecast);
+    kept: forecast, cause = None;
+    made: bounds, corridor, offsets, trails, course
+        by Leg::along(forecast).map(|leg| Leg { cause, ..leg });
 });
 
 // A towed axle is pulled by a rigid bar: each step it moves straight
@@ -679,10 +690,12 @@ impl Leg {
         }
         let mut leg = Self {
             corridor: space::Corridor::new(&forecast, bounds),
+            course: round::Course::new(&forecast),
             forecast,
             offsets,
             bounds,
             trails: Vec::new(),
+            cause: None,
         };
         leg.trails = leg.trails();
         Ok(leg)
@@ -835,7 +848,7 @@ impl Leg {
         (point, end, State::Walking)
     }
 
-    fn point(&self, distance: f64) -> (DVec3, usize) {
+    pub(crate) fn point(&self, distance: f64) -> (DVec3, usize) {
         let end = self
             .offsets
             .partition_point(|&d| d <= distance)
@@ -1816,6 +1829,16 @@ fn move_agents(
             if a.withdrawn() {
                 let leg = a.path(&lane.leg, &lane.tails);
                 progress |= a.withdraw(leg, last, |p| grid.occupied(i, p, size));
+                grid.set(i, a.position, size);
+                continue;
+            }
+            if lane.stops(a) {
+                // They go on once another edit opens a way.
+                if a.position.is_some() {
+                    a.state = State::Waiting;
+                }
+                a.wait_ticks = tick.saturating_sub(a.release + a.elapsed);
+                progress = true;
                 grid.set(i, a.position, size);
                 continue;
             }

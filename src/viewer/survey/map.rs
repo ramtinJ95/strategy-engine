@@ -279,10 +279,32 @@ impl Survey {
                 sign: Some(Sign::Blocked("blocked".into())),
             })
         }));
+        // A crew off the roads that lets another through, and one that is
+        // stopped, say so where they are.
+        for (id, by) in delivery.iter().flat_map(|t| t.let_through()) {
+            let sign = Sign::Waits(format!("waits for {} to pass", self.carrier_name(by)));
+            spots.extend(self.crew_spot(id, sign));
+        }
+        let stopped = |t: &crate::Traffic, id| t.crew_ahead(id).is_some_and(|a| a.stopped);
+        if let Some(t) = delivery {
+            for id in (0..t.agents.len()).filter(|&id| stopped(t, id)) {
+                spots.extend(self.crew_spot(id, Sign::Blocked("no way on".into())));
+            }
+        }
         spots.extend(self.work_places());
         spots.extend(self.last_seen());
         spots.extend(places);
         spots
+    }
+
+    fn crew_spot(&self, id: usize, sign: Sign) -> Option<Place> {
+        Some(Place {
+            name: self.carrier_name(id),
+            at: self.carrier_at(id)?,
+            span: 32.,
+            thing: Thing::Carrier(self.person(id)?.clone()),
+            sign: Some(sign),
+        })
     }
 
     /// The square of land the map shows: its middle and side in metres.

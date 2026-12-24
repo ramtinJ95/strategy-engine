@@ -329,7 +329,11 @@ impl Cache {
     }
 
     fn ask(&self, action: &Action) -> Result<Receiver<LiveResult>, String> {
-        (self.worker).follow_up(self.revision, action.clone(), self.prepared.as_ref())
+        let mut prepared = self.prepared.clone();
+        if let (Some(p), Action::Break { .. }) = (&mut prepared, action) {
+            p.must = true;
+        }
+        (self.worker).follow_up(self.revision, action.clone(), prepared.as_ref())
     }
 
     pub(super) fn follow_from(

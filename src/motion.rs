@@ -931,6 +931,38 @@ impl Motion {
         trip
     }
 
+    /// This trip as far as `at`, by the distances to its points, and from
+    /// there on another one that starts there. Up to there nobody moves.
+    pub(crate) fn turned_off(&self, offsets: &[f64], at: f64, next: &Self) -> Self {
+        let end = offsets
+            .partition_point(|&d| d < at)
+            .min(offsets.len() - 1)
+            .max(1);
+        let here = self.sample_leg(end, at, offsets[end - 1], offsets[end]);
+        let mut points = self.points[..end].to_vec();
+        let mut ribbons = self.ribbons[..end].to_vec();
+        let rest = (1..next.points.len()).map(|i| (next.points[i], next.ribbon_at(i)));
+        for (p, ribbon) in std::iter::once((here, self.ribbon_at(end))).chain(rest) {
+            if points.last() != Some(&p) {
+                points.push(p);
+                ribbons.push(ribbon);
+            }
+        }
+        Self {
+            tick: 0,
+            position: points[0],
+            points,
+            ribbons,
+            distance: 0.,
+            status: MotionStatus::Moving,
+            next: 1,
+            leg_start: 0.,
+            stop: next.stop.clone(),
+            ..self.clone()
+        }
+        .into_forecast()
+    }
+
     #[cfg(feature = "viewer")]
     pub(crate) fn travelled(&self) -> impl Iterator<Item = DVec3> + '_ {
         self.points[..self.next]
