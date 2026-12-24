@@ -1533,7 +1533,19 @@ impl Cache {
         }
     }
 
-    /// With nothing going on, whoever is ordered about has a seat first.
+    /// Everybody has a seat, also with nothing going on.
+    pub(crate) fn seat_all(&mut self) -> Result<(), String> {
+        if self.prepared.is_none() {
+            let plan = traffic::SupplyPlan::nobody();
+            let slot = Box::new(self.slot.again()?);
+            let request = physical::Request::Supply(plan, slot, self.folk());
+            let prepared = self.worker.prepare(self.revision, request)?;
+            self.begin(prepared);
+        }
+        Ok(())
+    }
+
+    /// Whoever is ordered about has a seat first.
     fn begin_for(&mut self, action: &Action) -> Result<(), String> {
         let orders = matches!(
             action,
@@ -1546,14 +1558,7 @@ impl Cache {
                 | Action::PreviewSend { .. }
                 | Action::PreviewGroup { .. }
         );
-        if self.prepared.is_none() && orders {
-            let plan = traffic::SupplyPlan::nobody();
-            let slot = Box::new(self.slot.again()?);
-            let request = physical::Request::Supply(plan, slot, self.folk());
-            let prepared = self.worker.prepare(self.revision, request)?;
-            self.begin(prepared);
-        }
-        Ok(())
+        if orders { self.seat_all() } else { Ok(()) }
     }
 
     /// Who the next trial starts with.
@@ -1572,12 +1577,17 @@ impl Cache {
         }
     }
 
-    /// What goes on when a delivery ends: a trial with no crews, for as long
-    /// as somebody is not at home, or has none.
+    /// What goes on when a delivery ends: a trial with no crews. Everybody
+    /// keeps a seat in it, be they on their way home or there already.
     pub(crate) fn after_delivery(&self) -> Option<Action> {
         let plan = traffic::SupplyPlan::nobody();
         let away = |p: &Person| p.out.is_some() || p.home.is_none();
-        (self.everyone().iter().any(|(_, p)| away(p))).then_some(Action::Supply { plan })
+        let mut people = self.people.iter();
+        let goes_on = match self.walked() {
+            Some(_) => people.next().is_some(),
+            None => people.any(|(_, p)| away(p)),
+        };
+        goes_on.then_some(Action::Supply { plan })
     }
 
     fn listed(
@@ -1599,12 +1609,13 @@ impl Cache {
         let (work, makes) = work.map(|job| (job.site, job.makes)).unzip();
         let at = match seat {
             Some((t, seat)) => t.whereabouts(seat)?,
-            None => match (home.clone().or(work.clone()), out) {
-                (Some(site), _) => At::Site(site),
-                (None, out) => {
-                    let at = out.and_then(|out| out.point());
-                    At::Ground(at.ok_or_else(|| format!("{id} is nowhere yet"))?.to_array())
-                }
+            None => match (
+                out.and_then(|out| out.point()),
+                home.clone().or(work.clone()),
+            ) {
+                (Some(at), _) => At::Ground(at.to_array()),
+                (None, Some(site)) => At::Site(site),
+                (None, None) => return Err(format!("{id} is nowhere yet")),
             },
         };
         Ok(Listed {
@@ -1623,6 +1634,16 @@ impl Cache {
     /// The census: everyone who lives or works here, by id.
     pub(crate) fn listing(&self) -> Result<Vec<Listed>, String> {
         Self::census(&self.people, self.walked())
+    }
+
+    /// Where everybody is.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn whereabouts(&self) -> impl Iterator<Item = At> {
+        let t = self.walked();
+        (self.people.iter()).filter_map(move |(id, person)| {
+            let seat = t.and_then(|t| Some((t, t.seat(id)?)));
+            Self::listed(id, person, seat).ok().map(|listed| listed.at)
+        })
     }
 
     fn census(people: &People, walked: Option<&traffic::Traffic>) -> Result<Vec<Listed>, String> {
@@ -1649,6 +1670,12 @@ impl Cache {
     /// What to call a person wherever a player reads of them.
     pub(crate) fn name(&self, id: &PersonId) -> Option<&str> {
         self.people.name(id)
+    }
+
+    /// Whether [`Action::RemovePerson`] would take them away.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn can_leave(&self, id: &PersonId) -> bool {
+        self.people.can_leave(id).is_ok()
     }
 
     /// What someone is who is only out on the ground, and has nothing to do.
@@ -2278,6 +2305,7 @@ impl Cache {
             .collect();
         self.prepared = prepared;
         self.ordered(&action);
+        let had = (self.prepared.is_none()).then(|| self.people.homes());
         if let Action::UndoLayout {} = action {
             let (_, moved) = self.edits.pop().expect("undo of a published layout");
             let t = match self.prepared.as_ref().map(|p| &p.trial) {
@@ -2292,6 +2320,11 @@ impl Cache {
         } else {
             let moved = self.people.edit(&housing, &refitted, seed);
             self.edits.push((action, moved));
+        }
+        if let Some(had) = had {
+            let before = self.worker.navigation.as_deref();
+            let door = |site: &str| Some(before?.paths.get(site)?.center);
+            self.people.turn_out(&had, door);
         }
         self.worker.navigation = Some(navigation);
         self.settle_in();

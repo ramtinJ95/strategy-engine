@@ -1830,7 +1830,8 @@ fn undoing_the_road_a_crew_jammed_on_lets_its_delivery_finish() {
         "stock":[{"site":"plot10","good":"grain","units":4}],
         "requests":[{"from":"plot10","to":"site1","good":"grain","units":4}]}}),
     );
-    let jam = run(json!({"op":"step","ticks":1200}));
+    // Whoever lived in the three houses walks by first.
+    let jam = run(json!({"op":"step","ticks":1800}));
     assert_eq!(jam["status"], "stalled");
     run(json!({"op":"undo_layout"}));
     run(json!({"op":"step","ticks":3600}));

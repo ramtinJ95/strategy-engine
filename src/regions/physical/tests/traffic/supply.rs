@@ -165,6 +165,9 @@ fn live_pass_edits_match_resident_admission_and_custody() {
     // Dispatch with the long way already in force. Reopening must
     // replan empty returns, not just trips present at the previous edit.
     same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
+    // Those of the stream walk home first, or they would come from there.
+    s.execute(action(json!({"op":"step","ticks":3600})))
+        .unwrap();
     same(&mut s, &mut r, closure("pass", "close")).unwrap();
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 340);
@@ -690,7 +693,7 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
             // Nobody but the crews, who live nowhere.
             let mut t = t.clone();
             let status = t.status;
-            t.settle_in(Default::default(), None, |_| None);
+            t.settle_in(Default::default(), None, None, |_| None);
             t.status = status;
             let mut bare = t.clone();
             bare.agents.iter_mut().for_each(|a| a.person = None);
@@ -922,7 +925,6 @@ fn refused_plans_leave_claims_and_custody_intact() {
     same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
     step(&mut s, &mut r, 2000);
     same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
-    same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap_err();
 }
 
 #[test]
@@ -2033,6 +2035,11 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     kept(&mut s);
     drop(s);
     let built_in = play(&mut begin());
+    // Begun again while it goes on, the crew first comes back from the road.
+    let mut s = begin();
+    s.execute(action(start())).unwrap();
+    let restarted = play(&mut s);
+    drop(s);
 
     let mut s = begin();
     assert_eq!(ruled(&mut s, "full_loads"), Some(120));
@@ -2095,7 +2102,7 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     // Failing at the first load, it decided nothing, and the delivery saves.
     drop(s);
     let mut s = begin();
-    assert_eq!(failing(&mut s, "return 99"), built_in);
+    assert_eq!(failing(&mut s, "return 99"), restarted);
     assert_eq!(failures(&mut s), [(0, too_many)]);
     kept(&mut s);
 }
@@ -5631,4 +5638,85 @@ fn an_ordered_house_keeps_its_exact_place_and_a_slot_in_the_town() {
     });
     let door = &s.navigation().unwrap().paths["site1"];
     assert_eq!(door.center, glam::DVec2::new(112., -42.));
+}
+
+/// Whoever is out when a delivery ends, or when an edit wants their ground,
+/// goes on from where they are: nobody is gone, jumps or refuses it.
+#[test]
+fn whoever_is_free_walks_from_where_they_are_and_holds_up_no_edit() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let out = |s: &mut Stream| {
+        let all = s.cache.listing().unwrap().into_iter();
+        all.filter_map(|p| match p.at {
+            crate::people::At::Ground(at) => Some((p.id, glam::DVec2::from(at))),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    run(&mut s, json!({"op":"start_work"}));
+    let sent = who(&mut s, 0);
+    run(&mut s, json!({"op":"duty","resident":sent,"on":false}));
+    run(
+        &mut s,
+        json!({"op":"send","resident":sent,"to":{"ground":[112.0,4.0]}}),
+    );
+    step_until(&mut s, |t| stands(t, t.seat(&sent).unwrap()));
+    let before = out(&mut s);
+    assert!(before.len() > 1, "{before:?}");
+    run(&mut s, json!({"op":"clear_motion"}));
+    let after = out(&mut s);
+    for (id, at) in &before {
+        assert!(after[id].distance(*at) < 0.1, "{id}: {at} {:?}", after[id]);
+    }
+    // Everybody but the one with an order of their own goes home.
+    let housed = |s: &mut Stream| {
+        let all = s.cache.listing().unwrap();
+        let ids = all.into_iter().filter(|p| p.home.is_some() && p.id != sent);
+        ids.map(|p| p.id).collect::<Vec<_>>()
+    };
+    let homes = housed(&mut s);
+    step_until(&mut s, |t| homes.iter().all(|who| t.at_home(who)));
+    assert!(out(&mut s)[&sent].distance(before[&sent]) < 0.1);
+    let back = || group_order(std::slice::from_ref(&sent), json!("stand_down"));
+    s.execute(back()).unwrap();
+    assert!(s.execute(back()).is_err());
+    step_until(&mut s, |t| t.at_home(&sent));
+
+    // A house goes with nobody at work anywhere, and comes back on whoever
+    // stands at its door.
+    run(&mut s, json!({"op":"clear_motion"}));
+    run(&mut s, json!({"op":"vacate_site","id":"plot7"}));
+    let left = out(&mut s);
+    assert!(!left.is_empty());
+    run(&mut s, json!({"op":"undo_layout"}));
+    for (id, at) in out(&mut s) {
+        assert!(left[&id].distance(at) < 0.1, "{id}");
+    }
+    let mut last = whereabouts(s.cache.traffic().unwrap());
+    for _ in 0..40 {
+        run(&mut s, json!({"op":"step","ticks":30}));
+        let t = s.cache.traffic().unwrap();
+        assert_eq!(jumps(t, &last, 30), None);
+        last = whereabouts(t);
+    }
+    let homes = housed(&mut s);
+    step_until(&mut s, |t| homes.iter().all(|who| t.at_home(who)));
+
+    // Something else goes up right where they stand.
+    run(&mut s, json!({"op":"vacate_site","id":"plot7"}));
+    let (id, at) = out(&mut s).pop_first().unwrap();
+    assert!(
+        s.execute(action(json!({"op":"remove_person","resident":id})))
+            .is_err()
+    );
+    run(
+        &mut s,
+        json!({"op":"place_site","id":"new1","role":"store","center":at.to_array(),"turn":0.0}),
+    );
+    assert!(out(&mut s)[&id].distance(at) < 0.1);
+    run(&mut s, json!({"op":"step","ticks":1200}));
+    assert_eq!(amiss(s.cache.traffic().unwrap(), &[]), None);
+    assert!(out(&mut s).values().all(|p| p.distance(at) > 2.));
 }

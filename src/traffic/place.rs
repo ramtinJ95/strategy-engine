@@ -5,9 +5,9 @@
 use super::{
     Agent, Traffic,
     build::AGAIN,
-    walk::{Phase, Place, Walk, Ways},
+    walk::{Phase, Place, Walk, Way, Ways},
 };
-use crate::{Kind, motion::End, people::PersonId, spatial::Rect};
+use crate::{Kind, motion::End, people::PersonId};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,6 +34,11 @@ impl Agent {
         }
     }
 
+    /// Whether nothing holds them, neither work nor an order.
+    pub(super) fn at_leisure(&self) -> bool {
+        self.free && self.lane.is_none() && self.fallen.is_none()
+    }
+
     /// Whether they are on no crew and at leisure behind a door.
     pub(crate) fn rests_indoors(&self) -> bool {
         self.free && self.house().is_some()
@@ -41,22 +46,25 @@ impl Agent {
 }
 
 impl Traffic {
-    /// Whether this person is inside their own house now, whatever for.
+    /// Whether somebody is inside their own house now, whatever for.
     pub(crate) fn at_home(&self, person: &PersonId) -> bool {
-        self.seat(person).is_some_and(|seat| {
-            let a = &self.agents[seat];
-            a.home.is_some() && a.at().is_none() && self.inside(seat).ok() == a.home.as_deref()
-        })
+        self.seat(person).is_some_and(|seat| self.is_home(seat))
+    }
+
+    pub(super) fn is_home(&self, seat: usize) -> bool {
+        let home = self.agents[seat].home.as_deref();
+        (self.whereabouts(seat)).is_ok_and(|at| at.is_home(home))
     }
 
     /// Follow the register: whoever is in it has a seat and lives where it
     /// says, and nobody else has one. Whoever is new here starts indoors, at
-    /// home or where people without one gather, and comes out of there.
-    /// `door` is where a building has its door, if it stands.
+    /// home or in the building at `from`, and comes out of there. `door` is
+    /// where a building has its door, if it stands.
     pub(crate) fn settle_in(
         &mut self,
         folk: BTreeMap<PersonId, (Kind, Option<String>)>,
         gathers: Option<String>,
+        from: Option<String>,
         door: impl Fn(&str) -> Option<DVec2>,
     ) {
         if !self.supply.as_ref().is_some_and(|b| b.right_of_way) {
@@ -79,7 +87,7 @@ impl Traffic {
         for (person, (kind, home)) in folk {
             let house = home
                 .as_ref()
-                .or(gathers.as_ref().filter(|_| kind.lives_in_houses()));
+                .or(from.as_ref().filter(|_| kind.lives_in_houses()));
             if !seated.contains(&person)
                 && let Some((house, at)) = house.and_then(|house| Some((house, door(house)?)))
             {
@@ -131,17 +139,29 @@ impl Traffic {
         theirs.or_else(|| a.house())
     }
 
-    fn go_to_place(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), String> {
+    /// Where somebody goes when nothing holds them, if anywhere.
+    fn place_of(
+        &self,
+        seat: usize,
+        ways: &mut impl Ways,
+    ) -> Result<Option<(Option<Place>, End)>, String> {
         let a = &self.agents[seat];
         if let Some(home) = &a.home {
-            return self.head_for(seat, None, End::Door(home.clone()), ways);
+            return Ok(Some((None, End::Door(home.clone()))));
         }
         let Some(site) = self.gathers_at(a) else {
-            return Ok(());
+            return Ok(None);
         };
         let to = Place::Site(site.into());
         let goal = ways.stop(a.kind, &to, &self.claims(seat))?;
-        self.head_for(seat, Some(to), goal, ways)
+        Ok(Some((Some(to), goal)))
+    }
+
+    fn go_to_place(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), String> {
+        match self.place_of(seat, ways)? {
+            Some((to, goal)) => self.head_for(seat, to, goal, ways),
+            None => Ok(()),
+        }
     }
 
     /// Whether somebody who is free is neither at their place nor on the way.
@@ -184,14 +204,24 @@ impl Traffic {
         }
     }
 
-    /// Whoever is free holds up no edit. They stop where they are, or a step
-    /// or two off what it puts there, and go to their place from there.
-    pub(super) fn lets_go(&self, seat: usize, old: &Walk, ways: &mut impl Ways) -> Option<Walk> {
-        const STEP_OFF: f64 = 4.;
+    /// Whether somebody stands or walks where an edit left no ground for them.
+    /// On the path to a door they are on their way off it.
+    pub(super) fn covered(&self, seat: usize, walk: &Walk, ways: &mut impl Ways) -> bool {
+        let Some(at) = walk.position.filter(|_| self.agents[seat].at_leisure()) else {
+            return false;
+        };
+        (walk.phase != Phase::Walks || walk.on_road())
+            && !ways.leaves(self.agents[seat].kind, at.xz())
+    }
+
+    /// Whoever is free holds up no edit, whatever it is: they walk off to the
+    /// nearest place that is left to stand on, and go to theirs from there.
+    pub(super) fn steps_off(&self, seat: usize, old: &Walk, ways: &mut impl Ways) -> Option<Walk> {
         let a = &self.agents[seat];
-        if !a.free || a.lane.is_some() {
+        if !a.at_leisure() {
             return None;
         }
+        ways.anew();
         let Some(at) = old.position else {
             // Not out of the door yet.
             let End::Door(house) = old.here() else {
@@ -201,31 +231,19 @@ impl Traffic {
             let inside = Agent::indoors(a.kind, house.clone(), door, self.tick);
             return inside.walk.map(|walk| *walk);
         };
-        let here = at.xz();
-        ways.anew();
-        let (at, end) = if ways.leaves(a.kind, here) {
-            (at, End::Here(here))
-        } else {
-            let near = Place::Ground(here.to_array());
-            let end = ways.stop(a.kind, &near, &self.claims(seat)).ok()?;
-            let spot = end.spot().filter(|p| p.distance(here) < STEP_OFF)?;
-            (ways.ground(spot).ok()?, end)
-        };
+        let to = self.place_of(seat, ways).ok().flatten().map(|to| to.1);
+        let end = ways.off(a.kind, at.xz(), to.as_ref(), &self.claims(seat))?;
+        let to = ways.ground(end.spot()?).ok()?;
         Some(Walk {
+            position: Some(at),
             barred: true,
-            ..Walk::standing(at, end, self.tick)
+            ..Walk::new(
+                Phase::Waits,
+                [End::Here(at.xz()), end],
+                Way::straight([at, to]),
+                self.tick,
+            )
         })
-    }
-
-    /// A building is here again. Whoever is free and still on its ground is
-    /// inside, as if they had never come out.
-    pub(crate) fn go_inside(&mut self, house: &str, door: DVec2, ground: Rect) {
-        for a in &mut self.agents {
-            if a.free && a.lane.is_none() && a.at().is_some_and(|p| ground.contains(p.xz())) {
-                a.walk = Agent::indoors(a.kind, house.into(), door, self.tick).walk;
-            }
-        }
-        self.settle_roads();
     }
 
     fn come_out(&mut self, seat: usize, ways: &mut impl Ways) {

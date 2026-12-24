@@ -146,8 +146,8 @@ impl Survey {
     /// Who is in each building now, at home or at work.
     pub fn indoors(&self) -> BTreeMap<String, u32> {
         let mut inside = BTreeMap::new();
-        for person in self.live.cache.listing().unwrap_or_default() {
-            if let crate::people::At::Site(site) = person.at {
+        for at in self.live.cache.whereabouts() {
+            if let crate::people::At::Site(site) = at {
                 *inside.entry(site).or_default() += 1;
             }
         }

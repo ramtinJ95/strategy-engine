@@ -536,6 +536,7 @@ impl Grid<'_> {
         // only add candidates; always check the current exact 3D position.
         let x = ((p.x - 1.) * 0.5).floor() as i32;
         let z = ((p.z - 1.) * 0.5).floor() as i32;
+        let here = self.entries[i].body.map(|b| b.0);
         for dx in 0..=1 {
             for dz in 0..=1 {
                 let mut j = self.heads[self.bucket(x + dx, z + dz)];
@@ -545,10 +546,14 @@ impl Grid<'_> {
                     let entry = &self.entries[j];
                     if j != i
                         && let Some((other, other_size)) = entry.body
-                        && (other - p)
-                            .abs()
-                            .cmplt(gap((size + other_size) * 0.5))
-                            .all()
+                        && let room = gap((size + other_size) * 0.5)
+                        && let near = (|q: DVec3| (other - q).abs().cmplt(room).all())
+                        && near(p)
+                        // Whoever left a crew needs more room than in its
+                        // file. Those too close by then may still part.
+                        && here.is_none_or(|q| {
+                            !near(q) || other.distance_squared(p) <= other.distance_squared(q)
+                        })
                     {
                         return true;
                     }

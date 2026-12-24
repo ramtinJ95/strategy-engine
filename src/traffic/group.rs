@@ -172,12 +172,16 @@ impl Traffic {
         ways: &mut impl Ways,
     ) -> Result<Grouped, Vec<Refused>> {
         let mut refused = Vec::new();
-        let mut seats = Vec::new();
+        let (mut seats, mut idle) = (Vec::new(), Vec::new());
         for who in people.iter().collect::<BTreeSet<_>>() {
             let why = match self.seat(who) {
                 Some(seat) if self.agents[seat].fallen.is_some() => "They have fallen",
                 Some(seat) if self.agents[seat].moves.is_some() => {
                     "They finish a trip first, and then have other work"
+                }
+                Some(seat) if *order == GroupOrder::StandDown && !self.stands_down(seat) => {
+                    idle.push(seat);
+                    continue;
                 }
                 Some(seat) => {
                     seats.push(seat);
@@ -189,6 +193,13 @@ impl Traffic {
                 resident: who.clone(),
                 why: why.into(),
             });
+        }
+        if seats.is_empty() && refused.is_empty() {
+            // It would change nothing for anybody.
+            refused.extend(idle.into_iter().map(|seat| Refused {
+                resident: self.agents[seat].person.clone().expect("found by it"),
+                why: "They have no order to stand down from".into(),
+            }));
         }
         let were_off = |t: &Self, seats: &[usize], was: &dyn Fn(&Agent) -> bool| {
             let off = seats.iter().map(|&seat| &t.agents[seat]);
@@ -233,6 +244,17 @@ impl Traffic {
             group,
             were_off: off,
         })
+    }
+
+    /// Whether an order to stand down changes anything for somebody.
+    pub(crate) fn stands_down(&self, seat: usize) -> bool {
+        let a = &self.agents[seat];
+        let off = match self.building(seat) {
+            Some((_, resting)) => resting,
+            None if a.lane.is_some() => a.off,
+            None => self.may_free(seat) == Ok(true),
+        };
+        a.fallen.is_none() && (a.called.is_some() || off)
     }
 
     /// One part of an order, for each of them in turn. Whoever is refused has
@@ -330,6 +352,9 @@ impl Traffic {
             };
         }
         let Some(called) = called else {
+            if self.may_free(seat) == Ok(true) {
+                self.set_free(seat, ways);
+            }
             return Ok(());
         };
         let Some((left, at)) = called.left.and_then(|end| Some((end.clone(), end.spot()?))) else {

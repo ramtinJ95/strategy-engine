@@ -213,6 +213,11 @@ impl At {
     pub(crate) fn ground(p: DVec3) -> Self {
         Self::Ground([p.x, p.z])
     }
+
+    /// Whether this is inside somebody's own house. The one answer to that.
+    pub(crate) fn is_home(&self, home: Option<&str>) -> bool {
+        matches!(self, Self::Site(site) if home == Some(site))
+    }
 }
 
 /// One line of the census.
@@ -305,13 +310,43 @@ impl People {
         self.0.iter_mut().for_each(|(id, p)| p.out = out(id));
     }
 
-    /// Whether someone who was put on the ground can be taken away again:
-    /// not whoever has a house here by now.
+    /// Where everyone lives who has a house.
+    pub(crate) fn homes(&self) -> BTreeMap<PersonId, String> {
+        (self.0.iter())
+            .filter_map(|(id, p)| Some((id.clone(), p.home.clone()?)))
+            .collect()
+    }
+
+    /// While nobody has a seat: whoever had one of these houses and has none
+    /// now stands where its `door` was, and whoever has one is in it.
+    pub(crate) fn turn_out(
+        &mut self,
+        had: &BTreeMap<PersonId, String>,
+        door: impl Fn(&str) -> Option<DVec2>,
+    ) {
+        for (id, p) in &mut self.0 {
+            if p.home.is_some() {
+                p.out = None;
+            } else if let Some(at) = had.get(id).and_then(|house| door(house)) {
+                p.out = Some(Out {
+                    free: true,
+                    ..Out::at(End::Here(at))
+                });
+            }
+        }
+    }
+
+    /// Whether someone can be taken away again: only who was put on the
+    /// ground, and has neither house nor work here by now. Whoever came with a
+    /// house or for work is one of the valley's people, also without either.
     pub(crate) fn can_leave(&self, id: &PersonId) -> Result<(), String> {
         match self.get(id) {
             None => Err(format!("nobody here is {id}")),
             Some(p) if p.home.is_some() => Err(format!("{id} lives here")),
             Some(p) if p.work.is_some() => Err(format!("{id} works here")),
+            Some(p) if matches!(id.origin, Origin::Site(_)) => {
+                Err(format!("{} is one of the people here", p.name))
+            }
             Some(_) => Ok(()),
         }
     }

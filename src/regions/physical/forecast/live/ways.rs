@@ -13,12 +13,13 @@ use crate::{
     routes::{self, Ribbon},
     terrain::GROUND,
     traffic::{
-        self,
+        self, Leg,
         recall::{self, SIDESTEP},
         walk::{Claims, PAST, Place, STATION, Way, Ways},
     },
 };
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, Vec3Swizzles};
+use std::sync::Arc;
 
 /// How far along its road from a place someone may stand and be there.
 const NEAR: f64 = 16.;
@@ -271,6 +272,51 @@ impl Ways for Map<'_> {
                 land.leaves(sim, at)
             }))
             .is_ok_and(|cells| !cells.is_empty())
+    }
+
+    fn off(&mut self, kind: Kind, at: DVec2, to: Option<&End>, others: &Claims) -> Option<End> {
+        const TRIES: usize = 6;
+        let mut shut: Vec<DVec2> = Vec::new();
+        for p in around(at, AROUND) {
+            if !others.leave(p, APART) || !self.stands(kind, p) || !self.leaves(kind, p) {
+                continue;
+            }
+            // What is seen from a corner with no way out has none either.
+            let mut sees = |q: DVec2| self.ask(kind.gait(), |land, sim| land.sees(sim, q, p));
+            if shut.iter().any(|&q| sees(q) == Ok(true)) {
+                continue;
+            }
+            let Some(to) = to else {
+                return Some(End::At(p));
+            };
+            self.anew();
+            if self.way(kind, &End::At(p), to, others).is_ok() {
+                return Some(End::At(p));
+            }
+            shut.push(p);
+            if shut.len() == TRIES {
+                break;
+            }
+        }
+        shut.first().copied().map(End::At)
+    }
+
+    fn crew(&mut self, kind: Kind, leg: &Arc<Leg>) -> Option<Way> {
+        let (from, to, _) = leg.endpoints();
+        let landing = |id: &str| leg.passes(*self.nav.path(id).ok()?.last()?);
+        let line = leg.between_places(landing(from)?, landing(to)?);
+        let mut turns: Vec<(DVec2, bool)> = Vec::new();
+        for p in line.into_iter().map(|p| p.xz()) {
+            let last = turns.last().map(|t| t.0);
+            if last.is_none_or(|q| q.distance(p) > 1e-3) {
+                let middle = last.map(|q| q.midpoint(p));
+                turns.push((p, middle.is_some_and(|m| self.nav.road_under(m).is_none())));
+            }
+        }
+        Way::new(leg.clone(), turns.into_iter(), &[], |road, out| {
+            self.spot(kind, road, out).map(|s| s.1)
+        })
+        .ok()
     }
 
     fn roadside(&mut self, road: DVec3, side: DVec2) -> Option<DVec3> {

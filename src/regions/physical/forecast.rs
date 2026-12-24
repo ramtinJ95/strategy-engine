@@ -213,7 +213,7 @@ impl Request {
             // for a way.
             let goes_on = walks.is_some();
             if let Some(walks) = walks {
-                t.take_over(walks.walkers)?;
+                t.take_over(walks.walkers, map)?;
             } else {
                 seat_again(map, t, &people)?;
             }
@@ -292,7 +292,16 @@ impl Request {
 /// Everybody in the register has a seat, and lives where it says.
 pub(in crate::regions) fn settle_in(t: &mut Traffic, people: &People, nav: &Navigation) {
     let folk = (people.iter()).map(|(id, p)| (id.clone(), (p.kind, p.home.clone())));
-    t.settle_in(folk.collect(), nav.gathers().map(Into::into), |site| {
+    let gathers = nav.gathers().map(String::from);
+    // Where nobody is awaited, those without a home still come from somewhere.
+    let first = || {
+        nav.paths
+            .keys()
+            .min_by_key(|id| crate::regions::numbered(id))
+            .cloned()
+    };
+    let from = gathers.clone().or_else(first);
+    t.settle_in(folk.collect(), gathers, from, |site| {
         nav.paths.get(site).map(|door| door.center)
     });
 }

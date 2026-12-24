@@ -325,7 +325,7 @@ impl Traffic {
         let site = self.job(seat).expect("a place at a job").site;
         ways.anew();
         if self.set_off_for(seat, &site, ways).is_err() {
-            self.agents[seat].walk = None;
+            self.waits_for_way(seat, ways);
         }
         true
     }
