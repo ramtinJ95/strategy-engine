@@ -11,7 +11,7 @@ pub enum ClosureAction {
 }
 
 /// One active leg; resident IDs retain their input order.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Carriers {
     pub lane: usize,
     pub returning: bool,
@@ -19,7 +19,7 @@ pub struct Carriers {
 }
 
 /// A failed preflight. There may be no resident yet on a future request.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Stranded {
     pub lane: Option<usize>,
     pub request: Option<usize>,
@@ -29,7 +29,7 @@ pub struct Stranded {
 }
 
 /// A nonempty stranded list means nothing was committed, including closed.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","enum":["road","road_closure","gate_closure"]}}}]))]
 pub struct RoadClosure {
     pub id: String,

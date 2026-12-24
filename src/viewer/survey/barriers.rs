@@ -278,6 +278,9 @@ impl Survey {
                     action,
                 });
             }
+            if let Some(by) = self.closed_by(id) {
+                ui.colored_label(MUTED, format!("Told by {by}"));
+            }
         }
         ui.horizontal(|ui| {
             for (label, help, whole, blocked) in [

@@ -329,9 +329,9 @@ impl Draft {
             api::charge(left, (order.steps)(args))?;
             let mut refused = Vec::new();
             if let Ok(orders) = &mut given {
-                let copy = copy.get_or_insert_with(|| valley.traffic.clone());
+                let copy = copy.get_or_insert_with(|| valley.copy());
                 let taken = (order.run)(args)
-                    .and_then(|order| valley.take(copy, &order).map(|no| (order, no)));
+                    .and_then(|mut order| valley.take(copy, &mut order).map(|no| (order, no)));
                 match taken {
                     Ok((order, no)) if no.is_empty() => orders.push(order),
                     Ok((_, no)) => {

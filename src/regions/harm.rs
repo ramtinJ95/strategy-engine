@@ -318,10 +318,20 @@ impl Cache {
         action: Action,
         answer: LiveResult,
     ) -> Result<Option<Reply<'static>>, String> {
-        let waiting = self.requested.replace(action);
         self.derives = true;
-        let reply = self.apply_live(answer);
+        let reply = self.apply_as(action, answer);
         self.derives = false;
+        reply
+    }
+
+    /// Take the answer to this, whatever else waits for one.
+    pub(super) fn apply_as(
+        &mut self,
+        action: Action,
+        answer: LiveResult,
+    ) -> Result<Option<Reply<'static>>, String> {
+        let waiting = self.requested.replace(action);
+        let reply = self.apply_live(answer);
         self.requested = waiting;
         reply
     }

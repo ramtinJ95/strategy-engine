@@ -65,14 +65,6 @@ pub(super) fn repair_menu(ui: &mut Ui, id: &str, site: &Site) -> Option<Control>
 }
 
 impl Build {
-    /// The site it is about, which may not stand yet.
-    fn on_site(&self) -> &str {
-        match &self.work {
-            Job::Repair { id, .. } | Job::Wall { id, .. } | Job::Building { id, .. } => id,
-            Job::FitOpening { wall, .. } => wall,
-        }
-    }
-
     /// Whose card shows it: that of the site under repair, or its own.
     pub(super) fn card(&self) -> &str {
         match &self.work {
@@ -221,6 +213,9 @@ impl Survey {
             let (lines, stuck) = self.work_state(b);
             for line in lines {
                 ui.colored_label(if stuck { GOLD } else { MUTED }, line);
+            }
+            if let Some(by) = self.work_told_by(&b.id) {
+                ui.colored_label(MUTED, format!("Told by {by}"));
             }
             ui.horizontal(|ui| {
                 if let Some(who) = &b.worker {

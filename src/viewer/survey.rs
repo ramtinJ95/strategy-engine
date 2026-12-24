@@ -193,6 +193,7 @@ impl Stage for Survey {
                 deck: Some(self.live.roads.crossing.clone()),
             },
             LayoutEdit::Width { id, width } => Action::RoadWidth { id, width },
+            LayoutEdit::Closure { id, action } => Action::RoadClosure { id, action },
             LayoutEdit::Pin { id, pinned } => Action::PinRoad { id, pinned },
             LayoutEdit::Connect { id, connected } => Action::ConnectSite { id, connected },
             LayoutEdit::Role { id, role } => Action::RefitSite(crate::regions::RefitSite {
@@ -296,6 +297,9 @@ impl Stage for Survey {
     }
     fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
         self.live.execute(Action::Reorder { request, units })
+    }
+    fn restock(&mut self, stock: Stock) -> Result<(), String> {
+        self.live.execute(Action::Restock { stock })
     }
     fn send(&mut self, resident: PersonId, to: crate::traffic::walk::Place) -> Result<(), String> {
         self.live.after_preview(Action::Send { resident, to })?;

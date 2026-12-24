@@ -156,6 +156,9 @@ impl Survey {
                 });
             }
         }
+        if let Some(by) = self.closed_by(id) {
+            ui.colored_label(MUTED, format!("Told by {by}"));
+        }
         let closed = self.live.roads.closed_road.as_deref();
         let reopen = closed == Some(id);
         let label = if reopen {
@@ -168,18 +171,14 @@ impl Survey {
             .on_disabled_hover_text("Reopen the closed road first")
             .clicked()
         {
-            self.live.error = self
-                .live
-                .execute(Action::RoadClosure {
-                    id: id.into(),
-                    action: if reopen {
-                        ClosureAction::Open
-                    } else {
-                        ClosureAction::Close
-                    },
-                })
-                .err();
-            ui.ctx().request_repaint();
+            self.control(super::controls::Control::CloseRoad {
+                id: id.into(),
+                action: if reopen {
+                    ClosureAction::Open
+                } else {
+                    ClosureAction::Close
+                },
+            });
         }
     }
 

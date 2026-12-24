@@ -1472,6 +1472,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         json!({"op":"set_time","minute":1100}),
         json!({"op":"break","id":"watch2-b7","part":"stakes"}),
         json!({"op":"break","id":"watch2-b8","part":"stakes"}),
+        json!({"op":"break","id":"watch2-b9","part":"stakes"}),
         put([112., 0.]),
         put([112., 4.]),
         put([131., -14.]),
@@ -1508,6 +1509,23 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
                 if at == 180 then order.duty('{hand}', false) end
                 if at == 240 then order.duty('{hand}', true) end
                 if at == 300 then order.send('{one}', 112, 20) end
+                if at == 360 then order.repair('watch2-b9', 'stakes') end
+                for _, shut in ask.shut() do
+                    if at == 420 and shut.told_by == 'player' then
+                        if shut.id == 'stairs' then
+                            order.road(shut.id, true)
+                        else
+                            order.gate(shut.id, true)
+                        end
+                    end
+                end
+                if at == 1200 then
+                    order.road('stairs', false)
+                    order.gate('w1-gate1', false)
+                end
+                for _, work in ask.works() do
+                    if at == 1980 and work.told_by ~= 'player' then order.call_off(work.id) end
+                end
                 if at == 600 then order.strike('{one}', 'watch2-b5', 'stakes') end
                 if at == 1800 then order.group({{'{one}'}}, 'hold') end
                 if at == 1860 then order.reorder(99, 1) end
@@ -1590,7 +1608,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         .filter(|o| o.by.is_some())
         .map(|o| serde_json::to_value(o.order).unwrap()["op"].to_string())
         .collect();
-    assert_eq!(given.len(), 6, "{given:?}");
+    assert_eq!(given.len(), 10, "{given:?}");
     assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
     let news = s.cache.told(Some(scout), None).unwrap().sightings.len();
     let fallen = s.cache.people.get(struck).unwrap().fallen();
@@ -1608,7 +1626,10 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     use crate::traffic::build::Phase;
     let half = phases(&mut s);
     assert!(
-        matches!(half[..], [Phase::Runs { .. }, Phase::Gathers]),
+        matches!(
+            half[..],
+            [Phase::Runs { .. }, Phase::Cancelled { .. }, Phase::Gathers]
+        ),
         "{half:?}"
     );
     play(&mut s, &parts[4]);

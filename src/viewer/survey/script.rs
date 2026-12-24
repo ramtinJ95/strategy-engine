@@ -6,7 +6,7 @@ use super::super::playback::custody::facts;
 use super::{GOLD, MUTED, Survey, Ui, controls::Control};
 use crate::viewer::{egui, hud::SMALL};
 use crate::{
-    PersonId, Rule, Script,
+    ClosureAction, PersonId, Rule, Script,
     environment::hour,
     regions::{Action, Cache},
     script::{self, Giver, News, Task},
@@ -143,6 +143,14 @@ impl Scripts {
     }
 }
 
+/// The gate or the road that an order closes or opens.
+fn closes(order: &Action) -> Option<&String> {
+    match order {
+        Action::GateClosure { id, .. } | Action::RoadClosure { id, .. } => Some(id),
+        _ => None,
+    }
+}
+
 /// A script's name as the panel shows it.
 pub(super) fn label(name: &str) -> &str {
     match name {
@@ -153,6 +161,7 @@ pub(super) fn label(name: &str) -> &str {
         "feed_the_short" => "Feed the short",
         "lookout" => "Lookout",
         "stand_to" => "Stand to",
+        "gatekeeper" => "Gatekeeper",
         "muster" => "Muster",
         "breach" => "Breach",
         "edited" => "Edited script",
@@ -345,8 +354,9 @@ impl Survey {
     }
 
     /// Tell the player whom the running script gave an order since they were
-    /// last told, and which was the last that each of them had. Orders that
-    /// came with a save are no news.
+    /// last told, and which was the last that each of them had, and what work,
+    /// gates and roads it gave one for. Orders that came with a save are no
+    /// news.
     fn tell_orders(&mut self) {
         let cache = &self.live.cache;
         let running = cache.rule().identity;
@@ -359,7 +369,15 @@ impl Survey {
             }
             let mut who: Vec<_> = order.told().iter().collect();
             who.retain(|who| !news.iter().any(|n| n.0.contains(who)));
-            if !who.is_empty() {
+            let about = match order {
+                Action::GateClosure { id, .. } | Action::RoadClosure { id, .. } => {
+                    let later = |n: &(_, &Action, _)| closes(n.1) == Some(id);
+                    !news.iter().any(later)
+                }
+                Action::OrderWork { .. } | Action::CancelWork { .. } => true,
+                _ => !who.is_empty(),
+            };
+            if about {
                 news.push((who, order, by));
             }
         }
@@ -394,6 +412,18 @@ impl Survey {
                     } => format!("told to strike {}", self.target_name(target)),
                     Action::Strike { target: None, .. } => "told to strike no more".into(),
                     Action::Duty { on: false, .. } => "taken off the job".into(),
+                    Action::OrderWork { work, .. } => format!("{} ordered", self.job_name(work)),
+                    Action::CancelWork { order } => {
+                        let work = self.work_name(order);
+                        format!("{} called off", work.as_deref().unwrap_or(order))
+                    }
+                    Action::GateClosure { id, action } | Action::RoadClosure { id, action } => {
+                        let now = match action {
+                            ClosureAction::Close => "closed",
+                            ClosureAction::Open => "opened",
+                        };
+                        format!("{} {now}", self.road_name(id))
+                    }
                     _ => "back to work".into(),
                 };
                 let who = who.iter().map(|who| self.person_name(who));
@@ -403,7 +433,11 @@ impl Survey {
                 }
             }
             for (who, told) in lines {
-                note += &format!(" · {} {told}", who.join(", "));
+                note += " · ";
+                if !who.is_empty() {
+                    note += &format!("{} ", who.join(", "));
+                }
+                note += &told;
             }
             (by.on.clone(), note)
         });
@@ -439,11 +473,31 @@ impl Survey {
     pub(super) fn told_by(&self, id: &PersonId) -> Option<String> {
         let last = self.live.cache.orders().rev();
         let last = { last }.find(|o| o.order.told().contains(id))?;
-        Some(match last.by {
+        Some(self.teller(last.by))
+    }
+
+    /// Who ordered this work, by its place among all that was ordered.
+    pub(super) fn work_told_by(&self, order: &str) -> Option<String> {
+        let mut works = self.live.cache.delivery()?.builds().iter();
+        let nth = works.position(|b| b.id == order)?;
+        let orders = self.live.cache.orders();
+        let mut orders = orders.filter(|o| matches!(o.order, Action::OrderWork { .. }));
+        Some(self.teller(orders.nth(nth)?.by))
+    }
+
+    /// Who last closed or opened this gate or road in the delivery.
+    pub(super) fn closed_by(&self, id: &str) -> Option<String> {
+        let mut last = self.live.cache.orders().rev();
+        let last = last.find(|o| closes(o.order).is_some_and(|gate| gate == id))?;
+        Some(self.teller(last.by))
+    }
+
+    fn teller(&self, by: Option<&Giver>) -> String {
+        match by {
             None => "You".into(),
             Some(by) if self.runs(by) => self.giver(by),
             Some(by) => format!("{} · No longer runs", self.giver(by)),
-        })
+        }
     }
 
     fn runs(&self, by: &Giver) -> bool {

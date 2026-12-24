@@ -3,7 +3,7 @@
 //! takes its orders on the delivery by the handlers that take the player's;
 //! they go into the same log here with the name of who gave them. A replay
 //! takes them from there and must not run a handler for them again.
-use super::{Action, Cache, worker};
+use super::{Action, Cache, Reply, physical, worker};
 use crate::{
     Trial,
     script::{News, Report, Struck, Tellers, Tick},
@@ -156,8 +156,15 @@ impl Cache {
                     let heard = heard?;
                     let before = self.group_numbers();
                     (self.prepared, self.slot) = (Some(heard.prepared), heard.slot);
+                    let mut closures = heard.closures.into_iter();
                     for (order, by) in heard.orders {
                         self.giver = Some(by);
+                        if let Action::GateClosure { .. } | Action::RoadClosure { .. } = order {
+                            let closure = closures.next().expect("what it comes to");
+                            let closed = self.close(order, closure);
+                            self.stood.extend(closed?);
+                            continue;
+                        }
                         self.ordered(&order);
                         if let Action::Group { people, .. } = &order {
                             self.regrouped(&before, people);
@@ -179,6 +186,30 @@ impl Cache {
                 }
             }
         }
+    }
+
+    /// Take a road or a gate that a rule closed or opened, as the player's.
+    /// The delivery has gone round it already.
+    fn close(
+        &mut self,
+        order: Action,
+        closure: physical::Closure,
+    ) -> Result<Option<Reply<'static>>, String> {
+        let physical::Closure {
+            navigation,
+            report,
+            dirty,
+            ..
+        } = &closure;
+        let made = physical::Update::Edit {
+            navigation: navigation.clone(),
+            prepared: self.prepared.take(),
+            report: report.clone(),
+            change: physical::RoadChange::Closure,
+            dirty: dirty.clone(),
+        };
+        self.worker.publish(closure)?;
+        self.apply_as(order, Ok(made))
     }
 
     /// Whether the delivery stands still at its tick for something.
@@ -223,6 +254,8 @@ impl Cache {
                     | Action::OrderWork { .. }
                     | Action::CancelWork { .. }
                     | Action::Group { .. }
+                    | Action::GateClosure { .. }
+                    | Action::RoadClosure { .. }
                     | Action::PutPerson { .. }
                     | Action::RemovePerson { .. }
                     | Action::Strike { .. }
@@ -230,14 +263,12 @@ impl Cache {
         })
     }
 
-    /// Who gave everyone the last order they had, as their card says it.
+    /// Who gave everyone the last order they had, as their card says it, and
+    /// every order for work or for a closure.
     fn tellers(&self) -> Tellers {
-        let mut tellers = Tellers::new();
-        for o in self.orders().rev() {
-            let by = o.by.map_or("player", |by| &by.script);
-            for who in o.order.told() {
-                tellers.entry(who.clone()).or_insert_with(|| by.into());
-            }
+        let mut tellers = Tellers::default();
+        for o in self.orders() {
+            tellers.note(o.order, o.by.map_or("player", |by| &by.script));
         }
         tellers
     }

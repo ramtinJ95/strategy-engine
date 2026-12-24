@@ -49,6 +49,9 @@ enum Job {
     ),
     /// What a tick brought, for the rule to hear.
     Hear(Box<Hearing>, SyncSender<Heard>),
+    /// A road or a gate that the rule closed or opened then, and the session
+    /// took.
+    Publish(Box<super::physical::Closure>),
     Save(
         Vec<Change>,
         Option<Arc<Owners>>,
@@ -256,8 +259,16 @@ impl Worker {
                             let _ = reply.send(update);
                         }
                         Some(Job::Hear(hearing, reply)) => {
-                            let heard = super::physical::hear(*hearing, &mut sim, &store, &header);
+                            let heard =
+                                super::physical::hear(*hearing, &mut sim, &mut store, &header);
                             let _ = reply.send(heard);
+                        }
+                        Some(Job::Publish(closure)) => {
+                            if !closure.dirty.is_empty() {
+                                layout += 1;
+                                sim.laid = closure.navigation.laid.clone();
+                            }
+                            closure.publish(&mut sim, &mut store);
                         }
                         Some(Job::Load(key)) => {
                             let result = store
@@ -504,6 +515,11 @@ impl Worker {
         let (tx, rx) = mpsc::sync_channel(1);
         (self.jobs.try_send(Job::Hear(Box::new(hearing), tx))).map_err(|e| e.to_string())?;
         Ok(rx)
+    }
+
+    /// Everything asked after this finds it closed or opened.
+    pub fn publish(&self, closure: super::physical::Closure) -> Result<(), String> {
+        (self.jobs.send(Job::Publish(Box::new(closure)))).map_err(|e| e.to_string())
     }
 
     fn request_setup<T>(

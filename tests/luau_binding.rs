@@ -281,6 +281,62 @@ fn scripts_muster_a_group_and_send_a_raid_through_the_breach() {
     }
 }
 
+/// A script orders a broken panel up again, and shuts a gate on a scout's news
+/// until that is old. Keep stocked adds nothing to a repair, orders that cannot
+/// be followed change nothing, and without a script nothing is ordered.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_script_orders_a_repair_and_keeps_a_gate() {
+    let trace = include_str!("traces/live-gatekeeper.jsonl");
+    let frames = play(trace);
+    for f in &frames {
+        assert!(f["editor_error"].is_null(), "{}", f["editor_error"]);
+        assert!(f["script"]["failed"].is_null() && f["script"]["refused"].is_null());
+    }
+    let loads: Vec<_> = (trace.lines().enumerate())
+        .filter(|(_, line)| line.contains("\"load\""))
+        .map(|(n, _)| n)
+        .collect();
+    let [stocked, refused, without] = loads[..] else {
+        panic!("{loads:?}");
+    };
+    let shut = |f: &Value| f["roads"]["gates"]["wall1-gate1"] == true;
+    let no = |f: &Value| f["script"]["order_refused"]["reason"].as_str().is_some();
+    let given = |frames: &[Value]| -> Vec<Value> {
+        let orders = frames.last().unwrap()["script"]["orders"].as_array();
+        orders.cloned().unwrap_or_default()
+    };
+
+    let kept = &frames[..stocked];
+    let on = |op: &str, news: &str| {
+        let orders = given(kept);
+        let on = |o: &&Value| o["order"]["op"] == op && !o["by"]["on"][news].is_null();
+        orders.iter().filter(on).count()
+    };
+    assert_eq!(on("order_work", "tick"), 1, "{:?}", given(kept));
+    assert!(on("gate_closure", "sighting") > 0 && on("gate_closure", "tick") > 0);
+    assert!(kept.iter().any(shut) && !shut(&kept[stocked - 1]));
+    assert!(!kept.iter().any(no));
+
+    // The answer to a load still shows what was before it.
+    let stocks = &frames[stocked + 1..refused];
+    let more = |o: &Value| o["order"]["op"] == "reorder";
+    assert!(!stocks.iter().any(no) && given(stocks).iter().all(more));
+    // Not even what was ordered beside them: the panel stands, and somebody is
+    // in the gateway.
+    let vain = &frames[refused + 1..without];
+    let whys: std::collections::BTreeSet<_> = (vain.iter())
+        .filter_map(|f| f["script"]["order_refused"]["reason"].as_str())
+        .collect();
+    assert_eq!(whys.len(), 2, "{whys:?}");
+    for frames in [vain, &frames[without + 1..]] {
+        assert!(given(frames).is_empty(), "{:?}", given(frames));
+        assert!(!frames.iter().any(shut));
+    }
+    assert!(!frames[without + 1..].iter().any(no));
+}
+
 /// At a window's pace a slow script holds the clock and nothing else. What
 /// the player orders meanwhile comes after what the script orders.
 #[cfg(feature = "viewer")]

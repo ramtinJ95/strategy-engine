@@ -1,7 +1,10 @@
 //! What a rule can see of the valley, and the hearing that it is given. It
 //! runs on the region worker, where the land is: a search for a way reads
 //! that, and takes too long for a frame.
-use super::{Given, Hearing, Map, NOBODY, Navigation, Prepared, Stage, carrier_order};
+use super::{
+    Closure, Given, Hearing, Map, NOBODY, Navigation, Prepared, Stage, build, carrier_order,
+    closure,
+};
 use crate::{
     At, Kind, PersonId, Trial,
     harm::Condition,
@@ -10,8 +13,9 @@ use crate::{
     regions::{
         Action, Cache, Key, Viewer, check_point,
         harm::Part,
-        physical::{Simulation, Store},
+        physical::{Owners, Simulation, Store, forecast::Closed},
         sight::{self, Asked, Ground, Question},
+        storage::Header,
     },
     routes,
     script::{Giver, Slot, Tellers},
@@ -19,12 +23,18 @@ use crate::{
     sightings::{Around, Book, Moment, Sighting, Untold},
     traffic::{
         Traffic,
+        build::{Build, Job},
         group::Refused,
         walk::{Place, Ways},
     },
 };
 use glam::{DVec2, Vec3Swizzles};
-use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::Arc,
+};
 
 /// The valley on the tick of an event, as every question of a script sees
 /// it. Nothing here changes any of it: an order is tried on a copy of the
@@ -35,7 +45,7 @@ use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 pub(crate) struct Valley<'a> {
     pub traffic: Traffic,
     pub people: &'a People,
-    nav: &'a Navigation,
+    nav: Arc<Navigation>,
     /// Metres across.
     side: i32,
     now: Moment,
@@ -46,18 +56,74 @@ pub(crate) struct Valley<'a> {
     /// What is left of every part that was hit.
     harm: BTreeMap<Part, Condition>,
     /// None where a script is only tried before it is applied.
-    land: Option<RefCell<Map<'a>>>,
+    land: Option<RefCell<Land<'a>>>,
     /// The layout and the air on this tick, for whoever looks.
-    asked: Option<&'a Asked>,
+    asked: Option<Asked>,
+}
+
+/// The land on the region worker, with every closure of this hearing so far
+/// in its store. They are taken out again at the end: the session puts them
+/// there once it takes the orders.
+struct Land<'a> {
+    sim: &'a mut Simulation,
+    store: &'a mut Store,
+    header: &'a Header,
+    revision: i64,
+    owners: Owners,
+    /// In the order they were given.
+    closures: Vec<Closure>,
+}
+
+impl Land<'_> {
+    /// Reads of this layout for a question, which leaves no trace: the
+    /// delivery does not depend on what was looked at.
+    fn map<'m>(&'m mut self, nav: &'m Navigation) -> Map<'m> {
+        let owners = self.owners.clone();
+        Map::new(self.sim, self.store, nav, self.revision, owners)
+    }
+
+    /// Do this with these closures in the store, and take them out again with
+    /// whatever else it put there, also if it panics.
+    fn with<T>(&mut self, tried: &mut Tried, run: impl FnOnce(&mut Self, &mut Tried) -> T) -> T {
+        let before = self.store.plots.clone();
+        tried
+            .closures
+            .iter()
+            .for_each(|c| c.lay(self.sim, self.store));
+        let done = catch_unwind(AssertUnwindSafe(|| run(self, tried)));
+        self.store.plots = before;
+        match done {
+            Ok(done) => {
+                self.forget(&tried.closures);
+                done
+            }
+            Err(panic) => {
+                self.sim.pages.clear();
+                resume_unwind(panic)
+            }
+        }
+    }
+
+    fn forget(&mut self, closures: &[Closure]) {
+        let pages = &mut self.sim.pages;
+        pages.retain(|p| !closures.iter().any(|c| c.dirty.contains(&p.key)));
+    }
+}
+
+/// The delivery and the layout with what a script ordered on one piece of
+/// news, until the engine takes all of it or none.
+pub(crate) struct Tried {
+    traffic: Traffic,
+    nav: Arc<Navigation>,
+    closures: Vec<Closure>,
 }
 
 /// The ground as the region worker reads it for itself.
-struct Here<'m, 'a>(&'m mut Map<'a>);
+struct Here<'m, 'a>(&'m mut Land<'a>);
 
 impl Ground for Here<'_, '_> {
     fn tile(&mut self, key: Key, asked: &Asked) -> Result<Arc<Tile>, String> {
-        let (sim, store): (&mut Simulation, &Store) = (self.0.sim, self.0.store);
-        sim.tile(store, &asked.layout, asked.revision, key)
+        (self.0.sim).tile(self.0.store, &asked.layout, asked.revision, key)
     }
 
     fn tower(&mut self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String> {
@@ -111,6 +177,17 @@ pub(in crate::regions) struct Heard {
     pub prepared: Prepared,
     pub slot: Slot,
     pub orders: Vec<(Action, Giver)>,
+    /// What the closures among them come to, in the same order.
+    pub closures: Vec<Closure>,
+}
+
+/// A part that is broken and can go up again now.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Broken {
+    pub site: String,
+    pub part: String,
+    /// The work that is ordered for it, if any is.
+    pub order: Option<String>,
 }
 
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
@@ -119,18 +196,18 @@ impl<'a> Valley<'a> {
     pub fn imagined(
         traffic: Traffic,
         people: &'a People,
-        nav: &'a Navigation,
+        nav: &Arc<Navigation>,
         side: i32,
         book: &'a Book,
     ) -> Self {
         Self {
             traffic,
             people,
-            nav,
+            nav: nav.clone(),
             side,
             now: Moment::default(),
             book,
-            tellers: Tellers::new(),
+            tellers: Tellers::default(),
             harm: BTreeMap::new(),
             land: None,
             asked: None,
@@ -181,7 +258,7 @@ impl<'a> Valley<'a> {
             return Ok(Seen::default());
         }
         let missing = viewer.missing();
-        let (Some(land), Some(asked)) = (&self.land, self.asked) else {
+        let (Some(land), Some(asked)) = (&self.land, &self.asked) else {
             return Ok(Seen::default());
         };
         let census = Cache::census(self.people, Some(&self.traffic))?;
@@ -219,7 +296,7 @@ impl<'a> Valley<'a> {
                 None => Doing::Home,
             },
             off: seat.is_some_and(|seat| t.off_work(seat)),
-            told_by: self.tellers.get(id).cloned(),
+            told_by: self.tellers.people.get(id).cloned(),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),
                 _ => None,
@@ -233,11 +310,7 @@ impl<'a> Valley<'a> {
         let Some(land) = &self.land else {
             return Ok(None);
         };
-        let mut map = land.borrow_mut();
-        let owners = map.owners.clone();
-        map.afresh();
-        let takes = map.takes(site, part);
-        map.owners = owners;
+        let takes = land.borrow_mut().map(&self.nav).takes(site, part);
         Ok(takes?.map(|takes| {
             let hit = self.harm.get(&(site.to_owned(), part.to_owned()));
             hit.copied().unwrap_or_else(|| Condition::after(0, takes))
@@ -273,20 +346,66 @@ impl<'a> Valley<'a> {
         let Some(land) = &self.land else {
             return Ok(Err("No way is looked for while a script is tried".into()));
         };
-        let mut map = land.borrow_mut();
-        // A question leaves no trace: the delivery does not depend on what
-        // was looked at.
-        let owners = map.owners.clone();
-        map.afresh();
-        let far = (map.stop(kind, to, &self.traffic.claims(seat))).and_then(|goal| {
-            if goal == start {
-                return Ok(0.);
+        let mut land = land.borrow_mut();
+        let mut map = land.map(&self.nav);
+        Ok(
+            (map.stop(kind, to, &self.traffic.claims(seat))).and_then(|goal| {
+                if goal == start {
+                    return Ok(0.);
+                }
+                let way = (self.traffic).way_of(kind, seat, [&start, &goal], &mut map)?;
+                Ok(way.metres())
+            }),
+        )
+    }
+
+    /// Every part that is broken and rests on nothing else that is, whatever
+    /// broke it.
+    pub fn broken(&self) -> Vec<Broken> {
+        let mut sites: BTreeMap<String, crate::Site> = (self.nav.passages.iter())
+            .map(|(id, site)| (id.clone(), (**site).clone()))
+            .collect();
+        if let Some(land) = &self.land {
+            let land = land.borrow();
+            let plots = land.store.plots.iter();
+            sites.extend(plots.filter_map(|(id, p)| Some((id.clone(), p.site()?.clone()))));
+        }
+        let mut all = Vec::new();
+        for (id, site) in sites {
+            for part in &site.broken {
+                if site.clone().mend_part(part).is_err() {
+                    continue;
+                }
+                let (id, part) = (id.clone(), part.clone());
+                let repair = Job::Repair {
+                    id: id.clone(),
+                    part: part.clone(),
+                };
+                let works = self.traffic.builds().iter();
+                let order = works.filter(|b| b.open()).find(|b| b.work == repair);
+                all.push(Broken {
+                    order: order.map(|b| b.id.clone()),
+                    site: id,
+                    part,
+                });
             }
-            let way = (self.traffic).way_of(kind, seat, [&start, &goal], &mut *map)?;
-            Ok(way.metres())
-        });
-        map.owners = owners;
-        Ok(far)
+        }
+        all
+    }
+
+    /// Every order for work in this delivery, the oldest first, with who gave
+    /// it.
+    pub fn works(&self) -> impl Iterator<Item = (&Build, Option<&String>)> {
+        let works = self.traffic.builds().iter().enumerate();
+        works.map(|(n, b)| (b, self.tellers.works.get(n)))
+    }
+
+    /// Every gate that is shut and the road that is closed, with who gave the
+    /// last order for it in this delivery.
+    pub fn shut(&self) -> impl Iterator<Item = (&String, Option<&String>)> {
+        let gates = self.nav.gates().filter(|(_, gate)| gate.gate_closed());
+        let shut = gates.map(|(id, _)| id).chain(&self.nav.closed);
+        shut.map(|id| (id, self.tellers.closures.get(id)))
     }
 
     /// Where someone would set out from now.
@@ -312,56 +431,146 @@ impl<'a> Valley<'a> {
         Ok(door.map_or(End::Here(at), |id| End::Door(id.into())))
     }
 
+    /// A copy to try the orders of one piece of news on.
+    pub fn copy(&self) -> Tried {
+        Tried {
+            traffic: self.traffic.clone(),
+            nav: self.nav.clone(),
+            closures: Vec::new(),
+        }
+    }
+
+    /// Go on from what the engine took. The next news finds it so.
+    pub fn accept(&mut self, taken: Tried) {
+        self.traffic = taken.traffic;
+        let Some(land) = self.land.as_mut().filter(|_| !taken.closures.is_empty()) else {
+            return;
+        };
+        let land = land.get_mut();
+        (taken.closures.iter()).for_each(|c| c.lay(land.sim, land.store));
+        land.closures.extend(taken.closures);
+        Closed::keep(&mut land.sim.closed, &taken.nav, land.revision);
+        if let Some(asked) = &mut self.asked {
+            asked.layout = taken.nav.clone();
+        }
+        self.nav = taken.nav;
+    }
+
     /// Take an order on a copy of the delivery, by the handler that takes the
-    /// player's, and refuse it for the same reasons. A group order that
-    /// somebody cannot follow leaves the copy as it was, and they are the
-    /// answer.
-    pub fn take(&self, copy: &mut Traffic, order: &Action) -> Result<Vec<Refused>, String> {
+    /// player's, and refuse it for the same reasons. What was worked out of it
+    /// is written into it. A group order that somebody cannot follow leaves
+    /// the copy as it was, and they are the answer.
+    pub fn take(&self, copy: &mut Tried, order: &mut Action) -> Result<Vec<Refused>, String> {
         match order {
-            Action::Reorder { request, units } => copy.reorder(*request, *units)?,
+            Action::Reorder { request, units } => copy.traffic.reorder(*request, *units)?,
             Action::SetNeed {
                 site,
                 good,
                 schedule,
-            } => copy.set_need(site, good, *schedule, &|id| self.nav.stands(id))?,
-            Action::Duty { .. } | Action::Send { .. } | Action::Strike { .. } => {
+            } => (copy.traffic).set_need(site, good, *schedule, &|id| self.nav.stands(id))?,
+            _ => {
                 if let Some(land) = &self.land {
-                    let mut map = land.borrow_mut();
-                    map.afresh();
-                    let _: Given = carrier_order(copy, &mut map, order)?;
+                    return (land.borrow_mut())
+                        .with(copy, |land, copy| self.take_there(land, copy, order));
                 }
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// The same for an order that has to do with the land.
+    fn take_there(
+        &self,
+        land: &mut Land<'_>,
+        copy: &mut Tried,
+        order: &mut Action,
+    ) -> Result<Vec<Refused>, String> {
+        let nav = copy.nav.clone();
+        let mut stage = Stage::new(&nav, land.header, land.revision);
+        let prepared = |copy: &Tried, land: &Land<'_>| Prepared {
+            trial: Trial::Traffic(copy.traffic.clone()),
+            owners: land.owners.clone().into(),
+            hired: None,
+        };
+        let after = match order {
+            Action::Duty { .. }
+            | Action::Send { .. }
+            | Action::Strike { .. }
+            | Action::CancelWork { .. } => {
+                let mut map = land.map(&nav);
+                let _: Given = carrier_order(&mut copy.traffic, &mut map, order)?;
+                land.owners = map.owners;
+                return Ok(Vec::new());
             }
             Action::Group { people, order } => {
                 if people.is_empty() {
                     return Err(NOBODY.into());
                 }
-                if let Some(land) = &self.land {
-                    let mut map = land.borrow_mut();
-                    map.afresh();
-                    let owners = map.owners.clone();
-                    let mut tried = copy.clone();
-                    if let Err(mut cannot) = tried.order_group(people, order, &mut *map) {
-                        map.owners = owners;
-                        // A script can name anybody.
-                        for one in &mut cannot {
-                            if self.people.get(&one.resident).is_none() {
-                                one.why = "There is no such person".into();
-                            }
+                let mut map = land.map(&nav);
+                let mut tried = copy.traffic.clone();
+                if let Err(mut cannot) = tried.order_group(people, order, &mut map) {
+                    // A script can name anybody.
+                    for one in &mut cannot {
+                        if self.people.get(&one.resident).is_none() {
+                            one.why = "There is no such person".into();
                         }
-                        return Ok(cannot);
                     }
-                    *copy = tried;
+                    return Ok(cannot);
                 }
+                land.owners = map.owners;
+                copy.traffic = tried;
+                return Ok(Vec::new());
+            }
+            Action::OrderWork {
+                work,
+                worker,
+                takes,
+                from,
+            } => {
+                let asked = build::Asked {
+                    work: work.clone(),
+                    worker: worker.clone(),
+                    takes: takes.clone(),
+                    from: from.clone(),
+                };
+                let before = prepared(copy, land);
+                stage.mind_orders(Some(&before), land.sim, land.store);
+                let (after, taken) =
+                    build::order(&stage, asked, self.people, before, land.sim, land.store)
+                        .map_err(|why| match &*work {
+                            Job::Repair { id, .. } => format!("{id}: {why}"),
+                            _ => why,
+                        })?;
+                order.settle(&taken);
+                after
+            }
+            Action::GateClosure { .. } | Action::RoadClosure { .. } => {
+                let before = prepared(copy, land);
+                let (after, closed) =
+                    closure(&mut stage, &nav, order, before, land.sim, land.store)?;
+                copy.nav = closed.navigation.clone();
+                copy.closures.push(closed);
+                after
             }
             _ => unreachable!("no script can order this"),
-        }
+        };
+        let Trial::Traffic(traffic) = after.trial else {
+            unreachable!("a delivery")
+        };
+        copy.traffic = traffic;
+        land.owners = (*after.owners).clone();
         Ok(Vec::new())
     }
 }
 
 /// Tell the rule everything the last tick brought, in order. What it orders
 /// on one piece of news is done before it hears the next.
-pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Result<Heard, String> {
+pub(super) fn hear(
+    hearing: Hearing,
+    sim: &mut Simulation,
+    store: &mut Store,
+    header: &Header,
+) -> Result<Heard, String> {
     let Hearing {
         news,
         mut slot,
@@ -376,32 +585,49 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
     let Trial::Traffic(traffic) = prepared.trial else {
         return Err("start a supply trial first".into());
     };
-    if map.sim.revision != stage.revision {
+    let revision = asked.revision;
+    if sim.revision != revision {
         return Err("stale physical read".into());
     }
-    map.owners = (*prepared.owners).clone();
+    Closed::keep(&mut sim.closed, &asked.layout, revision);
+    let before = store.plots.clone();
     let mut valley = Valley {
         traffic,
         people: &people,
-        nav: stage.nav,
-        side: map.sim.side,
+        nav: asked.layout.clone(),
+        side: sim.side,
         now,
         book: &book,
         tellers,
         harm,
-        land: Some(map.into()),
-        asked: Some(&asked),
+        land: Some(RefCell::new(Land {
+            sim,
+            store,
+            header,
+            revision,
+            owners: (*prepared.owners).clone(),
+            closures: Vec::new(),
+        })),
+        asked: Some(asked),
     };
     let mut orders = Vec::new();
-    for (n, news) in news.iter().enumerate() {
-        if let Some((given, by)) = slot.hear(&mut valley, news, n == 0)? {
-            for who in given.iter().flat_map(Action::told) {
-                valley.tellers.insert(who.clone(), by.script.clone());
+    let mut hear_all = || {
+        for (n, news) in news.iter().enumerate() {
+            if let Some((given, by)) = slot.hear(&mut valley, news, n == 0)? {
+                for order in &given {
+                    valley.tellers.note(order, &by.script);
+                }
+                orders.extend(given.into_iter().map(|order| (order, by.clone())));
             }
-            orders.extend(given.into_iter().map(|order| (order, by.clone())));
         }
-    }
-    let land = valley.land.expect("the land").into_inner();
+        Ok::<_, String>(())
+    };
+    let heard = hear_all();
+    let mut land = valley.land.expect("the land").into_inner();
+    let closures = std::mem::take(&mut land.closures);
+    land.store.plots = before;
+    land.forget(&closures);
+    heard?;
     Ok(Heard {
         prepared: Prepared {
             trial: Trial::Traffic(valley.traffic),
@@ -410,5 +636,6 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
         },
         slot,
         orders,
+        closures,
     })
 }
