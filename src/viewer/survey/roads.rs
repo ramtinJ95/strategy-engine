@@ -626,6 +626,9 @@ impl Survey {
             }
             "at most 16 streamed roads" => "No more roads fit in the valley",
             "at most 16 streamed buildings" => "Town full · Vacate a building first",
+            _ if reason.starts_with("at most 16 streamed buildings,") => {
+                "Town full with what is ordered · Call a building off or vacate one first"
+            }
             "site footprint would enter the river" => "In the water · Move inland",
             "building would stand on a retaining wall" => "On the terrace wall · Move clear",
             "the path to the road would cross a retaining wall" => {

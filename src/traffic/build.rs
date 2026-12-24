@@ -25,6 +25,8 @@ use std::collections::BTreeMap;
 const AGAIN: u64 = 120;
 /// Orders that one delivery takes, finished ones too.
 const MOST: usize = 64;
+/// What the id of every order starts with. No site can be called so.
+pub(crate) const ORDER: &str = "build#";
 
 /// What there is to build. The layout edit it ends in.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -244,7 +246,7 @@ impl Traffic {
         if n == MOST {
             return Err(format!("at most {MOST} orders for work in one delivery"));
         }
-        Ok(format!("build#{}", n + 1))
+        Ok(format!("{ORDER}{}", n + 1))
     }
 
     /// How much of a good is here that no order is still to take, if a crew

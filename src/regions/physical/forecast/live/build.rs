@@ -2,8 +2,8 @@
 //! this land, and the edit it ends in. That edit is the one a player makes
 //! at once, by the same rules.
 use super::{
-    Action, Arc, Header, Map, Navigation, Prepared, Profiles, Simulation, Stage, Store, Trial,
-    Update, barrier, plots, prepare, prepare_layout, ways::CLEAR,
+    Action, Arc, Header, MOST_BUILDINGS, Map, Navigation, Prepared, Profiles, Simulation, Stage,
+    Store, Trial, Update, barrier, plots, prepare, prepare_layout, ways::CLEAR,
 };
 use crate::{
     Kind,
@@ -264,6 +264,8 @@ fn building(
     let mut look = Stage {
         preview: Some(Box::new(SitePreview::new(edit.clone()))),
         orders: stage.orders.clone(),
+        buildings: stage.buildings,
+        settled: stage.settled,
         ..Stage::new(stage.nav, stage.header, stage.revision)
     };
     prepare_layout(&mut look, edit.into(), None, sim, store)?;
@@ -310,7 +312,7 @@ impl Map<'_> {
         }
         let (seed, at) = (header.recipe.seed, DVec2::from(*center));
         let mut site = (self.nav).new_building(id, seed, *role, at, *door, *turn)?;
-        self.refit_site(header, id, &mut site, true, None)
+        self.refit_site(header, id, &mut site, false, None)
             .map(|_| ())
     }
 }
@@ -328,8 +330,11 @@ impl Stage<'_> {
             return;
         };
         if t.due_build().is_some() {
+            self.settled = true;
             return;
         }
+        let new = |b: &&Build| b.open() && matches!(b.work, Job::Building { .. });
+        self.buildings = t.builds().iter().filter(new).count();
         let mut map = self.map(sim, store);
         let open = t.builds().iter().filter(|b| b.open()).map(|b| &b.work);
         self.orders = (open.filter(|work| map.has_room(self.header, work).is_ok()))
@@ -338,18 +343,34 @@ impl Stage<'_> {
     }
 
     /// Refuse an edit that leaves no room for what is ordered: something
-    /// else is there, or what it is about is gone or whole.
+    /// else is there, or in the last place of the town, or what it is about
+    /// is gone or whole.
     pub(super) fn keeps_orders(&self, map: &mut Map<'_>) -> Result<(), String> {
+        let (n, was) = (map.nav.paths.len(), self.nav.paths.len());
+        if n > was && n + self.buildings > MOST_BUILDINGS {
+            return Err(format!(
+                "at most {MOST_BUILDINGS} streamed buildings, {} of them ordered",
+                self.buildings
+            ));
+        }
         for work in &self.orders {
-            if map.has_room(self.header, work).is_err() {
-                let what = match work {
-                    Job::Repair { .. } => "Its repair",
-                    Job::Building { .. } => "A building there",
-                    Job::Wall { .. } => "A wall there",
-                    Job::FitOpening { .. } => "A gate there",
-                };
-                return Err(format!("{what} is ordered · Call it off first"));
-            }
+            let Err(why) = map.has_room(self.header, work) else {
+                continue;
+            };
+            let what = match work {
+                Job::Repair { .. } => {
+                    return Err("Its repair is ordered · Call it off first".into());
+                }
+                Job::Building { .. } => "building",
+                Job::Wall { .. } => "wall",
+                Job::FitOpening { .. } => "gate",
+            };
+            // A path goes round what stands, so this one only has to wait.
+            return Err(if why.contains(" would block the approach to ") {
+                format!("A door path would cross the {what} that is ordered · Wait until it stands")
+            } else {
+                format!("A {what} there is ordered · Call it off first")
+            });
         }
         Ok(())
     }
@@ -598,7 +619,10 @@ pub(in crate::regions) fn stand(
         unreachable!("a delivery with work")
     };
     if t.due_build() != Some(build) {
-        let stage = Stage::new(nav, header, revision);
+        let stage = Stage {
+            settled: true,
+            ..Stage::new(nav, header, revision)
+        };
         // If the place is not free now, the next look may find it so.
         let _not_yet = find_people(&stage, build, &mut prepared, &people, sim, store);
         return Ok(Update::Held(prepared));

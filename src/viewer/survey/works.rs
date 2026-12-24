@@ -73,6 +73,14 @@ impl Build {
         }
     }
 
+    /// Whose card shows it: that of the site under repair, or its own.
+    pub(super) fn card(&self) -> &str {
+        match &self.work {
+            Job::Repair { id, .. } => id,
+            _ => &self.id,
+        }
+    }
+
     /// Where its sign stands.
     fn at(&self, repaired: Option<&Site>) -> glam::DVec2 {
         match &self.work {
@@ -189,14 +197,27 @@ impl Survey {
         1. - left as f32 / b.takes.ticks.max(1) as f32
     }
 
-    /// The open orders, of one site or of all, with their controls.
+    /// The open order whose outline is under a point of the screen.
+    pub(super) fn work_at(&self, rect: Rect, camera: Camera, at: egui::Pos2) -> Option<&Build> {
+        let mut works = self.live.works();
+        works.find(|b| {
+            let mut drafts = self.live.drafts(&b.id).iter();
+            drafts.any(|draft| preview::in_draft(rect, camera, draft, at))
+        })
+    }
+
+    /// The open orders with their controls: all, those of one site, or the
+    /// one that a card has as its title.
     pub(super) fn work_rows(&self, ui: &mut Ui, only: Option<&str>) -> Option<Control> {
         let mut control = None;
         for b in self.live.works() {
-            if only.is_some_and(|id| b.on_site() != id) {
+            let titled = only == Some(&b.id);
+            if !titled && only.is_some_and(|id| b.on_site() != id) {
                 continue;
             }
-            ui.colored_label(Color32::WHITE, self.job_name(&b.work));
+            if !titled {
+                ui.colored_label(Color32::WHITE, self.job_name(&b.work));
+            }
             let (lines, stuck) = self.work_state(b);
             for line in lines {
                 ui.colored_label(if stuck { GOLD } else { MUTED }, line);
@@ -260,7 +281,7 @@ impl Survey {
                 name: self.job_name(&b.work),
                 at: at.as_vec2(),
                 span: 32.,
-                thing: Thing::Site(b.on_site().into()),
+                thing: Thing::Site(b.card().into()),
                 sign: Some(sign),
             }
         };

@@ -183,6 +183,23 @@ pub(super) fn draft(
     }
 }
 
+/// Whether a point of the screen is inside the outline of what will stand.
+pub(super) fn in_draft(
+    rect: Rect,
+    camera: Camera,
+    draft: &crate::regions::view::Draft,
+    at: Pos2,
+) -> bool {
+    let hulls = hulls(rect, camera, &draft.model, draft.parts.as_deref());
+    hulls.iter().any(|hull| {
+        let next = hull.iter().cycle().skip(1);
+        let side = |(a, b): (&Pos2, &Pos2)| (*b - *a).rot90().dot(at - *a) > 0.;
+        let mut sides = hull.iter().zip(next).map(side);
+        let first = sides.next();
+        first.is_some() && sides.all(|s| Some(s) == first)
+    })
+}
+
 /// The outline on screen of each named part of a model, or of all of it.
 fn hulls(
     rect: Rect,

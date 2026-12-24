@@ -5229,8 +5229,22 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
     ] {
         assert!(run(&mut s, takes_it).is_err());
     }
+    // One with a gate in it, for which timber has to come.
+    run(
+        &mut s,
+        json!({"op":"order_work","work":{"kind":"wall","id":"wall3","kit":"palisade",
+            "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]}}),
+    )
+    .unwrap();
+    assert!(
+        !s.cache.traffic().unwrap().builds()[2]
+            .takes
+            .goods
+            .is_empty()
+    );
     let by = striker(&mut s, [148., -30.]);
     run(&mut s, json!({"op":"save_slot","slot":"ordered"})).unwrap();
+    let saved = told(&mut s);
     let rest = |s: &mut Stream| {
         step_until(s, |t| matches!(t.builds()[0].phase, Phase::Held { .. }));
         assert!(!stood(s).0);
@@ -5238,7 +5252,7 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
         run(s, away).unwrap();
         step_until(s, |t| {
             let stands = |b: &crate::traffic::build::Build| matches!(b.phase, Phase::Stands { .. });
-            t.builds().iter().all(stands)
+            t.builds()[..2].iter().all(stands)
         });
         assert_eq!(stood(s), (true, true));
         let lives_there = |p: &crate::people::Person| p.home.as_deref() == Some("site1");
@@ -5253,7 +5267,35 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
     run(&mut s, on_it).unwrap();
     // The save still has the order, and ends the same every time.
     run(&mut s, json!({"op":"load_slot","slot":"ordered"})).unwrap();
+    assert_eq!(told(&mut s), saved);
     let ends = rest(&mut s);
     run(&mut s, json!({"op":"load_slot","slot":"ordered"})).unwrap();
     assert_eq!(rest(&mut s), ends);
+}
+
+/// An ordered building stands where its outline is, and one of the last
+/// places in the town is its own.
+#[test]
+fn an_ordered_house_keeps_its_exact_place_and_a_slot_in_the_town() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop);
+    let house = |id: &str, center: [f64; 2]| json!({"op":"place_site","id":id,"role":"house","center":center});
+    run(&mut s, json!({"op":"start_work"})).unwrap();
+    let order = json!({"op":"order_work","work":{"kind":"building","id":"site1","role":"house",
+        "center":[112,-42]},"takes":{"goods":[],"ticks":60}});
+    run(&mut s, order).unwrap();
+    // A quarter of a metre too near.
+    assert!(run(&mut s, house("near", [118.25, -42.])).is_err());
+    // Twelve stand, and one is ordered.
+    for (id, at) in [("a", [148., -30.]), ("b", [124., -6.]), ("c", [136., -66.])] {
+        run(&mut s, house(id, at)).unwrap();
+    }
+    assert!(run(&mut s, house("d", [124.2, 6.9])).is_err());
+    step_until(&mut s, |t| {
+        matches!(t.builds()[0].phase, Phase::Stands { .. })
+    });
+    let door = &s.navigation().unwrap().paths["site1"];
+    assert_eq!(door.center, glam::DVec2::new(112., -42.));
 }

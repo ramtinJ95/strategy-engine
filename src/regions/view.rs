@@ -359,6 +359,15 @@ impl Live {
             .unwrap()
     }
 
+    /// Have what is placed from now on ordered as work, or stand at once. An
+    /// aim in hand was checked for the other, and is taken anew.
+    pub fn build_as(&mut self, work: bool) {
+        if std::mem::replace(&mut self.roads.as_work, work) != work {
+            self.roads.preview = None;
+            self.roads.wall_preview = None;
+        }
+    }
+
     /// Whether something that is still to be built will have this name.
     fn names_work(&self, id: &str) -> bool {
         self.works().any(|b| b.work.names() == Some(id))
@@ -875,6 +884,7 @@ impl Live {
         }
         let action = if let Some(p) = &self.roads.preview {
             Action::PreviewSite {
+                ordered: self.roads.as_work && matches!(p.edit, SiteEdit::PlaceSite { .. }),
                 edit: p.edit.clone(),
             }
         } else if let Some(p) = &self.roads.road_preview {
@@ -891,6 +901,7 @@ impl Live {
             }
         } else if let Some(p) = &self.roads.wall_preview {
             Action::PreviewWall {
+                ordered: self.roads.as_work && !matches!(p.preview.edit, WallEdit::Break { .. }),
                 edit: p.preview.edit.clone(),
             }
         } else if let Some(p) = &self.roads.send_preview {
@@ -1295,7 +1306,7 @@ impl Live {
                 let plan = self.cache.work()?;
                 return self.execute(Action::Supply { plan });
             }
-            Action::PreviewSite { edit } => return self.preview(edit),
+            Action::PreviewSite { edit, .. } => return self.preview(edit),
             Action::PreviewSend { resident, to } => return self.aim_send(resident, to),
             Action::PreviewPut { kind, at } => return self.aim_put(kind, at),
             Action::PreviewGroup { people, order } => return self.aim_group(people, order),

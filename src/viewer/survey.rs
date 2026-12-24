@@ -137,6 +137,9 @@ impl Stage for Survey {
     fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
     }
+    fn open_order(&self, id: &str) -> bool {
+        self.live.works().any(|b| b.id == id)
+    }
     fn cutaway(&self) -> Option<&str> {
         self.cutaway.as_deref()
     }
@@ -232,7 +235,7 @@ impl Stage for Survey {
         use controls::WorkEdit;
         self.live.execute(match edit {
             WorkEdit::As(work) => {
-                self.live.roads.as_work = work;
+                self.live.build_as(work);
                 return Ok(());
             }
             WorkEdit::Order(work, worker) => Action::OrderWork {
@@ -665,6 +668,12 @@ impl Survey {
             if self.cutaway.as_ref() == Some(&id) {
                 self.set_cutaway(None);
             }
+        }
+        // Nor does an order that is no longer open.
+        let order =
+            (self.selected.as_ref()).filter(|id| id.starts_with(crate::traffic::build::ORDER));
+        if order.is_some_and(|id| !self.live.works().any(|b| b.id == *id)) {
+            self.selected = None;
         }
         if std::mem::take(&mut self.live.entrances_changed) {
             let next = self.live.entrances();

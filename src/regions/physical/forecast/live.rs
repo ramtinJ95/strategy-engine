@@ -836,6 +836,12 @@ pub(in crate::regions) fn prepare(
         });
     }
     stage.mind_orders(prepared.as_ref(), sim, store);
+    // Whoever is in the place of an order holds it once it is to stand.
+    let ordered = matches!(
+        action,
+        Action::PreviewSite { ordered: true, .. } | Action::PreviewWall { ordered: true, .. }
+    );
+    let prepared = prepared.filter(|_| !ordered);
     if let Action::OrderWork {
         work,
         worker,
@@ -912,7 +918,7 @@ pub(in crate::regions) fn prepare(
             refusal: fit.err(),
         });
     }
-    let preview = if let Action::PreviewWall { edit } = &action {
+    let preview = if let Action::PreviewWall { edit, .. } = &action {
         Some(edit)
     } else {
         None
@@ -952,7 +958,7 @@ pub(in crate::regions) fn prepare(
         })));
     }
     let inverse = Undo::capture(&action, nav, store, revision);
-    let action = if let Action::PreviewSite { edit } = action {
+    let action = if let Action::PreviewSite { edit, .. } = action {
         let commit = edit.clone().into();
         stage.preview = Some(Box::new(SitePreview::new(edit)));
         commit
@@ -1153,6 +1159,9 @@ pub(in crate::regions) fn hear(
     valley::hear(hearing, &stage, map)
 }
 
+/// How many buildings a streamed town has room for.
+const MOST_BUILDINGS: usize = 16;
+
 struct Stage<'a> {
     nav: &'a Navigation,
     /// The package's source and the land under it now.
@@ -1162,6 +1171,12 @@ struct Stage<'a> {
     fitted: Option<Navigation>,
     /// What is ordered to be built, and has to have room after the edit.
     orders: Vec<Job>,
+    /// How many buildings are ordered, each of which has its place in the
+    /// town.
+    buildings: usize,
+    /// The place of a building was settled when it was ordered. It stands
+    /// there or not at all.
+    settled: bool,
 }
 
 impl<'a> Stage<'a> {
@@ -1173,6 +1188,8 @@ impl<'a> Stage<'a> {
             preview: None,
             fitted: None,
             orders: Vec::new(),
+            buildings: 0,
+            settled: false,
         }
     }
 
@@ -1254,11 +1271,11 @@ fn prepare_layout(
             {
                 return Err(format!("{id} is already in use"));
             }
-            if nav.paths.len() >= 16 {
+            if nav.paths.len() >= MOST_BUILDINGS {
                 return Err("at most 16 streamed buildings".into());
             }
             let site = nav.new_building(id, recipe.seed, *role, at, *door, *turn)?;
-            let plot = stage.building(sim, store, id, site, None, true)?;
+            let plot = stage.building(sim, store, id, site, None, !stage.settled)?;
             (id.clone(), owner(sim.side, at), plot)
         }
         Action::MoveSite { id, .. }

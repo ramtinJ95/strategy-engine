@@ -320,6 +320,10 @@ pub(super) trait Stage {
         false
     }
     fn selected(&self) -> Option<&str>;
+    /// Whether this is an order for work that is still open.
+    fn open_order(&self, _id: &str) -> bool {
+        false
+    }
     /// The open drawer.
     fn drawer(&self) -> Option<Drawer>;
     fn set_drawer(&mut self, panel: Option<Drawer>) -> Result<(), String>;
@@ -490,6 +494,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Select { id } => {
             if let Some(id) = &id
                 && stage.site(id).is_none()
+                && !stage.open_order(id)
             {
                 return Err(format!("no loaded site: {id}"));
             }

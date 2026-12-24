@@ -1488,16 +1488,19 @@ fn live_repair_is_ordered_supplied_worked_on_and_closes_the_breach() {
 #[ignore = "a wall and a house ordered as work, beside a delivery; requires a wgpu adapter"]
 fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bars() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
-    let (mut shot, mut lengths) = (0, Vec::new());
+    let (mut shot, mut lengths, mut as_work) = (0, Vec::new(), false);
     for line in include_str!("../../../tests/traces/live-placing.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
+        if let Some(roads) = &f.view.roads {
+            as_work = roads.as_work;
+        }
         if f.view.png_base64.is_none() {
             continue;
         }
         shot += 1;
         let roads = f.view.roads.as_ref().unwrap();
-        assert!(roads.as_work);
+        assert!(as_work);
         let works = f.traffic.as_ref().unwrap().builds();
         let phase = |i: usize| works[i].phase.name();
         let there = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
@@ -1509,6 +1512,7 @@ fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bar
             lengths.push(legs.sum::<f64>());
         }
         match shot {
+            // Somebody stood where the house was clicked.
             1 => {
                 assert!(there("New palisade wall") && there("New house"));
                 assert_eq!((phase(0), phase(1)), ("gathers", "gathers"));
@@ -1517,9 +1521,9 @@ fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bar
             // It says who is in the way.
             3 => {
                 assert_eq!((phase(0), phase(1)), ("held", "cancelled"));
-                let who = f.view.people.iter().flatten();
-                let mut who = who.filter(|p| p.id.to_string() == "villager#1");
-                assert!(there(&who.next().unwrap().name));
+                let mut signs = f.view.labels.iter().map(|l| &l.0);
+                let who = "New palisade wall · Villager ";
+                assert!(signs.any(|l| l.starts_with(who) && l.ends_with(" waits there")));
             }
             4 => assert_eq!(phase(0), "stands"),
             // The store had enough for one house, not for the other.
@@ -1530,7 +1534,7 @@ fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bar
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 5);
+    assert!(shot == 5 && !as_work);
     assert!(lengths[1] > lengths[0] + 3., "{lengths:?}");
 }
 

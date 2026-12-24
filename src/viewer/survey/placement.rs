@@ -25,6 +25,7 @@ fn refit(
     role: Option<Role>,
 ) -> Action {
     Action::PreviewSite {
+        ordered: false,
         edit: SiteEdit::RefitSite(RefitSite {
             id: id.into(),
             door: door.or_else(|| previous?.door),
@@ -379,6 +380,13 @@ impl Survey {
     }
 
     fn building_controls(&mut self, ui: &mut Ui, id: &str) {
+        if let Some(name) = self.work_name(id) {
+            self.card_title(ui, name);
+            if let Some(control) = self.work_rows(ui, Some(id)) {
+                self.control(control);
+            }
+            return;
+        }
         if self.is_barrier(id) {
             return self.barrier_controls(ui, id);
         }
@@ -491,6 +499,7 @@ impl Survey {
                         .clicked()
                     {
                         action = Some(Action::PreviewSite {
+                            ordered: false,
                             edit: SiteEdit::ConnectSite {
                                 id: id.into(),
                                 connected: !connected,
@@ -892,6 +901,18 @@ impl Survey {
             };
             if id.is_none()
                 && !dragging
+                && let Some(order) = self.work_at(response.rect, camera, pos)
+            {
+                let id = Some(order.card().into());
+                response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                if clicked {
+                    self.control(Control::Select { id });
+                    response.ctx.request_repaint();
+                }
+                return;
+            }
+            if id.is_none()
+                && !dragging
                 && let Some(road) = self.pick_road(camera, at.as_dvec2())
             {
                 if clicked {
@@ -1026,8 +1047,11 @@ impl Survey {
             // No building in hand.
             Some(SiteTool::Wall { .. } | SiteTool::Gate { .. }) | None => return Ok(()),
         };
-        self.live
-            .execute(Action::PreviewSite { edit: edit.clone() })?;
+        let ordered = self.live.roads.as_work;
+        self.live.execute(Action::PreviewSite {
+            edit: edit.clone(),
+            ordered,
+        })?;
         if let Some(rotate) = rotate {
             let roads = &mut self.live.roads;
             let (side, stands) = (roads.preview.as_ref())
@@ -1048,7 +1072,7 @@ impl Survey {
                 }
                 _ => unreachable!(),
             }
-            self.live.execute(Action::PreviewSite { edit })?;
+            self.live.execute(Action::PreviewSite { edit, ordered })?;
         }
         if commit {
             self.live.confirm()?;
