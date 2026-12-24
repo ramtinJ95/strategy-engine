@@ -47,17 +47,18 @@ mod price {
 pub(super) const WORK_LATER: &str =
     "two orders for work fit in a tick, and the rest can follow on a later one";
 
+/// The orders for work.
+const WORKS: [&str; 4] = ["repair", "building", "wall", "fit_opening"];
+
 /// Whether an order is one for work that this many steps are too few for.
 pub(super) fn work_later(order: &Host<Order>, steps: u64, left: u64) -> bool {
-    order.name == "repair" && steps > left
+    WORKS.contains(&order.name) && steps > left
 }
 
 /// Take what a host function costs out of the steps that are left.
 pub(super) fn charge(left: &mut u64, steps: u64) -> Result<(), String> {
-    *left = left.checked_sub(steps).ok_or(if steps > price::WAY {
-        "too many people ordered in one tick: a group takes one search and 1,024 steps more for each further person, so 26 at most"
-    } else if steps == price::WAY {
-        "too many ways in one tick: five searches fit, and send, strike, group, back to work, a call-off, a gate and a road take one each"
+    *left = left.checked_sub(steps).ok_or(if steps >= price::WAY {
+        "too many ways in one tick: five searches fit. Send, strike, back to work, a job, a call-off, a gate and a road take one each, a job instead of somebody two, and a group one and 1,024 steps more for each further person, so 26 at most"
     } else {
         "too many questions and orders in one tick"
     })?;
@@ -141,6 +142,7 @@ pub(super) const HANDLERS: &[Handler] = &[
 const ANSWERS: &[(&str, &[(&str, &str)])] = &[
     ("Person", Person::FIELDS),
     ("Whereabouts", Whereabouts::FIELDS),
+    ("Place", Post::FIELDS),
     ("Way", Way::FIELDS),
     ("Sighting", Told::FIELDS),
     ("Untold", Untold::FIELDS),
@@ -170,6 +172,24 @@ struct Person {
     takes: u32,
     /// They took all of it, and follow no order.
     fallen: bool,
+    /// Whether their kind makes and builds things, and carries loads.
+    can_work: bool,
+    can_carry: bool,
+}
+
+/// One place at a job.
+struct Post {
+    site: String,
+    /// The good that is made there. None for a carrier's.
+    makes: Option<String>,
+    /// It wants a hand: nobody has it or comes to it, or whoever had it fell.
+    /// Without a name below that alone does not say so.
+    free: bool,
+    who: Option<String>,
+    /// Who comes to it once they are home from a trip.
+    comes: Option<String>,
+    /// Whoever has it is off the job, and can lose it to somebody else.
+    yields: bool,
 }
 
 /// Where someone is and what they are about.
@@ -368,6 +388,8 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                     harm: p.condition().harm(),
                     takes: p.condition().of,
                     fallen: p.fallen(),
+                    can_work: p.kind.works(),
+                    can_carry: p.kind.carries(),
                 };
                 person.facts()
             });
@@ -397,6 +419,28 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 fallen: found.fallen,
             };
             Ok(whereabouts.facts())
+        },
+    },
+    // Every place at a job in this delivery, always in the same order. Nobody
+    // else knows of one that never had anybody, and `people` has a fallen
+    // person at their work also when somebody else has it.
+    Host {
+        name: "places",
+        signature: "() -> {Place}",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [] = *args else {
+                return Err("places takes nothing".into());
+            };
+            let places = valley.places().into_iter().map(|o| Post {
+                site: o.job.site,
+                makes: o.job.makes,
+                free: o.free,
+                who: o.holder.as_ref().map(ToString::to_string),
+                comes: o.comer.as_ref().map(ToString::to_string),
+                yields: o.yields && o.holder.is_some(),
+            });
+            Ok(Answer::List(places.map(|p| p.facts()).collect()))
         },
     },
     // From a person, from where they are now, or from the door of a building.
@@ -686,6 +730,35 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             })
         },
     },
+    // A place that makes a good or, without one, a carrier's. It has to be
+    // free, or of somebody off the job who is named and loses it: then both
+    // look for a way.
+    Host {
+        name: "employ",
+        signature: "(person: string, site: string, makes: string?, instead_of: string?) -> ()",
+        steps: |args| match args {
+            [_, _, _, Value::Text(_)] => 2 * price::WAY,
+            _ => price::WAY,
+        },
+        run: |args| {
+            let ([Value::Text(person), Value::Text(site)], rest) = args.split_at(args.len().min(2))
+            else {
+                return Err("employ takes a person and a site".into());
+            };
+            let (makes, instead_of) = match *rest {
+                [] => (None, None),
+                [makes] => (text(makes)?, None),
+                [makes, old] => (text(makes)?, text(old)?),
+                _ => return Err("employ takes a good, and who loses the place".into()),
+            };
+            Ok(Action::Employ {
+                resident: person.parse()?,
+                site: (*site).into(),
+                makes: makes.map(Into::into),
+                instead_of: instead_of.map(str::parse).transpose()?,
+            })
+        },
+    },
     Host {
         name: "send",
         signature: "((person: string, site: string) -> ()) & ((person: string, x: number, z: number) -> ())",
@@ -740,6 +813,92 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             Ok(work(build::Job::Repair {
                 id: site.into(),
                 part: part.into(),
+            }))
+        },
+    },
+    // Put up something new as work, never at once. `works` says how far it
+    // is, by the id it is given here. A building without a turn faces the
+    // road.
+    Host {
+        name: "building",
+        signature: "(id: string, role: string, x: number, z: number, turn: number?) -> ()",
+        steps: |_| price::WORK,
+        run: |args| {
+            let (id, role, center, turn) = match *args {
+                [
+                    Value::Text(id),
+                    Value::Text(role),
+                    Value::Number(x),
+                    Value::Number(z),
+                ]
+                | [
+                    Value::Text(id),
+                    Value::Text(role),
+                    Value::Number(x),
+                    Value::Number(z),
+                    Value::Nil,
+                ] => (id, role, [x, z], None),
+                [
+                    Value::Text(id),
+                    Value::Text(role),
+                    Value::Number(x),
+                    Value::Number(z),
+                    Value::Number(turn),
+                ] if turn.is_finite() => (id, role, [x, z], Some(turn)),
+                _ => return Err("building takes an id, a role, x and z, and a turn".into()),
+            };
+            Ok(work(build::Job::Building {
+                id: id.into(),
+                role: role.to_owned().try_into()?,
+                center,
+                door: None,
+                turn,
+            }))
+        },
+    },
+    // Three points as x and z in turn, and as many for the gates in it.
+    Host {
+        name: "wall",
+        signature: "(id: string, kit: string, points: {number}, gates: {number}?) -> ()",
+        steps: |_| price::WORK,
+        run: |args| {
+            let (id, kit, points, gates) = match *args {
+                [Value::Text(id), Value::Text(kit), Value::List(points)]
+                | [
+                    Value::Text(id),
+                    Value::Text(kit),
+                    Value::List(points),
+                    Value::Nil,
+                ] => (id, kit, points, &[][..]),
+                [
+                    Value::Text(id),
+                    Value::Text(kit),
+                    Value::List(points),
+                    Value::List(gates),
+                ] => (id, kit, points, gates),
+                _ => return Err("wall takes an id, a kit, points, and gates".into()),
+            };
+            let points = spots(points)?.try_into();
+            Ok(work(build::Job::Wall {
+                id: id.into(),
+                points: points.map_err(|_| "a wall has three points: x and z of each")?,
+                openings: spots(gates)?,
+                kit: kit.into(),
+                top: None,
+            }))
+        },
+    },
+    Host {
+        name: "fit_opening",
+        signature: "(wall: string, x: number, z: number) -> ()",
+        steps: |_| price::WORK,
+        run: |args| {
+            let [Value::Text(wall), x, z] = *args else {
+                return Err("fit_opening takes a wall, and x and z".into());
+            };
+            Ok(work(build::Job::FitOpening {
+                wall: wall.into(),
+                at: [metre(x)?, metre(z)?],
             }))
         },
     },
@@ -879,6 +1038,33 @@ fn place(args: &[Value<'_>]) -> Option<Place> {
         [Value::Number(x), Value::Number(z)] => Some(Place::Ground([x, z])),
         _ => None,
     }
+}
+
+/// Text, or none.
+fn text(value: Value<'_>) -> Result<Option<&str>, String> {
+    match value {
+        Value::Nil => Ok(None),
+        Value::Text(text) => Ok(Some(text)),
+        _ => Err("expected text or nil".into()),
+    }
+}
+
+/// Walls lie on whole metres.
+fn metre(value: Value<'_>) -> Result<i32, String> {
+    match value {
+        Value::Number(n) if f64::from(n as i32) == n => Ok(n as i32),
+        _ => Err("a wall lies on whole metres".into()),
+    }
+}
+
+/// Points of a wall, from a list of x and z in turn.
+fn spots(list: &[Value<'_>]) -> Result<Vec<[i32; 2]>, String> {
+    let (pairs, []) = list.as_chunks::<2>() else {
+        return Err("every point has an x and a z".into());
+    };
+    (pairs.iter())
+        .map(|[x, z]| Ok([metre(*x)?, metre(*z)?]))
+        .collect()
 }
 
 /// The handler for a kind of news, and what it is told.
@@ -1072,6 +1258,16 @@ facts!(Person {
     harm: u32,
     takes: u32,
     fallen: bool,
+    can_work: bool,
+    can_carry: bool,
+});
+facts!(Post {
+    site: String,
+    makes: Option<String>,
+    free: bool,
+    who: Option<String>,
+    comes: Option<String>,
+    yields: bool,
 });
 facts!(Whereabouts {
     site: Option<String>,

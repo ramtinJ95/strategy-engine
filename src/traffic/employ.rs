@@ -95,9 +95,14 @@ impl Handovers {
 }
 
 /// One place at a job here.
-#[cfg(feature = "viewer")]
+#[cfg_attr(
+    not(any(feature = "viewer", feature = "luau-dispatch")),
+    allow(dead_code)
+)]
 pub(crate) struct Opening {
     pub job: Job,
+    /// Nobody has it, and nobody comes to it.
+    pub free: bool,
     /// Who has it. None if it is free, also of somebody who fell.
     pub holder: Option<PersonId>,
     /// Who comes to it once they are home from their trip.
@@ -105,6 +110,7 @@ pub(crate) struct Opening {
     /// Whether its holder can be told to leave it for somebody else.
     pub yields: bool,
     /// Whether it is free once its holder is home from their trip.
+    #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
     pub leaves: bool,
 }
 
@@ -528,7 +534,6 @@ impl Traffic {
     }
 
     /// Every place at a job here, in the order of the seats.
-    #[cfg(feature = "viewer")]
     pub(crate) fn openings(&self) -> Vec<Opening> {
         let mut comers = vec![None; self.agents.len()];
         for a in &self.agents {
@@ -539,9 +544,11 @@ impl Traffic {
         let one = |seat: usize| {
             let a = &self.agents[seat];
             let comer = comers[seat].take();
+            let holder = a.person.clone().filter(|_| a.fallen.is_none());
             Some(Opening {
                 job: self.job(seat)?,
-                holder: a.person.clone().filter(|_| a.fallen.is_none()),
+                free: holder.is_none() && comer.is_none(),
+                holder,
                 comer,
                 yields: a.person.is_some() && self.stays_on(seat).is_none(),
                 leaves: a.moves.is_some(),

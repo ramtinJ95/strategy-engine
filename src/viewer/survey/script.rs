@@ -154,11 +154,17 @@ pub(super) fn label(name: &str) -> &str {
         "lookout" => "Lookout",
         "stand_to" => "Stand to",
         "gatekeeper" => "Gatekeeper",
+        "stand_in" => "Stand in",
         "muster" => "Muster",
         "breach" => "Breach",
         "edited" => "Edited script",
         other => other,
     }
+}
+
+/// Whether somebody loses their job by this order. What was ordered says so.
+fn loses(order: &Action, who: &PersonId) -> bool {
+    matches!(order, Action::Employ { instead_of: Some(old), .. } if old == who)
 }
 
 /// What is wrong with a script, in the panel's words.
@@ -359,7 +365,7 @@ impl Survey {
             if running.as_ref() != Some(&by.identity) {
                 continue;
             }
-            let mut who: Vec<_> = order.told().iter().collect();
+            let mut who: Vec<_> = order.told();
             who.retain(|who| !news.iter().any(|n| n.0.contains(who)));
             let about = match order {
                 Action::GateClosure { id, .. } | Action::RoadClosure { id, .. } => {
@@ -385,7 +391,8 @@ impl Survey {
             let mut lines: Vec<(Vec<String>, String)> = Vec::new();
             for (who, order, _) in &news {
                 let told = self.what(order);
-                let who = who.iter().map(|who| self.person_name(who));
+                let who = who.iter().filter(|who| !loses(order, who));
+                let who = who.map(|who| self.person_name(who));
                 match lines.last_mut().filter(|line| line.1 == told) {
                     Some(line) => line.0.extend(who),
                     None => lines.push((who.collect(), told)),
@@ -440,7 +447,7 @@ impl Survey {
     /// Who last took someone off the job, sent them or put them back.
     pub(super) fn told_by(&self, id: &PersonId) -> Option<String> {
         let last = self.live.cache.orders().rev();
-        let last = { last }.find(|o| o.order.told().contains(id))?;
+        let last = { last }.find(|o| o.order.told().contains(&id))?;
         Some(self.teller(last.by))
     }
 
@@ -482,7 +489,7 @@ impl Survey {
             .filter_map(|(_, a)| {
                 let id = a.person.as_ref()?;
                 let mut orders = self.live.cache.orders().rev();
-                let by = orders.find(|o| o.order.told().contains(id))?.by?;
+                let by = orders.find(|o| o.order.told().contains(&id))?.by?;
                 (!self.runs(by))
                     .then(|| (self.rule_name(&by.script, Some(&by.identity)), id.clone()))
             })
@@ -525,6 +532,17 @@ impl Survey {
                 format!("told to take up the load of {}", self.person_name(load))
             }
             Action::Duty { on: false, .. } => "taken off the job".into(),
+            Action::Employ {
+                site,
+                makes,
+                instead_of,
+                ..
+            } => {
+                let work = self.job_words(site, makes.as_deref());
+                let old = instead_of.as_ref().map(|old| self.person_name(old));
+                let old = old.map_or(String::new(), |old| format!(" instead of {old}"));
+                format!("given work: {work}{old}")
+            }
             Action::OrderWork { work, .. } => format!("{} ordered", self.job_name(work)),
             Action::CancelWork { order } => {
                 let work = self.work_name(order);
@@ -555,6 +573,7 @@ impl Survey {
             return facts(order, &self.names());
         }
         let who: Vec<_> = (order.told().iter())
+            .filter(|who| !loses(order, who))
             .map(|who| self.person_name(who))
             .collect();
         [who.join(", "), self.what(order)]

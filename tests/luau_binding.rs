@@ -345,6 +345,90 @@ fn a_script_orders_a_repair_and_keeps_a_gate() {
     assert!(!frames[without + 1..].iter().any(no));
 }
 
+/// The orders of the rule in force on a frame, by what they are.
+#[cfg(feature = "viewer")]
+fn ordered<'a>(f: &'a Value, op: &str) -> Vec<&'a Value> {
+    let orders = f["script"]["orders"].as_array();
+    let given = orders.into_iter().flatten();
+    given
+        .filter(|o| o["order"]["op"] == op && o["by"].is_object())
+        .collect()
+}
+
+/// A stranger fells the baker. The script gives the bakery to somebody else on
+/// that blow, who bakes on with the last fuel. Without it nobody gets it.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_script_gives_the_place_of_the_fallen_to_somebody_else() {
+    let trace = include_str!("traces/live-stand-in.jsonl");
+    let frames = play(trace);
+    for f in &frames {
+        let script = &f["script"];
+        let wrong = [
+            &f["editor_error"],
+            &script["order_refused"],
+            &script["failed"],
+        ];
+        assert!(wrong.iter().all(|w| w.is_null()), "{wrong:?}");
+    }
+    let load = trace
+        .lines()
+        .position(|line| line.contains("\"load\""))
+        .unwrap();
+    let baked = |f: &Value| f["traffic"]["supply"]["production"][1]["finished"].as_u64();
+    let kept = &frames[load - 1];
+    let given = ordered(kept, "employ");
+    assert_eq!(given.len(), 1, "{given:?}");
+    assert!(given[0]["by"]["on"]["strike"].is_object());
+    assert_eq!(baked(kept), Some(1));
+    let without = frames.last().unwrap();
+    assert!(ordered(without, "employ").is_empty());
+    assert_eq!(baked(without), Some(0));
+}
+
+/// A script has a workshop and a piece of wall built as work, and the workshop
+/// is staffed when work starts again. A place that is taken and a building in
+/// the river are refused, with what was ordered beside them.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_script_has_a_wall_and_a_workshop_built() {
+    let trace = include_str!("traces/live-script-build.jsonl");
+    let frames = play(trace);
+    for f in &frames {
+        assert!(f["editor_error"].is_null() && f["script"]["failed"].is_null());
+    }
+    let refused = |f: &Value| !f["script"]["order_refused"].is_null();
+    let vain = trace
+        .lines()
+        .position(|line| line.contains("order.reorder"));
+    let (built, vain) = frames.split_at(vain.unwrap());
+    assert!(!built.iter().any(refused));
+    let phases = |f: &Value| -> Vec<Value> {
+        let works = f["traffic"]["supply"]["works"].as_array();
+        let phase = works.into_iter().flatten().map(|w| w["phase"].clone());
+        phase.collect()
+    };
+    let first = built.iter().find(|f| !phases(f).is_empty()).unwrap();
+    assert_eq!(phases(first), ["gathers", "gathers"]);
+    assert_eq!(ordered(first, "order_work").len(), 2);
+    assert!(built.iter().any(|f| phases(f) == ["stands", "stands"]));
+    let shop = &built.last().unwrap()["traffic"]["supply"]["production"];
+    let shop = shop
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["site"] == "shop");
+    assert!(shop.unwrap()["due"].is_u64());
+    let tries = vain.iter().filter(|f| !f["png_base64"].is_null());
+    let tries: Vec<_> = tries.collect();
+    assert!(tries.len() == 2 && tries.iter().all(|f| refused(f)));
+    for op in ["reorder", "employ", "order_work"] {
+        assert!(vain.iter().all(|f| ordered(f, op).is_empty()), "{op}");
+    }
+}
+
 /// At a window's pace a slow script holds the clock and nothing else. What
 /// the player orders meanwhile comes after what the script orders.
 #[cfg(feature = "viewer")]

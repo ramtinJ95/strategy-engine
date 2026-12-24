@@ -19,7 +19,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The scripts that come with the game, by name.
-pub(crate) const LIBRARY: [(&str, &str); 9] = [
+pub(crate) const LIBRARY: [(&str, &str); 10] = [
     (
         "full_loads",
         include_str!("../assets/scripts/full-loads.luau"),
@@ -42,6 +42,7 @@ pub(crate) const LIBRARY: [(&str, &str); 9] = [
         "gatekeeper",
         include_str!("../assets/scripts/gatekeeper.luau"),
     ),
+    ("stand_in", include_str!("../assets/scripts/stand-in.luau")),
     ("muster", include_str!("../assets/scripts/muster.luau")),
     ("breach", include_str!("../assets/scripts/breach.luau")),
 ];
@@ -75,7 +76,7 @@ pub enum Script {
     BuiltIn,
     /// A script that comes with the game: `full_loads`,
     /// `one_carrier`, `keep_stocked`, `feed_the_short`, `lookout`,
-    /// `stand_to`, `gatekeeper`, `muster` or `breach`.
+    /// `stand_to`, `gatekeeper`, `stand_in`, `muster` or `breach`.
     Named(String),
     /// The text of a script.
     Source(String),
