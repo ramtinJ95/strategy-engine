@@ -9,7 +9,11 @@
 //! the rules that made them, not out of a second description of them.
 //! Damage is one of those commands. Planting and scripts have no live state
 //! yet, so no section.
-use super::{Action, Area, Cache, storage};
+//!
+//! What people saw is state, like the clock: nothing in a delivery follows
+//! from it, and looking again could tell another machine or a later version
+//! of the game something else.
+use super::{Action, Area, Cache, sightings::Kept, storage};
 use crate::{
     Environment, Trial,
     fingerprint::{Canonical, Section},
@@ -32,7 +36,8 @@ const VERSION: u32 = 2;
 const OLDER: &str = "This save's delivery is from an older version of the game";
 
 /// A delivery as it was played: how it began, and each command it took
-/// with the tick it was accepted on.
+/// with the tick it was accepted on. The next delivery is one of them if
+/// somebody was under way as it began, and its ticks count from there.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Played {
@@ -47,6 +52,10 @@ pub(super) struct Played {
     /// Who gave an order, by its place in `orders`, unless the player did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     givers: BTreeMap<usize, Giver>,
+    /// Whether a script loaded crews in one of the deliveries before the one
+    /// that runs now.
+    #[serde(skip)]
+    scripted: bool,
 }
 
 impl Played {
@@ -57,7 +66,15 @@ impl Played {
             start,
             orders: Vec::new(),
             givers: BTreeMap::new(),
+            scripted: false,
         }
+    }
+
+    /// The next delivery, on the tick of the one before that whoever is under
+    /// way goes on from.
+    pub fn go_on(&mut self, tick: u64, start: Action, by: Option<Giver>, scripted: bool) {
+        self.scripted |= scripted;
+        self.order(tick, start, by);
     }
 
     pub fn order(&mut self, tick: u64, order: Action, by: Option<Giver>) {
@@ -67,8 +84,11 @@ impl Played {
         self.orders.push((tick, order));
     }
 
+    /// What the delivery that runs now took.
     pub fn orders(&self) -> impl DoubleEndedIterator<Item = Ordered<'_>> {
-        (self.orders.iter().enumerate()).map(|(n, (tick, order))| Ordered {
+        let began = |(_, order): &(u64, Action)| matches!(order, Action::Supply { .. });
+        let first = self.orders.iter().rposition(began).map_or(0, |n| n + 1);
+        (self.orders.iter().enumerate().skip(first)).map(|(n, (tick, order))| Ordered {
             tick: *tick,
             order,
             by: self.givers.get(&n),
@@ -300,8 +320,15 @@ impl Cache {
             .is_ok_and(|dir| dir.join(format!("{slot}.sqlite")).exists())
     }
 
-    pub(crate) fn save_slot(&self, slot: &str) -> Result<SlotReport, String> {
-        let dir = self.slots()?;
+    /// Whether a script has loaded crews in the delivery that runs.
+    pub(super) fn scripted(&self) -> bool {
+        let trial = self.prepared.as_ref().map(|p| &p.trial);
+        matches!(trial, Some(Trial::Traffic(t))
+            if t.supply.as_ref().is_some_and(|board| board.scripted))
+    }
+
+    pub(crate) fn save_slot(&mut self, slot: &str) -> Result<SlotReport, String> {
+        let dir = self.slots()?.to_owned();
         if (self.edits.iter()).any(|(edit, _)| matches!(edit, Action::Save { .. })) {
             return Err(
                 "This session has written changes into its package; open it again to save".into(),
@@ -309,11 +336,11 @@ impl Cache {
         }
         // Played back on the built-in rule, a scripted delivery would go
         // another way, and a save has no place for the script yet.
-        let trial = self.prepared.as_ref().map(|p| &p.trial);
-        if let Some(Trial::Traffic(t)) = trial
-            && t.supply.as_ref().is_some_and(|board| board.scripted)
-        {
+        if self.scripted() {
             return Err("A script has loaded crews in this delivery, and saves do not keep scripts yet · Clear it to save".into());
+        }
+        if self.played.as_ref().is_some_and(|played| played.scripted) {
+            return Err("People set out while a script loaded the crews, and saves do not keep scripts yet · Once everyone has arrived, start or end a delivery, then save".into());
         }
         if !self.slot.built_in() {
             return Err("Saves do not keep scripts yet · Use the built-in rule to save".into());
@@ -326,6 +353,7 @@ impl Cache {
             }),
             (Some(_), None) => return Err("A solo walk is not saved; clear it first".into()),
         };
+        let sightings = section(self.keep()?)?;
         let plan = self.plan()?;
         let layout = delivery.as_ref().map_or(&self.edits, |d| &d.played.layout);
         let people = delivery.as_ref().map_or(&self.people, |d| &d.played.people);
@@ -335,12 +363,13 @@ impl Cache {
             "clock": section(self.environment)?,
             "layout": section(layout)?,
             "delivery": section(&delivery)?,
+            "sightings": sightings,
             "outcome": section(self.outcome(&plan.plan)?)?,
         });
         let payload = serde_json::to_vec(&sections).map_err(|e| e.to_string())?;
         let manifest = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
         Ok(SlotReport {
-            written: scenario::store(dir, slot, &manifest, &payload)?,
+            written: scenario::store(&dir, slot, &manifest, &payload)?,
             slot: slot.into(),
             plan: plan.plan,
             seed: plan.seed,
@@ -401,6 +430,16 @@ impl Cache {
         let delivery: Option<Delivery> =
             (read(&mut sections, "delivery")).map_err(|e| if older { OLDER.into() } else { e })?;
         let older = older && delivery.is_some();
+        // A valley from before it had a time of its own knows of nobody.
+        let kept = if sections.contains_key("sightings") {
+            read(&mut sections, "sightings")?
+        } else {
+            let tick = delivery.as_ref().map(|d| d.tick);
+            Kept::from_delivery(tick, clock)
+        };
+        if !kept.fits(self.side) {
+            return Err("This save's sightings are of other land".into());
+        }
         if let Some(name) = sections.keys().next() {
             return Err(format!(
                 "This save holds {name}, which this version of the game cannot restore"
@@ -418,6 +457,8 @@ impl Cache {
             cache.scratch = Some(scratch);
             cache.navigation_enabled = true;
             cache.saves = Some(dir);
+            // What people saw comes from the save, whatever they would see now.
+            cache.sightings.asleep = true;
             let mut next = S::over(cache);
             play(&mut next, layout, people, delivery).map_err(|e| {
                 if older {
@@ -429,6 +470,10 @@ impl Cache {
             let cache = next.as_mut();
             cache.people.restore_names(names, cache.source.0.seed);
             cache.environment = clock;
+            if !kept.names_only(|id| cache.people.name(id).is_some()) {
+                return Err("This save's sightings are of people it does not know".into());
+            }
+            cache.put_back(kept);
             let mut now = cache.outcome(&here.plan)?;
             if !named {
                 now.retain(|part, _| part != "people" && part != "delivery people");

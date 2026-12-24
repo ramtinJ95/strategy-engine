@@ -67,6 +67,30 @@ pub struct SupplyPlan {
     pub needs: Vec<Need>,
 }
 
+impl SupplyPlan {
+    /// No crews and no goods: what runs while only people out on the ground
+    /// are about.
+    pub(crate) fn nobody() -> Self {
+        Self {
+            right_of_way: true,
+            fair: false,
+            crews: Vec::new(),
+            stock: Vec::new(),
+            requests: Vec::new(),
+            production: Vec::new(),
+            needs: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.crews.is_empty()
+            && self.stock.is_empty()
+            && self.requests.is_empty()
+            && self.production.is_empty()
+            && self.needs.is_empty()
+    }
+}
+
 fn reserve_routes() -> bool {
     true
 }
@@ -150,17 +174,25 @@ pub(crate) enum Dispatcher {
     Luau(Box<crate::dispatch::Draft>),
 }
 
-/// A delivery as it stood at one tick. A rule can be tried on it on any
-/// thread; nothing is loaded or ordered.
-pub(crate) struct Tryout(Box<Traffic>);
+/// A delivery as it stood at one tick, and whose it is. A rule can be tried
+/// on it on any thread; nothing is loaded or ordered.
+pub(crate) struct Tryout {
+    pub traffic: Box<Traffic>,
+    pub people: crate::people::People,
+    pub navigation: std::sync::Arc<crate::regions::Navigation>,
+}
 
 #[cfg(feature = "luau-dispatch")]
 impl Tryout {
     /// Ask a script what each crew would take now, busy or not, by the
     /// checks a decision makes. A job still waiting for its goods is offered
-    /// as if they had come. Then tell it of a unit come in for each request.
-    pub(crate) fn ask(&self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
-        let Some(board) = &self.0.supply else {
+    /// as if they had come. Then tell it of a unit come in for each request,
+    /// and of a tick.
+    pub(crate) fn ask(self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
+        let valley =
+            crate::regions::Valley::imagined(*self.traffic, &self.people, &self.navigation);
+        let t = &valley.traffic;
+        let Some(board) = &t.supply else {
             return Ok(());
         };
         let mut offer = Candidate::new(board);
@@ -170,7 +202,7 @@ impl Tryout {
             }
         }
         if script.loads() {
-            let carriers = self.0.hands().into_iter().take(board.choices.len());
+            let carriers = t.hands().into_iter().take(board.choices.len());
             for (crew, count) in carriers.enumerate() {
                 script.begin_loads();
                 if count != 0 {
@@ -178,11 +210,12 @@ impl Tryout {
                 }
             }
         }
-        let arrivals = (0..board.requests.len()).map(|request| self.0.arrival(request, 1));
-        for news in arrivals.chain(self.0.if_unmet().map(News::UnmetNeed)) {
+        let arrivals = (0..board.requests.len()).map(|request| t.arrival(request, 1));
+        let tick = News::Tick(crate::script::Tick { tick: 0, minute: 0 });
+        for news in (arrivals.chain(t.if_unmet().map(News::UnmetNeed))).chain([tick]) {
             // Only whether the script fails counts here, and a refused order
-            // is no failure. So it need not know which buildings stand.
-            let _refused = script.hear(&self.0, &news, true, &|_| true)?;
+            // is no failure.
+            let _refused = script.hear(&valley, &news, true)?;
         }
         script.decided = false;
         Ok(())
@@ -551,6 +584,9 @@ impl SupplyMap for crate::Snapshot<'_> {
 
 impl Traffic {
     pub(crate) fn supply(session: &mut crate::Session, plan: SupplyPlan) -> Result<Self, String> {
+        if plan.is_empty() {
+            return Err("a supply needs crews and requests".into());
+        }
         let mut traffic = Self::supply_on(plan, || {
             session.world.snapshot_with(session.closed_road.as_deref())
         })?;
@@ -563,6 +599,7 @@ impl Traffic {
         plan: SupplyPlan,
         map: impl FnOnce() -> M,
     ) -> Result<Self, String> {
+        let nobody = plan.is_empty();
         let SupplyPlan {
             right_of_way,
             fair,
@@ -580,12 +617,13 @@ impl Traffic {
         }
         let staffed = || processes.iter().map(|p| p.workers).filter(|&n| n > 0);
         let people = crews.iter().map(|c| c.count).chain(staffed());
-        if crews.is_empty()
-            || crews.len() + staffed().count() > MAX_FLOWS
-            || !(1..=MAX_FLOWS).contains(&demands.len())
-            || initial.len() > MAX_BINS
-            || crews.iter().any(|c| c.count == 0)
-            || people.map(usize::from).sum::<usize>() > MAX_AGENTS
+        if !nobody
+            && (crews.is_empty()
+                || crews.len() + staffed().count() > MAX_FLOWS
+                || !(1..=MAX_FLOWS).contains(&demands.len())
+                || initial.len() > MAX_BINS
+                || crews.iter().any(|c| c.count == 0)
+                || people.map(usize::from).sum::<usize>() > MAX_AGENTS)
         {
             return Err(format!(
                 "supply requires 1..{MAX_FLOWS} crews and requests, 1..{MAX_AGENTS} residents and up to {MAX_BINS} stock entries"
@@ -841,7 +879,7 @@ impl Traffic {
         let custody = self.custody.as_mut().expect("supply trial");
         let released = custody.reservation(resident)?;
         let agent = &mut self.agents[resident];
-        let crew = agent.lane;
+        let crew = agent.lane.expect("whoever has a ticket is on a crew");
         let lane = &mut self.lanes[crew];
         let source = board.requests[released.request].source;
 
@@ -997,11 +1035,6 @@ impl Traffic {
         (self.lanes.iter())
             .map(|l| l.hands(people.split_off(..usize::from(l.flow.count)).unwrap()))
             .collect()
-    }
-
-    /// The delivery now, to try a rule on away from it.
-    pub(crate) fn tryout(&self) -> Tryout {
-        Tryout(Box::new(self.clone()))
     }
 
     fn arrival(&self, request: usize, units: u32) -> News {

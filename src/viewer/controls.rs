@@ -88,6 +88,9 @@ pub enum Control {
     Sight {
         viewer: Option<crate::regions::Viewer>,
     },
+    /// Shade the ground by who has told of it: dark where nobody has, and
+    /// the paler the newer the report. Presentation only.
+    Reports { shown: bool },
     /// Lay a wall line under the next free wall id: end, tower centre, end,
     /// with cardinal arms of 4–82 m and gates at whole-metre openings.
     LayWall {
@@ -159,6 +162,12 @@ pub enum Control {
         carrier: PersonId,
         to: crate::traffic::walk::Place,
     },
+    /// Put somebody new of a kind on the ground at a point, [x,z].
+    PutPerson { kind: crate::Kind, at: [f64; 2] },
+    /// Show where they would stand, or why nobody would be put there.
+    AimPut { kind: crate::Kind, at: [f64; 2] },
+    /// Take somebody who was put on the ground away again.
+    RemovePerson { carrier: PersonId },
     /// Turn all sound on or off, in every scene.
     Sound { on: bool },
     /// Set how loud all sound is, in percent.
@@ -304,6 +313,15 @@ pub(super) trait Stage {
     fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
         Err("taking someone off the job requires the live valley".into())
     }
+    fn put_person(&mut self, _kind: crate::Kind, _at: [f64; 2]) -> Result<(), String> {
+        Err("putting people on the ground requires the live valley".into())
+    }
+    fn aim_put(&mut self, _kind: crate::Kind, _at: [f64; 2]) -> Result<(), String> {
+        Err("putting people on the ground requires the live valley".into())
+    }
+    fn remove_person(&mut self, _carrier: PersonId) -> Result<(), String> {
+        Err("taking people away requires the live valley".into())
+    }
     fn set_need(
         &mut self,
         _site: String,
@@ -344,6 +362,9 @@ pub(super) trait Stage {
     fn set_sight(&mut self, _viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
         Err("sight requires the live valley".into())
     }
+    fn set_reports(&mut self, _shown: bool) -> Result<(), String> {
+        Err("reported ground requires the live valley".into())
+    }
 }
 
 /// The single handler. A refusal leaves the stage unchanged.
@@ -356,6 +377,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             Control::Effect { .. }
                 | Control::Heatmap { .. }
                 | Control::Sight { .. }
+                | Control::Reports { .. }
                 | Control::Drawer { .. }
                 | Control::Interface { .. }
                 | Control::Home {}
@@ -415,6 +437,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             stage.set_heatmap(field);
         }
         Control::Sight { viewer } => stage.set_sight(viewer)?,
+        Control::Reports { shown } => stage.set_reports(shown)?,
         Control::LayWall {
             points,
             openings,
@@ -446,6 +469,9 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Reorder { request, units } => stage.reorder(request, units)?,
         Control::Send { carrier, to } => stage.send(carrier, to)?,
         Control::AimSend { carrier, to } => stage.aim_send(carrier, to)?,
+        Control::PutPerson { kind, at } => stage.put_person(kind, at)?,
+        Control::AimPut { kind, at } => stage.aim_put(kind, at)?,
+        Control::RemovePerson { carrier } => stage.remove_person(carrier)?,
         // The viewer owns the sound, whatever scene it shows.
         Control::Sound { .. } | Control::Volume { .. } => {
             return Err("sound is set on the viewer".into());

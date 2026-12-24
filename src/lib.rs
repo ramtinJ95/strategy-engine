@@ -25,6 +25,7 @@ mod script;
 #[cfg(feature = "viewer")]
 mod showcase;
 mod sight;
+mod sightings;
 #[cfg(feature = "viewer")]
 mod sound;
 mod spatial;
@@ -51,6 +52,7 @@ pub use generate::{
 };
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
+pub use kit::villagers::Kind;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
 pub use network::RoutePoint;
@@ -64,6 +66,7 @@ pub use routes::Road;
 use schemars::JsonSchema;
 pub use script::{Rule, Script};
 use serde::{Deserialize, Serialize};
+pub use sightings::{Known, Moment, Sighting, Told};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
     Bank, Bench, CalmReach, Crossing, DeckPlan, Earthwork, Fill, GradeContact, Hydrology, Incline,
@@ -1745,7 +1748,9 @@ impl Session {
         let seconds = self.trial.as_ref().map_or(0., Trial::seconds);
         frame.seconds = (seconds % render::MOTION_PERIOD) as f32;
         match &self.trial {
-            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), render::Load::EMPTY),
+            Some(Trial::Solo(m)) => {
+                frame.push(m.pose(&self.world), Default::default(), render::Load::EMPTY)
+            }
             Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),
             None => {}
         }

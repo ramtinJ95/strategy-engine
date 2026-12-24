@@ -20,8 +20,12 @@ type Saved = Result<(i64, BTreeSet<Key>), String>;
 type Loaded = (u64, Result<(Chunk, Option<RegionMeshes>), String>);
 pub(super) type LiveResult = Result<super::physical::Update, String>;
 type Setup = (Result<Prepared, String>, Stats);
+#[cfg(test)]
+type Run = Box<dyn FnOnce(&mut Simulation, &mut Store, &Header) + Send>;
 enum Job {
     Stop,
+    #[cfg(test)]
+    Run(Run),
     Load(Key),
     Probe(i64, Probe, Option<Arc<super::Navigation>>),
     Copy(std::path::PathBuf, SyncSender<Result<(), String>>),
@@ -35,6 +39,8 @@ enum Job {
         Option<Box<Prepared>>,
         SyncSender<LiveResult>,
     ),
+    /// What a tick brought, for the rule to hear.
+    Hear(Box<Hearing>, SyncSender<Heard>),
     Save(
         Vec<Change>,
         Option<Arc<Owners>>,
@@ -79,6 +85,18 @@ impl Stands {
     pub fn tower(&self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String> {
         self.get(|tx| Job::Tower(id.into(), revision, tx))
     }
+}
+
+pub(super) type Heard = Result<super::physical::Heard, String>;
+
+/// A tick with news, and the rule that is to hear it.
+pub(super) struct Hearing {
+    pub news: Vec<crate::script::News>,
+    pub slot: crate::script::Slot,
+    pub prepared: Prepared,
+    pub people: crate::people::People,
+    pub navigation: Arc<super::Navigation>,
+    pub revision: i64,
 }
 
 pub(super) struct Worker {
@@ -136,8 +154,9 @@ pub(super) fn region_cell(
 impl Worker {
     pub fn spawn(mut store: Store, render: bool, header: Header) -> Result<Self, String> {
         let (start, opened) = mpsc::sync_channel(1);
-        // One load, one edit or probe, and one read for sight.
-        let (jobs, rx) = mpsc::sync_channel(3);
+        // One load, one edit or probe, one read for sight, and the news of a
+        // tick for a rule.
+        let (jobs, rx) = mpsc::sync_channel(4);
         let (send, ready) = mpsc::sync_channel(1);
         let (answer, physical) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
@@ -177,6 +196,8 @@ impl Worker {
                         None if !sim.busy() => break,
                         None => {}
                         Some(Job::Stop) => break,
+                        #[cfg(test)]
+                        Some(Job::Run(run)) => run(&mut sim, &mut store, &header),
                         Some(Job::Probe(revision, probe, nav)) => {
                             swept = match (&probe, nav) {
                                 (Probe::Sweep { from, to, size }, Some(nav)) => {
@@ -214,6 +235,28 @@ impl Worker {
                                 sim.laid = nav.laid.clone();
                             }
                             let _ = reply.send(update);
+                        }
+                        Some(Job::Hear(hearing, reply)) => {
+                            let Hearing {
+                                news,
+                                slot,
+                                prepared,
+                                people,
+                                navigation,
+                                revision,
+                            } = *hearing;
+                            let heard = super::physical::hear(
+                                &news,
+                                slot,
+                                prepared,
+                                &people,
+                                &mut sim,
+                                &store,
+                                &navigation,
+                                &header,
+                                revision,
+                            );
+                            let _ = reply.send(heard);
                         }
                         Some(Job::Load(key)) => {
                             let result = store
@@ -405,6 +448,35 @@ impl Worker {
         self.request_setup(|nav, tx| {
             Job::Live(revision, action, nav, prepared.cloned().map(Box::new), tx)
         })
+    }
+
+    /// Do this where the land is.
+    #[cfg(test)]
+    pub fn run<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&mut Simulation, &mut Store, &Header) -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let job = move |sim: &mut _, store: &mut _, header: &_| {
+            let _ = tx.send(run(sim, store, header));
+        };
+        self.jobs.send(Job::Run(Box::new(job))).unwrap();
+        rx.recv().unwrap()
+    }
+
+    /// Nothing asked after this is answered before what it returns is dropped.
+    #[cfg(all(test, feature = "luau-dispatch", feature = "viewer"))]
+    pub fn hold(&self) -> impl Sized + use<> {
+        // With no room for the answer, the worker waits for it to be taken.
+        let (tx, rx) = mpsc::sync_channel(0);
+        self.jobs.send(Job::Tower(String::new(), 0, tx)).unwrap();
+        rx
+    }
+
+    pub fn hear(&self, hearing: Hearing) -> Result<Receiver<Heard>, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        (self.jobs.try_send(Job::Hear(Box::new(hearing), tx))).map_err(|e| e.to_string())?;
+        Ok(rx)
     }
 
     fn request_setup<T>(

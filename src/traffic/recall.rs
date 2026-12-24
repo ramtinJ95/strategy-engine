@@ -329,7 +329,8 @@ impl Traffic {
                 || (board.choices.iter().zip(&crews)).any(|(c, &n)| n > 0 && c.contains(&id));
             (units > 0 && !served()).then(|| {
                 let takes = |lane: usize| board.choices.get(lane).is_some_and(|c| c.contains(&id));
-                let off = (self.agents.iter().enumerate()).filter(|(_, a)| a.off && takes(a.lane));
+                let off = (self.agents.iter().enumerate())
+                    .filter(|(_, a)| a.off && a.lane.is_some_and(takes));
                 (&r.demand, units, off.map(|(seat, _)| seat).collect())
             })
         })
@@ -343,7 +344,7 @@ impl Traffic {
             return Vec::new();
         };
         let away: Vec<_> = (self.agents.iter().enumerate())
-            .filter(|(_, a)| a.lane == crew && a.away())
+            .filter(|(_, a)| a.lane == Some(crew) && a.away())
             .map(|(seat, _)| seat)
             .collect();
         let short = job.missing(&board.stock).is_some();
@@ -356,9 +357,8 @@ impl Traffic {
     }
 
     /// The process someone has their work at, if they do not carry.
-    #[cfg(feature = "viewer")]
     pub(crate) fn works_on(&self, id: usize) -> Option<&super::Station> {
-        let lane = self.agents.get(id)?.lane;
+        let lane = self.agents.get(id)?.lane?;
         (self.supply.as_ref()?.production.iter()).find(|job| job.crew == Some(lane))
     }
 
@@ -367,8 +367,8 @@ impl Traffic {
     /// any sooner, it would come round onto them. None if the leg ends first.
     fn past_the_last(&self, id: usize) -> Option<u64> {
         let (_, member, a) = self.members().nth(id)?;
-        let leg = self.lanes[a.lane].leg_for(a);
-        let lane = &self.lanes[a.lane];
+        let lane = &self.lanes[a.lane?];
+        let leg = lane.leg_for(a);
         let Some(turn) = (leg.trails.iter())
             .filter_map(|t| member.shafts(t.most).from)
             .find_map(|before| lane.turning(before))
@@ -389,7 +389,7 @@ impl Traffic {
         mut roadside: impl FnMut(DVec3, DVec2) -> Option<DVec3>,
     ) -> Option<(u64, DVec3)> {
         let a = &self.agents[id];
-        let leg = self.lanes[a.lane].leg_for(a);
+        let leg = self.lanes[a.lane?].leg_for(a);
         let room = gap(leg.forecast.size).x + 0.01;
         let apart = |p: DVec3, q: DVec2| (p.xz() - q).abs().max_element() >= room;
         let taken: Vec<_> = (self.agents.iter())
@@ -434,6 +434,13 @@ impl Traffic {
     ) -> Result<Duty, String> {
         let custody = self.custody.as_ref().ok_or("start a supply trial first")?;
         let a = (self.agents.get(id)).ok_or_else(|| format!("unknown resident {id}"))?;
+        let lane = (a.lane).ok_or_else(|| {
+            if a.kind.carries() || a.kind.works() {
+                format!("{} has no work here", a.who(id))
+            } else {
+                format!("{} carries nothing", a.who(id))
+            }
+        })?;
         if a.off != on {
             return Err(if on {
                 "They are at work already"
@@ -459,7 +466,7 @@ impl Traffic {
         let a = &self.agents[id];
         let (outcome, recall) = if on {
             (Outcome::BackToWork, None)
-        } else if self.lanes[a.lane].stays() {
+        } else if a.lane.is_some_and(|lane| self.lanes[lane].stays()) {
             (Outcome::LeavesWork, None)
         } else if ticket.is_none() {
             (Outcome::Unladen, None)
@@ -476,7 +483,7 @@ impl Traffic {
                             ways.roadside(road, side).filter(|_| free(side))
                         })
                     } else {
-                        Some((from, self.lanes[a.lane].leg_for(a).sample(from).0))
+                        Some((from, self.lanes[lane].leg_for(a).sample(from).0))
                     }
                 })
             };
@@ -491,8 +498,7 @@ impl Traffic {
             self.reassign(id, None)?;
             (Outcome::Unreserved, None)
         };
-        let lane = self.agents[id].lane;
-        let first = self.agents.partition_point(|b| b.lane < lane);
+        let first = (self.agents.iter().position(|b| b.lane == Some(lane))).expect("their crew");
         let crew = usize::from(self.lanes[lane].flow.count);
         let order = Agent::next_to_leave(&self.agents[first..first + crew]);
         let a = &mut self.agents[id];

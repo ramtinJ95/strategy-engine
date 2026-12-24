@@ -947,6 +947,38 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-open-ground.jsonl > targ
 jq -c '.roads.send_preview.way | select(.) | {to, refusal}' target/open-ground.jsonl
 ```
 
+### Put somebody of another kind on the ground
+
+A kind of actor is an entry of `kinds` in `assets/villagers.json`: a body, its
+colours, a gait (the steepest slope and the price of open ground) and what it
+`can` do. `carry` is asked before someone joins a crew, `work` before they make
+something at a building, `home` before they get a house and `see` before anyone
+asks what they see. Who can `tell` reports what they saw, and it is those who
+cannot that they report. Nothing asks `strike` yet. The first entry is the villager.
+
+Under **Scenario**, **Put on the ground** and a click put one there. Before the
+click a ring shows where they would stand, or a cross and why not; Escape or
+closing the panel puts the tool down. People stand 2.5 m apart, so that another
+one can always pass between them. They are picked, followed and sent like a
+carrier off the job, with or without a delivery, and stay out when one ends or
+another starts. **Remove** on their card takes them away. An order to do what
+their kind cannot is refused, and changes nothing. Undo covers the layout, not
+them.
+
+```json
+{"op":"control","control":"put_person","kind":"stranger","at":[110,30]}
+{"op":"control","control":"send","carrier":"stranger#1","to":{"ground":[112,14]}}
+{"op":"control","control":"remove_person","carrier":"stranger#1"}
+```
+
+`aim_put` takes the fields of `put_person` and only previews: once settled,
+`roads.put_preview.landing` holds the `spot` or the `refusal`.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-actor-kinds.jsonl > target/actor-kinds.jsonl
+jq -c '.traffic.agents[]? | select(.kind) | [.person, .walk.phase, .walk.position]' target/actor-kinds.jsonl | uniq
+```
+
 ### Find who lives and works in the streamed valley
 
 Everyone has an id for good, such as `plot4.2`: the second person registered
@@ -1000,6 +1032,40 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-sight.jsonl > target/sig
 jq -c 'select(.editor_error)' target/sight.jsonl
 jq -c 'select(.sees) | .sees.point' target/sight.jsonl
 jq -c 'select(.png_base64) | .sight | select(.) | [.name, .seen_m2, .hidden_m2, .dark_m2]' target/sight.jsonl
+```
+
+### Hear from a scout who was seen where
+
+Whoever is off the job looks around as they go and remembers whom they saw of
+a kind that does not `tell`, where, and when. Their card says **Not told yet**.
+The valley knows nothing of it until they come to a house or the store. Then a
+pin stands where the others were last seen, with how long ago that was; it
+does not follow them. Once somebody tells that the place was seen empty, the
+pin says so. If the delivery ends while someone is on the way home, nobody
+hears what they saw, and a notice says that.
+
+**Map** lists each sighting with the hour it was seen and the hour it was told.
+Ground nobody has told of is dark there, and ground told of gets darker with
+age. It never says that ground is safe. **Reported ground** under **Overlays**
+shows the same in the scene.
+
+As a control: `{"op":"control","control":"reports","shown":true}`. To ask, send
+`{"op":"sightings","at":[112,0]}`. `sightings` in the reply holds for each
+person seen the place, who saw them, the `seen` and `reported` moments (`tick`,
+and `minute` of the clock) and `age_minutes`; `at` is `unseen`, `clear` or
+`taken`. With `"person":"plot12.2"` it is what that person has yet to tell. A
+trace waits for a report with
+`{"op":"wait_for","until":{"state":"reported","person":"stranger#1"},"max_frames":1500}`.
+How often people look, how far and who does is in `assets/sightings.json`, and
+`reports` in `assets/roles.json` says which buildings take reports.
+
+The trace sends a scout past the palisade to three strangers, saves, and walks
+the scout home. Then it loads, closes the gate behind the scout and waits for
+the same report again.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-sightings.jsonl > target/sightings.jsonl
+jq -c 'select(.sightings) | .sightings | [.now.tick, .at, (.sightings[] | [.who, .seen.tick, .reported.tick, .age_minutes])]' target/sightings.jsonl
 ```
 
 ### Take the miller off work in the streamed valley
@@ -1669,14 +1735,37 @@ return {
   between ticks. Don't loop over a table keyed by tables or functions: its
   order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
-  64 of them for each question or order; a 1 MiB heap and 16 KiB of text.
+  64 of them for a question or an order that looks something up, and 6,144 for
+  one that searches the land (`way`, `send`, and `duty` back to work), so five
+  searches fit in a tick. Taking someone off the job is only a look: a muster
+  of six takes all six off and sends five on one event, the sixth on the next. Each value in an answer costs one more. A 1 MiB heap and 16 KiB of text.
 - **Events:** `arrival` is a load that came in, `unmet_need` a good that a site
   was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
-  answers the second with a reorder.
+  answers the second with a reorder. `tick` is time that has passed: the module
+  states `every`, at least 60 ticks, and hears of each tick that divides by it,
+  with the minute of the day. Ticks are the delivery's own and start at 0 with
+  each. With no delivery they count for whoever is out on the ground; with
+  nobody out either, nothing is heard.
+- **Questions:** `stock`; `people`, everyone by id with kind, home, work and
+  what they make there, also those only out on the ground; `person`,
+  where someone is and what they are doing; `way`, how many metres someone (or
+  anyone from the door of a building) would walk to a building or a point, or
+  why they cannot, by the search that draws the player's preview. The first
+  answer without a way is dear: it goes through all the land they can reach.
+  That is kept until the layout changes, so the next ones cost next to nothing.
+  Where people stand in the way it is kept until any who stand about change.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
-  tick. The custody list (**F4**, then **F7**) and `custody_trace` name the script and the
-  event behind each; the player's have no `by`.
+  tick. `duty` takes someone off the job or puts them back, and `send` sends
+  whoever is off it. While a rule thinks, the clock stands and the view goes
+  on; from half a second the clock says so. What the player orders meanwhile
+  comes after the rule's orders, so it wins. A notice says whom a script took
+  off, sent or put back, and their card says who told them. The custody list
+  (**F4**, then **F7**) and `custody_trace` name the script and the event
+  behind each order; the player's have no `by`.
+- **When a script stops,** nobody it took off goes back by themselves. A notice
+  names each with a button to their card, until they are back at work or the
+  player sends them on.
 
 ```sh
 STRATEGY_DRIVE_HZ=4 target/release/strategy-engine --drive < tests/traces/live-rules.jsonl > target/live-rules.jsonl
@@ -1686,9 +1775,21 @@ jq -c '[.traffic.tick, .script.running.name, .script.orders, .script.failed.reas
 This trace applies `keep_stocked` and finds its order in the custody list,
 then a script with a type error, which is refused, then one that never ends.
 
+[`lookout.luau`](../assets/scripts/lookout.luau) uses the time, the people and
+the ways. `tests/traces/live-lookout.jsonl` applies it: a carrier leaves the job
+at 13:00, stands on the far bank and goes back to work at 16:00. Then a wall
+with a shut gate closes the bridgehead off and the hours are edited, and the
+next lookout finds no way and stands by the bakery. A save and a load give
+nobody an order twice.
+
+In `--drive` each frame waits for the script, so a trace plays the same on any
+machine. After `{"op":"window_pace","on":true}` a frame waits no longer than a
+window's does. `tests/traces/live-thinking.jsonl` goes through a hold that way:
+`script.hearing_ms` and `wait_for` with `hearing` and `heard` show it.
+
 Before it is applied, a script is asked once for every crew on the jobs on
-offer and told of one arrival for each request, so `return 0` is refused
-there. One that fails later hands that same decision or event to the last rule
+offer and told of one arrival for each request and of one tick, so `return 0`
+is refused there. No way is searched for in that trial. One that fails later hands that same decision or event to the last rule
 that worked, and play goes on. The viewer says so once, the panel keeps the
 reason until the next Apply or delivery, and `script.failed` holds the name,
 tick, reason and what it failed at. An order that the engine refuses is no

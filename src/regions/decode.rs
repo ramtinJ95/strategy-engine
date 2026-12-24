@@ -295,6 +295,17 @@ enum Operation {
         resident: crate::people::PersonId,
         to: traffic::walk::Place,
     },
+    PutPerson {
+        kind: crate::Kind,
+        at: [f64; 2],
+    },
+    PreviewPut {
+        kind: crate::Kind,
+        at: [f64; 2],
+    },
+    RemovePerson {
+        resident: crate::people::PersonId,
+    },
     SupplyPlan {},
     CustodyTrace {
         since: Option<u64>,
@@ -308,6 +319,12 @@ enum Operation {
         from: String,
         #[serde(deserialize_with = "route_id")]
         to: String,
+    },
+    Sightings {
+        #[serde(default)]
+        person: Option<crate::people::PersonId>,
+        #[serde(default)]
+        at: Option<[f64; 2]>,
     },
 }
 
@@ -428,6 +445,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::Traffic { flows } => Self::Traffic { flows },
             Operation::Convoy { lane, action } => Self::Convoy { lane, action },
             Operation::Census {} => Self::Census {},
+            Operation::Sightings { person, at } => Self::Sightings { person, at },
             Operation::Resident { id } => Self::Resident { id },
             Operation::LaneDistance {} => Self::LaneDistance {},
             Operation::StepCensus { ticks } => Self::StepCensus { ticks },
@@ -455,6 +473,9 @@ impl<'de> Deserialize<'de> for Action {
             Operation::Duty { resident, on } => Self::Duty { resident, on },
             Operation::Send { resident, to } => Self::Send { resident, to },
             Operation::PreviewSend { resident, to } => Self::PreviewSend { resident, to },
+            Operation::PutPerson { kind, at } => Self::PutPerson { kind, at },
+            Operation::PreviewPut { kind, at } => Self::PreviewPut { kind, at },
+            Operation::RemovePerson { resident } => Self::RemovePerson { resident },
             Operation::SupplyPlan {} => Self::SupplyPlan {},
             Operation::CustodyTrace { since, limit } => Self::CustodyTrace { since, limit },
             Operation::Probe { query } => Self::Probe { query },

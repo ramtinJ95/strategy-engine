@@ -15,6 +15,7 @@ mod roads;
 mod saves;
 mod script;
 mod sight;
+mod sightings;
 pub(super) use carriers::{Household, Picked};
 pub(super) use saves::Outcome as SlotOutcome;
 pub(super) use script::State as ScriptState;
@@ -271,6 +272,15 @@ impl Stage for Survey {
         self.ordered = true;
         Ok(())
     }
+    fn put_person(&mut self, kind: crate::Kind, at: [f64; 2]) -> Result<(), String> {
+        self.live.after_preview(Action::PutPerson { kind, at })
+    }
+    fn aim_put(&mut self, kind: crate::Kind, at: [f64; 2]) -> Result<(), String> {
+        self.live.execute(Action::PreviewPut { kind, at })
+    }
+    fn remove_person(&mut self, resident: PersonId) -> Result<(), String> {
+        self.live.after_preview(Action::RemovePerson { resident })
+    }
     fn aim_send(
         &mut self,
         resident: PersonId,
@@ -321,6 +331,10 @@ impl Stage for Survey {
     }
     fn set_sight(&mut self, viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
         self.watch(viewer)
+    }
+    fn set_reports(&mut self, shown: bool) -> Result<(), String> {
+        self.reports.shown = shown;
+        Ok(())
     }
 }
 
@@ -375,6 +389,8 @@ pub(super) struct Survey {
     carrier: Option<PersonId>,
     /// Whom the next click on the map sends somewhere, while still picked.
     sending: Option<PersonId>,
+    /// The kind the next click puts on the ground.
+    putting: Option<crate::Kind>,
     /// Their order is on its way. A refusal leaves the tool in hand.
     ordered: bool,
     refitting: bool,
@@ -387,6 +403,7 @@ pub(super) struct Survey {
     pub(super) effects: crate::render::Effects,
     heatmap: Option<String>,
     sight: sight::Sight,
+    reports: sightings::Reports,
     scene_dirty: bool,
     pub navigation: Navigation,
     pub status: Option<Status>,
@@ -399,6 +416,9 @@ pub(super) struct Survey {
     /// Whether the first frame, which knows the view's size, still has to
     /// go Home.
     unframed: bool,
+    /// How long a frame waits for a rule to hear out the news of a tick.
+    /// None is until it has.
+    pub(super) patience: Option<std::time::Duration>,
     /// The map image and the cache it shows.
     relief: Option<(u64, egui::TextureHandle)>,
     moving: bool,
@@ -433,6 +453,7 @@ impl Survey {
         // Dispatch before the first focus so actor pins participate in it.
         survey.live.execute(Action::Step { ticks: 1 })?;
         survey.autoplay = true;
+        survey.patience = host.patience();
         Ok(survey)
     }
 
@@ -494,6 +515,7 @@ impl Survey {
             selected: None,
             carrier: None,
             sending: None,
+            putting: None,
             ordered: false,
             refitting: false,
             hovered: None,
@@ -503,6 +525,7 @@ impl Survey {
             effects: Default::default(),
             heatmap: None,
             sight: Default::default(),
+            reports: Default::default(),
             scene_dirty: false,
             navigation,
             status: None,
@@ -511,9 +534,15 @@ impl Survey {
             brush: None,
             kits: Vec::new(),
             unframed: false,
+            patience: None,
             relief: None,
             moving: false,
         }
+    }
+
+    /// Whether the scene shows which ground was told of.
+    pub fn reports_shown(&self) -> bool {
+        self.reports.shown
     }
 
     pub fn interface_hidden(&self) -> bool {
@@ -548,7 +577,14 @@ impl Survey {
         // Layout previews own a read-only traffic clone. Only committing a
         // migration must hold the tick that will be published by the worker.
         let previewing = self.valley.as_ref().is_some_and(land::Valley::previewing);
-        if self.live.committing() || previewing {
+        // A rule that is still at the news of a tick holds the clock there,
+        // and nothing else. Play goes on by itself.
+        self.live.cache.patience = self.patience;
+        self.live.hear_out(Some(std::time::Duration::ZERO));
+        if self.live.hearing() {
+            ui.ctx().request_repaint();
+        }
+        if self.live.committing() || self.live.hearing() || previewing {
             self.playback.hold(ui);
         } else {
             self.playback.begin_frame(ui, &mut self.live, recording);
@@ -563,6 +599,7 @@ impl Survey {
         self.check_order();
         self.poll_script(std::time::Duration::ZERO);
         self.tell_trouble();
+        self.tell_news();
         if self.checking_script() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
@@ -792,15 +829,25 @@ impl Survey {
         );
     }
 
+    /// What to say while a rule holds the clock. Few think long enough to be
+    /// worth a word.
+    fn thinking(&self) -> Option<&'static str> {
+        const WORTH_A_WORD: std::time::Duration = std::time::Duration::from_millis(500);
+        let thinking = self.live.cache.hearing_for();
+        (thinking.is_some_and(|t| t >= WORTH_A_WORD)).then_some("The script is thinking")
+    }
+
     fn completed(&self) -> bool {
-        let t = self.live.cache.delivery();
+        let t = self.live.cache.hauling();
         t.is_some_and(|t| t.status == crate::traffic::TrafficStatus::Complete)
     }
 
     fn delivery_controls(&mut self, ui: &mut Ui) {
+        self.put_buttons(ui);
+        ui.separator();
         self.live.result_seen = self.completed();
         let names: Vec<_> = self.entrances.iter().map(|id| self.site_name(id)).collect();
-        if self.live.cache.delivery().is_some() {
+        if self.live.cache.hauling().is_some() {
             let entrances = &self.entrances;
             let people = self.names();
             let site = |id: &str| {
@@ -954,6 +1001,7 @@ impl Survey {
         let point = |at: [f32; 2]| self.on_map(*map, at.into());
         let inside = p.with_clip_rect(p.clip_rect().intersect(*map));
         if !self.hud.debug_map {
+            self.paint_reports(&inside, *map);
             marks = self.paint_places(&inside, *map, point);
         }
         if let Some(shown) = self.displayed {
@@ -1030,6 +1078,7 @@ impl Survey {
             self.land().footprint(&p, rect, camera, brush);
         }
         if let Some(camera) = self.displayed {
+            self.paint_reported(&p, rect, camera);
             self.paint_sight(&p, rect, camera);
         }
         let card = self.selection(ui, rect);

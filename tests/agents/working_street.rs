@@ -61,7 +61,11 @@ fn check_store_crew(s: &mut Session, tick: u64) {
             (tick, id, state, loaded),
             "resident {id} at {tick}"
         );
-        assert_eq!((r.from, r.to), route, "resident {id} at {tick}");
+        assert_eq!(
+            (r.from.unwrap(), r.to.unwrap()),
+            route,
+            "resident {id} at {tick}"
+        );
         assert_eq!(
             (r.returning, r.request),
             (returning, (state != Idle).then_some(0))

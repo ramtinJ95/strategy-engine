@@ -93,7 +93,7 @@ pub(in crate::viewer) struct Unmet<'a> {
 
 impl Survey {
     fn board(&self) -> Option<&crate::traffic::Supply> {
-        self.live.cache.delivery()?.supply.as_deref()
+        self.live.cache.hauling()?.supply.as_deref()
     }
 
     /// The good a site went short of and still lacks.
@@ -251,7 +251,7 @@ impl Survey {
 
     /// What a building uses up, with the controls to change it.
     pub(super) fn needs_card(&self, ui: &mut Ui, id: &str) -> Option<Control> {
-        let t = self.live.cache.delivery()?;
+        let t = self.live.cache.hauling()?;
         let board = t.supply.as_deref()?;
         let mut chosen = None;
         let mut order = None;

@@ -141,6 +141,7 @@ impl Survey {
         let previous = std::mem::replace(&mut self.live, live);
         self.live.entrances_changed = true;
         self.scene_dirty = true;
+        self.catch_up();
         super::controls::Stage::set_selected(self, None);
         previous
     }
@@ -155,8 +156,9 @@ impl Survey {
         else {
             return;
         };
-        // A route check in flight belongs to the session it was asked of.
-        if self.live.preparing() {
+        // A route check in flight, or a rule at the news of a tick, belongs
+        // to the session it was asked of.
+        if self.live.preparing() || self.live.hearing() {
             return;
         }
         let action = *action;
@@ -254,7 +256,7 @@ impl Survey {
                 State::Solving { .. } => Phase::Solving,
                 State::Preview { .. } => Phase::Preview(None),
             },
-            trial: committed.cache.delivery().is_some(),
+            trial: committed.cache.hauling().is_some(),
             locked: self.live.editing_site() || self.live.roads.draft.is_some(),
             centre: self.navigation.camera().target.map(f64::from),
         };

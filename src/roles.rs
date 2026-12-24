@@ -49,6 +49,9 @@ pub(crate) struct Entry {
     /// Fewest and most people who live in one; nobody when absent.
     #[serde(default)]
     household: Option<[u16; 2]>,
+    /// Whoever comes here tells what they have seen.
+    #[serde(default)]
+    pub reports: bool,
     /// Goods it takes in from whoever makes them and hands on to whoever
     /// needs them.
     #[serde(default)]

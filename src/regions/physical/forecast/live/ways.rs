@@ -3,7 +3,7 @@
 use super::{Map, Navigation};
 use crate::{
     Motion, Road,
-    kit::villagers::{Gait, VILLAGERS},
+    kit::villagers::Kind,
     motion::{Between, End, Route},
     network::{EPS, Routing},
     regions::physical::{
@@ -22,20 +22,18 @@ use glam::{DVec2, DVec3};
 
 /// How far along its road from a place someone may stand and be there.
 const NEAR: f64 = 16.;
-/// How far from a point of open ground, if others stand on it.
-const AROUND: f64 = 4.;
+/// How far from a point of open ground, if others stand on it: room for some
+/// sixty people.
+const AROUND: f64 = 12.;
 /// How far off a point nobody can stand on they still mean the ground by it.
 const MEANT: f64 = 1.;
 /// How far off a road's edge or anything else that has to stay free the
 /// middle of someone's body stands.
 const CLEAR: f64 = 0.65;
 
-/// How far apart two people stand. Each can leave past the other.
-const APART: f64 = PAST + CELL;
-
-fn alone() -> &'static Gait {
-    &VILLAGERS.gaits.alone
-}
+/// How far apart two people stand: a third gets through between them, on the
+/// grid a way is looked for on. So no crowd shuts anyone in.
+const APART: f64 = 2. * PAST + CELL;
 
 impl Navigation {
     /// The road someone who points here means, and the point on it.
@@ -44,6 +42,13 @@ impl Navigation {
             .map(|(_, road)| (road, routes::closest(p, road)))
             .filter(|(road, at)| at.distance(p) <= road.width() * 0.5 + reach)
             .min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)))
+    }
+
+    /// How wide the road is that this point is on the middle of, if any.
+    fn road_under(&self, p: DVec2) -> Option<f64> {
+        (self.road_at(p, EPS))
+            .filter(|(on, _)| routes::closest(p, on).distance(p) <= 1e-6)
+            .map(|(on, _)| on.width())
     }
 
     /// Whether someone here is off every road, door path and gate.
@@ -79,75 +84,108 @@ impl Navigation {
 impl Map<'_> {
     /// Where someone in the middle of their way can stand on this side of
     /// it, off everything that has to stay free.
-    fn spot(&mut self, road: DVec2, out: DVec2) -> Option<(DVec2, DVec3)> {
+    fn spot(&mut self, kind: Kind, road: DVec2, out: DVec2) -> Option<(DVec2, DVec3)> {
+        let side = if let Some(width) = self.nav.road_under(road) {
+            road + out * (width * 0.5 + CLEAR).max(SIDESTEP)
+        } else {
+            // People keep apart along the map's axes. So whoever leaves a
+            // slanted line square to it gets in the way of the next one on
+            // it. Along the axis that lies most across it they do not, and
+            // they go on until the line passes them by.
+            let across = out.abs();
+            let far = SIDESTEP * (1. + across.min_element() / across.max_element());
+            road + if across.x >= across.y {
+                DVec2::new(far.copysign(out.x), 0.)
+            } else {
+                DVec2::new(0., far.copysign(out.y))
+            }
+        };
+        Some((side, self.aside(kind, road, side)?))
+    }
+
+    /// The body of someone who left their way here for this side of it, if
+    /// they can stand there and get there and back.
+    fn aside(&mut self, kind: Kind, road: DVec2, side: DVec2) -> Option<DVec3> {
         let (_, lift) =
             Motion::body(traffic::SPEED, traffic::LOADED_WIDTH, traffic::HEIGHT).ok()?;
-        let on = (self.nav.road_at(road, EPS))
-            .filter(|(on, _)| routes::closest(road, on).distance(road) <= 1e-6)
-            .map(|(on, _)| on.width());
-        let Some(width) = on else {
-            let side = road + out * SIDESTEP;
-            let clear = self.stands(side)
-                && (self.ask(alone(), |land, sim| land.sees(sim, road, side))).ok()?;
+        if self.nav.road_under(road).is_none() {
+            let clear = self.stands(kind, side)
+                && (self.ask(kind.gait(), |land, sim| land.sees(sim, road, side))).ok()?;
             let [from, to] = [road, side].map(|p| clear.then(|| self.height(p).ok()).flatten());
             let to = to.filter(|to| from.is_some_and(|from| (to - from).abs() <= recall::STEP))?;
-            return Some((side, DVec3::new(side.x, to + lift, side.y)));
-        };
-        let side = road + out * (width * 0.5 + CLEAR).max(SIDESTEP);
+            return Some(DVec3::new(side.x, to + lift, side.y));
+        }
         if !self.nav.keeps_free(side) {
             return None;
         }
         let at = DVec3::new(road.x, self.height(road).ok()? + lift, road.y);
-        Some((side, self.roadside(at, side)?))
+        self.roadside(at, side)
+    }
+
+    /// Somewhere to stand on this side of a point of a road.
+    fn beside(&mut self, kind: Kind, road: DVec2, out: DVec2, others: &Claims) -> Option<End> {
+        let (side, _) = self.spot(kind, road, out)?;
+        (others.leave(side, APART)).then_some(End::Beside { road, side })
     }
 
     /// Somewhere to stand on open ground by a point of it.
-    fn clearing(&mut self, at: DVec2, others: &Claims) -> Result<End, String> {
-        let bar = self.bars(alone(), at)?;
-        let reach = if bar.is_some() { MEANT } else { AROUND };
-        let n = (reach / STATION) as i32;
-        let mut near: Vec<_> = (-n..=n)
-            .flat_map(|z| (-n..=n).map(move |x| glam::IVec2::new(x, z)))
-            .filter(|d| f64::from(d.length_squared()).sqrt() * STATION <= reach)
-            .collect();
-        near.sort_by_key(|d| (d.length_squared(), d.y, d.x));
-        near.into_iter()
-            .map(|d| at + d.as_dvec2() * STATION)
-            .find(|&p| others.leave(p, APART) && self.stands(p))
-            .map(End::At)
-            .ok_or_else(|| bar.unwrap_or("There is no room to wait here").into())
+    fn clearing(&mut self, kind: Kind, at: DVec2, others: &Claims) -> Result<End, String> {
+        // The land alone says what ground they mean, whoever stands there.
+        let Some(meant) = around(at, MEANT).find(|&p| self.stands(kind, p)) else {
+            let bar = self.bars(kind.gait(), at)?;
+            return Err(bar.unwrap_or("There is no room to wait here").into());
+        };
+        for p in around(meant, AROUND) {
+            // Never round a corner or behind a wall.
+            if others.leave(p, APART)
+                && self.stands(kind, p)
+                && (p == meant || self.ask(kind.gait(), |land, sim| land.sees(sim, meant, p))?)
+            {
+                return Ok(End::At(p));
+            }
+        }
+        Err("Too many people stand here".into())
     }
 }
 
+/// The points round one, the nearest first.
+fn around(at: DVec2, reach: f64) -> impl Iterator<Item = DVec2> {
+    let n = (reach / STATION) as i32;
+    let mut near: Vec<_> = (-n..=n)
+        .flat_map(|z| (-n..=n).map(move |x| glam::IVec2::new(x, z)))
+        .filter(|d| f64::from(d.length_squared()).sqrt() * STATION <= reach)
+        .collect();
+    near.sort_by_key(|d| (d.length_squared(), d.y, d.x));
+    near.into_iter().map(move |d| at + d.as_dvec2() * STATION)
+}
+
 impl Ways for Map<'_> {
-    fn way(&mut self, from: &End, to: &End, others: &Claims) -> Result<Way, String> {
+    fn way(&mut self, kind: Kind, from: &End, to: &End, others: &Claims) -> Result<Way, String> {
         let [(out, start), (into, goal)] = [self.nav.sets_out(from)?, self.nav.sets_out(to)?];
-        let way = (self.seek(start, goal, alone(), &others.spots)?).map_err(|lost| match lost {
-            Lost::NoWay => "There is no open way there",
-            Lost::TooFar => "The way there is too long to find",
-        })?;
-        let ends = [way.first(), way.last()].map(|p| p.expect("a way has ends").at);
-        let mut path = self.lay(&out, &way, &into);
-        // Whoever stands in the open sets out from there, and the walk adds
-        // the place itself.
-        let on = |end: &End, p: DVec2| end.spot().is_some_and(|q| q.distance(p) <= EPS);
-        if on(to, ends[1]) {
-            path.pop();
-        }
-        if on(from, ends[0]) && !path.is_empty() {
-            path.remove(0);
-        } else if let (End::Beside { .. }, Some(first)) = (from, path.first_mut()) {
-            first.1 = Ribbon::Native;
-        }
-        let route = Route::Walk {
-            from: from.clone(),
-            to: to.clone(),
-        };
-        let leg = traffic::Leg::walk(&mut *self, route, Between::Solved(path))?;
-        Way::new(leg, ends, |road, out| self.spot(road, out).map(|s| s.1))
+        let way =
+            (self.seek(start, goal, kind.gait(), &others.spots)?).map_err(|lost| match lost {
+                Lost::NoWay => "There is no open way there",
+                Lost::TooFar => "The way there is too long to find",
+            })?;
+        self.along(kind, [from, to], [&out, &into], &way, &others.spots)
     }
 
-    fn stop(&mut self, place: &Place, others: &Claims) -> Result<End, String> {
+    fn still(&mut self, kind: Kind, [from, to]: [&End; 2], old: &Way, part: (f64, f64)) -> bool {
+        let turns = old.part(part);
+        self.open(kind, &turns) && self.lay_again(kind, [from, to], &turns, &[]).is_ok()
+    }
+
+    fn again(&mut self, kind: Kind, [from, to]: [&End; 2], old: &Way) -> Option<Way> {
+        let turns: Vec<_> = old.turns().collect();
+        (self.open(kind, &turns))
+            .then(|| self.lay_again(kind, [from, to], &turns, old.past()).ok())?
+    }
+
+    fn anew(&mut self) {
+        self.cost.visits = 0;
+    }
+
+    fn stop(&mut self, kind: Kind, place: &Place, others: &Claims) -> Result<End, String> {
         let nav = self.nav;
         let (road, at) = match place {
             Place::Site(id) => {
@@ -156,7 +194,7 @@ impl Ways for Map<'_> {
             }
             Place::Ground(at) => match nav.road_at((*at).into(), CLEAR) {
                 Some(found) => found,
-                None => return self.clearing((*at).into(), others),
+                None => return self.clearing(kind, (*at).into(), others),
             },
         };
         // The stations of that road by how far they are from the place.
@@ -185,7 +223,10 @@ impl Ways for Map<'_> {
                 };
                 let out = (b - a).normalize().perp();
                 let p = a.lerp(*b, (s - first) / length);
-                if let Some(end) = [out, -out].iter().find_map(|&o| self.beside(p, o, others)) {
+                if let Some(end) = [out, -out]
+                    .iter()
+                    .find_map(|&o| self.beside(kind, p, o, others))
+                {
                     return Ok(end);
                 }
             }
@@ -193,14 +234,27 @@ impl Ways for Map<'_> {
         Err("There is no room to wait here".into())
     }
 
-    fn beside(&mut self, road: DVec2, out: DVec2, others: &Claims) -> Option<End> {
-        let (side, _) = self.spot(road, out)?;
-        (others.leave(side, APART)).then_some(End::Beside { road, side })
+    fn holds(&mut self, kind: Kind, road: DVec2, side: DVec2) -> bool {
+        self.aside(kind, road, side).is_some()
     }
 
-    fn stands(&mut self, at: DVec2) -> bool {
+    fn ground(&mut self, at: DVec2) -> Result<DVec3, String> {
+        let (_, lift) = Motion::body(traffic::SPEED, traffic::WIDTH, traffic::HEIGHT)?;
+        Ok(DVec3::new(at.x, self.height(at)? + lift, at.y))
+    }
+
+    fn stands(&mut self, kind: Kind, at: DVec2) -> bool {
         self.nav.keeps_free(at)
-            && (self.ask(alone(), |land, sim| land.round(sim, at))).is_ok_and(|r| r.is_some())
+            && (self.ask(kind.gait(), |land, sim| land.round(sim, at))).is_ok_and(|r| r.is_some())
+    }
+
+    fn leaves(&mut self, kind: Kind, at: DVec2) -> bool {
+        self.nav.road_under(at).is_some()
+            || (self.ask(kind.gait(), |land, sim| {
+                land.pass(&[], at);
+                land.leaves(sim, at)
+            }))
+            .is_ok_and(|cells| !cells.is_empty())
     }
 
     fn roadside(&mut self, road: DVec3, side: DVec2) -> Option<DVec3> {
@@ -209,6 +263,63 @@ impl Ways for Map<'_> {
 }
 
 impl Map<'_> {
+    /// Whether they can still walk between these places as they did.
+    fn open(&mut self, kind: Kind, turns: &[(DVec2, bool)]) -> bool {
+        turns.windows(2).all(|pair| {
+            let [(a, _), (b, open)] = [pair[0], pair[1]];
+            if open {
+                (self.ask(kind.gait(), |land, sim| land.sees(sim, a, b))).is_ok_and(|sees| sees)
+            } else {
+                self.nav.graph().is_ok_and(|roads| roads.runs(a, b))
+            }
+        })
+    }
+
+    fn lay_again(
+        &mut self,
+        kind: Kind,
+        [from, to]: [&End; 2],
+        turns: &[(DVec2, bool)],
+        past: &[DVec2],
+    ) -> Result<Way, String> {
+        let way: Vec<_> = turns.iter().map(|&(at, open)| Turn { at, open }).collect();
+        let [(out, _), (into, _)] = [self.nav.sets_out(from)?, self.nav.sets_out(to)?];
+        self.along(kind, [from, to], [&out, &into], &way, past)
+    }
+
+    /// The walk along a way, between what leads to it from either end.
+    fn along(
+        &mut self,
+        kind: Kind,
+        [from, to]: [&End; 2],
+        [out, into]: [&[crate::RoutePoint<'static>]; 2],
+        way: &[Turn],
+        past: &[DVec2],
+    ) -> Result<Way, String> {
+        let ends = [way.first(), way.last()].map(|p| p.expect("a way has ends").at);
+        let mut path = self.lay(out, way, into);
+        // Whoever stands in the open sets out from there, and the walk adds
+        // the place itself.
+        let on = |end: &End, p: DVec2| end.spot().is_some_and(|q| q.distance(p) <= EPS);
+        if on(to, ends[1]) {
+            path.pop();
+        }
+        if on(from, ends[0]) && !path.is_empty() {
+            path.remove(0);
+        } else if let (End::Beside { .. }, Some(first)) = (from, path.first_mut()) {
+            first.1 = Ribbon::Native;
+        }
+        let route = Route::Walk {
+            from: from.clone(),
+            to: to.clone(),
+        };
+        let leg = traffic::Leg::walk(&mut *self, route, Between::Solved(path))?;
+        let turns = way.iter().map(|t| (t.at, t.open));
+        Way::new(leg, turns, past, |road, out| {
+            self.spot(kind, road, out).map(|s| s.1)
+        })
+    }
+
     /// A way found, between what leads to it from either end.
     pub(in crate::regions::physical::forecast) fn lay(
         &self,

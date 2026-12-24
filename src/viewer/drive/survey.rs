@@ -831,7 +831,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
                 let mut bread = t
                     .agents
                     .iter()
-                    .filter(|a| a.lane == 2)
+                    .filter(|a| a.lane == Some(2))
                     .filter_map(|a| a.position);
                 let a = key(s.side, bread.next().unwrap());
                 let b = key(s.side, bread.next().unwrap());
@@ -885,7 +885,7 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
         let bread: Vec<_> = t
             .agents
             .iter()
-            .filter(|a| a.lane == 2)
+            .filter(|a| a.lane == Some(2))
             .map(|a| a.position.map(|p| key(s.side, p)))
             .collect();
         if away && line.contains("observe") {
@@ -968,7 +968,15 @@ fn streamed_bridge_carries_flour_and_reports_a_stranded_load() {
                     (4, "bread")
                 };
                 let carrier = &t.agents[agent];
-                assert_eq!(t.supply.as_ref().unwrap().bins(carrier.lane).1.good, good);
+                assert_eq!(
+                    t.supply
+                        .as_ref()
+                        .unwrap()
+                        .bins(carrier.lane.unwrap())
+                        .1
+                        .good,
+                    good
+                );
                 let p = carrier.position.unwrap();
                 let water = world.water(p.xz());
                 assert!(water.discharge_lps > 0. && p.y > water.surface_elevation.unwrap());
@@ -1650,6 +1658,72 @@ fn live_open_ground_is_crossed_round_walls_and_through_what_opens() {
 }
 
 #[test]
+#[ignore = "a second kind beside the carriers, with and without them; requires a wgpu adapter"]
+fn live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery() {
+    use crate::traffic::walk::Phase;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut ways, mut census) = (0, Vec::new(), Vec::new());
+    let mut refused = Vec::new();
+    for line in include_str!("../../../tests/traces/live-actor-kinds.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        if let Some(why) = &f.view.refusal {
+            assert!(line.contains("duty") || line.contains("settle"), "{line}");
+            refused.push(why.clone());
+        }
+        let out = |p: &crate::Listed| p.id.to_string().contains('#');
+        if let Some(people) = &f.view.people {
+            census.push(
+                people
+                    .iter()
+                    .filter(|p| out(p))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let on_ground = f.traffic.as_ref().map_or(0, |t| {
+            (t.agents.iter().filter(|a| a.lane.is_none())).count()
+        });
+        match shot {
+            1 => assert_eq!(on_ground, 0),
+            3 | 4 => {
+                let aim = f.view.roads.as_ref().unwrap().send_preview.as_ref();
+                assert!(aim.unwrap().found && aim.unwrap().way.refusal.is_none());
+                ways.push(aim.unwrap().way.points.clone());
+            }
+            5 => {
+                let t = f.traffic.as_ref().unwrap();
+                let walk = |a: &&crate::traffic::Agent| {
+                    a.lane.is_none() && a.walk.as_ref().is_some_and(|w| w.phase == Phase::Walks)
+                };
+                assert!(t.agents.iter().filter(walk).count() >= 2);
+            }
+            // The delivery ended, another began, and one was taken away.
+            2 | 6 | 7 => assert_eq!(on_ground, 5),
+            8 => assert_eq!(on_ground, 4),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 8);
+    // Between the same places, each kind by its own gait.
+    let apart = (ways[0].iter())
+        .map(|p| {
+            (ways[1].iter())
+                .map(|q| p.distance(*q))
+                .fold(f64::MAX, f64::min)
+        })
+        .fold(0., f64::max);
+    assert!(apart > 5., "{apart}");
+    assert!(!refused.is_empty());
+    // As they were saved, though they had walked on, and past the delivery.
+    assert_eq!(census[0], census[1]);
+    assert!(census[0].len() == 5 && census[2].len() == 5 && census[4].len() == 4);
+}
+
+#[test]
 #[ignore = "what a carrier and a tower see, laid on the valley; requires a wgpu adapter"]
 fn live_sight_follows_a_walk_a_breach_the_night_and_a_load() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
@@ -1685,6 +1759,61 @@ fn live_sight_follows_a_walk_a_breach_the_night_and_a_load() {
     assert!([12, 13, 14].map(seen) == [seen(10); 3]);
     // A tower taken down takes its view along, and its notice keeps the undo.
     assert!(seen(15) == 0 && undo);
+}
+
+#[test]
+#[ignore = "a scout's report over a longer way home; requires a wgpu adapter"]
+fn live_sightings_wait_for_the_scout_and_come_later_past_a_closed_gate() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut told, mut shots) = (Vec::new(), Vec::new());
+    for line in include_str!("../../../tests/traces/live-sightings.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        told.extend(f.view.sightings.clone());
+        if f.view.png_base64.is_some() {
+            let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+            shots.push([says("Not told yet"), says(" were here · "), f.view.reports]);
+        }
+    }
+    let [
+        carried,
+        before,
+        first,
+        empty,
+        again,
+        none,
+        later,
+        far,
+        loaded,
+    ] = &told[..]
+    else {
+        panic!("{} answers", told.len());
+    };
+    use crate::sightings::Known;
+    // Only whoever saw it has it, before and after a load.
+    assert!(carried.sightings.len() == 3 && carried.sightings[0].reported.is_none());
+    assert_eq!(again.sightings, carried.sightings);
+    for unknown in [before, none] {
+        assert!(unknown.sightings.is_empty() && unknown.at == Some(Known::Unseen));
+    }
+    // It is told once, and later where the gate is shut on the way.
+    assert!(empty.sightings.is_empty());
+    let [first, late] = [first, later].map(|t| {
+        assert!(matches!(t.at, Some(Known::Taken { .. })));
+        &t.sightings[0]
+    });
+    let ticks = |s: &crate::Sighting| (s.seen.tick, s.reported.unwrap().tick);
+    assert!(ticks(first).0 < ticks(first).1 && ticks(late).1 > ticks(first).1 + 600);
+    assert!(late.age_minutes > first.age_minutes + 5);
+    assert_eq!(far.at, Some(Known::Unseen));
+    assert_eq!(loaded.sightings, later.sightings);
+    // The card, then the pin; the ground is shaded only while asked for.
+    let [card, pin, _, _, ground, plain] = shots[..] else {
+        panic!("{} shots", shots.len());
+    };
+    assert_eq!(card, [true, false, false]);
+    assert_eq!(pin, [false, true, false]);
+    assert_eq!((ground, plain), ([false, true, true], [false, true, false]));
 }
 
 #[test]

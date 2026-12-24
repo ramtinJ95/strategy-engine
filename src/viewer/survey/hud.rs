@@ -146,8 +146,8 @@ pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui
 
 impl Survey {
     /// Running deliveries need no extra HUD. One that is done, short or
-    /// stuck, or an order whose carriers are all off the job, should say
-    /// why, even when the camera is nowhere near.
+    /// stuck, an order whose carriers are all off the job, or someone left
+    /// off it by a script that no longer runs, should say why, even when the camera is nowhere near.
     pub(super) fn delivery_notice(&mut self, ui: &Ui, rect: Rect) {
         use crate::traffic::TrafficStatus;
         if self.hud.drawer.is_some() {
@@ -175,6 +175,14 @@ impl Survey {
                 }
             }
         }
+        for (script, who) in self.left_behind() {
+            if !missing.iter().any(|m| m.2 == who)
+                && let Some(seat) = t.seat(&who)
+            {
+                let why = format!("{script} no longer runs · Still off the job");
+                missing.push((why, self.carrier_name(seat), who));
+            }
+        }
         let held_up = t.holds_up().is_some();
         let text = match t.status {
             // Nothing gets by until the player acts, whatever else waits.
@@ -182,6 +190,8 @@ impl Survey {
                 format!("{} is held up · Send them elsewhere", self.carrier_name(id))
             }
             _ if let Some(waits) = waits => waits,
+            // Nothing else is wrong while nobody carries.
+            _ if self.live.cache.hauling().is_none() => return,
             TrafficStatus::Running | TrafficStatus::Complete
                 if let Some(short) = self.shortfall() =>
             {
@@ -324,7 +334,7 @@ fn clock(minute: u16) -> String {
 
 impl Survey {
     fn stock(&self, ui: &mut Ui) {
-        let board = self.live.cache.delivery().and_then(|t| t.supply.as_ref());
+        let board = self.live.cache.hauling().and_then(|t| t.supply.as_ref());
         let Some(board) = board else {
             ui.add(egui::Label::new(&self.title).truncate());
             return;
@@ -440,7 +450,8 @@ impl Survey {
                 label.append(&hour, 0., line(hud::BODY, text));
                 // What a player set aside from the running clock, so a dark
                 // noon explains itself with the panel closed.
-                let aside = now.aside(self.advances());
+                let aside =
+                    (self.thinking().map(str::to_owned)).or_else(|| now.aside(self.advances()));
                 if let Some(aside) = &aside {
                     label.append(&format!("\n{aside}"), 0., line(hud::SMALL, ACCENT));
                 }
@@ -530,7 +541,7 @@ impl Survey {
                     if self.valley.is_some() {
                         self.valley_controls(ui);
                     }
-                    if let Some(t) = self.live.cache.delivery() {
+                    if let Some(t) = self.live.cache.hauling() {
                         self.playback.traffic_status(ui, t, self.live.committing());
                         if self.hud.drawer != Some(Drawer::Scenario) {
                             let enabled = !self.busy() && self.live.idle();
@@ -642,10 +653,12 @@ impl Survey {
                         ) {
                             // None is nothing at all, what someone sees included.
                             let clear = id.is_none();
-                            let on = self.heatmap() == id && !(clear && self.sighted().is_some());
+                            let other = self.sighted().is_some() || self.reports.shown;
+                            let on = self.heatmap() == id && !(clear && other);
                             if ui.selectable_label(on, name).clicked() {
                                 if clear {
                                     self.control(controls::Control::Sight { viewer: None });
+                                    self.control(controls::Control::Reports { shown: false });
                                 }
                                 self.control(controls::Control::Heatmap {
                                     field: id.map(str::to_owned),
@@ -653,7 +666,8 @@ impl Survey {
                                 self.hud.drawer = None;
                             }
                         }
-                        if let Some(control) = self.sight_row(ui) {
+                        let sight = self.sight_row(ui);
+                        if let Some(control) = sight.or(self.reports_row(ui)) {
                             self.control(control);
                             self.hud.drawer = None;
                         }

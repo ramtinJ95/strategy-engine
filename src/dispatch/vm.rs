@@ -31,8 +31,46 @@ pub(super) enum Value<'a> {
     Function,
     /// A table, or text that is not UTF-8.
     Other,
-    /// Only from the engine: raises this reason in the script.
-    Refused(&'a str),
+}
+
+/// What the engine answers a script: a value, or a table of them.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Answer {
+    Nil,
+    Number(f64),
+    Flag(bool),
+    Text(String),
+    List(Vec<Answer>),
+    /// Fields by name.
+    Record(Vec<(String, Answer)>),
+}
+
+impl Answer {
+    /// This value, then all it holds.
+    fn lay(&self, out: &mut Vec<Raw>) {
+        let holding = |kind, count: usize| Raw {
+            kind,
+            number: count as f64,
+            ..Value::Nil.raw()
+        };
+        match self {
+            Self::Nil => out.push(Value::Nil.raw()),
+            Self::Number(n) => out.push(Value::Number(*n).raw()),
+            Self::Flag(on) => out.push(Value::Flag(*on).raw()),
+            Self::Text(text) => out.push(Value::Text(text).raw()),
+            Self::List(items) => {
+                out.push(holding(7, items.len()));
+                items.iter().for_each(|item| item.lay(out));
+            }
+            Self::Record(fields) => {
+                out.push(holding(8, fields.len()));
+                for (name, value) in fields {
+                    out.push(Value::Text(name).raw());
+                    value.lay(out);
+                }
+            }
+        }
+    }
 }
 
 impl Value<'_> {
@@ -44,7 +82,6 @@ impl Value<'_> {
             Self::Flag(on) => (3, f64::from(u8::from(on)), ""),
             Self::Function => (4, 0., ""),
             Self::Other => (5, 0., ""),
-            Self::Refused(why) => (6, 0., why),
         };
         Raw {
             kind,
@@ -78,14 +115,20 @@ impl Raw {
 #[repr(C)]
 struct Call {
     fuel: u64,
-    host_steps: u64,
     handler: *const c_char,
     facts: *const Raw,
     fact_values: usize,
     hosts: *const Raw,
     questions: usize,
     orders: usize,
-    answer: unsafe extern "C" fn(*mut c_void, usize, *const Raw, usize, *mut Raw),
+    answer: unsafe extern "C" fn(
+        *mut c_void,
+        usize,
+        *const Raw,
+        usize,
+        *mut u64,
+        *mut usize,
+    ) -> *const Raw,
     context: *mut c_void,
     result: Raw,
     collect: bool,
@@ -126,13 +169,16 @@ unsafe extern "C-unwind" {
 }
 
 /// What a script asks of the engine during a call: a host function by its
-/// place in the list, with its arguments.
-pub(super) type Answer<'a> = dyn FnMut(usize, &[Value<'_>]) -> Result<Value<'static>, String> + 'a;
+/// place in the list, with its arguments and the steps that are left. The
+/// engine takes from those what the answer costs.
+pub(super) type Asked<'a> = dyn FnMut(usize, &[Value<'_>], &mut u64) -> Result<Answer, String> + 'a;
 
 struct Context<'a, 'b> {
-    answer: &'a mut Answer<'b>,
-    /// Keeps the last reason while vm.cpp copies it.
-    refused: String,
+    asked: &'a mut Asked<'b>,
+    /// The last answer, or why there was none, and the same as vm.cpp reads
+    /// it: that points into the first.
+    last: Result<Answer, String>,
+    laid: Vec<Raw>,
 }
 
 /// # Safety
@@ -143,31 +189,37 @@ unsafe extern "C" fn answer(
     row: usize,
     args: *const Raw,
     count: usize,
-    reply: *mut Raw,
-) {
-    // SAFETY: by the contract above; the context is borrowed for the call.
-    let (context, raw) = unsafe {
+    fuel: *mut u64,
+    length: *mut usize,
+) -> *const Raw {
+    // SAFETY: by the contract above; the context is borrowed for the call,
+    // and vm.cpp leaves its live fuel alone until this returns.
+    let (context, raw, fuel) = unsafe {
         let args: &[Raw] = if count == 0 {
             &[]
         } else {
             std::slice::from_raw_parts(args, count)
         };
-        (&mut *context.cast::<Context>(), args)
+        (&mut *context.cast::<Context>(), args, &mut *fuel)
     };
     let mut args = [Value::Nil; 4];
     for (arg, raw) in args.iter_mut().zip(raw) {
         // SAFETY: the text is on the script's stack until this returns.
         *arg = unsafe { raw.value() };
     }
-    let value = match (context.answer)(row, &args[..count.min(4)]) {
-        Ok(value) => value,
-        Err(why) => {
-            context.refused = why;
-            Value::Refused(&context.refused)
-        }
-    };
-    // SAFETY: vm.cpp passes a live reply.
-    unsafe { *reply = value.raw() };
+    context.laid.clear();
+    context.last = (context.asked)(row, &args[..count.min(4)], fuel);
+    match &context.last {
+        Ok(answer) => answer.lay(&mut context.laid),
+        // Raises this reason in the script.
+        Err(why) => context.laid.push(Raw {
+            kind: 6,
+            ..Value::Text(why).raw()
+        }),
+    }
+    // SAFETY: vm.cpp passes a live length.
+    unsafe { *length = context.laid.len() };
+    context.laid.as_ptr()
 }
 
 /// One call of a handler.
@@ -175,8 +227,8 @@ pub(super) struct Ask<'a> {
     pub handler: &'a CStr,
     /// The table it is given: names and values by turns.
     pub facts: &'a [Value<'a>],
-    /// The names of the host functions it may use: the questions, then the
-    /// orders. With neither it is given only the facts.
+    /// The host functions it may use: the questions, then the orders. With
+    /// neither it is given only the facts.
     pub questions: &'a [&'a str],
     pub orders: &'a [&'a str],
 }
@@ -188,9 +240,6 @@ pub(super) struct Budget {
     /// does not depend on what ran before this budget.
     pub collect: bool,
 }
-
-/// What one host function costs, as it may look through all of a delivery.
-pub(super) const HOST_STEPS: u64 = 64;
 
 const MEMORY: &str = "VM memory";
 const STEPS: &str = "step budget";
@@ -375,7 +424,7 @@ impl Vm {
     pub(super) fn entries(
         &mut self,
         budget: &mut Budget,
-        answer: &mut Answer<'_>,
+        answer: &mut Asked<'_>,
     ) -> Result<(), String> {
         self.enter(null(), &[], &[], [0, 0], budget, answer)
             .map(drop)
@@ -387,14 +436,15 @@ impl Vm {
         &mut self,
         ask: &Ask<'_>,
         budget: &mut Budget,
-        answer: &mut Answer<'_>,
+        answer: &mut Asked<'_>,
     ) -> Result<Option<f64>, String> {
         let facts: ArrayVec<Raw, 32> = ask.facts.iter().map(|v| v.raw()).collect();
         let hosts: ArrayVec<Raw, 32> = (ask.questions.iter().chain(ask.orders))
-            .map(|name| Value::Text(name).raw())
+            .map(|&name| Value::Text(name).raw())
             .collect();
         let split = [ask.questions.len(), ask.orders.len()];
-        self.enter(ask.handler.as_ptr(), &facts, &hosts, split, budget, answer)
+        let handler = ask.handler.as_ptr();
+        self.enter(handler, &facts, &hosts, split, budget, answer)
     }
 
     fn enter(
@@ -404,15 +454,15 @@ impl Vm {
         hosts: &[Raw],
         [questions, orders]: [usize; 2],
         budget: &mut Budget,
-        reply: &mut Answer<'_>,
+        asked: &mut Asked<'_>,
     ) -> Result<Option<f64>, String> {
         let mut context = Context {
-            answer: reply,
-            refused: String::new(),
+            asked,
+            last: Ok(Answer::Nil),
+            laid: Vec::new(),
         };
         let mut call = Call {
             fuel: budget.steps,
-            host_steps: HOST_STEPS,
             handler,
             facts: facts.as_ptr(),
             fact_values: facts.len(),

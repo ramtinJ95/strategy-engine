@@ -31,7 +31,7 @@ fn one_crew_switches_goods_and_destinations_then_waits_for_stock() {
     let spare = s.traffic().unwrap().resident(1).unwrap();
     assert_eq!(spare.agent.state, State::Idle);
     assert_eq!(spare.request, None);
-    assert_eq!((spare.from, spare.to), ("mill", "mill"));
+    assert_eq!((spare.from, spare.to), (Some("mill"), Some("mill")));
     for tick in 0..=5638 {
         let t = s.traffic().unwrap();
         assert_eq!(t.tick, tick);

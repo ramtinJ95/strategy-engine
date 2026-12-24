@@ -220,9 +220,11 @@ impl Traffic {
             recall: _,
             walk: _,
             person: _,
+            kind: _,
         } in agents
         {
-            lane.feed(&mut residents);
+            // Whoever has none is out alone: `loose.v1` tells.
+            lane.unwrap_or(lanes.len()).feed(&mut residents);
             release.feed(&mut residents);
             state.feed(&mut residents);
             position.feed(&mut residents);
@@ -259,6 +261,15 @@ impl Traffic {
             "barred.v1".feed(&mut residents);
             for agent in agents {
                 barred(agent).feed(&mut residents);
+            }
+        }
+
+        // Optional: everyone is on a crew and of the first kind.
+        if (agents.iter()).any(|a| a.lane.is_none() || a.kind != Default::default()) {
+            "loose.v1".feed(&mut residents);
+            for agent in agents {
+                agent.lane.is_none().feed(&mut residents);
+                agent.kind.feed(&mut residents);
             }
         }
 

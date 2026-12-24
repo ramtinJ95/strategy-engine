@@ -12,6 +12,7 @@
       "id": "house", "name": "House", "shape": "house", "group": "Homes",
       "purpose": "A home",
       "household": [2, 4],
+      "reports": true,
       "stock": [{ "good": "bread", "units": 5 }],
       "uses": [{ "good": "bread", "schedule": { "units": 1, "ticks": 3600 }, "order": 2 }]
     },
@@ -36,6 +37,7 @@
     {
       "id": "store", "name": "Store", "shape": "store", "group": "Storage",
       "purpose": "Keeps goods under a loading canopy",
+      "reports": true,
       "keeps": ["grain", "bread", "timber", "planks"],
       "stock": [{ "good": "grain", "units": 4 }, { "good": "timber", "units": 4 }],
       "carriers": 2
