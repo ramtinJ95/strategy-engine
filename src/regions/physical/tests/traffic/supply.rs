@@ -3787,16 +3787,15 @@ fn someone_whose_way_is_cut_stops_and_goes_on_once_it_opens() {
 }
 
 #[test]
-fn a_load_after_an_undo_can_still_undo_every_home() {
+fn a_load_undoes_as_many_edits_as_before_the_save() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
-    let first = s.cache.people.clone();
     run(&mut s, json!({"op":"vacate_site","id":"plot12"}));
     // One edit more than the layout keeps undos for. After one undo there
-    // are fewer undos than edits, and a load takes every edit again.
+    // are fewer undos than edits.
     for n in 0..16 {
         let turn = ["close", "open"][n % 2];
         run(
@@ -3806,12 +3805,20 @@ fn a_load_after_an_undo_can_still_undo_every_home() {
     }
     run(&mut s, json!({"op":"undo_layout"}));
     run(&mut s, json!({"op":"save_slot","slot":"home"}));
+    let undo = |s: &mut Stream| {
+        let offered = s.cache.worker.undos;
+        let done = std::iter::from_fn(|| s.execute(Action::UndoLayout {}).ok().map(drop)).count();
+        (offered, done, s.cache.worker.undos, s.cache.people.clone())
+    };
+    let before = undo(&mut s);
+    assert_eq!((before.0, before.1, before.2), (15, 15, 0));
     run(&mut s, json!({"op":"load_slot","slot":"home"}));
-    for _ in 0..16 {
-        run(&mut s, json!({"op":"undo_layout"}));
-    }
-    assert!(s.execute(Action::UndoLayout {}).is_err());
-    assert_eq!(s.cache.people, first);
+    assert!(undo(&mut s) == before);
+    // With none left and an edit still in it, the view offers none.
+    run(&mut s, json!({"op":"save_slot","slot":"spent"}));
+    let load = (s.cache).load_slot::<crate::regions::view::Live>("spent", false);
+    let (live, _) = load.unwrap()().unwrap();
+    assert_eq!((live.cache.edits.len(), live.roads.undo_depth), (1, 0));
 }
 
 #[test]
