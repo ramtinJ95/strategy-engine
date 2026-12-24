@@ -123,7 +123,7 @@ impl Cache {
             if let Some(who) = o.order.told()
                 && !tellers.contains_key(who)
             {
-                let by = o.by.map(|by| (by.script.clone(), by.identity.clone()));
+                let by = o.by.map_or("player", |by| &by.script).into();
                 tellers.insert(who.clone(), by);
             }
         }

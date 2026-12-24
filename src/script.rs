@@ -195,9 +195,9 @@ pub struct Giver {
     pub on: News,
 }
 
-/// Who last told each person what to do in this delivery, a script by its name
-/// and identity. None is the player.
-pub(crate) type Tellers = std::collections::BTreeMap<PersonId, Option<(String, String)>>;
+/// Who last told each person what to do in this delivery: `player`, or a
+/// script by its name.
+pub(crate) type Tellers = std::collections::BTreeMap<PersonId, String>;
 
 /// Orders of a script that the engine refused. It took none that the script
 /// gave on the same news, and the script stays in force.
@@ -351,7 +351,6 @@ impl Slot {
         mut first: bool,
     ) -> Result<Option<(Vec<Action>, Giver)>, String> {
         loop {
-            valley.asks = self.rule().identity;
             match self.rule.hear(valley, news, first) {
                 Ok(None) => return Ok(None),
                 Ok(Some(orders)) => {

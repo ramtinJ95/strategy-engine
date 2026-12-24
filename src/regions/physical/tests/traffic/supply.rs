@@ -1993,14 +1993,12 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     assert_eq!(orders(&mut s), given);
     assert!(metres(&mut s).is_some());
 
-    // Another script of the same name takes over from it once, and leaves
+    // Another script puts back whom that one took off, once, and leaves
     // alone whom the player told since.
     let takes_over = format!(
         "return {{ version = 1, every = 60, tick = function(event, ask, order)
             local now = ask.person('{sent}')
-            if now.told_by == 'edited' and not now.mine then
-                order.duty('{sent}', now.off)
-            end
+            if now.off and now.told_by ~= 'player' then order.duty('{sent}', true) end
         end }}"
     );
     let rule = crate::dispatch::Draft::fixture(&takes_over);

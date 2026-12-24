@@ -343,12 +343,8 @@ impl Survey {
     /// What a carrier's card says, a label and its text on each row.
     fn carrier_facts(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let mut facts = self.errand(id)?;
-        let agent = &self.live.cache.delivery()?.agents[id];
-        if (agent.off || agent.walk.is_some())
-            && let Some(by) = self.told_by(self.person(id)?)
-        {
-            facts.push(("Told by", by));
-        }
+        let by = self.told_by(self.person(id)?);
+        facts.extend(by.map(|by| ("Told by", by)));
         let seen = self.untold(self.person(id)?);
         facts.extend(seen.map(|seen| ("Has seen", seen)));
         let person = self.live.cache.person(self.person(id)?).ok()?;

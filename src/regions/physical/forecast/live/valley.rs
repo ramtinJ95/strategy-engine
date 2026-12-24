@@ -38,9 +38,8 @@ pub(crate) struct Valley<'a> {
     now: Moment,
     /// What it was told of by now, and what people carry.
     book: &'a Book,
-    /// By the orders up to here, and which script asks now.
+    /// By the orders up to here.
     tellers: Tellers,
-    pub asks: Option<String>,
     /// None where a script is only tried before it is applied.
     land: Option<RefCell<Map<'a>>>,
     /// The layout and the air on this tick, for whoever looks.
@@ -97,7 +96,7 @@ pub(crate) struct Found {
     /// The building they were sent to.
     pub to: Option<String>,
     /// Who gave them their last order, if anyone did.
-    pub told_by: Option<Option<(String, String)>>,
+    pub told_by: Option<String>,
 }
 
 /// The delivery after a rule heard the news of a tick, and what it ordered.
@@ -125,7 +124,6 @@ impl<'a> Valley<'a> {
             now: Moment::default(),
             book,
             tellers: Tellers::new(),
-            asks: None,
             land: None,
             asked: None,
         }
@@ -335,7 +333,6 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
         now,
         book: &book,
         tellers,
-        asks: None,
         land: Some(map.into()),
         asked: Some(&asked),
     };
@@ -343,8 +340,7 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
     for (n, news) in news.iter().enumerate() {
         if let Some((given, by)) = slot.hear(&mut valley, news, n == 0)? {
             for who in given.iter().filter_map(Action::told) {
-                let by = (by.script.clone(), by.identity.clone());
-                valley.tellers.insert(who.clone(), Some(by));
+                valley.tellers.insert(who.clone(), by.script.clone());
             }
             orders.extend(given.into_iter().map(|order| (order, by.clone())));
         }

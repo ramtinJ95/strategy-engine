@@ -4,8 +4,9 @@
 -- also in a delivery that begins later. They go back once the newest sighting
 -- of that kind is too old, or its place was seen empty since.
 -- A script remembers nothing from one call to the next, but the orders are on
--- record: `mine` is whoever had their last one from this script. Whoever had
--- it from the player is left alone, at work or off it.
+-- record. Whoever had their last one from the player is left alone, at work or
+-- off it. Whoever is off by a script's is put back, also by that of a script
+-- which ran before: this text as it was before an edit, for one.
 local KIND = "stranger"
 local POSTS: { [string]: { x: number, z: number } } = {
 	["plot4.1"] = { x = 131, z = -27 },
@@ -40,7 +41,7 @@ end
 local function stand_down(ask: Ask, order: Order)
 	for _, one in ask.people() do
 		local now = ask.person(one.id)
-		if now.off and now.mine then
+		if now.off and now.told_by ~= "player" then
 			order.duty(one.id, true)
 		end
 	end
