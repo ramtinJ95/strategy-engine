@@ -3527,6 +3527,136 @@ fn as_many_as_fit_strike_and_the_idle_make_room() {
     }
 }
 
+/// Somebody looks for a way to their target on the tick somebody else strikes
+/// it down.
+#[test]
+fn a_last_blow_ends_the_search_that_is_due_on_its_tick() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let points = [[107, -80], [107, -74], [107, -58]];
+    run(
+        &mut s,
+        json!({"op":"wall","id":"wall1","kit":"palisade","points":points,"openings":[[107,-70]]}),
+    );
+    run(
+        &mut s,
+        json!({"op":"gate_closure","id":"wall1-gate1","action":"close"}),
+    );
+    // No way leads off the tongue of land behind the gate.
+    let cut_off = striker(&mut s, [98., -68.]);
+    let kind = "villager".parse().unwrap();
+    let at = [86., 20.];
+    let Reply::PersonPut { resident, .. } = s.execute(Action::PutPerson { kind, at }).unwrap()
+    else {
+        panic!("another reply")
+    };
+    let target = crate::harm::Target::Person(resident.clone());
+    let to = crate::traffic::walk::Place::Ground([90., 20.]);
+    s.execute(Action::Send {
+        resident: resident.clone(),
+        to,
+    })
+    .unwrap();
+    strike(&mut s, &cut_off, target.clone()).unwrap();
+    let agent = |s: &mut Stream, who: &crate::PersonId| {
+        let t = s.cache.traffic().unwrap();
+        (t.tick, t.agents[t.seat(who).unwrap()].clone())
+    };
+    let looks = |s: &mut Stream| {
+        let strike = serde_json::to_value(agent(s, &cut_off).1.strike).unwrap();
+        strike["look"].as_u64().unwrap()
+    };
+    // Three blows take all of a body, 40 ticks apart, from the next tick on.
+    step_by(&mut s, |t| stands(t, t.seat(&resident).unwrap()));
+    while looks(&mut s) < agent(&mut s, &cut_off).0 + 90 {
+        run(&mut s, json!({"op":"step","ticks":1}));
+    }
+    let due = looks(&mut s);
+    let near = striker(&mut s, [92.5, 20.]);
+    let wait = due - 81 - agent(&mut s, &near).0;
+    run(&mut s, json!({"op":"step","ticks":wait}));
+    strike(&mut s, &near, target).unwrap();
+    run(&mut s, json!({"op":"step","ticks":80}));
+    assert!(agent(&mut s, &resident).1.fallen.is_none());
+    assert_eq!(looks(&mut s), due);
+    run(&mut s, json!({"op":"step","ticks":1}));
+    let (tick, body) = agent(&mut s, &resident);
+    assert!(tick == due && body.fallen.is_some());
+    assert!(!agent(&mut s, &cut_off).1.strikes());
+    run(&mut s, json!({"op":"step","ticks":60}));
+}
+
+#[test]
+fn one_blow_breaks_a_part_and_a_new_order_brings_none_sooner() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let two = [[112., 0.], [112., 4.]].map(|at| striker(&mut s, at));
+    let panel = crate::harm::Target::Part {
+        site: "watch2-b3".into(),
+        part: "stakes".into(),
+    };
+    let stop = |s: &mut Stream, one: &crate::PersonId| {
+        let (resident, target) = (one.clone(), None);
+        s.execute(Action::Strike { resident, target }).unwrap();
+    };
+    let left = |s: &Stream| s.cache.harm().saved().first().map(|h| h.1.0.left);
+    // Up to a tick on which this holds.
+    let until = |s: &mut Stream, done: &dyn Fn(&Stream) -> bool| {
+        for _ in 0..2000 {
+            if done(s) {
+                return;
+            }
+            run(s, json!({"op":"step","ticks":1}));
+        }
+        panic!("not within 2000 ticks");
+    };
+    for one in &two {
+        strike(&mut s, one, panel.clone()).unwrap();
+    }
+    until(&mut s, &|s| {
+        let blows = s.cache.harm().blows();
+        two.iter().all(|one| blows.iter().any(|b| b.by == *one))
+    });
+    stop(&mut s, &two[1]);
+    until(&mut s, &|s| left(s) == Some(40));
+    stop(&mut s, &two[0]);
+    run(&mut s, json!({"op":"step","ticks":40}));
+    // Both strike on one tick, and there is one blow left in it.
+    for one in &two {
+        strike(&mut s, one, panel.clone()).unwrap();
+    }
+    run(&mut s, json!({"op":"step","ticks":1}));
+    let tick = s.cache.traffic().unwrap().tick;
+    let last = s.cache.harm().blows().iter().filter(|b| b.tick == tick);
+    let last: Vec<_> = last.map(|b| b.outcome).collect();
+    assert_eq!(
+        (left(&s), &last[..]),
+        (None, &[crate::harm::Outcome::Breaks][..])
+    );
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert_eq!(left(&s), None);
+
+    // Whoever stops and strikes again, in this delivery or the next, does it
+    // no sooner than if they had gone on.
+    strike(&mut s, &two[0], panel.clone()).unwrap();
+    for ends in [false, true] {
+        let was = left(&s);
+        until(&mut s, &|s| left(s) != was);
+        let was = left(&s);
+        stop(&mut s, &two[0]);
+        if ends {
+            run(&mut s, json!({"op":"clear_motion"}));
+        }
+        strike(&mut s, &two[0], panel.clone()).unwrap();
+        run(&mut s, json!({"op":"step","ticks":39}));
+        assert_eq!(left(&s), was, "ends: {ends}");
+        run(&mut s, json!({"op":"step","ticks":1}));
+        assert_ne!(left(&s), was, "ends: {ends}");
+    }
+}
+
 /// Eight people on their way over open ground, all to the point of it where
 /// a ninth stands.
 fn group_to(s: &mut Stream, to: [f64; 2]) -> Vec<crate::PersonId> {

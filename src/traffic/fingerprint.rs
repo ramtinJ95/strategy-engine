@@ -121,14 +121,12 @@ impl Canonical for &Strike {
         let Strike {
             target,
             hit,
-            ready,
             look,
             lost,
             waits: _, // Words for `lost` and `look`.
         } = self;
         target.feed(out);
         hit.map(|h| h.at).feed(out);
-        ready.feed(out);
         look.feed(out);
         lost.feed(out);
     }
@@ -248,6 +246,7 @@ impl Traffic {
             person: _,
             kind: _,
             strike: _,
+            ready: _,
             fallen: _,
         } in agents
         {
@@ -302,11 +301,13 @@ impl Traffic {
         }
 
         // Optional: nobody strikes here, and nobody has fallen.
-        if (agents.iter()).any(|a| a.strike.is_some() || a.fallen.is_some()) {
+        let struck = |a: &Agent| a.strike.is_some() || a.fallen.is_some() || a.ready > *tick;
+        if agents.iter().any(struck) {
             "harm.v1".feed(&mut residents);
             strikes.feed(&mut residents);
             for agent in agents {
                 agent.strike.as_deref().feed(&mut residents);
+                agent.ready.feed(&mut residents);
                 agent.fallen.as_deref().map(|f| f.at).feed(&mut residents);
             }
         }

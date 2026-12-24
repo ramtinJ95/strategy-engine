@@ -299,6 +299,7 @@ impl Lane {
             walk: None,
             person: None,
             strike: None,
+            ready: 0,
             fallen: None,
         }
     }
@@ -359,6 +360,7 @@ impl Lane {
             next.walk = a.walk.take();
             next.person = a.person.take();
             next.strike = a.strike.take();
+            next.ready = a.ready;
             next.fallen = a.fallen.take();
             if keep_roster {
                 next.state = if a.state == State::Arrived {
@@ -888,6 +890,9 @@ pub struct Agent {
     /// Whom or what they strike, until told otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strike: Option<Box<strike::Strike>>,
+    /// No blow of theirs lands before this tick, whatever they are told.
+    #[serde(skip_serializing_if = "crate::traffic::strike::never")]
+    pub ready: u64,
     /// They fell, and lie there. Then they are off the job and walk nowhere.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallen: Option<Box<strike::Fallen>>,

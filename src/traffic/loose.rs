@@ -35,6 +35,7 @@ impl Agent {
             walk: Some(Box::new(walk)),
             person: None,
             strike: None,
+            ready: 0,
             fallen: None,
         }
     }
@@ -84,13 +85,14 @@ impl Traffic {
     }
 
     /// Everyone on no crew as they are, for the trial after this one, if any
-    /// of them is under way. A walk goes on as it is: the ground they gave
-    /// each other on it is what keeps them from meeting where neither gets
-    /// past.
+    /// of them is under way or struck just now. A walk goes on as it is: the
+    /// ground they gave each other on it is what keeps them from meeting where
+    /// neither gets past.
     pub(crate) fn going_on(&self) -> Option<Vec<Agent>> {
         let goes = |a: &&Agent| a.lane.is_none() || a.fallen.is_some();
         let mut loose: Vec<_> = self.agents.iter().filter(goes).collect();
-        if !loose.iter().any(|a| a.under_way() || a.strikes()) {
+        let busy = |a: &&Agent| a.under_way() || a.strikes() || a.ready > self.tick;
+        if !loose.iter().any(busy) {
             return None;
         }
         let asked = |a: &Agent| a.walk.as_ref().map(|w| w.asked);
@@ -103,8 +105,8 @@ impl Traffic {
         for a in &mut walkers {
             // Whoever fell on a crew is on none after it.
             (a.lane, a.task, a.release) = (None, None, 0);
+            a.ready = a.ready.saturating_sub(self.tick);
             if let Some(strike) = &mut a.strike {
-                strike.ready = strike.ready.saturating_sub(self.tick);
                 strike.look = 0;
             }
         }

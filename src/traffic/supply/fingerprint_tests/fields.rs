@@ -38,6 +38,7 @@ fn fingerprint_tracks_each_delivery_field() {
         |t| &mut t.agents[1],
         fields!(Agent(v) {
             kind ["residents"] => *v = "stranger".parse().unwrap(),
+            ready ["residents"] => *v = u64::MAX,
             lane ["residents"] => *v = Some(1),
             release ["residents"] => *v += 1,
             state ["residents"] => *v = State::Waiting,

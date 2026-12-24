@@ -176,8 +176,14 @@ impl Cache {
             .map(|(part, _)| part.clone())
             .collect();
         for part in due {
-            self.bring_down(tick, part);
+            // Another one may have taken it along.
+            if self.harm.giving.contains_key(&part) {
+                self.bring_down(tick, part);
+            }
         }
+        // All of that ends orders, and maybe theirs.
+        let trial = self.struck_in();
+        let seeks = seeks.filter(|&seat| trial.is_some_and(|t| t.agents[seat].strikes()));
         if let Some(seat) = seeks {
             let action = Action::Follow { seat };
             let found = self.ask(&action)?;
@@ -213,11 +219,13 @@ impl Cache {
 
     fn land(&mut self, tick: u64, swing: Swing) {
         let t = self.struck_in().expect("a delivery with blows");
-        let Some(by) = t.agents[swing.by].person.clone() else {
+        let a = &t.agents[swing.by];
+        let Some(by) = a.person.clone() else {
             return;
         };
-        // Of two who strike each other down on one tick, the first seat does.
-        if t.agents[swing.by].fallen.is_some() {
+        // A blow before it on this tick may have ended their order: it took
+        // the target, or them. The first seat goes first.
+        if a.strike.as_ref().is_none_or(|s| s.target != swing.target) {
             return;
         }
         let (condition, outcome) = match &swing.target {
@@ -260,15 +268,14 @@ impl Cache {
     }
 
     fn hurt(&mut self, who: &PersonId, force: u32, by: &PersonId) -> Option<(Condition, Outcome)> {
-        if self.people.get(who)?.fallen() {
-            return None;
-        }
+        // A part that broke on this tick may have sent them indoors.
+        let t = self.struck_in()?;
+        let seat = t.seat(who).filter(|&seat| t.agents[seat].at().is_some())?;
         let left = self.people.hurt(who, force, by.clone());
         if !left.spent() {
             return Some((left, Outcome::Holds));
         }
         let t = self.struck_in().expect("a delivery with blows");
-        let seat = t.seat(who).expect("whoever was hit");
         t.fall(seat);
         t.hold_all(|target| matches!(target, Target::Person(p) if p == who));
         let fallen = t.agents[seat].fallen.as_deref().expect("they fell").clone();

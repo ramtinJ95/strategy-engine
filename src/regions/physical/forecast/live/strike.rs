@@ -146,7 +146,7 @@ impl Map<'_> {
     ) -> Result<(Option<Outcome>, Option<Wait>), String> {
         let a = &t.agents[seat];
         let kind = a.kind;
-        let strike = a.strike.as_deref().expect("whoever strikes");
+        let strike = a.strike.as_deref().ok_or("They strike nothing")?;
         let from = a.at().ok_or("They are indoors")?;
         let target = strike.target.clone();
         let reach = kind.strike().expect("whoever can").reach;
@@ -270,7 +270,7 @@ impl Map<'_> {
             _ => Wait::Room,
         };
         let a = &t.agents[seat];
-        let from = a.at().expect("out of doors").xz();
+        let from = a.at().ok_or("They are indoors")?.xz();
         let stop = t.stops_at(seat).unwrap_or(from);
         let clear = zone.is_none_or(|zone| !zone.contains(stop));
         if clear && stop.distance(to) <= CLOSE && a.walk.as_ref().is_some_and(|w| !w.barred) {

@@ -1002,7 +1002,8 @@ after it.
 ```
 
 In the reply an agent's `strike` holds the order, with `waits` (`room` or `way`)
-for whoever has no place in reach, and `fallen` where they lie. `valley.harm`
+for whoever has no place in reach, `ready` the tick before which no blow of
+theirs lands, whatever they are told, and `fallen` where they lie. `valley.harm`
 lists every hit part that stands, what is left of it, who struck it last and
 why it has not come down. The census has everyone's `condition`. The engine's
 `custody_trace` adds the `lost` loads and the latest `blows`. A trace waits with

@@ -43,8 +43,6 @@ pub struct Strike {
     /// None for a person, who is where they are.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) hit: Option<Hit>,
-    /// No blow lands before this tick.
-    pub(super) ready: u64,
     /// When they may look for a way next, and how many times in a row there
     /// was none.
     pub(super) look: u64,
@@ -120,6 +118,11 @@ pub(super) struct Strikes {
     pub(super) sought: u64,
 }
 
+/// Whether somebody never struck.
+pub(super) fn never(ready: &u64) -> bool {
+    *ready == 0
+}
+
 impl Agent {
     /// Whether they strike or are on their way to it.
     pub(crate) fn strikes(&self) -> bool {
@@ -181,12 +184,9 @@ impl Traffic {
 
     /// From now on they strike this.
     pub(crate) fn strike(&mut self, id: usize, target: Target, hit: Option<Hit>) {
-        // An order given over and over lands no more blows for it.
-        let ready = (self.agents[id].strike.as_ref()).map_or(self.tick, |s| s.ready);
         self.agents[id].strike = Some(Box::new(Strike {
             target,
             hit,
-            ready,
             look: self.tick + LOOK,
             lost: 0,
             waits: None,
@@ -302,7 +302,7 @@ impl Traffic {
                 continue;
             };
             if from.distance(at) <= kind.reach {
-                if self.tick >= strike.ready {
+                if self.tick >= a.ready {
                     found.swings.push(Swing {
                         by: id,
                         target: strike.target.clone(),
@@ -310,8 +310,10 @@ impl Traffic {
                         force: kind.force.get(),
                     });
                     let ready = self.tick + u64::from(kind.ticks.get());
-                    let strike = self.agents[id].strike.as_mut().expect("some");
-                    (strike.ready, strike.lost, strike.waits) = (ready, 0, None);
+                    let a = &mut self.agents[id];
+                    a.ready = ready;
+                    let strike = a.strike.as_mut().expect("some");
+                    (strike.lost, strike.waits) = (0, None);
                 }
             } else if self.tick >= strike.look {
                 if self.closes_in(id, strike, at) {
