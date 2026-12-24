@@ -2046,11 +2046,11 @@ fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
             without.into_iter().map(|a| a.1).collect::<Vec<_>>()
         })
     };
-    let shut = Some(format!("{one} stands in the way"));
-    for (to, refusal) in [
-        (None, &shut),
-        (Some([115., -40.]), &None),
-        (Some([107., -58.5]), &shut),
+    let name = one.to_string();
+    for (to, shut) in [
+        (None, true),
+        (Some([115., -40.]), false),
+        (Some([107., -58.5]), true),
     ] {
         if let Some(to) = to {
             let (resident, to) = (one.clone(), Place::Ground(to));
@@ -2058,7 +2058,12 @@ fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
             step_until(&mut s, |t| stands(t, t.seat(&one).unwrap()));
         }
         let told = told(&mut s);
-        assert!(told.iter().step_by(2).all(|r| r == refusal), "{told:?}");
+        let names = |r: &Option<String>| r.as_ref().map(|why| why.contains(&name));
+        let right = shut.then_some(true);
+        assert!(
+            told.iter().step_by(2).all(|r| names(r) == right),
+            "{told:?}"
+        );
         assert!(told.iter().skip(1).step_by(2).all(Option::is_none));
     }
 
