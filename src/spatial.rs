@@ -73,6 +73,9 @@ pub(crate) struct Rect {
     pub local: Bounds,
 }
 
+crate::state::state!(Frame { kept: pivot, along; });
+crate::state::state!(Rect { kept: frame, local; });
+
 impl From<Bounds> for Rect {
     fn from(local: Bounds) -> Self {
         Self {

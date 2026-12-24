@@ -94,7 +94,7 @@ pub enum Phase {
 }
 
 impl Phase {
-    #[cfg(feature = "viewer")]
+    #[cfg(any(feature = "viewer", feature = "luau-dispatch"))]
     pub fn name(&self) -> &'static str {
         match self {
             Self::Gathers => "gathers",
@@ -150,6 +150,15 @@ state!(Build {
 impl Build {
     pub fn open(&self) -> bool {
         !matches!(self.phase, Phase::Stands { .. } | Phase::Cancelled { .. })
+    }
+
+    /// The site it is about, which may not stand yet.
+    #[cfg(any(feature = "viewer", feature = "luau-dispatch"))]
+    pub fn on_site(&self) -> &str {
+        match &self.work {
+            Job::Repair { id, .. } | Job::Wall { id, .. } | Job::Building { id, .. } => id,
+            Job::FitOpening { wall, .. } => wall,
+        }
     }
 
     /// Whether its goods are in the work.
@@ -231,7 +240,7 @@ impl Traffic {
     pub(crate) fn came_for(&self, order: &str) -> bool {
         self.supply.as_ref().is_some_and(|board| {
             let b = board.works.iter().find(|b| b.id == order);
-            b.is_some_and(|b| b.requests.iter().any(|&r| board.requests[r].delivered > 0))
+            b.is_some_and(|b| board.came_for(b) > 0)
         })
     }
 

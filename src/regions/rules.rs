@@ -3,10 +3,10 @@
 //! takes its orders on the delivery by the handlers that take the player's;
 //! they go into the same log here with the name of who gave them. A replay
 //! takes them from there and must not run a handler for them again.
-use super::{Action, Cache, worker};
+use super::{Action, Cache, Reply, physical, worker};
 use crate::{
     Trial,
-    script::{News, Report, Struck, Tellers, Tick},
+    script::{Giver, News, Report, Struck, Tellers, Tick, Turned},
     traffic::custody::{Ordered, Trace},
 };
 use std::{
@@ -156,8 +156,16 @@ impl Cache {
                     let heard = heard?;
                     let before = self.group_numbers();
                     (self.prepared, self.slot) = (Some(heard.prepared), heard.slot);
+                    let mut closures = heard.closures.into_iter();
                     for (order, by) in heard.orders {
                         self.giver = Some(by);
+                        if order.closes().is_some() {
+                            let closure = closures.next().expect("what it comes to");
+                            let closed = self.close(order, closure);
+                            let closed = closed.inspect_err(|_| self.giver = None)?;
+                            self.stood.extend(closed);
+                            continue;
+                        }
                         self.ordered(&order);
                         if let Action::Group { people, .. } = &order {
                             self.regrouped(&before, people);
@@ -179,6 +187,30 @@ impl Cache {
                 }
             }
         }
+    }
+
+    /// Take a road or a gate that a rule closed or opened, as the player's.
+    /// The delivery has gone round it already.
+    fn close(
+        &mut self,
+        order: Action,
+        closure: physical::Closure,
+    ) -> Result<Option<Reply<'static>>, String> {
+        let physical::Closure {
+            navigation,
+            report,
+            dirty,
+            ..
+        } = &closure;
+        let made = physical::Update::Edit {
+            navigation: navigation.clone(),
+            prepared: self.prepared.take(),
+            report: report.clone(),
+            change: physical::RoadChange::Closure,
+            dirty: dirty.clone(),
+        };
+        self.worker.publish(closure)?;
+        self.apply_as(order, Ok(made))
     }
 
     /// Whether the delivery stands still at its tick for something.
@@ -224,6 +256,8 @@ impl Cache {
                     | Action::OrderWork { .. }
                     | Action::CancelWork { .. }
                     | Action::Group { .. }
+                    | Action::GateClosure { .. }
+                    | Action::RoadClosure { .. }
                     | Action::PutPerson { .. }
                     | Action::RemovePerson { .. }
                     | Action::Strike { .. }
@@ -231,14 +265,30 @@ impl Cache {
         })
     }
 
-    /// Who gave everyone the last order they had, as their card says it.
+    /// Who last closed or opened a gate or a road, of the orders that no Undo
+    /// took back, or None if nobody did. In a save from before that was kept
+    /// it was the player, as no script could.
+    pub(crate) fn turned_by(&self, id: &str) -> Option<Option<&Giver>> {
+        let last = self.turned.get(id).and_then(|turned| turned.by.last());
+        let edited = |(edit, _): &(Action, _)| edit.closes().is_some_and(|gate| gate == id);
+        (last.map(Option::as_ref)).or_else(|| self.edits.iter().any(edited).then_some(None))
+    }
+
+    /// Who gave everyone the last order they had, as their card says it, and
+    /// every order for work or for a gate or a road.
     fn tellers(&self) -> Tellers {
-        let mut tellers = Tellers::new();
-        for o in self.orders().rev() {
-            let by = o.by.map_or("player", |by| &by.script);
-            for who in o.order.told() {
-                tellers.entry(who.clone()).or_insert_with(|| by.into());
-            }
+        let named = |by: Option<&Giver>| by.map_or("player", |by| &by.script).to_owned();
+        let mut tellers = Tellers::default();
+        for o in self.orders() {
+            tellers.note(o.order, &named(o.by));
+        }
+        let edited = self.edits.iter().filter_map(|(edit, _)| edit.closes());
+        for id in edited.chain(self.turned.keys()) {
+            let turned = Turned {
+                told_by: self.turned_by(id).map(named),
+                since: self.turned.get(id).map(|turned| turned.since),
+            };
+            tellers.turned.insert(id.clone(), turned);
         }
         tellers
     }
