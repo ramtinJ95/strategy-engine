@@ -359,6 +359,9 @@ pub struct Supply {
     /// What edits took out, the latest last.
     #[serde(skip)]
     pub(super) released: Vec<Released>,
+    /// The units of each bin that went with an edit nobody can take back.
+    #[serde(skip)]
+    pub(super) discarded: BTreeMap<usize, u64>,
     #[serde(skip)]
     pub(super) wake: bool,
     #[serde(skip)]
@@ -392,7 +395,7 @@ state!(Supply {
     kept: right_of_way, fair, initial_stock, stock, requests, production, needs, next_need,
         misses, misses_dropped, next_due, pending_output, choices, released, wake, total,
         scripted, rule_failures, rule_refusals, arrived, lost, restocked = BTreeMap::new(),
-        works = Vec::new();
+        works = Vec::new(), discarded = BTreeMap::new();
     made: #[cfg(test)] refuse_crew = None;
 });
 
@@ -481,6 +484,7 @@ impl Supply {
                 refuse_crew: _,
             lost: _,      // With the custody it ended.
             restocked: _, // In the stock.
+            discarded: _, // No more in it.
             right_of_way,
             fair,
             initial_stock,
@@ -788,6 +792,7 @@ impl Traffic {
             requests,
             choices,
             released: Vec::new(),
+            discarded: BTreeMap::new(),
             wake: true,
             total: 0,
             scripted: false,
@@ -942,10 +947,13 @@ impl Traffic {
         Ok(())
     }
 
-    /// Drop what the latest release took: the edit has no undo.
+    /// What the latest release took is gone for good: the edit has no undo.
     pub(crate) fn forget_release(&mut self) {
-        if let Some(board) = &mut self.supply {
-            board.released.pop();
+        let Some(board) = &mut self.supply else {
+            return;
+        };
+        for (bin, units) in board.released.pop().into_iter().flat_map(|was| was.stock) {
+            *board.discarded.entry(bin).or_default() += u64::from(units);
         }
     }
 

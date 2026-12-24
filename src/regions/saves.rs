@@ -210,7 +210,9 @@ impl Cache {
         if let Some(Trial::Solo(_)) = self.trial() {
             return Err("A solo walk is not saved; clear it first".into());
         }
-        let bad = |e| format!("This valley cannot be saved as it stands: {e}");
+        let bad = |e| {
+            format!("The game has a fault and cannot save this valley: {e}. Nothing was written")
+        };
         self.sound().map_err(bad)?;
         let plan = self.plan()?;
         let bytes = |state: Value| serde_json::to_vec(&state).map_err(|e| e.to_string());

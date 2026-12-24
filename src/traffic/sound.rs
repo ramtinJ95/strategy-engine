@@ -99,7 +99,7 @@ impl Supply {
                 .all(|d| order(d.request))
             && self.requests.iter().all(|r| bin(r.source) && bin(r.target))
             && self.needs.iter().all(|n| bin(n.bin))
-            && self.restocked.keys().all(|&at| bin(at))
+            && (self.restocked.keys().chain(self.discarded.keys())).all(|&at| bin(at))
             && self.arrived.iter().all(|&(id, _)| order(id))
             && self.works.iter().all(|build| {
                 build.requests.len() == build.takes.goods.len()
@@ -188,11 +188,14 @@ impl Supply {
         for &(at, units) in self.released.iter().flat_map(|gone| &gone.stock) {
             count(&self.stock[at].good, units.into());
         }
+        for (&at, &units) in &self.discarded {
+            count(&self.stock[at].good, units.into());
+        }
         let off = goods.iter().find(|&(_, &units)| units != 0);
         off.map_or(Ok(()), |(good, units)| {
-            Err(format!(
-                "there is {units:+} {good} that nothing accounts for"
-            ))
+            let how = if *units < 0 { "missing" } else { "too many" };
+            let units = units.unsigned_abs();
+            Err(format!("its {good} does not add up, {units} {how}"))
         })
     }
 }

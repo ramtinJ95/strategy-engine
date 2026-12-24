@@ -1582,6 +1582,26 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     let first = phases(&mut s).swap_remove(0);
     assert!(matches!(first, Phase::Stands { .. }), "{first:?}");
     let end = ("end", whole(&mut s));
+    // Work starts again with a house in it, and then the house is undone.
+    let lies = |s: &mut Stream| {
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        board.stock.iter().map(|bin| bin.units).sum::<u32>()
+    };
+    play(
+        &mut s,
+        &[
+            json!({"op":"place_site","id":"new1","role":"house","center":[125.2,6.9],"turn":0.0}),
+            json!({"op":"start_work"}),
+        ],
+    );
+    let with = lies(&mut s);
+    play(&mut s, &[json!({"op":"undo_layout"})]);
+    assert!(lies(&mut s) < with, "the house had nothing in it");
+    let undone = whole(&mut s);
+    play(&mut s, &[json!({"op":"save_slot","slot":"undone"})]);
+    let mut s = open();
+    play(&mut s, &[json!({"op":"load_slot","slot":"undone"})]);
+    same_whole("undone", &whole(&mut s)[..3], &undone[..3]);
     drop(s);
     // From each save on to the moment of the next one.
     let then = saved.iter().skip(1).chain([&end]);
