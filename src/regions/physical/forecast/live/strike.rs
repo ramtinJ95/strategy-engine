@@ -259,8 +259,10 @@ impl Map<'_> {
         lost: Option<String>,
     ) -> Result<(Option<Outcome>, Option<Wait>), String> {
         // A way may lead only to where others are: alone, one of those would
-        // have been the place.
+        // have been the place. Nobody is refused for a target on the move, and
+        // they look again soon.
         if lost.is_some()
+            && zone.is_some()
             && let Some(from) = t.sets_out_from(seat)
         {
             let kind = t.agents[seat].kind;
