@@ -47,6 +47,11 @@ pub(super) enum Sign {
     /// Work waits here for this person.
     Waits(String),
     Blocked,
+    /// Someone was seen here, so long ago. `faded` is 1 once that is old.
+    Seen {
+        age: String,
+        faded: f32,
+    },
 }
 
 /// Somewhere to go: its player name and the view that shows it.
@@ -102,6 +107,7 @@ impl Place {
             Some(Sign::Closed) => format!("{} · closed", self.name),
             Some(Sign::Blocked) => format!("{} · blocked", self.name),
             Some(Sign::Waits(who)) => format!("{} · {who}", self.name),
+            Some(Sign::Seen { age, .. }) => format!("{} · {age}", self.name),
             Some(Sign::Short(good)) => format!("{} · needs {good}", self.name),
         }
     }
@@ -261,6 +267,7 @@ impl Survey {
                 sign: Some(Sign::Blocked),
             })
         }));
+        spots.extend(self.last_seen());
         spots.extend(places);
         spots
     }
@@ -390,6 +397,7 @@ impl Survey {
                     });
                 });
         });
+        self.sightings_list(ui);
         chosen
     }
 
@@ -411,7 +419,8 @@ impl Survey {
                 ));
             }
         }
-        let places = self.places();
+        let mut places = self.last_seen();
+        places.extend(self.places());
         let at: Vec<_> = places.iter().map(|place| point(place.at.into())).collect();
         // Each dot answers for the ground nearest to it and no other's.
         let dots: Vec<_> = (at.iter().zip(apart(&at, 6.)))
@@ -439,7 +448,12 @@ impl Survey {
         let named = places.iter().zip(&dots).filter(|(p, _)| !p.minor());
         for (place, dot) in named.filter(|(_, dot)| map.contains(dot.center())) {
             let font = egui::FontId::proportional(SMALL);
-            let text = p.layout_no_wrap(place.name.clone(), font, Color32::WHITE);
+            // A sign says what is wrong. How old news is takes words.
+            let name = match &place.sign {
+                Some(Sign::Seen { .. }) => place.label(),
+                _ => place.name.clone(),
+            };
+            let text = p.layout_no_wrap(name, font, Color32::WHITE);
             let size = text.size() + egui::vec2(8., 2.);
             let away = [
                 [1., 0.],

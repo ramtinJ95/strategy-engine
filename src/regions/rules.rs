@@ -97,6 +97,7 @@ impl Cache {
             self.tell(began)?;
         }
         let Some(hearing) = &self.hearing else {
+            self.notice()?;
             return Ok(true);
         };
         let heard = match patience {
@@ -116,6 +117,7 @@ impl Cache {
             self.ordered(&order);
         }
         self.giver = None;
+        self.notice()?;
         Ok(true)
     }
 

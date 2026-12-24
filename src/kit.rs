@@ -386,6 +386,9 @@ struct Building {
     /// Fewest and most people who live in one; nobody when absent.
     #[serde(default)]
     household: Option<[u16; 2]>,
+    /// Whoever comes here tells what they have seen.
+    #[serde(default)]
+    reports: bool,
 }
 
 /// A wing's plan, its width along the body's wall and depth away from
@@ -665,6 +668,11 @@ impl BuildingKit {
             Archetype::Bakery => &self.bakery,
             Archetype::Store => &self.store,
         }
+    }
+
+    /// Whether news is handed in at the door of such a building.
+    pub(crate) fn takes_reports(&self, archetype: Archetype) -> bool {
+        self.building(archetype).reports
     }
 
     /// How many people live in the building `id` of this kind in a valley of

@@ -2,7 +2,7 @@
   "kinds": [
     {
       "name": "villager",
-      "can": {"carry": true, "work": true, "home": true, "strike": null, "see": true},
+      "can": {"carry": true, "work": true, "home": true, "strike": null, "see": true, "tell": true},
       "takes": 100,
       "gait": {"slope": 0.5, "open": 1.5, "steps": 1},
       "tunics": [[193,167,128],[105,76,53],[88,105,126],[58,104,144],[100,119,84],[190,161,120],[75,100,107],[150,142,123]],
@@ -26,7 +26,7 @@
     },
     {
       "name": "stranger",
-      "can": {"carry": false, "work": false, "home": false, "strike": {"reach": 2.6, "force": 40, "ticks": 40}, "see": true},
+      "can": {"carry": false, "work": false, "home": false, "strike": {"reach": 2.6, "force": 40, "ticks": 40}, "see": true, "tell": false},
       "takes": 100,
       "gait": {"slope": 0.5, "open": 0.5, "steps": 1},
       "tunics": [[112,82,56],[126,92,60],[98,76,56]],

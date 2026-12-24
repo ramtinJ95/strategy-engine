@@ -25,6 +25,7 @@ mod script;
 #[cfg(feature = "viewer")]
 mod showcase;
 mod sight;
+mod sightings;
 #[cfg(feature = "viewer")]
 mod sound;
 mod spatial;
@@ -64,6 +65,7 @@ pub use routes::Road;
 use schemars::JsonSchema;
 pub use script::{Rule, Script};
 use serde::{Deserialize, Serialize};
+pub use sightings::{Known, Moment, Sighting, Told};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
     Bank, Bench, CalmReach, Crossing, DeckPlan, Earthwork, Fill, GradeContact, Hydrology, Incline,

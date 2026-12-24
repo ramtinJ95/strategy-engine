@@ -273,6 +273,7 @@ impl Cache {
         t.hold_all(|target| matches!(target, Target::Person(p) if p == who));
         let fallen = t.agents[seat].fallen.as_deref().expect("they fell").clone();
         self.people.lay(who, &fallen);
+        self.silence(who);
         Some((left, Outcome::Falls))
     }
 
@@ -294,6 +295,8 @@ impl Cache {
     /// Do what follows from an order that is on record: a replay does it
     /// again, so this is not. It waits for whatever is being looked at.
     fn derive(&mut self, action: Action) -> Result<(), String> {
+        // Nobody still looks at the land before it.
+        self.await_look()?;
         let answer = self.ask(&action)?;
         let update = answer.recv().map_err(|e| e.to_string())??;
         self.follow_from(action, update);

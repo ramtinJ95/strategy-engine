@@ -373,6 +373,12 @@ impl People {
         self.0.get(id).map(|p| p.name.as_str())
     }
 
+    /// What everyone registered is called and what they are, also whoever
+    /// is away by now: news of them, or that they told, outlasts their stay.
+    pub(crate) fn known_as(&self, id: &PersonId) -> Option<(&str, Kind)> {
+        self.0.get(id).map(|p| (p.name.as_str(), p.kind))
+    }
+
     /// A name for someone new from `list`. The seed and their id say where
     /// in it to start, and the first name that nobody registered has is
     /// theirs, so nobody is ever renamed for them. Once every name is given

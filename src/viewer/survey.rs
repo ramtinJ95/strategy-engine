@@ -15,6 +15,7 @@ mod roads;
 mod saves;
 mod script;
 mod sight;
+mod sightings;
 pub(super) use carriers::{Household, Picked};
 pub(super) use saves::Outcome as SlotOutcome;
 pub(super) use script::State as ScriptState;
@@ -383,6 +384,10 @@ impl Stage for Survey {
     fn set_sight(&mut self, viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
         self.watch(viewer)
     }
+    fn set_reports(&mut self, shown: bool) -> Result<(), String> {
+        self.reports.shown = shown;
+        Ok(())
+    }
 }
 
 impl PlaybackTarget for Live {
@@ -453,6 +458,7 @@ pub(super) struct Survey {
     pub(super) effects: crate::render::Effects,
     heatmap: Option<String>,
     sight: sight::Sight,
+    reports: sightings::Reports,
     scene_dirty: bool,
     pub navigation: Navigation,
     pub status: Option<Status>,
@@ -577,6 +583,7 @@ impl Survey {
             effects: Default::default(),
             heatmap: None,
             sight: Default::default(),
+            reports: Default::default(),
             scene_dirty: false,
             navigation,
             status: None,
@@ -629,6 +636,11 @@ impl Survey {
         let mut homes = self.entrances.iter();
         let house = homes.find(|id| self.live.role(id) == Some(Archetype::House));
         bread_delivery(store, mill, bakery, house.map(String::as_str))
+    }
+
+    /// Whether the scene shows which ground was told of.
+    pub fn reports_shown(&self) -> bool {
+        self.reports.shown
     }
 
     pub fn interface_hidden(&self) -> bool {
@@ -685,6 +697,7 @@ impl Survey {
         self.check_order();
         self.poll_script(std::time::Duration::ZERO);
         self.tell_trouble();
+        self.tell_news();
         if self.checking_script() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
@@ -1086,6 +1099,7 @@ impl Survey {
         let point = |at: [f32; 2]| self.on_map(*map, at.into());
         let inside = p.with_clip_rect(p.clip_rect().intersect(*map));
         if !self.hud.debug_map {
+            self.paint_reports(&inside, *map);
             marks = self.paint_places(&inside, *map, point);
         }
         if let Some(shown) = self.displayed {
@@ -1162,6 +1176,7 @@ impl Survey {
             self.land().footprint(&p, rect, camera, brush);
         }
         if let Some(camera) = self.displayed {
+            self.paint_reported(&p, rect, camera);
             self.paint_sight(&p, rect, camera);
         }
         let card = self.selection(ui, rect);

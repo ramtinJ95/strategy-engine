@@ -50,6 +50,9 @@ struct Can {
     home: bool,
     strike: Option<Strike>,
     see: bool,
+    /// The valley hears from them what they saw. It has to be told of whoever
+    /// does not.
+    tell: bool,
 }
 
 /// What a blow of a kind's bare hands or arms is.
@@ -106,6 +109,12 @@ impl Kind {
     /// Whether anyone can ask what they see.
     pub(crate) fn sees(self) -> bool {
         self.entry().can.see
+    }
+
+    /// Whether they tell the valley what they saw. Whoever does not is who it
+    /// wants to be told of.
+    pub(crate) fn tells(self) -> bool {
+        self.entry().can.tell
     }
 
     /// Whether they have a home in a house with room.
