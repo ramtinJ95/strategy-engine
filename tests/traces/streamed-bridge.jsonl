@@ -9,6 +9,9 @@
 {"op":"click","label":"Close road · carriers detour"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"control","control":"select_road","id":"bridge"}
+{"op":"click","label":"Reopen road"}
+{"op":"settle"}
 {"op":"wait_for","until":{"state":"on_deck","agent":"plot4.3"},"max_frames":1800}
 {"op":"capture"}
 {"op":"click","label":"Scenario"}

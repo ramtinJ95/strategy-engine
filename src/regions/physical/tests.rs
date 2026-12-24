@@ -683,7 +683,7 @@ fn forecast_limits_refuse_instead_of_truncating() {
     let (store, _) = Store::open(&pkg.0).unwrap();
     let page = Page::load(&store, 384, 0, [4, 3]).unwrap();
     let cast = Cast::segment(DVec3::new(1., 1., -8.), DVec3::new(4., 1., -8.), DVec3::ONE);
-    let mut q = Query::cast(Some(&store), 384, 0, cast).unwrap();
+    let mut q = Query::cast(Some(&[]), 384, 0, cast).unwrap();
     assert_eq!(MAX_HITS, 4096);
     assert_eq!(
         q.visit(384, &page, &mut 4096).unwrap_err().to_string(),
@@ -1918,10 +1918,12 @@ fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
         "stock":[{"site":"plot1","good":"grain","units":1}],
         "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]}});
     run(&mut s, supply).unwrap();
-    // While the wall stands its gate is the only way.
+    // While the wall stands its gate is the only road. A crew goes round the
+    // end of it on foot.
     run(&mut s, road.clone()).unwrap_err();
     let shut = run(&mut s, gate("close")).unwrap();
-    assert_ne!(shut["stranded"], json!([]));
+    assert_eq!(shut["stranded"], json!([]));
+    run(&mut s, gate("open")).unwrap();
     // Only what rested on the broken part comes down, as the preview says.
     let edit = wreck("wall1-b1", "wall");
     let seen = run(&mut s, json!({"op":"preview_wall","edit":edit})).unwrap();
@@ -1950,8 +1952,8 @@ fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
             assert_eq!(report["rerouted"][0]["ids"], json!([0]));
             closed = true;
         }
-        // On its way through, the wall cannot come back in front of it.
-        if closed && !through && (x - 139.5).abs() < 0.5 && z < 1.5 {
+        // While it is in the gap the wall cannot come back on top of it.
+        if closed && !through && (x - 139.5).abs() < 0.5 && (z + 1.).abs() < 0.3 {
             undo(&mut s).unwrap();
             undo(&mut s).unwrap();
             undo(&mut s).unwrap_err();
@@ -2106,8 +2108,8 @@ fn a_road_that_a_wreck_buries_carries_nobody_until_that_is_undone() {
     assert!(!open(&s));
     run(&mut s, json!({"op":"undo_layout"}));
     assert!(open(&s));
-    // With a free road round the end the frame may fall, but not on the
-    // way of a carrier who has turned off towards it.
+    // The frame may fall on the way of a carrier who has turned off towards
+    // it: they go round it.
     let round = json!([[136, -5], [121.5, -5], [121.5, 3], [136, 3]]);
     run(&mut s, json!({"op":"road","id":"round","points":round}));
     run(
@@ -2117,23 +2119,21 @@ fn a_road_that_a_wreck_buries_carries_nobody_until_that_is_undone() {
             "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}]}}),
     );
     let fell = || serde_json::from_value(json!({"op":"break","id":"wall1","part":"frame"}));
-    let (mut held, mut fallen) = (false, false);
+    let (mut fallen, mut there) = (false, false);
     for _ in 0..600 {
         let t = run(&mut s, json!({"op":"step","ticks":15}));
         let at = &t["agents"][0]["position"];
         let Ok([x, _, z]) = serde_json::from_value::<[f64; 3]>(at.clone()) else {
             continue;
         };
-        if (x - 130.).abs() < 0.1 && (1.5..2.8).contains(&z) {
-            s.execute(fell().unwrap()).unwrap_err();
-            held = true;
-        } else if held && z < -4.8 {
-            s.execute(fell().unwrap()).unwrap();
+        if !fallen && (x - 130.).abs() < 0.1 && (1.5..2.8).contains(&z) {
+            let broken = serde_json::to_value(s.execute(fell().unwrap()).unwrap()).unwrap();
+            assert_eq!(broken["rerouted"][0]["ids"], json!([0]));
             fallen = true;
-            break;
         }
+        there |= fallen && z < -4.8;
     }
-    assert!(held && fallen);
+    assert!(fallen && there);
 }
 
 #[test]

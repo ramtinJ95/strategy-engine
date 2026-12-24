@@ -94,8 +94,11 @@ impl Lane {
     }
 
     pub(super) fn conflicts(&self, other: &Self) -> bool {
-        self.active_legs()
-            .any(|a| other.active_legs().any(|b| a.shares_road(b)))
+        self.active_legs().any(|a| {
+            other
+                .active_legs()
+                .any(|b| a.shares_road(b) || a.course.conflicts(&b.course))
+        })
     }
 }
 
