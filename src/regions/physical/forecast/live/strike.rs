@@ -46,6 +46,8 @@ pub(in crate::regions::physical::forecast) struct Tried {
     places: Vec<DVec2>,
     /// There are more, but others stand or walk there.
     pub(super) taken: bool,
+    /// Those that were looked at, as far apart as the ones that are tried.
+    held: Vec<DVec2>,
     /// A way led to one, were it not for others.
     pub(super) open: bool,
     /// The best one left, if whoever only stands there goes.
@@ -256,6 +258,21 @@ impl Map<'_> {
         zone: Option<Rect>,
         lost: Option<String>,
     ) -> Result<(Option<Outcome>, Option<Wait>), String> {
+        // A way may lead only to where others are: alone, one of those would
+        // have been the place.
+        if lost.is_some()
+            && let Some(from) = t.sets_out_from(seat)
+        {
+            let kind = t.agents[seat].kind;
+            for at in std::mem::take(&mut self.tried.held) {
+                if self.tried.open {
+                    break;
+                }
+                self.cost.visits = 0;
+                self.tried.open = (self.way(kind, &from, &End::At(at), &Claims::default())).is_ok();
+            }
+            self.cost.visits = 0;
+        }
         let waits = match lost {
             // The land keeps them from it, as long as it is there.
             Some(why) if !self.tried.open => {
@@ -363,8 +380,8 @@ impl Map<'_> {
                 continue;
             }
             let free = !holds(p, false) && others.leave(p, 0.);
-            // One that is taken is only of interest until there is another.
-            if !free && self.tried.taken || !self.stands(kind, p) {
+            let near = |q: &DVec2| q.distance(p) < APART;
+            if !free && self.tried.held.iter().any(near) || !self.stands(kind, p) {
                 continue;
             }
             let body = self.ground(p)?;
@@ -381,6 +398,7 @@ impl Map<'_> {
                 return Ok(End::At(p));
             }
             self.tried.taken = true;
+            self.tried.held.push(p);
         }
         Err("There is no free place to reach it from".into())
     }

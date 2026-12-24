@@ -3525,6 +3525,18 @@ fn as_many_as_fit_strike_and_the_idle_make_room() {
         let (resident, target) = (one, None);
         s.execute(Action::Strike { resident, target }).unwrap();
     }
+    // Beside the houses a way leads only to a few of the places in reach.
+    let at = [130., 0.5];
+    let Reply::PersonPut { resident, .. } = s.execute(Action::PutPerson { kind, at }).unwrap()
+    else {
+        panic!("another reply")
+    };
+    let waits = [95., 98., 101., 104.].map(|x| {
+        let one = striker(&mut s, [x, 32.]);
+        strike(&mut s, &one, crate::harm::Target::Person(resident.clone())).unwrap()
+    });
+    let room = Some(crate::traffic::strike::Wait::Room);
+    assert!(waits.contains(&None) && waits.contains(&room), "{waits:?}");
 }
 
 /// Somebody looks for a way to their target on the tick somebody else strikes
