@@ -64,11 +64,8 @@
 {"op":"wait_for","until":{"state":"standing","agent":"plot4.1"},"max_frames":1500}
 {"op":"wait_for","until":{"state":"standing","agent":"plot4.3"},"max_frames":1500}
 {"op":"wait_for","until":{"state":"standing","agent":"plot5.2"},"max_frames":1500}
-{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"control","control":"restock","stock":{"site":"plot3","good":"fuel","units":1}}
 {"op":"settle"}
-{"op":"click","label":"Add 1 fuel"}
-{"op":"settle"}
-{"op":"control","control":"drawer","panel":null}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
 {"op":"inspect"}
@@ -82,9 +79,7 @@
 {"op":"inspect"}
 {"op":"capture"}
 {"op":"control","control":"speed","rate":4}
-{"op":"wait_for","until":{"state":"standing","agent":"stranger#1"},"max_frames":1500}
-{"op":"wait_for","until":{"state":"standing","agent":"stranger#2"},"max_frames":1500}
-{"op":"wait_for","until":{"state":"standing","agent":"stranger#3"},"max_frames":1500}
+{"op":"wait_for","until":{"state":"fallen","agent":"plot4.1"},"max_frames":1500}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
 {"op":"inspect"}
@@ -92,18 +87,17 @@
 {"op":"control","control":"hold","quantity":"rain","value":null}
 {"op":"control","control":"hold","quantity":"cloud","value":null}
 {"op":"control","control":"speed","rate":4}
-{"op":"wait_for","until":{"state":"working","id":"plot3"},"max_frames":1500}
+{"op":"advance","frames":455}
+{"op":"wait_for","until":{"state":"work","order":"build#1","phase":"runs"},"max_frames":1500}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
 {"op":"inspect"}
 {"op":"capture"}
 {"op":"control","control":"save","slot":"slot1"}
 {"op":"settle"}
-{"op":"control","control":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"}}
-{"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"wait_for","until":{"state":"work","order":"build#1","phase":"runs"},"max_frames":1500}
 {"op":"wait_for","until":{"state":"work","order":"build#1","phase":"stands"},"max_frames":1500}
+{"op":"wait_for","until":{"state":"working","id":"plot3"},"max_frames":1500}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
 {"op":"inspect"}

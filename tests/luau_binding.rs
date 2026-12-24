@@ -282,8 +282,9 @@ fn scripts_muster_a_group_and_send_a_raid_through_the_breach() {
 }
 
 /// A siege day in the default valley by one script, from the scout's morning
-/// to the mended palisade at the next dawn. What was saved at that dawn plays
-/// on to the same end in another process, by the rule it was saved with.
+/// over the fight at the shut gate to the mended palisade at the next dawn. What
+/// was saved while that repair ran plays on to the same end in another process,
+/// by the rule it was saved with.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
@@ -306,7 +307,7 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     // The replies to `inspect`, one for each part of the day.
     let parts: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
-    let [morning, short, fed, dusk, broken, through, dawn, mended] = parts[..] else {
+    let [morning, short, fed, dusk, broken, fight, dawn, mended] = parts[..] else {
         panic!("{} parts", parts.len());
     };
 
@@ -362,9 +363,10 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
             .iter()
             .any(|p| p["waits"][0]["process"]["site"] == "plot3")
     );
-    assert!(levy(broken) == called && levy(through) == called);
+    assert_eq!(levy(broken), called);
 
-    // Night: the script's raiders come after dark and pass where the wall was.
+    // Night: the script's raiders come after dark, pass where the wall was and
+    // reach the levy. Who has not fallen still holds.
     let minute = |f: &Value| f["minute"].as_u64().unwrap();
     assert!(minute(broken) >= 1320 || minute(broken) < 360);
     let given: Vec<_> = (frames.iter().flat_map(|f| list(&f["script"]["orders"])))
@@ -374,10 +376,27 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
         (given.iter()).any(|o| !o["by"]["on"][on].is_null() && &o["order"]["order"] == what)
     };
     assert!(by("tick", &json!("stand_down")));
-    assert!(given.iter().any(|o| !o["by"]["on"]["strike"].is_null()));
+    let struck = |o: &Value| called.contains(&o["order"]["target"]["person"]);
+    assert!(given.iter().any(struck));
+    let fell = |id: &Value| {
+        let people = list(&fight["groups"][0]["people"]);
+        people
+            .iter()
+            .any(|p| &p["resident"] == id && p["fallen"] == true)
+    };
+    let (fallen, left): (Vec<_>, Vec<_>) = called.iter().cloned().partition(fell);
+    assert!(!fallen.is_empty() && !left.is_empty());
+    assert_eq!(levy(fight), left);
 
-    // Dawn: the same people in the same homes and jobs, at work, and the part
-    // stands again.
+    // The script shuts the gate for the night, and orders the repair after it.
+    let shut = |f: &Value| f["roads"]["gates"]["watch-gate1"] == true;
+    assert!([dusk, broken, fight].into_iter().all(shut));
+    assert!(![morning, short, fed, dawn, mended].into_iter().any(shut));
+    let repairs = |o: &Value| o["order"]["work"]["kind"] == "repair";
+    assert!(given.iter().any(repairs));
+
+    // Dawn: the same people in the same homes and jobs, those who are left at
+    // work, and the part stands again.
     let register = |f: &Value| {
         let mut people = list(&f["people"]);
         people.retain(|p| p["home"].is_string());
@@ -389,16 +408,21 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
     };
     assert_eq!(register(morning), register(mended));
     let off = |f: &Value| {
-        list(&f["traffic"]["agents"])
-            .iter()
-            .any(|a| called.contains(&a["person"]) && a["off"] == true)
+        let agents = list(&f["traffic"]["agents"]);
+        let mut agents = agents.iter();
+        agents.any(|a| left.contains(&a["person"]) && a["off"] == true)
     };
     assert!(off(dusk) && !off(dawn));
-    assert!(made(mended, "plot3") > made(dusk, "plot3"));
-    let work = &mended["traffic"]["supply"]["works"][0];
-    assert_eq!(work["phase"], "stands");
+    for one in list(&mended["people"]) {
+        assert!(!left.contains(&one["id"]) || one["at"]["site"] == one["work"]);
+    }
+    let phase = |f: &Value| f["traffic"]["supply"]["works"][0]["phase"].clone();
+    assert_eq!(
+        (phase(dawn), phase(mended)),
+        (json!("runs"), json!("stands"))
+    );
 
-    // The save of that dawn, here after another rule and in a new process.
+    // The save while it ran, here after another rule and in a new process.
     let at = |what: &str| trace.lines().position(|line| line.contains(what)).unwrap();
     let (save, load) = (at(r#""control":"save""#), at(r#""control":"load""#));
     let another = at(r#""named":"muster""#);

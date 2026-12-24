@@ -33,7 +33,7 @@ local LAST = 10
 -- Who musters, and where. News calls them until it is this many minutes old:
 -- what is told at dawn holds until the night begins.
 local LEVY = { "plot4.1", "plot4.3", "plot5.2" }
-local GATE = { x = 134, z = -27, within = 10 }
+local GATE = { x = 134, z = -31, within = 10 }
 local STALE = 960
 -- Who comes at night, from where, through what and how far.
 local RAIDERS = "stranger"
@@ -48,6 +48,9 @@ local BEYOND = { x = 125, z = 30, within = 10 }
 local STRIKERS, WAVE = 4, 8
 -- Ticks between two looks at the levy, and at raiders who are not yet there.
 local AGAIN = 300
+
+-- The gate that is shut from dusk to dawn while there is news of raiders.
+local WATCH = "watch-gate1"
 
 type House = { site: string, units: number, ticks: number }
 type Spot = { x: number, z: number, within: number }
@@ -69,25 +72,18 @@ local function feed(order: Order, house: House, units: number)
 	end
 end
 
-local function near(now: Raider, spot: Spot): boolean
+local function near(now: { x: number, z: number }, spot: Spot): boolean
 	local x, z = now.x - spot.x, now.z - spot.z
 	return x * x + z * z <= spot.within * spot.within
 end
 
--- To one place, or back to what they left. One order to all of them, or to the
--- others if some cannot follow it.
-local function give(order: Order, names: { string }, to: Spot?)
-	local function group(those: { string }): { Cannot }
-		if to then
-			return order.group(those, "go", to.x, to.z)
-		end
-		return order.group(those, "stand_down")
-	end
+-- One order to all of them, or to the others if some have no way.
+local function go(order: Order, names: { string }, to: Spot)
 	if #names == 0 then
 		return
 	end
 	local kept: { [string]: boolean } = {}
-	for _, one in group(names) do
+	for _, one in order.group(names, "go", to.x, to.z) do
 		kept[one.person] = true
 	end
 	local rest = {}
@@ -97,7 +93,13 @@ local function give(order: Order, names: { string }, to: Spot?)
 		end
 	end
 	if #rest > 0 and #rest < #names then
-		group(rest)
+		order.group(rest, "go", to.x, to.z)
+	end
+end
+
+local function stand_down(order: Order, names: { string })
+	if #names > 0 then
+		order.group(names, "stand_down")
 	end
 end
 
@@ -150,7 +152,52 @@ local function move(ask: Ask, order: Order, to: Spot, all: boolean)
 			names[#names + 1] = one.id
 		end
 	end
-	give(order, names, to)
+	go(order, names, to)
+end
+
+-- What the player did to the gate stays until the next dusk or dawn. It is tried
+-- again if somebody stood in it.
+local function watch(ask: Ask, order: Order, minute: number, time: number)
+	local day, gate = by_day(minute), ask.passage(WATCH)
+	if not gate or gate.open == day or not (day or told(ask)) then
+		return
+	end
+	local began = (minute - (if day then DAWN else DUSK)) % 1440
+	if gate.told_by ~= "player" or time - (gate.since or 0) > began then
+		order.gate(WATCH, day)
+	end
+end
+
+-- Those who are through strike whoever of the levy stands nearest to them at
+-- the gate, and once one of them has fallen they go back. If nobody stands
+-- there, they go and stand beyond the breach.
+local function raid(ask: Ask, order: Order, broke: boolean)
+	local held = {}
+	for _, id in LEVY do
+		local now = ask.person(id)
+		if now.fallen and not broke then
+			return move(ask, order, HOLLOW, false)
+		elseif not now.fallen and near(now, GATE) then
+			held[#held + 1] = { id = id, x = now.x, z = now.z }
+		end
+	end
+	if #held == 0 then
+		return move(ask, order, BEYOND, broke)
+	end
+	local given = 0
+	for _, one in raiders(ask) do
+		if given < STRIKERS and (broke or not one.walks) then
+			local target, least = held[1].id, 1e9
+			for _, it in held do
+				local x, z = it.x - one.x, it.z - one.z
+				if x * x + z * z < least then
+					target, least = it.id, x * x + z * z
+				end
+			end
+			order.strike(one.id, target)
+			given += 1
+		end
+	end
 end
 
 return {
@@ -170,15 +217,18 @@ return {
 	end,
 	sighting = function(event, ask, order)
 		if not by_day(event.minute) and told(ask) then
-			give(order, levy(ask, false), GATE)
+			go(order, levy(ask, false), GATE)
 		end
 	end,
 	strike = function(event, ask, order)
 		if event.site == SITE and event.part == PART and event.outcome == "breaks" then
-			move(ask, order, BEYOND, true)
+			raid(ask, order, true)
+		elseif event.outcome == "falls" then
+			-- That is enough for one night.
+			move(ask, order, HOLLOW, true)
 		elseif not by_day(event.minute) then
 			-- The blows call whom no news has called.
-			give(order, levy(ask, false), GATE)
+			go(order, levy(ask, false), GATE)
 		end
 	end,
 	tick = function(event, ask, order)
@@ -188,14 +238,22 @@ return {
 			end
 		elseif event.minute == DAWN + 1 then
 			-- Whom the player told something and who is at work again.
-			give(order, levy(ask, false, true))
+			stand_down(order, levy(ask, false, true))
+		elseif event.minute == DAWN + 2 then
+			for _, one in ask.broken() do
+				if one.site == SITE and one.part == PART and one.order == nil then
+					order.repair(SITE, PART)
+				end
+			end
+		elseif event.tick % AGAIN == 120 then
+			watch(ask, order, event.minute, event.time)
 		end
 		-- The two take turns, for want of steps.
 		if event.tick % AGAIN == 0 then
 			if by_day(event.minute) then
-				give(order, levy(ask, true))
+				stand_down(order, levy(ask, true))
 			elseif told(ask) then
-				give(order, levy(ask, false), GATE)
+				go(order, levy(ask, false), GATE)
 			end
 		elseif by_night(event.minute) and ask.part(SITE, PART) then
 			local given = 0
@@ -206,7 +264,11 @@ return {
 				end
 			end
 		elseif event.tick % AGAIN == 60 then
-			move(ask, order, if by_night(event.minute) then BEYOND else HOLLOW, false)
+			if by_night(event.minute) then
+				raid(ask, order, false)
+			else
+				move(ask, order, HOLLOW, false)
+			end
 		end
 	end,
 }

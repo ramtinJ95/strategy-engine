@@ -3,7 +3,7 @@
 **Current focus: Milestone A — Playable Riverside Valley.**
 We start building [*A siege on the river*](design.md) when **one siege day runs in the default valley with every rule in Luau**. People with homes and day jobs feed a household. Some are called from work to the gate. A second kind of actor crosses open ground and breaks a wall. The survivors stand down and repair it. The engine supplies the mechanisms as general parts and data. The rules of the day are a reference script, not game content.
 
-The valley can already be read, shaped, lit, rained on, breached, saved and given one scripted delivery rule (see [Built](#built-the-valley-so-far)). It runs six carriers, who are people with a home and a workplace. One house eats; nothing builds, sees or attacks. Milestone A builds those mechanisms. Work that only improves the picture waits until the day runs (see [Finish](#finish-after-the-first-siege-day)).
+The valley can already be read, shaped, lit, rained on, breached, saved and given one scripted delivery rule (see [Built](#built-the-valley-so-far)). It runs six carriers, who are people with a home and a workplace. One script already runs a siege day there: nine houses eat bread, a scout's news calls people to the gate, raiders break in and fight them, and the wall is repaired. Milestone A finishes those mechanisms. Work that only improves the picture waits until the day runs (see [Finish](#finish-after-the-first-siege-day)).
 
 | Part | Status | Goal |
 | --- | --- | --- |
