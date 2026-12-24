@@ -185,6 +185,10 @@ fn check(
         }
     }
     let mut report = RoadClosure::new(planned.id.clone(), false);
+    // What is struck down comes down, whatever is ordered there.
+    if (planned.broken.as_ref()).is_none_or(|b| b.mended) {
+        stage.keeps_orders(&mut map)?;
+    }
     migrate(&mut map, prepared, &mut report, nav)
         .map_err(|e| format!("cannot edit {}: {e}", planned.id))?;
     if let Some(no) = report.stranded.first() {

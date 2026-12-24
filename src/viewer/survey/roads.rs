@@ -191,6 +191,27 @@ impl Survey {
             Some(SiteTool::Place { role, .. }) => Dock::Build(*role),
             Some(SiteTool::Move { .. }) | None => Dock::None,
         };
+        let as_work = self.live.roads.as_work;
+        for (work, name, help) in [
+            (
+                false,
+                "At once",
+                "What you place stands at once and costs nothing",
+            ),
+            (
+                true,
+                "As work",
+                "What you place waits for goods and somebody to build it",
+            ),
+        ] {
+            let button = egui::Button::new(name)
+                .selected(as_work == work)
+                .min_size(egui::vec2(64., 40.));
+            if ui.add(button).on_hover_text(help).clicked() {
+                self.control(super::controls::Control::BuildAs { work });
+            }
+        }
+        ui.separator();
         let mut pick = None;
         if ui
             .add_sized(
@@ -605,6 +626,9 @@ impl Survey {
             }
             "at most 16 streamed roads" => "No more roads fit in the valley",
             "at most 16 streamed buildings" => "Town full · Vacate a building first",
+            _ if reason.starts_with("at most 16 streamed buildings,") => {
+                "Town full with what is ordered · Call a building off or vacate one first"
+            }
             "site footprint would enter the river" => "In the water · Move inland",
             "building would stand on a retaining wall" => "On the terrace wall · Move clear",
             "the path to the road would cross a retaining wall" => {

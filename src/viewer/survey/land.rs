@@ -139,6 +139,7 @@ impl Survey {
     /// and nothing picked in the one before stays picked.
     pub(super) fn show_live(&mut self, live: Live) -> Live {
         let previous = std::mem::replace(&mut self.live, live);
+        self.live.roads.as_work = previous.roads.as_work;
         self.live.entrances_changed = true;
         self.scene_dirty = true;
         self.catch_up();
