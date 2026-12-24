@@ -150,6 +150,11 @@ pub(in crate::viewer) fn facts(of: &impl serde::Serialize, names: &Names) -> Str
                 serde_json::Value::Array(list) if list.iter().all(|one| one.is_object()) => {
                     out.push(format!("{name} {}", list.len()));
                 }
+                serde_json::Value::Array(ids) if name == "people" => {
+                    let ids = ids.iter().filter_map(|id| id.as_str());
+                    let ids: Vec<_> = ids.map(|id| names.of(id)).collect();
+                    out.push(format!("{name} {}", ids.join(", ")));
+                }
                 serde_json::Value::String(id)
                     if matches!(&*name, "site" | "resident" | "person" | "by") =>
                 {

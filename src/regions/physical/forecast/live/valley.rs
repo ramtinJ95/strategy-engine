@@ -1,13 +1,15 @@
 //! What a rule can see of the valley, and the hearing that it is given. It
 //! runs on the region worker, where the land is: a search for a way reads
 //! that, and takes too long for a frame.
-use super::{Given, Hearing, Map, Navigation, Prepared, Stage, carrier_order};
+use super::{Given, Hearing, Map, NOBODY, Navigation, Prepared, Stage, carrier_order};
 use crate::{
     At, Kind, PersonId, Trial,
+    harm::Condition,
     motion::End,
     people::People,
     regions::{
         Action, Cache, Key, Viewer, check_point,
+        harm::Part,
         physical::{Simulation, Store},
         sight::{self, Asked, Ground, Question},
     },
@@ -17,11 +19,12 @@ use crate::{
     sightings::{Around, Book, Moment, Sighting, Untold},
     traffic::{
         Traffic,
+        group::Refused,
         walk::{Place, Ways},
     },
 };
 use glam::{DVec2, Vec3Swizzles};
-use std::{cell::RefCell, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 /// The valley on the tick of an event, as every question of a script sees
 /// it. Nothing here changes any of it: an order is tried on a copy of the
@@ -40,6 +43,8 @@ pub(crate) struct Valley<'a> {
     book: &'a Book,
     /// By the orders up to here.
     tellers: Tellers,
+    /// What is left of every part that was hit.
+    harm: BTreeMap<Part, Condition>,
     /// None where a script is only tried before it is applied.
     land: Option<RefCell<Map<'a>>>,
     /// The layout and the air on this tick, for whoever looks.
@@ -68,7 +73,7 @@ pub enum Doing {
     Home,
     /// Indoors with nothing to carry or make.
     Idle,
-    /// Out with the crew without a load, or making something.
+    /// Out with the crew without a load, or making or building something.
     Working,
     Carrying,
     /// Out alone, or about to be.
@@ -126,6 +131,7 @@ impl<'a> Valley<'a> {
             now: Moment::default(),
             book,
             tellers: Tellers::new(),
+            harm: BTreeMap::new(),
             land: None,
             asked: None,
         }
@@ -212,8 +218,7 @@ impl<'a> Valley<'a> {
                 Some(seat) => t.doing(seat)?,
                 None => Doing::Home,
             },
-            // Whoever is on no crew has no job to be off.
-            off: agent.is_some_and(|a| a.off && a.lane.is_some()),
+            off: seat.is_some_and(|seat| t.off_work(seat)),
             told_by: self.tellers.get(id).cloned(),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),
@@ -221,6 +226,22 @@ impl<'a> Valley<'a> {
             },
             fallen: person.fallen(),
         })
+    }
+
+    /// What is left of a part of a site. None if it does not stand.
+    pub fn part(&self, site: &str, part: &str) -> Result<Option<Condition>, String> {
+        let Some(land) = &self.land else {
+            return Ok(None);
+        };
+        let mut map = land.borrow_mut();
+        let owners = map.owners.clone();
+        map.afresh();
+        let takes = map.takes(site, part);
+        map.owners = owners;
+        Ok(takes?.map(|takes| {
+            let hit = self.harm.get(&(site.to_owned(), part.to_owned()));
+            hit.copied().unwrap_or_else(|| Condition::after(0, takes))
+        }))
     }
 
     /// How far someone would walk to a place, from where they are now or from
@@ -256,7 +277,7 @@ impl<'a> Valley<'a> {
         // A question leaves no trace: the delivery does not depend on what
         // was looked at.
         let owners = map.owners.clone();
-        map.cost = Default::default();
+        map.afresh();
         let far = (map.stop(kind, to, &self.traffic.claims(seat))).and_then(|goal| {
             if goal == start {
                 return Ok(0.);
@@ -292,25 +313,49 @@ impl<'a> Valley<'a> {
     }
 
     /// Take an order on a copy of the delivery, by the handler that takes the
-    /// player's, and refuse it for the same reasons.
-    pub fn take(&self, copy: &mut Traffic, order: &Action) -> Result<(), String> {
+    /// player's, and refuse it for the same reasons. A group order that
+    /// somebody cannot follow leaves the copy as it was, and they are the
+    /// answer.
+    pub fn take(&self, copy: &mut Traffic, order: &Action) -> Result<Vec<Refused>, String> {
         match order {
-            Action::Reorder { request, units } => copy.reorder(*request, *units),
+            Action::Reorder { request, units } => copy.reorder(*request, *units)?,
             Action::SetNeed {
                 site,
                 good,
                 schedule,
-            } => copy.set_need(site, good, *schedule, &|id| self.nav.stands(id)),
-            Action::Duty { .. } | Action::Send { .. } => match &self.land {
-                Some(land) => {
+            } => copy.set_need(site, good, *schedule, &|id| self.nav.stands(id))?,
+            Action::Duty { .. } | Action::Send { .. } | Action::Strike { .. } => {
+                if let Some(land) = &self.land {
                     let mut map = land.borrow_mut();
-                    map.cost = Default::default();
-                    carrier_order(copy, &mut map, order).map(|_: Given| ())
+                    map.afresh();
+                    let _: Given = carrier_order(copy, &mut map, order)?;
                 }
-                None => Ok(()),
-            },
+            }
+            Action::Group { people, order } => {
+                if people.is_empty() {
+                    return Err(NOBODY.into());
+                }
+                if let Some(land) = &self.land {
+                    let mut map = land.borrow_mut();
+                    map.afresh();
+                    let owners = map.owners.clone();
+                    let mut tried = copy.clone();
+                    if let Err(mut cannot) = tried.order_group(people, order, &mut *map) {
+                        map.owners = owners;
+                        // A script can name anybody.
+                        for one in &mut cannot {
+                            if self.people.get(&one.resident).is_none() {
+                                one.why = "There is no such person".into();
+                            }
+                        }
+                        return Ok(cannot);
+                    }
+                    *copy = tried;
+                }
+            }
             _ => unreachable!("no script can order this"),
         }
+        Ok(Vec::new())
     }
 }
 
@@ -325,6 +370,7 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
         now,
         book,
         tellers,
+        harm,
         asked,
     } = hearing;
     let Trial::Traffic(traffic) = prepared.trial else {
@@ -342,6 +388,7 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
         now,
         book: &book,
         tellers,
+        harm,
         land: Some(map.into()),
         asked: Some(&asked),
     };

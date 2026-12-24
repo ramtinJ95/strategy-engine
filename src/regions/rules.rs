@@ -6,7 +6,7 @@
 use super::{Action, Cache, worker};
 use crate::{
     Trial,
-    script::{News, Report, Tellers, Tick},
+    script::{News, Report, Struck, Tellers, Tick},
     traffic::custody::{Ordered, Trace},
 };
 use std::{
@@ -95,7 +95,16 @@ impl Cache {
             minute: now.minute,
             time: now.minutes(),
         });
+        let blows = self.harm.blows().iter().filter(|blow| blow.tick == t.tick);
+        let struck = blows.map(|blow| {
+            News::Strike(Struck {
+                minute: now.minute,
+                time: now.minutes(),
+                blow: blow.clone(),
+            })
+        });
         let mut news: Vec<_> = (t.news())
+            .chain(struck)
             .chain(told.into_iter().map(News::Sighting))
             .chain([tick])
             .collect();
@@ -114,6 +123,7 @@ impl Cache {
             now,
             book: self.sightings.book.clone(),
             tellers: self.tellers(),
+            harm: self.harm.left(),
             asked: self.asked()?,
         }))
     }
@@ -144,10 +154,14 @@ impl Cache {
                     };
                     self.awaited = None;
                     let heard = heard?;
+                    let before = self.group_numbers();
                     (self.prepared, self.slot) = (Some(heard.prepared), heard.slot);
                     for (order, by) in heard.orders {
                         self.giver = Some(by);
                         self.ordered(&order);
+                        if let Action::Group { people, .. } = &order {
+                            self.regrouped(&before, people);
+                        }
                     }
                     self.giver = None;
                 }

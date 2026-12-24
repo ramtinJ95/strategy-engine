@@ -1879,7 +1879,11 @@ return {
   one that searches the land (`way`, `send`, and `duty` back to work), so five
   searches fit in a tick. `sight` costs 1,024. Taking someone off the job is
   only a look: a muster of six takes all six off and sends five on one event,
-  the sixth on the next. Each value in an answer costs one more. A 1 MiB heap
+  the sixth on the next, while `group` takes 1,024 for each one beside the
+  first, so twenty go at once, and `"hold"` costs 64 for any number. `strike`
+  costs a search, and 64 to stop. Hearing a blow costs
+  only the handler's own steps: twenty that land in one tick took a script that
+  looks at each of them 240. Each value in an answer costs one more. A 1 MiB heap
   and 16 KiB of text.
 - **Events:** `arrival` is a load that came in, `unmet_need` a good that a site
   was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
@@ -1897,7 +1901,16 @@ return {
   somebody from a door that takes reports tells it anew at each look, so check
   who is off the job already. No event says that someone saw something and has
   yet to tell it, or that their news was lost.
-- **Questions:** `stock`; `people`, everyone by id with kind, home, work and
+- **`strike`** is a blow that landed: `by`, the `person` or the `site` and
+  `part` it hit, the `harm` it did, what is `left` of what they take
+  (`takes`), and the `outcome`: it `holds`, a part `breaks`, a person `falls`,
+  or a part `gives`, which can take no more and comes down once nobody is under
+  it. No blow lands then, so `ask.part` tells when it is down. The handler is
+  called once for each blow, in the order they landed, after all of that tick
+  have, so every question finds things as all of them left it. A blow whose
+  target an earlier one took does not land, and a refused order is no event.
+- **Questions:** `stock`; `part`, what is `left` of a part of a site and how
+  much it `takes` when whole, or nil if it is down or its site is gone; `people`, everyone by id with kind, home, work and
   what they make there, also those only out on the ground; `person`,
   where someone is, what they are doing, and `told_by`, who last told them what
   to do in this delivery, as their card says it: `player` or a script's name.
@@ -1924,7 +1937,16 @@ return {
   given on one event are taken together or not at all, and hold from the next
   tick. What is heard later on the same tick finds them given already. `duty`
   takes someone off the job or puts them back, and `send` sends whoever is off
-  it. While a rule thinks, the clock stands and the view goes
+  it. `strike` has somebody strike a person or a part of a site, or stop.
+  `group` gives several people one order, `"go"` with a place, `"hold"` or
+  `"stand_down"`, and answers with those who cannot follow it and why. With
+  none it is taken. Otherwise nobody moves, the player is told, and the script
+  goes on and may order the others: this is the one refusal that does not drop
+  the rest that was ordered on the same event. The people are a list of at most
+  64 ids. One with a gap in it, as from filtering a roster by its index, or
+  with anything else in it is refused whole, and drops the rest as well. Once
+  an order was refused that way, later ones on that event are not tried, and
+  `group` answers with nobody. While a rule thinks, the clock stands and the view goes
   on; from half a second the clock says so. What the player orders meanwhile
   comes after the rule's orders, so it wins. A notice says whom a script took
   off, sent or put back, and their card says who told them. The custody list
@@ -1966,13 +1988,26 @@ STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-
 jq -c 'select(.script.orders) | .script.orders[] | [.tick, .order.op, .order.resident, .by.on.sighting.by]' target/live-reports.jsonl | uniq
 ```
 
+[`muster.luau`](../assets/scripts/muster.luau) and
+[`breach.luau`](../assets/scripts/breach.luau) use the blows and the groups.
+`tests/traces/live-raid.jsonl` applies the first: a scout tells of strangers,
+and three people leave their work and hold by the gate by one order. The second
+then has the strangers strike a panel of the palisade and pass where it stood,
+on the blow that broke it. The trace loads and tries an order that cannot be
+followed, and plays it a last time without a script, where nobody moves.
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-raid.jsonl > target/live-raid.jsonl
+jq -c 'select(.script.orders) | .script.orders[] | [.tick, .by.script, (.by.on|keys[0]), .order.op, .order.people]' target/live-raid.jsonl | uniq
+```
+
 In `--drive` each frame waits for the script, so a trace plays the same on any
 machine. After `{"op":"window_pace","on":true}` a frame waits no longer than a
 window's does. `tests/traces/live-thinking.jsonl` goes through a hold that way:
 `script.hearing_ms` and `wait_for` with `hearing` and `heard` show it.
 
 Before it is applied, a script is asked once for every crew on the jobs on
-offer and told of one arrival for each request, of one report and of one tick,
+offer and told of one arrival for each request, of two blows, of one report and of one tick,
 so `return 0` is refused there. No way is searched for in that trial, nobody
 has told of anything and nobody sees anything. One that fails later hands that same decision or event to the last rule
 that worked, and play goes on. The viewer says so once, the panel keeps the

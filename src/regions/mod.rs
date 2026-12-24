@@ -2016,13 +2016,7 @@ impl Cache {
                 let Action::Group { people, .. } = action else {
                     unreachable!("the answer to a group order")
                 };
-                // News of a group that stood down, or whose number another
-                // one has now, is old.
-                let now = self.group_numbers();
-                self.parted.retain(|p| {
-                    before.contains(&p.group) == now.contains(&p.group)
-                        && !people.contains(&p.resident)
-                });
+                self.regrouped(&before, &people);
                 Reply::Group(given)
             }
             physical::Update::GroupPreview(p) => Reply::GroupPreview(p),
@@ -2291,6 +2285,15 @@ impl Cache {
         }
         self.worker.navigation = Some(navigation);
         self.strike();
+    }
+
+    /// These people had one order: news of a group that stood down, or whose
+    /// number another one has now, is old.
+    fn regrouped(&mut self, before: &BTreeSet<u16>, people: &[PersonId]) {
+        let now = self.group_numbers();
+        self.parted.retain(|p| {
+            before.contains(&p.group) == now.contains(&p.group) && !people.contains(&p.resident)
+        });
     }
 
     fn group_numbers(&self) -> BTreeSet<u16> {

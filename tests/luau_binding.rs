@@ -219,6 +219,68 @@ fn a_script_stands_to_when_a_scout_has_told_of_strangers() {
     assert!(frames[..shut].iter().any(says) && !frames[without..].iter().any(says));
 }
 
+/// On a scout's news a script calls three people to the gate by one order.
+/// Another has strangers strike the palisade and pass where it stood, on the
+/// blow that broke it. An order that cannot be followed moves nobody, and
+/// without a script nobody goes.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn scripts_muster_a_group_and_send_a_raid_through_the_breach() {
+    let trace = include_str!("traces/live-raid.jsonl");
+    let frames = play(trace);
+    for f in &frames {
+        assert!(f["editor_error"].is_null(), "{}", f["editor_error"]);
+        assert!(f["script"]["failed"].is_null() && f["script"]["refused"].is_null());
+    }
+    let loads: Vec<_> = (trace.lines().enumerate())
+        .filter(|(_, line)| line.contains("\"load\""))
+        .map(|(n, _)| n)
+        .collect();
+    let [refused, without] = loads[..] else {
+        panic!("{loads:?}");
+    };
+    let orders = |frames: &[Value]| -> Vec<Value> {
+        let orders = frames.last().unwrap()["script"]["orders"].as_array();
+        orders.cloned().unwrap_or_default()
+    };
+    let by = |on: &str| {
+        let given = orders(&frames[..refused]);
+        let mut given = given.into_iter().filter(|o| o["order"]["op"] == "group");
+        given.find(|o| !o["by"]["on"][on].is_null()).unwrap()
+    };
+    let stand = |f: &Value, people: &Value| {
+        let agents = f["traffic"]["agents"].as_array();
+        agents.is_some_and(|agents| {
+            people.as_array().unwrap().iter().all(|id| {
+                let mut agents = agents.iter();
+                agents.any(|a| &a["person"] == id && a["walk"]["phase"] == "stands")
+            })
+        })
+    };
+    let muster = by("sighting");
+    assert_eq!(muster["by"]["script"], "muster");
+    let called = &muster["order"]["people"];
+    assert!(called.as_array().unwrap().len() > 1);
+    assert!(frames[..refused].iter().any(|f| stand(f, called)));
+    // They hold there while the others come through.
+    let raid = by("strike");
+    assert_eq!(raid["by"]["on"]["strike"]["blow"]["outcome"], "breaks");
+    let through = &raid["order"]["people"];
+    assert!(stand(&frames[refused - 1], called) && stand(&frames[refused - 1], through));
+
+    // The answer to a load still shows what was before it.
+    for (frames, says) in [
+        (&frames[refused + 1..without], true),
+        (&frames[without + 1..], false),
+    ] {
+        assert!(orders(frames).is_empty());
+        assert!(!frames.iter().any(|f| stand(f, called)));
+        let why = |f: &Value| f["script"]["order_refused"]["reason"].is_string();
+        assert_eq!(frames.iter().any(why), says);
+    }
+}
+
 /// At a window's pace a slow script holds the clock and nothing else. What
 /// the player orders meanwhile comes after what the script orders.
 #[cfg(feature = "viewer")]

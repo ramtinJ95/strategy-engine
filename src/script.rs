@@ -7,15 +7,16 @@
 //! the decision or the news to the rule before it, and says so. An order
 //! that the engine refuses is no failure: it is reported, as a player's is.
 use crate::Kind;
+use crate::harm::{Blow, Condition, Outcome, Target};
 use crate::people::{People, PersonId};
 use crate::regions::{Action, Valley};
 use crate::sightings::{Moment, Sighting};
-use crate::traffic::{Dispatcher, Reason, Traffic, Tryout};
+use crate::traffic::{Dispatcher, Reason, Traffic, Tryout, group::NEXT_REASON};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The scripts that come with the game, by name.
-pub(crate) const LIBRARY: [(&str, &str); 6] = [
+pub(crate) const LIBRARY: [(&str, &str); 8] = [
     (
         "full_loads",
         include_str!("../assets/scripts/full-loads.luau"),
@@ -34,6 +35,8 @@ pub(crate) const LIBRARY: [(&str, &str); 6] = [
     ),
     ("lookout", include_str!("../assets/scripts/lookout.luau")),
     ("stand_to", include_str!("../assets/scripts/stand-to.luau")),
+    ("muster", include_str!("../assets/scripts/muster.luau")),
+    ("breach", include_str!("../assets/scripts/breach.luau")),
 ];
 
 /// The longest script, in bytes.
@@ -64,8 +67,8 @@ pub enum Script {
     /// The rule compiled into the engine. It needs no checker.
     BuiltIn,
     /// A script that comes with the game: `full_loads`,
-    /// `one_carrier`, `keep_stocked`, `feed_the_short`, `lookout` or
-    /// `stand_to`.
+    /// `one_carrier`, `keep_stocked`, `feed_the_short`, `lookout`,
+    /// `stand_to`, `muster` or `breach`.
     Named(String),
     /// The text of a script.
     Source(String),
@@ -184,6 +187,48 @@ impl Report {
     }
 }
 
+/// A blow that landed, and when. A script hears of it once all blows of that
+/// tick have landed.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Struck {
+    /// As in `Tick`.
+    pub minute: u16,
+    pub time: f64,
+    pub blow: Blow,
+}
+
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+impl Struck {
+    /// Two to try a script on: somebody here fells another, and breaks a part
+    /// of something.
+    pub(crate) fn imagined(people: &People) -> Vec<Self> {
+        let mut ids = people.iter().map(|(id, _)| id.clone());
+        let Some(by) = ids.next() else {
+            return Vec::new();
+        };
+        let who = ids.next().unwrap_or_else(|| by.clone());
+        let (site, part) = ("wall1".into(), "stakes".into());
+        [
+            (Target::Person(who), Outcome::Falls),
+            (Target::Part { site, part }, Outcome::Breaks),
+        ]
+        .map(|(target, outcome)| Self {
+            minute: 0,
+            time: 0.,
+            blow: Blow {
+                tick: 0,
+                by: by.clone(),
+                target,
+                harm: 1,
+                condition: Condition { left: 0, of: 1 },
+                outcome,
+            },
+        })
+        .into()
+    }
+}
+
 /// What happened on a tick that a script can hear.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -191,6 +236,7 @@ pub enum News {
     Arrival(Arrival),
     UnmetNeed(UnmetNeed),
     Sighting(Report),
+    Strike(Struck),
     Tick(Tick),
 }
 
@@ -200,6 +246,7 @@ impl News {
             Self::Arrival(on) => on.tick,
             Self::UnmetNeed(on) => on.tick,
             Self::Sighting(on) => on.tick,
+            Self::Strike(on) => on.blow.tick,
             Self::Tick(on) => on.tick,
         }
     }
@@ -220,8 +267,19 @@ pub struct Giver {
 /// script by its name.
 pub(crate) type Tellers = std::collections::BTreeMap<PersonId, String>;
 
+/// What a script did on one piece of news.
+#[derive(Default)]
+pub(crate) struct Orders {
+    /// What the engine takes of it, and the delivery after that.
+    pub taken: Vec<Action>,
+    pub after: Option<Traffic>,
+    /// Why it takes no more.
+    pub refused: Vec<String>,
+}
+
 /// Orders of a script that the engine refused. It took none that the script
-/// gave on the same news, and the script stays in force.
+/// gave on the same news, but for a group order: only that one is dropped.
+/// The script stays in force.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 pub struct Refused {
     #[serde(flatten)]
@@ -367,7 +425,7 @@ impl Slot {
     }
 
     /// Tell the rule what the last tick brought. The delivery takes the
-    /// orders it gives on that, all or none. Which it took, and who gave
+    /// orders it gives on that as `Orders` says. Which it took, and who gave
     /// them. The `first` news of a tick starts a new budget.
     pub fn hear(
         &mut self,
@@ -385,16 +443,15 @@ impl Slot {
                         identity: rule.identity.expect("a script"),
                         on: news.clone(),
                     };
-                    match orders {
-                        Ok((orders, after)) => {
-                            if let Some(after) = after {
-                                valley.traffic = after;
-                            }
-                            return Ok(Some((orders, by)));
-                        }
-                        Err(reason) => self.refuse(&mut valley.traffic, Refused { by, reason }),
+                    if let Some(after) = orders.after {
+                        valley.traffic = after;
                     }
-                    return Ok(None);
+                    if !orders.refused.is_empty() {
+                        let reason = orders.refused.join(NEXT_REASON);
+                        let by = by.clone();
+                        self.refuse(&mut valley.traffic, Refused { by, reason });
+                    }
+                    return Ok(Some((orders.taken, by)));
                 }
                 Err(why) => {
                     let t = &mut valley.traffic;
@@ -552,18 +609,13 @@ impl Dispatcher {
         }
     }
 
-    /// What it orders on this news and the delivery after it, or why the
-    /// engine takes none of it. The built-in rule orders nothing.
-    #[expect(
-        clippy::type_complexity,
-        reason = "`dispatch::Orders` is not in every build"
-    )]
+    /// What it orders on this news. The built-in rule orders nothing.
     fn hear(
         &mut self,
         valley: &Valley<'_>,
         news: &News,
         first: bool,
-    ) -> Result<Option<Result<(Vec<Action>, Option<Traffic>), String>>, String> {
+    ) -> Result<Option<Orders>, String> {
         match self {
             Self::Native => {
                 let _ = (valley, news, first);
