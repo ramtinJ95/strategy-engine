@@ -13,6 +13,7 @@ pub use distance::{CellDistance, SurfaceDistance};
 pub(crate) mod employ;
 mod fingerprint;
 pub mod group;
+pub mod haul;
 pub mod impact;
 mod loose;
 mod migration;
@@ -1402,17 +1403,19 @@ impl Traffic {
     }
 
     pub(crate) fn site_in_use(&self, id: &str) -> bool {
-        self.lanes.iter().any(|lane| {
-            (lane.flow.from == id || lane.flow.to == id)
-                && (lane.active > lane.arrived
-                    || lane.delivery.is_some()
-                    || lane.needs_turn() && lane.active != 0)
-        }) || self.supply.as_ref().is_some_and(|board| {
-            board
-                .production
-                .iter()
-                .any(|job| job.process.site == id && job.batch.is_some())
-        })
+        self.hauled_to(id)
+            || self.lanes.iter().any(|lane| {
+                (lane.flow.from == id || lane.flow.to == id)
+                    && (lane.active > lane.arrived
+                        || lane.delivery.is_some()
+                        || lane.needs_turn() && lane.active != 0)
+            })
+            || self.supply.as_ref().is_some_and(|board| {
+                board
+                    .production
+                    .iter()
+                    .any(|job| job.process.site == id && job.batch.is_some())
+            })
     }
 
     pub(super) fn destination_occupied(&self, id: &str) -> bool {
@@ -1570,6 +1573,7 @@ impl Traffic {
                     TrafficStatus::Stalled
                 };
             }
+            self.haul();
             self.build();
             self.custody
                 .as_mut()
@@ -1693,12 +1697,13 @@ impl Traffic {
         camera: crate::Camera,
         floor: f32,
     ) {
-        self.poses_on(|_| Some(world), output, camera, floor);
+        self.poses_on(|_| Some(world), |_| false, output, camera, floor);
     }
 
     pub(crate) fn poses_on<'a, G: crate::motion::Footing + 'a>(
         &self,
         footing: impl Fn(DVec3) -> Option<&'a G>,
+        hurt: impl Fn(&PersonId) -> bool,
         output: &mut Frame,
         camera: crate::Camera,
         floor: f32,
@@ -1722,7 +1727,7 @@ impl Traffic {
             };
             let lane = a.lane.map(|lane| &self.lanes[lane]);
             let load = match lane.filter(|lane| lane.carrying(a)) {
-                None => Load::EMPTY,
+                None => (self.in_hand(a)).map_or(Load::EMPTY, |loss| Load::for_good(&loss.good)),
                 Some(lane) => lane.delivery.as_ref().map_or(Load::UNKNOWN, |delivery| {
                     let board = self.supply.as_ref().expect("delivery without supply");
                     Load::for_good(&board.requests[delivery.request].demand.good)
@@ -1758,7 +1763,8 @@ impl Traffic {
             };
             let pose = stand.pose(leg, ground, next);
             let body = Walker::pose(a.kind, a.look(id), p, BODY, stand.facing, pose);
-            output.push(body, a.kind, held);
+            let hurt = a.person.as_ref().is_some_and(&hurt);
+            output.push(if hurt { body.hurt() } else { body }, a.kind, held);
         }
     }
 }

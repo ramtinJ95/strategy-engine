@@ -8,6 +8,7 @@ use crate::{
     fingerprint::{Canonical, Section},
     generate::Stream,
     harm::Condition,
+    kit::villagers::Heals,
     motion::End,
     state::state,
     traffic::{group::Called, strike::Fallen, walk::Place},
@@ -326,6 +327,22 @@ impl People {
         person.condition()
     }
 
+    /// Everyone who is hurt and gets better by themselves, with how.
+    pub(crate) fn mending(&self) -> impl Iterator<Item = (&PersonId, &'static Heals)> {
+        (self.0.iter())
+            .filter(|(_, p)| p.hurt > 0 && !p.fallen())
+            .filter_map(|(id, p)| Some((id, p.kind.heals()?)))
+    }
+
+    /// So much of the harm to someone is gone. Nobody struck whoever is whole.
+    pub(crate) fn heal(&mut self, id: &PersonId, harm: u32) {
+        let person = self.0.get_mut(id).expect("someone here");
+        person.hurt = person.hurt.saturating_sub(harm);
+        if person.hurt == 0 {
+            person.struck_by = None;
+        }
+    }
+
     /// They lie there from now on, whatever is delivered.
     pub(crate) fn lay(&mut self, id: &PersonId, fallen: &Fallen, called: Option<Called>) {
         let person = self.0.get_mut(id).expect("someone here");
@@ -334,6 +351,11 @@ impl People {
             ..Out::at(End::Here(fallen.at.xz()))
         });
         person.lies = Some(Box::new(fallen.clone()));
+    }
+
+    /// They lie as the delivery has them, if they fell.
+    pub(crate) fn lie_as(&mut self, id: &PersonId, fallen: Option<&Fallen>) {
+        self.0.get_mut(id).expect("someone here").lies = fallen.cloned().map(Box::new);
     }
 
     /// They have this job from now on, wherever they were before.

@@ -104,6 +104,13 @@ impl Supply {
             && self.needs.iter().all(|n| bin(n.bin))
             && (self.restocked.keys().chain(self.discarded.keys())).all(|&at| bin(at))
             && self.arrived.iter().all(|&(id, _)| order(id))
+            && (self.lost.iter())
+                .flat_map(|l| {
+                    l.counts_for()
+                        .into_iter()
+                        .chain(l.ticket.map(|t| t.request))
+                })
+                .all(order)
             && self.works.iter().all(|build| {
                 build.requests.len() == build.takes.goods.len()
                     && build.requests.iter().all(|&id| order(id))
@@ -133,7 +140,11 @@ impl Supply {
                 .sum()
         };
         for (id, r) in self.requests.iter().enumerate() {
-            let parts = u64::from(r.unclaimed) + u64::from(r.delivered) + under_way(id);
+            let taken_up = self.lost.iter().filter(|l| l.counts_for() == Some(id));
+            let parts = u64::from(r.unclaimed)
+                + u64::from(r.delivered)
+                + under_way(id)
+                + taken_up.count() as u64;
             check(parts == u64::from(r.demand.units), || {
                 let crate::traffic::Demand {
                     good, to, units, ..
@@ -185,7 +196,8 @@ impl Supply {
                 count(&takes.good, gone.into());
             }
         }
-        for loss in &self.lost {
+        // One from an earlier delivery is none of these until it is brought.
+        for loss in (self.lost.iter()).filter(|l| l.out() && l.ticket.is_some()) {
             count(&loss.good, 1);
         }
         for &(at, units) in self.released.iter().flat_map(|gone| &gone.stock) {

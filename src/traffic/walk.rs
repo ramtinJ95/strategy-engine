@@ -1026,6 +1026,7 @@ impl Traffic {
             (r.agent.person.as_ref()).and_then(|p| Some(&self.builds()[self.builds_on(p)?]));
         let builds = |b: &build::Build| !b.resting && matches!(b.phase, build::Phase::Runs { .. });
         Ok(match walk {
+            Some(_) if self.in_hand(r.agent).is_some() => Doing::Carrying,
             Some(_) if build.is_some_and(builds) => Doing::Working,
             Some(walk) if walk.barred => Doing::Stopped,
             Some(walk) if walk.phase == Phase::Stands => Doing::Waiting,

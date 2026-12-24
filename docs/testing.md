@@ -971,7 +971,10 @@ something at a building, `home` before they get a house and `see` before anyone
 asks what they see. Who can `tell` reports what they saw, and it is those who
 cannot that they report. `strike` says how far someone reaches, how hard a blow
 is and how many ticks lie between two; `null` is a kind that cannot. `takes` is
-the harm a body of the kind can take. The first entry is the villager.
+the harm a body of the kind can take. `heals` says how much `harm` goes every so
+many `ticks`, and `when`: `always`, or `off_the_job`, while they have no work,
+load or order to strike. `null` is a kind that does not heal, and whoever has
+fallen never does. The first entry is the villager.
 
 Under **Scenario**, **Put on the ground** and a click put one there. Before the
 click a ring shows where they would stand, or a cross and why not; Escape or
@@ -1020,11 +1023,22 @@ In the reply an agent's `strike` holds the order, with `waits` (`room` or `way`)
 for whoever has no place in reach, `ready` the tick before which no blow of
 theirs lands, whatever they are told, and `fallen` where they lie. `valley.harm`
 lists every hit part that stands, what is left of it, who struck it last and
-why it has not come down. The census has everyone's `condition`. The engine's
-`custody_trace` adds the `lost` loads and the latest `blows`. A trace waits with
+why it has not come down. The census has everyone's `condition`, and whoever is
+hurt wears a bandage. The engine's `custody_trace` adds the latest `blows`. A trace waits with
 `{"state":"harmed","id":…}`, `{"state":"broken","id":…,"part":…}` and
 `{"state":"fallen","agent":…}`. Looking for a way to whom somebody follows holds
 the clock, never the picture, once `window_pace` is on as in a window.
+
+`take_load` has somebody who is off the job, and can carry, take up the load of
+whoever fell. It keeps the name of whom it fell from first, in every delivery.
+As they take it up it is settled where it goes: to its order while that wants
+one more, else back to where it came from. They follow no other order until it
+is there. `traffic.supply.lost` in the reply has every load that fell, and
+`now`: it `lies`, `awaits` or is `carried` by its `taker`, or was `brought`.
+
+```json
+{"op":"control","control":"take_load","carrier":"villager#1","load":"plot12.2"}
+```
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-harm.jsonl > target/harm.jsonl

@@ -1,4 +1,5 @@
 use super::*;
+use crate::traffic::haul::Now;
 
 fn supply() -> Value {
     serde_json::from_str(
@@ -3369,7 +3370,7 @@ fn an_order_for_later_changes_nothing_about_who_carries_a_load_home() {
     while sent.agents[0].position.is_some() {
         let [a, b] = [&alone, &sent].map(|t| {
             let mut frame = crate::render::Frame::default();
-            t.poses_on(|_| Some(&Flat), &mut frame, camera, 0.);
+            t.poses_on(|_| Some(&Flat), |_| false, &mut frame, camera, 0.);
             frame
         });
         assert!(a.len() > 0 && a == b, "drawn another way at {}", sent.tick);
@@ -4002,6 +4003,91 @@ fn a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_deli
     let t = s.cache.traffic().unwrap();
     assert_eq!(lies(t), Some(fell));
     assert_eq!(t.agents[t.seat(&carrier).unwrap()].lane, None);
+    // Whoever cannot carry changes nothing. Somebody who can brings it, by the
+    // same name, and a save on the way ends the same.
+    let take = |s: &mut Stream, who: &crate::PersonId| {
+        let (resident, load) = (who.clone(), carrier.clone());
+        s.execute(Action::TakeLoad { resident, load }).map(drop)
+    };
+    let before = told(&mut s);
+    assert!(take(&mut s, &one).is_err());
+    assert_eq!(told(&mut s), before);
+    let other = who(&mut s, 0);
+    run(&mut s, json!({"op":"duty","resident":other,"on":false}));
+    take(&mut s, &other).unwrap();
+    let now = |t: &crate::traffic::Traffic| t.losses()[0].now.clone();
+    step_until(&mut s, |t| matches!(now(t), Now::Carried { .. }));
+    assert_eq!(lies(s.cache.traffic().unwrap()).unwrap().load, None);
+    run(&mut s, json!({"op":"save_slot","slot":"taken"}));
+    let brought = |s: &mut Stream| {
+        step_until(s, |t| matches!(now(t), Now::Brought { .. }));
+        s.cache.traffic().unwrap().sound().unwrap();
+        told(s)
+    };
+    let ends = brought(&mut s);
+    run(&mut s, json!({"op":"load_slot","slot":"taken"}));
+    assert_eq!(brought(&mut s), ends);
+}
+
+/// Work gets another load for the one that fell. That one goes back to the
+/// store then, and no unit is lost or made.
+#[test]
+fn a_load_whose_order_got_another_goes_back_to_where_it_came_from() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    run(&mut s, json!({"op":"start_work"}));
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    );
+    run(
+        &mut s,
+        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"},
+            "takes":{"goods":[{"good":"planks","units":1}],"ticks":60}}),
+    );
+    run(
+        &mut s,
+        json!({"op":"restock","stock":{"site":"plot1","good":"planks","units":2}}),
+    );
+    let laden = |t: &crate::traffic::Traffic| {
+        let theirs = Some(t.builds()[0].requests[0]);
+        let mut crews = (0..t.agents.len()).filter_map(|seat| t.resident(seat).ok());
+        let r = crews.find(|r| r.carrying && r.request == theirs)?;
+        r.agent.person.clone()
+    };
+    step_by(&mut s, |t| laden(t).is_some());
+    let carrier = laden(s.cache.traffic().unwrap()).unwrap();
+    // Beside the way out of the store.
+    let foe = striker(&mut s, [134., 12.5]);
+    strike(&mut s, &foe, crate::harm::Target::Person(carrier.clone())).unwrap();
+    step_until(&mut s, |t| !t.losses().is_empty());
+    assert_eq!(s.cache.traffic().unwrap().losses()[0].good, "planks");
+    let stands = |t: &crate::traffic::Traffic| {
+        matches!(
+            t.builds()[0].phase,
+            crate::traffic::build::Phase::Stands { .. }
+        )
+    };
+    step_until(&mut s, stands);
+    let planks = |s: &mut Stream| {
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        let bins = board.stock.iter().filter(|b| b.good == "planks");
+        bins.map(|b| b.units).sum::<u32>()
+    };
+    let left = planks(&mut s);
+    let mut crews = s.cache.traffic().unwrap().agents.iter();
+    let other = crews.find(|a| a.lane.is_some() && a.person.as_ref() != Some(&carrier));
+    let resident = other.unwrap().person.clone().unwrap();
+    run(&mut s, json!({"op":"duty","resident":resident,"on":false}));
+    let load = carrier;
+    s.execute(Action::TakeLoad { resident, load }).unwrap();
+    step_until(
+        &mut s,
+        |t| matches!(&t.losses()[0].now, Now::Brought { to, .. } if to == "plot1"),
+    );
+    assert_eq!((left, planks(&mut s)), (0, 1));
+    s.cache.traffic().unwrap().sound().unwrap();
 }
 
 #[test]

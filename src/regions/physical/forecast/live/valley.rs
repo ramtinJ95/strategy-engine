@@ -324,7 +324,10 @@ impl<'a> Valley<'a> {
                 good,
                 schedule,
             } => copy.set_need(site, good, *schedule, &|id| self.nav.stands(id))?,
-            Action::Duty { .. } | Action::Send { .. } | Action::Strike { .. } => {
+            Action::Duty { .. }
+            | Action::Send { .. }
+            | Action::Strike { .. }
+            | Action::TakeLoad { .. } => {
                 if let Some(land) = &self.land {
                     let mut map = land.borrow_mut();
                     map.afresh();

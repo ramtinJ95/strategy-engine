@@ -510,7 +510,15 @@ impl Survey {
         if let Some(fallen) = &r.agent.fallen {
             let mut facts = vec![("Now", "Fallen · Lies where they fell".into())];
             let load = fallen.load.as_ref();
-            facts.extend(load.map(|good| ("Load", format!("1 {good} lies beside them"))));
+            facts.extend(load.map(|good| {
+                let comes = t
+                    .awaited_by(id)
+                    .map(|who| format!(" · {} comes for it", self.person_name(who)));
+                (
+                    "Load",
+                    format!("1 {good} lies beside them{}", comes.unwrap_or_default()),
+                )
+            }));
             return Some(facts);
         }
         if let Some(strike) = r.agent.strike.as_deref() {
@@ -533,6 +541,20 @@ impl Survey {
             };
             return Some(vec![("Now", now), ("Then", until.into())]);
         }
+        let for_whom = |to: &str| {
+            let work = t.builds().iter().find(|b| b.id == to);
+            work.map_or_else(|| self.site_name(to), |b| self.job_name(&b.work))
+        };
+        let hauls = t.hauls(id).map(|loss| {
+            let good = &loss.good;
+            match loss.goes_to() {
+                Some(to) => (
+                    format!("1 {good}"),
+                    format!("Brings it to {}", for_whom(to)),
+                ),
+                None => ("Nothing yet".into(), format!("Goes to take up 1 {good}")),
+            }
+        });
         let site = |id: &str| self.site_name(id);
         // Whoever is on no crew comes from nowhere in particular.
         let end = |id: Option<&str>| id.map_or("nowhere".into(), site);
@@ -575,6 +597,11 @@ impl Survey {
                 None => format!("Walks to {to}"),
             };
             let then = match (off, walk.waits_for) {
+                _ if !walk.barred
+                    && let Some((_, does)) = &hauls =>
+                {
+                    does.clone()
+                }
                 _ if walk.barred => "Goes on once a way opens".into(),
                 (_, Some(_)) => format!("Walks to {to}"),
                 _ if home.is_some() => "Stays at home, without work".into(),
@@ -587,7 +614,9 @@ impl Survey {
                 ("Then", then),
                 (
                     "Carries",
-                    if r.agent.kind.carries() {
+                    if let Some((load, _)) = hauls {
+                        load
+                    } else if r.agent.kind.carries() {
                         "Nothing".into()
                     } else {
                         "Nothing · Cannot carry".into()
@@ -776,6 +805,24 @@ impl Survey {
                 self.control(Control::Strike {
                     carrier: person.clone(),
                     target: None,
+                });
+            }
+            let load = (self.live.cache.delivery())
+                .filter(|_| off && !fallen)
+                .and_then(|t| t.nearest_load(id));
+            if let Some((load, good, far)) = load
+                && ui
+                    .button(format!("Take up {good}"))
+                    .on_hover_text(format!(
+                        "It fell from {}, {far:.0} m from here · They bring it where it belongs",
+                        self.person_name(&load)
+                    ))
+                    .clicked()
+            {
+                self.stop_sending();
+                self.control(Control::TakeLoad {
+                    carrier: person.clone(),
+                    load,
                 });
             }
             let listed = self.live.cache.person(&person);

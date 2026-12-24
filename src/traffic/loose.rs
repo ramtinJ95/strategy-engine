@@ -116,7 +116,11 @@ impl Traffic {
         if self.agents.len() + walkers.len() > super::MAX_AGENTS {
             return Err(TOO_MANY.into());
         }
+        let first = self.agents.len();
         self.agents.extend(walkers);
+        for seat in first..self.agents.len() {
+            self.recall_load(seat);
+        }
         self.recount();
         Ok(())
     }

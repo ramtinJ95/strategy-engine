@@ -702,8 +702,16 @@ pub enum Action {
         resident: PersonId,
         target: Option<crate::harm::Target>,
     },
+    /// Order somebody who is off the job to take up a load that lies where its
+    /// carrier fell. `load` is whom it fell from first, as the custody trace
+    /// has it. They bring it to its order if that still wants one, else back
+    /// to where it came from.
+    TakeLoad {
+        resident: PersonId,
+        load: PersonId,
+    },
     /// What the session does by itself for whoever is out of reach of what
-    /// they strike. It is no command.
+    /// they strike, or has come to a load. It is no command.
     #[serde(skip)]
     #[schemars(skip)]
     Follow {
@@ -861,7 +869,8 @@ impl Action {
             Self::Duty { resident, .. }
             | Self::Employ { resident, .. }
             | Self::Send { resident, .. }
-            | Self::Strike { resident, .. } => std::slice::from_ref(resident),
+            | Self::Strike { resident, .. }
+            | Self::TakeLoad { resident, .. } => std::slice::from_ref(resident),
             Self::Group { people, .. } => people,
             _ => &[],
         }
@@ -1045,6 +1054,12 @@ pub enum Reply<'a> {
         name: String,
         #[serde(flatten)]
         order: traffic::strike::Order,
+    },
+    TakeLoad {
+        resident: PersonId,
+        name: String,
+        #[serde(flatten)]
+        taking: traffic::haul::Taking,
     },
     Group(traffic::group::Grouped),
     GroupPreview(Box<traffic::group::GroupOutlook>),
@@ -1526,6 +1541,10 @@ impl Cache {
             match t.out(id) {
                 Some(now) => people.note(id, now),
                 None => people.went_home(id),
+            }
+            // Somebody may have taken up the load beside them.
+            if let Some(seat) = t.seat(id) {
+                people.lie_as(id, t.agents[seat].fallen.as_deref());
             }
         }
         people
@@ -2013,6 +2032,18 @@ impl Cache {
                     name: self.name(&resident).expect("somebody here").into(),
                     resident,
                     order,
+                }
+            }
+            physical::Update::TakeLoad(p, taking) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                let Action::TakeLoad { resident, .. } = action else {
+                    unreachable!("the answer to an order to take up a load")
+                };
+                Reply::TakeLoad {
+                    name: self.name(&resident).expect("somebody here").into(),
+                    resident,
+                    taking,
                 }
             }
             physical::Update::Group(p, given) => {
@@ -2662,6 +2693,7 @@ impl Cache {
             | Action::Employ { .. }
             | Action::Send { .. }
             | Action::Strike { .. }
+            | Action::TakeLoad { .. }
             | Action::Group { .. }
             | Action::PreviewGroup { .. }
             | Action::PutPerson { .. }
@@ -2702,6 +2734,9 @@ impl Cache {
                 self.people.can_leave(&resident)?;
                 let t = self.traffic()?;
                 let seat = (t.seat(&resident)).ok_or("start a supply trial first")?;
+                if let Some(why) = t.keeps_load(seat) {
+                    return Err(why);
+                }
                 t.take_away(seat);
                 t.hold_all(
                     |target| matches!(target, crate::harm::Target::Person(p) if *p == resident),

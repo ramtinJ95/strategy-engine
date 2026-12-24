@@ -412,8 +412,15 @@ impl Traffic {
         for loss in self.losses() {
             "lost.v1".feed(&mut deliveries);
             loss.tick.feed(&mut deliveries);
-            loss.ticket.feed(&mut deliveries);
+            match loss.ticket {
+                Some(ticket) => ticket.feed(&mut deliveries),
+                None => loss.by.feed(&mut deliveries),
+            }
             loss.at.feed(&mut deliveries);
+            loss.now.feed(&mut deliveries);
+            if loss.look != 0 {
+                loss.look.feed(&mut deliveries);
+            }
         }
         // Only where the walkers are somebody.
         let staffed = agents.iter().any(|a| a.person.is_some());

@@ -191,16 +191,15 @@ impl Cache {
                 return Ok(());
             }
             let ticks = (self.next_stop(goal) - self.sightings.now.tick) as u32;
+            let next = self.trial().and_then(|t| self.next_harm(t.tick()));
             let (passed, result) = match self.prepared.as_mut().map(|p| &mut p.trial) {
                 None => (ticks, Ok(())),
                 Some(trial) => {
                     let before = trial.tick();
                     let result = match trial {
                         Trial::Traffic(t) => {
-                            // A part that can take no more is tried again on
-                            // its own tick.
+                            // What is due about harm is on its own tick.
                             let goal = before + u64::from(ticks);
-                            let next = self.harm.next(before);
                             (self.slot).advance(t, next.map_or(goal, |next| next.min(goal)))
                         }
                         Trial::Solo(_) => {
@@ -216,6 +215,10 @@ impl Cache {
             result?;
             self.sightings.unlooked = true;
             self.strikes()?;
+            let tick = self.trial().map(|t| t.tick());
+            if let Some(tick) = tick.filter(|_| passed > 0) {
+                self.heal(tick);
+            }
             self.untold = true;
         }
         self.hear_out(self.patience).map(drop)

@@ -382,7 +382,7 @@ pub struct Supply {
     pub(super) arrived: ArrayVec<(usize, u32), MAX_FLOWS>,
     /// The loads that whoever carried them let fall.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) lost: Vec<super::strike::Loss>,
+    pub(super) lost: Vec<super::haul::Loss>,
 }
 
 crate::fingerprint::record!(Delivery: request, credited);
@@ -1457,7 +1457,7 @@ impl Supply {
                 s.reserved += m.at_source;
             }
         }
-        s.lost = self.lost.len();
+        s.lost = self.lost.iter().filter(|l| l.out()).count();
         s.available = self.stock.iter().map(|b| b.units).sum();
         for job in &self.production {
             s.processing += usize::from(job.batch.is_some());

@@ -3,7 +3,11 @@
 //! every so many ticks while they do. What a blow does to the condition of
 //! its target is for the valley to say, which has the land and the register.
 use super::{
-    Agent, SPEED, State, Traffic, TrafficStatus, custody, priority, stand::Stand, walk::Phase,
+    Agent, SPEED, State, Traffic, TrafficStatus,
+    haul::{Bound, Known, Loss, Now},
+    priority,
+    stand::Stand,
+    walk::Phase,
 };
 use crate::{harm::Target, people::PersonId, state::state};
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -79,22 +83,12 @@ pub struct Fallen {
     pub(super) facing: DVec3,
     /// What their clothes are picked by.
     pub(super) look: usize,
-    /// The good they carried, which lies beside them. Nobody can take it up
-    /// yet.
+    /// The good they carried, which lies beside them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<String>,
-}
-
-/// A load on its way that ended where its carrier fell.
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, JsonSchema, Serialize)]
-pub struct Loss {
-    pub tick: u64,
-    pub ticket: custody::Ticket,
-    pub good: String,
-    #[schemars(with = "[f64; 3]")]
-    pub at: DVec3,
-    pub by: Option<PersonId>,
+    /// What the next delivery has to know of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) known: Option<Known>,
 }
 
 /// A blow on its way to its target, by the seat of whoever strikes.
@@ -119,7 +113,6 @@ pub(super) struct Strikes {
 state!(plain Wait, Fallen);
 state!(Hit { kept: at, takes; });
 state!(Strike { kept: target, hit, look, lost, waits; });
-state!(Loss { kept: tick, ticket, good, at, by; });
 state!(Strikes { kept: sought; passing: swings, seeks; });
 
 /// Whether somebody never struck.
@@ -184,6 +177,13 @@ impl Traffic {
         let a = &self.agents[id];
         let reach = a.kind.strike().map_or(0., |s| s.reach);
         !a.under_way() && a.at().is_some_and(|p| p.distance(at) <= reach)
+    }
+
+    /// Whether nobody and nothing keeps them busy: no work, no load to bring
+    /// and no order to strike.
+    pub(crate) fn at_ease(&self, seat: usize) -> bool {
+        let a = &self.agents[seat];
+        a.off && !a.strikes() && !self.builds_now(a) && self.hauls(seat).is_none()
     }
 
     /// From now on they strike this.
@@ -336,6 +336,11 @@ impl Traffic {
         self.strikes = found;
     }
 
+    /// Somebody else needs a way before whoever strikes.
+    pub(super) fn asks_for_way(&mut self, seat: Option<usize>) {
+        self.strikes.seeks = seat;
+    }
+
     /// Whether the valley has to look at this tick before the next one.
     pub(super) fn struck(&self) -> bool {
         !self.strikes.swings.is_empty() || self.strikes.seeks.is_some()
@@ -383,12 +388,14 @@ impl Traffic {
             let crew = |a: &Agent| a.lane == Some(lane);
             self.agents.iter().position(crew).expect("their crew")
         });
+        let (load, known) = self.let_fall(id, at).unzip();
         let a = &mut self.agents[id];
         a.fallen = Some(Box::new(Fallen {
             at,
             facing,
             look: a.look(id),
-            load: None,
+            load,
+            known: known.flatten(),
         }));
         (a.off, a.strike, a.walk, a.moves) = (true, None, None, None);
         if let Some(person) = a.person.clone() {
@@ -414,16 +421,29 @@ impl Traffic {
             let mut rerouted = false;
             if laden {
                 let request = lane.delivery.as_ref().expect("a load").request;
-                let good = board.requests[request].demand.good.clone();
+                let demand = &board.requests[request].demand;
+                let good = demand.good.clone();
+                let bound = Some(Bound {
+                    from: demand.from.clone(),
+                    to: demand.to.clone(),
+                });
                 let ticket = (self.custody.as_mut().expect("supply trial")).lose(self.tick, id);
                 board.lose(request);
-                a.fallen.as_mut().expect("they fell").load = Some(good.clone());
+                let fallen = a.fallen.as_mut().expect("they fell");
+                fallen.load = Some(good.clone());
+                fallen.known = a.person.clone().map(|load| Known {
+                    load,
+                    bound: bound.clone(),
+                });
                 board.lost.push(Loss {
                     tick: self.tick,
-                    ticket,
+                    ticket: Some(ticket),
                     good,
                     at,
                     by: a.person.clone(),
+                    bound,
+                    now: Now::Lies,
+                    look: 0,
                 });
                 lane.manifest.as_mut().expect("a load").carried -= 1;
                 if lane.active == 0 {
@@ -462,10 +482,11 @@ impl Traffic {
         a.person = Some(id);
         a.called = called.map(Box::new);
         self.agents.push(a);
+        self.recall_load(self.agents.len() - 1);
         self.recount();
     }
 
-    /// The loads that lie on the ground.
+    /// The loads that fell, wherever they are by now.
     pub(crate) fn losses(&self) -> &[Loss] {
         self.supply.as_ref().map_or(&[], |board| &board.lost)
     }

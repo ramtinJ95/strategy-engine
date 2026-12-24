@@ -393,6 +393,9 @@ impl Survey {
                         ..
                     } => format!("told to strike {}", self.target_name(target)),
                     Action::Strike { target: None, .. } => "told to strike no more".into(),
+                    Action::TakeLoad { load, .. } => {
+                        format!("told to take up the load of {}", self.person_name(load))
+                    }
                     Action::Duty { on: false, .. } => "taken off the job".into(),
                     _ => "back to work".into(),
                 };
