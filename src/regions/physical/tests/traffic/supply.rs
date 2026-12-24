@@ -1424,13 +1424,24 @@ fn told(s: &mut Stream) -> Vec<String> {
     told
 }
 
-/// Everything there is of the delivery, the people and what they saw, also
-/// what a save makes again.
-fn whole(s: &mut Stream) -> [String; 3] {
+/// Everything there is of the layout, the people, what they saw and the
+/// delivery, also what a save makes again.
+fn whole(s: &mut Stream) -> [String; 4] {
     s.cache.await_look().unwrap();
     let state = serde_json::to_string(&s.cache.write_state().unwrap()).unwrap();
-    let t = format!("{:?}", s.cache.traffic().unwrap());
-    [state, format!("{:?}", s.cache.people), t]
+    let mut t = format!("{:?}", s.cache.traffic().unwrap());
+    // Laid out anew on every tick, over what is left of the one before.
+    let grid = t.find("storage: Storage").unwrap()..t.find("joined: ").unwrap();
+    t.replace_range(grid, "");
+    let people = format!("{:?}", s.cache.people);
+    let nav = s.navigation().unwrap();
+    let doors: Vec<_> = nav.paths.iter().map(|(id, p)| (id, p.center)).collect();
+    [
+        state,
+        people,
+        format!("{:?} {:?} {doors:?}", nav.closed, nav.layout()),
+        t,
+    ]
 }
 
 /// The one test of what a save holds. Whoever adds something that lasts adds
@@ -1452,6 +1463,8 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     let mut s = open();
     for line in [
         json!({"op":"refit_site","id":"plot3","turn":15}),
+        json!({"op":"wall","id":"w1","kit":"palisade",
+            "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]}),
         json!({"op":"set_time","minute":1100}),
         put([112., 0.]),
         put([112., 4.]),
@@ -1473,12 +1486,12 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     step_until(&mut s, |t| {
         (t.agents.iter()).any(|a| a.position.is_some_and(|at| at.z < -30.))
     });
-    let seats = [0, 1, 2, 3].map(|seat| who(&mut s, seat));
+    let seats = [0, 4, 5, 3].map(|seat| who(&mut s, seat));
     let [struck, two @ .., scout] = &seats;
     let parts = [
         vec![
             json!({"op":"group","people":two,"order":{"go":{"ground":[98,-68]}}}),
-            json!({"op":"wall","id":"w1","kit":"palisade","points":[[107,-80],[107,-74],[107,-58]]}),
+            json!({"op":"gate_closure","id":"w1-gate1","action":"close"}),
             json!({"op":"duty","resident":scout,"on":false}),
             json!({"op":"send","resident":scout,"to":{"ground":[108,-34]}}),
             json!({"op":"road_closure","id":"stairs","action":"close"}),
@@ -1492,8 +1505,8 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         ],
         vec![
             json!({"op":"road_closure","id":"stairs","action":"open"}),
-            json!({"op":"break","id":"w1","part":"stakes"}),
-            json!({"op":"break","id":"w1","part":"frame"}),
+            json!({"op":"gate_closure","id":"w1-gate1","action":"open"}),
+            json!({"op":"break","id":"watch2-b6","part":"stakes"}),
             put([110., 30.]),
             json!({"op":"send","resident":"stranger#4","to":{"site":"plot2"}}),
             strike("stranger#2", panel("watch2-b3")),
@@ -1506,15 +1519,16 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             step(2400),
         ],
     ];
-    let play = |s: &mut Stream, parts: &[Vec<Value>]| {
-        for line in parts.iter().flatten() {
-            s.execute(action(line.clone())).unwrap();
+    let play = |s: &mut Stream, part: &[Value]| {
+        for line in part {
+            let done = s.execute(action(line.clone())).map(drop);
+            done.unwrap_or_else(|e| panic!("{line}: {e}"));
         }
     };
     let package = std::fs::read(&pkg.0).unwrap();
     let saved: Vec<_> = (["one", "two", "three"].into_iter().zip(&parts))
         .map(|(slot, part)| {
-            play(&mut s, std::slice::from_ref(part));
+            play(&mut s, part);
             let held = whole(&mut s);
             s.execute(action(json!({"op":"save_slot","slot":slot})))
                 .unwrap();
@@ -1523,7 +1537,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         })
         .collect();
     // There was something to lose.
-    assert!(saved[0].1[2].contains("Tail {"));
+    assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
     let news = s.cache.told(Some(scout), None).unwrap().sightings.len();
     let fallen = s.cache.people.get(struck).unwrap().fallen();
     let hit = s.cache.harm().parts.len();
@@ -1532,35 +1546,67 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         fallen && [news, hit, groups].iter().all(|&n| n > 0),
         "{fallen} {news} {hit} {groups}"
     );
-    play(&mut s, &parts[3..]);
-    let end = whole(&mut s);
+    play(&mut s, &parts[3]);
+    let end = ("end", whole(&mut s));
     drop(s);
-    for (n, (slot, held)) in saved.iter().enumerate() {
+    // From each save on to the moment of the next one.
+    let then = saved.iter().skip(1).chain([&end]);
+    for (((slot, held), (_, next)), part) in saved.iter().zip(then).zip(&parts[1..]) {
         let mut s = open();
         s.execute(action(json!({"op":"load_slot","slot":slot})))
             .unwrap();
-        let back = whole(&mut s);
-        assert!(
-            back[..2] == held[..2],
-            "{slot}: {}",
-            apart(&back[0], &held[0])
-        );
-        play(&mut s, &parts[n + 1..]);
-        for (now, then) in whole(&mut s).iter().zip(&end) {
-            assert!(now == then, "{slot}: {}", apart(now, then));
-        }
+        // How many threads moved them last is nothing a save holds.
+        same_whole(slot, &whole(&mut s)[..3], &held[..3]);
+        play(&mut s, part);
+        same_whole(slot, &whole(&mut s), next);
     }
     assert_eq!(std::fs::read(&pkg.0).unwrap(), package);
 }
 
-/// Where two long texts part.
-fn apart(a: &str, b: &str) -> String {
-    let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
-    let near = |text: &str| {
-        let bytes = &text.as_bytes()[same.saturating_sub(120)..(same + 80).min(text.len())];
-        String::from_utf8_lossy(bytes).into_owned()
-    };
-    format!("{}\n{}", near(a), near(b))
+fn same_whole(slot: &str, now: &[String], then: &[String]) {
+    for (now, then) in now.iter().zip(then) {
+        let same = now.bytes().zip(then.bytes()).take_while(|(a, b)| a == b);
+        let from = same.count().saturating_sub(120);
+        let near = |text: &str| text.chars().skip(from).take(200).collect::<String>();
+        assert!(now == then, "{slot}: {}\n{}", near(now), near(then));
+    }
+}
+
+/// `valley-save-1.json` is the third save of the valley above as the first
+/// engine that saved state wrote it. It is replaced only when `FORMAT` rises,
+/// which the owner decides: a field that it lacks says what older saves get.
+#[test]
+fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.clone());
+    let kept = include_str!("../../../../../tests/fixtures/valley-save-1.json");
+    let mut kept: Value = serde_json::from_str(kept).unwrap();
+    // The land of a test may be baked anew. A player's may not.
+    s.execute(action(json!({"op":"save_slot","slot":"now"})))
+        .unwrap();
+    let (_, now, _) = crate::scenario::fetch(&slots.0, "now").unwrap();
+    let now: Value = serde_json::from_str(&now).unwrap();
+    kept["header"]["plan"] = now["plan"].clone();
+    let state = serde_json::to_vec(&kept["state"]).unwrap();
+    crate::scenario::store(&slots.0, "kept", &kept["header"].to_string(), &state).unwrap();
+    s.execute(action(json!({"op":"load_slot","slot":"kept"})))
+        .unwrap();
+    for ticks in [0, 600] {
+        s.execute(Action::Step { ticks }).unwrap();
+        s.cache.sound().unwrap();
+        let people = s.cache.listing().unwrap();
+        assert!((20..60).contains(&people.len()));
+        assert!(
+            people
+                .iter()
+                .any(|p| p.condition.is_some_and(|c| c.spent()))
+        );
+        let supply = s.cache.traffic().unwrap().census().supply.unwrap();
+        let there = supply.available + supply.carried + supply.reserved;
+        assert!((1..=12).contains(&there), "{there}");
+    }
 }
 
 #[test]

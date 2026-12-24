@@ -177,7 +177,7 @@ impl Cache {
 
     /// Whether what a save holds can be played: whoever is named is known, and
     /// the delivery fits together.
-    fn sound(&self) -> Result<(), String> {
+    pub(super) fn sound(&self) -> Result<(), String> {
         let known = |id: &crate::PersonId| self.people.name(id).is_some();
         if !self.sightings.names_only(known) || !self.sightings.book.fits(self.side) {
             return Err("its sightings are of people or land it does not know".into());
