@@ -65,10 +65,30 @@ pub(super) fn repair_menu(ui: &mut Ui, id: &str, site: &Site) -> Option<Control>
 }
 
 impl Build {
-    /// The standing site it is about.
+    /// The site it is about, which may not stand yet.
     fn on_site(&self) -> &str {
-        let Job::Repair { id, .. } = &self.work;
-        id
+        match &self.work {
+            Job::Repair { id, .. } | Job::Wall { id, .. } | Job::Building { id, .. } => id,
+            Job::FitOpening { wall, .. } => wall,
+        }
+    }
+
+    /// Whose card shows it: that of the site under repair, or its own.
+    pub(super) fn card(&self) -> &str {
+        match &self.work {
+            Job::Repair { id, .. } => id,
+            _ => &self.id,
+        }
+    }
+
+    /// Where its sign stands.
+    fn at(&self, repaired: Option<&Site>) -> glam::DVec2 {
+        match &self.work {
+            Job::Repair { .. } => repaired.map_or(self.spot, |site| site.center),
+            Job::Wall { points, .. } => glam::IVec2::from(points[1]).as_dvec2(),
+            Job::FitOpening { at, .. } => glam::IVec2::from(*at).as_dvec2(),
+            Job::Building { center, .. } => (*center).into(),
+        }
     }
 }
 
@@ -84,10 +104,18 @@ impl Survey {
     }
 
     pub(super) fn job_name(&self, work: &Job) -> String {
-        let Job::Repair { id, part } = work;
-        let site = self.live.cache.loaded_site(id);
-        let part = site.map_or(part.clone(), |s| s.part_called(part));
-        format!("Repair of {} · {part}", self.site_name(id))
+        match work {
+            Job::Repair { id, part } => {
+                let site = self.live.cache.loaded_site(id);
+                let part = site.map_or(part.clone(), |s| s.part_called(part));
+                format!("Repair of {} · {part}", self.site_name(id))
+            }
+            Job::Wall { kit, .. } => format!("New {kit} wall"),
+            Job::FitOpening { wall, .. } => {
+                format!("New gate · {}", super::barriers::line_name(wall))
+            }
+            Job::Building { role, .. } => format!("New {}", role.entry().name.to_lowercase()),
+        }
     }
 
     /// The first good that is not all there, and what the rest waits for.
@@ -104,7 +132,7 @@ impl Survey {
             let sign = match row.cause {
                 Cause::NothingComing => Sign::Short(good.clone()),
                 Cause::NoCarrier if t.nobody_takes(r) => Sign::Waits("waits for a carrier".into()),
-                Cause::NoWay => Sign::Blocked("no way for the goods"),
+                Cause::NoWay => Sign::Blocked("no way for the goods".into()),
                 Cause::NoCarrier => Sign::Goes(format!("{good} waits for a carrier")),
                 Cause::OnTheWay => Sign::Goes(format!("{good} on the way")),
                 Cause::Making => Sign::Goes(format!("{good} being made")),
@@ -170,14 +198,27 @@ impl Survey {
         1. - left as f32 / b.takes.ticks.max(1) as f32
     }
 
-    /// The open orders, of one site or of all, with their controls.
+    /// The open order whose outline is under a point of the screen.
+    pub(super) fn work_at(&self, rect: Rect, camera: Camera, at: egui::Pos2) -> Option<&Build> {
+        let mut works = self.live.works();
+        works.find(|b| {
+            let mut drafts = self.live.drafts(&b.id).iter();
+            drafts.any(|draft| preview::in_draft(rect, camera, draft, at))
+        })
+    }
+
+    /// The open orders with their controls: all, those of one site, or the
+    /// one that a card has as its title.
     pub(super) fn work_rows(&self, ui: &mut Ui, only: Option<&str>) -> Option<Control> {
         let mut control = None;
         for b in self.live.works() {
-            if only.is_some_and(|id| b.on_site() != id) {
+            let titled = only == Some(&b.id);
+            if !titled && only.is_some_and(|id| b.on_site() != id) {
                 continue;
             }
-            ui.colored_label(Color32::WHITE, self.job_name(&b.work));
+            if !titled {
+                ui.colored_label(Color32::WHITE, self.job_name(&b.work));
+            }
             let (lines, stuck) = self.work_state(b);
             for line in lines {
                 ui.colored_label(if stuck { GOLD } else { MUTED }, line);
@@ -218,8 +259,11 @@ impl Survey {
             let who = b.worker.as_ref().map(|id| self.person_name(id));
             let sign = match (&b.phase, who) {
                 (Phase::Held { why, .. }, _) => {
-                    let people = super::barriers::person_refusal(why).is_some();
-                    Sign::Blocked(["cannot stand yet", "people in the way"][usize::from(people)])
+                    // Who or what is in the way. What to do about it is with
+                    // the order.
+                    let why = self.blocker(why);
+                    let mut parts = why.split(" · ").filter(|p| !p.ends_with(" unchanged"));
+                    Sign::Blocked(parts.next().unwrap_or("cannot stand yet").into())
                 }
                 (_, None) => Sign::Waits("waits for a builder".into()),
                 (_, Some(who)) if b.resting || self.barred(b) => {
@@ -233,15 +277,12 @@ impl Survey {
                     None => Sign::Goes(format!("{who} on the way")),
                 },
             };
-            let at = match self.live.cache.loaded_site(b.on_site()) {
-                Some(site) => site.center,
-                None => b.spot,
-            };
+            let at = b.at(self.live.cache.loaded_site(b.on_site()));
             Place {
                 name: self.job_name(&b.work),
                 at: at.as_vec2(),
                 span: 32.,
-                thing: Thing::Site(b.on_site().into()),
+                thing: Thing::Site(b.card().into()),
                 sign: Some(sign),
             }
         };
@@ -271,7 +312,7 @@ impl Survey {
         for b in self.live.works() {
             let (_, stuck) = self.work_state(b);
             let line = if stuck { GOLD } else { PLAN };
-            if let Some(draft) = self.live.draft(&b.id) {
+            for draft in self.live.drafts(&b.id) {
                 preview::draft(p, rect, camera, draft, line, self.work_done(b));
             }
             if b.phase != Phase::Gathers {

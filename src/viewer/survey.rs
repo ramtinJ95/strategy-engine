@@ -60,8 +60,7 @@ pub(super) fn package_name(path: &Path) -> String {
 }
 
 /// What starting work again costs.
-const AGAIN: &str =
-    "Discards stock, needs, counts and ordered repairs · Everyone goes back to work";
+const AGAIN: &str = "Discards stock, needs, counts and ordered work · Everyone goes back to work";
 
 impl Stage for Survey {
     fn environment(&self) -> crate::Environment {
@@ -137,6 +136,9 @@ impl Stage for Survey {
     }
     fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+    fn open_order(&self, id: &str) -> bool {
+        self.live.works().any(|b| b.id == id)
     }
     fn cutaway(&self) -> Option<&str> {
         self.cutaway.as_deref()
@@ -232,6 +234,10 @@ impl Stage for Survey {
     fn work(&mut self, edit: controls::WorkEdit) -> Result<(), String> {
         use controls::WorkEdit;
         self.live.execute(match edit {
+            WorkEdit::As(work) => {
+                self.live.build_as(work);
+                return Ok(());
+            }
             WorkEdit::Order(work, worker) => Action::OrderWork {
                 work,
                 worker,
@@ -663,6 +669,12 @@ impl Survey {
                 self.set_cutaway(None);
             }
         }
+        // Nor does an order that is no longer open.
+        let order =
+            (self.selected.as_ref()).filter(|id| id.starts_with(crate::traffic::build::ORDER));
+        if order.is_some_and(|id| !self.live.works().any(|b| b.id == *id)) {
+            self.selected = None;
+        }
         if std::mem::take(&mut self.live.entrances_changed) {
             let next = self.live.entrances();
             // Keep each selection by identity. If one disappears, use
@@ -938,7 +950,7 @@ impl Survey {
                 ui,
                 hud::Ask::Clear,
                 "Clear…",
-                "Discards stock, needs, counts and ordered repairs",
+                "Discards stock, needs, counts and ordered work",
                 "End delivery",
             ) {
                 self.live.clear();

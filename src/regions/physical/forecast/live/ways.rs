@@ -29,7 +29,7 @@ pub(super) const AROUND: f64 = 12.;
 const MEANT: f64 = 1.;
 /// How far off a road's edge or anything else that has to stay free the
 /// middle of someone's body stands.
-const CLEAR: f64 = 0.65;
+pub(super) const CLEAR: f64 = 0.65;
 
 /// How far apart two people stand: a third gets through between them, on the
 /// grid a way is looked for on. So no crowd shuts anyone in.

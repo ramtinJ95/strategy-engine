@@ -25,6 +25,8 @@ use std::collections::BTreeMap;
 const AGAIN: u64 = 120;
 /// Orders that one delivery takes, finished ones too.
 const MOST: usize = 64;
+/// What the id of every order starts with. No site can be called so.
+pub(crate) const ORDER: &str = "build#";
 
 /// What there is to build. The layout edit it ends in.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -32,6 +34,38 @@ const MOST: usize = 64;
 pub enum Job {
     /// Put a broken part of a site up again, whatever broke it.
     Repair { id: String, part: String },
+    /// Lay a wall line, with its tower and the gates drawn into it.
+    Wall {
+        id: String,
+        points: [[i32; 2]; 3],
+        #[serde(default)]
+        openings: Vec<[i32; 2]>,
+        kit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top: Option<crate::barrier::Top>,
+    },
+    /// Fit one more gate into a standing line.
+    FitOpening { wall: String, at: [i32; 2] },
+    /// Put up a new building. The order settles where exactly.
+    Building {
+        id: String,
+        role: crate::Role,
+        center: [f64; 2],
+        #[serde(default)]
+        door: Option<crate::Side>,
+        #[serde(default)]
+        turn: Option<f64>,
+    },
+}
+
+impl Job {
+    /// The name that what is built will have, if it is new.
+    pub fn names(&self) -> Option<&str> {
+        match self {
+            Self::Wall { id, .. } | Self::Building { id, .. } => Some(id),
+            Self::Repair { .. } | Self::FitOpening { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -179,6 +213,7 @@ pub(crate) struct Ordered {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Taken {
     pub order: String,
+    /// As it was settled.
     pub work: Job,
     pub takes: Takes,
     pub from: Vec<String>,
@@ -211,7 +246,7 @@ impl Traffic {
         if n == MOST {
             return Err(format!("at most {MOST} orders for work in one delivery"));
         }
-        Ok(format!("build#{}", n + 1))
+        Ok(format!("{ORDER}{}", n + 1))
     }
 
     /// How much of a good is here that no order is still to take, if a crew

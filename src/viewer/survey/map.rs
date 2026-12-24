@@ -49,7 +49,7 @@ pub(super) enum Sign {
     /// It goes on by itself. What happens now.
     Goes(String),
     /// It cannot go on, for this reason.
-    Blocked(&'static str),
+    Blocked(String),
     /// Someone was seen here, so long ago. `faded` is 1 once that is old.
     Seen {
         age: String,
@@ -268,7 +268,7 @@ impl Survey {
                 at: glam::vec2(at.x as f32, at.z as f32),
                 span: 32.,
                 thing: Thing::Carrier(a.person.clone()?),
-                sign: Some(Sign::Blocked("blocked")),
+                sign: Some(Sign::Blocked("blocked".into())),
             })
         }));
         // A crew off the roads that lets another through, and one that is
@@ -280,7 +280,7 @@ impl Survey {
         let stopped = |t: &crate::Traffic, id| t.crew_ahead(id).is_some_and(|a| a.stopped);
         if let Some(t) = delivery {
             for id in (0..t.agents.len()).filter(|&id| stopped(t, id)) {
-                spots.extend(self.crew_spot(id, Sign::Blocked("no way on")));
+                spots.extend(self.crew_spot(id, Sign::Blocked("no way on".into())));
             }
         }
         spots.extend(self.work_places());

@@ -165,7 +165,7 @@ pub(super) fn draft(
     line: Color32,
     done: f32,
 ) {
-    let hulls = hulls(rect, camera, &draft.model, &draft.parts);
+    let hulls = hulls(rect, camera, &draft.model, draft.parts.as_deref());
     for hull in &hulls {
         let bounds = Rect::from_points(hull);
         let fill = |color: Color32| Shape::convex_polygon(hull.clone(), color, Stroke::NONE);
@@ -183,21 +183,40 @@ pub(super) fn draft(
     }
 }
 
-/// The outline on screen of each named part of a model.
+/// Whether a point of the screen is inside the outline of what will stand.
+pub(super) fn in_draft(
+    rect: Rect,
+    camera: Camera,
+    draft: &crate::regions::view::Draft,
+    at: Pos2,
+) -> bool {
+    let hulls = hulls(rect, camera, &draft.model, draft.parts.as_deref());
+    hulls.iter().any(|hull| {
+        let next = hull.iter().cycle().skip(1);
+        let side = |(a, b): (&Pos2, &Pos2)| (*b - *a).rot90().dot(at - *a) > 0.;
+        let mut sides = hull.iter().zip(next).map(side);
+        let first = sides.next();
+        first.is_some() && sides.all(|s| Some(s) == first)
+    })
+}
+
+/// The outline on screen of each named part of a model, or of all of it.
 fn hulls(
     rect: Rect,
     camera: Camera,
     model: &crate::geometry::Model,
-    parts: &[String],
+    parts: Option<&[String]>,
 ) -> Vec<Vec<Pos2>> {
+    let hull = |range: std::ops::Range<usize>| {
+        let shapes = model.pieces[range].iter().map(|(shape, _)| *shape);
+        silhouette(rect, camera, model, shapes)
+    };
+    let Some(parts) = parts else {
+        return vec![hull(0..model.pieces.len())];
+    };
     (model.spans.iter())
         .filter(|s| parts.iter().any(|part| part == s.name))
-        .map(|s| {
-            let shapes = model.pieces[s.range.clone()]
-                .iter()
-                .map(|(shape, _)| *shape);
-            silhouette(rect, camera, model, shapes)
-        })
+        .map(|s| hull(s.range.clone()))
         .collect()
 }
 

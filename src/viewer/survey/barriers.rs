@@ -11,6 +11,7 @@ use crate::viewer::hud::{self, BACK, CANCEL, VACATE};
 use crate::{
     ClosureAction, Site,
     regions::{Cache, WallEdit, view::SiteTool},
+    traffic::build::Job,
     wall::line_of,
 };
 use glam::{DVec2, Vec3Swizzles};
@@ -80,7 +81,7 @@ pub(super) fn state(site: &Site) -> Option<&'static str> {
     })
 }
 
-fn line_name(line: &str) -> String {
+pub(super) fn line_name(line: &str) -> String {
     let name = title(line);
     if line.starts_with("wall") {
         name
@@ -519,12 +520,17 @@ impl Survey {
         let cursor = p.ctx().pointer_hover_pos().filter(|&at| rect.contains(at));
         let Some(aim) = &roads.wall_preview else {
             if let (Some(at), Some(SiteTool::Gate { .. })) = (cursor, &roads.tool) {
+                let planned = self.work_at(rect, camera, at);
+                let says = match planned.map(|b| &b.work) {
+                    Some(Job::Wall { .. }) => "This wall is not built yet",
+                    _ => "Point at a wall",
+                };
                 preview::caption(
                     p,
                     rect,
                     card,
                     Rect::from_center_size(at, egui::Vec2::ZERO),
-                    format!("Point at a wall\n{} cancel", CANCEL.name()),
+                    format!("{says}\n{} cancel", CANCEL.name()),
                     egui::Color32::WHITE,
                 );
             }
@@ -726,7 +732,7 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         let why = refusal(why, &|_| name.clone())?;
         return Some(format!("{name} unchanged · {why}"));
     }
-    if reason.starts_with("Its repair is ordered") {
+    if has(" is ordered · ") {
         return Some(reason.into());
     }
     if let Some(words) = person_refusal(reason) {
