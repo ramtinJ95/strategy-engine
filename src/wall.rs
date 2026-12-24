@@ -720,7 +720,7 @@ fn curtain_blocks_crossings_and_turns_the_loaded_walk_around_its_end() {
     let mut house = Site::new([-4., -7.], [5., 5.], Some(Side::South));
     crate::kit::kit()
         .unwrap()
-        .roll(&mut house, crate::Archetype::House, 73);
+        .roll(&mut house, crate::kit::shape("house"), 73);
     house.door_angle = Some(90.);
     world.place("house".into(), house).unwrap();
     // The second arm runs into the street. Retry under the same id.

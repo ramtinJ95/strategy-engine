@@ -385,7 +385,7 @@ fn door_quads_carry_paint_through_rotation_and_distant_orbit() {
         if paired {
             crate::kit::kit()
                 .unwrap()
-                .roll(&mut hut, crate::Archetype::House, 25);
+                .roll(&mut hut, crate::kit::shape("house"), 25);
         }
         hut.door_angle = Some(angle);
         world.place("hut".into(), hut).unwrap();
@@ -521,7 +521,7 @@ fn partial_door_pixels_never_use_world_mapping() {
         if paired {
             crate::kit::kit()
                 .unwrap()
-                .roll(&mut hut, crate::Archetype::House, 25);
+                .roll(&mut hut, crate::kit::shape("house"), 25);
         }
         hut.door_angle = Some(45.);
         world.place("hut".into(), hut).unwrap();

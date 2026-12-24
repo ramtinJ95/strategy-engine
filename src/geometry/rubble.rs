@@ -1142,8 +1142,7 @@ fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
 fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
     let kit = crate::kit::kit().unwrap();
     let known = super::building_parts();
-    let bodies = (crate::Archetype::ALL.into_iter())
-        .flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
+    let bodies = crate::Archetype::all().flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
     for (variant, site) in bodies {
         let name = variant.name;
         let up = site.standing_parts();
@@ -1364,8 +1363,7 @@ fn touches(pieces: &[Drawn]) -> Vec<Vec<(usize, u32)>> {
 #[test]
 fn nothing_of_a_building_hangs_in_the_air_once_a_part_broke() {
     let kit = crate::kit::kit().unwrap();
-    let bodies = (crate::Archetype::ALL.into_iter())
-        .flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
+    let bodies = crate::Archetype::all().flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
     let mut hanging = std::collections::BTreeSet::new();
     for (variant, site) in bodies {
         let whole = Model::build("", &site, 0., 0.);
