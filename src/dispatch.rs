@@ -291,7 +291,8 @@ impl Draft {
 
     /// Tell the handler for this news, if there is one. Its orders are tried
     /// in turn on a copy of the delivery and none is taken here. A group order
-    /// that somebody cannot follow is given to nobody and the script goes on;
+    /// that somebody cannot follow is given to nobody, work that no longer fits
+    /// in the tick is left for a later one, and the script goes on;
     /// any other refusal drops all that it ordered. An error is
     /// the script's own: it stopped, or ran over its budget. The `first` news
     /// of a tick starts that tick's budget, whether or not it wants to hear it.
@@ -326,7 +327,14 @@ impl Draft {
                 return (question.run)(valley, args);
             };
             let order = &api::ORDERS[order];
-            api::charge(left, (order.steps)(args))?;
+            let steps = (order.steps)(args);
+            if api::work_later(order, steps, *left) {
+                if given.is_ok() && !left_out.iter().any(|why| why == api::WORK_LATER) {
+                    left_out.push(api::WORK_LATER.into());
+                }
+                return Ok(vm::Answer::Nil);
+            }
+            api::charge(left, steps)?;
             let mut refused = Vec::new();
             if let Ok(orders) = &mut given {
                 let copy = copy.get_or_insert_with(|| valley.copy());

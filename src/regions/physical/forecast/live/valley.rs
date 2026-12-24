@@ -18,7 +18,7 @@ use crate::{
         storage::Header,
     },
     routes,
-    script::{Giver, Slot, Tellers},
+    script::{Giver, Slot, Tellers, Turned},
     sight::{Eye, Look, Stands, Tile},
     sightings::{Around, Book, Moment, Sighting, Untold},
     traffic::{
@@ -400,12 +400,28 @@ impl<'a> Valley<'a> {
         works.map(|(n, b)| (b, self.tellers.works.get(n)))
     }
 
-    /// Every gate that is shut and the road that is closed, with who gave the
-    /// last order for it in this delivery.
-    pub fn shut(&self) -> impl Iterator<Item = (&String, Option<&String>)> {
+    /// Every gate that is shut and the road that is closed, with who last did
+    /// it.
+    pub fn shut(&self) -> impl Iterator<Item = (&String, Option<String>)> {
         let gates = self.nav.gates().filter(|(_, gate)| gate.gate_closed());
         let shut = gates.map(|(id, _)| id).chain(&self.nav.closed);
-        shut.map(|id| (id, self.tellers.closures.get(id)))
+        shut.map(|id| (id, self.turned(id).told_by))
+    }
+
+    /// Whether a gate or a road is open, and who made it so and when, or None
+    /// if there is none.
+    pub fn passage(&self, id: &str) -> Option<(bool, Turned)> {
+        let gate = self.nav.gates().find(|(gate, _)| *gate == id);
+        let gate = gate.map(|(_, gate)| !gate.gate_closed());
+        let road = || {
+            let open = self.nav.closed.as_deref() != Some(id);
+            (self.nav.roads().any(|(road, _)| road == id)).then_some(open)
+        };
+        Some((gate.or_else(road)?, self.turned(id)))
+    }
+
+    fn turned(&self, id: &str) -> Turned {
+        self.tellers.turned.get(id).cloned().unwrap_or_default()
     }
 
     /// Where someone would set out from now.
@@ -616,6 +632,13 @@ pub(super) fn hear(
             if let Some((given, by)) = slot.hear(&mut valley, news, n == 0)? {
                 for order in &given {
                     valley.tellers.note(order, &by.script);
+                    if let Some(id) = order.closes() {
+                        let turned = Turned {
+                            told_by: Some(by.script.clone()),
+                            since: Some(now.minutes()),
+                        };
+                        valley.tellers.turned.insert(id.clone(), turned);
+                    }
                 }
                 orders.extend(given.into_iter().map(|order| (order, by.clone())));
             }

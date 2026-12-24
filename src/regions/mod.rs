@@ -868,6 +868,14 @@ impl Action {
         }
     }
 
+    /// The gate or the road that it closes or opens.
+    pub(crate) fn closes(&self) -> Option<&String> {
+        match self {
+            Self::GateClosure { id, .. } | Self::RoadClosure { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<NavigationReply>();
@@ -1308,6 +1316,8 @@ pub(crate) struct Cache {
     /// Committed session edits in order, taken again by new land, each with
     /// what it changed in the register.
     edits: Vec<(Action, Moved)>,
+    /// Every gate and road that an edit closed or opened, by id.
+    turned: BTreeMap<String, Turned>,
     /// What a live request will commit if the worker accepts it.
     requested: Option<Action>,
     /// Overrides saved in the opened package file. New land takes them
@@ -1317,11 +1327,22 @@ pub(crate) struct Cache {
     scratch: Option<storage::Temporary>,
 }
 
+/// What a gate or a road has been through.
+#[derive(Clone, Debug, Default)]
+struct Turned {
+    /// The valley's time when it last closed or opened, also by an Undo.
+    since: f64,
+    /// Who gave each order for it that no Undo took back, the oldest first.
+    by: Vec<Option<crate::script::Giver>>,
+}
+
+state!(Turned { kept: since, by; });
+
 // The root of a save. What is made is the land under the package, the layout
 // as its edits were taken again, and the view.
 state!(over Cache {
     kept: prepared, people, harm, played, parted, environment, sightings, edits,
-        slot = Default::default();
+        slot = Default::default(), turned = Default::default();
     made: worker, baked, navigation_enabled, patience, saves, stood,
         #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,
         #[cfg(feature = "viewer")] spillway, window, side, revision, focus, pins, wanted,
@@ -1449,6 +1470,7 @@ impl Cache {
             source: (header.recipe, header.scene.clone()),
             land: header.land,
             edits: Vec::new(),
+            turned: BTreeMap::new(),
             requested: None,
             persisted: store.saved().map_err(|e| e.to_string())?,
             scratch: None,
@@ -2198,8 +2220,14 @@ impl Cache {
             .collect();
         self.prepared = prepared;
         self.ordered(&action);
+        let now = self.now().minutes();
         if let Action::UndoLayout {} = action {
-            let (_, moved) = self.edits.pop().expect("undo of a published layout");
+            let (undone, moved) = self.edits.pop().expect("undo of a published layout");
+            if let Some(id) = undone.closes() {
+                let turned = self.turned.entry(id.clone()).or_default();
+                turned.by.pop();
+                turned.since = now;
+            }
             let trial = self.prepared.as_ref().map(|p| &p.trial);
             let outside = match trial {
                 Some(Trial::Traffic(t)) => t.hired_outside(),
@@ -2207,6 +2235,11 @@ impl Cache {
             };
             (self.people).undo(moved, &housing, &refitted, &outside, seed);
         } else {
+            if let Some(id) = action.closes() {
+                let turned = self.turned.entry(id.clone()).or_default();
+                turned.by.push(self.giver.clone());
+                turned.since = now;
+            }
             let moved = self.people.edit(&housing, &refitted, seed);
             self.edits.push((action, moved));
         }
@@ -2467,6 +2500,7 @@ impl Cache {
         let cache = next.as_mut();
         if cache.source.0.seed == self.source.0.seed {
             cache.populate(self.everyone(), self.edits.clone())?;
+            cache.turned = self.turned.clone();
             if let Some(rest) = cache.after_delivery() {
                 next.take(rest)?;
             }

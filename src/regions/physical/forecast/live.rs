@@ -1037,7 +1037,7 @@ fn closure(
         unreachable!("a closure under a delivery")
     };
     if let Some(no) = report.stranded.first() {
-        return Err(format!("{}: {}", report.id, no.error));
+        return Err(format!("cannot edit {}: {}", report.id, no.error));
     }
     let plots = vec![(report.id.clone(), store.plots.get(&report.id).cloned())];
     let closure = Closure {
@@ -1311,7 +1311,7 @@ fn prepare_layout(
     let (id, previous, plot) = match &action {
         Action::GateClosure { id, action } => {
             let mut plan = (**(nav.passages.get(id).filter(|site| site.gate()))
-                .ok_or("unknown gate")?)
+                .ok_or_else(|| format!("unknown gate {id}"))?)
             .clone();
             let key = owner(sim.side, plan.center);
             plan.set_gate_closed(matches!(action, crate::ClosureAction::Close));

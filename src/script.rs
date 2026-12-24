@@ -281,8 +281,17 @@ pub(crate) struct Tellers {
     pub people: BTreeMap<PersonId, String>,
     /// Who ordered each piece of work, the oldest first.
     pub works: Vec<String>,
-    /// Who last closed or opened each gate and road.
-    pub closures: BTreeMap<String, String>,
+    /// Every gate and road that was closed or opened.
+    pub turned: BTreeMap<String, Turned>,
+}
+
+#[derive(Clone, Default)]
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Turned {
+    /// Who last did, of the orders that no Undo took back.
+    pub told_by: Option<String>,
+    /// The valley's time since when it is as it is, if a save kept that.
+    pub since: Option<f64>,
 }
 
 impl Tellers {
@@ -291,12 +300,8 @@ impl Tellers {
         for who in order.told() {
             self.people.insert(who.clone(), by.into());
         }
-        match order {
-            Action::OrderWork { .. } => self.works.push(by.into()),
-            Action::GateClosure { id, .. } | Action::RoadClosure { id, .. } => {
-                self.closures.insert(id.clone(), by.into());
-            }
-            _ => {}
+        if let Action::OrderWork { .. } = order {
+            self.works.push(by.into());
         }
     }
 }

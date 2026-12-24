@@ -41,11 +41,20 @@ mod price {
     pub const WORK: u64 = 2 * WAY;
 }
 
+/// Said of an order for work that no longer fits in a tick. It is left out,
+/// and the script goes on: each piece of work stands by itself, so the others
+/// are ordered, and this one can be on a later tick.
+pub(super) const WORK_LATER: &str =
+    "two orders for work fit in a tick, and the rest can follow on a later one";
+
+/// Whether an order is one for work that this many steps are too few for.
+pub(super) fn work_later(order: &Host<Order>, steps: u64, left: u64) -> bool {
+    order.name == "repair" && steps > left
+}
+
 /// Take what a host function costs out of the steps that are left.
 pub(super) fn charge(left: &mut u64, steps: u64) -> Result<(), String> {
-    *left = left.checked_sub(steps).ok_or(if steps == price::WORK {
-        "too much work ordered in one tick: two orders fit, and the rest can follow on a later one"
-    } else if steps > price::WAY {
+    *left = left.checked_sub(steps).ok_or(if steps > price::WAY {
         "too many people ordered in one tick: a group takes one search and 1,024 steps more for each further person, so 26 at most"
     } else if steps == price::WAY {
         "too many ways in one tick: five searches fit, and send, strike, group, back to work, a call-off, a gate and a road take one each"
@@ -144,6 +153,7 @@ const ANSWERS: &[(&str, &[(&str, &str)])] = &[
     ("Broken", Broken::FIELDS),
     ("Work", Work::FIELDS),
     ("Shut", Shut::FIELDS),
+    ("Passage", Passage::FIELDS),
 ];
 
 /// Someone who lives or works here, or is out on the ground.
@@ -304,8 +314,18 @@ struct Phase(&'static str);
 /// A gate that is shut or a road that is closed.
 struct Shut {
     id: String,
-    /// Who gave the last order for it in this delivery, as for a person.
+    /// Who last shut it. None where the plan has it so.
     told_by: Option<String>,
+}
+
+/// A gate or a road, shut or open.
+struct Passage {
+    open: bool,
+    /// Who last shut or opened it: `player`, or a script by its name. What an
+    /// Undo took back does not count.
+    told_by: Option<String>,
+    /// The valley's time when it last changed, also by an Undo.
+    since: Option<f64>,
 }
 
 /// Somebody who cannot follow a group order.
@@ -581,9 +601,27 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             };
             let shut = valley.shut().map(|(id, by)| Shut {
                 id: id.clone(),
-                told_by: by.cloned(),
+                told_by: by,
             });
             Ok(Answer::List(shut.map(|s| s.facts()).collect()))
+        },
+    },
+    // One that is open says who opened it and when, so a script can tell that
+    // from an order of its own that was refused.
+    Host {
+        name: "passage",
+        signature: "(gate_or_road: string) -> Passage?",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(id)] = *args else {
+                return Err("passage takes a gate or a road".into());
+            };
+            let passage = valley.passage(id).map(|(open, turned)| Passage {
+                open,
+                told_by: turned.told_by,
+                since: turned.since,
+            });
+            Ok(passage.map_or(Answer::Nil, |p| p.facts()))
         },
     },
 ];
@@ -1099,6 +1137,11 @@ facts!(Work {
 facts!(Shut {
     id: String,
     told_by: Option<String>,
+});
+facts!(Passage {
+    open: bool,
+    told_by: Option<String>,
+    since: Option<f64>,
 });
 facts!(Told {
     who: String,

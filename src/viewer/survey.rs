@@ -274,6 +274,10 @@ impl Stage for Survey {
     fn start_work(&mut self) -> Result<(), String> {
         self.live.execute(Action::StartWork {})
     }
+    fn supply(&mut self, plan: Option<SupplyPlan>) -> Result<(), String> {
+        let plan = plan.map(|plan| Action::Supply { plan });
+        self.live.execute(plan.unwrap_or(Action::ClearMotion {}))
+    }
     fn duty(&mut self, resident: PersonId, on: bool) -> Result<(), String> {
         if on && self.sending.as_ref() == Some(&resident) {
             self.stop_sending();
@@ -957,7 +961,7 @@ impl Survey {
                 "Discards stock, needs, counts and ordered work",
                 "End delivery",
             ) {
-                self.live.clear();
+                self.control(controls::Control::EndDelivery {});
             }
         } else if !self.live.preparing() && !self.live.editing_site() {
             let mut site = |name: &str, selected: &mut usize| {
@@ -1000,8 +1004,7 @@ impl Survey {
                     needs: vec![],
                     kept: Vec::new(),
                 };
-                self.live.error = self.live.execute(Action::Supply { plan }).err();
-                ui.ctx().request_repaint();
+                self.control(controls::Control::Supply { plan });
             }
             if ui
                 .button("Start work")

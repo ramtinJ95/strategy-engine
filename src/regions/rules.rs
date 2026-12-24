@@ -6,7 +6,7 @@
 use super::{Action, Cache, Reply, physical, worker};
 use crate::{
     Trial,
-    script::{News, Report, Struck, Tellers, Tick},
+    script::{Giver, News, Report, Struck, Tellers, Tick, Turned},
     traffic::custody::{Ordered, Trace},
 };
 use std::{
@@ -159,10 +159,11 @@ impl Cache {
                     let mut closures = heard.closures.into_iter();
                     for (order, by) in heard.orders {
                         self.giver = Some(by);
-                        if let Action::GateClosure { .. } | Action::RoadClosure { .. } = order {
+                        if order.closes().is_some() {
                             let closure = closures.next().expect("what it comes to");
                             let closed = self.close(order, closure);
-                            self.stood.extend(closed?);
+                            let closed = closed.inspect_err(|_| self.giver = None)?;
+                            self.stood.extend(closed);
                             continue;
                         }
                         self.ordered(&order);
@@ -263,12 +264,30 @@ impl Cache {
         })
     }
 
+    /// Who last closed or opened a gate or a road, of the orders that no Undo
+    /// took back, or None if nobody did. In a save from before that was kept
+    /// it was the player, as no script could.
+    pub(crate) fn turned_by(&self, id: &str) -> Option<Option<&Giver>> {
+        let last = self.turned.get(id).and_then(|turned| turned.by.last());
+        let edited = |(edit, _): &(Action, _)| edit.closes().is_some_and(|gate| gate == id);
+        (last.map(Option::as_ref)).or_else(|| self.edits.iter().any(edited).then_some(None))
+    }
+
     /// Who gave everyone the last order they had, as their card says it, and
-    /// every order for work or for a closure.
+    /// every order for work or for a gate or a road.
     fn tellers(&self) -> Tellers {
+        let named = |by: Option<&Giver>| by.map_or("player", |by| &by.script).to_owned();
         let mut tellers = Tellers::default();
         for o in self.orders() {
-            tellers.note(o.order, o.by.map_or("player", |by| &by.script));
+            tellers.note(o.order, &named(o.by));
+        }
+        let edited = self.edits.iter().filter_map(|(edit, _)| edit.closes());
+        for id in edited.chain(self.turned.keys()) {
+            let turned = Turned {
+                told_by: self.turned_by(id).map(named),
+                since: self.turned.get(id).map(|turned| turned.since),
+            };
+            tellers.turned.insert(id.clone(), turned);
         }
         tellers
     }

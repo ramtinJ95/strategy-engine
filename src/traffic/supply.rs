@@ -26,7 +26,7 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Crew {
     pub home: String,
@@ -41,8 +41,7 @@ pub struct Stock {
     pub units: u32,
 }
 
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Demand {
     pub from: String,
@@ -51,7 +50,7 @@ pub struct Demand {
     pub units: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupplyPlan {
     /// Reserve shared single-file segments at the door. Disable for comparison.
@@ -1397,6 +1396,20 @@ impl Supply {
             || (self.production.iter()).any(|p| p.output == bin || p.inputs.contains(&bin))
     }
 
+    /// Whether a bin is there for work alone, which takes what it needs and no
+    /// more. The rest would lie there.
+    fn only_for_work(&self, bin: usize) -> bool {
+        let used = |(n, r): (usize, &Request)| {
+            !r.closed && (r.source == bin || r.target == bin && !self.for_work(n))
+        };
+        !self.used_up(bin)
+            && !self
+                .production
+                .iter()
+                .any(|p| p.output == bin || p.inputs.contains(&bin))
+            && !self.requests.iter().enumerate().any(used)
+    }
+
     pub(super) fn used_up(&self, bin: usize) -> bool {
         (self.needs.iter()).any(|n| n.bin == bin && n.schedule.is_some())
     }
@@ -1433,6 +1446,9 @@ impl Supply {
                     item.good, item.site
                 )
             })?;
+        if self.only_for_work(index) {
+            return Err(format!("{} takes no more than it needs", item.site));
+        }
         self.total = self
             .total
             .checked_add(item.units)

@@ -88,7 +88,7 @@ impl Session {
             .sites
             .get(&id)
             .filter(|s| s.gate())
-            .ok_or("unknown gate")?;
+            .ok_or_else(|| format!("unknown gate {id}"))?;
         let mut reply = RoadClosure::gate(self.trial.as_ref(), id, action, gate)?;
         let mut world = self.world.clone();
         let mut plan = gate.plan.clone();

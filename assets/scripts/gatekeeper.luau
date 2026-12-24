@@ -6,32 +6,19 @@
 -- until another blow breaks the part, a gate that they shut is not opened, and
 -- one that they open again is left open until there is other news.
 local SITE, PART = "watch2-b3", "stakes"
--- The gate in the first wall that the player builds, by a leaf of it. Without
--- one there is nothing to shut, and with a leaf down it cannot be.
-local GATE, LEAF = "wall1-gate1", "leaf_a"
+-- The gate in the first wall that the player builds. Until then there is
+-- nothing to shut.
+local GATE = "wall1-gate1"
 local KIND = "stranger"
 -- Civil minutes: how long news is young, and how long the gate is tried again
 -- after it came, for somebody may stand in it.
 local STALE, TRIES = 120, 30
 
--- The newest sighting of that kind that is not too old, if any is and there is
--- a gate to shut.
+-- The newest sighting of that kind that is not too old, if any is.
 local function young(ask: Ask): Sighting?
-	if not ask.part(GATE, LEAF) then
-		return nil
-	end
 	for _, seen in ask.sightings() do
 		if seen.kind == KIND and seen.age <= STALE and not seen.gone then
 			return seen
-		end
-	end
-	return nil
-end
-
-local function shut(ask: Ask): Shut?
-	for _, one in ask.shut() do
-		if one.id == GATE then
-			return one
 		end
 	end
 	return nil
@@ -63,16 +50,22 @@ return {
 		end
 	end,
 	sighting = function(event, ask, order)
-		if young(ask) and not shut(ask) then
+		local gate = ask.passage(GATE)
+		if young(ask) and gate and gate.open then
 			order.gate(GATE, false)
 		end
 	end,
 	tick = function(event, ask, order)
-		local news, now = young(ask), shut(ask)
+		local news, gate = young(ask), ask.passage(GATE)
+		-- An open gate that nobody touched since the news came is one that could
+		-- not be shut then.
+		local missed = news and news.told and event.time - news.told <= TRIES
+			and gate and gate.open and (gate.since or 0) < news.told
+		local over = not news and gate and not gate.open
 		-- One order at a time: if it is refused, so is all else on this tick.
-		if news and news.told and not now and event.time - news.told <= TRIES then
+		if missed then
 			order.gate(GATE, false)
-		elseif not news and now and now.told_by ~= "player" then
+		elseif over and gate and gate.told_by and gate.told_by ~= "player" then
 			order.gate(GATE, true)
 		else
 			mend(ask, order, false)

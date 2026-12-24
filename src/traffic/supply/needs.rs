@@ -22,8 +22,7 @@ pub struct Schedule {
 
 /// A good that a site uses up. It takes the first units one period after it
 /// is set, and a change of schedule does not start that wait again.
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Need {
     pub site: String,

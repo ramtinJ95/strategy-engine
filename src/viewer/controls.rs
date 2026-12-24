@@ -167,6 +167,10 @@ pub enum Control {
     /// Start the work the buildings have for each other by their roles and
     /// roads. Work under way ends, with its stock, needs and counts.
     StartWork {},
+    /// Start this delivery instead of the one that runs.
+    Supply { plan: crate::traffic::SupplyPlan },
+    /// End the delivery, with its stock, needs, counts and ordered work.
+    EndDelivery {},
     /// Take a carrier off the job, wherever they are, or put them back.
     Duty { carrier: PersonId, on: bool },
     /// Let a building use up a good on a schedule from now on, or no longer
@@ -382,6 +386,9 @@ pub(super) trait Stage {
     fn start_work(&mut self) -> Result<(), String> {
         Err("starting the valley's work requires the live valley".into())
     }
+    fn supply(&mut self, _plan: Option<crate::traffic::SupplyPlan>) -> Result<(), String> {
+        Err("starting or ending a delivery requires the live valley".into())
+    }
     fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
         Err("taking someone off the job requires the live valley".into())
     }
@@ -569,6 +576,8 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::SelectCarrier { id } => stage.select_carrier(id)?,
         Control::Follow { carrier } => stage.follow(carrier)?,
         Control::StartWork {} => stage.start_work()?,
+        Control::Supply { plan } => stage.supply(Some(plan))?,
+        Control::EndDelivery {} => stage.supply(None)?,
         Control::Duty { carrier, on } => stage.duty(carrier, on)?,
         Control::SetNeed {
             site,

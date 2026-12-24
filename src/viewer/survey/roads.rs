@@ -525,7 +525,11 @@ impl Survey {
         let reason = reason.as_str();
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
         let reason = named.map_or(reason, |(_, why)| why);
-        if let Some(words) = super::barriers::refusal(reason, &|id| self.site_name(id)) {
+        let name = |id: &str| match self.live.roads.lines.contains_key(id) {
+            true => self.road_name(id),
+            false => self.site_name(id),
+        };
+        if let Some(words) = super::barriers::refusal(reason, &name) {
             return words;
         }
         if let Some(id) = reason.strip_prefix("road would cross site ") {

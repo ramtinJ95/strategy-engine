@@ -316,7 +316,12 @@ fn a_script_orders_a_repair_and_keeps_a_gate() {
     };
     assert_eq!(on("order_work", "tick"), 1, "{:?}", given(kept));
     assert!(on("gate_closure", "sighting") > 0 && on("gate_closure", "tick") > 0);
-    assert!(kept.iter().any(shut) && !shut(&kept[stocked - 1]));
+    // What the player opens stays open on the same news, until they undo it.
+    // Then the script's word holds, and it opens the gate when that is old.
+    let line = |what: &str| trace.lines().position(|line| line.contains(what)).unwrap();
+    let (open, undo) = (line("\"action\":\"open\""), line("Ctrl+Z"));
+    assert!(kept[..open].iter().any(shut) && !kept[open + 1..undo].iter().any(shut));
+    assert!(kept[undo + 1..].iter().any(shut) && !shut(&kept[stocked - 1]));
     assert!(!kept.iter().any(no));
 
     // The answer to a load still shows what was before it.
@@ -326,10 +331,13 @@ fn a_script_orders_a_repair_and_keeps_a_gate() {
     // Not even what was ordered beside them: the panel stands, and somebody is
     // in the gateway.
     let vain = &frames[refused + 1..without];
-    let whys: std::collections::BTreeSet<_> = (vain.iter())
-        .filter_map(|f| f["script"]["order_refused"]["reason"].as_str())
-        .collect();
-    assert_eq!(whys.len(), 2, "{whys:?}");
+    for about in ["watch2-b3", "wall1-gate1"] {
+        let refused = |f: &Value| {
+            let why = f["script"]["order_refused"]["reason"].as_str();
+            why.is_some_and(|why| why.contains(about))
+        };
+        assert!(vain.iter().any(refused), "{about}");
+    }
     for frames in [vain, &frames[without + 1..]] {
         assert!(given(frames).is_empty(), "{:?}", given(frames));
         assert!(!frames.iter().any(shut));
