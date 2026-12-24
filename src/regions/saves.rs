@@ -84,10 +84,10 @@ pub struct SlotReport {
     pub minute: u16,
     /// How many times this slot has been written.
     pub written: u64,
-    /// The save's script, when this engine refuses it. The save is loaded on
-    /// the built-in rule then.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unfit: Option<Unfit>,
+    /// The scripts of the save that loads refused. If the last one was in
+    /// force, the save is loaded on the built-in rule.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unfit: Vec<Unfit>,
 }
 
 /// A session that takes commands again on another copy of its land.
@@ -231,7 +231,7 @@ impl Cache {
             seed: plan.seed,
             tick: self.trial_tick(),
             minute: self.environment.minute(),
-            unfit: None,
+            unfit: self.slot.unfit().to_vec(),
         })
     }
 
@@ -312,7 +312,7 @@ impl Cache {
                 tick: cache.trial_tick(),
                 minute: cache.environment.minute(),
                 written,
-                unfit: cache.slot.unfit().cloned(),
+                unfit: cache.slot.unfit().to_vec(),
             };
             Ok((next, report))
         })

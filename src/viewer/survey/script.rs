@@ -52,14 +52,14 @@ pub(in crate::viewer) struct State<'a> {
     /// The last script that failed, at what and why, until another rule is
     /// applied or a delivery starts. The rule before it runs again.
     #[serde(skip_serializing_if = "Option::is_none")]
-    failed: Option<&'a script::Failure>,
+    failed: Option<&'a script::Failed>,
     /// The last script asked for, when it was not applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     refused: Option<&'a Refused>,
-    /// The script of the loaded save, when this engine refuses it, until
-    /// another rule is applied.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    unfit: Option<&'a script::Unfit>,
+    /// The scripts of the loaded save that this engine refused, until another
+    /// rule is applied.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    unfit: &'a [script::Unfit],
     /// Why no script can be applied here at all.
     #[serde(skip_serializing_if = "Option::is_none")]
     unavailable: Option<String>,
@@ -118,14 +118,15 @@ impl Scripts {
         next
     }
 
-    /// The editor beside a loaded save, whose rule is `runs`: what the player
-    /// wrote, picked or had in force before stays in it. What came with the
-    /// save is no news.
-    fn beside(self, cache: &Cache, runs: Option<String>, before: Option<&str>) -> Self {
+    /// The editor beside a loaded save, which has the script `saved`: what the
+    /// player wrote, picked or had in force before stays in it. What came with
+    /// the save is no news.
+    fn beside(self, cache: &Cache, saved: Option<String>, before: Option<&str>) -> Self {
         let own = self.placed.as_deref() != Some(&*self.text) || before == Some(&*self.text);
-        let (text, placed) = match runs {
-            Some(runs) if !own => (runs.clone(), Some(runs)),
-            _ => (self.text, self.placed),
+        let (text, placed) = match saved {
+            _ if own => (self.text, None),
+            Some(saved) => (saved.clone(), Some(saved)),
+            None => (self.text, self.placed),
         };
         let refused = cache.order_refused();
         let on = refused.map(|r| r.by.on.clone());
@@ -134,7 +135,7 @@ impl Scripts {
             placed,
             checking: None,
             refused: None,
-            told: cache.rule_failed().cloned(),
+            told: cache.rule_failed().map(|f| f.failure.clone()),
             told_refusal: refused.map(|r| r.reason.clone()),
             refused_on: on.filter(|on| matches!(on, News::Sighting(_))),
             told_orders: cache.orders().rev().find_map(|o| o.by.cloned()),
@@ -170,7 +171,7 @@ fn explain(reason: &str) -> &str {
             "It asks for more than the crew, the stock or the order has"
         }
         "cannot skip the last eligible request" => "It returned 0 with no other job left to take",
-        "checker unavailable" => "The script checker is missing",
+        "checker unavailable" => "The script checker is missing or cannot run",
         other => other,
     }
 }
@@ -180,8 +181,11 @@ fn unfit_line(unfit: &script::Unfit) -> String {
         true => "The saved rule",
         false => "The rule before the saved one",
     };
-    let (name, why) = (label(&unfit.rule.name), explain(&unfit.reason));
-    format!("{whose}, {name}, does not run here: {why}")
+    let name = label(&unfit.text.name);
+    match &unfit.reason {
+        Some(why) => format!("{whose}, {name}, does not run here: {}", explain(why)),
+        None => format!("{whose}, {name}, runs here again · Apply script puts it in force"),
+    }
 }
 
 impl Survey {
@@ -201,7 +205,7 @@ impl Survey {
             order_refused: self.live.cache.order_refused(),
             failed: self.live.cache.rule_failed(),
             refused: self.scripts.refused.as_ref(),
-            unfit: self.live.cache.rule_unfit(),
+            unfit: self.live.cache.rules_unfit(),
             unavailable: script::unavailable(),
         }
     }
@@ -211,15 +215,18 @@ impl Survey {
     pub(super) fn loaded_rule(&mut self, before: &Rule) -> String {
         let cache = &self.live.cache;
         let rule = cache.rule();
-        let unfit = cache.rule_unfit();
-        let runs = unfit.map_or(&rule, |unfit| &unfit.rule).source.clone();
+        let unfit = cache.rules_unfit();
+        let lost = unfit.iter().rev().find(|unfit| unfit.in_force);
+        // What is out of force is what the player may want to put right.
+        let out = (lost.map(|lost| &lost.text)).or(cache.rule_failed().map(|f| &f.text));
+        let shown = out.map(|text| &text.source).or(rule.source.as_ref());
+        let shown = shown.cloned();
         let scripts = std::mem::take(&mut self.scripts);
-        self.scripts = scripts.beside(cache, runs, before.source.as_deref());
-        let mut said = match unfit {
-            Some(unfit) => format!(" · {}", unfit_line(unfit)),
-            None => String::new(),
-        };
-        if unfit.is_some() || rule.identity != before.identity {
+        self.scripts = scripts.beside(cache, shown, before.source.as_deref());
+        let mut said: String = (unfit.iter())
+            .map(|unfit| format!(" · {}", unfit_line(unfit)))
+            .collect();
+        if lost.is_some() || rule.identity != before.identity {
             said += &format!(" · Crews follow: {}", label(&rule.name));
         }
         said
@@ -308,7 +315,7 @@ impl Survey {
                 self.note_on(on.as_ref(), note);
             }
         }
-        let failed = self.live.cache.rule_failed();
+        let failed = self.live.cache.rule_failed().map(|f| &f.failure);
         if failed == self.scripts.told.as_ref() {
             return;
         }
@@ -499,15 +506,17 @@ impl Survey {
         if let Some(origin) = self.rule_origin() {
             ui.colored_label(MUTED, origin);
         }
-        let unfit = self.live.cache.rule_unfit().cloned();
-        if let Some(unfit) = &unfit {
+        let unfit = self.live.cache.rules_unfit().to_vec();
+        for unfit in &unfit {
             ui.colored_label(GOLD, unfit_line(unfit));
         }
-        if self.on_loaded_rule() && running.source.as_ref() != Some(&self.scripts.text) {
-            ui.colored_label(
-                MUTED,
-                "The script below is not in force · Apply script puts it in force",
-            );
+        let missing = script::unavailable();
+        if running.source.as_ref() != Some(&self.scripts.text) {
+            let hint = match missing {
+                None => "The script below is not in force · Apply script puts it in force",
+                Some(_) => "The script below is not in force",
+            };
+            ui.colored_label(MUTED, hint);
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -519,19 +528,21 @@ impl Survey {
             }
             // One that did not come with the game, or came with it when the
             // game was saved, can be read as well.
-            for rule in [&running]
-                .into_iter()
-                .chain(unfit.as_ref().map(|u| &u.rule))
-            {
-                let Some(text) = &rule.source else { continue };
+            let mut called = self.running_rule();
+            if script::LIBRARY.iter().any(|s| s.0 == running.name) {
+                called += " · as saved";
+            }
+            let failed = self.live.cache.rule_failed().map(|f| f.text.clone());
+            let left = (unfit.iter())
+                .map(|u| (&u.text, if u.in_force { "saved" } else { "before" }))
+                .chain(failed.iter().map(|text| (text, "failed")))
+                .map(|(t, why)| (&t.source, format!("{} · {why}", label(&t.name))));
+            let runs = (running.source.as_ref()).map(|text| (text, called));
+            for (text, name) in runs.into_iter().chain(left) {
                 if script::LIBRARY.iter().any(|s| s.1 == text) {
                     continue;
                 }
                 let shown = self.scripts.text == *text;
-                let mut name = self.rule_name(&rule.name, rule.identity.as_deref());
-                if script::LIBRARY.iter().any(|s| s.0 == rule.name) {
-                    name += " · as saved";
-                }
                 if ui.selectable_label(shown, name).clicked() {
                     self.scripts.text.clone_from(text);
                 }
@@ -564,7 +575,6 @@ impl Survey {
                     });
             });
         }
-        let missing = script::unavailable();
         let checking = self.checking_script();
         let mut apply = None;
         ui.horizontal(|ui| {
@@ -587,11 +597,11 @@ impl Survey {
             ui.colored_label(GOLD, format!("Not applied · {}", explain(&refused.reason)));
             ui.colored_label(MUTED, "Crews keep the running rule");
         }
-        if let Some(failed) = self.live.cache.rule_failed() {
-            let (name, why) = (label(&failed.name), explain(&failed.reason));
+        if let Some(script::Failed { failure, .. }) = self.live.cache.rule_failed() {
+            let (name, why) = (label(&failure.name), explain(&failure.reason));
             ui.colored_label(
                 GOLD,
-                format!("{name} failed at tick {} · {why}", failed.tick),
+                format!("{name} failed at tick {} · {why}", failure.tick),
             );
             ui.colored_label(MUTED, "Crews went on with the rule before it");
         }

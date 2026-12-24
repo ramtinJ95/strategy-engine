@@ -504,6 +504,33 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
         let given = f["script"]["orders"].as_array().unwrap();
         assert!(given.last().unwrap()["tick"].as_u64() > tick(saved));
     }
+
+    // Without the checker it loads on the built-in rule. A save over the slot
+    // keeps the text, and with the checker back the player can apply it.
+    let mut viewer = Viewer::with(None, 4, |engine| {
+        engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+        engine.env("STRATEGY_DISPATCH_CHECK", cache.0.join("nowhere"));
+    });
+    viewer.send(json!({"op":"control","control":"load","slot":"slot1"}));
+    let lost = viewer.send(json!({"op":"settle"}));
+    viewer.send(json!({"op":"control","control":"save","slot":"slot1"}));
+    drop(viewer);
+    let again = drive(
+        r#"{"op":"control","control":"drawer","panel":"script"}
+{"op":"control","control":"load","slot":"slot1"}
+{"op":"settle"}
+{"op":"click","label":"Apply script"}
+{"op":"settle"}"#,
+    );
+    for (f, refused) in [(&lost, true), (&again[2], false)] {
+        assert_eq!(rule(f)["name"], "built_in");
+        let left = &f["script"]["unfit"][0];
+        assert_eq!(left["source"], rule(saved)["source"]);
+        assert_eq!(left["reason"].is_string(), refused);
+    }
+    let script = &again[4]["script"];
+    assert_eq!(script["running"]["name"], "keep_stocked");
+    assert!(script["unfit"].is_null());
 }
 
 /// A new game starts on the rule of its revision. One that has changed since
@@ -629,9 +656,8 @@ impl Viewer {
 
     fn with(file: Option<&Path>, hz: u32, set: impl FnOnce(&mut Command)) -> Self {
         let mut engine = Command::new(ENGINE);
-        set(&mut engine);
+        set(engine.env_remove("STRATEGY_DISPATCH_CHECK"));
         let mut child = engine
-            .env_remove("STRATEGY_DISPATCH_CHECK")
             .env("STRATEGY_DRIVE_HZ", hz.to_string())
             .arg("--drive")
             .args(file)

@@ -1575,11 +1575,12 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
                 .unwrap();
             assert!(whole(&mut s) == held, "{slot}: a save changed something");
             let rule = s.cache.rule().source.unwrap();
-            let failed = s.cache.slot.failed().is_some();
+            let failed = s.cache.slot.failed().map(|f| f.text.source.clone());
             match slot {
-                "one" | "two" => assert!(rule == second && !failed, "{slot}"),
-                _ => assert!(rule == first && failed, "{slot}"),
+                "one" | "two" => assert!(rule == second && failed.is_none(), "{slot}"),
+                _ => assert!(rule == first && failed.as_ref() == Some(&second), "{slot}"),
             }
+            assert_eq!(s.cache.slot.refused().is_some(), slot == "two");
             hit = hit.max(s.cache.harm().parts.len());
             (slot, held)
         })
@@ -1590,8 +1591,6 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         .map(|o| serde_json::to_value(o.order).unwrap()["op"].to_string())
         .collect();
     assert_eq!(given.len(), 6, "{given:?}");
-    let refused = |held: &str| held.contains("unknown request");
-    assert!(saved.iter().any(|(_, held)| refused(&held[0])));
     assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
     let news = s.cache.told(Some(scout), None).unwrap().sightings.len();
     let fallen = s.cache.people.get(struck).unwrap().fallen();
@@ -2021,7 +2020,7 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     };
     let failures = |s: &mut Stream| {
         assert_eq!(s.cache.rule().name, "built_in");
-        let last = s.cache.slot.failed().cloned();
+        let last = s.cache.slot.failed().map(|f| f.failure.clone());
         let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
         assert_eq!(board.rule_failures.last(), last.as_ref());
         (board.rule_failures.iter())
@@ -2124,12 +2123,19 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     let Reply::SlotLoaded(report) = s.execute(slot("load_slot")).unwrap() else {
         panic!("another reply");
     };
-    let unfit = report.unfit.unwrap();
-    assert!(unfit.in_force && unfit.rule.source.as_deref() == Some(later));
+    let [unfit] = &report.unfit[..] else {
+        panic!("{:?}", report.unfit);
+    };
+    assert!(unfit.in_force && unfit.text.source == later && unfit.reason.is_some());
+    let lost = report.unfit.clone();
     assert_eq!(s.cache.rule().name, "built_in");
+    // A save over it does not lose the text.
+    s.execute(slot("save_slot")).unwrap();
+    s.execute(slot("load_slot")).unwrap();
+    assert_eq!(s.cache.slot.unfit(), lost);
     assert_eq!(delivered(&mut s), alone + 1);
     s.execute(back()).unwrap();
-    assert!(s.cache.slot.unfit().is_none());
+    assert!(s.cache.slot.unfit().is_empty());
     drop(s);
 
     // Of two orders the second is refused, so neither is taken; the script
@@ -2166,7 +2172,7 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert_eq!(delivered(&mut s), alone);
     assert_eq!(s.cache.rule().name, "built_in");
     let failed = s.cache.slot.failed().unwrap();
-    assert!(matches!(failed.at, crate::script::Task::News(_)));
+    assert!(matches!(failed.failure.at, crate::script::Task::News(_)));
     assert_eq!(givers(&mut s), serde_json::Value::Null);
     s.execute(action(supply())).unwrap();
     assert!(s.cache.slot.failed().is_none());

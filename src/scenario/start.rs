@@ -56,12 +56,7 @@ impl Scenario {
                 if published.digest != here.digest {
                     return Err(format!("{RULES} has changed since it was published"));
                 }
-                if published.api != here.api {
-                    return Err(refused(format!(
-                        "written for version {} of the rules, and this is version {}",
-                        published.api, here.api
-                    )));
-                }
+                crate::script::same_api(published.api).map_err(refused)?;
             }
         }
         let start = Start::checked(revision, &plan, script)?;

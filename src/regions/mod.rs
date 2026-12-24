@@ -2317,17 +2317,17 @@ impl Cache {
         }
     }
 
-    /// The script of the loaded save that this engine refuses, until another
-    /// rule is applied.
+    /// The scripts of a loaded save that were refused, until another rule is
+    /// applied.
     #[cfg(feature = "viewer")]
-    pub(crate) fn rule_unfit(&self) -> Option<&crate::script::Unfit> {
+    pub(crate) fn rules_unfit(&self) -> &[crate::script::Unfit] {
         self.slot.unfit()
     }
 
     /// The last script that failed, until another rule is applied or a
     /// delivery starts.
     #[cfg(feature = "viewer")]
-    pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failure> {
+    pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failed> {
         self.slot.failed()
     }
 
