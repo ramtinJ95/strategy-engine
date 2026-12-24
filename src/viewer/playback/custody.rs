@@ -124,7 +124,10 @@ fn line(ui: &mut Ui, label: String) {
 fn order_label(ordered: &Ordered<'_>, names: &Names) -> String {
     let by = match ordered.by {
         None => "player".into(),
-        Some(by) => format!("{} on {}", by.script, facts(&by.on, names)),
+        Some(by) => {
+            let voice: String = by.voice.iter().map(|kind| format!(" for {kind}")).collect();
+            format!("{}{voice} on {}", by.script, facts(&by.on, names))
+        }
     };
     format!("t{} · {} ← {by}", ordered.tick, facts(ordered.order, names))
 }

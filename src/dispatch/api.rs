@@ -5,7 +5,7 @@ use super::vm::{Answer, Value};
 use crate::{
     harm::{Outcome, Target},
     people::{At, PersonId},
-    regions::{Action, Doing, Valley},
+    regions::{Action, Asker, Doing, Known, Whereabouts as Where},
     script::{Arrival, News, Report, Struck, Tick, UnmetNeed},
     sight::Look,
     sightings::Sighting,
@@ -56,6 +56,9 @@ pub(super) struct Handler {
     facts: &'static str,
     fields: &'static [(&'static str, &'static str)],
     signature: &'static str,
+    /// Whether a voice for people of other kinds than the valley's may have it
+    /// too. The rest is told to the valley.
+    pub anyone: bool,
 }
 
 /// A function that a module may call.
@@ -67,11 +70,11 @@ pub(super) struct Host<F> {
     pub run: F,
 }
 
-/// Reads the valley and changes nothing.
-type Question = fn(&Valley<'_>, &[Value<'_>]) -> Result<Answer, String>;
+/// Reads the valley as a voice knows it, and changes nothing.
+type Question = fn(&Asker<'_, '_>, &[Value<'_>]) -> Result<Answer, String>;
 
 /// The player's command that these arguments give. Whether the engine takes
-/// it is not decided here: `Valley::take` tries it like the player's.
+/// it is not decided here: `Asker::take` tries it like the player's.
 type Order = fn(&[Value<'_>]) -> Result<Action, String>;
 
 pub(super) const LOAD: &CStr = c"load";
@@ -85,18 +88,21 @@ pub(super) const HANDLERS: &[Handler] = &[
         facts: "Job",
         fields: Job::FIELDS,
         signature: "(job: Job) -> number",
+        anyone: false,
     },
     Handler {
         name: c"arrival",
         facts: "Arrival",
         fields: Arrival::FIELDS,
         signature: "(event: Arrival, ask: Ask, order: Order) -> ()",
+        anyone: false,
     },
     Handler {
         name: c"unmet_need",
         facts: "UnmetNeed",
         fields: UnmetNeed::FIELDS,
         signature: "(event: UnmetNeed, ask: Ask, order: Order) -> ()",
+        anyone: false,
     },
     // Once for each person who tells of anyone seen later than was known.
     Handler {
@@ -104,6 +110,7 @@ pub(super) const HANDLERS: &[Handler] = &[
         facts: "Report",
         fields: Report::FIELDS,
         signature: "(event: Report, ask: Ask, order: Order) -> ()",
+        anyone: false,
     },
     // Once for each blow, in the order they landed, after all of that tick
     // have. A blow whose target an earlier one took does not land.
@@ -112,6 +119,7 @@ pub(super) const HANDLERS: &[Handler] = &[
         facts: "Strike",
         fields: Strike::FIELDS,
         signature: "(event: Strike, ask: Ask, order: Order) -> ()",
+        anyone: true,
     },
     // Every so many ticks of the delivery as the module's `every` says.
     Handler {
@@ -119,6 +127,7 @@ pub(super) const HANDLERS: &[Handler] = &[
         facts: "Tick",
         fields: Tick::FIELDS,
         signature: "(event: Tick, ask: Ask, order: Order) -> ()",
+        anyone: true,
     },
 ];
 
@@ -128,16 +137,14 @@ const ANSWERS: &[(&str, &[(&str, &str)])] = &[
     ("Whereabouts", Whereabouts::FIELDS),
     ("Way", Way::FIELDS),
     ("Sighting", Told::FIELDS),
-    ("Untold", Untold::FIELDS),
-    ("Someone", Someone::FIELDS),
     ("Ground", Ground::FIELDS),
-    ("Seen", Seen::FIELDS),
     ("Look", Point::FIELDS),
     ("Part", Part::FIELDS),
     ("Cannot", Cannot::FIELDS),
 ];
 
-/// Someone who lives or works here, or is out on the ground.
+/// Someone who lives or works here, or is out on the ground. Of somebody a
+/// voice was only told of it knows the id and the kind.
 struct Person {
     id: String,
     /// What they are, by its name in the kit.
@@ -147,26 +154,31 @@ struct Person {
     /// The good they make there, unless they carry.
     makes: Option<String>,
     /// The harm done to them, and how much of it their kind takes.
-    harm: u32,
+    harm: Option<u32>,
     takes: u32,
     /// They took all of it, and follow no order.
-    fallen: bool,
+    fallen: Option<bool>,
 }
 
-/// Where someone is and what they are about.
+/// Where someone is and what they are about. With an age, only where they were
+/// when they were last seen, and the rest is not known.
 struct Whereabouts {
     /// The building they are in. None out of doors.
     site: Option<String>,
     /// Where they are, or the middle of that building.
     x: f64,
     z: f64,
-    doing: Doing,
+    /// Whole civil minutes since they were seen there, and since that very
+    /// place was seen with nobody there. None of whoever is there now.
+    age: Option<u64>,
+    gone: Option<u64>,
+    doing: Option<Doing>,
     /// Taken off the job, and not put back since.
-    off: bool,
+    off: Option<bool>,
     /// The building they were sent to.
     to: Option<String>,
     /// They follow no order, whatever else is said of them.
-    fallen: bool,
+    fallen: Option<bool>,
     /// Who last told them what to do in this delivery, as their card has it:
     /// `player`, or a script by its name. One script runs at a time, so that
     /// is the one that asks or one that it took over from.
@@ -197,19 +209,6 @@ struct Told {
     gone: Option<u64>,
 }
 
-/// What a person has seen and not told: what their card says, and no more.
-struct Untold {
-    people: Vec<Someone>,
-    /// How many people they saw besides.
-    more: usize,
-}
-
-struct Someone {
-    who: String,
-    kind: String,
-    age: u64,
-}
-
 /// What the valley was told of the ground around a point. Nothing is known of
 /// squares that nobody told of, and none is ever called safe.
 struct Ground {
@@ -219,14 +218,6 @@ struct Ground {
     newest: Option<u64>,
     oldest: Option<u64>,
     people: Vec<Sighting>,
-}
-
-/// Someone whom a person or a tower sees now.
-struct Seen {
-    who: String,
-    kind: String,
-    x: f64,
-    z: f64,
 }
 
 /// How a person who stood at a point would look from there now.
@@ -242,7 +233,8 @@ struct Strike {
     tick: u64,
     minute: u16,
     time: f64,
-    by: String,
+    /// None if nobody told of whoever it was, and the same of whom it hit.
+    by: Option<String>,
     person: Option<String>,
     site: Option<String>,
     part: Option<String>,
@@ -275,6 +267,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             let [Value::Text(site), Value::Text(good)] = *args else {
                 return Err("stock takes a site and a good".into());
             };
+            valley.of_the_valley("what is in store")?;
             let board = valley.traffic.supply.as_ref();
             let units = board.and_then(|board| board.held(site, good));
             let units = units.ok_or_else(|| format!("nothing keeps {good} at {site}"))?;
@@ -290,16 +283,29 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             let [] = *args else {
                 return Err("people takes nothing".into());
             };
-            let people = valley.people.iter().map(|(id, p)| {
-                let person = Person {
-                    id: id.to_string(),
-                    kind: p.kind.to_string(),
-                    home: p.home.clone(),
-                    work: p.work.as_ref().map(|job| job.site.clone()),
-                    makes: p.work.as_ref().and_then(|job| job.makes.clone()),
-                    harm: p.condition().harm(),
-                    takes: p.condition().of,
-                    fallen: p.fallen(),
+            let people = valley.everyone().map(|(id, known)| {
+                let id = id.to_string();
+                let person = match known {
+                    Known::Own(p) => Person {
+                        id,
+                        kind: p.kind.to_string(),
+                        home: p.home.clone(),
+                        work: p.work.as_ref().map(|job| job.site.clone()),
+                        makes: p.work.as_ref().and_then(|job| job.makes.clone()),
+                        harm: Some(p.condition().harm()),
+                        takes: p.condition().of,
+                        fallen: Some(p.fallen()),
+                    },
+                    Known::Told(kind, _) => Person {
+                        id,
+                        kind: kind.to_string(),
+                        home: None,
+                        work: None,
+                        makes: None,
+                        harm: None,
+                        takes: kind.takes().get(),
+                        fallen: None,
+                    },
                 };
                 person.facts()
             });
@@ -314,24 +320,44 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             let [Value::Text(id)] = *args else {
                 return Err("person takes the id of a person".into());
             };
-            let found = valley.whereabouts(&id.parse()?)?;
-            let whereabouts = Whereabouts {
-                told_by: found.told_by,
-                site: match found.at {
-                    At::Site(site) => Some(site),
-                    At::Ground(_) => None,
+            let whereabouts = match valley.whereabouts(&id.parse()?)? {
+                Where::Now(found) => Whereabouts {
+                    told_by: found.told_by,
+                    site: match found.at {
+                        At::Site(site) => Some(site),
+                        At::Ground(_) => None,
+                    },
+                    x: found.point.x,
+                    z: found.point.y,
+                    age: None,
+                    gone: None,
+                    doing: Some(found.doing),
+                    off: Some(found.off),
+                    to: found.to,
+                    fallen: Some(found.fallen),
                 },
-                x: found.point.x,
-                z: found.point.y,
-                doing: found.doing,
-                off: found.off,
-                to: found.to,
-                fallen: found.fallen,
+                Where::Told {
+                    at: [x, z],
+                    age,
+                    gone,
+                } => Whereabouts {
+                    site: None,
+                    x,
+                    z,
+                    age: Some(age),
+                    gone,
+                    doing: None,
+                    off: None,
+                    to: None,
+                    fallen: None,
+                    told_by: None,
+                },
             };
             Ok(whereabouts.facts())
         },
     },
-    // From a person, from where they are now, or from the door of a building.
+    // From a person, from where they are now or were last seen, or from the door
+    // of a building.
     Host {
         name: "way",
         signature: "((from: string, site: string) -> Way) & ((from: string, x: number, z: number) -> Way)",
@@ -361,29 +387,6 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             Ok(valley.sightings()?.value())
         },
     },
-    Host {
-        name: "untold",
-        signature: "(person: string) -> Untold?",
-        steps: |_| price::LOOK,
-        run: |valley, args| {
-            let [Value::Text(person)] = *args else {
-                return Err("untold takes a person".into());
-            };
-            let Some(untold) = valley.untold(&person.parse()?)? else {
-                return Ok(Answer::Nil);
-            };
-            let someone = |s: Sighting| Someone {
-                who: s.who.to_string(),
-                kind: s.kind.to_string(),
-                age: s.age_minutes,
-            };
-            Ok(Untold {
-                people: untold.people.into_iter().map(someone).collect(),
-                more: untold.more,
-            }
-            .facts())
-        },
-    },
     // Without metres, of the one square that the point is in.
     Host {
         name: "ground",
@@ -407,42 +410,26 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             .facts())
         },
     },
-    // Whom a person or a tower sees now, or how one point looks to them.
+    // How one point looks now to a person or from a tower. Whom they see there
+    // is told when they come home, as a sighting.
     Host {
         name: "sight",
-        signature: "((viewer: string) -> {Seen}) & ((viewer: string, x: number, z: number) -> Look)",
+        signature: "(viewer: string, x: number, z: number) -> Look",
         steps: |_| price::SIGHT,
-        run: |valley, args| match *args {
-            [Value::Text(viewer)] => {
-                let seen = valley.sight(viewer, None)?.people.into_iter();
-                let seen = seen.filter_map(|p| match p.at {
-                    At::Ground([x, z]) => Some(
-                        Seen {
-                            who: p.id.to_string(),
-                            kind: p.kind.to_string(),
-                            x,
-                            z,
-                        }
-                        .facts(),
-                    ),
-                    At::Site(_) => None,
-                });
-                Ok(Answer::List(seen.collect()))
+        run: |valley, args| {
+            let [Value::Text(viewer), Value::Number(x), Value::Number(z)] = *args else {
+                return Err("sight takes a person or a tower, and x and z".into());
+            };
+            let (look, behind, metres) = match valley.sight(viewer, DVec2::new(x, z))? {
+                Some(p) => (p.look, p.behind.map(|b| b.id), p.distance),
+                None => (Look::Unknown, None, 0.),
+            };
+            Ok(Point {
+                look,
+                behind,
+                metres,
             }
-            [Value::Text(viewer), Value::Number(x), Value::Number(z)] => {
-                let point = valley.sight(viewer, Some(DVec2::new(x, z)))?.point;
-                let (look, behind, metres) = match point {
-                    Some(p) => (p.look, p.behind.map(|b| b.id), p.distance),
-                    None => (Look::Unknown, None, 0.),
-                };
-                Ok(Point {
-                    look,
-                    behind,
-                    metres,
-                }
-                .facts())
-            }
-            _ => Err("sight takes a person or a tower, and x and z for one point".into()),
+            .facts())
         },
     },
     // Nil once it is down, or its site is gone. One that can take no more has
@@ -617,18 +604,19 @@ pub(super) fn cannot(refused: &[Refused]) -> Answer {
     Answer::List(refused.iter().map(|r| one(r).facts()).collect())
 }
 
-/// A blow as a script is told of it.
-fn blow(news: &Struck) -> Answer {
+/// A blow as a voice is told of it: it names nobody who is unknown.
+fn blow(news: &Struck, valley: &Asker<'_, '_>) -> Answer {
     let blow = &news.blow;
+    let known = |who: &PersonId| valley.knows(who).map(|_| who.to_string());
     let (person, site, part) = match &blow.target {
-        Target::Person(who) => (Some(who.to_string()), None, None),
+        Target::Person(who) => (known(who), None, None),
         Target::Part { site, part } => (None, Some(site.clone()), Some(part.clone())),
     };
     Strike {
         tick: blow.tick,
         minute: news.minute,
         time: news.time,
-        by: blow.by.to_string(),
+        by: known(&blow.by),
         person,
         site,
         part,
@@ -649,14 +637,25 @@ fn place(args: &[Value<'_>]) -> Option<Place> {
     }
 }
 
-/// The handler for a kind of news, and what it is told.
-pub(super) fn told(news: &News) -> (&'static CStr, Answer) {
+/// The handler for a kind of news.
+pub(super) fn handler(news: &News) -> &'static CStr {
     match news {
-        News::Arrival(arrival) => (c"arrival", arrival.facts()),
-        News::UnmetNeed(need) => (c"unmet_need", need.facts()),
-        News::Sighting(report) => (c"sighting", report.facts()),
-        News::Strike(struck) => (c"strike", blow(struck)),
-        News::Tick(tick) => (TICK, tick.facts()),
+        News::Arrival(_) => c"arrival",
+        News::UnmetNeed(_) => c"unmet_need",
+        News::Sighting(_) => c"sighting",
+        News::Strike(_) => c"strike",
+        News::Tick(_) => TICK,
+    }
+}
+
+/// What a voice is told of it.
+pub(super) fn told(news: &News, valley: &Asker<'_, '_>) -> Answer {
+    match news {
+        News::Arrival(arrival) => arrival.facts(),
+        News::UnmetNeed(need) => need.facts(),
+        News::Sighting(report) => report.facts(),
+        News::Strike(struck) => blow(struck, valley),
+        News::Tick(tick) => tick.facts(),
     }
 }
 
@@ -680,14 +679,19 @@ pub(crate) fn definitions() -> String {
         out.push_str("}\n");
     }
     let mut out = String::new();
-    let mut rules = "  version: number,\n  every: number?,\n".to_owned();
+    let mut rules = "  version: number,\n  every: number?,\n  voices: {Voice}?,\n".to_owned();
+    let mut voice = "  kinds: {string},\n".to_owned();
     for (name, fields) in ANSWERS {
         table(&mut out, name, fields.iter().copied());
     }
     for h in HANDLERS {
         table(&mut out, h.facts, h.fields.iter().copied());
         let name = h.name.to_str().unwrap();
-        writeln!(rules, "  {name}: ({})?,", h.signature).unwrap();
+        let row = format!("  {name}: ({})?,\n", h.signature);
+        rules += &row;
+        if h.anyone {
+            voice += &row;
+        }
     }
     table(
         &mut out,
@@ -699,6 +703,7 @@ pub(crate) fn definitions() -> String {
         "Order",
         ORDERS.iter().map(|h| (h.name, h.signature)),
     );
+    writeln!(out, "export type Voice = {{\n{voice}}}").unwrap();
     writeln!(out, "export type Rules = {{\n{rules}}}").unwrap();
     out
 }
@@ -732,9 +737,11 @@ fact! {
     Option<usize>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(n as f64));
     Option<f64>: "number?", |n| n.map_or(Value::Nil, Value::Number);
     Option<u64>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(n as f64));
+    Option<u32>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(f64::from(n)));
+    Option<bool>: "boolean?", |on| on.map_or(Value::Nil, Value::Flag);
     Option<String>: "string?", |text| text.as_deref().map_or(Value::Nil, Value::Text);
-    Doing: "\"home\" | \"idle\" | \"working\" | \"carrying\" | \"walking\" | \"waiting\" | \"stopped\"",
-        |doing| Value::Text(match doing {
+    Option<Doing>: "(\"home\" | \"idle\" | \"working\" | \"carrying\" | \"walking\" | \"waiting\" | \"stopped\")?",
+        |doing| doing.map_or(Value::Nil, |doing| Value::Text(match doing {
             Doing::Home => "home",
             Doing::Idle => "idle",
             Doing::Working => "working",
@@ -742,7 +749,7 @@ fact! {
             Doing::Walking => "walking",
             Doing::Waiting => "waiting",
             Doing::Stopped => "stopped",
-        });
+        }));
     Look: "\"seen\" | \"hidden\" | \"dark\" | \"far\" | \"unknown\"",
         |look| Value::Text(match look {
             Look::Seen => "seen",
@@ -769,7 +776,6 @@ fact! {
         age: s.age_minutes,
         gone: s.gone_minutes,
     }.facts()).collect());
-    Vec<Someone>: "{Someone}", |list| Answer::List(list.iter().map(Someone::facts).collect());
 }
 
 /// Name and type the fields of a record that a handler is given.
@@ -826,18 +832,20 @@ facts!(Person {
     home: Option<String>,
     work: Option<String>,
     makes: Option<String>,
-    harm: u32,
+    harm: Option<u32>,
     takes: u32,
-    fallen: bool,
+    fallen: Option<bool>,
 });
 facts!(Whereabouts {
     site: Option<String>,
     x: f64,
     z: f64,
-    doing: Doing,
-    off: bool,
+    age: Option<u64>,
+    gone: Option<u64>,
+    doing: Option<Doing>,
+    off: Option<bool>,
     to: Option<String>,
-    fallen: bool,
+    fallen: Option<bool>,
     told_by: Option<String>,
 });
 facts!(Way {
@@ -856,7 +864,7 @@ facts!(Strike {
     tick: u64,
     minute: u16,
     time: f64,
-    by: String,
+    by: Option<String>,
     person: Option<String>,
     site: Option<String>,
     part: Option<String>,
@@ -884,27 +892,12 @@ facts!(Told {
     age: u64,
     gone: Option<u64>,
 });
-facts!(Untold {
-    people: Vec<Someone>,
-    more: usize,
-});
-facts!(Someone {
-    who: String,
-    kind: String,
-    age: u64,
-});
 facts!(Ground {
     squares: usize,
     told: usize,
     newest: Option<u64>,
     oldest: Option<u64>,
     people: Vec<Sighting>,
-});
-facts!(Seen {
-    who: String,
-    kind: String,
-    x: f64,
-    z: f64,
 });
 facts!(Point {
     look: Look,

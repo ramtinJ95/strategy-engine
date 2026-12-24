@@ -10,7 +10,7 @@ use crate::Kind;
 use crate::harm::{Blow, Condition, Outcome, Target};
 use crate::people::{People, PersonId};
 use crate::regions::{Action, Valley};
-use crate::sightings::{Moment, Sighting};
+use crate::sightings::{Book, Moment, Sighting};
 use crate::state::Saved;
 use crate::traffic::{Dispatcher, Reason, Traffic, Tryout, group::NEXT_REASON};
 use schemars::JsonSchema;
@@ -154,37 +154,21 @@ pub struct Report {
 
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
 impl Report {
-    /// One to try a script on: somebody here tells of one of each kind that
-    /// there is news of. None if nobody lives here.
-    pub(crate) fn imagined(people: &People) -> Option<Self> {
+    /// One to try a script on: somebody here tells of everyone in the book.
+    /// None if nobody lives here.
+    pub(crate) fn imagined(people: &People, book: &Book) -> Option<Self> {
         let (by, site) = people.iter().find_map(|(id, p)| {
             let tells = p.kind.sees() && p.kind.tells();
             Some((id, p.home.as_ref().filter(|_| tells)?))
         })?;
-        let now = Moment::default();
-        let seen = |kind: Kind| {
-            Some(Sighting {
-                who: format!("{kind}#1").parse().ok()?,
-                name: kind.to_string(),
-                kind,
-                at: [0.; 2],
-                by: Some(by.clone()),
-                by_name: None,
-                seen: now,
-                reported: Some(now),
-                age_minutes: 0,
-                gone_minutes: None,
-            })
-        };
+        let told = (book.known).list(Moment::default(), |id| people.called(id));
         Some(Self {
             tick: 0,
             minute: 0,
             time: 0.,
             by: by.clone(),
             site: site.clone(),
-            people: (Kind::all().filter(|k| !k.tells()))
-                .filter_map(seen)
-                .collect(),
+            people: told.ok()?,
         })
     }
 }
@@ -262,6 +246,10 @@ pub struct Giver {
     /// The script's name and identity, as in `Rule`.
     pub script: String,
     pub identity: String,
+    /// The kinds that the voice which gave it speaks for, if it is not the
+    /// valley's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voice: Vec<Kind>,
     pub on: News,
 }
 
@@ -269,9 +257,10 @@ pub struct Giver {
 /// script by its name.
 pub(crate) type Tellers = std::collections::BTreeMap<PersonId, String>;
 
-/// What a script did on one piece of news.
-#[derive(Default)]
+/// What one voice of a script did on one piece of news.
 pub(crate) struct Orders {
+    /// As in `Giver`.
+    pub voice: Vec<Kind>,
     /// What the engine takes of it, and the delivery after that.
     pub taken: Vec<Action>,
     pub after: Option<Traffic>,
@@ -279,8 +268,8 @@ pub(crate) struct Orders {
     pub refused: Vec<String>,
 }
 
-/// Orders of a script that the engine refused. It took none that the script
-/// gave on the same news, but for a group order: only that one is dropped.
+/// Orders of a script that the engine refused. It took none that the same
+/// voice gave on that news, but for a group order: only that one is dropped.
 /// The script stays in force.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 pub struct Refused {
@@ -589,26 +578,30 @@ impl Slot {
         valley: &mut Valley<'_>,
         news: &News,
         mut first: bool,
-    ) -> Result<Option<(Vec<Action>, Giver)>, String> {
+    ) -> Result<Vec<(Action, Giver)>, String> {
         loop {
             match self.rule.hear(valley, news, first) {
-                Ok(None) => return Ok(None),
-                Ok(Some(orders)) => {
-                    let rule = self.rule();
-                    let by = Giver {
-                        script: rule.name,
-                        identity: rule.identity.expect("a script"),
-                        on: news.clone(),
-                    };
-                    if let Some(after) = orders.after {
-                        valley.traffic = after;
+                Ok(heard) => {
+                    let mut given = Vec::new();
+                    for orders in heard {
+                        let rule = self.rule();
+                        let by = Giver {
+                            script: rule.name,
+                            identity: rule.identity.expect("a script"),
+                            voice: orders.voice,
+                            on: news.clone(),
+                        };
+                        if let Some(after) = orders.after {
+                            valley.traffic = after;
+                        }
+                        if !orders.refused.is_empty() {
+                            let reason = orders.refused.join(NEXT_REASON);
+                            let by = by.clone();
+                            self.refuse(&mut valley.traffic, Refused { by, reason });
+                        }
+                        given.extend(orders.taken.into_iter().map(|order| (order, by.clone())));
                     }
-                    if !orders.refused.is_empty() {
-                        let reason = orders.refused.join(NEXT_REASON);
-                        let by = by.clone();
-                        self.refuse(&mut valley.traffic, Refused { by, reason });
-                    }
-                    return Ok(Some((orders.taken, by)));
+                    return Ok(given);
                 }
                 Err(why) => {
                     let t = &mut valley.traffic;
@@ -778,14 +771,14 @@ impl Dispatcher {
         valley: &Valley<'_>,
         news: &News,
         first: bool,
-    ) -> Result<Option<Orders>, String> {
+    ) -> Result<Vec<Orders>, String> {
         match self {
             Self::Native => {
                 let _ = (valley, news, first);
-                Ok(None)
+                Ok(Vec::new())
             }
             #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => draft.hear(valley, news, first).map(Some),
+            Self::Luau(draft) => draft.hear(valley, news, first),
         }
     }
 

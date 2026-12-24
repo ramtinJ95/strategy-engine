@@ -1917,7 +1917,20 @@ return {
   somebody from a door that takes reports tells it anew at each look, so check
   who is off the job already. No event says that someone saw something and has
   yet to tell it, or that their news was lost.
-- **`strike`** is a blow that landed: `by`, the `person` or the `site` and
+- **Who knows what:** a module's own handlers speak for the valley, that is for
+  every kind that can `tell` in `assets/villagers.json`. They know those people
+  as they are, and of anybody else only what somebody came home and told. To
+  move people of another kind a module adds a voice for them:
+  `voices = { { kinds = { "stranger" }, tick = ..., strike = ... } }`. A voice
+  knows its own people as they are and nobody else, hears of time and of blows
+  by them or on them, and orders only them. Nor can the valley's handlers order
+  whoever is not their own. A module has at most four voices, each kind in one.
+  They share the steps of a tick, the valley's handler first. Nothing passes
+  between them in the script, and the orders of each stand or fall by
+  themselves. Whoever was not told of is answered as an id that never was, also
+  in the reason of a refused order. What stands (`part`, `way`) is known to
+  every voice; what is in store only to the valley's.
+- **`strike`** is a blow that landed: `by` (nil if nobody told of them), the `person` or the `site` and
   `part` it hit, the `harm` it did, what is `left` of what they take
   (`takes`), and the `outcome`: it `holds`, a part `breaks`, a person `falls`,
   or a part `gives`, which can take no more and comes down once nobody is under
@@ -1931,8 +1944,11 @@ return {
   where someone is, what they are doing, and `told_by`, who last told them what
   to do in this delivery, as their card says it: `player` or a script's name.
   One script runs at a time, so that script is the one that asks or one that
-  ran before it; `way`, how many metres someone (or anyone from the door of a
-  building) would walk to a building or a point, or why they cannot, by the
+  ran before it. Of somebody only told of, `person` has the place they were seen
+  at, its `age` in minutes, `gone` once that place was seen empty, and nothing
+  else, and `people` only id and kind; `way`, how many metres someone (or anyone from the door of a
+  building) would walk to a building or a point, or why they cannot, from where
+  they are or were last seen, by the
   search that draws the player's preview. The first
   answer without a way is dear: it goes through all the land they can reach.
   That is kept until the layout changes, so the next ones cost next to nothing.
@@ -1940,15 +1956,13 @@ return {
 - **Questions about what is known** read the records behind the player's Map,
   never where people are: `sightings`, everyone the valley was told of, newest
   first; `ground`, how many of the 8 m squares within so many metres of a point
-  were told of, how long ago, and who was last seen there; `untold`, what
-  somebody's card says they have yet to tell, without the places.
-- **`sight`** is whom a person or a tower sees now, or how one point looks to
-  them, as `{"op":"sight"}` answers it. The places, the light and the land are
-  those of the event's tick, so it is the same at any speed. It is answered
-  within the event. Someone whose kind does not `tell` in
-  `assets/villagers.json` is refused, which stops the script: what they see,
-  and where from, is nothing the valley was told. Whoever has fallen sees
-  nobody.
+  were told of, how long ago, and who was last seen there. What somebody has
+  yet to tell no script can ask.
+- **`sight`** is how one point looks now to a person or from a tower, as
+  `{"op":"sight"}` answers it. The light and the land are those of the event's
+  tick, so it is the same at any speed. Whom they see there comes with their
+  next report, as a `sighting`. A tower reports nobody: there is no one on it to
+  bring the news. Whoever has fallen sees nothing.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
   tick. What is heard later on the same tick finds them given already. `duty`
@@ -1987,6 +2001,17 @@ at 13:00, stands on the far bank and goes back to work at 16:00. Then a wall
 with a shut gate closes the bridgehead off and the hours are edited, and the
 next lookout finds no way and stands by the bakery. A save and a load give
 nobody an order twice.
+
+`tests/traces/live-told-only.jsonl` shows who knows what. Strangers stand in
+the hollow, and a script that asks for one of them stops as for an id that never
+was. Another asks for them on every tick: the scout sees them and nothing
+happens, the scout is home and it sends somebody to where they were seen, while
+its voice for the strangers has long taken them to the palisade.
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-told-only.jsonl > target/live-told-only.jsonl
+jq -c '[.script.failed.reason, (.script.orders // [] | map([.tick, .by.voice, .order.op, .order.resident, .order.to]) | last)]' target/live-told-only.jsonl | uniq
+```
 
 [`stand-to.luau`](../assets/scripts/stand-to.luau) uses the reports.
 `tests/traces/live-reports.jsonl` applies it: a scout comes home and tells of

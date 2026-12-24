@@ -6,7 +6,7 @@ use crate::{
     At, Kind, PersonId, Trial,
     harm::Condition,
     motion::End,
-    people::People,
+    people::{People, Person},
     regions::{
         Action, Cache, Key, Viewer, check_point,
         harm::Part,
@@ -15,8 +15,8 @@ use crate::{
     },
     routes,
     script::{Giver, Slot, Tellers},
-    sight::{Eye, Look, Stands, Tile},
-    sightings::{Around, Book, Moment, Sighting, Untold},
+    sight::{Eye, Stands, Tile},
+    sightings::{Account, Around, Book, Moment},
     traffic::{
         Traffic,
         group::Refused,
@@ -26,15 +26,19 @@ use crate::{
 use glam::{DVec2, Vec3Swizzles};
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
+mod knows;
+pub(crate) use knows::{Asker, Known, Voice, Whereabouts};
+
 /// The valley on the tick of an event, as every question of a script sees
 /// it. Nothing here changes any of it: an order is tried on a copy of the
 /// delivery, and what a script asks is answered as things stood before it.
 ///
 /// A question that only looks reads the fields. One about the land is a
-/// method that borrows `land` for as long as it takes.
+/// method that borrows `land` for as long as it takes. What is true of people
+/// a script gets only through an [`Asker`].
 pub(crate) struct Valley<'a> {
     pub traffic: Traffic,
-    pub people: &'a People,
+    people: &'a People,
     nav: &'a Navigation,
     /// Metres across.
     side: i32,
@@ -84,14 +88,6 @@ pub enum Doing {
     Stopped,
 }
 
-/// What someone sees.
-#[derive(Default)]
-pub(crate) struct Seen {
-    pub people: Vec<crate::Listed>,
-    /// Of the point asked about.
-    pub point: Option<crate::sight::Sighting>,
-}
-
 pub(crate) struct Found {
     pub at: At,
     /// Where that is on the map.
@@ -137,70 +133,42 @@ impl<'a> Valley<'a> {
         }
     }
 
-    /// Whom the valley was told of, newest first, as the player's map has
-    /// them.
-    pub fn sightings(&self) -> Result<Vec<Sighting>, String> {
-        (self.book.known).list(self.now, |id| self.people.called(id))
-    }
-
-    /// What someone has yet to tell, as their card says it.
-    pub fn untold(&self, id: &PersonId) -> Result<Option<Untold>, String> {
-        (self.people.get(id)).ok_or_else(|| format!("nobody here is {id}"))?;
-        (self.book).untold(id, self.now, |id| self.people.called(id))
-    }
-
-    /// What the valley was told of the ground within so many metres.
-    pub fn around(&self, at: DVec2, metres: f64) -> Result<Around, String> {
+    /// What an account has of the ground within so many metres.
+    fn around(&self, account: &Account, at: DVec2, metres: f64) -> Result<Around, String> {
         check_point(self.side, at)?;
         if !(metres >= 0. && metres.is_finite()) {
             return Err(format!("{metres} is no distance"));
         }
         let blank = self.book.blank(self.side);
         let called = |id: &PersonId| self.people.called(id);
-        (self.book.known).around(at, metres, &blank, self.now, called)
+        account.around(at, metres, &blank, self.now, called)
     }
 
-    /// Whom a person or a tower sees on this tick, and how one point looks to
-    /// them. It is the answer to the player's question, with the ground read
-    /// here: nothing in it depends on when it is asked or what was loaded.
-    /// Nobody sees anything while a script is tried. Whoever does not tell the
-    /// valley what they see does not tell a rule either, nor by that where
-    /// they are.
-    pub fn sight(&self, viewer: &str, at: Option<DVec2>) -> Result<Seen, String> {
-        let viewer = Viewer::named(viewer);
-        if let Viewer::Person(id) = &viewer
-            && let Some(person) = self.people.get(id)
-            && !person.kind.tells()
-        {
-            return Err(format!("{id} does not tell the valley what they see"));
-        }
-        // Nor does anybody who has fallen see a thing.
+    /// How one point looks to a person or from a tower on this tick. It is the
+    /// answer to the player's question, with the ground read here: nothing in
+    /// it depends on when it is asked or what was loaded. Nobody sees anything
+    /// while a script is tried, nor once they have fallen.
+    fn sight(&self, viewer: Viewer, at: DVec2) -> Result<Option<crate::sight::Sighting>, String> {
         if let Viewer::Person(id) = &viewer
             && self.people.get(id).is_some_and(|p| p.fallen())
         {
-            return Ok(Seen::default());
+            return Ok(None);
         }
         let missing = viewer.missing();
         let (Some(land), Some(asked)) = (&self.land, self.asked) else {
-            return Ok(Seen::default());
+            return Ok(None);
         };
         let census = Cache::census(self.people, Some(&self.traffic))?;
-        let mut everyone = census.clone();
-        let at = at.map(|at| (at, None));
+        let at = Some((at, None));
         let question = Question::new(viewer, census, at, self.side, asked.clone())?;
         let question = question.ok_or_else(|| missing.clone())?;
         let mut stands = Stands::new(self.side);
         let eye: Eye = sight::eye(&question, &mut stands, &mut Here(&mut land.borrow_mut()))?
             .ok_or(missing)?;
-        let looks = question.people(&stands, &eye);
-        everyone.retain(|p| looks.get(&p.id) == Some(&Look::Seen));
-        Ok(Seen {
-            people: everyone,
-            point: question.point(&stands, &eye),
-        })
+        Ok(question.point(&stands, &eye))
     }
 
-    pub fn whereabouts(&self, id: &PersonId) -> Result<Found, String> {
+    fn whereabouts(&self, id: &PersonId) -> Result<Found, String> {
         let t = &self.traffic;
         let person = (self.people.get(id)).ok_or_else(|| format!("nobody here is {id}"))?;
         let seat = t.seat(id);
@@ -244,49 +212,47 @@ impl<'a> Valley<'a> {
         }))
     }
 
-    /// How far someone would walk to a place, from where they are now or from
-    /// the door of a building, by the search that shows the player the way
-    /// before a click. Or why they would not get there. From a building it is
-    /// the way of the kind that lives in them.
-    pub fn way(&self, from: &str, to: &Place) -> Result<Result<f64, String>, String> {
-        // Whoever has no seat has everyone in their way.
-        let nobody = self.traffic.agents.len();
-        let (kind, start, seat) = match from.parse::<PersonId>() {
-            Ok(id) => {
-                let person =
-                    (self.people.get(&id)).ok_or_else(|| format!("nobody here is {id}"))?;
-                match self.traffic.seat(&id) {
-                    Some(seat) => (person.kind, self.leaves(seat)?, seat),
-                    None => {
-                        let work = person.work.as_ref().map(|job| &job.site);
-                        let start = match (person.home.as_ref().or(work), &person.out) {
-                            (Some(site), _) => End::Door(site.clone()),
-                            (None, out) => out.as_ref().expect("someone who is here").at.clone(),
-                        };
-                        (person.kind, start, nobody)
-                    }
-                }
-            }
-            Err(_) if self.nav.stands(from) => (Kind::default(), End::Door(from.into()), nobody),
-            Err(_) => return Err(format!("{from} is neither a person nor a building here")),
+    /// Of what kind somebody is, where they would set out from now, and their
+    /// seat. Whoever has no seat has everyone in their way.
+    fn sets_out(&self, id: &PersonId, person: &Person) -> Result<(Kind, End, usize), String> {
+        if let Some(seat) = self.traffic.seat(id) {
+            return Ok((person.kind, self.leaves(seat)?, seat));
+        }
+        let work = person.work.as_ref().map(|job| &job.site);
+        let start = match (person.home.as_ref().or(work), &person.out) {
+            (Some(site), _) => End::Door(site.clone()),
+            (None, out) => out.as_ref().expect("someone who is here").at.clone(),
         };
+        Ok((person.kind, start, self.traffic.agents.len()))
+    }
+
+    /// How far someone would walk to a place among the people of `t`, by the
+    /// search that shows the player the way before a click. Or why they would
+    /// not get there. From a building it is the way of the kind that lives in
+    /// them.
+    fn way(
+        &self,
+        t: &Traffic,
+        (kind, start, seat): (Kind, End, usize),
+        to: &Place,
+    ) -> Result<f64, String> {
         let Some(land) = &self.land else {
-            return Ok(Err("No way is looked for while a script is tried".into()));
+            return Err("No way is looked for while a script is tried".into());
         };
         let mut map = land.borrow_mut();
         // A question leaves no trace: the delivery does not depend on what
         // was looked at.
         let owners = map.owners.clone();
         map.afresh();
-        let far = (map.stop(kind, to, &self.traffic.claims(seat))).and_then(|goal| {
+        let far = (map.stop(kind, to, &t.claims(seat))).and_then(|goal| {
             if goal == start {
                 return Ok(0.);
             }
-            let way = (self.traffic).way_of(kind, seat, [&start, &goal], &mut *map)?;
+            let way = t.way_of(kind, seat, [&start, &goal], &mut *map)?;
             Ok(way.metres())
         });
         map.owners = owners;
-        Ok(far)
+        far
     }
 
     /// Where someone would set out from now.
@@ -316,7 +282,7 @@ impl<'a> Valley<'a> {
     /// player's, and refuse it for the same reasons. A group order that
     /// somebody cannot follow leaves the copy as it was, and they are the
     /// answer.
-    pub fn take(&self, copy: &mut Traffic, order: &Action) -> Result<Vec<Refused>, String> {
+    fn take(&self, copy: &mut Traffic, order: &Action) -> Result<Vec<Refused>, String> {
         match order {
             Action::Reorder { request, units } => copy.reorder(*request, *units)?,
             Action::SetNeed {
@@ -340,14 +306,8 @@ impl<'a> Valley<'a> {
                     map.afresh();
                     let owners = map.owners.clone();
                     let mut tried = copy.clone();
-                    if let Err(mut cannot) = tried.order_group(people, order, &mut *map) {
+                    if let Err(cannot) = tried.order_group(people, order, &mut *map) {
                         map.owners = owners;
-                        // A script can name anybody.
-                        for one in &mut cannot {
-                            if self.people.get(&one.resident).is_none() {
-                                one.why = "There is no such person".into();
-                            }
-                        }
                         return Ok(cannot);
                     }
                     *copy = tried;
@@ -394,11 +354,11 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
     };
     let mut orders = Vec::new();
     for (n, news) in news.iter().enumerate() {
-        if let Some((given, by)) = slot.hear(&mut valley, news, n == 0)? {
-            for who in given.iter().flat_map(Action::told) {
+        for (order, by) in slot.hear(&mut valley, news, n == 0)? {
+            for who in order.told() {
                 valley.tellers.insert(who.clone(), by.script.clone());
             }
-            orders.extend(given.into_iter().map(|order| (order, by.clone())));
+            orders.push((order, by));
         }
     }
     let land = valley.land.expect("the land").into_inner();

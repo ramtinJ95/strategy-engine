@@ -2355,19 +2355,27 @@ fn a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees() {
             "return {{ version = 1, every = 60,
                 tick = function(event, ask)
                     local there = ask.ground(112, 0, 8)
-                    local known = #ask.sightings() + there.told + #there.people
-                    local carried = ask.untold('{scout}')
-                    if carried and #carried.people > 0 and known > 0 then known.early() end
+                    local known = #ask.sightings() + #there.people
+                    for _, one in ask.people() do
+                        if one.kind == 'stranger' then known += 1 end
+                    end
+                    local walks = ask.person('{scout}').doing == 'walking'
+                    if walks and known > 0 then known.early() end
                 end,
                 sighting = function(event, ask, order)
                     local one = event.people[1]
                     local there = ask.ground(one.x, one.z)
-                    if #event.people ~= 2 or #ask.sightings() ~= 2 or ask.untold('{scout}')
+                    if #event.people ~= 2 or #ask.sightings() ~= 2
                         or event.by ~= '{scout}' or one.told ~= event.time or one.seen >= one.told
                         or one.age ~= (one.told - one.seen) // 1
                         or there.told ~= 1 or there.people[1].who ~= one.who
                     then one.wrong() end
-                    local units = 1 + #ask.sight('watch')
+                    local now = ask.person(one.who)
+                    if now.x ~= one.x or now.z ~= one.z or now.age ~= one.age
+                        or now.doing or now.off ~= nil or now.fallen ~= nil
+                        or not ask.way(one.who, 'plot8').metres
+                    then now.wrong() end
+                    local units = 1
                     if ask.sight('watch', 128, -31).look == 'seen' then units += 4 end
                     order.reorder(0, units)
                 end }}"
@@ -2418,28 +2426,74 @@ fn a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees() {
     // The clock stands at the tick of the telling.
     assert_eq!(s.cache.traffic().unwrap().tick, tick);
     let tower = crate::regions::Viewer::Tower("watch".into());
-    let looks = s.cache.sight(&tower, None).unwrap().people;
-    let seen = looks
-        .values()
-        .filter(|l| **l == crate::sight::Look::Seen)
-        .count();
     let point = s
         .cache
         .sight(&tower, Some(([128., -31.].into(), None)))
         .unwrap();
     let point = u32::from(point.point.unwrap().look == crate::sight::Look::Seen);
-    assert_eq!(given["order"]["units"], 1 + seen as u32 + 4 * point);
+    assert_eq!(given["order"]["units"], 1 + 4 * point);
     // Whoever tells the valley nothing tells a rule nothing of what they see.
     s.cache.apply_rule(crate::dispatch::Draft::fixture(
         "return { version = 1, every = 60, tick = function(event, ask, order)
             for _, one in ask.people() do
-                if one.kind == 'stranger' then order.reorder(0, 1 + #ask.sight(one.id)) end
+                if one.kind == 'stranger' then order.reorder(0, #ask.sight(one.id, 0, 0).look) end
             end
         end }",
     ));
     let orders = s.cache.orders().count();
     s.execute(Action::Step { ticks: 60 }).unwrap();
     assert!(s.cache.slot.failed().is_some() && s.cache.orders().count() == orders);
+}
+
+/// Somebody nobody told of is nobody, whatever a script asks or orders: a
+/// valley where they stand answers it as one where nobody ever came.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    // What it finds goes into the units it orders.
+    let probes = [
+        "order.reorder(0, 1 + #ask.people())",
+        "ask.person('stranger#1')",
+        "ask.way('stranger#1', 'plot8')",
+        "ask.sight('stranger#1', 112, 0)",
+        "order.reorder(0, ask.way('plot8', 112, 0).metres * 1000 // 1)",
+        "order.duty('stranger#1', false)",
+        "order.send('stranger#1', 112, 0)",
+        "order.strike('stranger#1', 'watch2-b3', 'stakes')",
+        "order.strike('{own}', 'stranger#1')",
+        "local no = order.group({'{own}', 'stranger#1'}, 'go', 134, -27)
+            for n, one in no do order.reorder(0, 100 * n + #one.person + #one.why) end",
+    ];
+    let answers = |stands: bool| {
+        let mut s = pkg.stream();
+        bread_without(&mut s, [0]);
+        let own = who(&mut s, 0).to_string();
+        if stands {
+            striker(&mut s, [112., 0.]);
+        }
+        probes.map(|probe| {
+            let probe = probe.replace("{own}", &own);
+            s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+                "return {{ version = 1, every = 60, tick = function(event, ask, order)
+                    {probe}
+                end }}"
+            )));
+            let before = s.cache.orders().count();
+            s.execute(Action::Step { ticks: 60 }).unwrap();
+            let orders = s.cache.orders().skip(before);
+            let orders: Vec<_> = orders.map(|o| format!("{:?}", o.order)).collect();
+            let slot = &s.cache.slot;
+            let failed = slot.failed().map(|f| f.failure.reason.clone());
+            let refused = slot.refused().map(|r| r.reason.clone());
+            assert!(!orders.is_empty() || failed.is_some() || refused.is_some());
+            (orders, failed, refused)
+        })
+    };
+    let (there, never) = (answers(true), answers(false));
+    for (n, probe) in probes.iter().enumerate() {
+        assert_eq!(there[n], never[n], "{probe}");
+    }
 }
 
 /// A guard who fell keeps no other from being put back, and what they saw is
@@ -2471,12 +2525,13 @@ fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
     assert!(s.cache.untold(scout).unwrap().is_some());
     strike(&mut s, &foe, crate::harm::Target::Person(scout.clone())).unwrap();
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-        "return {{ version = 1, every = 60, tick = function(event, ask, order)
-            local one = ask.person('{foe}')
-            if one.told_by ~= 'player' or ask.person('{scout}').told_by == 'player' then
-                one.wrong()
-            end
-        end }}"
+        "return {{ version = 1, every = 60,
+            tick = function(event, ask)
+                if ask.person('{scout}').told_by == 'player' then ask.wrong() end
+            end,
+            voices = {{ {{ kinds = {{ 'stranger' }}, tick = function(event, ask)
+                if ask.person('{foe}').told_by ~= 'player' then ask.wrong() end
+            end }} }} }}"
     )));
     step_until(&mut s, |t| {
         t.agents[t.seat(scout).unwrap()].fallen.is_some()
@@ -2516,13 +2571,16 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
             local no = order.group({{'{working}', 'stranger#77'}}, 'go', 134, -27)
             if #no ~= 1 or no[1].person ~= 'stranger#77' or {part}.left ~= {part}.takes
             then no.wrong() end
+        end, voices = {{ {{ kinds = {{ 'stranger' }}, tick = function(event, ask, order)
             order.group({{'{}'}}, 'hold')
-        end }}",
+        end }} }} }}",
         raid[0]
     )));
     s.execute(Action::Step { ticks: 60 }).unwrap();
     let given: Vec<_> = s.cache.orders().map(|o| o.order.told().to_vec()).collect();
     assert_eq!(given.last().unwrap(), &raid[..1]);
+    let by = s.cache.orders().last().unwrap().by.unwrap();
+    assert_eq!(by.voice, ["stranger".parse().unwrap()]);
     assert!(s.cache.slot.refused().is_some() && !off(&mut s));
 
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
@@ -2656,30 +2714,34 @@ fn a_script_finds_a_way_again_once_a_gate_opens() {
     .unwrap();
     s.cache.apply_rule(crate::dispatch::Draft::fixture(
         "return { version = 1, every = 60, tick = function(event, ask, order)
-            local asked, lost = 0, 0
-            for _, one in ask.people() do
-                local out = one.kind == 'stranger'
-                if out and ask.person(one.id).off then return end
-                if out or asked < 4 then
-                    asked += 1
-                    if ask.way(one.id, 98, -68).refusal then lost += 1 end
-                end
+            local lost = 0
+            for n, one in ask.people() do
+                if n <= 4 and ask.way(one.id, 98, -68).refusal then lost += 1 end
             end
             order.reorder(0, lost + 1)
-        end }",
+        end, voices = { { kinds = { 'stranger' }, tick = function(event, ask, order)
+            local out = ask.people()[1].id
+            if ask.way(out, 98, -68).refusal then order.group({ out }, 'hold') end
+        end } } }",
     ));
-    for (act, lost) in [("close", 5), ("open", 0), ("close", 5)] {
+    for (act, lost) in [("close", 4), ("open", 0), ("close", 4)] {
         let act = json!({"op":"gate_closure","id":"wall1-gate1","action":act});
         s.execute(action(act)).unwrap();
         assert_eq!(on_foot(&mut s, 5, [98., -68.]).is_none(), lost > 0);
         s.execute(Action::Step { ticks: 120 }).unwrap();
-        let orders = s.cache.orders().rev().filter(|o| o.by.is_some()).take(2);
-        for told in orders {
-            let Action::Reorder { units, .. } = told.order else {
-                panic!("{:?}", told.order);
-            };
-            assert_eq!(*units, lost + 1, "{lost} of them have no way");
+        let now = s.cache.trial_tick().unwrap();
+        let mut held = 0;
+        for told in s.cache.orders().rev().take_while(|o| o.tick + 120 > now) {
+            match told.order {
+                Action::Reorder { units, .. } => {
+                    assert_eq!(*units, lost + 1, "{lost} of them have no way");
+                }
+                Action::Group { .. } => held += 1,
+                Action::GateClosure { .. } => {}
+                other => panic!("{other:?}"),
+            }
         }
+        assert_eq!(held > 0, lost > 0, "nor has whoever is out there");
     }
 }
 
@@ -2705,7 +2767,7 @@ fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
             _ => panic!("another reply"),
         }
     });
-    let asks: Vec<_> = [who(&mut s, 4), who(&mut s, 5), other]
+    let asks: Vec<_> = [who(&mut s, 4), who(&mut s, 5), other.clone()]
         .into_iter()
         .flat_map(|who| [[98., -68.], [110., -20.]].map(|to| (who.clone(), Place::Ground(to))))
         .map(|(resident, to)| Action::PreviewSend { resident, to })
@@ -2757,19 +2819,30 @@ fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
         assert!(told.iter().skip(1).step_by(2).all(Option::is_none));
     }
 
-    s.cache.apply_rule(crate::dispatch::Draft::fixture(
-        "return { version = 1, every = 60, tick = function(event, ask, order)
+    // Whoever stands there is in the way of their own kind. A voice that was
+    // not told of them has its way, as if nobody did.
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 1, every = 60, tick = function(event, ask, order)
             local lost = 0
             for n, one in ask.people() do
-                if n <= 5 and ask.way(one.id, 98, -68).refusal then lost += 1 end
+                if n <= 2 and ask.way(one.id, 98, -68).refusal then lost += 1 end
             end
             order.reorder(0, lost + 1)
-        end }",
-    ));
+        end, voices = {{ {{ kinds = {{ 'stranger' }}, tick = function(event, ask, order)
+            for _ = 1, 3 do
+                if not ask.way('{other}', 98, -68).refusal then return end
+            end
+            order.group({{ '{other}' }}, 'hold')
+        end }} }} }}"
+    )));
     let floods = [120, 60, 60].map(|ticks| {
         s.execute(Action::Step { ticks }).unwrap();
-        let told = s.cache.orders().rev().find(|o| o.by.is_some()).unwrap();
-        assert!(matches!(told.order, Action::Reorder { units: 6, .. }));
+        let mut told = s.cache.orders().rev().filter(|o| o.by.is_some());
+        assert!(matches!(told.next().unwrap().order, Action::Group { .. }));
+        assert!(matches!(
+            told.next().unwrap().order,
+            Action::Reorder { units: 1, .. }
+        ));
         s.cache.worker.run(|sim, _, _| sim.floods)
     });
     assert_eq!(floods[1..], [floods[0]; 2]);

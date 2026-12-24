@@ -112,6 +112,19 @@ pub(crate) struct Sighted {
     pub reported: Option<Moment>,
 }
 
+#[cfg(feature = "luau-dispatch")]
+impl Sighted {
+    /// One to try a script on.
+    pub fn imagined() -> Self {
+        Self {
+            at: [0.; 2],
+            seen: Moment::default(),
+            by: None,
+            reported: Some(Moment::default()),
+        }
+    }
+}
+
 /// Squares of ground, and when each was last seen to be clear or not.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

@@ -5,11 +5,12 @@
 //! A script is all of strict Luau with no library, so there is no clock, no
 //! randomness and no file to reach. The module starts afresh for each call:
 //! it keeps nothing, and a rule that has to remember needs a place in the
-//! engine. A valley's published revision has a script (`scenario::Start`), and
+//! engine. Its own handlers speak for the valley, and each of its `voices` for
+//! people of other kinds: what one is told the others never hear. A valley's published revision has a script (`scenario::Start`), and
 //! a save has the one in force (`script::Slot`); journals do not yet.
 use crate::{
     Session,
-    regions::Valley,
+    regions::{Asker, Valley, Voice},
     scenario::read_regular,
     script::{LIBRARY, MAX_SOURCE, News, Orders},
     traffic::{Dispatcher, Job, Reason, group},
@@ -89,6 +90,33 @@ pub(crate) fn checker() -> Result<PathBuf, &'static str> {
 /// The most often that a script can hear the time: once a second of play.
 const EVERY: u32 = crate::TICK_HZ;
 
+/// The most voices of a module. They share its steps.
+const VOICES: usize = 4;
+
+/// The handlers of a module, or of one of its voices, and for whom they
+/// speak.
+struct Speaker {
+    voice: Voice,
+    handlers: Vec<&'static CStr>,
+}
+
+impl Speaker {
+    /// Take a named function for a handler, if it is one.
+    fn declare(&mut self, name: &str) -> Result<(), String> {
+        let mut known = api::HANDLERS.iter();
+        let known = known
+            .find(|h| h.name.to_str() == Ok(name))
+            .ok_or_else(|| format!("no handler is named {name}"))?;
+        if !self.voice.others().is_empty() && !known.anyone {
+            return Err(format!(
+                "{name} is told to the valley alone, not to a voice"
+            ));
+        }
+        self.handlers.push(known.name);
+        Ok(())
+    }
+}
+
 pub(crate) struct Draft {
     /// The file a draft session rereads.
     path: Option<PathBuf>,
@@ -97,8 +125,8 @@ pub(crate) struct Draft {
     pub(crate) name: String,
     source: String,
     vm: vm::Vm,
-    /// The handlers it has.
-    handlers: Vec<&'static CStr>,
+    /// The module's own handlers, then those of its voices.
+    speakers: Vec<Speaker>,
     /// How many ticks of a delivery lie between two that it hears of.
     every: Option<u32>,
     loads: vm::Budget,
@@ -150,7 +178,7 @@ impl Draft {
     fn stage(path: &Path, text: &str) -> Result<Self, String> {
         let draft = Self::admit(text.to_owned())?;
         // A resident scene has no command log to put a script's orders in.
-        if draft.handlers.iter().any(|h| *h != api::LOAD) {
+        if draft.listens() {
             return Err("a draft session has only the load handler".into());
         }
         Ok(Self {
@@ -168,8 +196,13 @@ impl Draft {
         let mut vm = vm::Vm::load(CAP, &source)?;
         let mut version = None;
         let mut every = None;
-        let mut handlers = Vec::new();
-        vm.entries(&mut full(), &mut |_, entry, _| {
+        let mut voices = 0;
+        let mut own = Speaker {
+            voice: Voice::valley(),
+            handlers: Vec::new(),
+        };
+        let mut steps = full();
+        vm.entries(0, &mut steps, &mut |_, entry, _| {
             match *entry {
                 [vm::Value::Text("version"), vm::Value::Number(n)] => version = Some(n),
                 [vm::Value::Text("every"), vm::Value::Number(n)] => {
@@ -177,14 +210,13 @@ impl Draft {
                     let bad = || format!("every must be a whole number of ticks from {EVERY}");
                     every = Some(ticks.ok_or_else(bad)?);
                 }
-                [vm::Value::Text(name), vm::Value::Function] => {
-                    let known = (api::HANDLERS.iter()).find(|h| h.name.to_str() == Ok(name));
-                    handlers.push(
-                        known
-                            .ok_or_else(|| format!("no handler is named {name}"))?
-                            .name,
-                    );
+                [vm::Value::Text("voices"), vm::Value::List(list)] => {
+                    if list.len() > VOICES {
+                        return Err(format!("a module has at most {VOICES} voices"));
+                    }
+                    voices = list.len();
                 }
+                [vm::Value::Text(name), vm::Value::Function] => own.declare(name)?,
                 [vm::Value::Text(name), _] => {
                     return Err(format!("{name} is neither the version nor a handler"));
                 }
@@ -192,7 +224,16 @@ impl Draft {
             }
             Ok(vm::Answer::Nil)
         })?;
-        if handlers.contains(&api::TICK) != every.is_some() {
+        let mut speakers = vec![own];
+        for n in 1..=voices {
+            let voice = Self::voice(&mut vm, n, &mut steps)?;
+            let mut kinds = voice.voice.others().iter();
+            if let Some(kind) = kinds.find(|k| speakers.iter().any(|s| s.voice.speaks_for(**k))) {
+                return Err(format!("two voices speak for a {kind}"));
+            }
+            speakers.push(voice);
+        }
+        if speakers.iter().any(|s| s.handlers.contains(&api::TICK)) != every.is_some() {
             return Err(
                 "tick and every go together: every says how many ticks lie between two".into(),
             );
@@ -213,7 +254,7 @@ impl Draft {
             name: shipped.map_or("edited", |s| s.0).into(),
             source,
             vm,
-            handlers,
+            speakers,
             every,
             loads: full(),
             news: full(),
@@ -222,6 +263,34 @@ impl Draft {
             #[cfg(test)]
             attempts: 0,
         })
+    }
+
+    /// What one of the module's voices declares.
+    fn voice(vm: &mut vm::Vm, n: usize, steps: &mut vm::Budget) -> Result<Speaker, String> {
+        let mut kinds = Vec::new();
+        let mut handlers = Vec::new();
+        vm.entries(n, steps, &mut |_, entry, _| {
+            match *entry {
+                [vm::Value::Text("kinds"), vm::Value::List(list)] => {
+                    for kind in list {
+                        let vm::Value::Text(kind) = kind else {
+                            return Err("kinds is a list of names".into());
+                        };
+                        kinds.push((*kind).to_owned());
+                    }
+                }
+                [vm::Value::Text(name), vm::Value::Function] => handlers.push(name.to_owned()),
+                _ => return Err("a voice has kinds and handlers, and nothing else".into()),
+            }
+            Ok(vm::Answer::Nil)
+        })?;
+        let kinds: Vec<_> = kinds.iter().map(String::as_str).collect();
+        let mut speaker = Speaker {
+            voice: Voice::of(&kinds)?,
+            handlers: Vec::new(),
+        };
+        handlers.iter().try_for_each(|name| speaker.declare(name))?;
+        Ok(speaker)
     }
 
     /// A script without the checker's pass, also for faults it would refuse.
@@ -242,12 +311,13 @@ impl Draft {
 
     /// Whether it decides loads. Without, the built-in rule does.
     pub(crate) fn loads(&self) -> bool {
-        self.handlers.contains(&api::LOAD)
+        self.speakers[0].handlers.contains(&api::LOAD)
     }
 
     /// Whether there is any news it wants to hear.
     pub(crate) fn listens(&self) -> bool {
-        self.handlers.iter().any(|h| *h != api::LOAD)
+        let mut handlers = self.speakers.iter().flat_map(|s| &s.handlers);
+        handlers.any(|h| *h != api::LOAD)
     }
 
     /// How many ticks lie between two that it wants to hear of, if any.
@@ -261,7 +331,8 @@ impl Draft {
             News::Tick(now) => (self.every).is_some_and(|n| now.tick.is_multiple_of(n.into())),
             _ => true,
         };
-        due && self.handlers.contains(&api::told(news).0)
+        let handler = api::handler(news);
+        due && self.speakers.iter().any(|s| s.handlers.contains(&handler))
     }
 
     /// Start a tick's loads on a full budget.
@@ -276,6 +347,7 @@ impl Draft {
         }
         let ask = vm::Ask {
             handler: api::LOAD,
+            voice: 0,
             facts: &job.facts(),
             questions: &[],
             orders: &[],
@@ -289,77 +361,91 @@ impl Draft {
         Ok(api::whole(n).map_err(|_| "expected a u32 load")?)
     }
 
-    /// Tell the handler for this news, if there is one. Its orders are tried
+    /// Tell the handler for this news, if there is one, and after it that of
+    /// each voice whose news it is. The orders of each are tried
     /// in turn on a copy of the delivery and none is taken here. A group order
     /// that somebody cannot follow is given to nobody and the script goes on;
-    /// any other refusal drops all that it ordered. An error is
+    /// any other refusal drops all that this voice ordered. An error is
     /// the script's own: it stopped, or ran over its budget. The `first` news
     /// of a tick starts that tick's budget, whether or not it wants to hear it.
+    /// All voices spend that one.
     pub(crate) fn hear(
         &mut self,
         valley: &Valley<'_>,
         news: &News,
         first: bool,
-    ) -> Result<Orders, String> {
+    ) -> Result<Vec<Orders>, String> {
         if first {
             self.news = full();
         }
         if !self.hears(news) {
-            return Ok(Orders::default());
+            return Ok(Vec::new());
         }
-        let (handler, facts) = api::told(news);
+        let handler = api::handler(news);
         let questions: Vec<_> = api::QUESTIONS.iter().map(|h| h.name).collect();
         let orders: Vec<_> = api::ORDERS.iter().map(|h| h.name).collect();
-        let ask = vm::Ask {
-            handler,
-            facts: &facts,
-            questions: &questions,
-            orders: &orders,
-        };
-        let mut copy = None;
-        let mut given = Ok(Vec::new());
-        let mut left_out = Vec::new();
-        self.vm.call(&ask, &mut self.news, &mut |row, args, left| {
-            let Some(order) = row.checked_sub(api::QUESTIONS.len()) else {
-                let question = &api::QUESTIONS[row];
-                api::charge(left, (question.steps)(args))?;
-                return (question.run)(valley, args);
+        let mut all: Vec<Orders> = Vec::new();
+        for (voice, speaker) in self.speakers.iter().enumerate() {
+            let asker = Asker::new(valley, &speaker.voice);
+            if !speaker.handlers.contains(&handler) || !asker.hears(news) {
+                continue;
+            }
+            let ask = vm::Ask {
+                handler,
+                voice,
+                facts: &api::told(news, &asker),
+                questions: &questions,
+                orders: &orders,
             };
-            let order = &api::ORDERS[order];
-            api::charge(left, (order.steps)(args))?;
-            let mut refused = Vec::new();
-            if let Ok(orders) = &mut given {
-                let copy = copy.get_or_insert_with(|| valley.traffic.clone());
-                let taken = (order.run)(args)
-                    .and_then(|order| valley.take(copy, &order).map(|no| (order, no)));
-                match taken {
-                    Ok((order, no)) if no.is_empty() => orders.push(order),
-                    Ok((_, no)) => {
-                        left_out.push(group::refusal(&no));
-                        refused = no;
+            let before = all.iter().rev().find_map(|o| o.after.as_ref());
+            let before = before.unwrap_or(&valley.traffic);
+            let mut refusals = Vec::new();
+            let mut copy = None;
+            let mut given = Ok(Vec::new());
+            self.vm.call(&ask, &mut self.news, &mut |row, args, left| {
+                let Some(order) = row.checked_sub(api::QUESTIONS.len()) else {
+                    let question = &api::QUESTIONS[row];
+                    api::charge(left, (question.steps)(args))?;
+                    return (question.run)(&asker, args);
+                };
+                let order = &api::ORDERS[order];
+                api::charge(left, (order.steps)(args))?;
+                let mut refused = Vec::new();
+                if let Ok(orders) = &mut given {
+                    let copy = copy.get_or_insert_with(|| before.clone());
+                    let taken = (order.run)(args)
+                        .and_then(|order| asker.take(copy, &order).map(|no| (order, no)));
+                    match taken {
+                        Ok((order, no)) if no.is_empty() => orders.push(order),
+                        Ok((_, no)) => {
+                            refusals.push(group::refusal(&no));
+                            refused = no;
+                        }
+                        Err(why) => given = Err(why),
                     }
-                    Err(why) => given = Err(why),
                 }
-            }
-            Ok(if order.name == api::GROUP {
-                api::cannot(&refused)
-            } else {
-                vm::Answer::Nil
-            })
-        })?;
+                Ok(if order.name == api::GROUP {
+                    api::cannot(&refused)
+                } else {
+                    vm::Answer::Nil
+                })
+            })?;
+            let (taken, after) = match given {
+                Ok(orders) => (orders, copy),
+                Err(why) => {
+                    refusals.push(why);
+                    (Vec::new(), None)
+                }
+            };
+            all.push(Orders {
+                voice: speaker.voice.others().to_vec(),
+                taken,
+                after,
+                refused: refusals,
+            });
+        }
         self.decided = true;
-        let (taken, after) = match given {
-            Ok(orders) => (orders, copy),
-            Err(why) => {
-                left_out.push(why);
-                (Vec::new(), None)
-            }
-        };
-        Ok(Orders {
-            taken,
-            after,
-            refused: left_out,
-        })
+        Ok(all)
     }
 }
 
@@ -414,6 +500,19 @@ fn a_module_states_its_version_and_only_known_handlers() {
     assert_eq!(refusal("return { version = 1 }"), None);
     let ticks = "return { version = 1, every = 600, tick = function() end }";
     assert_eq!(refusal(ticks), None);
+    let voice = |of: &str| format!("return {{ version = 1, every = 60, voices = {{ {of} }} }}");
+    let raid = "{ kinds = { 'stranger' }, tick = function() end }";
+    assert_eq!(refusal(&voice(raid)), None);
+    for of in [
+        "{ tick = function() end }",
+        "{ kinds = { 'villager' }, tick = function() end }",
+        "{ kinds = { 'nobody' }, tick = function() end }",
+        "{ kinds = { 'stranger' }, tick = function() end, sighting = function() end }",
+        &format!("{raid}, {raid}"),
+        "7",
+    ] {
+        assert!(refusal(&voice(of)).is_some(), "{of}");
+    }
     for body in [
         "return { version = 2 }",
         "return {}",

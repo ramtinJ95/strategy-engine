@@ -60,8 +60,10 @@ struct Value {
 
 struct Call {
     uint64_t fuel;
-    // Null to list what the module declares.
+    // Null to list what the module or the voice declares.
     const char* handler;
+    // Which of the module's voices, from 1, or 0 for the module itself.
+    size_t voice;
     // The table it is given, with all it holds.
     const Value* facts;
     // The names of the host functions: the questions, then the orders.
@@ -174,9 +176,33 @@ bool only(lua_State* state, int at, int items) {
     return found == items;
 }
 
-// Every host function: its row is its upvalue. A table is laid out as a LIST
-// of its items from 1 on, or as OTHER if it has a gap or anything beside them.
-// The text of the items stays valid, as the table holds them.
+// Lay out the value at `at` from args[used] on, before the slot `end`. A table
+// is a LIST of its items from 1 on, or OTHER if it has a gap or anything beside
+// them. The text of the items stays valid, as the table holds them.
+int lay(lua_State* state, int at, Value* args, int used, int end) {
+    if (lua_type(state, at) != TTABLE) {
+        args[used++] = peek(state, at);
+        return used;
+    }
+    const int top = lua_gettop(state);
+    Value& list = args[used++];
+    list = {LIST, 0, nullptr, 0};
+    for (int i = 1; lua_rawgeti(state, at, i) != TNIL; ++i) {
+        if (used == end)
+            luaL_errorL(state, "a list holds at most %d", ITEMS);
+        args[used++] = peek(state, -1);
+        list.number = i;
+        lua_settop(state, top);
+    }
+    lua_settop(state, top);
+    if (!only(state, at, int(list.number))) {
+        used -= int(list.number);
+        list.kind = OTHER;
+    }
+    return used;
+}
+
+// Every host function: its row is its upvalue.
 int host(lua_State* state) {
     auto& call = *static_cast<Call*>(lua_getthreaddata(state));
     const auto row = size_t(lua_tonumberx(state, GLOBALS - 1, nullptr));
@@ -185,27 +211,9 @@ int host(lua_State* state) {
     if (count > ARGS)
         luaL_errorL(state, "too many arguments");
     int used = 0;
-    for (int at = 1; at <= count; ++at) {
-        if (lua_type(state, at) != TTABLE) {
-            args[used++] = peek(state, at);
-            continue;
-        }
-        Value& list = args[used++];
-        list = {LIST, 0, nullptr, 0};
-        for (int i = 1; lua_rawgeti(state, at, i) != TNIL; ++i) {
-            // Room for the arguments that are still to come.
-            if (used == ITEMS + at)
-                luaL_errorL(state, "a list holds at most %d", ITEMS);
-            args[used++] = peek(state, -1);
-            list.number = i;
-            lua_settop(state, count);
-        }
-        lua_settop(state, count);
-        if (!only(state, at, int(list.number))) {
-            used -= int(list.number);
-            list.kind = OTHER;
-        }
-    }
+    // With room for the arguments that are still to come.
+    for (int at = 1; at <= count; ++at)
+        used = lay(state, at, args, used, ITEMS + at);
     size_t length = 0;
     const Value* reply = call.answer(call.context, row, args, size_t(used), &call.fuel, &length);
     charge(state, length - 1);
@@ -246,17 +254,27 @@ int enter(lua_State* state) {
         const Value wrong = {REFUSED, 0, "a module returns one table", 26};
         push(state, wrong);
     }
+    // Where the table with the handlers is.
+    int from = 1;
+    if (call.voice != 0) {
+        lua_rawgetfield(state, 1, "voices");
+        lua_rawgeti(state, 2, int(call.voice));
+        from = 3;
+        if (lua_type(state, from) != TTABLE)
+            luaL_errorL(state, "a voice is a table");
+    }
     if (!call.handler) {
         lua_pushnil(state);
-        while (lua_next(state, 1)) {
-            const Value entry[2] = {peek(state, 2), peek(state, 3)};
+        while (lua_next(state, from)) {
+            Value entry[2 + ITEMS] = {peek(state, from + 1)};
+            const int used = lay(state, from + 2, entry, 1, 2 + ITEMS);
             size_t length = 0;
-            push_all(state, call.answer(call.context, 0, entry, 2, &call.fuel, &length));
-            lua_settop(state, 2);
+            push_all(state, call.answer(call.context, 0, entry, size_t(used), &call.fuel, &length));
+            lua_settop(state, from + 1);
         }
         return 0;
     }
-    lua_rawgetfield(state, 1, call.handler);
+    lua_rawgetfield(state, from, call.handler);
     push_all(state, call.facts);
     lua_setreadonly(state, -1, 1);
     int args = 1;
@@ -267,8 +285,8 @@ int enter(lua_State* state) {
     }
     lua_call(state, args, -1);
     // Only a lone number is a result; text would not outlive the stack.
-    if (lua_gettop(state) == 2 && lua_type(state, 2) == TNUMBER)
-        call.result = peek(state, 2);
+    if (lua_gettop(state) == from + 1 && lua_type(state, from + 1) == TNUMBER)
+        call.result = peek(state, from + 1);
     return 0;
 }
 } // namespace

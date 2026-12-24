@@ -132,6 +132,7 @@ impl Raw {
 struct Call {
     fuel: u64,
     handler: *const c_char,
+    voice: usize,
     facts: *const Raw,
     hosts: *const Raw,
     questions: usize,
@@ -264,6 +265,8 @@ fn broke(panic: &(dyn Any + Send)) -> String {
 /// One call of a handler.
 pub(super) struct Ask<'a> {
     pub handler: &'a CStr,
+    /// The module's own, or that of one of its voices, from 1.
+    pub voice: usize,
     /// The table it is given.
     pub facts: &'a Answer,
     /// The host functions it may use: the questions, then the orders. With
@@ -459,13 +462,15 @@ impl Vm {
         }
     }
 
-    /// Visit each entry of the table that the module returns.
+    /// Visit each entry of the table that the module returns, or of one of
+    /// its voices, from 1.
     pub(super) fn entries(
         &mut self,
+        voice: usize,
         budget: &mut Budget,
         answer: &mut Asked<'_>,
     ) -> Result<(), String> {
-        self.enter(null(), &[], &[], [0, 0], budget, answer)
+        self.enter((null(), voice), &[], &[], [0, 0], budget, answer)
             .map(drop)
     }
 
@@ -483,13 +488,13 @@ impl Vm {
             .map(|&name| Value::Text(name).raw())
             .collect();
         let split = [ask.questions.len(), ask.orders.len()];
-        let handler = ask.handler.as_ptr();
+        let handler = (ask.handler.as_ptr(), ask.voice);
         self.enter(handler, &facts, &hosts, split, budget, answer)
     }
 
     fn enter(
         &mut self,
-        handler: *const c_char,
+        (handler, voice): (*const c_char, usize),
         facts: &[Raw],
         hosts: &[Raw],
         [questions, orders]: [usize; 2],
@@ -504,6 +509,7 @@ impl Vm {
         let mut call = Call {
             fuel: budget.steps,
             handler,
+            voice,
             facts: facts.as_ptr(),
             hosts: hosts.as_ptr(),
             questions,

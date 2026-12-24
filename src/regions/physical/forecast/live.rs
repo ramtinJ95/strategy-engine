@@ -36,7 +36,7 @@ pub(in crate::regions) use build::stand;
 use plots::Plots;
 pub(in crate::regions) use undo::Undo;
 pub(in crate::regions) use valley::Heard;
-pub(crate) use valley::{Doing, Valley};
+pub(crate) use valley::{Asker, Doing, Known, Valley, Voice, Whereabouts};
 
 const MAX_PARCEL: f64 = 6.;
 const ROAD_PAD: f64 = crate::MAX_BAKED_PARCEL * 0.5
