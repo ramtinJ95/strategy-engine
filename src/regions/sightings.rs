@@ -366,12 +366,19 @@ impl Cache {
                 return None;
             }
             let (who, feet) = placed(a)?;
-            let sought = t.agents.iter().filter(|a| seeks.contains(&a.kind));
+            let sought = |a: &&crate::traffic::Agent| seeks.contains(&a.kind);
+            let seeks = if seeks.is_empty() {
+                Vec::new()
+            } else {
+                (t.agents.iter().filter(sought))
+                    .filter_map(placed)
+                    .collect()
+            };
             Some(Looker {
                 who,
                 feet,
                 tells,
-                seeks: sought.filter_map(placed).collect(),
+                seeks,
             })
         };
         let lookers: Vec<_> = t.agents.iter().filter_map(looker).collect();

@@ -1149,8 +1149,11 @@ fn carrier_order(
             Given::Strike(order)
         }
         Action::Follow { seat } => {
-            let waits = (map.reach_for(t, *seat)).map_or(Some(Wait::Way), |found| found.1);
-            t.sought(*seat, waits);
+            if !t.gives_up(*seat, map) {
+                let found = map.reach_for(t, *seat);
+                let (sent, waits) = found.unwrap_or((None, Some(Wait::Way)));
+                t.sought(*seat, sent.is_some(), waits);
+            }
             map.cost.visits = 0;
             Given::Moved
         }

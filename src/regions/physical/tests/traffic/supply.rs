@@ -4274,9 +4274,8 @@ fn a_voice_has_its_own_strike_at_sight_and_learns_nothing_of_whom() {
             voices = { { kinds = { 'stranger' }, tick = function(event, ask, order)
                 local all = ask.people()
                 if #all ~= 1 or #ask.sightings() > 0 then all.wrong() end
-                if not ask.person(all[1].id).told_by then
-                    order.strike(all[1].id, { 'villager' })
-                end
+                -- Told so again and again, they still land a blow.
+                order.strike(all[1].id, { 'villager' })
             end, strike = function(event)
                 if event.person or event.harm or event.left or event.takes or not event.outcome
                 then event.wrong() end
@@ -4297,6 +4296,21 @@ fn a_voice_has_its_own_strike_at_sight_and_learns_nothing_of_whom() {
     assert!(stands(t, seat) && t.agents[seat].strike.as_ref().unwrap().now().is_none());
     assert!(s.cache.told(None, None).unwrap().sightings.is_empty());
     assert!(s.cache.untold(&foe).unwrap().is_none());
+
+    // Whoever they walk after is gone: they do not walk on to where they were
+    // to meet.
+    let gone = put(&mut s, [92., 14.]);
+    step_until(&mut s, |t| !stands(t, seat));
+    s.execute(Action::Step { ticks: 60 }).unwrap();
+    s.execute(Action::RemovePerson { resident: gone }).unwrap();
+    let at = |s: &mut Stream| s.cache.traffic().unwrap().body(seat).unwrap();
+    let lost = at(&mut s);
+    s.execute(Action::Step { ticks: 120 }).unwrap();
+    let far = at(&mut s).distance(lost);
+    assert!(
+        stands(s.cache.traffic().unwrap(), seat) && far < 3.,
+        "{far}"
+    );
 
     // When the steps of a tick run out, the reason names whose handler it was
     // and who took the most before it.

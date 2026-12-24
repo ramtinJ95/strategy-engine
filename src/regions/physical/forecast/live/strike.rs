@@ -131,9 +131,12 @@ impl Map<'_> {
             }
         };
         let old = t.agents[seat].strike.clone();
-        t.strike(seat, target.clone(), hit);
-        // Whoever strikes at sight goes on as they were until they see one.
-        if let Target::Kinds(_) = target {
+        // Told the same again they keep whom they see. And whoever strikes at
+        // sight goes on as they were until they see one.
+        if let Target::Kinds(kinds) = &target {
+            if t.agents[seat].seeks() != kinds {
+                t.strike(seat, target.clone(), hit);
+            }
             return Ok(Order {
                 tick: t.tick,
                 target: Some(target),
@@ -141,10 +144,11 @@ impl Map<'_> {
                 waits: None,
             });
         }
+        t.strike(seat, target.clone(), hit);
         self.tried.first = true;
         match self.reach_for(t, seat) {
             Ok((sets_out, waits)) => {
-                t.sought(seat, waits);
+                t.sought(seat, sets_out.is_some(), waits);
                 Ok(Order {
                     tick: t.tick,
                     target: Some(target),

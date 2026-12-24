@@ -1111,7 +1111,14 @@ impl Traffic {
     /// they are, or by the house they have not left yet. Where there is no
     /// room to stand they walk on, and are at their work without doing it.
     pub(super) fn stop_short(&mut self, id: usize, ways: &mut impl Ways) {
-        let walk = self.agents[id].walk.as_deref().filter(|w| w.to.is_none());
+        if (self.agents[id].walk.as_ref()).is_some_and(|w| w.to.is_none()) {
+            self.stop_here(id, ways);
+        }
+    }
+
+    /// The same whatever they are out for.
+    pub(super) fn stop_here(&mut self, id: usize, ways: &mut impl Ways) {
+        let walk = self.agents[id].walk.as_deref();
         let to = match walk.map(|w| (w.position, w.here())) {
             Some((Some(p), _)) => Place::Ground([p.x, p.z]),
             Some((None, End::Door(house))) => Place::Site(house.clone()),

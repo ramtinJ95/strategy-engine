@@ -1035,8 +1035,10 @@ With `kinds` for a target they strike at sight: whoever of these kinds they see
 for themselves, the nearest first. They finish the walk they are on until they
 see one, follow while each look has them, and take the next one when that one
 fell or is out of sight. With nobody in sight they stand and look on, until
-they are told otherwise. They look once a second and act on it a second later.
-Whom they see is told to nobody. `strike.prey` in the reply is whom they go for.
+they are told otherwise. A walk after somebody they lose ends where they are. The
+same order again changes nothing. They look once a second and act on it a second
+later. Whom they see is told to nobody. `strike.prey.who` in the reply is whom
+they go for.
 
 In the reply an agent's `strike` holds the order, with `waits` (`room` or `way`)
 for whoever has no place in reach, `ready` the tick before which no blow of
@@ -2033,9 +2035,10 @@ jq -c '[.script.failed.reason, (.script.orders // [] | map([.tick, .by.voice, .o
 `tests/traces/live-strike-at-sight.jsonl` has a voice fight people it does not
 know. Three villagers hold at the gate, and the strangers go to where the gate
 is in sight and strike any villager they see: the first is a carrier in the
-street. The voice hears that somebody fell and takes its people back. A second
-script then stops at its first blow and says all it can find out about whom it
-hit, which is nothing but the outcome:
+street. The voice hears that somebody fell and takes its people back. Then one
+more stranger strikes at sight by the gate, and a second script stops at its
+first blow and says all it can find out about whom it hit, which is nothing but
+the outcome:
 
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-strike-at-sight.jsonl > target/live-strike-at-sight.jsonl

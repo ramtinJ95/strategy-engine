@@ -34,14 +34,12 @@
 {"op":"inspect"}
 {"op":"control","control":"apply_script","script":{"source":"--!strict\n-- Stops at its first blow and says all that it can find out about whom it hit.\nreturn {\n\tversion = 2,\n\tvoices = {\n\t\t{\n\t\t\tkinds = { \"stranger\" },\n\t\t\tstrike = function(event, ask, order)\n\t\t\t\tif event.tick > 0 then\n\t\t\t\t\tlocal out = \"person \" .. (event.person or \"nil\") .. \", site \" .. (event.site or \"nil\")\n\t\t\t\t\tout = out .. \", harm \" .. (event.harm or \"nil\") .. \", left \" .. (event.left or \"nil\")\n\t\t\t\t\tout = out .. \", takes \" .. (event.takes or \"nil\") .. \", \" .. event.outcome\n\t\t\t\t\tfor _, one in ask.people() do\n\t\t\t\t\t\tout = out .. \"; knows \" .. one.id\n\t\t\t\t\tend\n\t\t\t\t\tout = out .. \"; sightings \" .. #ask.sightings() .. \"; at the gate \" .. #ask.ground(134, -31, 30).people\n\t\t\t\t\task.way(out, \"plot4\")\n\t\t\t\tend\n\t\t\tend,\n\t\t},\n\t},\n}\n"}}
 {"op":"settle"}
-{"op":"control","control":"strike","carrier":"stranger#1","target":{"kinds":["villager"]}}
+{"op":"control","control":"put_person","kind":"stranger","at":[137,-25]}
 {"op":"settle"}
-{"op":"control","control":"send","carrier":"stranger#1","to":{"ground":[138,-14]}}
-{"op":"settle"}
-{"op":"control","control":"strike","carrier":"stranger#1","target":{"kinds":["villager"]}}
+{"op":"control","control":"strike","carrier":"stranger#4","target":{"kinds":["villager"]}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":150}
+{"op":"advance","frames":60}
 {"op":"control","control":"speed","rate":0}
 {"op":"inspect"}
 {"op":"pointer","at":[20,300],"action":"hover"}

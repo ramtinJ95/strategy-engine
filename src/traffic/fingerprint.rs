@@ -141,7 +141,11 @@ impl Canonical for &Strike {
         } = self;
         target.feed(out);
         // Only of those who strike at sight.
-        prey.iter().for_each(|prey| prey.feed(out));
+        prey.who.iter().for_each(|who| who.feed(out));
+        prey.chase
+            .then_some(true)
+            .iter()
+            .for_each(|on| on.feed(out));
         hit.map(|h| h.at).feed(out);
         look.feed(out);
         lost.feed(out);
