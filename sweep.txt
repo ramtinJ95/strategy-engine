@@ -1,0 +1,75 @@
+Each run gives one group order, lets time pass, does one thing to it, plays 8400 ticks on and looks for
+people who stand still while they should walk, who are missing, or who neither hold nor are stopped.
+Shown: runs where a command was refused (that is an answer, not a fault).
+place out
+108 cases 0 bad
+ok   strangers     0 gate        {'waiting+': 12} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  4s
+ok   strangers   300 gate        {'waiting+': 12} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  5s
+ok   strangers  1500 gate        {'waiting+': 12} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  11s
+ok   crew          0 wall        {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there')] rc 1  2s
+ok   crew          0 wall+undo   {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  3s
+ok   crew          0 break+undo  {'waiting+': 6} stuck [] errs [('break', 'cannot edit watch2-b3: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  3s
+ok   crew          0 gate        {'waiting+': 6} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  2s
+ok   both          0 wall        {'waiting+': 18} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there')] rc 1  8s
+ok   both          0 wall+undo   {'waiting+': 18} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  8s
+ok   both          0 break+undo  {'waiting+': 18} stuck [] errs [('break', 'cannot edit watch2-b3: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  8s
+ok   both          0 gate        {'waiting+': 18} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  8s
+ok   both          0 all         {'waiting+': 18} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  12s
+ok   both        300 gate        {'waiting+': 18} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  7s
+ok   both       1500 gate        {'waiting+': 18} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  6s
+place in (without strangers and crew together)
+72 cases 0 bad
+ok   strangers     0 gate        {'waiting+': 12} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  14s
+ok   strangers  1500 break+undo  {'waiting+': 12} stuck [] errs [('undo_layout', 'cannot undo: wait for stranger#4 to pass')] rc 1  10s
+ok   strangers  1500 gate        {'waiting+': 12} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  13s
+ok   crew          0 wall        {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there')] rc 1  2s
+ok   crew          0 wall+undo   {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  2s
+ok   crew          0 break+undo  {'waiting+': 6} stuck [] errs [('break', 'cannot edit watch2-b3: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  2s
+ok   crew          0 gate        {'waiting+': 6} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  2s
+ok   crew          0 all         {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  3s
+place in, strangers and crew together: 18 people do not fit there
+36 cases 0 bad 33 refused whole, nobody ordered
+none both          0 nothing     {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here')] rc 1  4s
+none both          0 end+new     {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here')] rc 1  5s
+none both          0 wall        {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here')] rc 1  6s
+none both          0 wall+undo   {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here')] rc 1  7s
+none both          0 again       {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here')] rc 1  7s
+none both          0 again3      {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'stranger#5, stranger#9, plot4.1, plot4.3 cannot: There is no room to wait he
+none both          0 gate        {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  4s
+none both          0 all         {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'stranger#5, stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait he
+none both        300 again       {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'stranger#5, stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here')] rc 1  8s
+none both        300 again3      {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'stranger#5, stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'plot4.1, plot4.3 cannot: There is no room to wait here'), ('grou
+none both        300 gate        {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  5s
+none both        300 all         {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here')] rc 1  10s
+none both       1500 again       {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'plot5.1, plot4.1, plot5.2, plot4.3 cannot: There is no room to wait here')] rc 1  8s
+none both       1500 again3      {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'plot5.1, plot4.1, plot5.2, plot4.3 cannot: There is no room to wait here'), ('group', 'plot5.1, plot4.1, plot5.2, plot4.3 cannot: There is no room to wait he
+none both       1500 all         {} stuck [] errs [('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here'), ('group', 'plot5.1, plot4.1, plot5.2, plot4.3 cannot: There is no room to wait here'), ('group', 'stranger#9, plot4.1, plot4.3 cannot: There is no room to wait here')]
+place far
+108 cases 0 bad
+ok   strangers     0 gate        {'waiting+': 12} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  7s
+ok   strangers     0 all         {'waiting+': 12} stuck [] errs [('group', 'stranger#1, stranger#2, stranger#3, stranger#4, stranger#5, stranger#6, stranger#7, stranger#8, stranger#9, stranger#10, stranger#11, stranger#12 cannot: There is no open way there')] rc 1  28s
+ok   strangers   300 all         {'waiting+': 12} stuck [] errs [('group', 'stranger#1, stranger#2, stranger#3, stranger#4, stranger#5, stranger#7, stranger#9, stranger#8, stranger#10, stranger#6, stranger#12, stranger#11 cannot: There is no open way there')] rc 1  33s
+ok   strangers  1500 wall        {'waiting+': 12} stuck [] errs [('wall', 'cannot edit w1: stranger#2 is still on the old route there')] rc 1  11s
+ok   strangers  1500 wall+undo   {'waiting+': 12} stuck [] errs [('wall', 'cannot edit w1: stranger#2 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  11s
+ok   strangers  1500 gate        {'waiting+': 12} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  6s
+ok   strangers  1500 all         {'waiting+': 12} stuck [] errs [('wall', 'cannot edit w1: stranger#2 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  12s
+ok   crew          0 wall        {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there')] rc 1  9s
+ok   crew          0 wall+undo   {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  9s
+ok   crew          0 break+undo  {'waiting+': 6} stuck [] errs [('break', 'cannot edit watch2-b3: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  2s
+ok   crew          0 gate        {'waiting+': 6} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  2s
+ok   crew          0 all         {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot4.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  9s
+ok   crew        300 all         {'waiting+': 6} stuck [] errs [('group', 'plot4.3, plot4.1, plot5.1, plot5.2, plot12.2, plot12.1 cannot: There is no open way there')] rc 1  11s
+ok   crew       1500 wall        {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot4.3 is still on the old route there')] rc 1  8s
+ok   crew       1500 wall+undo   {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot4.3 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  7s
+ok   crew       1500 gate        {'waiting+': 6} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  3s
+ok   crew       1500 all         {'waiting+': 6} stuck [] errs [('wall', 'cannot edit w1: plot4.3 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  10s
+ok   both          0 wall        {'waiting+': 18} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there')] rc 1  57s
+ok   both          0 wall+undo   {'waiting+': 18} stuck [] errs [('wall', 'cannot edit w1: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  62s
+ok   both          0 break+undo  {'waiting+': 18} stuck [] errs [('break', 'cannot edit watch2-b3: plot12.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  18s
+ok   both          0 gate        {'waiting+': 18} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  13s
+ok   both          0 all         {'waiting+': 18} stuck [] errs [('wall', 'cannot edit w1: plot4.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  19s
+ok   both        300 gate        {'waiting+': 18} stuck [] errs [('gate_closure', 'gate watch-gate1 is already in that position')] rc 1  15s
+ok   both        300 all         {'waiting+': 18} stuck [] errs [('group', 'plot4.3, plot4.1, plot5.1, plot5.2, stranger#1, stranger#2, stranger#3, stranger#4, stranger#5, stranger#7, stranger#9, stranger#8, plot12.2, stranger#10, plot12.1, stranger#6, stranger#12, stranger#11 cannot: There is no op
+ok   both       1500 wall        {'waiting+': 18} stuck [] errs [('wall', 'cannot edit w1: plot5.1 is still on the old route there')] rc 1  33s
+ok   both       1500 wall+undo   {'waiting+': 18} stuck [] errs [('wall', 'cannot edit w1: plot5.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  25s
+ok   both       1500 all         {'waiting+': 18} stuck [] errs [('wall', 'cannot edit w1: plot5.1 is still on the old route there'), ('undo_layout', 'Nothing to undo')] rc 1  23s

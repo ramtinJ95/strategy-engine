@@ -1,0 +1,22 @@
+load 5.1
+crew 6 no 198 ms ot: There is no open way there
+6 yes 150 no first 141, again 1 ms ot: There is no open way there
+12 yes 302 no first 141, again 2 ms ot: There is no open way there
+30 yes 644 no first 142, again 4 ms ot: There is no open way there
+30 people
+load (5.05615234375, 3.36767578125, 4.83935546875)
+1 gate median 15 ms, most 23 ms refused [0, 0, 0, 0, 0, 0, 0, 0] []
+1 river median 23 ms, most 27 ms refused [0, 0, 0, 0, 0, 0, 0, 0] []
+1 hold 0.2 ms
+6 gate median 84 ms, most 86 ms refused [0, 0, 0, 0, 0, 0, 0, 0] []
+6 river median 144 ms, most 147 ms refused [0, 0, 0, 0, 0, 0, 0, 0] []
+6 hold 0.2 ms
+12 gate median 177 ms, most 181 ms refused [0, 0, 0, 0, 0, 0, 0, 0] []
+12 river median 297 ms, most 302 ms refused [0, 0, 0, 0, 0, 0, 0, 0] []
+12 hold 0.1 ms
+30 gate median 460 ms, most 514 ms refused [1, 1, 0, 0, 5, 7, 7, 8] []
+30 river median 794 ms, most 814 ms refused [0, 0, 0, 0, 0, 0, 0, 0] []
+30 hold 0.2 ms
+order 30: 481 ms {'result': 'error', 'error': 'stranger#26 cannot: Too many people stand here'}
+a tick with 30 under way: median 0.01 ms, most 0.01
+load (3.904296875, 3.21337890625, 4.75634765625)
