@@ -301,6 +301,13 @@ impl Map<'_> {
         past: &[DVec2],
     ) -> Result<Way, String> {
         let ends = [way.first(), way.last()].map(|p| p.expect("a way has ends").at);
+        let there = |end: &End| match end {
+            End::Here(at) => at.distance(ends[0]) <= EPS,
+            _ => end.spot().is_some_and(|p| p.distance(ends[0]) <= EPS),
+        };
+        if there(from) && there(to) && way.iter().all(|t| t.at.distance(ends[0]) <= EPS) {
+            return Ok(Way::here(self.ground(ends[0])?));
+        }
         let mut path = self.lay(out, way, into);
         // Whoever stands in the open sets out from there, and the walk adds
         // the place itself.

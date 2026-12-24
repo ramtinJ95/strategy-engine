@@ -182,6 +182,12 @@ pub(crate) struct Roads {
     /// The part the last edit broke, and what came down with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_break: Option<super::Broken>,
+    /// The part the last repair put up again, at once or as work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_repair: Option<super::Repaired>,
+    /// The last order for work that was taken.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_order: Option<crate::traffic::build::Taken>,
     pub wall_preview: Option<WallAim>,
     pub undo_depth: usize,
     pub undone: Option<String>,
@@ -245,9 +251,18 @@ pub(crate) struct Live {
     /// The player has looked at the result of the delivery, now complete.
     pub result_seen: bool,
     pub error: Option<String>,
+    /// How what is ordered will look, by order, on the layout it was drawn
+    /// for.
+    drafts: (u64, BTreeMap<String, Draft>),
     /// Why nothing here may be edited, in a player's words. Only the light
     /// changes then.
     pub locked: Option<&'static str>,
+}
+
+/// The parts of a site that are still to be put up, as they will stand.
+pub(crate) struct Draft {
+    pub model: crate::geometry::Model,
+    pub parts: Vec<String>,
 }
 
 /// What a layout edit did, for the player who takes it back.
@@ -267,6 +282,7 @@ fn edit_name(edit: &Action) -> &'static str {
         Action::FitOpening { .. } => "Opening fitted",
         Action::RemoveBarrier { .. } => "Wall taken down",
         Action::Break { .. } => "Part broken",
+        Action::Repair { .. } => "Part repaired",
         _ => "Last change",
     }
 }
@@ -284,6 +300,7 @@ impl super::saves::Retake for Live {
         if let Some(pending) = self.pending.take() {
             self.finish(pending.recv().map_err(|e| e.to_string())?);
         }
+        self.show_stood();
         self.error.take().map_or(Ok(()), Err)
     }
 }
@@ -307,6 +324,7 @@ impl Live {
             after_hearing: Default::default(),
             publish_road: false,
             displayed_layout: 0,
+            drafts: Default::default(),
             locked: None,
             entrances_changed: false,
             removed: Vec::new(),
@@ -342,6 +360,49 @@ impl Live {
                     && !self.roads.lines.contains_key(id)
             })
             .unwrap()
+    }
+
+    /// What was ordered to be built and does not stand yet.
+    pub fn works(&self) -> impl Iterator<Item = &crate::traffic::build::Build> {
+        let built = self.cache.walked().map_or(&[][..], |t| t.builds());
+        built.iter().filter(|b| b.open())
+    }
+
+    /// Draw up what was ordered since the last look, and forget what no
+    /// longer is. What stands on land that is not loaded is tried again.
+    pub fn keep_drafts(&mut self) {
+        let (layout, mut drafts) = std::mem::take(&mut self.drafts);
+        let mut kept = BTreeMap::new();
+        for b in self.works() {
+            let old = drafts.remove(&b.id).filter(|_| layout == self.cache.layout);
+            if let Some(draft) = old.or_else(|| self.draw_up(&b.work)) {
+                kept.insert(b.id.clone(), draft);
+            }
+        }
+        self.drafts = (self.cache.layout, kept);
+    }
+
+    pub fn draft(&self, order: &str) -> Option<&Draft> {
+        self.drafts.1.get(order)
+    }
+
+    fn draw_up(&self, work: &crate::traffic::build::Job) -> Option<Draft> {
+        let crate::traffic::build::Job::Repair { id, part } = work;
+        let placed = self.cache.window.drawn().find_map(|r| r.site(id))?;
+        let mut site = placed.plan.clone();
+        let mut parts = site.mend_part(part).ok()?;
+        parts.push(part.clone());
+        let model = match &site.barrier {
+            Some(barrier) => {
+                crate::geometry::Model::barrier(&site, barrier, &self.cache.seat(&site)?)
+            }
+            None => {
+                let level = placed.support.as_ref()?.elevation as f32;
+                let placed = crate::PlacedSite::assemble(id, site, level, None);
+                std::sync::Arc::unwrap_or_clone(placed.model)
+            }
+        };
+        Some(Draft { model, parts })
     }
 
     pub fn role(&self, id: &str) -> Option<crate::Role> {
@@ -410,32 +471,39 @@ impl Live {
             .unwrap_or(rounded)
     }
 
-    pub fn clear_feedback(&mut self) {
-        self.roads.preview = None;
-        self.roads.confirming = false;
+    /// Forget what the last edit did. What the player aims at stays.
+    fn clear_outcome(&mut self) {
         self.note = None;
         self.error = None;
         self.roads.last_edit = None;
         self.roads.last_move = None;
         self.roads.last_place = None;
         self.roads.last_refit = None;
+        self.roads.last_link = None;
+        self.roads.last_wall = None;
+        self.roads.last_break = None;
+        self.roads.last_repair = None;
+        self.roads.last_order = None;
+        self.roads.undone = None;
+        self.roads.toast_start = None;
+        self.roads.added = false;
+        self.last_vacated = false;
+    }
+
+    pub fn clear_feedback(&mut self) {
+        self.clear_outcome();
+        self.roads.preview = None;
+        self.roads.confirming = false;
         self.roads.road_preview = None;
         self.roads.width_preview = None;
         self.roads.send_preview = None;
         self.roads.put_preview = None;
         self.roads.group_preview = None;
-        self.roads.last_link = None;
-        self.roads.last_wall = None;
-        self.roads.last_break = None;
         self.roads.wall_preview = None;
-        self.roads.undone = None;
-        self.roads.toast_start = None;
-        self.last_vacated = false;
         self.last_point_accepted = false;
         self.finish_after_point = false;
         self.queued_points.clear();
         self.after_check = None;
-        self.roads.added = false;
     }
 
     pub fn editing_site(&self) -> bool {
@@ -444,10 +512,11 @@ impl Live {
             || self.roads.width_preview.is_some()
     }
 
-    /// Whether a rule is still at the news of the tick the delivery stands
-    /// at, or somebody's way is looked for there.
+    /// Whether the delivery stands still at its tick: for a way to follow
+    /// somebody, for a part that is being put up, or for a rule that hears
+    /// the news of it.
     pub fn hearing(&self) -> bool {
-        self.cache.hearing_for().is_some() || self.cache.follows()
+        self.cache.waits()
     }
 
     /// Go on from what the rule ordered once it is through, then with what
@@ -1185,8 +1254,11 @@ impl Live {
             | Action::FitOpening { .. }
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
+            | Action::Repair { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
+            | Action::OrderWork { .. }
+            | Action::CancelWork { .. }
             | Action::Strike { .. }
             | Action::Group { .. }
             | Action::PutPerson { .. } => {
@@ -1275,7 +1347,16 @@ impl Live {
         Ok(true)
     }
 
+    /// Show what the clock put up since the last look.
+    fn show_stood(&mut self) {
+        for reply in std::mem::take(&mut self.cache.stood) {
+            self.clear_outcome();
+            self.accept(reply);
+        }
+    }
+
     pub fn poll(&mut self) {
+        self.show_stood();
         if let Some(rx) = &self.pending {
             let result = match rx.try_recv() {
                 Ok(result) => result,
@@ -1316,6 +1397,13 @@ impl Live {
             self.error = self.execute(action).err();
             return;
         }
+        if let Some(reply) = reply {
+            self.accept(reply);
+        }
+    }
+
+    /// Take over what an edit did to the layout and to what is aimed at.
+    fn accept(&mut self, reply: Reply<'static>) {
         let added = matches!(reply, Reply::Road(_));
         self.publish_road |= match reply {
             Reply::SitePreview(mut preview) => {
@@ -1483,7 +1571,8 @@ impl Live {
                 dry,
                 ..
             } => {
-                if self.roads.tool.is_some() {
+                if matches!(&self.roads.tool, Some(SiteTool::Place { id: held, .. }) if *held == id)
+                {
                     self.roads.tool = Some(SiteTool::Place {
                         id: self.new_site_id(),
                         role,
@@ -1515,6 +1604,21 @@ impl Live {
                 let yard = crate::dressing::is_prop(&broken.id);
                 self.roads.last_break = Some(broken);
                 yard
+            }
+            Reply::Repaired(repaired) => {
+                let yard = crate::dressing::is_prop(&repaired.id);
+                self.roads.last_repair = Some(repaired);
+                yard
+            }
+            Reply::WorkOrdered(taken) => {
+                self.roads.last_order = Some(taken);
+                return;
+            }
+            Reply::WorkCancelled { order } => {
+                let lost = self.cache.delivery().is_some_and(|t| t.came_for(&order));
+                let lost = if lost { " · Its goods are lost" } else { "" };
+                self.note = Some(format!("Work called off{lost}"));
+                return;
             }
             Reply::Road(report) | Reply::RoadClosure(report) => {
                 if added && report.stranded.is_empty() {
