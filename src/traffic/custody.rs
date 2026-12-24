@@ -430,9 +430,10 @@ pub struct Trace<'a> {
     /// session keeps who gave them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub orders: Vec<Ordered<'a>>,
-    /// The loads that lie where their carrier fell, oldest first.
+    /// The loads that fell with their carrier, oldest first, and what has
+    /// become of each.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    pub lost: &'a [super::strike::Loss],
+    pub lost: &'a [super::haul::Loss],
     /// The latest blows that landed, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blows: Vec<&'a crate::harm::Blow>,

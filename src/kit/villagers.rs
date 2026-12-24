@@ -33,6 +33,8 @@ struct Entry {
     can: Can,
     /// How much harm a body takes before it falls.
     takes: NonZeroU32,
+    /// How they get better, if they do. Whoever has fallen does not.
+    heals: Option<Heals>,
     /// Out alone with nothing to carry.
     gait: Gait,
     tunics: Vec<Dye>,
@@ -65,6 +67,39 @@ pub(crate) struct Strike {
     pub force: NonZeroU32,
     /// From one blow to the next.
     pub ticks: NonZeroU32,
+}
+
+/// How whoever is hurt gets better.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Heals {
+    /// The harm that goes at once, and how often it does.
+    pub harm: NonZeroU32,
+    pub ticks: NonZeroU32,
+    pub when: When,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum When {
+    Always,
+    /// While they have no work to do, nothing to bring and nobody to strike.
+    OffTheJob,
+}
+
+impl Heals {
+    /// How much harm goes on this tick.
+    pub(crate) fn on(&self, tick: u64, off_the_job: bool) -> u32 {
+        let due = tick.is_multiple_of(self.ticks.get().into());
+        let fits = self.when == When::Always || off_the_job;
+        if due && fits { self.harm.get() } else { 0 }
+    }
+
+    /// The next tick after this one on which any may go.
+    pub(crate) fn next(&self, tick: u64) -> u64 {
+        let every = u64::from(self.ticks.get());
+        (tick / every + 1) * every
+    }
 }
 
 /// What someone is: an entry of the kit, known by its name.
@@ -131,6 +166,10 @@ impl Kind {
         self.entry().takes
     }
 
+    pub(crate) fn heals(self) -> Option<&'static Heals> {
+        self.entry().heals.as_ref()
+    }
+
     /// The ground they cross when they are out alone.
     pub(crate) fn gait(self) -> &'static Gait {
         &self.entry().gait
@@ -146,12 +185,20 @@ impl Kind {
     pub(crate) fn roll_outfit(self, id: usize) -> u32 {
         let Entry { tunics, caps, .. } = self.entry();
         let mut roll = Stream::new(id as u32, 0);
-        let mut pick = |dyes: &[Dye]| {
-            let [r, g, b] = dyes[roll.pick(dyes.len() as u32) as usize].map(|c| u32::from(c) >> 3);
-            r | g << 5 | b << 10
-        };
+        let mut pick = |dyes: &[Dye]| packed(dyes[roll.pick(dyes.len() as u32) as usize]);
         pick(tunics) | pick(caps) << 15 | roll.pick(4) << 30
     }
+}
+
+fn packed(dye: Dye) -> u32 {
+    let [r, g, b] = dye.map(|c| u32::from(c) >> 3);
+    r | g << 5 | b << 10
+}
+
+/// An outfit on whoever is hurt, of any kind: a bandage for a cap, and blood
+/// on the tunic.
+pub(crate) fn bandaged(outfit: u32) -> u32 {
+    packed([150, 28, 24]) | packed([248, 244, 232]) << 15 | (outfit >> 30) << 30
 }
 
 impl fmt::Display for Kind {
@@ -410,4 +457,27 @@ pub(crate) fn check_parts(name: &str, parts: &[Part]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn whoever_is_hurt_gets_better_as_fast_as_their_entry_says() {
+    let mut json: serde_json::Value =
+        serde_json::from_str(include_str!("../../assets/villagers.json")).unwrap();
+    let mut whole_after = |heals: serde_json::Value| {
+        json["kinds"][0]["heals"] = heals;
+        let kit = VillagerKit::parse(&json.to_string()).unwrap();
+        let heals = kit.kinds[0].heals.as_ref()?;
+        let mut hurt = 40u32;
+        let mut tick = 0;
+        while hurt > 0 {
+            tick = heals.next(tick);
+            assert!(heals.when == When::Always || heals.on(tick, false) == 0);
+            hurt = hurt.saturating_sub(heals.on(tick, true));
+        }
+        Some(tick)
+    };
+    let slow = whole_after(serde_json::json!({"harm": 1, "ticks": 90, "when": "off_the_job"}));
+    let fast = whole_after(serde_json::json!({"harm": 4, "ticks": 90, "when": "always"}));
+    assert!(fast.is_some() && fast < slow, "{fast:?} {slow:?}");
+    assert_eq!(whole_after(serde_json::Value::Null), None);
 }
