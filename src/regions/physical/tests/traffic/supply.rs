@@ -2474,6 +2474,14 @@ fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
         "order.strike('{own}', 'stranger#1')",
         "local no = order.group({'{own}', 'stranger#1'}, 'go', 134, -27)
             for n, one in no do order.reorder(0, 100 * n + #one.person + #one.why) end",
+        // The same id where a building is asked for.
+        "for n, one in order.group({'{own}'}, 'go', 'stranger#1') do
+            order.reorder(0, 100 * n + #one.why)
+        end",
+        "order.duty('{own}', false) order.send('{own}', 'stranger#1')",
+        "order.reorder(0, #ask.way('{own}', 'stranger#1').why)",
+        "order.set_need('stranger#1', 'bread', 0, 0)",
+        "order.strike('{own}', 'stranger#1', 'stakes')",
     ];
     let answers = |stands: bool| {
         let mut s = pkg.stream();

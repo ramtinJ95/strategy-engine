@@ -18,8 +18,7 @@ use crate::{
     sight::{Eye, Stands, Tile},
     sightings::{Account, Around, Book, Moment},
     traffic::{
-        Traffic,
-        group::Refused,
+        Denied, Traffic,
         walk::{Place, Ways},
     },
 };
@@ -235,7 +234,7 @@ impl<'a> Valley<'a> {
         t: &Traffic,
         (kind, start, seat): (Kind, End, usize),
         to: &Place,
-    ) -> Result<f64, String> {
+    ) -> Result<f64, Denied> {
         let Some(land) = &self.land else {
             return Err("No way is looked for while a script is tried".into());
         };
@@ -244,7 +243,7 @@ impl<'a> Valley<'a> {
         // was looked at.
         let owners = map.owners.clone();
         map.afresh();
-        let far = (map.stop(kind, to, &t.claims(seat))).and_then(|goal| {
+        let far = (map.stop(kind, to, &t.claims(seat)).map_err(Denied::from)).and_then(|goal| {
             if goal == start {
                 return Ok(0.);
             }
@@ -282,7 +281,7 @@ impl<'a> Valley<'a> {
     /// player's, and refuse it for the same reasons. A group order that
     /// somebody cannot follow leaves the copy as it was, and they are the
     /// answer.
-    fn take(&self, copy: &mut Traffic, order: &Action) -> Result<Vec<Refused>, String> {
+    fn take(&self, copy: &mut Traffic, order: &Action) -> Result<Vec<(PersonId, Denied)>, Denied> {
         match order {
             Action::Reorder { request, units } => copy.reorder(*request, *units)?,
             Action::SetNeed {

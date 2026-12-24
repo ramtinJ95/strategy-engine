@@ -6,6 +6,7 @@ pub(crate) mod allocations;
 pub(crate) mod build;
 pub(crate) mod checkpoint;
 mod control;
+mod denied;
 pub use control::Control;
 pub mod custody;
 mod distance;
@@ -26,6 +27,7 @@ pub mod strike;
 use stand::Member;
 mod supply;
 pub mod walk;
+pub(crate) use denied::Denied;
 pub(crate) use supply::needs;
 pub use supply::{
     Amount, Batch, Crew, Demand, Need, Process, Schedule, Station, Stock, Supply, SupplyPlan,

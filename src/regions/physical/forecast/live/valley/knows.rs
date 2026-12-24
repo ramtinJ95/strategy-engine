@@ -12,7 +12,7 @@ use crate::{
     regions::{Action, Viewer},
     script::{News, Struck},
     sightings::{Account, Around, Sighted, Sighting},
-    traffic::{Agent, Traffic, group::Refused, walk::Place},
+    traffic::{Agent, Denied, Traffic, group::Refused, walk::Place},
 };
 use glam::DVec2;
 use std::borrow::Cow;
@@ -209,7 +209,7 @@ impl<'v, 'a> Asker<'v, 'a> {
             }
             Err(_) => return Err(format!("{from} is neither a person nor a building here")),
         };
-        Ok(self.valley.way(&self.own_traffic(), start, to))
+        Ok((self.valley.way(&self.own_traffic(), start, to)).map_err(|why| self.told(why)))
     }
 
     /// The delivery with nobody out in it but its own people.
@@ -256,7 +256,10 @@ impl<'v, 'a> Asker<'v, 'a> {
                 "{who} is only known from what was told, and nobody is sent to strike on that"
             ));
         }
-        (self.valley.take(copy, order)).map_err(|why| self.unnamed(why))
+        match self.valley.take(copy, order) {
+            Ok(_) => Ok(Vec::new()),
+            Err(why) => Err(self.told(why)),
+        }
     }
 
     fn take_group(
@@ -282,10 +285,11 @@ impl<'v, 'a> Asker<'v, 'a> {
         let stays = !cannot.is_empty();
         if !stays || !own.is_empty() {
             let mut tried = stays.then(|| copy.clone());
-            let refused = self.valley.take(tried.as_mut().unwrap_or(copy), &order)?;
-            cannot.extend(refused.into_iter().map(|mut one| {
-                one.why = self.unnamed(one.why);
-                one
+            let refused = (self.valley.take(tried.as_mut().unwrap_or(copy), &order))
+                .map_err(|why| self.told(why))?;
+            cannot.extend(refused.into_iter().map(|(resident, why)| Refused {
+                resident,
+                why: self.told(why),
             }));
         }
         cannot.sort_by(|a, b| a.resident.cmp(&b.resident));
@@ -293,15 +297,9 @@ impl<'v, 'a> Asker<'v, 'a> {
         Ok(cannot)
     }
 
-    /// A reason of the engine without the name of anybody not its own.
-    fn unnamed(&self, why: String) -> String {
-        let mut agents = self.valley.traffic.agents.iter().enumerate();
-        let names = agents.any(|(seat, a)| !self.own_agent(a) && why.contains(&a.who(seat)));
-        if names {
-            "There is no open way there".into()
-        } else {
-            why
-        }
+    /// Why it cannot be, without anybody in it who is not its own.
+    fn told(&self, why: Denied) -> String {
+        why.told(|who| self.own(who))
     }
 
     /// Whether this is news to it. Every voice hears of time, of blows by its

@@ -4,7 +4,7 @@
 //! counts whoever is off the job. An order is given to a copy of the
 //! delivery, and the copy is dropped on a refusal.
 use super::{
-    Agent, State, Traffic, TrafficStatus, priority, recall,
+    Agent, Denied, State, Traffic, TrafficStatus, priority, recall,
     walk::{Phase, Place, Walk, Ways},
 };
 use crate::{
@@ -243,7 +243,7 @@ impl Traffic {
         &mut self,
         order: &Hire,
         ways: &mut impl Ways,
-    ) -> Result<Employed, String> {
+    ) -> Result<Employed, Denied> {
         let Hire {
             who,
             job,
@@ -257,7 +257,7 @@ impl Traffic {
             return Err("nobody changes jobs while distance is tracked".into());
         }
         if let Some(why) = self.bars(&who.id, who.kind, job) {
-            return Err(why);
+            return Err(why.into());
         }
         let seat = self.seat(&who.id);
         let old = seat.and_then(|seat| self.job(seat));
@@ -323,7 +323,7 @@ impl Traffic {
         seat: usize,
         known: Option<&Known>,
         ways: &mut impl Ways,
-    ) -> Result<(), String> {
+    ) -> Result<(), Denied> {
         if self.agents[seat].person.is_none() {
             return Ok(());
         }
@@ -372,7 +372,7 @@ impl Traffic {
     }
 
     /// Off to the door of their new work, unless they are behind it.
-    fn set_off_for(&mut self, seat: usize, site: &str, ways: &mut impl Ways) -> Result<(), String> {
+    fn set_off_for(&mut self, seat: usize, site: &str, ways: &mut impl Ways) -> Result<(), Denied> {
         let door = End::Door(site.into());
         let a = &self.agents[seat];
         let out = (a.walk.as_deref()).filter(|w| w.phase != Phase::Pending);
@@ -394,7 +394,7 @@ impl Traffic {
         id: usize,
         house: String,
         ways: &mut impl Ways,
-    ) -> Result<Walk, String> {
+    ) -> Result<Walk, Denied> {
         let to = Place::Site(house.clone());
         let goal = ways.stop(kind, &to, &self.claims(id))?;
         let ends = [End::Door(house), goal];

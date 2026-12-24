@@ -621,12 +621,13 @@ pub(super) fn cannot(refused: &[Refused]) -> Answer {
     Answer::List(refused.iter().map(|r| one(r).facts()).collect())
 }
 
-/// A blow as a voice is told of it: it names nobody who is unknown.
+/// A blow as a voice is told of it: it names only its own people. That it was
+/// told of somebody once does not tell it where they are now.
 fn blow(news: &Struck, valley: &Asker<'_, '_>) -> Answer {
     let blow = &news.blow;
-    let known = |who: &PersonId| valley.knows(who).map(|_| who.to_string());
+    let own = |who: &PersonId| valley.own(who).then(|| who.to_string());
     let (person, site, part, shows) = match &blow.target {
-        Target::Person(who) => (known(who), None, None, valley.own(who)),
+        Target::Person(who) => (own(who), None, None, valley.own(who)),
         Target::Part { site, part } => (None, Some(site.clone()), Some(part.clone()), true),
         Target::Kinds(_) => (None, None, None, false),
     };
@@ -634,7 +635,7 @@ fn blow(news: &Struck, valley: &Asker<'_, '_>) -> Answer {
         tick: blow.tick,
         minute: news.minute,
         time: news.time,
-        by: known(&blow.by),
+        by: own(&blow.by),
         person,
         site,
         part,

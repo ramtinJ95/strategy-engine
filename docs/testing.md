@@ -1940,12 +1940,14 @@ return {
   the reason of a refused order names nobody but the voice's own. That it was
   refused can still come of somebody unknown who is in the way. What stands (`part`, `way`) is known to
   every voice; what is in store only to the valley's.
-- **`strike`** is a blow that landed: `by` (nil if nobody told of them), the `person` or the `site` and
+- **`strike`** is a blow that landed: `by` whom, the `person` or the `site` and
   `part` it hit, the `harm` it did, what is `left` of what they take
   (`takes`), and the `outcome`: it `holds`, a part `breaks`, a person `falls`,
   or a part `gives`, which can take no more and comes down once nobody is under
-  it. A person who is not the voice's own is named if they are known, and `harm`,
-  `left` and `takes` are nil: whoever struck them only sees the outcome. Of a
+  it. `by` and `person` name only the voice's own people, and are nil for anybody
+  else, told of or not: that a scout once told of them does not say where they are
+  now. Of such a person `harm`, `left` and `takes` are nil too: whoever struck
+  them only sees the outcome. Of a
   blow between two others it hears nothing. No blow lands then, so `ask.part` tells when it is down. The handler is
   called once for each blow, in the order they landed, after all of that tick
   have, so every question finds things as all of them left it. A blow whose

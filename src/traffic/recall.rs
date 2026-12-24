@@ -4,8 +4,8 @@
 //! file, so where others still come up behind, the carrier first walks on to
 //! a spot with room beside the road and lets them by.
 use super::{
-    Agent, HEIGHT, LOADED_WIDTH, LOOK, Lane, Leg, SPEED, State, Traffic, TrafficStatus, custody,
-    gap, priority, walk::Ways,
+    Agent, Denied, HEIGHT, LOADED_WIDTH, LOOK, Lane, Leg, SPEED, State, Traffic, TrafficStatus,
+    custody, gap, priority, walk::Ways,
 };
 use crate::{Motion, MotionStatus, Route, motion::Between};
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -451,7 +451,7 @@ impl Traffic {
         id: usize,
         on: bool,
         ways: &mut impl Ways,
-    ) -> Result<Duty, String> {
+    ) -> Result<Duty, Denied> {
         let custody = self.custody.as_ref().ok_or("start a supply trial first")?;
         let a = (self.agents.get(id)).ok_or_else(|| format!("unknown resident {id}"))?;
         let lane = (a.lane).ok_or_else(|| {
@@ -463,7 +463,7 @@ impl Traffic {
         })?;
         if a.off != on {
             let now = if on { "at work" } else { "off the job" };
-            return Err(format!("{} is {now} already", a.who(id)));
+            return Err(format!("{} is {now} already", a.who(id)).into());
         }
         if self.distance.is_some() {
             return Err("nobody can turn back while distance is tracked".into());

@@ -4,7 +4,7 @@
 //! of them cannot follow is given to nobody: whoever gives it does so on a
 //! copy of the delivery, and drops the copy on a refusal.
 use super::{
-    Agent, Traffic,
+    Agent, Denied, Traffic,
     walk::{Claims, PAST, Phase, Place, Ways, holds},
 };
 use crate::{motion::End, people::PersonId, regions::Doing};
@@ -169,7 +169,7 @@ impl Traffic {
         people: &[PersonId],
         order: &GroupOrder,
         ways: &mut impl Ways,
-    ) -> Result<Grouped, Vec<Refused>> {
+    ) -> Result<Grouped, Vec<(PersonId, Denied)>> {
         let mut refused = Vec::new();
         let mut seats = Vec::new();
         for who in people.iter().collect::<BTreeSet<_>>() {
@@ -184,10 +184,7 @@ impl Traffic {
                 }
                 None => "They have no work in this delivery",
             };
-            refused.push(Refused {
-                resident: who.clone(),
-                why: why.into(),
-            });
+            refused.push((who.clone(), why.into()));
         }
         let were_off = |t: &Self, seats: &[usize], was: &dyn Fn(&Agent) -> bool| {
             let off = seats.iter().map(|&seat| &t.agents[seat]);
@@ -239,9 +236,9 @@ impl Traffic {
     fn each<W: Ways>(
         &mut self,
         seats: &mut Vec<usize>,
-        refused: &mut Vec<Refused>,
+        refused: &mut Vec<(PersonId, Denied)>,
         ways: &mut W,
-        mut run: impl FnMut(&mut Self, usize, &mut W) -> Result<(), String>,
+        mut run: impl FnMut(&mut Self, usize, &mut W) -> Result<(), Denied>,
     ) {
         seats.retain(|&seat| {
             ways.anew();
@@ -249,7 +246,7 @@ impl Traffic {
                 return true;
             };
             let resident = self.agents[seat].person.clone().expect("found by it");
-            refused.push(Refused { resident, why });
+            refused.push((resident, why));
             false
         });
     }
@@ -292,7 +289,7 @@ impl Traffic {
         Some((build, self.builds()[build].resting))
     }
 
-    fn leave_work(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), String> {
+    fn leave_work(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), Denied> {
         if let Some((build, false)) = self.building(seat) {
             return self.rest(build, false, ways);
         }
@@ -311,7 +308,7 @@ impl Traffic {
         Ok(())
     }
 
-    fn stand_down(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), String> {
+    fn stand_down(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), Denied> {
         let called = self.agents[seat].called.take();
         if let Some((build, resting)) = self.building(seat) {
             return if resting {

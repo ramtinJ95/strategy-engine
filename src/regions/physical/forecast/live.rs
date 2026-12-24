@@ -14,7 +14,7 @@ use crate::{
     },
     routes,
     traffic::{
-        Bound, SupplyMap,
+        Bound, Denied, SupplyMap,
         build::Job,
         group::{GroupOrder, GroupOutlook, Grouped, Refused, WayThere},
         strike::Wait,
@@ -833,7 +833,7 @@ pub(in crate::regions) fn prepare(
         }
         let mut map = stage.map(sim, store);
         map.owners = (*prepared.owners).clone();
-        let given = carrier_order(t, &mut map, &action)?;
+        let given = carrier_order(t, &mut map, &action).map_err(Denied::in_full)?;
         prepared.owners = map.owners.into();
         return Ok(match given {
             Given::Duty(duty) => Update::Duty(prepared, duty),
@@ -1022,7 +1022,12 @@ fn group_order(
     map.owners = (*prepared.owners).clone();
     let given = t.order_group(people, order, &mut map);
     prepared.owners = map.owners.into();
-    Ok(given.map(|given| (prepared, given)))
+    let in_full = |(resident, why): (_, Denied)| Refused {
+        resident,
+        why: why.in_full(),
+    };
+    Ok((given.map(|given| (prepared, given)))
+        .map_err(|cannot| cannot.into_iter().map(in_full).collect()))
 }
 
 fn preview_group(
@@ -1075,7 +1080,7 @@ fn carrier_order(
     t: &mut crate::traffic::Traffic,
     map: &mut Map<'_>,
     order: &Action,
-) -> Result<Given, String> {
+) -> Result<Given, Denied> {
     let seat = |t: &crate::traffic::Traffic, id| {
         let seat = (t.seat(id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
         if t.agents[seat].fallen.is_some() {

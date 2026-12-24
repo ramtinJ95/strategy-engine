@@ -9,7 +9,7 @@ use crate::{
     motion::End,
     spatial::Rect,
     traffic::{
-        Traffic,
+        Denied, Traffic,
         strike::{Hit, Order, Wait},
         walk::{Claims, Outcome, PAST, Phase, Place, STATION, Ways},
     },
@@ -105,7 +105,7 @@ impl Map<'_> {
         t: &mut Traffic,
         seat: usize,
         target: Option<Target>,
-    ) -> Result<Order, String> {
+    ) -> Result<Order, Denied> {
         let Some(target) = target else {
             if !t.hold(seat) {
                 return Err("They strike nothing".into());
@@ -171,7 +171,7 @@ impl Map<'_> {
         &mut self,
         t: &mut Traffic,
         seat: usize,
-    ) -> Result<(Option<Outcome>, Option<Wait>), String> {
+    ) -> Result<(Option<Outcome>, Option<Wait>), Denied> {
         let a = &t.agents[seat];
         let kind = a.kind;
         let strike = a.strike.as_deref().ok_or("They strike nothing")?;
@@ -283,8 +283,8 @@ impl Map<'_> {
         seat: usize,
         to: DVec2,
         zone: Option<Rect>,
-        lost: Option<String>,
-    ) -> Result<(Option<Outcome>, Option<Wait>), String> {
+        lost: Option<Denied>,
+    ) -> Result<(Option<Outcome>, Option<Wait>), Denied> {
         // A way may lead only to where others are: alone, one of those would
         // have been the place. Nobody is refused for a target on the move, and
         // they look again soon.

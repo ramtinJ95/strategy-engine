@@ -3,7 +3,7 @@
 //! site does and runs only while its worker is there, as a staffed process.
 //! Once it is through, whoever keeps the layout makes the edit.
 use super::{
-    Agent, Demand, Stock, SupplyMap, Traffic, TrafficStatus,
+    Agent, Demand, Denied, Stock, SupplyMap, Traffic, TrafficStatus,
     supply::Request,
     walk::{Phase as Going, Place, Walk, Ways},
 };
@@ -485,7 +485,7 @@ impl Traffic {
             if let Some(why) = self.changes_job(seat) {
                 return Err(why);
             }
-            self.head_for(seat, Some(place), spot, ways)?;
+            (self.head_for(seat, Some(place), spot, ways)).map_err(Denied::in_full)?;
             self.hold(seat);
             house = None;
         } else {
@@ -523,12 +523,12 @@ impl Traffic {
         build: usize,
         on: bool,
         ways: &mut impl Ways,
-    ) -> Result<(), String> {
+    ) -> Result<(), Denied> {
         let b = &self.builds()[build];
         if b.resting != on {
             let now = if on { "at work" } else { "off the job" };
             let who = b.worker.as_ref().expect("whoever works on it");
-            return Err(format!("{who} is {now} already"));
+            return Err(format!("{who} is {now} already").into());
         }
         let (at, open) = (b.spot, b.open());
         let person = b.worker.clone().expect("whoever works on it");

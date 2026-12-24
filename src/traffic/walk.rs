@@ -7,8 +7,8 @@
 //! along it: then they step aside there and let them by. So nobody is ever
 //! on a bridge, in a gate or on a stair with someone coming at them.
 use super::{
-    Agent, Lane, Leg, State, Traffic, TrafficStatus, build, gap, priority, recall::SIDESTEP,
-    stand::Stand,
+    Agent, Denied, Lane, Leg, State, Traffic, TrafficStatus, build, gap, priority,
+    recall::SIDESTEP, stand::Stand,
 };
 use crate::{Kind, motion::End, people::PersonId, regions::Doing, state::state};
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -1003,7 +1003,7 @@ impl Traffic {
         id: usize,
         to: Place,
         ways: &mut impl Ways,
-    ) -> Result<Sent, String> {
+    ) -> Result<Sent, Denied> {
         let board = self.supply.as_ref().ok_or("start a supply trial first")?;
         if !board.right_of_way {
             return Err("people do not give way to each other in this trial".into());
@@ -1087,7 +1087,7 @@ impl Traffic {
                 continue;
             }
             let walk = (self.between_doors(a.kind, id, [home, site.clone()], ways))
-                .map_err(|why| format!("{who} cannot come to work: {why}"))?;
+                .map_err(|why| format!("{who} cannot come to work: {}", why.in_full()))?;
             self.agents[id].walk = Some(Box::new(walk));
         }
         self.settle_roads();
@@ -1101,7 +1101,7 @@ impl Traffic {
         id: usize,
         houses: [String; 2],
         ways: &mut impl Ways,
-    ) -> Result<Walk, String> {
+    ) -> Result<Walk, Denied> {
         let ends = houses.map(End::Door);
         let way = self.way_of(kind, id, [&ends[0], &ends[1]], ways)?;
         Ok(Walk::new(Phase::Waits, ends, way, self.tick))
@@ -1151,7 +1151,7 @@ impl Traffic {
     }
 
     /// Back home, to the crew. Whether they are out and have to walk.
-    pub(super) fn call_home(&mut self, id: usize, ways: &mut impl Ways) -> Result<bool, String> {
+    pub(super) fn call_home(&mut self, id: usize, ways: &mut impl Ways) -> Result<bool, Denied> {
         let home = self.door(id);
         let a = &mut self.agents[id];
         let Some(walk) = &a.walk else {
@@ -1176,7 +1176,7 @@ impl Traffic {
         to: Option<Place>,
         goal: End,
         ways: &mut impl Ways,
-    ) -> Result<(), String> {
+    ) -> Result<(), Denied> {
         let a = &self.agents[id];
         let door = self.door(id);
         let old = (a.walk.as_deref()).filter(|w| w.phase != Phase::Pending);
@@ -1258,7 +1258,7 @@ impl Traffic {
         from: &End,
         to: &End,
         ways: &mut impl Ways,
-    ) -> Result<Way, String> {
+    ) -> Result<Way, Denied> {
         self.way_of(self.agents[id].kind, id, [from, to], ways)
     }
 
@@ -1269,7 +1269,7 @@ impl Traffic {
         id: usize,
         [from, to]: [&End; 2],
         ways: &mut impl Ways,
-    ) -> Result<Way, String> {
+    ) -> Result<Way, Denied> {
         let mut claims = self.claims(id);
         let mut found = ways.way(kind, from, to, &claims);
         // Those who only pass are gone soon, and those who let someone by a
@@ -1288,7 +1288,7 @@ impl Traffic {
         }
         found.map_err(|e| {
             let Ok(way) = ways.way(kind, from, to, &Claims::default()) else {
-                return e;
+                return e.into();
             };
             let line = way.leg.between_places(0., way.leg.forecast.distance);
             let first = line.windows(2).find_map(|l| {
@@ -1297,7 +1297,16 @@ impl Traffic {
                 };
                 self.agents.iter().enumerate().find(meets)
             });
-            first.map_or(e, |(who, a)| format!("{} stands in the way", a.who(who)))
+            match first {
+                Some((seat, a)) => {
+                    let why = format!("{} stands in the way", a.who(seat));
+                    match a.person.clone() {
+                        Some(who) => Denied::by(who, why, e),
+                        None => why.into(),
+                    }
+                }
+                None => e.into(),
+            }
         })
     }
 
@@ -1317,7 +1326,7 @@ impl Traffic {
         to: Option<Place>,
         goal: End,
         ways: &mut impl Ways,
-    ) -> Result<Walk, String> {
+    ) -> Result<Walk, Denied> {
         if old.on_road() {
             let here = End::Here(old.way.leg.point(old.travelled()).0.xz());
             let mut walk = Walk {
