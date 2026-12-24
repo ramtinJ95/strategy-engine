@@ -2748,7 +2748,7 @@ fn a_script_gives_work_on_and_has_new_things_built() {
     });
     let second = who(&mut s, 7);
     let (order, on) = given(&s).unwrap();
-    assert!(matches!(on, crate::script::News::Strike(_)));
+    assert!(matches!(on, crate::script::News::Tick(_)));
     assert!(matches!(order, Action::Employ { resident, .. } if resident == second));
 
     let job = |s: &Stream, id: &crate::PersonId| {

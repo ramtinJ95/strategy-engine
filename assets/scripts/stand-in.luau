@@ -1,11 +1,13 @@
 --!strict
--- Whenever a place at a job is nobody's, somebody of the valley who has no work
--- gets it: at once when a blow fells whoever had it, and also when it stood
--- empty before. A place that makes something goes before a carrier's.
--- Whoever is off the job keeps their place: they may come back to it.
+-- Whenever a place at a job is nobody's, as when whoever had it fell, somebody
+-- of the valley who has no work gets it. A place that makes something goes
+-- before a carrier's. Whoever is off the job keeps their place: they may come
+-- back to it.
+-- It looks once in a while and not at each blow: many can fall on one tick, and
+-- all that a script does on a tick comes out of one budget.
 
 -- Ticks between two looks.
-local AGAIN = 300
+local AGAIN = 60
 
 -- The first place that wants a hand.
 local function empty(ask: Ask): Place?
@@ -42,11 +44,6 @@ end
 return {
 	version = 1,
 	every = AGAIN,
-	strike = function(event, ask, order)
-		if event.outcome == "falls" then
-			fill(ask, order)
-		end
-	end,
 	tick = function(event, ask, order)
 		fill(ask, order)
 	end,
