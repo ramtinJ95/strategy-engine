@@ -687,7 +687,7 @@ fn gate(id: &str) -> bool {
 }
 
 /// A refusal over someone in the way, by the name on their card.
-fn person_refusal(reason: &str) -> Option<String> {
+pub(super) fn person_refusal(reason: &str) -> Option<String> {
     let rest = reason.rsplit(": ").next()?;
     let rest = rest.strip_prefix("wait for ").unwrap_or(rest);
     // A name can hold a space.

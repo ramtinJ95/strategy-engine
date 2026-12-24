@@ -1617,8 +1617,10 @@ impl Live {
                 self.roads.last_order = Some(taken);
                 return;
             }
-            Reply::WorkCancelled { .. } => {
-                self.note = Some("Work called off · Its goods are lost".into());
+            Reply::WorkCancelled { order } => {
+                let lost = self.cache.delivery().is_some_and(|t| t.came_for(&order));
+                let lost = if lost { " · Its goods are lost" } else { "" };
+                self.note = Some(format!("Work called off{lost}"));
                 return;
             }
             Reply::Road(report) | Reply::RoadClosure(report) => {

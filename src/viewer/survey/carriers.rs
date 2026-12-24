@@ -75,7 +75,7 @@ impl Survey {
         let job = t.works_on(seat);
         let what = match job {
             Some(job) => super::barriers::title(&job.process.output.good) + " maker",
-            None if t.builds_on(id).is_some() => "Builder".into(),
+            None if t.hired_for(id).is_some() => "Builder".into(),
             None => "Carrier".into(),
         };
         let name = self.live.cache.name(id);
@@ -651,12 +651,14 @@ impl Survey {
         self.group_button(ui, id);
         let following = self.navigation.leading();
         let builds = (self.live.cache.delivery())
-            .and_then(|t| Some(t.builds()[t.builds_on(&person)?].resting));
+            .and_then(|t| Some(&t.builds()[t.hired_for(&person)?]))
+            .filter(|b| b.open() || b.resting);
+        let over = builds.is_some_and(|b| !b.open());
         let (off, crew) = (self.live.cache.delivery())
             .and_then(|t| t.agents.get(id))
             .map_or((false, false), |a| (a.off, a.lane.is_some()));
         // Whoever builds has that for a job, whatever else they have.
-        let (off, crew) = builds.map_or((off, crew), |resting| (resting, true));
+        let (off, crew) = builds.map_or((off, crew), |b| (b.resting, true));
         let agent = (self.live.cache.delivery()).and_then(|t| t.agents.get(id));
         let fallen = agent.is_some_and(|a| a.fallen.is_some());
         let strikes = agent.is_some_and(|a| a.strike.is_some());
@@ -672,7 +674,9 @@ impl Survey {
                     carrier: (!following).then(|| person.clone()),
                 });
             }
-            let (label, hint) = if off {
+            let (label, hint) = if over {
+                ("Send home", "What they were to build is over")
+            } else if off {
                 ("Back to work", "They go back to their work")
             } else {
                 (
