@@ -162,6 +162,8 @@ pub(crate) enum Ribbon {
     Graded,
     Native,
     Cart,
+    /// None: open ground.
+    Open,
 }
 
 impl Ribbon {
@@ -177,7 +179,7 @@ impl Ribbon {
             match road.ribbon(a, b) {
                 Self::Cart => return Self::Cart,
                 Self::Native => best = Self::Native,
-                Self::Graded => {}
+                Self::Graded | Self::Open => {}
             }
         }
         best

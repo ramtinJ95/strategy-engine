@@ -216,10 +216,13 @@ impl Tracts {
         }
     }
 
-    /// Whether this is still about the same people and the same save, with
-    /// room for more.
-    pub fn serve(&self, body: Body, revision: i64) -> bool {
-        self.body == body && self.revision == revision && self.pages.len() < PAGES
+    pub fn of(&self, body: Body) -> bool {
+        self.body == body
+    }
+
+    /// Whether this is still about the same save, with room for more.
+    pub fn serve(&self, revision: i64) -> bool {
+        self.revision == revision && self.pages.len() < PAGES
     }
 }
 
@@ -288,7 +291,7 @@ impl<'a> Survey<'a> {
         }
         let plots = self.store.plots_of(key);
         let yard = self.yards.contains(&key).then(|| self.yard.clone());
-        let tracts = sim.tracts.as_mut().expect("a survey's tracts");
+        let tracts = sim.tracts.last_mut().expect("a survey's tracts");
         let (body, revision) = (tracts.body, tracts.revision);
         if let Some(tract) = tracts.pages.get(&key)
             && tract.works.plots == plots
@@ -327,7 +330,7 @@ impl<'a> Survey<'a> {
         let sites = (page.sites.iter().map(|(_, site)| site)).chain(props.iter().map(|(_, p)| p));
         let built = build(side, body, sites, height)?;
         let works = Works { plots, yard, built };
-        let tracts = sim.tracts.as_mut().expect("a survey's tracts");
+        let tracts = sim.tracts.last_mut().expect("a survey's tracts");
         tracts.pages.insert(key, Tract { steep, wet, works });
         Ok(())
     }
@@ -337,7 +340,7 @@ impl<'a> Survey<'a> {
         for page in near() {
             self.check(sim, page)?;
         }
-        let tracts = sim.tracts.as_ref().expect("a survey's tracts");
+        let tracts = sim.tracts.last().expect("a survey's tracts");
         let own = &tracts.pages[&key];
         let mut free: Box<[bool]> = own.steep.iter().map(|&s| s <= self.slope).collect();
         for tract in near().filter_map(|page| tracts.pages.get(&page)) {
@@ -464,7 +467,7 @@ impl<'a> Survey<'a> {
                 continue;
             }
             let (key, at) = place(c);
-            let tracts = sim.tracts.as_ref().expect("a survey's tracts");
+            let tracts = sim.tracts.last().expect("a survey's tracts");
             let off = middle(self.side, c).abs().max_element() > f64::from(self.side / 2) - RIM;
             if off || !self.inside(key) {
                 return Ok(Some(Bar::Edge));

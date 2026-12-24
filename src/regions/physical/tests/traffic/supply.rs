@@ -34,7 +34,12 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 120);
     same(&mut s, &mut r, gate("watch-gate2", "close")).unwrap();
-    same(&mut s, &mut r, gate("watch-gate1", "close")).unwrap();
+    // Only a streamed crew leaves the road for it, and comes back.
+    let Reply::GateClosure(shut) = s.execute(action(gate("watch-gate1", "close"))).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!((shut.rerouted.len(), shut.stranded.len()), (2, 0));
+    s.execute(action(gate("watch-gate1", "open"))).unwrap();
     let nav = s.navigation().unwrap();
     assert!(
         nav.passages["watch-gate2"].gate_closed() && !nav.passages["watch-gate1"].gate_closed()
@@ -427,10 +432,7 @@ fn a_new_approach_must_keep_the_active_load_connected() {
     step(&mut s, &mut r, 40);
     // The isolated stroke attracts plot1's door but strands its grain.
     let island = json!({"op":"road","id":"spur","points":[[1,-7],[1,-5]]});
-    let Reply::Road(no) = s.execute(action(island)).unwrap() else {
-        unreachable!()
-    };
-    assert_eq!(no.stranded[0].tickets.len(), 1);
+    s.execute(action(island)).unwrap_err();
     same(
         &mut s,
         &mut r,
@@ -1237,9 +1239,14 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
     assert_eq!(ribbon(&s), crate::routes::Ribbon::Graded);
     same(&mut s, &mut r, closure_of("bank_loop", "open")).unwrap();
 
-    // Closing the street leaves only the climb over the bank, across the
-    // z = -48 seam. Forecast, profile and delivery tick must all agree.
-    same(&mut s, &mut r, closure_of("pass", "close")).unwrap();
+    // A shut gate in the street leaves only the climb over the bank, across
+    // the z = -48 seam. Forecast, profile and delivery tick must all agree.
+    let wall = json!({"op":"wall","id":"bar","openings":[[136,-35]],
+        "points":[[120,-35],[124,-35],[148,-35]]});
+    s.execute(action(wall.clone())).unwrap();
+    r.execute(serde_json::from_value(wall).unwrap()).unwrap();
+    let shut = json!({"op":"gate_closure","id":"bar-gate1","action":"close"});
+    same(&mut s, &mut r, shut).unwrap();
     let trip = json!({"op":"forecast","route":{"between":{"from":"plot1","to":"plot3"}},
         "speed":2.,"width":0.8,"height":1.8});
     same(&mut s, &mut r, trip.clone()).unwrap();

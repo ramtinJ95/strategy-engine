@@ -26,6 +26,7 @@ use std::{collections::BTreeMap, sync::Arc};
 mod barrier;
 mod bend;
 mod build;
+mod crews;
 mod plots;
 pub(super) mod strike;
 mod undo;
@@ -1718,23 +1719,17 @@ fn migrate(
     if let Some(Prepared {
         trial: Trial::Traffic(t),
         owners,
+        must,
         ..
     }) = prepared
     {
+        let must = std::mem::take(must);
         keeps_work(t, map.store)?;
         let crews = t.crew_legs();
         map.drops = t.drops();
-        let mut profiles = Profiles::new(map);
-        t.migrate(navigation.closed.as_deref(), report, |leg, avoid| {
-            if avoid.is_some() {
-                return Err("per-crew road avoidance is unavailable".into());
-            }
-            let (from, to, width) = leg.endpoints();
-            if from == to {
-                return profiles.doorstep(from);
-            }
-            profiles.leg(from, to, width)
-        });
+        map.stand = t.standing().collect();
+        let relay = Profiles::new(map);
+        t.migrate(navigation.closed.as_deref(), report, must, relay);
         if report.closed
             && let Some(gate) = navigation.passages.get(&report.id)
         {

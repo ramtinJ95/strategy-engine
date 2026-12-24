@@ -68,8 +68,15 @@ struct Map<'a> {
     /// What this layout's yards keep clear of, and those worked out so far.
     clear: Option<Clearance<'a>>,
     yards: BTreeMap<Key, Vec<Placed>>,
-    /// The ground under people who climb this much, as far as anyone asked.
-    survey: Vec<(f64, super::ground::Survey<'a>)>,
+    /// The ground under people this wide who climb this much, as far as
+    /// anyone asked.
+    survey: Vec<([f64; 2], super::ground::Survey<'a>)>,
+    /// Where people stand whom a crew's way has to pass, and where its own
+    /// come up behind somebody who turns off: they go back over neither.
+    stand: Vec<DVec2>,
+    file: Vec<DVec2>,
+    /// There was no way at all for the last crew.
+    shut: bool,
     /// What the next place to stand has to do besides being free.
     within: Option<live::strike::Within>,
     /// The places looked at so for the same order.
@@ -211,6 +218,7 @@ impl Request {
             trial,
             owners: map.owners.into(),
             hired,
+            must: false,
         })
     }
 
@@ -392,6 +400,9 @@ impl<'a> Map<'a> {
             clear: None,
             yards: BTreeMap::new(),
             survey: Vec::new(),
+            stand: Vec::new(),
+            file: Vec::new(),
+            shut: false,
             within: None,
             tried: Default::default(),
         }
@@ -505,6 +516,40 @@ impl<'a> Map<'a> {
 }
 
 // The streamed pages answer the same deck rules the resident field does.
+impl Map<'_> {
+    /// What leads from a door or a place for goods to where the search
+    /// takes over.
+    fn lead(&self, id: &str) -> Result<Vec<RoutePoint<'static>>, String> {
+        let point = |at| RoutePoint { at, level: GROUND };
+        match self.drops.get(id) {
+            Some(drop) => Ok(vec![point(drop.road)]),
+            None if self.nav.disconnected(id) => Err(format!("{id} disconnected from roads")),
+            None => Ok(self.nav.path(id)?.iter().map(|&at| point(at)).collect()),
+        }
+    }
+
+    /// The way of a crew with bodies this wide to where that leads, past
+    /// everybody who stands, if there is one.
+    fn crew_way(
+        &mut self,
+        start: open::Spot,
+        end: &[RoutePoint],
+        width: f64,
+    ) -> Result<Option<Vec<open::Turn>>, String> {
+        let gaits = &crate::kit::villagers::VILLAGERS.gaits;
+        let gait = if width > crate::traffic::WIDTH {
+            &gaits.laden
+        } else {
+            &gaits.crew
+        };
+        let goal = self.nav.joins(end.last().ok_or("a way needs an end")?.at);
+        let stand = std::mem::take(&mut self.stand);
+        let found = self.seek(start, goal, gait, &stand);
+        self.stand = stand;
+        Ok(found?.ok())
+    }
+}
+
 impl Ground for Map<'_> {
     fn height(&mut self, p: DVec2) -> Result<f64, String> {
         Map::height(self, p)
@@ -573,33 +618,18 @@ impl Reads<'static> for &mut Map<'_> {
         to: &str,
         width: f64,
     ) -> Result<Vec<(RoutePoint<'static>, crate::routes::Ribbon)>, String> {
-        let [start, end] = if self.drops.is_empty() {
-            self.nav.doors(from, to)?
-        } else {
-            let lead = |id: &str| match self.drops.get(id) {
-                Some(drop) => Ok(vec![RoutePoint {
-                    at: drop.road,
-                    level: GROUND,
-                }]),
-                None if self.nav.disconnected(id) => Err(format!("{id} disconnected from roads")),
-                None => (self.nav.path(id)?.iter())
-                    .map(|&at| Ok(RoutePoint { at, level: GROUND }))
-                    .collect(),
-            };
-            [lead(from)?, lead(to)?]
+        if from == to {
+            return Err("choose two different buildings".into());
+        }
+        let [start, end] = [self.lead(from)?, self.lead(to)?];
+        self.shut = false;
+        let from_road = self
+            .nav
+            .joins(start.last().ok_or("a way needs a start")?.at);
+        let Some(way) = self.crew_way(from_road, &end, width)? else {
+            self.shut = true;
+            return Err(format!("no open way from {from} to {to}"));
         };
-        let gaits = &crate::kit::villagers::VILLAGERS.gaits;
-        let gait = if width > crate::traffic::WIDTH {
-            &gaits.laden
-        } else {
-            &gaits.crew
-        };
-        let spot = |path: &[RoutePoint]| open::Spot {
-            road: path.last().map(|p| p.at),
-            open: None,
-        };
-        let way = self.seek(spot(&start), spot(&end), gait, &[])?;
-        let way = way.map_err(|_| format!("no road connection from {from} to {to}"))?;
         Ok(self.lay(&start, &way, &end))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'static>, String> {

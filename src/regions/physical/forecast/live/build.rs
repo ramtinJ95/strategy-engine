@@ -363,6 +363,7 @@ pub(in crate::regions) fn stand(
     }
     let edit = Action::from(t.builds()[build].work.clone());
     let before = prepared.clone();
+    prepared.must = true;
     let made = prepare(edit, Some(prepared), sim, store, nav, header, revision);
     let mut update = match made {
         Ok(update) => update,

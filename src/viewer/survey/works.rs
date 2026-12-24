@@ -104,6 +104,7 @@ impl Survey {
             let sign = match row.cause {
                 Cause::NothingComing => Sign::Short(good.clone()),
                 Cause::NoCarrier if t.nobody_takes(r) => Sign::Waits("waits for a carrier".into()),
+                Cause::NoWay => Sign::Blocked("no way for the goods"),
                 Cause::NoCarrier => Sign::Goes(format!("{good} waits for a carrier")),
                 Cause::OnTheWay => Sign::Goes(format!("{good} on the way")),
                 Cause::Making => Sign::Goes(format!("{good} being made")),

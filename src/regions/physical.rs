@@ -140,9 +140,12 @@ pub(super) struct Prepared {
     /// Everyone here with the work this trial gave them, until the session
     /// that began it takes them over.
     pub hired: Option<Box<crate::people::People>>,
+    /// The next edit is nobody's choice: a crew that it leaves no way stops
+    /// until there is one again, and does not hold the edit up.
+    pub must: bool,
 }
 
-state!(Prepared { kept: trial, owners; passing: hired; });
+state!(Prepared { kept: trial, owners; passing: hired, must; });
 
 impl Saved for Owners {
     fn write(&self) -> std::result::Result<Value, String> {
@@ -330,8 +333,9 @@ pub(super) struct Simulation {
     /// The package's ground after its road beds were dug and its decks
     /// laid, rebuilt once from its header when first needed (None: neither).
     ground: Option<Option<Arc<crate::terrain::Field>>>,
-    /// Where people can stand, as far as anyone has asked.
-    tracts: Option<ground::Tracts>,
+    /// Where people can stand, as far as anyone has asked: for each width of
+    /// body, the one last asked about last.
+    tracts: Vec<ground::Tracts>,
     /// Where there is no way in the published layout, as far as a rule asked.
     closed: Option<forecast::Closed>,
     /// What stands on the ground of a layout and a save revision, for sight,
@@ -353,7 +357,7 @@ impl Simulation {
             active: None,
             stats: Stats::default(),
             ground: None,
-            tracts: None,
+            tracts: Vec::new(),
             closed: None,
             tiles: None,
             #[cfg(test)]

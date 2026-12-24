@@ -31,8 +31,8 @@ record!(Manifest: at_source, carried, delivered);
 record!(Detour: avoid, original);
 // level_names is scratch capacity; Agent.level holds the current name.
 record!(Lane: flow, leg, reverse, active, delivery, yield_to, held, detour, manifest, trip,
-    returning, started_at, arrived, ready_at; skip level_names, tails, yield_walker);
-record!(super::migration::Tail: leg, remaining, count, distance_um, traversal);
+    returning, started_at, arrived, ready_at; skip level_names, tails, yield_walker, barred);
+record!(super::migration::Tail: leg, remaining, count, distance_um, traversal; skip barred);
 
 impl Canonical for &super::group::Called {
     fn feed(&self, out: &mut Section) {
@@ -180,6 +180,7 @@ impl Canonical for Leg {
             corridor: _, // District broad phase derived from forecast and bounds.
             offsets,
             trails: _, // Towed paths derived from the forecast and the vehicle kit.
+            course: _, // Turns on the map, derived from the forecast.
         } = self;
         forecast.feed(out);
         lo.feed(out);
@@ -303,6 +304,15 @@ impl Traffic {
             for agent in agents {
                 barred(agent).feed(&mut residents);
             }
+        }
+
+        // Optional: every crew has a way.
+        let routes = supply.iter().flat_map(|b| &b.requests).map(|r| &r.route);
+        let shut = (lanes.iter().chain(routes))
+            .flat_map(|l| std::iter::once(l.barred).chain(l.tails.iter().map(|t| t.barred)));
+        if shut.clone().any(|barred| barred) {
+            "shut.v1".feed(&mut residents);
+            shut.for_each(|barred| barred.feed(&mut residents));
         }
 
         // Optional: everyone is on a crew and of the first kind.
