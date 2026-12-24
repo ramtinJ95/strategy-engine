@@ -216,7 +216,7 @@ impl Request {
             // for a way.
             let goes_on = walks.is_some();
             if let Some(walks) = walks {
-                t.take_over(walks.walkers)?;
+                t.take_over(walks.walkers, map)?;
             } else {
                 seat_again(map, t, &people)?;
             }
@@ -225,13 +225,16 @@ impl Request {
                 map.cost.visits = 0;
                 hire(map, t, &mut people, seed)?;
             }
-            for (person, _, out) in people.out().filter(|_| !goes_on) {
+            let nav = map.nav;
+            settle_in(t, &people, nav);
+            for (person, _, out) in people.out().filter(|(.., out)| !goes_on && !out.free) {
                 if let Some(to) = &out.to {
                     map.cost.visits = 0;
                     t.resume(person, to.clone(), map);
                 }
             }
             t.come_on(comers);
+            t.disperse(|site| nav.stands(site), map);
             hired = Some(Box::new(people));
             Ok(())
         });
@@ -288,6 +291,23 @@ impl Request {
             }
         }
     }
+}
+
+/// Everybody in the register has a seat, and lives where it says.
+pub(in crate::regions) fn settle_in(t: &mut Traffic, people: &People, nav: &Navigation) {
+    let folk = (people.iter()).map(|(id, p)| (id.clone(), (p.kind, p.home.clone())));
+    let gathers = nav.gathers().map(String::from);
+    // Where nobody is awaited, those without a home still come from somewhere.
+    let first = || {
+        nav.paths
+            .keys()
+            .min_by_key(|id| crate::regions::numbered(id))
+            .cloned()
+    };
+    let from = gathers.clone().or_else(first);
+    t.settle_in(folk.collect(), gathers, from, |site| {
+        nav.paths.get(site).map(|door| door.center)
+    });
 }
 
 /// Seat everyone who is out where they were. Whoever cannot stand there any

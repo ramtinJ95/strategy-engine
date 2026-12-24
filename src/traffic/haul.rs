@@ -283,7 +283,16 @@ impl Traffic {
         if !a.kind.carries() || self.hauls(seat).is_some() {
             return None;
         }
-        let from = self.body(seat).unwrap_or_default();
+        // Indoors it is as far as from the door.
+        let door = |walk: &super::walk::Walk| {
+            let line = &walk.way.leg.forecast.points;
+            match walk.phase {
+                Phase::Waits => line.first().copied(),
+                _ => line.last().copied(),
+            }
+        };
+        let from = self.body(seat).or_else(|| door(a.walk.as_deref()?));
+        let from = from.unwrap_or_default();
         (self.losses().iter())
             .filter(|l| l.now == Now::Lies)
             .filter_map(|l| Some((l.by.clone()?, l.good.clone(), l.at.distance(from))))

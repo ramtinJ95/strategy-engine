@@ -27,7 +27,7 @@ thread_local! {
 use crate::{
     Camera, Capture, PlacedSite, Recipe, Site, Trial,
     dressing::Clearance,
-    people::{At, Listed, Moved, Out, People, Person, PersonId},
+    people::{At, Listed, Moved, People, Person, PersonId},
     render::{Frame, Page, Renderer, Scene, StaticUpload},
     state::state,
     terrain::Lattice,
@@ -662,10 +662,6 @@ pub enum Action {
         makes: Option<String>,
         instead_of: Option<PersonId>,
     },
-    /// The same with what the register knows of them. It is no command.
-    #[serde(skip)]
-    #[schemars(skip)]
-    Hire(Box<traffic::employ::Hire>),
     /// Send a carrier who is off the job to a place, where they wait beside
     /// the road until they are sent on or put back to work.
     Send {
@@ -717,6 +713,10 @@ pub enum Action {
     Follow {
         seat: usize,
     },
+    /// The same for everyone who is free and not at their place.
+    #[serde(skip)]
+    #[schemars(skip)]
+    Disperse {},
     /// The same for everyone who stands where a part of a site comes down.
     #[serde(skip)]
     #[schemars(skip)]
@@ -1571,24 +1571,56 @@ impl Cache {
             .collect()
     }
 
-    /// Everyone, with those out on the ground as far as they have come.
+    /// Everyone, where they are by now.
     fn everyone(&self) -> People {
         let mut people = self.people.clone();
-        // A delivery has everyone who is out, until they are home.
-        let Some(t) = self.walked().filter(|t| t.supply.is_some()) else {
-            return people;
-        };
-        for (id, ..) in self.people.out() {
-            match t.out(id) {
-                Some(now) => people.note(id, now),
-                None => people.went_home(id),
-            }
-            // Somebody may have taken up the load beside them.
-            if let Some(seat) = t.seat(id) {
-                people.lie_as(id, t.agents[seat].fallen.as_deref());
+        if let Some(t) = self.walked().filter(|t| t.supply.is_some()) {
+            people.note(|id| t.out(id));
+            for a in &t.agents {
+                // Somebody may have taken up the load beside them.
+                if let Some(id) = a.person.as_ref().filter(|id| self.people.get(id).is_some()) {
+                    people.lie_as(id, a.fallen.as_deref());
+                }
             }
         }
         people
+    }
+
+    /// Everybody in the register has a seat in the delivery that runs.
+    pub(super) fn settle_in(&mut self) {
+        if let Some(nav) = self.worker.navigation.as_deref()
+            && let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial)
+        {
+            physical::settle_in(t, &self.people, nav);
+        }
+    }
+
+    /// Everybody has a seat, also with nothing going on.
+    pub(crate) fn seat_all(&mut self) -> Result<(), String> {
+        if self.prepared.is_none() {
+            let plan = traffic::SupplyPlan::nobody();
+            let slot = Box::new(self.slot.again()?);
+            let request = physical::Request::Supply(plan, slot, self.folk()?);
+            let prepared = self.worker.prepare(self.revision, request)?;
+            self.begin(prepared);
+        }
+        Ok(())
+    }
+
+    /// Whoever is ordered about has a seat first.
+    fn begin_for(&mut self, action: &Action) -> Result<(), String> {
+        let orders = matches!(
+            action,
+            Action::Duty { .. }
+                | Action::Send { .. }
+                | Action::Strike { .. }
+                | Action::Group { .. }
+                | Action::Employ { .. }
+                | Action::PutPerson { .. }
+                | Action::PreviewSend { .. }
+                | Action::PreviewGroup { .. }
+        );
+        if orders { self.seat_all() } else { Ok(()) }
     }
 
     /// Refuse to end a delivery while somebody has a load in hand that lay on
@@ -1618,11 +1650,17 @@ impl Cache {
         })
     }
 
-    /// What goes on when a delivery ends: a trial with no crews, for as long
-    /// as somebody is out on the ground.
+    /// What goes on when a delivery ends: a trial with no crews. Everybody
+    /// keeps a seat in it, be they on their way home or there already.
     pub(crate) fn after_delivery(&self) -> Option<Action> {
         let plan = traffic::SupplyPlan::nobody();
-        (self.people.out().next()).map(|_| Action::Supply { plan })
+        let away = |p: &Person| p.out.is_some() || p.home.is_none();
+        let mut people = self.people.iter();
+        let goes_on = match self.walked() {
+            Some(_) => people.next().is_some(),
+            None => people.any(|(_, p)| away(p)),
+        };
+        goes_on.then_some(Action::Supply { plan })
     }
 
     fn listed(
@@ -1644,9 +1682,13 @@ impl Cache {
         let (work, makes) = work.map(|job| (job.site, job.makes)).unzip();
         let at = match seat {
             Some((t, seat)) => t.whereabouts(seat)?,
-            None => match (home.clone().or(work.clone()), out) {
-                (Some(site), _) => At::Site(site),
-                (None, on) => At::Ground(on.expect("someone who is here").point().to_array()),
+            None => match (
+                out.and_then(|out| out.point()),
+                home.clone().or(work.clone()),
+            ) {
+                (Some(at), _) => At::Ground(at.to_array()),
+                (None, Some(site)) => At::Site(site),
+                (None, None) => return Err(format!("{id} is nowhere yet")),
             },
         };
         Ok(Listed {
@@ -1665,6 +1707,16 @@ impl Cache {
     /// The census: everyone who lives or works here, by id.
     pub(crate) fn listing(&self) -> Result<Vec<Listed>, String> {
         Self::census(&self.people, self.walked())
+    }
+
+    /// Where everybody is.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn whereabouts(&self) -> impl Iterator<Item = At> {
+        let t = self.walked();
+        (self.people.iter()).filter_map(move |(id, person)| {
+            let seat = t.and_then(|t| Some((t, t.seat(id)?)));
+            Self::listed(id, person, seat).ok().map(|listed| listed.at)
+        })
     }
 
     fn census(people: &People, walked: Option<&traffic::Traffic>) -> Result<Vec<Listed>, String> {
@@ -1693,13 +1745,18 @@ impl Cache {
         self.people.name(id)
     }
 
+    /// Whether [`Action::RemovePerson`] would take them away.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn can_leave(&self, id: &PersonId) -> bool {
+        self.people.can_leave(id).is_ok()
+    }
+
     /// What someone is who is only out on the ground, and has nothing to do.
     #[cfg(feature = "viewer")]
     pub(crate) fn out_as(&self, id: &PersonId) -> Option<crate::Kind> {
-        self.people
-            .get(id)
-            .filter(|p| p.out.is_some())
-            .map(|p| p.kind)
+        let t = self.walked()?;
+        let a = &t.agents[t.seat(id)?];
+        (a.lane.is_none() && t.builds_on(id).is_none()).then_some(a.kind)
     }
 
     #[cfg(feature = "viewer")]
@@ -1939,22 +1996,9 @@ impl Cache {
         if !looks {
             self.await_look()?;
         }
+        self.begin_for(&action)?;
         let requested = action.clone();
         let pending = match action {
-            Action::Employ {
-                resident,
-                site,
-                makes,
-                instead_of,
-            } => {
-                let hire = traffic::employ::Hire {
-                    who: self.known(resident)?,
-                    job: crate::people::Job { site, makes },
-                    instead_of: instead_of.map(|id| self.known(id)).transpose()?,
-                };
-                let hire = Action::Hire(Box::new(hire));
-                (self.worker).live(self.revision, hire, self.prepared.as_ref())
-            }
             Action::OrderWork { .. } => {
                 let mut prepared = self.prepared.clone();
                 if let Some(p) = &mut prepared {
@@ -1973,19 +2017,20 @@ impl Cache {
         Ok(pending)
     }
 
-    /// What an order about somebody's work has to know of them.
-    fn known(&self, id: PersonId) -> Result<traffic::employ::Known, String> {
-        let person = (self.people.get(&id)).ok_or_else(|| format!("nobody here is {id}"))?;
-        Ok(traffic::employ::Known {
-            kind: person.kind,
-            home: person.home.clone(),
-            id,
-        })
+    /// Take over what came of a live request. Whoever an edit left without
+    /// their house, or gave one, goes to their place at once.
+    fn apply_live(&mut self, answer: worker::LiveResult) -> Result<Option<Reply<'static>>, String> {
+        let layout = self.layout;
+        let reply = self.publish(answer);
+        if self.layout != layout {
+            self.send_strays();
+        }
+        reply
     }
 
     /// Both the CLI barrier and viewer poll publish a complete snapshot. None
     /// if the delivery itself is all there is to tell.
-    fn apply_live(&mut self, answer: worker::LiveResult) -> Result<Option<Reply<'static>>, String> {
+    fn publish(&mut self, answer: worker::LiveResult) -> Result<Option<Reply<'static>>, String> {
         let mut action = self.requested.take().expect("a live request");
         Ok(Some(match answer? {
             physical::Update::Delivery(p) => {
@@ -2032,8 +2077,7 @@ impl Cache {
                 let loses = (employed.instead_of.as_ref())
                     .filter(|id| self.people.get(id).is_some_and(|p| !p.fallen()));
                 if let Some(id) = loses {
-                    let out = self.walked().and_then(|t| t.out(id));
-                    self.people.let_go(id, out);
+                    self.people.let_go(id);
                 }
                 let job = crate::people::Job { site, makes };
                 self.people.employ(&resident, job);
@@ -2104,20 +2148,11 @@ impl Cache {
                 let Trial::Traffic(t) = &mut p.trial else {
                     unreachable!("a trial with people")
                 };
-                let first = self.prepared.is_none();
-                if first {
-                    // It began with them.
-                    self.played = Some(Default::default());
-                    self.slot.opened(t);
-                }
-                let out = Out::at(at);
-                let at = out.point().to_array();
-                let resident = self.people.put(kind, out.at, self.source.0.seed);
+                let spot = at.spot().expect("out on the ground").to_array();
+                let resident = self.people.put(kind, at, self.source.0.seed);
                 t.introduce(resident.clone());
+                let at = spot;
                 self.prepared = Some(p);
-                if first {
-                    self.gather(true);
-                }
                 self.ordered(&action);
                 Reply::PersonPut {
                     name: self.name(&resident).expect("just put").into(),
@@ -2351,6 +2386,7 @@ impl Cache {
             .collect();
         self.prepared = prepared;
         self.ordered(&action);
+        let had = (self.prepared.is_none()).then(|| self.people.homes());
         let now = self.now().minutes();
         if undo {
             let (undone, moved) = self.edits.pop().expect("undo of a published layout");
@@ -2360,12 +2396,15 @@ impl Cache {
                 turned.by.pop();
                 turned.since = now;
             }
-            let trial = self.prepared.as_ref().map(|p| &p.trial);
-            let outside = match trial {
-                Some(Trial::Traffic(t)) => t.hired_outside(),
-                _ => Vec::new(),
+            let t = match self.prepared.as_ref().map(|p| &p.trial) {
+                Some(Trial::Traffic(t)) => Some(t),
+                _ => None,
             };
-            (self.people).undo(moved, &housing, &refitted, &outside, seed);
+            let leisure = |id: &PersonId| {
+                let seat = t.and_then(|t| Some(&t.agents[t.seat(id)?]));
+                seat.is_none_or(|a| a.rests_indoors())
+            };
+            (self.people).undo(moved, &housing, &refitted, leisure, seed);
         } else {
             if let Some(id) = action.closes() {
                 let turned = self.turned.entry(id.clone()).or_default();
@@ -2376,12 +2415,13 @@ impl Cache {
             self.edits.push((action, moved));
             self.worker.undos = (self.worker.undos + 1).min(LAYOUT_HISTORY);
         }
-        if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
-            let left = t.rehouse(|id| self.people.get(id)?.home.clone());
-            left.into_iter()
-                .for_each(|(id, at)| self.people.note(&id, at));
+        if let Some(had) = had {
+            let before = self.worker.navigation.as_deref();
+            let door = |site: &str| Some(before?.paths.get(site)?.center);
+            self.people.turn_out(&had, door);
         }
         self.worker.navigation = Some(navigation);
+        self.settle_in();
         self.rebuilt(rebuilt, self.edits.len() + usize::from(undo), undo);
         self.strike();
     }
@@ -2706,7 +2746,7 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
-            Action::Follow { .. } | Action::StandClear { .. } | Action::Hire(_) => {
+            Action::Follow { .. } | Action::StandClear { .. } | Action::Disperse {} => {
                 return Err("nobody can order this".into());
             }
             Action::Forecast(request) => {
@@ -2975,6 +3015,7 @@ impl Cache {
                 }
                 self.let_stand()?;
                 self.part(None);
+                self.people = self.everyone();
                 self.prepared = None;
                 self.played = None;
                 // Whatever a rule still answers is about a delivery that is over.

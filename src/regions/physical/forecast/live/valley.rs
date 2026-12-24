@@ -334,7 +334,8 @@ impl<'a> Valley<'a> {
                         let work = person.work.as_ref().map(|job| &job.site);
                         let start = match (person.home.as_ref().or(work), &person.out) {
                             (Some(site), _) => End::Door(site.clone()),
-                            (None, out) => out.as_ref().expect("someone who is here").at.clone(),
+                            (None, Some(out)) => out.at.clone(),
+                            (None, None) => return Err(format!("{id} is nowhere yet")),
                         };
                         (person.kind, start, nobody)
                     }

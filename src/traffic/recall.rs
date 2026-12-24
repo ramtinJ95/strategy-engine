@@ -72,6 +72,8 @@ pub enum Outcome {
     /// Nowhere on the way is there room to turn back: they deliver this load.
     Delivers,
     BackToWork,
+    /// Nothing holds them any more, and they go to their place.
+    GoesHome,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]

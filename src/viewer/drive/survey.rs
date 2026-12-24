@@ -2314,6 +2314,50 @@ fn live_work_is_given_to_somebody_else_and_goes_on() {
     assert_eq!(job("plot6.1"), (Some("plot3"), Some("bread")));
 }
 
+/// Somebody without work comes out of a house when told to and goes back by
+/// themselves, also after a load on the way. Without the house
+/// they are where the data says, and have work from there.
+#[test]
+#[ignore = "people without work in the default valley; requires a wgpu adapter"]
+fn live_everybody_stands_somewhere() {
+    use crate::people::At;
+    use glam::DVec2;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut seen = Vec::new();
+    for line in include_str!("../../../tests/traces/live-everybody.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        let wrong = f.view.editor_error.is_some() || f.view.refusal.is_some();
+        assert!(!wrong, "{line}: {:?}", f.view.editor_error);
+        if let Some(people) = &f.view.people {
+            seen.push(people.clone());
+        }
+    }
+    let of = |then: usize, who: &str| {
+        let p = seen[then].iter().find(|p| p.id.to_string() == who);
+        p.unwrap().clone()
+    };
+    let near = |then: usize, who: &str, at: DVec2, reach: f64| match of(then, who).at {
+        At::Ground(p) => DVec2::from(p).distance(at) < reach,
+        At::Site(_) => false,
+    };
+    let in_house = |then: usize, who: &str| {
+        let p = of(then, who);
+        p.home.is_some() && p.at == At::Site(p.home.unwrap())
+    };
+    let (gate, group) = (DVec2::new(136., -20.), ["plot10.1", "plot12.1", "plot12.2"]);
+    assert!(in_house(0, group[0]) && near(1, group[0], gate, 8.));
+    assert!(group.iter().all(|who| near(2, who, gate, 8.)));
+    // On the way home when it was saved, and once it is loaded.
+    assert!(matches!(of(3, group[0]).at, At::Ground(_)));
+    assert_eq!(seen[3], seen[4]);
+    assert!(in_house(5, group[0]) && of(5, group[1]).work.as_deref() == Some("plot1"));
+    let homeless = ["plot10.1", "plot10.2", "plot10.3"];
+    let door = |who| matches!(of(6, who).at, At::Ground(_)) && of(6, who).home.is_none();
+    assert!(homeless.iter().all(|who| door(who)));
+    assert_eq!(of(7, group[0]).work.as_deref(), Some("plot2"));
+    assert!((seen.iter()).all(|people| people.len() == seen[0].len()));
+}
+
 /// Two buildings placed by hand: a second mill, and a workshop that only
 /// assets/roles.json knows. Both are supplied, staffed and at work.
 #[test]

@@ -1,5 +1,6 @@
-//! People who are out on the ground and on no crew. They come after every
-//! crew in the list, and walk by the same rules as someone off the job.
+//! People who are on no crew, be they out on the ground or at home. They come
+//! after every crew in the list, and walk by the same rules as someone off
+//! the job.
 use super::{
     ALONE, Agent, State, Traffic, TrafficStatus, priority,
     stand::{Member, Stand},
@@ -39,6 +40,8 @@ impl Agent {
             ready: 0,
             fallen: None,
             moves: None,
+            home: None,
+            free: false,
         }
     }
 
@@ -74,50 +77,103 @@ impl Traffic {
         if self.agents.len() == super::MAX_AGENTS {
             return Err(TOO_MANY.into());
         }
-        let spot = Out::at(end.clone());
-        let at = ways.ground(spot.point())?;
+        let at = ways.ground(end.spot().ok_or("they are indoors")?)?;
         let walk = Walk::standing(at, end, self.tick);
         self.agents.push(Agent::loose(kind, Some(walk)));
         self.recount();
         Ok(())
     }
 
-    /// Everyone on no crew as they are, for the trial after this one, if any
-    /// of them is under way or struck just now. A walk goes on as it is: the
-    /// ground they gave each other on it is what keeps them from meeting where
-    /// neither gets past.
+    /// Somebody as they are once this delivery is over, on no crew. An order
+    /// of their own outlasts it. Whatever else held them does not, and they go
+    /// to their place from where they are.
+    fn after(&self, seat: usize) -> Option<Agent> {
+        let mut a = self.agents[seat].clone();
+        if a.fallen.is_some() {
+            (a.lane, a.task, a.release) = (None, None, 0);
+        } else if a.lane.is_some() {
+            a.person.as_ref()?;
+            let at = a.at();
+            let walk = match a.walk.take().filter(|w| w.phase != Phase::Pending) {
+                Some(walk) => *walk,
+                None => match at {
+                    Some(_) => Walk::off_crew(&a, self.lanes[a.lane?].leg_for(&a), self.tick)?,
+                    None => {
+                        let site = self.inside(seat).ok()?.to_owned();
+                        let line = &self.lanes[a.lane?].leg.forecast.points;
+                        let door = match a.state {
+                            State::Arrived => line.last(),
+                            _ => line.first(),
+                        };
+                        let door = door.expect("a way has a start").xz();
+                        *Agent::indoors(a.kind, site, door, self.tick).walk?
+                    }
+                },
+            };
+            let ordered = a.called.is_none() && (walk.to.is_some() || a.strike.is_some());
+            a = Agent {
+                walk: Some(Box::new(walk)),
+                person: a.person,
+                home: a.home,
+                ready: a.ready,
+                strike: a.strike.filter(|_| ordered),
+                free: !ordered,
+                ..Agent::loose(a.kind, None)
+            };
+        }
+        // Work somebody was to build ends with the delivery.
+        a.free |= self.builds_now(&a);
+        Some(a)
+    }
+
+    /// Everyone as they are, for the trial after this one, if any of them is
+    /// under way, stopped on it, struck just now or indoors anywhere but at
+    /// home. A walk goes on as it is: the ground they gave each other on it is what keeps them
+    /// from meeting where neither gets past. Whoever is free at home has a
+    /// seat again anyway.
     pub(crate) fn going_on(&self) -> Option<Vec<Agent>> {
-        let goes = |a: &&Agent| a.fallen.is_some() || a.lane.is_none() && !self.hired_out(a);
-        let mut loose: Vec<_> = self.agents.iter().filter(goes).collect();
-        let busy = |a: &&Agent| a.under_way() || a.strikes() || a.ready > self.tick;
+        let rests = |a: &Agent| a.free && a.home.as_deref().is_some_and(|h| a.house() == Some(h));
+        let mut loose: Vec<_> = (0..self.agents.len())
+            .filter_map(|seat| self.after(seat))
+            .filter(|a| !rests(a))
+            .collect();
+        let stopped = |a: &Agent| {
+            let walk = a.walk.as_ref();
+            walk.is_some_and(|w| w.phase == Phase::Stands && matches!(w.goal, End::Here(_)))
+        };
+        let busy = |a: &Agent| {
+            let goes = a.under_way() || stopped(a) || a.strikes();
+            goes || a.ready > self.tick || a.house().is_some()
+        };
         if !loose.iter().any(busy) {
             return None;
         }
-        let asked = |a: &Agent| a.walk.as_ref().map(|w| w.asked);
-        loose.sort_by_key(|a| asked(a));
-        let mut walkers: Vec<_> = loose.into_iter().cloned().collect();
-        for walk in walkers.iter_mut().filter_map(|a| a.walk.as_mut()) {
-            // The clock starts anew. By seat they go in the same order.
-            (walk.asked, walk.waits_for) = (0, None);
-        }
-        for a in &mut walkers {
-            // Whoever fell on a crew is on none after it.
-            (a.lane, a.task, a.release) = (None, None, 0);
+        loose.sort_by_key(|a| a.walk.as_ref().map(|w| w.asked));
+        for a in &mut loose {
+            if let Some(walk) = &mut a.walk {
+                // The clock starts anew. By seat they go in the same order.
+                (walk.asked, walk.waits_for) = (0, None);
+            }
             a.ready = a.ready.saturating_sub(self.tick);
             if let Some(strike) = &mut a.strike {
                 strike.look = 0;
             }
         }
-        Some(walkers)
+        Some(loose)
     }
 
     /// Everyone on no crew, from the trial before.
-    pub(crate) fn take_over(&mut self, walkers: Vec<Agent>) -> Result<(), String> {
+    pub(crate) fn take_over(
+        &mut self,
+        walkers: Vec<Agent>,
+        ways: &mut impl Ways,
+    ) -> Result<(), String> {
         if self.agents.len() + walkers.len() > super::MAX_AGENTS {
             return Err(TOO_MANY.into());
         }
         let first = self.agents.len();
         self.agents.extend(walkers);
+        self.finds_room(first..self.agents.len(), ways);
         for seat in first..self.agents.len() {
             self.recall_load(seat);
         }
@@ -135,13 +191,27 @@ impl Traffic {
     ) -> Result<(), String> {
         let end = if holds(kind, &was.at, ways) {
             was.at.clone()
-        } else {
+        } else if let Some(at) = was.point() {
             let others = self.claims(self.agents.len());
-            ways.stop(kind, &Place::Ground(was.point().to_array()), &others)?
+            match ways.stop(kind, &Place::Ground(at.to_array()), &others) {
+                // Whoever is free is in the way of nothing that came there.
+                Err(why) if was.free => ways.off(kind, at, None, &others).ok_or(why)?,
+                end => end?,
+            }
+        } else {
+            // Nobody holds at home from one delivery to the next but as one
+            // who goes on.
+            return Ok(());
         };
         self.seat_at(kind, end, ways)?;
         self.introduce(person);
-        self.agents.last_mut().expect("seated").called = was.called.clone().map(Box::new);
+        let a = self.agents.last_mut().expect("seated");
+        (a.called, a.free) = (was.called.clone().map(Box::new), was.free);
+        if a.free
+            && let Some(walk) = &mut a.walk
+        {
+            walk.to.clone_from(&was.to);
+        }
         Ok(())
     }
 
@@ -156,16 +226,21 @@ impl Traffic {
         }
     }
 
-    /// Where someone on no crew is by now, for the trial after this one.
+    /// Where someone is by now, for the trial after this one. None if they are
+    /// free and indoors.
     pub(crate) fn out(&self, person: &PersonId) -> Option<Out> {
-        let a = &self.agents[self.seat(person)?];
+        let a = &self.after(self.seat(person)?)?;
         let called = a.called.as_deref().cloned();
         if let Some(fallen) = &a.fallen {
             let at = Out::at(End::Here(fallen.at.xz()));
             return Some(Out { called, ..at });
         }
-        let walk = a.walk.as_deref().filter(|_| a.lane.is_none())?;
+        let walk = a.walk.as_deref()?;
+        if a.rests_indoors() {
+            return None;
+        }
         let stands = walk.phase == Phase::Stands;
+        let free = a.free;
         let at = match walk.phase {
             Phase::Stands => walk.goal.clone(),
             // About to come out of a door: outside it.
@@ -175,8 +250,13 @@ impl Traffic {
             },
             _ => End::Here(walk.position.expect("out on the ground").xz()),
         };
-        let to = (walk.to.clone()).filter(|_| !stands || walk.barred);
-        Some(Out { at, to, called })
+        let to = (walk.to.clone()).filter(|_| !stands || walk.barred || free);
+        Some(Out {
+            at,
+            to,
+            called,
+            free,
+        })
     }
 
     /// Take someone on no crew off the ground. Whoever waited for them looks

@@ -260,12 +260,17 @@ impl Survey {
             Vec::new()
         };
         let t = self.live.cache.delivery();
-        let up = |seat: usize| t.is_some_and(|t| t.agents[seat].fallen.is_none());
-        for (seat, at, _) in self.whereabouts() {
+        // Whoever is indoors for no crew is picked by name: a box over the
+        // roofs means those who are about.
+        let up = |seat: usize, out: bool| {
+            let a = t.map(|t| &t.agents[seat]);
+            a.is_some_and(|a| a.fallen.is_none() && (out || a.lane.is_some()))
+        };
+        for (seat, at, out) in self.whereabouts() {
             let at = camera.project((at + DVec3::Y * (BODY.y * 0.5)).as_vec3());
             let at = response.rect.min + egui::vec2(at.x, at.y) * scale;
             if area.contains(at)
-                && up(seat)
+                && up(seat, out)
                 && let Some(id) = self.person(seat)
                 && !people.contains(id)
             {
@@ -552,8 +557,9 @@ impl Survey {
             .filter(|g| groups.contains(&g.group))
             .flat_map(|g| g.parted)
             .collect();
-        // Somebody without a job here who was never ordered has nowhere to go back to.
-        let any_off = (rows.iter()).any(|r| r.1.is_some() || r.2 && r.0.site.is_some());
+        let any_off = (rows.iter())
+            .filter_map(|r| t.seat(&r.0.resident))
+            .any(|seat| t.stands_down(seat));
         self.card_title(ui, heading);
         if !groups.is_empty() {
             ui.colored_label(MUTED, tally(rows.iter().map(|r| (&r.0, r.1.is_some()))));
