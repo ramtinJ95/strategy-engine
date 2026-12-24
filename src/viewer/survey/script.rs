@@ -9,7 +9,7 @@ use crate::{
     PersonId, Rule, Script,
     environment::hour,
     regions::Action,
-    script::{self, Giver, News},
+    script::{self, Giver, News, Task},
     traffic::{Dispatcher, custody::Ordered},
     viewer::controls::Stage,
 };
@@ -209,11 +209,13 @@ impl Survey {
         let refused = self.live.cache.order_refused();
         let why = refused.map(|r| &r.reason);
         if why != self.scripts.told_refusal.as_ref() {
+            let on = refused.map(|r| r.by.on.clone());
             self.scripts.told_refusal = why.cloned();
             if let Some(why) = &self.scripts.told_refusal {
                 let name = self.live.cache.rule().name;
                 let why = self.with_names(why);
-                self.note(format!("{} · Order refused · {why}", label(&name)));
+                let note = format!("{} · Order refused · {why}", label(&name));
+                self.note_on(on.as_ref(), note);
             }
         }
         let failed = self.live.cache.rule_failed();
@@ -222,14 +224,27 @@ impl Survey {
         }
         self.scripts.told = failed.cloned();
         if let Some(failed) = &self.scripts.told {
-            self.note(format!(
+            let note = format!(
                 "{} failed · {} · Crews now follow: {}{}",
                 label(&failed.name),
-                explain(&failed.reason),
+                self.with_names(explain(&failed.reason)),
                 label(&self.live.cache.rule().name),
                 self.left_off(),
-            ));
+            );
+            let on = match &failed.at {
+                Task::News(on) => Some(on.clone()),
+                Task::Load(_) => None,
+            };
+            self.note_on(on.as_ref(), note);
         }
+    }
+
+    /// Say what a script did, below the news that it did it on.
+    fn note_on(&mut self, on: Option<&News>, note: String) {
+        self.note(match on.and_then(|on| self.said(on)) {
+            Some(said) => format!("{said}\n{note}"),
+            None => note,
+        });
     }
 
     /// Tell the player whom the running script took off the job, sent or put
@@ -250,7 +265,9 @@ impl Survey {
         }
         news.reverse();
         let note = news.first().map(|&(.., by)| {
-            let mut note = match news.iter().all(|n| n.2 == by) {
+            // The news itself stands above.
+            let alone = self.said(&by.on).is_none() && news.iter().all(|n| n.2 == by);
+            let mut note = match alone {
                 true => self.giver(by),
                 false => label(&by.script).into(),
             };
@@ -262,11 +279,11 @@ impl Survey {
                     _ => format!(" · {who} back to work"),
                 };
             }
-            note
+            (by.on.clone(), note)
         });
         self.scripts.told_orders = scripted().next().map(|(_, by)| by.clone());
-        if let Some(note) = note {
-            self.note(note);
+        if let Some((on, note)) = note {
+            self.note_on(Some(&on), note);
         }
     }
 

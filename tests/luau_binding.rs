@@ -209,7 +209,7 @@ fn a_script_stands_to_when_a_scout_has_told_of_strangers() {
         let labels = f["labels"].as_array().unwrap();
         labels.iter().any(|l| {
             let text = l[0].as_str().unwrap();
-            text.contains(" told of ") && text.contains("sent to open ground")
+            text.contains(" tells: ") && text.contains("sent to open ground")
         })
     };
     assert!(frames[..shut].iter().any(says) && !frames[without..].iter().any(says));

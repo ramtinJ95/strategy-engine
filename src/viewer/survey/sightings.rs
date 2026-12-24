@@ -11,6 +11,7 @@ use crate::{
     Camera, PersonId,
     environment::hour,
     regions::sightings::Territory,
+    script::News,
     sightings::{Moment, Sighting, rules},
 };
 use glam::{DVec2, Vec2, Vec3};
@@ -35,6 +36,8 @@ pub(super) struct Reports {
     pub shown: bool,
     /// When everyone the player has heard of was seen.
     heard: BTreeMap<PersonId, Moment>,
+    /// The last notice of news, and the news.
+    said: Option<(String, Vec<Sighting>)>,
 }
 
 /// Civil minutes as a player reads them.
@@ -155,24 +158,40 @@ impl Survey {
             return;
         };
         let mut news: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for s in told.sightings.into_iter().filter(fresh) {
+        let told: Vec<_> = told.sightings.into_iter().filter(fresh).collect();
+        for s in told.iter().cloned() {
             news.entry(s.by_name.clone().unwrap_or("Someone".into()))
                 .or_default()
                 .push(self.titled(s));
         }
-        let told = news.iter().map(|(by, seen)| {
+        let lines = news.iter().map(|(by, seen)| {
             let (who, were) = (who(seen), were(seen));
             format!("{by} tells: {who} {were} seen {}", span(seen))
         });
-        let mut lines: Vec<_> = told.collect();
+        let mut lines: Vec<_> = lines.collect();
         let lost = self.live.cache.lost_news();
         lines.extend(lost.iter().map(|id| {
             let who = self.person_name(id);
             format!("{who} never came home to tell what they saw")
         }));
         if !lines.is_empty() {
-            self.note(lines.join("\n"));
+            let note = lines.join("\n");
+            self.reports.said = Some((note.clone(), told));
+            self.note(note);
         }
+    }
+
+    /// The notice of the news that a script was at, if there was one.
+    pub(super) fn said(&self, on: &News) -> Option<&str> {
+        let News::Sighting(report) = on else {
+            return None;
+        };
+        let (note, told) = self.reports.said.as_ref()?;
+        let same = |s: &Sighting| {
+            let mut told = told.iter();
+            told.any(|t| (&t.who, t.reported) == (&s.who, s.reported))
+        };
+        report.people.iter().any(same).then_some(note)
     }
 
     /// Take what the valley knows as heard, as after a load.

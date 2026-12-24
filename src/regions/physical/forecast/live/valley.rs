@@ -150,9 +150,17 @@ impl<'a> Valley<'a> {
     /// Whom a person or a tower sees on this tick, and how one point looks to
     /// them. It is the answer to the player's question, with the ground read
     /// here: nothing in it depends on when it is asked or what was loaded.
-    /// Nobody sees anything while a script is tried.
+    /// Nobody sees anything while a script is tried. Whoever does not tell the
+    /// valley what they see does not tell a rule either, nor by that where
+    /// they are.
     pub fn sight(&self, viewer: &str, at: Option<DVec2>) -> Result<Seen, String> {
         let viewer = Viewer::named(viewer);
+        if let Viewer::Person(id) = &viewer
+            && let Some(person) = self.people.get(id)
+            && !person.kind.tells()
+        {
+            return Err(format!("{id} does not tell the valley what they see"));
+        }
         let missing = viewer.missing();
         let (Some(land), Some(asked)) = (&self.land, self.asked) else {
             return Ok(Seen::default());

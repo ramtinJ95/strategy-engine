@@ -1749,7 +1749,9 @@ return {
 - **`sight`** is whom a person or a tower sees now, or how one point looks to
   them, as `{"op":"sight"}` answers it. The places, the light and the land are
   those of the event's tick, so it is the same at any speed. It is answered
-  within the event.
+  within the event. Someone whose kind does not `tell` in
+  `assets/villagers.json` is refused, which stops the script: what they see,
+  and where from, is nothing the valley was told.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
   tick. `duty` takes someone off the job or puts them back, and `send` sends
@@ -1781,7 +1783,10 @@ nobody an order twice.
 [`stand-to.luau`](../assets/scripts/stand-to.luau) uses the reports.
 `tests/traces/live-reports.jsonl` applies it: a scout comes home and tells of
 three strangers, and two carriers leave their work for the gate until the news
-is two hours old. The trace loads and plays it again with a gate closed on the
+is two hours old. While it is younger they also go in a delivery that begins
+later, and when the player puts them back to work. A script remembers nothing,
+so it puts back whoever of the two is off the job and stands at their post, and
+leaves alone whom the player sent elsewhere. The trace loads and plays it again with a gate closed on the
 scout's way, and a third time without the script.
 
 ```sh

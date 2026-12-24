@@ -2094,6 +2094,17 @@ fn a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees() {
         .unwrap();
     let point = u32::from(point.point.unwrap().look == crate::sight::Look::Seen);
     assert_eq!(given["order"]["units"], 1 + seen as u32 + 4 * point);
+    // Whoever tells the valley nothing tells a rule nothing of what they see.
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(
+        "return { version = 1, every = 60, tick = function(event, ask, order)
+            for _, one in ask.people() do
+                if one.kind == 'stranger' then order.reorder(0, 1 + #ask.sight(one.id)) end
+            end
+        end }",
+    ));
+    let orders = s.cache.orders().count();
+    s.execute(Action::Step { ticks: 60 }).unwrap();
+    assert!(s.cache.slot.failed().is_some() && s.cache.orders().count() == orders);
 }
 
 /// An aim that the player drops while a rule is being heard stays dropped. An
