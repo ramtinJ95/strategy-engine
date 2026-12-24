@@ -4362,7 +4362,7 @@ fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
 
     // One of them can not go home, and is as free as the others. One has no
     // home any more, and is out on the ground like anybody else.
-    let home = |s: &Stream, who| s.cache.person(who).unwrap().home;
+    let home = |s: &Stream, who: &crate::PersonId| s.cache.person(who).unwrap().home;
     let cut = workers[0].clone().unwrap();
     let house = home(&s, &cut).expect("they live here");
     let mut others = workers.iter().flatten();
