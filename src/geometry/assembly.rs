@@ -1409,8 +1409,9 @@ fn opening_limits(cases: &[OpeningCase]) {
                 let mut data: serde_json::Value =
                     serde_json::from_str(include_str!("../../assets/buildings.json")).unwrap();
                 // Allow the tallest head under the steepest generated hip.
-                for name in ["house", "store"] {
-                    data[name]["wall_cm"][0] = 300.into();
+                for shape in data["shapes"].as_array_mut().unwrap() {
+                    let lowest = &mut shape["wall_cm"][0];
+                    *lowest = lowest.as_u64().unwrap().max(300).into();
                 }
                 data["door"]["width"] = width.into();
                 data["door"]["head"] = head.into();
