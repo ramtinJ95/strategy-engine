@@ -39,7 +39,8 @@ pub(super) struct Awaited {
 enum What {
     /// The rule hears the news.
     Heard(Receiver<worker::Heard>),
-    /// A piece of work that is done is put up. The edit that does it.
+    /// A piece of work that is done is put up, or finds its people. The edit
+    /// that it ends in.
     Stood(Action, Receiver<worker::LiveResult>),
 }
 
@@ -52,10 +53,14 @@ impl Cache {
             self.unheard = None;
             return Ok(None);
         };
-        let what = if let Some(build) = t.due_build() {
+        let through = t.due_build();
+        let what = if let Some(build) = through.or_else(|| t.due_worker()) {
             let edit = Action::from(t.builds()[build].work.clone());
-            self.await_look()?;
-            let prepared = self.prepared.as_ref().expect("a delivery");
+            if through.is_some() {
+                self.await_look()?;
+            }
+            let mut prepared = self.prepared.clone().expect("a delivery");
+            prepared.hired = Some(Box::new(self.people.clone()));
             What::Stood(edit, self.worker.stand(self.revision, build, prepared)?)
         } else if let Some(told) = self.unheard.take()
             && let Some(hearing) = self.hearing(told)?
@@ -106,25 +111,6 @@ impl Cache {
             tellers: self.tellers(),
             asked: self.asked()?,
         }))
-    }
-
-    /// Refuse to mend at once, or to take back, the damage that somebody is
-    /// to repair.
-    pub(super) fn leave_to_work(&self, action: &Action) -> Result<(), String> {
-        use crate::traffic::build::Job;
-        let last = self.edits.last().map(|(edit, _)| edit);
-        let (id, part) = match (action, last) {
-            (Action::Repair { id, part }, _)
-            | (Action::UndoLayout {}, Some(Action::Break { id, part })) => (id, part),
-            _ => return Ok(()),
-        };
-        let mends =
-            |work: &Job| matches!(work, Job::Repair { id: i, part: p } if i == id && p == part);
-        let mut builds = self.walked().into_iter().flat_map(|t| t.builds());
-        match builds.find(|b| b.open() && mends(&b.work)) {
-            Some(b) => Err(format!("Its repair is ordered · Cancel {} first", b.id)),
-            None => Ok(()),
-        }
     }
 
     /// Go on from what the delivery stands still for, if that is through.

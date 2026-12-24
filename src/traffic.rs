@@ -558,6 +558,11 @@ impl Trail {
 }
 
 impl Leg {
+    /// How far it is, on foot.
+    pub(crate) fn length(&self) -> f64 {
+        self.offsets.last().copied().unwrap_or(0.)
+    }
+
     fn between(
         map: &crate::Snapshot<'_>,
         from: &str,
@@ -1433,7 +1438,7 @@ impl Traffic {
                 break;
             }
             // Whoever keeps the layout puts it up before the next one.
-            if self.due_build().is_some() {
+            if self.due_build().or_else(|| self.due_worker()).is_some() {
                 break;
             }
         }

@@ -4261,10 +4261,14 @@ fn a_repair_stands_by_the_clock_and_a_load_and_an_undo_agree_on_it() {
         json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"}});
     run(&mut s, order.clone()).unwrap();
     assert!(run(&mut s, order).is_err(), "ordered twice");
-    assert!(
-        run(&mut s, json!({"op":"undo_layout"})).is_err(),
-        "under repair"
-    );
+    for takes_it in [
+        json!({"op":"undo_layout"}),
+        json!({"op":"remove_barrier","id":"watch2-b3"}),
+        json!({"op":"repair","id":"watch2-b3","part":"stakes"}),
+    ] {
+        let why = run(&mut s, takes_it).unwrap_err();
+        assert!(why.contains("Call it off"), "{why}");
+    }
 
     // Off the work half way, it waits. Saved there, it goes on the same.
     step_until(&mut s, |t| matches!(phase(t), Phase::Runs { .. }));
@@ -4323,4 +4327,67 @@ fn the_last_timber_goes_to_the_older_of_two_repairs() {
     });
     let t = s.cache.traffic().unwrap();
     assert_eq!(t.builds()[1].phase, Phase::Gathers);
+}
+
+#[test]
+fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, cmd: Value| s.execute(action(cmd)).map(drop).unwrap();
+    // Few enough are free.
+    for house in 8..12 {
+        run(
+            &mut s,
+            json!({"op":"vacate_site","id":format!("plot{house}")}),
+        );
+    }
+    run(&mut s, json!({"op":"start_work"}));
+    let mut workers = Vec::new();
+    for n in 1..9 {
+        let (id, part) = (format!("watch2-b{n}"), "stakes");
+        run(&mut s, json!({"op":"break","id":id,"part":part}));
+        let work = json!({"kind":"repair","id":id,"part":part});
+        let takes = json!({"goods":[],"ticks":600});
+        let order = json!({"op":"order_work","work":work,"takes":takes});
+        match s.execute(action(order)).unwrap() {
+            Reply::WorkOrdered(taken) => workers.push(taken.worker),
+            _ => panic!("another reply"),
+        }
+        if workers.last() == Some(&None) {
+            break;
+        }
+    }
+    assert_eq!(workers.last(), Some(&None), "more work than people");
+
+    // One of them can not go home, and is as free as the others. One has no
+    // home any more, and is out on the ground like anybody else.
+    let home = |s: &Stream, who| s.cache.person(who).unwrap().home;
+    let cut = workers[0].clone().unwrap();
+    let house = home(&s, &cut).expect("they live here");
+    let mut others = workers.iter().flatten();
+    let lost = others.find(|who| home(&s, who).as_ref() != Some(&house));
+    let lost = lost.expect("somebody from another house").clone();
+    let road = |on: bool| json!({"op":"connect_site","id":house,"connected":on});
+    step_until(&mut s, |t| {
+        let mut theirs = (t.builds().iter()).filter(|b| b.worker.is_some());
+        theirs.all(|b| matches!(b.phase, Phase::Runs { .. }))
+    });
+    run(&mut s, road(false));
+    let gone = home(&s, &lost);
+    run(&mut s, json!({"op":"vacate_site","id":gone}));
+    let out: Vec<_> = (workers.iter().flatten().cloned())
+        .filter(|who| home(&s, who).is_none())
+        .collect();
+    assert!(out.contains(&lost));
+    step_until(&mut s, |t| {
+        let stands = |b: &crate::traffic::build::Build| matches!(b.phase, Phase::Stands { .. });
+        t.builds().iter().all(stands)
+    });
+    run(&mut s, road(true));
+    step_until(&mut s, |t| {
+        let workers = t.builds().iter().filter_map(|b| b.worker.as_ref());
+        { workers }.all(|who| t.seat(who).is_none() != out.contains(who))
+    });
+    assert!(s.cache.people.get(&lost).unwrap().out.is_some());
 }

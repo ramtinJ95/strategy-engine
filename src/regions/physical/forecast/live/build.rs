@@ -14,7 +14,7 @@ use crate::{
     routes,
     spatial::Bounds,
     traffic::{
-        Traffic,
+        Amount, SupplyMap, Traffic,
         build::{Drop, Job, Ordered, Taken},
         walk::{Place, Ways},
     },
@@ -91,7 +91,7 @@ pub(super) fn order(
         Some(from) if from.len() == takes.goods.len() => from,
         Some(_) => return Err("name one place for each of the goods".into()),
         None => (takes.goods.iter())
-            .map(|a| source(stage.nav, t, &a.good, drop.road))
+            .map(|a| source(&mut map, t, a, (&id, drop.road)))
             .collect::<Result<_, _>>()?,
     };
     let spot = spot(&mut map, t, &lot, drop)?;
@@ -197,24 +197,68 @@ fn spot(map: &mut Map<'_>, t: &Traffic, lot: &Lot, drop: Drop) -> Result<End, St
     Err("there is no room beside it to work".into())
 }
 
-/// The nearest place that has the good, or else the nearest that keeps or
-/// makes it and may have some later.
-fn source(nav: &Navigation, t: &Traffic, good: &str, to: DVec2) -> Result<String, String> {
+/// The place nearest by road that can spare all of it. Or else one that can
+/// spare some, or that keeps or makes it and may have some later.
+fn source(
+    map: &mut Map<'_>,
+    t: &Traffic,
+    takes: &Amount,
+    (order, to): (&str, DVec2),
+) -> Result<String, String> {
+    let good = takes.good.as_str();
     let known = |id: &str| {
-        let role = nav.paths.get(id)?.role;
+        let role = map.nav.paths.get(id)?.role;
         let entry = role.entry();
         let keeps = entry.keeps.iter().any(|g| g == good) || role.employs(Some(good));
-        let has = t.gives(id, good)?;
-        (keeps || has != 0).then_some(has == 0)
+        let spare = t.spares(id, good)?;
+        (keeps || spare != 0).then_some((spare < takes.units, spare == 0))
     };
-    (nav.paths.iter())
-        .filter_map(|(id, door)| Some((known(id)?, door.center.distance(to), id)))
-        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
-        .map(|(.., id)| id.clone())
-        .ok_or_else(|| {
-            let name = crate::roles::good(good).map_or(good, |g| &g.name);
-            format!("Nobody here keeps or makes {name} and carries it out")
+    let mut places: Vec<_> = (map.nav.paths.iter())
+        .filter_map(|(id, door)| Some((known(id)?, door.center.distance(to), id.clone())))
+        .collect();
+    places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut why = None;
+    let mut best: Option<((bool, bool), f64, String)> = None;
+    for (class, straight, id) in places {
+        // No road is shorter than the straight line.
+        if (best.as_ref()).is_some_and(|b| b.0 != class || b.1 <= straight) {
+            break;
+        }
+        match Profiles::new(map).leg(&id, order, crate::traffic::LOADED_WIDTH) {
+            Ok(leg) if best.as_ref().is_none_or(|b| leg.length() < b.1) => {
+                best = Some((class, leg.length(), id));
+            }
+            Ok(_) => {}
+            Err(e) => why = why.or(Some(e)),
+        }
+    }
+    best.map(|(.., id)| id).ok_or_else(|| {
+        let name = crate::roles::good(good).map_or(good, |g| &g.name);
+        why.unwrap_or_else(|| format!("Nobody here keeps or makes {name} and carries it out"))
+    })
+}
+
+/// Everyone who can work and has nothing to do, the nearest first, with the
+/// house they would set out from unless they are out already.
+fn idle(
+    nav: &Navigation,
+    t: &Traffic,
+    people: &People,
+    at: DVec2,
+) -> Vec<(PersonId, Kind, Option<String>)> {
+    let mut idle: Vec<_> = (people.iter())
+        .filter(|(_, p)| p.kind.works() && p.work.is_none() && p.out.is_none())
+        .filter_map(|(id, p)| {
+            let (from, home) = match t.stranded(id) {
+                Some(from) => (from, None),
+                None if t.seat(id).is_some() => return None,
+                None => (nav.paths.get(p.home.as_ref()?)?.center, p.home.clone()),
+            };
+            Some((from.distance(at), (id.clone(), p.kind, home)))
         })
+        .collect();
+    idle.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.0.cmp(&b.1.0)));
+    idle.into_iter().map(|(_, who)| who).collect()
 }
 
 /// Give the work to whom the player named, or to the nearest who can work
@@ -247,20 +291,9 @@ fn hire(
         return Ok(Some(id));
     }
     let at = spot.spot().expect("somewhere to stand");
-    let mut free: Vec<_> = (people.iter())
-        .filter(|(id, p)| {
-            p.kind.works() && p.work.is_none() && p.out.is_none() && t.seat(id).is_none()
-        })
-        .filter_map(|(id, p)| {
-            let home = p.home.as_ref()?;
-            let far = map.nav.paths.get(home)?.center.distance(at);
-            Some((far, id.clone(), p.kind, home.clone()))
-        })
-        .collect();
-    free.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    for (_, id, kind, home) in free.into_iter().take(8) {
+    for who in idle(map.nav, t, people, at).into_iter().take(8) {
         map.cost.visits = 0;
-        let who = (id.clone(), kind, Some(home));
+        let id = who.0.clone();
         if t.give_work(build, who, spot.clone(), map).is_ok() {
             return Ok(Some(id));
         }
@@ -268,20 +301,64 @@ fn hire(
     Ok(None)
 }
 
+/// Look again for a worker, or for the way home of one who is done.
+fn find_people(
+    stage: &Stage<'_>,
+    build: usize,
+    prepared: &mut Prepared,
+    people: &People,
+    sim: &mut Simulation,
+    store: &mut Store,
+) -> Result<(), String> {
+    let owners = (*prepared.owners).clone();
+    let t = traffic(prepared)?;
+    t.look_later(build);
+    let b = t.builds()[build].clone();
+    if b.open() && idle(stage.nav, t, people, b.spot).is_empty() {
+        return Ok(());
+    }
+    let lot = (b.open().then(|| lot(stage, &b.work, sim, store))).transpose()?;
+    let mut map = stage.map(sim, store);
+    map.owners = owners;
+    if let Some(lot) = lot {
+        let spot = spot(&mut map, t, &lot, b.drop)?;
+        hire(&mut map, t, people, build, None, &spot)?;
+    } else {
+        t.go_home(build, &mut map);
+    }
+    prepared.owners = map.owners.into();
+    Ok(())
+}
+
 /// Make the edit a piece of work ends in, or hold it until the place is
-/// free. The update is that edit's own.
+/// free. The update is that edit's own. Work that is not through finds its
+/// people instead.
 pub(in crate::regions) fn stand(
     build: usize,
-    prepared: Prepared,
+    mut prepared: Prepared,
     sim: &mut Simulation,
     store: &mut Store,
     nav: &Arc<Navigation>,
     header: &Header,
     revision: i64,
 ) -> Result<Update, String> {
+    let people = (prepared.hired.take()).expect("everyone here comes along");
     let Trial::Traffic(t) = &prepared.trial else {
         unreachable!("a delivery with work")
     };
+    if t.due_build() != Some(build) {
+        let stage = Stage {
+            nav,
+            header,
+            revision,
+            preview: None,
+            fitted: None,
+            released: false,
+        };
+        // If the place is not free now, the next look may find it so.
+        let _not_yet = find_people(&stage, build, &mut prepared, &people, sim, store);
+        return Ok(Update::Held(prepared));
+    }
     let edit = Action::from(t.builds()[build].work.clone());
     let before = prepared.clone();
     let made = prepare(edit, Some(prepared), sim, store, nav, header, revision);

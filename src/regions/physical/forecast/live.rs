@@ -15,6 +15,7 @@ use crate::{
     routes,
     traffic::{
         Bound, SupplyMap,
+        build::Job,
         group::{GroupOrder, GroupOutlook, Grouped, Refused, WayThere},
     },
 };
@@ -1643,6 +1644,21 @@ fn check_width(width: Option<f64>) -> Result<f64, String> {
     }
 }
 
+/// Refuse an edit after which there is nothing left to do for an order: the
+/// thing is gone, or whole. Not the edit that such work itself ends in.
+fn keeps_work(t: &crate::traffic::Traffic, store: &Store) -> Result<(), String> {
+    let broken = |work: &Job| {
+        let Job::Repair { id, part } = work;
+        let site = store.plots.get(id).and_then(Plot::site);
+        site.is_some_and(|site| site.broken.contains(part))
+    };
+    let mut open = t.builds().iter().filter(|b| b.open());
+    if t.due_build().is_none() && open.any(|b| !broken(&b.work)) {
+        return Err("Its repair is ordered · Call it off first".into());
+    }
+    Ok(())
+}
+
 fn migrate(
     map: &mut Map<'_>,
     prepared: &mut Option<Prepared>,
@@ -1656,6 +1672,7 @@ fn migrate(
         ..
     }) = prepared
     {
+        keeps_work(t, map.store)?;
         let crews = t.crew_legs();
         map.drops = t.drops();
         let mut profiles = Profiles::new(map);

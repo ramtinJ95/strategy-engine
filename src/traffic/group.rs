@@ -179,7 +179,8 @@ impl Traffic {
         }
         let were_off = |t: &Self, seats: &[usize], was: &dyn Fn(&Agent) -> bool| {
             let off = seats.iter().map(|&seat| &t.agents[seat]);
-            off.filter(|a| a.lane.is_some() && was(a))
+            let builds = |a: &&Agent| (a.person.as_ref()).is_some_and(|p| t.builds_on(p).is_some());
+            off.filter(|a| a.lane.is_some() && !builds(a) && was(a))
                 .filter_map(|a| a.person.clone())
                 .collect::<Vec<_>>()
         };
@@ -268,7 +269,16 @@ impl Traffic {
         self.agents[seat].called = None;
     }
 
+    /// What they are to build, and whether they were taken off it.
+    fn building(&self, seat: usize) -> Option<(usize, bool)> {
+        let build = self.builds_on(self.agents[seat].person.as_ref()?)?;
+        Some((build, self.builds()[build].resting))
+    }
+
     fn leave_work(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), String> {
+        if let Some((build, false)) = self.building(seat) {
+            return self.rest(build, false, ways);
+        }
         if self.agents[seat].off {
             return Ok(());
         }
@@ -280,6 +290,13 @@ impl Traffic {
 
     fn stand_down(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), String> {
         let called = self.agents[seat].called.take();
+        if let Some((build, resting)) = self.building(seat) {
+            return if resting {
+                self.rest(build, true, ways)
+            } else {
+                Ok(())
+            };
+        }
         if self.agents[seat].lane.is_some() {
             // Whoever is at work is where the order wants them.
             return if self.agents[seat].off {

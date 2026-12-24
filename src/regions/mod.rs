@@ -1783,7 +1783,6 @@ impl Cache {
         if !looks {
             self.await_look()?;
         }
-        self.leave_to_work(&action)?;
         let requested = action.clone();
         let pending = match action {
             Action::OrderWork { .. } => {
@@ -2135,6 +2134,11 @@ impl Cache {
         } else {
             let moved = self.people.edit(&housing, &refitted, seed);
             self.edits.push((action, moved));
+        }
+        if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
+            let left = t.rehouse(|id| self.people.get(id)?.home.clone());
+            left.into_iter()
+                .for_each(|(id, at)| self.people.note(&id, at));
         }
         self.worker.navigation = Some(navigation);
         self.strike();

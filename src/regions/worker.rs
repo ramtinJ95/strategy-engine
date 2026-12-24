@@ -453,9 +453,9 @@ impl Worker {
         &self,
         revision: i64,
         build: usize,
-        prepared: &Prepared,
+        prepared: Prepared,
     ) -> Result<Receiver<LiveResult>, String> {
-        let prepared = Box::new(prepared.clone());
+        let prepared = Box::new(prepared);
         self.request_setup(|nav, tx| Job::Stand(revision, build, nav, prepared, tx))
     }
 
