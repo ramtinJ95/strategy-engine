@@ -1524,13 +1524,13 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             ),
             step(191),
         ],
-        vec![], // Until the last of the first crew is in, below.
-        // On the way home from there they are given other work.
+        // One of the first crew is given other work while they are out.
         vec![
-            step(60),
             json!({"op":"duty","resident":miller,"on":false}),
             json!({"op":"employ","resident":carrier,"site":"plot2","makes":"flour","instead_of":miller}),
+            step(1),
         ],
+        vec![], // Until they are in, below.
         vec![
             json!({"op":"group","people":two,"order":"stand_down"}),
             json!({"op":"send","resident":scout,"to":{"site":"plot1"}}),
@@ -1553,7 +1553,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         play(&mut s, part);
         // The very tick, before the crew sets out again: they came by the
         // way round, longer than the road there is now.
-        while slot == "four" && s.cache.traffic().unwrap().agents[1].arrived_at.is_none() {
+        while slot == "five" && s.cache.traffic().unwrap().agents[1].arrived_at.is_none() {
             assert!(part.len() < 2400, "they are not in");
             part.push(step(1));
             play(&mut s, &part[part.len() - 1..]);
