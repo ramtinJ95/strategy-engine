@@ -439,15 +439,10 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
     let (save, load) = (at(r#""control":"save""#), at(r#""control":"load""#));
     let frames = drive(trace);
     let rule = |f: &Value| f["script"]["running"].clone();
-    let stands = |f: &Value| {
-        let supply = &f["traffic"]["supply"];
-        let mut people = f["traffic"]["agents"].clone();
-        // How they are drawn between two ticks is the view's.
-        for one in people.as_array_mut().unwrap() {
-            one.as_object_mut().unwrap().remove("shown");
-        }
-        (f["traffic"]["tick"].clone(), people, supply.clone())
-    };
+    // The tick, the people where they are, the crews and their loads, the
+    // stock and what is asked for.
+    let stands = |f: &Value| f["traffic"].clone();
+    let tick = |f: &Value| f["traffic"]["tick"].as_u64();
     let shown = |f: &Value, what: &str| {
         let mut labels = f["labels"].as_array().unwrap().iter();
         labels.any(|l| l[0].as_str().unwrap().contains(what))
@@ -455,21 +450,25 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
 
     let saved = &frames[save];
     assert_eq!(rule(saved)["name"], "keep_stocked");
-    assert!(saved["traffic"]["supply"]["carried"].as_u64() > Some(0));
+    let agents = saved["traffic"]["agents"].as_array().unwrap();
+    assert!(agents.iter().any(|a| a["state"] == "walking"));
     let orders = &saved["script"]["orders"];
     assert_eq!(orders[0]["by"]["script"], "keep_stocked");
+    let asked = orders[0]["order"]["request"].as_u64().unwrap() as usize;
+    let request = &saved["traffic"]["supply"]["requests"][asked];
+    assert!(request["delivered"].as_u64() < request["units"].as_u64());
     let later = &frames[load - 1];
     assert_eq!(rule(later)["name"], "edited");
     assert_ne!(stands(later), stands(saved));
     let loaded = &frames[load + 1];
-    let back = drive(concat!(
+    let back = drive(
         r#"{"op":"control","control":"drawer","panel":"script"}
 {"op":"control","control":"load","slot":"slot1"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"control","control":"speed","rate":4}
-{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}"#
-    ));
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}"#,
+    );
     for f in [loaded, &back[2]] {
         assert_eq!((rule(f), stands(f)), (rule(saved), stands(saved)));
         assert_eq!(&f["script"]["orders"], orders);
@@ -486,7 +485,6 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
             .unwrap();
     let after = &frames[broken + 1];
     assert_eq!(rule(after), rule(saved));
-    let tick = |f: &Value| f["traffic"]["tick"].as_u64();
     assert!(after["playing"] == true && tick(after) > tick(&frames[broken]));
 
     let alone: Vec<_> = trace
@@ -500,8 +498,12 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
         (supply["stock"].clone(), supply["requests"].clone())
     };
     let never_saved = end(alone.last().unwrap());
-    assert_eq!(end(frames.last().unwrap()), never_saved);
-    assert_eq!(end(back.last().unwrap()), never_saved);
+    for f in [frames.last().unwrap(), back.last().unwrap()] {
+        assert_eq!(end(f), never_saved);
+        // The rule had more to say after the save.
+        let given = f["script"]["orders"].as_array().unwrap();
+        assert!(given.last().unwrap()["tick"].as_u64() > tick(saved));
+    }
 }
 
 /// A new game starts on the rule of its revision. One that has changed since
