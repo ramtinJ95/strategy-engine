@@ -29,7 +29,8 @@ const APART: f64 = 2.;
 
 /// What the next place to stand has to do besides being free.
 pub(in crate::regions::physical::forecast) enum Within {
-    /// Be as near as this to any of it, and off this ground.
+    /// Be as near as this to any of it, off the plot it stands on and, if
+    /// that can be, off the ground it comes down on.
     Reach {
         bulk: Bulk,
         reach: f64,
@@ -113,28 +114,32 @@ impl Map<'_> {
         let from = a.at().ok_or("They are indoors")?;
         let target = strike.target.clone();
         let reach = kind.strike().expect("whoever can").reach;
+        // What they walk to, for want of a free place there.
+        let to;
         let (bulk, off) = match &target {
             Target::Person(who) => {
                 let at = (t.seat(who)).and_then(|id| t.agents[id].at());
                 let at = at.ok_or("They are indoors")?;
-                if t.in_reach(seat, at) && t.meet(seat, &target).is_some_and(|p| p == at.xz()) {
+                let line = t.meet(seat, who).ok_or("They are indoors")?;
+                if t.in_reach(seat, at) && line[..] == [at.xz()] {
                     return Ok(None);
                 }
-                let at = self.ground(t.meet(seat, &target).ok_or("They are indoors")?)?;
-                (Bulk::point(at), None)
+                to = line[0];
+                let line = line.into_iter().map(|p| self.ground(p));
+                (Bulk::points(line.collect::<Result<Vec<_>, _>>()?), None)
             }
             Target::Part { site, part } => {
                 let plan = self.target(site)?;
-                let off = plan.parcel(0.).expanded(FALLS);
+                let off = plan.parcel(0.);
                 let bulk = self.bulk(&plan, part)?;
                 let near = bulk.nearest(from).ok_or("There is nothing of it to hit")?;
                 if t.in_reach(seat, near) && !off.contains(from.xz()) {
                     return Ok(None);
                 }
+                to = near.xz();
                 (bulk, Some(off))
             }
         };
-        let to = bulk.nearest(from).expect("some of it");
         self.tried.clear();
         let mut lost = None;
         let sent = loop {
@@ -145,7 +150,7 @@ impl Map<'_> {
                 off,
             });
             let before = self.tried.len();
-            let sent = t.send(seat, Place::Ground([to.x, to.z]), &mut *self);
+            let sent = t.send(seat, Place::Ground(to.into()), &mut *self);
             self.within = None;
             match sent {
                 Ok(sent) => break sent,
@@ -205,7 +210,9 @@ impl Map<'_> {
             Some(_) => p.distance(from),
             None => p.distance(at) + p.distance(from) * 1e-3,
         };
-        places.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        let falls = off.map(|plot| plot.expanded(FALLS));
+        let under = |p: &DVec2| falls.is_some_and(|area| area.contains(*p));
+        places.sort_by(|a, b| (under(a).cmp(&under(b))).then(far(a).total_cmp(&far(b))));
         // Whoever is struck does not hold the ground round them.
         let struck = |p: DVec2| off.is_none() && p.distance(at) < PAST;
         for p in places {

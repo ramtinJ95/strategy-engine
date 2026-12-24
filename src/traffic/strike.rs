@@ -22,6 +22,8 @@ const PAUSE: u64 = 30;
 const RETRY: [u64; 2] = [60, 600];
 /// How far apart the places are at which someone on the move could be met.
 const MEET: f64 = 2.;
+/// How many of those places in a row somebody may choose from.
+const LINE: usize = 12;
 
 /// The place on a part that blows land on, and what the part takes.
 #[cfg_attr(test, derive(PartialEq))]
@@ -220,18 +222,21 @@ impl Traffic {
         places
     }
 
-    /// The first place where someone can meet their target: there before it
-    /// is, as the crow flies and a little longer. Else where it will stop.
-    pub(crate) fn meet(&self, id: usize, target: &Target) -> Option<DVec2> {
-        let Target::Person(who) = target else {
-            return None;
-        };
+    /// Where someone can meet a person: the first place where they are before
+    /// them, as the crow flies and a little longer, and the next ones on from
+    /// it for when others are there. Else where that person will stop, and
+    /// the last places before it.
+    pub(crate) fn meet(&self, id: usize, who: &PersonId) -> Option<Vec<DVec2>> {
         let seat = self.seat(who)?;
         let (here, there) = (self.agents[id].at()?.xz(), self.agents[seat].at()?.xz());
         let places = self.passes(seat);
         let early = |(far, p): &&(f64, DVec2)| here.distance(*p) * 1.25 + SPEED <= *far;
-        let met = places.iter().find(early).or(places.last());
-        Some(met.map_or(there, |m| m.1))
+        let line = match places.iter().position(|p| early(&p)) {
+            Some(first) => places[first..].iter().take(LINE).map(|p| p.1).collect(),
+            // The end of it first.
+            None => places.iter().rev().take(LINE).map(|p| p.1).collect(),
+        };
+        Some(if places.is_empty() { vec![there] } else { line })
     }
 
     /// Whether they get into reach of the target the way they go now.

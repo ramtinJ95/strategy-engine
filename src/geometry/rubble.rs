@@ -786,11 +786,11 @@ pub(crate) struct Bulk {
 }
 
 impl Bulk {
-    /// A single point of nothing's.
-    pub(crate) fn point(at: DVec3) -> Self {
+    /// Nothing but these points.
+    pub(crate) fn points(at: impl IntoIterator<Item = DVec3>) -> Self {
         Self {
             frame: Frame::UPRIGHT,
-            boxes: vec![[at, at]],
+            boxes: at.into_iter().map(|p| [p, p]).collect(),
         }
     }
 

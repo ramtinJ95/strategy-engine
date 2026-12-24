@@ -313,10 +313,7 @@ impl Survey {
             let name = title(&plan.part_called(part));
             ui.colored_label(GOLD, format!("{name} · {condition}"));
             if let Some(why) = waits {
-                ui.colored_label(
-                    GOLD,
-                    format!("About to come down · {}", self.with_names(why)),
-                );
+                ui.colored_label(GOLD, format!("About to come down · {}", self.blocker(why)));
             }
         }
     }
