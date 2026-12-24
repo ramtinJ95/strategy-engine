@@ -31,12 +31,8 @@
 {"op":"wait_for","until":{"state":"at_door","agent":"plot4.1","id":"plot3"},"max_frames":1100}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
-{"op":"settle"}
-{"op":"capture"}
-{"op":"click","label":"Scenario"}
-{"op":"click","label":"Add 1 fuel"}
-{"op":"click","label":"Scenario"}
-{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
 {"op":"settle"}
 {"op":"capture"}

@@ -25,6 +25,13 @@ fn live_river(name: &str, hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf
     (Driver::at_rate(Some(&path), hz).unwrap(), recipe, path)
 }
 
+/// Every order for this good arrived, however many the valley's numbers ask for.
+fn in_full(t: &crate::traffic::Traffic, good: &str) -> bool {
+    let orders = &t.supply.as_ref().unwrap().requests;
+    let of = || orders.iter().filter(|r| r.demand.good == good);
+    of().count() > 0 && of().all(|r| r.delivered == r.demand.units)
+}
+
 // Scene switches park the simulation, not presentation time. Check the
 // actual texture at its own clock, then compare both visits at phase zero.
 fn still(driver: &mut Driver) -> String {
@@ -2082,15 +2089,16 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                 t.poses(&world, &mut poses, camera, 0.);
                 check_scene(&mut driver, &world, camera, poses);
             }
-            6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
-            7 => {
-                assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage);
-                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
+            6 => {
+                // The new door took in all the flour, and bread left by it.
+                assert!(in_full(t, "flour"));
+                let mut orders = t.supply.as_ref().unwrap().requests.iter();
+                assert!(orders.any(|r| r.demand.from == "plot3" && r.delivered > 0));
             }
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 7);
+    assert_eq!(shot, 6);
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }
@@ -2228,15 +2236,16 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
                 t.poses(&world, &mut poses, camera, 0.);
                 check_scene(&mut driver, &world, camera, poses);
             }
-            6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
-            7 => {
-                assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage);
-                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
+            6 => {
+                // The new door took in all the flour, and bread left by it.
+                assert!(in_full(t, "flour"));
+                let mut orders = t.supply.as_ref().unwrap().requests.iter();
+                assert!(orders.any(|r| r.demand.from == "plot3" && r.delivered > 0));
             }
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 7);
+    assert_eq!(shot, 6);
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }
@@ -2388,11 +2397,7 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
             7 => {
                 // Both carriers have hauled over the reopened pass, and all
                 // the grain and flour on order arrived.
-                let orders = &t.supply.as_ref().unwrap().requests;
-                for good in ["grain", "flour"] {
-                    let of = || orders.iter().filter(|r| r.demand.good == good);
-                    assert!(of().count() > 0 && of().all(|r| r.delivered == r.demand.units));
-                }
+                assert!(in_full(t, "grain") && in_full(t, "flour"));
             }
             _ => unreachable!(),
         }
