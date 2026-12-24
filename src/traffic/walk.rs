@@ -975,10 +975,17 @@ impl Other<'_> {
                 let apart = gap.x.max(gap.z) >= ABREAST || gap.y >= 1.;
                 if apart
                     || !(tail..=last).contains(&d)
-                    || file && heading.dot(facing) > -0.1
                     || touch.is_some_and(|t| far <= t.0 && d >= t.1)
-                    || *follows.get_or_insert_with(|| self.leg.in_file(p, heading, self.back))
-                    || mine.leg.in_file(q, facing, mine.back)
+                {
+                    continue;
+                }
+                // Whoever comes at me here is in no file with me, though they
+                // went my way before they turned back.
+                let towards = heading.dot(facing) <= -0.1;
+                if !towards
+                    && (file
+                        || *follows.get_or_insert_with(|| self.leg.in_file(p, heading, self.back))
+                        || mine.leg.in_file(q, facing, mine.back))
                 {
                     continue;
                 }
@@ -1810,9 +1817,10 @@ impl Traffic {
     /// The roads or what stands by them changed under those who are out.
     /// Everyone goes on as they were along what is still open of their way,
     /// and turns to a better one, or round what was put in it, as if sent
-    /// there anew. Whoever has no way left stops, see [`Walk::barred`]. An
-    /// edit that lands on someone, or on the stretch they are on, with no
-    /// room to go round, is refused with whom.
+    /// there anew. Whoever has no way left stops, see [`Walk::barred`], and
+    /// whoever somebody now comes back at makes way. An edit that lands on
+    /// someone, or on the stretch they are on, with no room to go round or
+    /// back, is refused with whom.
     pub(crate) fn rewalk(
         &mut self,
         crews: &[Option<Arc<Leg>>],
@@ -1862,21 +1870,34 @@ impl Traffic {
                 return Err((id, on_the_way(&self.agents[id].who(id))));
             }
         }
-        for (id, a) in self.agents.iter().enumerate() {
-            if let Some(walk) = &a.walk
-                && walk.phase == Phase::Walks
-                && (walk.aside.as_ref()).is_none_or(|aside| aside.back)
-            {
-                // Two who both go on as they were have settled who goes first.
-                let stretch = walk.stretch(walk.until);
-                let meets = |o: Other| !(goes_on[id] && goes_on[o.who]) && o.meets(&stretch);
-                if self.others(id, walk.asked).any(meets) {
-                    return Err((id, on_the_way(&a.who(id))));
+        for id in 0..self.agents.len() {
+            if self.runs_into(id, &goes_on) {
+                // Someone turned round on them: they go back to where there is
+                // room, as they would had they met.
+                let mut asked = Vec::new();
+                self.retreat(id, &mut asked);
+                for who in asked {
+                    goes_on[who] = false;
                 }
             }
         }
+        if let Some(id) = (0..self.agents.len()).find(|&id| self.runs_into(id, &goes_on)) {
+            return Err((id, on_the_way(&self.agents[id].who(id))));
+        }
         self.settle_roads();
         Ok(())
+    }
+
+    /// Whether someone is in the way on the stretch this one is on. Two who
+    /// both go on as they were have settled who goes first.
+    fn runs_into(&self, id: usize, goes_on: &[bool]) -> bool {
+        let walks =
+            |w: &&Walk| w.phase == Phase::Walks && w.aside.as_ref().is_none_or(|aside| aside.back);
+        let Some(walk) = self.agents[id].walk.as_deref().filter(walks) else {
+            return false;
+        };
+        let stretch = walk.stretch(walk.until);
+        (self.others(id, walk.asked)).any(|o| !(goes_on[id] && goes_on[o.who]) && o.meets(&stretch))
     }
 
     /// Whether someone's way runs over where another stopped, or is to stop,
@@ -2249,6 +2270,41 @@ impl Walk {
         let here = self.position.expect("out on the ground").xz();
         (self.phase, self.barred, self.goal) = (Phase::Stands, true, End::Here(here));
     }
+}
+
+#[test]
+fn a_crew_that_turned_back_comes_at_whoever_walks_behind_it() {
+    let at = |z: f64| DVec3::new(0., 1., z);
+    let line = |from, to| {
+        let mut line = crate::Motion::standing(at(to), super::SPEED, super::BODY);
+        line.points = vec![at(from), at(to)];
+        line
+    };
+    // Ten metres up the road, and from there on or back.
+    let then = |to| Leg::compiled(line(0., 20.)).turned_off(10., &line(10., to));
+    let ticks = |d: f64| (d / super::SPEED * f64::from(crate::TICK_HZ)) as u64;
+    let way = Way {
+        leg: then(20.),
+        ..Way::none(at(0.))
+    };
+    let ends = [0., 20.].map(|z| End::Here(at(z).xz()));
+    let behind = Walk {
+        elapsed: ticks(4.),
+        ..Walk::new(Phase::Walks, ends, way, 0)
+    };
+    let meets = |leg: &Leg| {
+        let crew = Other {
+            who: 0,
+            leg,
+            at: 10.,
+            back: false,
+            rear: 0.,
+            alone: None,
+        };
+        crew.meets(&behind.stretch(ticks(9.)))
+    };
+    assert!(!meets(&then(20.)));
+    assert!(meets(&then(0.)));
 }
 
 /// No land at all, for an order that asks nothing of it.
