@@ -3,6 +3,7 @@
 //! copy of its waypoints or a scan of every building on every tick.
 #[cfg(test)]
 pub(crate) mod allocations;
+pub(crate) mod build;
 pub(crate) mod checkpoint;
 mod control;
 pub use control::Control;
@@ -582,6 +583,11 @@ impl Trail {
 }
 
 impl Leg {
+    /// How far it is, on foot.
+    pub(crate) fn length(&self) -> f64 {
+        self.offsets.last().copied().unwrap_or(0.)
+    }
+
     fn between(
         map: &crate::Snapshot<'_>,
         from: &str,
@@ -1371,6 +1377,7 @@ impl Traffic {
             || (self.supply.is_some() && self.lanes.iter().any(|l| l.delivery.is_some()))
             || self.unstaffed().is_some()
             || self.agents.iter().any(|a| a.lane.is_none())
+            || self.builds().iter().any(build::Build::open)
             // Its inputs are used up, also while it waits for its people.
             || (self.supply.iter().flat_map(|b| &b.production)).any(|job| job.batch.is_some())
     }
@@ -1496,7 +1503,8 @@ impl Traffic {
             if rule.listens() && self.supply.as_ref().is_some_and(|b| b.news(self.tick)) {
                 break;
             }
-            if self.struck() {
+            // Whoever keeps the layout puts it up before the next one.
+            if self.struck() || self.due_build().or_else(|| self.due_worker()).is_some() {
                 break;
             }
         }
@@ -1533,6 +1541,8 @@ impl Traffic {
         if self.supply.is_some() {
             self.take_back();
             self.walked();
+            self.builders_home();
+            // By their seats, so after the last one leaves.
             self.swing();
         }
         if let Some(board) = &mut self.supply {
@@ -1546,6 +1556,7 @@ impl Traffic {
                     TrafficStatus::Stalled
                 };
             }
+            self.build();
             self.custody
                 .as_mut()
                 .expect("supply trial")

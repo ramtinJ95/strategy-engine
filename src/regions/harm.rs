@@ -2,7 +2,7 @@
 //! can take no more breaks by the player's own command, and a body falls. The
 //! record of orders has the order to strike and nothing of what follows from
 //! it.
-use super::{Action, Cache, physical, worker::LiveResult};
+use super::{Action, Cache, Reply, physical, worker::LiveResult};
 use crate::{
     Trial,
     harm::{Blow, Condition, Outcome, Target},
@@ -298,20 +298,25 @@ impl Cache {
         // Nobody still looks at the land before it.
         self.await_look()?;
         let answer = self.ask(&action)?;
-        self.follow_from(action, answer.recv().map_err(|e| e.to_string()).flatten())
+        self.follow_from(action, answer.recv().map_err(|e| e.to_string()).flatten())?;
+        Ok(())
     }
 
     fn ask(&self, action: &Action) -> Result<Receiver<LiveResult>, String> {
         (self.worker).follow_up(self.revision, action.clone(), self.prepared.as_ref())
     }
 
-    fn follow_from(&mut self, action: Action, answer: LiveResult) -> Result<(), String> {
+    pub(super) fn follow_from(
+        &mut self,
+        action: Action,
+        answer: LiveResult,
+    ) -> Result<Option<Reply<'static>>, String> {
         let waiting = self.requested.replace(action);
         self.derives = true;
-        let done = self.apply_live(answer).map(drop);
+        let reply = self.apply_live(answer);
         self.derives = false;
         self.requested = waiting;
-        done
+        reply
     }
 
     /// Parts that no longer stand, or stand anew after an edit, are as good

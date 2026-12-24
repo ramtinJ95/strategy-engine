@@ -87,7 +87,7 @@ impl Traffic {
     /// ground they gave each other on it is what keeps them from meeting where
     /// neither gets past.
     pub(crate) fn going_on(&self) -> Option<Vec<Agent>> {
-        let goes = |a: &&Agent| a.lane.is_none() || a.fallen.is_some();
+        let goes = |a: &&Agent| a.fallen.is_some() || a.lane.is_none() && !self.hired_out(a);
         let mut loose: Vec<_> = self.agents.iter().filter(goes).collect();
         let busy = |a: &&Agent| a.under_way() || a.strikes() || a.ready > self.tick;
         if !loose.iter().any(busy) {

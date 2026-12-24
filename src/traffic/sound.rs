@@ -101,6 +101,10 @@ impl Supply {
             && self.needs.iter().all(|n| bin(n.bin))
             && self.restocked.keys().all(|&at| bin(at))
             && self.arrived.iter().all(|&(id, _)| order(id))
+            && self.works.iter().all(|build| {
+                build.requests.len() == build.takes.goods.len()
+                    && build.requests.iter().all(|&id| order(id))
+            })
             && self.production.iter().all(|job| {
                 job.crew.is_none_or(|crew| crew < lanes.len())
                     && job.inputs.len() == job.process.inputs.len()
@@ -166,6 +170,17 @@ impl Supply {
         }
         for need in &self.needs {
             count(&need.good, need.used.into());
+        }
+        for build in &self.works {
+            for (&id, takes) in build.requests.iter().zip(&build.takes.goods) {
+                let gone = match (build.open(), build.used_goods()) {
+                    (true, true) => takes.units,
+                    (true, false) => 0,
+                    // All that came for it, used or not.
+                    (false, _) => self.requests[id].delivered,
+                };
+                count(&takes.good, gone.into());
+            }
         }
         for loss in &self.lost {
             count(&loss.good, 1);

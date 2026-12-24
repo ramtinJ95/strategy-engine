@@ -467,6 +467,13 @@ impl Supply {
         Some(self.row(&self.trace(tick, r.target, r.coming())))
     }
 
+    /// What the units still to come by an order wait for. None once all came.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn waits_for(&self, tick: u64, order: usize) -> Option<MissRow<'_>> {
+        let r = &self.requests[order];
+        (r.coming() != 0).then(|| self.row(&self.trace(tick, r.target, r.coming())))
+    }
+
     /// What a site uses up, each with the units it has of it and whether it
     /// is short.
     #[cfg(feature = "viewer")]

@@ -348,6 +348,12 @@ impl Traffic {
         waits.collect()
     }
 
+    /// Whether an order's goods lie ready and nobody at work takes from there.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn nobody_takes(&self, request: usize) -> bool {
+        (self.unstaffed_orders().iter()).any(|(id, ..)| *id == request)
+    }
+
     /// Everyone a process waits for, by their seat. Those on the way to it
     /// count once all it needs is there, or somebody is off the job.
     pub(crate) fn waits_for(&self, job: &super::Station) -> Vec<usize> {
