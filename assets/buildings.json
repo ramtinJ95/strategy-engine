@@ -64,48 +64,82 @@
       "race": { "width_cm": 100, "depth_cm": 45, "bank": 2.0, "max_cut_cm": 250, "reach_m": 30, "roughness": 0.03 }
     }
   },
-  "house": {
-    "wall_cm": [290, 410], "rise_cm": [105, 320],
-    "roofs": ["gable", "hip"],
-    "front_bays": ["window", "slit"],
-    "side_bays": ["window", "window", "window", "window", "slit", "slit", "slit", "solid"],
-    "plaster": ["lime", "ochre", "sage", "chalk"],
-    "tiles": ["tile", "clay", "slate"],
-    "wings": [{ "width": 2.5, "depth": 2 }, { "width": 3, "depth": 2 }, { "width": 3.5, "depth": 2 }, { "plan": "round", "width": 2.5, "depth": 2 }]
-  },
-  "store": {
-    "wall_cm": [290, 410], "rise_cm": [105, 320],
-    "roofs": ["gable", "hip"],
-    "front_bays": ["window", "slit"],
-    "side_bays": ["window", "slit"],
-    "plaster": ["sage"],
-    "tiles": ["slate"],
-    "wings": [{ "plan": "round", "width": 2.5, "depth": 2 }, { "width": 2.5, "depth": 2 }]
-  },
-  "bakery": {
-    "wall_cm": [315, 355], "rise_cm": [155, 195],
-    "roofs": ["hip"],
-    "front_bays": ["window"],
-    "side_bays": ["slit", "window"],
-    "plaster": ["lime", "ochre"],
-    "tiles": ["tile"]
-  },
-  "watermill": {
-    "wall_cm": [410, 460], "rise_cm": [215, 260],
-    "roofs": ["gable"],
-    "front_bays": ["window"],
-    "side_bays": ["slit", "window"],
-    "plaster": ["lime", "chalk"],
-    "tiles": ["tile"],
-    "rotor": "undershot",
-    "wings": [{ "width": 2.5, "depth": 2 }]
-  },
-  "mill": {
-    "wall_cm": [405, 535], "rise_cm": [150, 265],
-    "roofs": ["gable"],
-    "front_bays": ["window", "slit"],
-    "side_bays": ["slit", "window"],
-    "plaster": ["lime", "chalk"],
-    "tiles": ["slate", "tile"]
-  }
+  "valley": ["store", "watermill", "bakery", "house"],
+  "ward": ["house", "mill", "store", "house"],
+  "shapes": [
+    {
+      "id": "house", "digest": 0,
+      "wall_cm": [290, 410], "rise_cm": [105, 320],
+      "roofs": ["gable", "hip"],
+      "front_bays": ["window", "slit"],
+      "side_bays": ["window", "window", "window", "window", "slit", "slit", "slit", "solid"],
+      "plaster": ["lime", "ochre", "sage", "chalk"],
+      "tiles": ["tile", "clay", "slate"],
+      "wings": [{ "width": 2.5, "depth": 2 }, { "width": 3, "depth": 2 }, { "width": 3.5, "depth": 2 }, { "plan": "round", "width": 2.5, "depth": 2 }],
+      "yard": [["flowers"], ["woodpile", "barrel"], ["barrel"]]
+    },
+    {
+      "id": "mill", "digest": 1,
+      "wall_cm": [405, 535], "rise_cm": [150, 265],
+      "roofs": ["gable"],
+      "front_bays": ["window", "slit"],
+      "side_bays": ["slit", "window"],
+      "plaster": ["lime", "chalk"],
+      "tiles": ["slate", "tile"],
+      "yard": [["mill_sign"], ["lamp_post"], ["barrels", "turnips"]]
+    },
+    {
+      "id": "watermill", "digest": 3,
+      "wall_cm": [410, 460], "rise_cm": [215, 260],
+      "roofs": ["gable"],
+      "front_bays": ["window"],
+      "side_bays": ["slit", "window"],
+      "plaster": ["lime", "chalk"],
+      "tiles": ["tile"],
+      "wings": [{ "width": 2.5, "depth": 2 }],
+      "carries": [
+        { "part": "wheel", "rotor": "undershot", "dry": "mill" },
+        { "part": "wheat" }, { "part": "gables" }, { "part": "flue" }, { "part": "loft" }
+      ],
+      "yard": [["barrels", "lamp_post"], ["apples", "flowers"]]
+    },
+    {
+      "id": "store", "digest": 2,
+      "wall_cm": [290, 410], "rise_cm": [105, 320],
+      "roofs": ["gable", "hip"],
+      "front_bays": ["window", "slit"],
+      "side_bays": ["window", "slit"],
+      "plaster": ["sage"],
+      "tiles": ["slate"],
+      "wings": [{ "plan": "round", "width": 2.5, "depth": 2 }, { "width": 2.5, "depth": 2 }],
+      "entrance": { "bay": "loading", "lift_cm": 90 },
+      "landmark": "lantern",
+      "yard": [["store_sign"], ["stall", "lamp_post"], ["apples", "cabbages", "barrels"], ["turnips", "barrel"]]
+    },
+    {
+      "id": "bakery", "digest": 4,
+      "wall_cm": [315, 355], "rise_cm": [155, 195],
+      "roofs": ["hip"],
+      "front_bays": ["window"],
+      "side_bays": ["slit", "window"],
+      "plaster": ["lime", "ochre"],
+      "tiles": ["tile"],
+      "carries": [
+        { "part": "stack", "at": [-0.9, 0.62], "taller": -0.17 },
+        { "part": "stack", "at": [0.9, -0.62], "taller": 0.17 }
+      ],
+      "yard": [["bakery_sign"], ["flowers", "lamp_post"], ["woodpile", "woodpile"], ["barrel"]]
+    },
+    {
+      "id": "shed", "size": [6, 4],
+      "wall_cm": [380, 410], "rise_cm": [110, 150],
+      "roofs": ["gable"],
+      "front_bays": ["loading"],
+      "side_bays": ["solid", "slit"],
+      "plaster": ["ochre"],
+      "tiles": ["clay"],
+      "carries": [{ "part": "stack", "at": [1.2, -0.6] }],
+      "yard": [["woodpile", "woodpile"], ["barrel"]]
+    }
+  ]
 }

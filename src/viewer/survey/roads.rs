@@ -1077,7 +1077,7 @@ impl Survey {
                 let role = site.role().entry();
                 let projection = if site.loading_bay() {
                     "  ·  Canopy reserved"
-                } else if site.watermill() {
+                } else if site.rotor().is_some() {
                     "  ·  Wheel reserved"
                 } else {
                     ""

@@ -2,7 +2,7 @@
 //! world representation. Regenerating the map is an explicit edit; land and
 //! water edits re-derive only the generated cover (see `cover`).
 use crate::barrier::KitName;
-use crate::{Archetype, Command, Landmark, Prop, Session, Side, Site, Terrace, World};
+use crate::{Command, Landmark, Prop, Session, Side, Site, Terrace, World};
 use glam::{DVec2, IVec2};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -439,7 +439,7 @@ impl Site {
         if let Some(c) = self.construction {
             let kit = crate::kit::kit()?;
             if self.loading_bay() {
-                kit.loading_store(self, seed);
+                kit.roll_fitted(self, c.archetype, seed);
             } else {
                 kit.roll(self, c.archetype, seed);
             }
@@ -788,20 +788,18 @@ impl Recipe {
                     street.doors[usize::from(!east)],
                 ),
             };
-            let mut plot = Site::new(at.as_dvec2().to_array(), [5., 5.], Some(door));
+            let kit = crate::kit::kit()?;
+            let role = (self.hydrology.is_some()).then(|| kit.valley(usize::from(i)));
+            let size = role.map_or([5., 5.], |role| kit.plot(role.entry().shape, door));
+            let mut plot = Site::new(at.as_dvec2().to_array(), size, Some(door));
             plot.door_angle = Some(90.);
             let seed = Stream::new(self.seed, u32::from(i) + 1).next();
             // Fit the default bread route's workshops at generation, not
             // when a player assigns a delivery to an existing building.
-            match (self.hydrology, i) {
-                (Some(_), 0) => {
-                    plot.landmark = Some(Landmark::Lantern);
-                    crate::kit::kit()?.loading_store(&mut plot, seed);
-                }
-                (Some(_), 1) => crate::kit::kit()?.roll(&mut plot, Archetype::Watermill, seed),
-                (Some(_), 2) => crate::kit::kit()?.roll(&mut plot, Archetype::Bakery, seed),
-                (Some(_), _) => crate::kit::kit()?.roll(&mut plot, Archetype::House, seed),
-                _ => plot.vary_building(seed)?,
+            if let Some(role) = role {
+                kit.fit(&mut plot, role, seed);
+            } else {
+                plot.vary_building(seed)?;
             }
             let id = format!("plot{}", i + 1);
             let world = &mut session.world;
@@ -810,10 +808,12 @@ impl Recipe {
             // that race nor the river turns it, keep the same workshop
             // on this plot but remove the water drive and its earthwork.
             let built = &world.sites[&id];
-            if built.stalled(|p| Some(world.water(p))) {
-                let mut mill = built.plan.clone();
-                crate::kit::kit()?.roll(&mut mill, Archetype::Mill, seed);
-                world.place(id, mill)?;
+            if built.stalled(|p| Some(world.water(p)))
+                && let Some(dry) = kit.dry(built.shape())
+            {
+                let mut still = built.plan.clone();
+                kit.roll(&mut still, dry, seed);
+                world.place(id, still)?;
             }
         }
         self.defences(&mut session.world, street);
@@ -934,13 +934,8 @@ impl Recipe {
     fn roll_plot(self, site: &mut Site, slot: u8, seed: u32) -> Result<(), String> {
         if matches!(self.landscape, Landscape::Street | Landscape::Town) {
             // Removing sails or lantern later doesn't change the slot's rolls.
-            let archetype = match slot {
-                1 => Archetype::Mill,
-                2 => Archetype::Store,
-                _ => Archetype::House,
-            };
             let kit = crate::kit::kit()?;
-            kit.roll(site, archetype, seed);
+            kit.roll(site, kit.ward(usize::from(slot)), seed);
             if self.landscape == Landscape::Town {
                 let c = site.construction.as_mut().unwrap();
                 c.eave_lip = Some(kit.town_eave_lip);
