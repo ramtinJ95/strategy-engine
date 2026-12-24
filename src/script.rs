@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The scripts that come with the game, by name.
-pub(crate) const LIBRARY: [(&str, &str); 8] = [
+pub(crate) const LIBRARY: [(&str, &str); 9] = [
     (
         "full_loads",
         include_str!("../assets/scripts/full-loads.luau"),
@@ -39,6 +39,10 @@ pub(crate) const LIBRARY: [(&str, &str); 8] = [
     ("stand_to", include_str!("../assets/scripts/stand-to.luau")),
     ("muster", include_str!("../assets/scripts/muster.luau")),
     ("breach", include_str!("../assets/scripts/breach.luau")),
+    (
+        "siege_day",
+        include_str!("../assets/scripts/siege-day.luau"),
+    ),
 ];
 
 /// The longest script, in bytes.

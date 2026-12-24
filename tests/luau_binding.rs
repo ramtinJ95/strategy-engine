@@ -282,27 +282,27 @@ fn scripts_muster_a_group_and_send_a_raid_through_the_breach() {
 }
 
 /// A siege day in the default valley by one script, from the scout's morning
-/// to the mended palisade at the next dawn.
+/// to the mended palisade at the next dawn. What was saved at that dawn plays
+/// on to the same end in another process, by the rule it was saved with.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
 fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
-    let rules = include_str!("../assets/scripts/siege-day.luau");
+    let cache = TempDir::new("siege-day");
+    let drive = |lines: &str| {
+        let viewer = Viewer::with(None, 4, |engine| {
+            engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+        });
+        show(viewer, lines)
+    };
     let trace = include_str!("traces/live-day.jsonl");
-    let frames = play(trace);
-    let mut applied = false;
+    let frames = drive(trace);
     for (line, f) in trace.lines().zip(&frames) {
         let script = &f["script"];
         let wrong = [&f["editor_error"], &script["order_refused"]];
         assert!(wrong.iter().all(|w| w.is_null()), "{line}: {wrong:?}");
         assert!(script["failed"].is_null() && script["refused"].is_null());
-        let action: Value = serde_json::from_str(line).unwrap();
-        applied |= action["script"]["source"] == rules;
     }
-    assert!(
-        applied,
-        "the trace plays another text than the shipped script"
-    );
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     // The replies to `inspect`, one for each part of the day.
     let parts: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
@@ -386,6 +386,28 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
     assert!(made(mended, "plot3") > made(dusk, "plot3"));
     let work = &mended["traffic"]["supply"]["works"][0];
     assert_eq!(work["phase"], "stands");
+
+    // The save of that dawn, here after another rule and in a new process.
+    let at = |what: &str| trace.lines().position(|line| line.contains(what)).unwrap();
+    let (save, load) = (at(r#""control":"save""#), at(r#""control":"load""#));
+    let another = at(r#""named":"muster""#);
+    let rest: Vec<_> = trace.lines().take(another).skip(save + 2).collect();
+    let again = drive(&format!(
+        "{}\n{{\"op\":\"settle\"}}\n{}",
+        trace.lines().nth(load).unwrap(),
+        rest.join("\n")
+    ));
+    let rule = |f: &Value| f["script"]["running"].clone();
+    let saved = &frames[save];
+    assert_eq!(rule(saved)["name"], "siege_day");
+    assert_eq!(rule(&frames[load - 1])["name"], "muster");
+    for f in [frames.last().unwrap(), &again[1]] {
+        assert_eq!((rule(f), &f["traffic"]), (rule(saved), &saved["traffic"]));
+    }
+    let end = again.iter().rfind(|f| f["people"].is_array()).unwrap();
+    for part in ["traffic", "people", "minute"] {
+        assert!(end[part] == mended[part], "{part} after the load");
+    }
 }
 
 /// At a window's pace a slow script holds the clock and nothing else. What

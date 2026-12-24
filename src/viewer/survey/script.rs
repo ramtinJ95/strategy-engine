@@ -155,6 +155,7 @@ pub(super) fn label(name: &str) -> &str {
         "stand_to" => "Stand to",
         "muster" => "Muster",
         "breach" => "Breach",
+        "siege_day" => "Siege day",
         "edited" => "Edited script",
         other => other,
     }
