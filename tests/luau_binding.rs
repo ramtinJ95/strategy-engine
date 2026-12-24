@@ -528,16 +528,17 @@ fn a_script_that_thinks_holds_the_clock_and_not_the_view() {
         held[0]["camera"]["target"],
         frames[last]["camera"]["target"]
     );
-    let says = |f: &Value, what: &str| {
-        let labels = f["labels"].as_array().unwrap();
-        labels
-            .iter()
-            .position(|l| l[0].as_str().unwrap().contains(what))
-    };
     // Both on the tick that the clock stood at.
     let end = frames.last().unwrap();
-    let row = |by: &str| says(end, &format!("← {by}")).unwrap_or_else(|| panic!("{by}"));
-    assert!(row("edited") < row("player"));
+    let labels = end["labels"].as_array().unwrap();
+    let row = |order: &str, by: &str| {
+        let is = |l: &Value| {
+            l[0].as_str()
+                .is_some_and(|l| l.contains(order) && l.contains(by))
+        };
+        (labels.iter().position(is)).unwrap_or_else(|| panic!("{order} {by}"))
+    };
+    assert!(row("· reorder", "← edited") < row("· duty", "← player"));
     let orders = &end["script"]["orders"];
     assert_eq!(orders[0]["tick"], held[0]["traffic"]["tick"]);
     let off = |f: &Value| {
