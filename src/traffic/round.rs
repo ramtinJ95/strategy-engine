@@ -324,3 +324,57 @@ fn files_off_the_road_give_way_unless_they_only_cross() {
         assert!(!east.conflicts(&course(a, b)), "{a:?} {b:?}");
     }
 }
+
+#[test]
+fn a_crew_with_no_way_left_stops_and_goes_on_once_one_opens() {
+    use crate::{RoadClosure, Session, Trial, traffic::TrafficStatus};
+    /// Land that is shut just ahead of whoever is out, or open.
+    struct Land(bool);
+    impl Relay for Land {
+        fn leg(&mut self, leg: &Leg, _: Option<&str>) -> Result<Arc<Leg>, String> {
+            if self.0 {
+                return Err("no way".into());
+            }
+            Ok(Leg::compiled(leg.forecast.clone()))
+        }
+        fn shut(&self) -> bool {
+            self.0
+        }
+        fn cut(&mut self, _: &Leg, from: f64) -> Result<Option<f64>, String> {
+            Ok(self.0.then_some(from + 2.))
+        }
+    }
+    let mut s = Session::default();
+    for line in include_str!("../../scenes/supply.jsonl").lines().take(2) {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let Some(Trial::Traffic(mut t)) = s.trial.take() else {
+        unreachable!()
+    };
+    let edit = |t: &mut super::Traffic, must, shut| {
+        let mut reply = RoadClosure {
+            id: "wall".into(),
+            closed: false,
+            rerouted: vec![],
+            past_fork: vec![],
+            stranded: vec![],
+        };
+        t.migrate(None, &mut reply, must, Land(shut));
+        reply.stranded.len()
+    };
+    let out = |t: &super::Traffic| -> Vec<_> { t.agents.iter().map(|a| a.position).collect() };
+    t.advance(300).unwrap();
+    assert!(out(&t).iter().flatten().count() > 0);
+    // The player's own edit is refused, and so changes nothing for them.
+    assert!(edit(&mut t.clone(), false, true) > 0);
+    // What cannot be refused stops them where they are, with what they carry.
+    assert_eq!(edit(&mut t, true, true), 0);
+    let stopped = out(&t);
+    t.advance(600).unwrap();
+    assert_eq!(out(&t), stopped);
+    assert_eq!(edit(&mut t, false, false), 0);
+    for _ in 0..40 {
+        t.advance(500).unwrap();
+    }
+    assert_eq!(t.status, TrafficStatus::Shortage);
+}
