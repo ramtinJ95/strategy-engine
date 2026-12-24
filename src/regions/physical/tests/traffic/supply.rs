@@ -5057,6 +5057,69 @@ fn whoever_is_out_for_work_stays_through_a_call_off_and_the_undo_of_their_house(
     }
 }
 
+/// Whoever is stopped on open ground is told to go where they are: a builder
+/// on the way to the work, and one on the way home from it.
+#[test]
+fn a_builder_under_way_in_the_open_can_be_stopped_and_sent_on() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    run(&mut s, json!({"op":"start_work"}));
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    );
+    run(
+        &mut s,
+        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"},
+            "takes":{"goods":[],"ticks":1200}}),
+    );
+    let who = s.cache.traffic().unwrap().builds()[0]
+        .worker
+        .clone()
+        .unwrap();
+    let group = [who.clone()];
+    // Within a few metres of the work there is no road.
+    let near = |s: &mut Stream| {
+        step_by(s, |t| {
+            let at = t.agents[t.seat(&who).unwrap()].at();
+            at.is_some_and(|at| (1.0..4.0).contains(&at.xz().distance(t.builds()[0].spot)))
+        });
+        places(s, &group)[0]
+    };
+    let at = near(&mut s);
+    run(&mut s, json!({"op":"duty","resident":who,"on":false}));
+    assert!(stops(&mut s, &group)[0].distance(at) < 1.);
+    run(&mut s, json!({"op":"duty","resident":who,"on":true}));
+    step_until(&mut s, |t| {
+        matches!(t.builds()[0].phase, Phase::Runs { .. })
+    });
+    run(&mut s, json!({"op":"cancel_work","order":"build#1"}));
+    near(&mut s);
+    s.execute(group_order(&group, json!({"go":{"ground":[116.,-3.]}})))
+        .unwrap();
+    let there = stops(&mut s, &group)[0].xz();
+    assert!(there.distance(DVec2::new(116., -3.)) < 1.);
+    s.execute(group_order(&group, json!("stand_down"))).unwrap();
+    let at = near(&mut s);
+    // Called back on the way, they hold where they are.
+    s.execute(group_order(&group, json!("hold"))).unwrap();
+    assert!(stops(&mut s, &group)[0].distance(at) < 1.);
+    s.execute(group_order(&group, json!("stand_down"))).unwrap();
+    let at = near(&mut s);
+    // And by a script that wants them to stay where they are.
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+            local p = ask.person('{who}')
+            if p.doing == 'walking' then order.send('{who}', p.x, p.z) end
+        end }}"
+    )));
+    let stops_at = stops(&mut s, &group)[0];
+    assert!(s.cache.slot.failed().is_none() && s.cache.slot.refused().is_none());
+    assert!(stops_at.distance(at) < 3.);
+}
+
 #[test]
 fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
     use crate::traffic::build::Phase;
