@@ -536,7 +536,7 @@ impl Grid<'_> {
         // only add candidates; always check the current exact 3D position.
         let x = ((p.x - 1.) * 0.5).floor() as i32;
         let z = ((p.z - 1.) * 0.5).floor() as i32;
-        let here = self.entries[i].body.map(|b| b.0);
+        let here = self.entries.get(i).and_then(|e| e.body).map(|b| b.0);
         for dx in 0..=1 {
             for dz in 0..=1 {
                 let mut j = self.heads[self.bucket(x + dx, z + dz)];
@@ -609,11 +609,16 @@ fn grid_matches_full_scan_through_cell_edges_and_removals() {
         );
         let width = if i % 3 == 0 { 0.8 } else { 0.6 };
         let size = DVec3::new(width, super::HEIGHT, width);
+        let here = (grid.entries.get(i)).and_then(|e| Some(e.body?.0));
         let expected = grid.entries.iter().enumerate().any(|(j, entry)| {
-            i != j
-                && entry
-                    .body
-                    .is_some_and(|(q, other)| (q - p).abs().cmplt(gap((other + size) * 0.5)).all())
+            let near = |at: DVec3| {
+                (entry.body)
+                    .filter(|(q, other)| (q - at).abs().cmplt(gap((other + size) * 0.5)).all())
+                    .map(|(q, _)| q.distance_squared(at))
+            };
+            // Two who are too close already may part.
+            let parts = |d: f64| here.and_then(near).is_some_and(|was| d > was);
+            i != j && near(p).is_some_and(|d| !parts(d))
         });
         assert_eq!(grid.occupied(i, p, size), expected, "{p:?}");
     }

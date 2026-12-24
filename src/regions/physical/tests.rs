@@ -1409,9 +1409,10 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
     assert_eq!(run(&mut s, json!({"op":"census"})).unwrap(), census);
     run(&mut s, json!({"op":"step","ticks":1})).unwrap();
     // New land is the resident terrain edit; the session's road and its
-    // closure are taken again, and the trial ends as it does resident.
+    // closure are taken again, and the delivery ends as it does resident. Only
+    // the people keep their places.
     s.execute(terrain(74, 10, 14.)).unwrap();
-    assert!(s.cache.prepared.is_none());
+    assert!(s.cache.traffic().unwrap().crews().is_empty());
     let mut resident = pkg.resident();
     let Action::Terrain { relief, hydrology } = terrain(74, 10, 14.) else {
         unreachable!()

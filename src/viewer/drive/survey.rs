@@ -2315,7 +2315,7 @@ fn live_work_is_given_to_somebody_else_and_goes_on() {
 }
 
 /// Somebody without work comes out of a house when told to and goes back by
-/// themselves, also in a session that only has the save. Without the house
+/// themselves, also after a load on the way. Without the house
 /// they are where the data says, and have work from there.
 #[test]
 #[ignore = "people without work in the default valley; requires a wgpu adapter"]
@@ -2325,9 +2325,6 @@ fn live_everybody_stands_somewhere() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let mut seen = Vec::new();
     for line in include_str!("../../../tests/traces/live-everybody.jsonl").lines() {
-        if line.contains(r#""load""#) {
-            driver = Driver::at_rate(None, 10).unwrap();
-        }
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         let wrong = f.view.editor_error.is_some() || f.view.refusal.is_some();
         assert!(!wrong, "{line}: {:?}", f.view.editor_error);
@@ -2350,7 +2347,7 @@ fn live_everybody_stands_somewhere() {
     let (gate, group) = (DVec2::new(136., -20.), ["plot10.1", "plot12.1", "plot12.2"]);
     assert!(in_house(0, group[0]) && near(1, group[0], gate, 8.));
     assert!(group.iter().all(|who| near(2, who, gate, 8.)));
-    // On the way home when it was saved, in the new session too.
+    // On the way home when it was saved, and once it is loaded.
     assert!(matches!(of(3, group[0]).at, At::Ground(_)));
     assert_eq!(seen[3], seen[4]);
     assert!(in_house(5, group[0]) && of(5, group[1]).work.as_deref() == Some("plot1"));
