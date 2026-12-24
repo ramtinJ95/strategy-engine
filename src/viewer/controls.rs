@@ -116,11 +116,19 @@ pub enum Control {
     /// Put back a valley saved on this plan, paused. It is built beside the
     /// running one, which stays as it is if the save cannot be taken.
     Load { slot: String },
+    /// Leave the valley that is played, and what was not saved of it, for a
+    /// new game on a published revision, or on the valley that comes with
+    /// the game with null. The rule of that revision is in force from its
+    /// start. A revision that fails a check leaves the running one as it is.
+    NewGame {
+        #[serde(default)]
+        revision: Option<String>,
+    },
     /// Let another rule decide how many units each crew loads, from the next
     /// tick on. A script is checked while play goes on; a refusal keeps the
     /// rule in force.
     ApplyScript { script: crate::Script },
-    /// Stop waiting for the save being loaded or the scene being opened,
+    /// Stop waiting for the save or new game being loaded or the scene opened,
     /// and stay in the shown one. The only control taken while either is.
     CancelWait {},
     /// Open or close one gate.
@@ -320,6 +328,9 @@ pub(super) trait Stage {
     fn load(&mut self, _slot: &str) -> Result<(), String> {
         Err("saves require the live valley".into())
     }
+    fn new_game(&mut self, _revision: Option<String>) -> Result<(), String> {
+        Err("a new game requires the live valley".into())
+    }
     fn set_speed(&mut self, _rate: u32) -> Result<(), String> {
         Err("play speed requires the live valley".into())
     }
@@ -502,6 +513,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Break { id, part } => stage.wall(WallEdit::Break { id, part })?,
         Control::Save { slot } => stage.save(&slot)?,
         Control::Load { slot } => stage.load(&slot)?,
+        Control::NewGame { revision } => stage.new_game(revision)?,
         Control::ApplyScript { script } => stage.apply_script(script)?,
         // The viewer takes it while there is a wait, before any stage.
         Control::CancelWait {} => return Err("nothing is loading or opening".into()),

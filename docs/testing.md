@@ -1681,6 +1681,38 @@ open a private copy with `"$bin" --viewer --slot "$root" mill grain` or
 
 These slots don't restore an applied script.
 
+### Publish a valley with its script
+
+A revision of a valley is a directory with a `generate` recipe in `plan.jsonl`,
+the script a new game starts on in `rules.luau`, and a manifest. Without a
+script it starts on the built-in rule. `describe_scenario` runs the strict
+checker, so a script that fails it is not published:
+
+```sh
+export STRATEGY_DRIVE_CACHE=$(mktemp -d)
+root=$STRATEGY_DRIVE_CACHE/strategy-engine/revisions
+for name in one-carrier changed no-script own-script; do
+  mkdir -p "$root/$name"
+  cp scenes/river.jsonl "$root/$name/plan.jsonl"
+  [ $name = no-script ] || cp assets/scripts/one-carrier.luau "$root/$name/rules.luau"
+  [ $name != own-script ] || echo '-- of its own' >> "$root/$name/rules.luau"
+  echo "{\"op\":\"describe_scenario\",\"revision\":\"$name\"}" | "$bin" --scenario "$root" |
+    jq -e .manifest > "$root/$name/manifest.json"
+done
+echo '-- edited later' >> "$root/changed/rules.luau"
+STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/live-revision.jsonl > target/live-revision.jsonl
+jq -c '[.traffic.tick, .script.began, .script.running.name, .script.as_began, .editor_error]' target/live-revision.jsonl | uniq
+```
+
+In the viewer: **Scenario**, **New game**, a revision, **Start new game…**. It
+asks first: the valley being played is left, and what was not saved of it is
+lost. The script panel names the rule in force and what it came from: the
+revision, or the save that was loaded. As a control: `{"op":"control","control":"new_game","revision":"one-carrier"}`,
+with null for the valley that comes with the game. The new game is built
+beside the running one, which goes on if a check fails. The viewer looks for
+revisions in `strategy-engine/revisions` under the user data directory, beside
+its saves. A revision only says what a new game starts on; it changes no save.
+
 ### Save the live valley
 
 In the default viewer, open **Scenario**, pick a slot and use **Save** or
