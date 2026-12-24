@@ -173,6 +173,8 @@ pub enum Control {
         people: Vec<PersonId>,
         order: crate::traffic::group::GroupOrder,
     },
+    /// Take the notice of whom a delivery took out of their group as read.
+    ReadParted {},
     /// Put somebody new of a kind on the ground at a point, [x,z].
     PutPerson { kind: crate::Kind, at: [f64; 2] },
     /// Show where they would stand, or why nobody would be put there.
@@ -387,6 +389,9 @@ pub(super) trait Stage {
     fn set_sight(&mut self, _viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
         Err("sight requires the live valley".into())
     }
+    fn read_parted(&mut self) -> Result<(), String> {
+        Err("groups require the live valley".into())
+    }
     fn set_reports(&mut self, _shown: bool) -> Result<(), String> {
         Err("reported ground requires the live valley".into())
     }
@@ -403,6 +408,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
                 | Control::Heatmap { .. }
                 | Control::Sight { .. }
                 | Control::Reports { .. }
+                | Control::ReadParted {}
                 | Control::Drawer { .. }
                 | Control::Interface { .. }
                 | Control::Home {}
@@ -496,6 +502,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::ChoosePeople { people } => stage.choose_people(people)?,
         Control::Group { people, order } => stage.order_group(people, order)?,
         Control::AimGroup { people, order } => stage.aim_group(people, order)?,
+        Control::ReadParted {} => stage.read_parted()?,
         Control::PutPerson { kind, at } => stage.put_person(kind, at)?,
         Control::AimPut { kind, at } => stage.aim_put(kind, at)?,
         Control::RemovePerson { carrier } => stage.remove_person(carrier)?,

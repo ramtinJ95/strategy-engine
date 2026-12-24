@@ -420,6 +420,12 @@ struct View<'a> {
     /// Whom the player chose for one order.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     chosen: &'a [crate::PersonId],
+    /// Who the list says cannot follow the last order to several people.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    refused: &'a [crate::traffic::group::Refused],
+    /// Whether the notice of who left their group was not read yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    parted_unread: bool,
     /// The live valley's groups, with who left which work and what waits.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     groups: Vec<crate::traffic::group::Group>,
@@ -1153,6 +1159,11 @@ impl Driver {
                     Mode::Survey(s) => s.chosen(),
                     Mode::Edit(_) => &[],
                 },
+                refused: match &v.mode {
+                    Mode::Survey(s) => s.refused_last(),
+                    Mode::Edit(_) => &[],
+                },
+                parted_unread: matches!(&v.mode, Mode::Survey(s) if s.parted_unread()),
                 groups: match &v.mode {
                     Mode::Survey(s) => s.live.cache.groups(),
                     Mode::Edit(_) => Vec::new(),
@@ -1646,6 +1657,8 @@ fn view_without_a_slot_omits_saved() {
         speed: 1,
         carrier: None,
         chosen: &[],
+        refused: &[],
+        parted_unread: false,
         groups: Vec::new(),
         household: None,
         people: None,

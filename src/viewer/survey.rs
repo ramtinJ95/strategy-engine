@@ -395,6 +395,10 @@ impl Stage for Survey {
     fn set_sight(&mut self, viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
         self.watch(viewer)
     }
+    fn read_parted(&mut self) -> Result<(), String> {
+        Survey::read_parted(self);
+        Ok(())
+    }
     fn set_reports(&mut self, shown: bool) -> Result<(), String> {
         self.reports.shown = shown;
         Ok(())

@@ -1678,33 +1678,42 @@ fn live_group_musters_from_work_and_goes_back_to_it() {
         match shot {
             1 => jobs = work(),
             2 => assert!(groups.is_empty() && work() == jobs),
-            3 => assert!(preview() == Some(6) && says("Click to send 6 people here")),
-            4 => assert!(groups[0].people.iter().any(|p| !p.holds)),
+            // Everyone who cannot go is named with the reason, and still is
+            // while the player takes people out of the choice.
+            3 | 4 => {
+                assert_eq!(f.view.refused.len(), 6);
+                assert!(f.view.chosen.len() == 9 - shot && groups.is_empty());
+                assert!(says("Cannot follow the order · There is water here"));
+            }
+            5 => assert!(preview() == Some(6) && says("Click to send 6 people here")),
+            6 => assert!(groups[0].people.iter().any(|p| !p.holds)),
             // The list names what each left, and what waits for them.
-            5 | 6 => {
+            7 | 8 => {
                 let people = &groups[0].people;
                 assert!(people.len() == 6 && people.iter().all(|p| p.holds));
                 assert!(people.iter().all(|p| p.site.is_some()));
                 assert!(says("makes no flour") && says("grain for Watermill left at Store"));
             }
-            7 => assert!(groups.is_empty() && work() == jobs),
-            8 => {
+            9 => assert!(groups.is_empty() && work() == jobs),
+            10 => {
                 assert_eq!(f.traffic.as_ref().unwrap().status, TrafficStatus::Running);
                 assert!(work() == jobs && !says("waits for"));
             }
-            9 => {
-                assert!(groups[0].people.is_empty() && groups[0].parted.len() == 6);
-                assert!(says("as the delivery ended"));
-            }
-            10 => assert_eq!(preview(), Some(12)),
             11 => {
+                assert!(groups[0].people.is_empty() && groups[0].parted.len() == 6);
+                assert!(says("as the delivery ended") && f.view.parted_unread);
+            }
+            12 => assert!(preview() == Some(12) && !f.view.parted_unread),
+            13 => {
                 let people = &groups[0].people;
                 assert!(people.len() == 12 && people.iter().all(|p| p.holds));
             }
+            // One of the group is left out for somebody who is of none.
+            14 => assert!(says("12 people chosen") && says("11 hold · 1 without an order")),
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 11);
+    assert_eq!(shot, 14);
 }
 
 #[test]

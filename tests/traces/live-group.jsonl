@@ -8,6 +8,14 @@
 {"op":"settle"}
 {"op":"advance","frames":1}
 {"op":"capture"}
+{"op":"control","control":"aim_group","people":["plot12.1","plot12.2","plot4.1","plot4.3","plot5.1","plot5.2"],"order":{"go":{"ground":[102,-78]}}}
+{"op":"settle"}
+{"op":"advance","frames":1}
+{"op":"capture"}
+{"op":"control","control":"choose_people","people":["plot12.2","plot4.1","plot4.3","plot5.1","plot5.2"]}
+{"op":"advance","frames":1}
+{"op":"capture"}
+{"op":"control","control":"choose_people","people":["plot12.1","plot12.2","plot4.1","plot4.3","plot5.1","plot5.2"]}
 {"op":"click","label":"Send"}
 {"op":"pointer","at":[440,470],"action":"hover"}
 {"op":"settle"}
@@ -90,5 +98,10 @@
 {"op":"advance","frames":260}
 {"op":"control","control":"speed","rate":0}
 {"op":"control","control":"select","id":null}
+{"op":"advance","frames":1}
+{"op":"capture"}
+{"op":"control","control":"put_person","kind":"stranger","at":[104,20]}
+{"op":"settle"}
+{"op":"control","control":"choose_people","people":["stranger#2","stranger#3","stranger#4","stranger#5","stranger#6","stranger#7","stranger#8","stranger#9","stranger#10","stranger#11","stranger#12","stranger#13"]}
 {"op":"advance","frames":1}
 {"op":"capture"}

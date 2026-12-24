@@ -965,7 +965,7 @@ Shift-click adds or drops one, and Shift-drag adds a box. Their card has
 waits for it. Before the click, every way is drawn with the spot at its end.
 A hollow mark over someone means on the way, a filled one that they hold, and a
 red one that no way leads on. If one of them cannot follow an order, nobody
-does, and the refusal names who and why. Standing down puts everyone back to
+does, and the list gives each who cannot the reason. Standing down puts everyone back to
 their work, or to where they stood; Undo covers the layout, not this. Whoever is
 ordered alone leaves the group. So does a crew when its delivery ends or another
 starts, and a notice names them.
@@ -975,10 +975,12 @@ starts, and a notice names them.
 {"op":"control","control":"aim_group","people":["plot12.1","plot5.1"],"order":{"go":{"ground":[128,-36]}}}
 {"op":"control","control":"group","people":["plot12.1","plot5.1"],"order":"hold"}
 {"op":"control","control":"group","people":["plot12.1","plot5.1"],"order":"stand_down"}
+{"op":"control","control":"read_parted"}
 ```
 
 Once settled, `roads.group_preview.look` holds the `ways` or everyone who is
-`refused`. Every reply has the `chosen` and the `groups`. In a
+`refused`. Every reply has the `chosen`, the `groups`, who was `refused` last,
+and `parted_unread` until the notice of who left is read. In a
 `--regions --navigation` session, send `group`, `preview_group` and `groups`.
 
 ```sh

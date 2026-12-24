@@ -37,6 +37,9 @@ pub(super) struct Choice {
     /// Whether the next click on the map sends them there.
     pub sending: bool,
     dragged: Option<Dragged>,
+    /// Who could not follow the order that was aimed or given last. It stays
+    /// while people are taken out of the choice, until the next order.
+    refused: Vec<Refused>,
     /// The news of people leaving their group that the player has read.
     read: Vec<Parted>,
 }
@@ -63,6 +66,7 @@ impl Choice {
     }
 
     pub fn drop_tool(&mut self) -> bool {
+        self.refused.clear();
         std::mem::take(&mut self.sending)
     }
 }
@@ -88,9 +92,59 @@ fn choice(mut people: Vec<PersonId>) -> Control {
     }
 }
 
+/// Who cannot follow an order, from the engine's text of its refusal.
+fn refusals(text: &str) -> Vec<Refused> {
+    let mut refused: Vec<Refused> = Vec::new();
+    for part in text.split(NEXT_REASON) {
+        match (part.split_once(CANNOT), refused.last_mut()) {
+            (Some((who, why)), _) => {
+                let who = who.split(", ").filter_map(|id| id.parse().ok());
+                refused.extend(who.map(|resident| Refused {
+                    resident,
+                    why: why.into(),
+                }));
+            }
+            (None, Some(last)) => last.why += &format!("{NEXT_REASON}{part}"),
+            (None, None) => {}
+        }
+    }
+    refused
+}
+
 impl Survey {
     pub fn chosen(&self) -> &[PersonId] {
         &self.group.chosen
+    }
+
+    /// Who the list says cannot follow the last order, and why.
+    pub fn refused_last(&self) -> &[Refused] {
+        &self.group.refused
+    }
+
+    /// Keep who cannot follow the order in hand or the one just refused.
+    pub(super) fn note_refused(&mut self) {
+        let aim = self.live.roads.group_preview.as_ref();
+        if let Some(aim) = aim.filter(|aim| aim.found) {
+            self.group.refused.clone_from(&aim.look.refused);
+        } else if let Some(text) = self.live.error.as_ref().filter(|e| e.contains(CANNOT)) {
+            self.group.refused = refusals(text);
+        }
+    }
+
+    /// Everyone a delivery took out of a group.
+    fn parted(&self) -> Vec<Parted> {
+        let groups = self.live.cache.groups().into_iter();
+        groups.flat_map(|g| g.parted).collect()
+    }
+
+    /// Whether the notice still has news of people leaving their group.
+    pub fn parted_unread(&self) -> bool {
+        let parted = self.parted();
+        !parted.is_empty() && parted != self.group.read
+    }
+
+    pub(super) fn read_parted(&mut self) {
+        self.group.read = self.parted();
     }
 
     pub(super) fn choose(&mut self, people: Vec<PersonId>) -> Result<(), String> {
@@ -104,8 +158,14 @@ impl Survey {
                 chosen.push(id);
             }
         }
+        // Fewer of the same: the reasons still say whom to take out.
+        let fewer = chosen.iter().all(|id| self.group.chosen.contains(id));
+        let refused = std::mem::take(&mut self.group.refused);
         self.set_selected(None);
         self.group.chosen = chosen;
+        if fewer {
+            self.group.refused = refused;
+        }
         Ok(())
     }
 
@@ -270,21 +330,7 @@ impl Survey {
 
     /// The same from the engine's text of a refused order.
     pub(super) fn group_blocker(&self, text: &str) -> String {
-        let mut refused: Vec<Refused> = Vec::new();
-        for part in text.split(NEXT_REASON) {
-            match (part.split_once(CANNOT), refused.last_mut()) {
-                (Some((who, why)), _) => {
-                    let who = who.split(", ").filter_map(|id| id.parse().ok());
-                    refused.extend(who.map(|resident| Refused {
-                        resident,
-                        why: why.into(),
-                    }));
-                }
-                (None, Some(last)) => last.why += &format!("{NEXT_REASON}{part}"),
-                (None, None) => {}
-            }
-        }
-        format!("Nobody was ordered\n{}", self.refused(&refused))
+        format!("Nobody was ordered\n{}", self.refused(&refusals(text)))
     }
 
     /// The box, the marks of the chosen and of whoever is in a group, and
@@ -341,7 +387,7 @@ impl Survey {
                 (foot, head) = (foot + aside, foot + aside);
                 *n += 1;
             }
-            let refused = aim.is_some_and(|a| a.look.refused.iter().any(|r| r.resident == *id));
+            let refused = self.group.refused.iter().any(|r| r.resident == *id);
             if chosen {
                 let color = if refused { BLOCKED } else { Color32::WHITE };
                 ring(foot, (0.8 * metre).max(8.), color);
@@ -490,9 +536,10 @@ impl Survey {
             })
             .collect();
         let groups: BTreeSet<_> = rows.iter().filter_map(|r| r.1).collect();
+        // Every one of a group and nobody else.
         let whole = groups.first().filter(|&&group| {
             let size = t.called().filter(|c| c.1 == group).count();
-            groups.len() == 1 && size == rows.len()
+            size == rows.len() && rows.iter().all(|r| r.1 == Some(group))
         });
         let count = people(rows.len());
         let heading = match whole {
@@ -522,6 +569,11 @@ impl Survey {
                 }
                 ui.colored_label(Color32::WHITE, state(who, ordered, *off));
             });
+            let mut refused = self.group.refused.iter();
+            if let Some(no) = refused.find(|r| r.resident == who.resident) {
+                let why = self.blocker(&no.why);
+                ui.colored_label(BLOCKED, format!("Cannot follow the order · {why}"));
+            }
             if let Some(site) = &who.site {
                 let tie = if ordered { "Left work" } else { "Work" };
                 let site = self.site_name(site);
@@ -611,19 +663,17 @@ impl Survey {
             return;
         }
         let groups = self.live.cache.groups();
-        let parted: Vec<_> = groups.iter().flat_map(|g| g.parted.clone()).collect();
-        let news = parted != self.group.read;
+        let news = self.parted_unread();
         let chosen = &self.group.chosen;
         // The card of the chosen says it all of them.
         let shown = |g: &&crate::traffic::group::Group| {
             !g.people.is_empty() && !g.people.iter().all(|p| chosen.contains(&p.resident))
         };
         let rows: Vec<_> = groups.iter().filter(shown).collect();
-        if rows.is_empty() && (!news || parted.is_empty()) {
+        if rows.is_empty() && !news {
             return;
         }
         let mut control = None;
-        let mut read = false;
         let id = egui::Id::unique("groups");
         let area = super::hud::notice(ui, id, rect, &self.hud.panels);
         let shown = area.show(ui.ctx(), |ui| {
@@ -658,24 +708,26 @@ impl Survey {
                     if !news {
                         return;
                     }
-                    for g in groups.iter().filter(|g| !g.parted.is_empty()) {
-                        let who = self.listed(g.parted.iter().map(|p| &p.resident), 8);
-                        let why = if g.parted[0].next {
-                            "another delivery began"
-                        } else {
-                            "the delivery ended"
-                        };
+                    let whys = [
+                        (false, "the delivery ended"),
+                        (true, "another delivery began"),
+                    ];
+                    for (g, (next, why)) in groups.iter().flat_map(|g| whys.map(|w| (g, w))) {
+                        let gone = g.parted.iter().filter(|p| p.next == next);
+                        let who = self.listed(gone.map(|p| &p.resident), 8);
+                        if who.is_empty() {
+                            continue;
+                        }
                         let text = format!("No longer in {}, as {why} · {who}", title(g.group));
                         let text = egui::RichText::new(text).color(GOLD);
                         ui.add(egui::Label::new(text).wrap());
                     }
-                    read = !parted.is_empty() && ui.button("Got it").clicked();
+                    if ui.button("Got it").clicked() {
+                        control = Some(Control::ReadParted {});
+                    }
                 });
         });
         self.hud.panels.push(shown.response.rect);
-        if read {
-            self.group.read = parted;
-        }
         if let Some(control) = control {
             self.control(control);
         }
