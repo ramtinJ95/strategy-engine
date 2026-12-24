@@ -241,7 +241,7 @@ pub(crate) struct Live {
     /// What the player ordered while a rule heard the news of a tick. It
     /// comes after what the rule orders.
     after_hearing: std::collections::VecDeque<Action>,
-    publish_road: bool,
+    pub(super) publish_road: bool,
     displayed_layout: u64,
     pub roads: Roads,
     pub entrances_changed: bool,
@@ -292,7 +292,11 @@ fn edit_name(edit: &Action) -> &'static str {
 
 impl super::saves::Retake for Live {
     fn over(cache: Cache) -> Self {
-        Self::new(cache)
+        let mut live = Self::new(cache);
+        live.roads.undo_depth = live.cache.worker.undos;
+        // What the package has may be another town than the saved one.
+        live.publish_road = true;
+        live
     }
     fn take(&mut self, action: Action) -> Result<(), String> {
         self.execute(action)?;
@@ -1359,7 +1363,7 @@ impl Live {
                 if self.cache.layout != layout {
                     self.refresh_layout();
                     self.publish_road = true;
-                    self.roads.undo_depth = self.cache.edits.len().min(super::LAYOUT_HISTORY);
+                    self.roads.undo_depth = self.cache.worker.undos;
                 }
             }
             Action::Restock { .. }
@@ -1717,7 +1721,7 @@ impl Live {
                 .as_ref()
                 .is_none_or(|edit| edit.stranded.is_empty())
         {
-            self.roads.undo_depth = self.cache.edits.len().min(super::LAYOUT_HISTORY);
+            self.roads.undo_depth = self.cache.worker.undos;
         }
     }
 }

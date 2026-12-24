@@ -146,17 +146,17 @@ fn traffic(prepared: &mut Prepared) -> Result<&mut Traffic, String> {
 pub(super) fn order(
     stage: &Stage<'_>,
     asked: Asked,
+    people: &People,
     mut prepared: Prepared,
     sim: &mut Simulation,
     store: &mut Store,
-) -> Result<Update, String> {
+) -> Result<(Prepared, Taken), String> {
     let Asked {
         work,
         worker,
         takes,
         from,
     } = asked;
-    let people = (prepared.hired.take()).expect("everyone here comes with an order");
     let owners = (*prepared.owners).clone();
     let t = traffic(&mut prepared)?;
     let lot = lot(stage, work, sim, store)?;
@@ -182,9 +182,9 @@ pub(super) fn order(
     };
     t.order_work(ordered, &mut Profiles::new(&mut map))?;
     let build = t.builds().len() - 1;
-    let worker = hire(&mut map, t, &people, build, worker, &spot)?;
+    let worker = hire(&mut map, t, people, build, worker, &spot)?;
     prepared.owners = map.owners.into();
-    Ok(Update::Ordered(
+    Ok((
         prepared,
         Taken {
             order: id,

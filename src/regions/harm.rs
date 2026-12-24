@@ -32,6 +32,9 @@ pub(super) struct Harm {
     /// Those of them that can take no more, and why they have not come down.
     giving: BTreeMap<Part, Giving>,
     log: VecDeque<Blow>,
+    /// What went with a building or a piece that an edit took away or built
+    /// anew, by which edit of the session that was, for its undo.
+    taken: BTreeMap<usize, BTreeMap<Part, (Condition, PersonId)>>,
     /// Where each of them shows it, for what was left when that was looked up.
     #[cfg(feature = "viewer")]
     marks: std::cell::RefCell<BTreeMap<Part, (u32, Marks)>>,
@@ -53,7 +56,7 @@ struct Giving {
 }
 
 state!(Harm {
-    kept: parts, giving, log;
+    kept: parts, giving, log, taken = Default::default();
     made: #[cfg(feature = "viewer")] marks = Default::default();
 });
 state!(Giving { kept: next, tries, why; });
@@ -123,6 +126,27 @@ pub(super) struct Following {
 impl Cache {
     pub(super) fn harm(&self) -> &Harm {
         &self.harm
+    }
+
+    /// Every part that stands and was hit, or that somebody strikes.
+    fn parts_struck(&self) -> Vec<Part> {
+        let agents = self.walked().into_iter().flat_map(|t| &t.agents);
+        let aims = agents.filter_map(|a| match &a.strike.as_ref()?.target {
+            Target::Part { site, part } => Some((site.clone(), part.clone())),
+            Target::Person(_) => None,
+        });
+        self.harm.parts.keys().cloned().chain(aims).collect()
+    }
+
+    /// Refuse a part that was hit or is struck and that its site does not
+    /// have. Where nothing stands there is nothing to refuse: saves from
+    /// before edits took their hits along have such parts, and they go.
+    pub(super) fn settle_harm(&mut self) -> Result<(), String> {
+        let gone = self.worker.gone(self.parts_struck())?;
+        if !gone.is_empty() {
+            self.mend(|site, part| gone.iter().any(|(s, p)| s == site && p == part));
+        }
+        Ok(())
     }
 
     #[cfg(feature = "viewer")]
@@ -353,10 +377,20 @@ impl Cache {
         action: Action,
         answer: LiveResult,
     ) -> Result<Option<Reply<'static>>, String> {
-        let waiting = self.requested.replace(action);
         self.derives = true;
-        let reply = self.apply_live(answer);
+        let reply = self.apply_as(action, answer);
         self.derives = false;
+        reply
+    }
+
+    /// Take the answer to this, whatever else waits for one.
+    pub(super) fn apply_as(
+        &mut self,
+        action: Action,
+        answer: LiveResult,
+    ) -> Result<Option<Reply<'static>>, String> {
+        let waiting = self.requested.replace(action);
+        let reply = self.apply_live(answer);
         self.requested = waiting;
         reply
     }
@@ -367,6 +401,34 @@ impl Cache {
         self.harm.forget(&gone);
         if let Some(t) = self.struck_in() {
             t.hold_all(|target| matches!(target, Target::Part { site, part } if gone(site, part)));
+        }
+    }
+
+    /// The `nth` edit of the session, or its undo, took these sites away or
+    /// built them anew. What was hit of them and in their yards goes with
+    /// them, nobody strikes it any more, and an undo brings back the hits
+    /// that its edit took.
+    pub(super) fn rebuilt(&mut self, sites: &[String], nth: usize, undo: bool) {
+        let gone = |site: &str| {
+            let host = crate::dressing::host(site).unwrap_or(site);
+            sites.iter().any(|id| id == host)
+        };
+        let hit = self.harm.parts.iter().filter(|((site, _), _)| gone(site));
+        let hit: BTreeMap<_, _> = hit.map(|(at, left)| (at.clone(), left.clone())).collect();
+        self.mend(|site, _| gone(site));
+        if undo {
+            let mut back = self.harm.taken.remove(&nth).unwrap_or_default();
+            // Data newer than the edit may have no such part.
+            back.retain(|at, _| (self.worker.gone(vec![at.clone()])).is_ok_and(|g| g.is_empty()));
+            let spent = back.iter().filter(|(_, (left, _))| left.spent());
+            (self.harm.giving).extend(spent.map(|(at, _)| (at.clone(), Giving::default())));
+            self.harm.parts.append(&mut back);
+        } else {
+            if !hit.is_empty() {
+                self.harm.taken.insert(nth, hit);
+            }
+            let undos = self.worker.undos;
+            self.harm.taken.retain(|at, _| at + undos > nth);
         }
     }
 

@@ -33,7 +33,8 @@ fn anonymous(mut reply: String) -> String {
 
 // Compare borrowed replies in wire order, including hidden transitions on
 // return legs via resident queries. Refusals must also agree byte for byte.
-// Only a streamed valley knows who its walkers are, which is left out.
+// Only a streamed valley knows who its walkers are and keeps the orders it
+// took, which are left out.
 fn same(s: &mut Stream, r: &mut Session, cmd: Value) -> std::result::Result<(), String> {
     // A streamed valley answers these about its people, by who they are.
     if cmd["op"] == "resident" || cmd["op"] == "census" {
@@ -52,9 +53,12 @@ fn same(s: &mut Stream, r: &mut Session, cmd: Value) -> std::result::Result<(), 
     let want = r
         .execute(serde_json::from_value(cmd.clone()).unwrap())
         .map(|v| serde_json::to_string(&v).unwrap());
-    let got = s
-        .execute(action(cmd))
-        .map(|v| anonymous(serde_json::to_string(&v).unwrap()));
+    let got = s.execute(action(cmd)).map(|mut v| {
+        if let Reply::CustodyTrace(trace) = &mut v {
+            trace.orders.clear();
+        }
+        anonymous(serde_json::to_string(&v).unwrap())
+    });
     assert_eq!(got, want);
     got.map(drop)
 }

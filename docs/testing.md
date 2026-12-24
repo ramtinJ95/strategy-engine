@@ -1853,9 +1853,12 @@ and its bread goes first to the houses that have had none.
 
 As a control: `{"op":"control","control":"set_need","site":"plot4","good":"bread","schedule":{"units":1,"ticks":3600}}`,
 with a null `schedule` to end it, and `{"op":"control","control":"reorder","request":3,"units":1}`
-for **Order +1**. A `--regions --navigation` session takes
+for **Order +1**. **Restock +1** and **Add 1 …** are `{"op":"control","control":"restock","stock":{"site":"plot4","good":"fuel","units":1}}`,
+and a road's **Close road** is `{"op":"control","control":"close_road","id":"stairs","action":"close"}`. A `--regions --navigation` session takes
 `set_need` with the same fields, and a script `order.set_need(site, good, units, ticks)`,
 where 0 units end it. A supply plan lists its own under `needs`.
+**End delivery** is `{"op":"control","control":"end_delivery"}`, and **Deliver 2 …**
+is `supply` with a `plan`.
 
 ## Apply a script during live play
 
@@ -1895,7 +1898,7 @@ can use**; they come from the rows in [`src/dispatch/api.rs`](../src/dispatch/ap
 return {
 	version = 1,
 	arrival = function(event, ask, order)
-		if ask.stock(event.site, event.good) < 2 then
+		if event.serves ~= "work" and ask.stock(event.site, event.good) < 2 then
 			order.reorder(event.request, 1)
 		end
 	end,
@@ -1908,8 +1911,11 @@ return {
   order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
   64 of them for a question or an order that looks something up, and 6,144 for
-  one that searches the land (`way`, `send`, and `duty` back to work), so five
-  searches fit in a tick. `sight` costs 1,024. Taking someone off the job is
+  one that searches the land (`way`, `send`, `call_off`, `gate`, `road`, and
+  `duty` back to work), so five searches fit in a tick. `repair` costs two of
+  them, so two parts are ordered on a tick. A third is left out and the player
+  is told; the first two are taken, and a script that goes by `broken` orders
+  the rest at its next looks. `sight` costs 1,024. Taking someone off the job is
   only a look: a muster of six takes all six off and sends five on one event,
   the sixth on the next, while `group` takes 1,024 for each one beside the
   first, so twenty go at once, and `"hold"` costs 64 for any number. `strike`
@@ -1917,7 +1923,9 @@ return {
   only the handler's own steps: twenty that land in one tick took a script that
   looks at each of them 240. Each value in an answer costs one more. A 1 MiB heap
   and 16 KiB of text.
-- **Events:** `arrival` is a load that came in, `unmet_need` a good that a site
+- **Events:** `arrival` is a load that came in, and `serves` says what for: a
+  building's own `need`, a `batch` of a workplace, a piece of `work`, or
+  `stock`, which is any other order. `unmet_need` is a good that a site
   was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
   answers the second with a reorder. `tick` is time that has passed: the module
   states `every`, at least 60 ticks, and hears of each tick that divides by it,
@@ -1958,6 +1966,16 @@ return {
   first; `ground`, how many of the 8 m squares within so many metres of a point
   were told of, how long ago, and who was last seen there; `untold`, what
   somebody's card says they have yet to tell, without the places.
+- **Questions about work and ways:** `broken`, every part that can go up again,
+  with the `order` for it if there is one; `works`, every order for work of
+  this delivery with its `phase`, how much came of what it `takes` and who
+  gave it, also once it `stands` or is `cancelled`, which no event tells;
+  `shut`, every shut gate and the closed road, with who shut it; `passage`,
+  whether one gate or road is `open`, who last shut or opened it and `since`
+  when, or nil if there is none. An Undo counts as a change of it, and gives
+  the word back to whoever had it before. So an open gate with a `since` from
+  before some news is one that could not be shut on it, and one with a later
+  `since` was opened: leave that alone.
 - **`sight`** is whom a person or a tower sees now, or how one point looks to
   them, as `{"op":"sight"}` answers it. The places, the light and the land are
   those of the event's tick, so it is the same at any speed. It is answered
@@ -1970,11 +1988,16 @@ return {
   tick. What is heard later on the same tick finds them given already. `duty`
   takes someone off the job or puts them back, and `send` sends whoever is off
   it. `strike` has somebody strike a person or a part of a site, or stop.
+  `repair` puts a broken part up again as work and `call_off` ends an order for
+  work. `gate` and `road` shut a gate or a road with false and open it with
+  true. People on the way go round as they do for the player, and with
+  somebody in the gateway it is refused.
   `group` gives several people one order, `"go"` with a place, `"hold"` or
   `"stand_down"`, and answers with those who cannot follow it and why. With
   none it is taken. Otherwise nobody moves, the player is told, and the script
-  goes on and may order the others: this is the one refusal that does not drop
-  the rest that was ordered on the same event. The people are a list of at most
+  goes on and may order the others. This, and a `repair` that no longer fits in
+  the tick, are the only refusals that do not drop the rest that was ordered on
+  the same event. The people are a list of at most
   64 ids. One with a gap in it, as from filtering a roster by its index, or
   with anything else in it is refused whole, and drops the rest as well. Once
   an order was refused that way, later ones on that event are not tried, and
@@ -2018,6 +2041,20 @@ scout's way, and a third time without the script.
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-reports.jsonl > target/live-reports.jsonl
 jq -c 'select(.script.orders) | .script.orders[] | [.tick, .order.op, .order.resident, .by.on.sighting.by]' target/live-reports.jsonl | uniq
+```
+
+[`gatekeeper.luau`](../assets/scripts/gatekeeper.luau) uses the work and the
+gates. `tests/traces/live-gatekeeper.jsonl` applies it: a panel of the palisade
+breaks and the script orders it up again, a scout tells of a stranger and it
+shuts the gate until the news is two hours old. The player opens it and it
+stays open; they undo that, and the script opens it in time. The trace then loads and plays
+`keep_stocked` beside a repair, which it leaves alone, tries two orders that
+cannot be followed, and breaks the panel once more without a script, where
+nothing is ordered.
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-gatekeeper.jsonl > target/live-gatekeeper.jsonl
+jq -c 'select(.script.orders) | .script.orders[] | [.tick, .order, .by.script]' target/live-gatekeeper.jsonl | uniq
 ```
 
 [`muster.luau`](../assets/scripts/muster.luau) and
