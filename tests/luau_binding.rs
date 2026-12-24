@@ -533,6 +533,62 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
     assert!(script["unfit"].is_null());
 }
 
+/// A wall with a breach and a shut gate, and a house half built, stand after
+/// a load in another process as they stood at the save. Undo takes back the
+/// same edits there, and the delivery ends as the one that was never saved.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_town_stands_in_another_process_as_it_was_saved() {
+    let cache = TempDir::new("town-save");
+    let drive = |lines: &[&str]| {
+        let viewer = Viewer::with(None, 10, |engine| {
+            engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+        });
+        show(viewer, &lines.join("\n"))
+    };
+    let trace: Vec<_> = include_str!("traces/live-town-save.jsonl")
+        .lines()
+        .collect();
+    let save = trace.iter().position(|line| line.contains(r#""save""#));
+    let (before, after) = trace.split_at(save.unwrap());
+    let here = drive(&trace);
+    let load = r#"{"op":"control","control":"load","slot":"slot1"}"#;
+    let anew = drive(&[&[trace[0], load], &after[1..]].concat());
+    let never = drive(&[before, &after[1..]].concat());
+
+    let here = &here[before.len() + 1..];
+    let town = |f: &Value| {
+        let roads = &f["roads"];
+        let of = ["lines", "gates", "reaches", "undo_depth", "undone"];
+        // What is drawn of it: a breach is in no list.
+        (
+            of.map(|key| roads[key].clone()),
+            f["stats"]["triangles"].clone(),
+        )
+    };
+    for (n, f) in here.iter().enumerate() {
+        for (run, other) in [("anew", &anew[2 + n]), ("never", &never[before.len() + n])] {
+            assert!(f["editor_error"].is_null(), "{}", f["editor_error"]);
+            assert_eq!(town(f), town(other), "{run}: {}", after[1 + n]);
+            assert!(f["traffic"] == other["traffic"], "{run}: {}", after[1 + n]);
+        }
+    }
+    let stills: Vec<_> = here
+        .iter()
+        .filter(|f| f["png_base64"].is_string())
+        .collect();
+    let [saved, open, whole, end] = stills[..] else {
+        panic!("{} stills", stills.len());
+    };
+    let shut = |f: &Value| f["roads"]["gates"]["wall1-gate1"].as_bool();
+    assert_eq!([saved, open].map(shut), [Some(true), Some(false)]);
+    assert_eq!(whole["roads"]["undone"], "wall1-b4");
+    assert_ne!(town(whole).1, town(open).1, "the breach is seen");
+    let house = |f: &Value| f["traffic"]["supply"]["works"][0]["phase"].clone();
+    assert_eq!([saved, end].map(house), ["runs", "stands"]);
+}
+
 /// A new game starts on the rule of its revision. One that has changed since
 /// it was published leaves the valley as it is, a save brings back its own,
 /// and one without a script starts on the built-in rule.

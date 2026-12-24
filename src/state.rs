@@ -6,6 +6,9 @@
 //! - `made` is made again from what is kept, by the expression named with it.
 //! - `passing` is an answer still awaited. A save waits until there is none.
 //!
+//! What another thread has is `held`: it is fetched for a save and given back
+//! by a load, see `Held`.
+//!
 //! A field that is dropped is named as `gone` for as long as older saves may
 //! still have it. None of this raises a save's `format`.
 use serde_json::{Map, Value};
@@ -13,6 +16,17 @@ use serde_json::{Map, Value};
 pub(crate) trait Saved: Sized {
     fn write(&self) -> Result<Value, String>;
     fn read(from: Value) -> Result<Self, String>;
+}
+
+/// Whoever knows the way to state that another thread has.
+pub(crate) trait Held {
+    type State: Saved;
+    fn fetch(&self) -> Result<Self::State, String>;
+    fn give_back(&mut self, state: Self::State) -> Result<(), String>;
+    /// To read by the type it has.
+    fn read(&self, from: Value) -> Result<Self::State, String> {
+        Self::State::read(from)
+    }
 }
 
 /// Something a save waits for.
@@ -87,6 +101,13 @@ impl Fields {
         self.take(name, older)
     }
 
+    /// What another thread is to have again, if the save has it.
+    pub fn held<T: Held>(&mut self, held: &T, name: &str) -> Result<Option<T::State>, String> {
+        let from = self.0.remove(name);
+        from.map(|from| held.read(from).map_err(|e| within(name, e)))
+            .transpose()
+    }
+
     /// Whatever is left has no place here.
     pub fn end(self, gone: &[&str]) -> Result<(), String> {
         match self.0.keys().find(|name| !gone.contains(&name.as_str())) {
@@ -108,9 +129,11 @@ macro_rules! state {
     (@older) => { None };
     (@older $older:expr) => { Some($older) };
 
-    // The session: read over one that has its land and layout already.
+    // The session: read over one that has its land already. A save from
+    // before something was `held` leaves it as it is there.
     (over $ty:ty {
         kept: $($kept:ident $(= $older:expr)?),+;
+        held: $($name:ident by $held:ident),+;
         made: $($(#[$cfg:meta])* $made:ident),+;
         passing: $($passing:ident),+;
         $(gone: $($gone:ident),+;)?
@@ -118,10 +141,11 @@ macro_rules! state {
         impl $ty {
             /// Everything a save holds of this.
             fn write_state(&self) -> std::result::Result<serde_json::Value, String> {
-                let Self { $($kept,)+ $($(#[$cfg])* $made: _,)+ $($passing,)+ } = self;
+                let Self { $($kept,)+ $($held,)+ $($(#[$cfg])* $made: _,)+ $($passing,)+ } = self;
                 $($crate::state::passed(stringify!($passing), $passing)?;)+
                 let mut out = $crate::state::Fields::default();
                 $(out.put(stringify!($kept), $kept)?;)+
+                $(out.put(stringify!($name), &$crate::state::Held::fetch($held)?)?;)+
                 Ok(out.done())
             }
 
@@ -133,6 +157,7 @@ macro_rules! state {
                     let older = $crate::state::state!(@older $($older)?);
                     out.put(stringify!($kept), &from.like(&self.$kept, stringify!($kept), older)?)?;
                 )+
+                $(out.put(stringify!($name), &from.held(&self.$held, stringify!($name))?)?;)+
                 from.end(&[$($(stringify!($gone)),+)?])?;
                 Ok(out.done())
             }
@@ -143,6 +168,9 @@ macro_rules! state {
                     let older = $crate::state::state!(@older $($older)?);
                     self.$kept = from.like(&self.$kept, stringify!($kept), older)?;
                 )+
+                $(if let Some(state) = from.held(&self.$held, stringify!($name))? {
+                    $crate::state::Held::give_back(&mut self.$held, state)?;
+                })+
                 from.end(&[$($(stringify!($gone)),+)?])
             }
         }
@@ -234,7 +262,8 @@ macro_rules! state {
 pub(crate) use state;
 
 state!(plain u16, u32, u64, usize, bool, f64, String);
-state!(plain [String; 2], [i32; 2]);
+state!(plain [String; 2], [i32; 2], [glam::DVec2; 2]);
+state!(plain std::collections::BTreeSet<String>);
 state!(plain glam::DVec2, glam::DVec3, std::time::Duration);
 state!(plain std::num::NonZeroU32, crate::harm::Blow, crate::harm::Condition, crate::harm::Target);
 state!(plain crate::Environment, crate::Kind, crate::PersonId, crate::regions::Action);
@@ -242,7 +271,8 @@ state!(plain crate::script::Giver, crate::script::Task);
 state!(plain crate::sightings::Moment, crate::sightings::Glimpse);
 state!(plain crate::sightings::Account, crate::sightings::Book);
 state!(plain crate::motion::End, crate::motion::MotionStatus, crate::Hit);
-state!(plain crate::routes::Ribbon);
+state!(plain crate::routes::Ribbon, crate::Road, crate::Bench);
+state!(plain crate::Side, crate::Role, crate::Site, crate::spatial::Bounds);
 
 /// One value after the other, each by its place.
 fn list<'a, T: Saved + 'a>(all: impl IntoIterator<Item = &'a T>) -> Result<Value, String> {

@@ -3,11 +3,12 @@
 //! has its own reply slot so neither can block the other on a full result.
 use super::{
     Change, Chunk, Key, Probe, Reading,
-    physical::{Owners, Prepared, Request, Simulation, Stats},
+    harm::Part,
+    physical::{Owners, Prepared, Request, Simulation, Stats, Stood, Town},
     sight::{Asked, Ground, Watcher},
     storage::{Header, Store},
 };
-use crate::{render::RegionMeshes, sight::Tile};
+use crate::{render::RegionMeshes, sight::Tile, state::Held};
 use glam::{DVec2, DVec3};
 use std::{
     collections::BTreeSet,
@@ -55,6 +56,12 @@ enum Job {
         Option<Arc<super::Navigation>>,
         SyncSender<Saved>,
     ),
+    /// The town with this layout, for a save.
+    Town(Arc<super::Navigation>, SyncSender<Result<Town, String>>),
+    /// A saved town, to stand in place of the package's own.
+    Settle(Box<Town>, SyncSender<Result<Stood, String>>),
+    /// Whether what stands has these parts.
+    Parts(Vec<Part>, SyncSender<Result<Vec<Part>, String>>),
     /// What stands in one region, for sight.
     Tile(
         Key,
@@ -124,8 +131,27 @@ pub(super) struct Worker {
     /// The package's road beds and decks as baked. Navigation carries what
     /// play has laid since; a package without one keeps these.
     pub laid: Arc<super::navigation::Laid>,
+    /// How far the widest plot of a loaded town reaches.
+    pub reach: f32,
+    /// How many edits can be undone.
+    pub undos: usize,
     #[cfg(test)]
     pub requests: u64,
+}
+
+impl Held for Worker {
+    type State = Town;
+
+    fn fetch(&self) -> Result<Town, String> {
+        let nav = (self.navigation.clone()).ok_or("package has no navigation section")?;
+        self.ask(|tx| Job::Town(nav, tx))
+    }
+
+    fn give_back(&mut self, town: Town) -> Result<(), String> {
+        let (nav, reach, undos) = self.ask(|tx| Job::Settle(Box::new(town), tx))?;
+        (self.navigation, self.reach, self.undos) = (Some(nav), reach, undos);
+        Ok(())
+    }
 }
 
 // Each region paints the cells it owns from its own ground, so a ribbon or
@@ -168,9 +194,13 @@ impl Worker {
         let (jobs, rx) = mpsc::sync_channel(4);
         let (send, ready) = mpsc::sync_channel(1);
         let (answer, physical) = mpsc::sync_channel(1);
+        #[cfg(test)]
+        let wider = crate::routes::WIDER.get();
         let thread = thread::Builder::new()
             .name("regions".into())
             .spawn(move || {
+                #[cfg(test)]
+                crate::routes::WIDER.set(wider);
                 // Loads can be queued on either side of a live edit, at
                 // the same save revision. Tag the layout actually read.
                 let mut layout = 0;
@@ -277,6 +307,26 @@ impl Worker {
                         Some(Job::Tile(key, nav, revision, reply)) => {
                             let _ = reply.send(sim.tile(&store, &nav, revision, key));
                         }
+                        Some(Job::Town(layout, reply)) => {
+                            let _ = reply.send(Town::of(layout, &store));
+                        }
+                        Some(Job::Settle(town, reply)) => {
+                            let stood = town.stand(&mut sim, &mut store, &header);
+                            if let Ok((nav, ..)) = &stood {
+                                sim.laid = nav.laid.clone();
+                            }
+                            let _ = reply.send(stood);
+                        }
+                        Some(Job::Parts(parts, reply)) => {
+                            let gone = (parts.into_iter())
+                                .filter_map(|at| match store.has_part(&at) {
+                                    Ok(true) => None,
+                                    Ok(false) => Some(Ok(at)),
+                                    Err(e) => Some(Err(e)),
+                                })
+                                .collect();
+                            let _ = reply.send(gone);
+                        }
                         Some(Job::Tower(id, revision, reply)) => {
                             let _ = reply.send(sim.tower(&store, &id, revision));
                         }
@@ -318,6 +368,8 @@ impl Worker {
             pending: None,
             navigation: None,
             laid: Arc::default(),
+            reach: 0.,
+            undos: 0,
             #[cfg(test)]
             requests: 0,
         };
@@ -326,6 +378,11 @@ impl Worker {
         worker.navigation = navigation.map(Arc::new);
         worker.laid = laid;
         Ok(worker)
+    }
+
+    /// Ask the storage owner, and wait for the answer.
+    fn ask<T>(&self, job: impl FnOnce(SyncSender<Result<T, String>>) -> Job) -> Result<T, String> {
+        Stands(self.jobs.clone()).get(job)
     }
 
     /// Whoever works out what is seen, from the first question on.
@@ -522,6 +579,12 @@ impl Worker {
             .try_send(job(nav, tx))
             .map_err(|e| e.to_string())?;
         Ok(rx)
+    }
+
+    /// Those of these parts under whose site's name nothing stands. A site
+    /// that stands and has no such part, by its kit, is refused.
+    pub fn gone(&self, parts: Vec<Part>) -> Result<Vec<Part>, String> {
+        self.ask(|tx| Job::Parts(parts, tx))
     }
 
     /// Copy the package as saved to a new file. The worker holds the only
