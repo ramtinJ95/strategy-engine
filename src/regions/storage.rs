@@ -808,16 +808,34 @@ impl Store {
         Ok(town)
     }
 
-    /// Whether the package's own row says just this.
-    pub(super) fn stands_as_baked(&self, id: &str, site: &Site) -> Result<bool> {
+    /// Which of these sites, given as they were, no longer stand or are built
+    /// anew. Every edit and every undo asks this.
+    pub(super) fn rebuilt(
+        &self,
+        before: &[(String, Option<Plot>)],
+    ) -> std::result::Result<Vec<String>, String> {
+        let stood = |id: &str, plot: Option<&Plot>| match plot {
+            Some(plot) => Ok(plot.site().cloned()),
+            None => self.as_baked(id).map_err(|e| e.to_string()),
+        };
+        let mut rebuilt = Vec::new();
+        for (id, was) in before {
+            let was = stood(id, was.as_ref())?;
+            let now = stood(id, self.plots.get(id))?;
+            if was.is_some_and(|was| now.is_none_or(|now| !now.built_as(&was))) {
+                rebuilt.push(id.clone());
+            }
+        }
+        Ok(rebuilt)
+    }
+
+    /// What the package's own row says.
+    pub(super) fn as_baked(&self, id: &str) -> Result<Option<Site>> {
         let mut query = self
             .db
             .prepare_cached("SELECT plan FROM sites WHERE id=?")?;
         let row: Option<String> = query.query_row([id], |r| r.get(0)).optional()?;
-        Ok(match row {
-            Some(plan) => self.baked_site(id, &plan)? == *site,
-            None => false,
-        })
+        row.map(|plan| self.baked_site(id, &plan)).transpose()
     }
 
     pub fn open(path: &Path) -> Result<(Self, Header)> {
@@ -1325,14 +1343,20 @@ impl Store {
         }
     }
 
-    /// Whether what stands under that name has such a part, by its kit.
+    /// Whether anything stands under that name, in whose yard it is for a
+    /// prop. What stands must have such a part, by its kit.
     pub(super) fn has_part(
         &self,
         (id, part): &super::harm::Part,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<bool, String> {
         let parts = std::slice::from_ref(part);
         if crate::dressing::is_prop(id) {
-            return crate::dressing::validate(id, parts);
+            if let Some(host) = crate::dressing::host(id)
+                && (self.site_owner(host).map_err(|e| e.to_string())?).is_none()
+            {
+                return Ok(false);
+            }
+            return crate::dressing::validate(id, parts).map(|()| true);
         }
         let find = || -> Result<_> {
             let Some(key) = self.site_owner(id)? else {
@@ -1340,10 +1364,12 @@ impl Store {
             };
             Ok(self.load(key)?.sites.get(id).cloned())
         };
-        let site = find().map_err(|e| e.to_string())?;
-        let site = site.ok_or_else(|| format!("nothing stands as {id}"))?;
-        (site.plan.unknown_part(parts))
-            .map_or(Ok(()), |part| Err(format!("{id} has no part {part} here")))
+        let Some(site) = find().map_err(|e| e.to_string())? else {
+            return Ok(false);
+        };
+        (site.plan.unknown_part(parts)).map_or(Ok(true), |part| {
+            Err(format!("{id} has no part {part} here"))
+        })
     }
 
     pub fn visit_sites(

@@ -220,6 +220,8 @@ impl Cache {
             format!("The game has a fault and cannot save this valley: {e}. Nothing was written")
         };
         self.sound().map_err(bad)?;
+        // As a load asks, or the slot would be dead when it is needed.
+        self.settle_harm().map_err(bad)?;
         let plan = self.plan()?;
         let bytes = |state: Value| serde_json::to_vec(&state).map_err(|e| e.to_string());
         let payload = bytes(self.write_state().map_err(bad)?)?;
@@ -310,7 +312,7 @@ impl Cache {
                 next
             } else {
                 cache.read_state(state).map_err(&damaged)?;
-                cache.worker.knows(cache.parts_struck()).map_err(&damaged)?;
+                cache.settle_harm().map_err(&damaged)?;
                 cache.window.plot = cache.window.plot.max(2. * cache.worker.reach);
                 S::over(cache)
             };

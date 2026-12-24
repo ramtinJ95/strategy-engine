@@ -867,6 +867,21 @@ impl Site {
         whole
     }
 
+    /// Whether it is the same building or piece, however broken it is: a gate
+    /// may be open or shut, and a building turned, moved or without a road.
+    pub(crate) fn built_as(&self, other: &Self) -> bool {
+        let bare = |site: &Self| {
+            let mut site = site.mended();
+            site.set_gate_closed(false);
+            site.disconnected = false;
+            if !site.defence() {
+                (site.center, site.turn) = (glam::DVec2::ZERO, 0.);
+            }
+            site
+        };
+        bare(self) == bare(other)
+    }
+
     /// Every part this site has when whole, and whether it still stands, but
     /// for those that would leave nothing: they are no part to a player.
     pub(crate) fn parts(&self) -> Vec<(Part, &'static str, bool)> {

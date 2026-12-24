@@ -3,6 +3,7 @@
 //! has its own reply slot so neither can block the other on a full result.
 use super::{
     Change, Chunk, Key, Probe, Reading,
+    harm::Part,
     physical::{Owners, Prepared, Request, Simulation, Stats, Stood, Town},
     sight::{Asked, Ground, Watcher},
     storage::{Header, Store},
@@ -60,7 +61,7 @@ enum Job {
     /// A saved town, to stand in place of the package's own.
     Settle(Box<Town>, SyncSender<Result<Stood, String>>),
     /// Whether what stands has these parts.
-    Parts(Vec<super::harm::Part>, SyncSender<Result<(), String>>),
+    Parts(Vec<Part>, SyncSender<Result<Vec<Part>, String>>),
     /// What stands in one region, for sight.
     Tile(
         Key,
@@ -317,8 +318,14 @@ impl Worker {
                             let _ = reply.send(stood);
                         }
                         Some(Job::Parts(parts, reply)) => {
-                            let known = parts.iter().try_for_each(|at| store.has_part(at));
-                            let _ = reply.send(known);
+                            let gone = (parts.into_iter())
+                                .filter_map(|at| match store.has_part(&at) {
+                                    Ok(true) => None,
+                                    Ok(false) => Some(Ok(at)),
+                                    Err(e) => Some(Err(e)),
+                                })
+                                .collect();
+                            let _ = reply.send(gone);
                         }
                         Some(Job::Tower(id, revision, reply)) => {
                             let _ = reply.send(sim.tower(&store, &id, revision));
@@ -574,8 +581,9 @@ impl Worker {
         Ok(rx)
     }
 
-    /// Whether what stands here has all these parts, by its kit.
-    pub fn knows(&self, parts: Vec<super::harm::Part>) -> Result<(), String> {
+    /// Those of these parts under whose site's name nothing stands. A site
+    /// that stands and has no such part, by its kit, is refused.
+    pub fn gone(&self, parts: Vec<Part>) -> Result<Vec<Part>, String> {
         self.ask(|tx| Job::Parts(parts, tx))
     }
 

@@ -115,6 +115,7 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         dirty: Vec<crate::regions::Key>,
         removed: Vec<String>,
+        rebuilt: Vec<String>,
         remaining: usize,
     },
     Site {
@@ -122,6 +123,8 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         id: String,
         change: SiteChange,
+        /// Itself, if it no longer stands or was built anew.
+        rebuilt: Vec<String>,
         plot_reach: f32,
         /// Why the site's wheel runs without the race its kit cuts, if so.
         dry: Option<String>,
@@ -963,7 +966,7 @@ pub(in crate::regions) fn prepare(
     } else {
         action
     };
-    let result = prepare_layout(&mut stage, action, prepared, sim, store);
+    let mut result = prepare_layout(&mut stage, action, prepared, sim, store);
     if let Some(mut preview) = stage.preview {
         preview.refusal = result.err();
         if preview.refusal.is_some() {
@@ -978,6 +981,9 @@ pub(in crate::regions) fn prepare(
             _ => false,
         }
     {
+        if let Ok(Update::Site { rebuilt, .. }) = &mut result {
+            *rebuilt = store.rebuilt(&undo.plots)?;
+        }
         undo.record(store);
     }
     result
@@ -1419,7 +1425,7 @@ fn prepare_layout(
     {
         dirty.push(key);
         let plan = store.plots[&id].site().expect("a gate");
-        if (store.stands_as_baked(&id, plan)).map_err(|e| e.to_string())? {
+        if (store.as_baked(&id)).map_err(|e| e.to_string())?.as_ref() == Some(plan) {
             store.plots.remove(&id);
         }
     } else if stage.preview.is_some() || !matches!(result, Ok(Update::Site { .. })) {
@@ -1951,6 +1957,7 @@ fn prepare_edit(
             prepared,
             id: report.id,
             change,
+            rebuilt: Vec::new(),
             dry: None,
         });
     }

@@ -209,6 +209,7 @@ impl Undo {
         }
         store.undo.pop_back();
         store.edits = before;
+        let rebuilt = store.rebuilt(&previous)?;
         let mut removed = Vec::new();
         for (piece, _) in restored {
             if store
@@ -225,6 +226,7 @@ impl Undo {
             prepared,
             dirty,
             removed,
+            rebuilt,
             remaining: store.undo.len(),
         })
     }

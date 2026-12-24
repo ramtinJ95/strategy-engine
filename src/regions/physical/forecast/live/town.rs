@@ -24,13 +24,15 @@ pub(in crate::regions) type Stood = (Arc<Navigation>, f32, usize);
 impl Town {
     pub(in crate::regions) fn of(layout: Arc<Navigation>, store: &Store) -> Result<Self, String> {
         let (plots, undo, edits) = store.edited();
-        Ok(Self {
+        let town = Self {
             layout,
             plots,
             undo,
             edits,
             baked: store.baked_town().map_err(|e| e.to_string())?,
-        })
+        };
+        town.knows_parts()?;
+        Ok(town)
     }
 
     /// Put it where the package's own town is.

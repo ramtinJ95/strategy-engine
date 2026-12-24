@@ -1455,7 +1455,7 @@ fn whole(s: &mut Stream) -> [String; 4] {
 fn undo_all(s: &mut Stream) -> Vec<String> {
     s.execute(Action::ClearMotion {}).unwrap();
     // Nothing is put up again where somebody stands.
-    for who in ["stranger#1", "stranger#2", "stranger#4"] {
+    for who in ["stranger#1", "stranger#2", "stranger#4", "stranger#5"] {
         let leave = action(json!({"op":"remove_person","resident":who}));
         s.execute(leave).unwrap();
     }
@@ -1611,10 +1611,18 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             strike("stranger#2", panel("watch2-b3")),
             json!({"op":"order_work","takes":{"goods":[{"good":"grain","units":1}],"ticks":60},
                 "work":{"kind":"building","id":"yard1","role":"house","center":[112,-42]}}),
+            json!({"op":"place_site","id":"hut","role":"house","center":[156,-34]}),
+            put([156., -29.]),
+            strike(
+                "stranger#5",
+                json!({"part":{"site":"hut","part":"wall_front"}}),
+            ),
             step(191),
         ],
-        // One of the first crew is given other work while they are out.
+        // One of the first crew is given other work while they are out, and
+        // a house goes under the blows of whoever strikes it.
         vec![
+            json!({"op":"vacate_site","id":"hut"}),
             json!({"op":"duty","resident":miller,"on":false}),
             json!({"op":"employ","resident":carrier,"site":"plot2","makes":"flour","instead_of":miller}),
             step(1),
@@ -1623,6 +1631,8 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         vec![
             json!({"op":"group","people":two,"order":"stand_down"}),
             json!({"op":"send","resident":scout,"to":{"site":"plot1"}}),
+            // A panel that broke meanwhile, and the house that went.
+            json!({"op":"undo_layout"}),
             json!({"op":"undo_layout"}),
             step(2400),
         ],
@@ -1634,6 +1644,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         }
     };
     let package = std::fs::read(&pkg.0).unwrap();
+    let hut = |s: &Stream| s.cache.harm().parts.keys().any(|(site, _)| site == "hut");
     let mut hit = 0;
     let saved: Vec<_> = (["one", "two", "three", "four", "five"]
         .into_iter()
@@ -1658,6 +1669,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             _ => assert!(rule == first && failed.as_ref() == Some(&second), "{slot}"),
         }
         assert_eq!(s.cache.slot.refused().is_some(), slot == "two");
+        assert_eq!(hut(&s), slot == "three", "{slot}: what was hit of the hut");
         hit = hit.max(s.cache.harm().parts.len());
         (slot, held)
     })
@@ -1692,6 +1704,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     );
     play(&mut s, &parts[5]);
     assert_eq!(moves(&mut s), None);
+    assert!(hut(&s), "an undo brings the house back as it was hit");
     let first = phases(&mut s).swap_remove(0);
     assert!(matches!(first, Phase::Stands { .. }), "{first:?}");
     let end = ("end", whole(&mut s));
@@ -1729,6 +1742,17 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     crate::scenario::store(&dir, "renamed", &head, &state).unwrap();
     s.execute(action(json!({"op":"load_slot","slot":"renamed"})))
         .unwrap_err();
+    // Once, a house that went left behind what was hit of it.
+    let (_, head, state) = crate::scenario::fetch(&dir, "three").unwrap();
+    let mut state: Value = serde_json::from_slice(&state).unwrap();
+    let harm = state["harm"].to_string().replace("\"hut\"", "\"gone\"");
+    assert!(harm.contains("gone"), "{harm}");
+    state["harm"] = serde_json::from_str(&harm).unwrap();
+    let state = serde_json::to_vec(&state).unwrap();
+    crate::scenario::store(&dir, "stale", &head, &state).unwrap();
+    play(&mut s, &[json!({"op":"load_slot","slot":"stale"})]);
+    let mut left = s.cache.harm().parts.keys();
+    assert!(left.all(|(site, _)| site != "gone"));
     drop(s);
     // Where the package and the save differ, the saved town stands, also once
     // every edit is undone.
