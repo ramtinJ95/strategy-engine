@@ -1679,11 +1679,11 @@ fn live_group_musters_from_work_and_goes_back_to_it() {
             1 => jobs = work(),
             2 => assert!(groups.is_empty() && work() == jobs),
             // Everyone who cannot go is named with the reason, and still is
-            // while the player takes people out of the choice.
+            // once the order was refused and one is taken out of the choice.
             3 | 4 => {
                 assert_eq!(f.view.refused.len(), 6);
                 assert!(f.view.chosen.len() == 9 - shot && groups.is_empty());
-                assert!(says("Cannot follow the order · There is water here"));
+                assert!(f.view.refused.iter().all(|no| says(&no.why)) && work() == jobs);
             }
             5 => assert!(preview() == Some(6) && says("Click to send 6 people here")),
             6 => assert!(groups[0].people.iter().any(|p| !p.holds)),

@@ -12,6 +12,8 @@
 {"op":"settle"}
 {"op":"advance","frames":1}
 {"op":"capture"}
+{"op":"control","control":"group","people":["plot12.1","plot12.2","plot4.1","plot4.3","plot5.1","plot5.2"],"order":{"go":{"ground":[102,-78]}}}
+{"op":"settle"}
 {"op":"control","control":"choose_people","people":["plot12.2","plot4.1","plot4.3","plot5.1","plot5.2"]}
 {"op":"advance","frames":1}
 {"op":"capture"}
