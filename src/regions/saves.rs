@@ -358,7 +358,7 @@ impl Cache {
         let plan = self.plan()?;
         let layout = delivery.as_ref().map_or(&self.edits, |d| &d.played.layout);
         let people = delivery.as_ref().map_or(&self.people, |d| &d.played.people);
-        let sections = serde_json::json!({
+        let mut sections = serde_json::json!({
             "people": section(people)?,
             "names": section(self.people.names())?,
             "clock": section(self.environment)?,
@@ -367,6 +367,10 @@ impl Cache {
             "sightings": sightings,
             "outcome": section(self.outcome(&plan.plan)?)?,
         });
+        // What is played again starts after a delivery that took them out.
+        if !self.parted.is_empty() {
+            sections["parted"] = section(&self.parted)?;
+        }
         let payload = serde_json::to_vec(&sections).map_err(|e| e.to_string())?;
         let manifest = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
         Ok(SlotReport {
@@ -417,6 +421,10 @@ impl Cache {
             .transpose()?;
         let names: BTreeMap<PersonId, String> = (sections.contains_key("names"))
             .then(|| read(&mut sections, "names"))
+            .transpose()?
+            .unwrap_or_default();
+        let parted = (sections.contains_key("parted"))
+            .then(|| read(&mut sections, "parted"))
             .transpose()?
             .unwrap_or_default();
         let named = people.is_some();
@@ -471,6 +479,7 @@ impl Cache {
             let cache = next.as_mut();
             cache.people.restore_names(names, cache.source.0.seed);
             cache.environment = clock;
+            cache.parted = parted;
             if !kept.names_only(|id| cache.people.name(id).is_some()) {
                 return Err("This save's sightings are of people it does not know".into());
             }

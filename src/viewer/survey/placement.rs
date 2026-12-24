@@ -269,6 +269,7 @@ impl Survey {
             && self.selected.is_none()
             && self.live.roads.selected.is_none()
             && self.carrier().is_none()
+            && self.group.chosen.is_empty()
             && self.cutaway.is_none()
         {
             return egui::Rect::NOTHING;
@@ -316,6 +317,8 @@ impl Survey {
                                             self.road_card(ui, &id);
                                         } else if let Some(id) = self.carrier() {
                                             self.carrier_card(ui, id);
+                                        } else if !self.group.chosen.is_empty() {
+                                            self.group_card(ui);
                                         }
                                         if let Some(command) = controls::lower_other_roof(ui, self)
                                         {
@@ -639,7 +642,9 @@ impl Survey {
         if self.putting.is_some() && self.hud.drawer != Some(controls::Drawer::Scenario) {
             self.stop_sending();
         }
-        if (cancel || response.secondary_clicked()) && self.stop_sending() {
+        if (cancel || response.secondary_clicked())
+            && (self.group.drop_box() || self.stop_sending())
+        {
             response.ctx.request_repaint();
             return;
         }
@@ -653,6 +658,7 @@ impl Survey {
             } else if self.selected.is_some()
                 || self.live.roads.selected.is_some()
                 || self.carrier().is_some()
+                || !self.group.chosen.is_empty()
             {
                 self.control(super::controls::Control::Select { id: None });
             }
@@ -777,6 +783,9 @@ impl Survey {
                 response.ctx.request_repaint();
                 return;
             }
+            if self.box_input(response, camera, dropped) {
+                return;
+            }
             let dragging = response.drag_started_by(primary);
             let Some(pos) = (if dragging {
                 origin
@@ -827,6 +836,10 @@ impl Survey {
                 }
                 return;
             }
+            if self.group.sending {
+                self.group_input(response, camera, at.as_dvec2(), clicked);
+                return;
+            }
             // What stands under the pointer, then the way through a gate,
             // then someone close by, then the road. Only buildings drag.
             let (cache, spot) = (&self.live.cache, at.as_dvec2());
@@ -845,7 +858,7 @@ impl Survey {
             let id = match under {
                 Some(Drawn::Carrier(id)) => {
                     if clicked && let Some(id) = self.person(id).cloned() {
-                        self.control(Control::SelectCarrier { id });
+                        self.control(self.pick_or_add(&response.ctx, id));
                         response.ctx.request_repaint();
                     } else {
                         self.hovered_carrier = Some(id);
@@ -884,6 +897,15 @@ impl Survey {
                 {
                     response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
                 }
+                return;
+            }
+            let adds = response.ctx.input(|i| i.modifiers.contains(hud::REPEAT.1));
+            if dragging && (adds || id.is_none()) {
+                self.group.start_box(pos, adds);
+                return;
+            }
+            // A miss with Shift held must not lose those chosen so far.
+            if adds && !self.chosen_so_far().is_empty() {
                 return;
             }
             self.control(super::controls::Control::Select { id: id.clone() });

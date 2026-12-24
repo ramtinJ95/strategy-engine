@@ -250,7 +250,7 @@ impl Survey {
         // The name of whoever the next click sends is not in its way.
         let sent = self.sending().and_then(|seat| self.person(seat)).cloned();
         let takes = |place: &Place| match &place.thing {
-            Thing::Carrier(id) => sent.as_ref() != Some(id),
+            Thing::Carrier(id) => !self.group.sending && sent.as_ref() != Some(id),
             _ => true,
         };
         for (larder, plate) in larders {

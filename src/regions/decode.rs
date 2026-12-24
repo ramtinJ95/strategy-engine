@@ -311,6 +311,15 @@ enum Operation {
     CancelWork {
         order: String,
     },
+    Group {
+        people: Vec<crate::people::PersonId>,
+        order: traffic::group::GroupOrder,
+    },
+    PreviewGroup {
+        people: Vec<crate::people::PersonId>,
+        order: traffic::group::GroupOrder,
+    },
+    Groups {},
     PutPerson {
         kind: crate::Kind,
         at: [f64; 2],
@@ -502,6 +511,9 @@ impl<'de> Deserialize<'de> for Action {
                 from,
             },
             Operation::CancelWork { order } => Self::CancelWork { order },
+            Operation::Group { people, order } => Self::Group { people, order },
+            Operation::PreviewGroup { people, order } => Self::PreviewGroup { people, order },
+            Operation::Groups {} => Self::Groups {},
             Operation::PutPerson { kind, at } => Self::PutPerson { kind, at },
             Operation::PreviewPut { kind, at } => Self::PreviewPut { kind, at },
             Operation::RemovePerson { resident } => Self::RemovePerson { resident },

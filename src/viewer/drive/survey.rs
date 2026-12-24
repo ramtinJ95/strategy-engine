@@ -1710,6 +1710,73 @@ fn live_open_ground_is_crossed_round_walls_and_through_what_opens() {
 }
 
 #[test]
+#[ignore = "one order for a crew and for twelve on the ground; requires a wgpu adapter"]
+fn live_group_musters_from_work_and_goes_back_to_it() {
+    use crate::traffic::TrafficStatus;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut jobs) = (0, Vec::new());
+    for line in include_str!("../../../tests/traces/live-group.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        // Only the order with somebody who has no part in it is refused.
+        assert_eq!(f.view.refusal.is_some(), shot == 2, "{shot}");
+        let groups = &f.view.groups;
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        let work = || {
+            let t = f.traffic.as_ref().unwrap();
+            let seats = t.agents.iter().filter(|a| a.lane.is_some());
+            Vec::from_iter(seats.map(|a| (a.person.clone(), a.lane, a.off)))
+        };
+        let preview = || {
+            let aim = f.view.roads.as_ref().unwrap().group_preview.as_ref();
+            aim.filter(|p| p.found && p.look.refused.is_empty())
+                .map(|p| p.look.ways.len())
+        };
+        match shot {
+            1 => jobs = work(),
+            2 => assert!(groups.is_empty() && work() == jobs),
+            // Everyone who cannot go is named with the reason, and still is
+            // once the order was refused and one is taken out of the choice.
+            3 | 4 => {
+                assert_eq!(f.view.refused.len(), 6);
+                assert!(f.view.chosen.len() == 9 - shot && groups.is_empty());
+                assert!(f.view.refused.iter().all(|no| says(&no.why)) && work() == jobs);
+            }
+            5 => assert!(preview() == Some(6) && says("Click to send 6 people here")),
+            6 => assert!(groups[0].people.iter().any(|p| !p.holds)),
+            // The list names what each left, and what waits for them.
+            7 | 8 => {
+                let people = &groups[0].people;
+                assert!(people.len() == 6 && people.iter().all(|p| p.holds));
+                assert!(people.iter().all(|p| p.site.is_some()));
+                assert!(says("makes no flour") && says("grain for Watermill left at Store"));
+            }
+            9 => assert!(groups.is_empty() && work() == jobs),
+            10 => {
+                assert_eq!(f.traffic.as_ref().unwrap().status, TrafficStatus::Running);
+                assert!(work() == jobs && !says("waits for"));
+            }
+            11 => {
+                assert!(groups[0].people.is_empty() && groups[0].parted.len() == 6);
+                assert!(says("as the delivery ended") && f.view.parted_unread);
+            }
+            12 => assert!(preview() == Some(12) && !f.view.parted_unread),
+            13 => {
+                let people = &groups[0].people;
+                assert!(people.len() == 12 && people.iter().all(|p| p.holds));
+            }
+            // One of the group is left out for somebody who is of none.
+            14 => assert!(says("12 people chosen") && says("11 hold · 1 without an order")),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 14);
+}
+
+#[test]
 #[ignore = "a second kind beside the carriers, with and without them; requires a wgpu adapter"]
 fn live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery() {
     use crate::traffic::walk::Phase;

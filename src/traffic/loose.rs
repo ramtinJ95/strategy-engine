@@ -33,6 +33,7 @@ impl Agent {
             off: true,
             recall: None,
             walk: Some(Box::new(walk)),
+            called: None,
             person: None,
         }
     }
@@ -70,10 +71,7 @@ impl Traffic {
         if self.agents.len() == super::MAX_AGENTS {
             return Err(TOO_MANY.into());
         }
-        let spot = Out {
-            at: end.clone(),
-            to: None,
-        };
+        let spot = Out::at(end.clone());
         let at = ways.ground(spot.point())?;
         let walk = Walk::standing(at, end, self.tick);
         self.agents.push(Agent::loose(kind, walk));
@@ -128,6 +126,7 @@ impl Traffic {
         };
         self.seat_at(kind, end, ways)?;
         self.introduce(person);
+        self.agents.last_mut().expect("seated").called = was.called.clone().map(Box::new);
         Ok(())
     }
 
@@ -153,7 +152,8 @@ impl Traffic {
             _ => End::Here(walk.position.expect("out on the ground").xz()),
         };
         let to = (walk.to.clone()).filter(|_| !stands || walk.barred);
-        Some(Out { at, to })
+        let called = a.called.as_deref().cloned();
+        Some(Out { at, to, called })
     }
 
     /// Take someone on no crew off the ground. Whoever waited for them looks

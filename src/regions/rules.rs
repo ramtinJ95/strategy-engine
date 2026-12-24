@@ -219,6 +219,7 @@ impl Cache {
                     | Action::Send { .. }
                     | Action::OrderWork { .. }
                     | Action::CancelWork { .. }
+                    | Action::Group { .. }
                     | Action::PutPerson { .. }
                     | Action::RemovePerson { .. }
             )
