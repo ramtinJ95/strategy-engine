@@ -1488,7 +1488,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     });
     let seats = [0, 4, 5, 3].map(|seat| who(&mut s, seat));
     let [struck, two @ .., scout] = &seats;
-    let parts = [
+    let mut parts = [
         vec![
             json!({"op":"group","people":two,"order":{"go":{"ground":[98,-68]}}}),
             json!({"op":"gate_closure","id":"w1-gate1","action":"close"}),
@@ -1512,6 +1512,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             strike("stranger#2", panel("watch2-b3")),
             step(191),
         ],
+        vec![], // Until the last of the first crew is in, below.
         vec![
             json!({"op":"group","people":two,"order":"stand_down"}),
             json!({"op":"send","resident":scout,"to":{"site":"plot1"}}),
@@ -1526,9 +1527,16 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         }
     };
     let package = std::fs::read(&pkg.0).unwrap();
-    let saved: Vec<_> = (["one", "two", "three"].into_iter().zip(&parts))
+    let saved: Vec<_> = (["one", "two", "three", "four"].into_iter().zip(&mut parts))
         .map(|(slot, part)| {
             play(&mut s, part);
+            // The very tick, before the crew sets out again: they came by the
+            // way round, longer than the road there is now.
+            while slot == "four" && s.cache.traffic().unwrap().agents[1].arrived_at.is_none() {
+                assert!(part.len() < 2400, "they are not in");
+                part.push(step(1));
+                play(&mut s, &part[part.len() - 1..]);
+            }
             let held = whole(&mut s);
             s.execute(action(json!({"op":"save_slot","slot":slot})))
                 .unwrap();
@@ -1546,7 +1554,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         fallen && [news, hit, groups].iter().all(|&n| n > 0),
         "{fallen} {news} {hit} {groups}"
     );
-    play(&mut s, &parts[3]);
+    play(&mut s, &parts[4]);
     let end = ("end", whole(&mut s));
     drop(s);
     // From each save on to the moment of the next one.
@@ -1770,13 +1778,14 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
     for cmd in [
         supply(),
         json!({"op":"step","ticks":120}),
+        json!({"op":"restock","stock":{"site":"plot1","good":"ore","units":1}}),
         json!({"op":"save_slot","slot":"ford"}),
         json!({"op":"step","ticks":60}),
     ] {
         s.execute(action(cmd)).unwrap();
     }
-    // More on the way than was ordered, a field nobody knows, and a log of
-    // orders as saves once were.
+    // More on the way than was ordered, one good turned into another, a field
+    // nobody knows, and a log of orders as saves once were.
     let (_, manifest, payload) = crate::scenario::fetch(&dir, "ford").unwrap();
     let state: Value = serde_json::from_slice(&payload).unwrap();
     let store = |slot, change: &dyn Fn(&mut Value, &mut Value)| {
@@ -1787,6 +1796,9 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
     };
     store("more", &|_, s| {
         s["prepared"]["trial"]["supply"]["requests"][0]["unclaimed"] = json!(9)
+    });
+    store("turned", &|_, s| {
+        s["prepared"]["trial"]["supply"]["initial_stock"][0]["good"] = json!("grain")
     });
     store("unknown", &|_, s| s["harvest"] = json!(1));
     store("log", &|head, _| {
@@ -1803,7 +1815,7 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
         .unwrap();
 
     let before = told(&mut s);
-    for slot in ["more", "unknown", "log", "other", "never"] {
+    for slot in ["more", "turned", "unknown", "log", "other", "never"] {
         let load = action(json!({"op":"load_slot","slot":slot}));
         assert!(s.execute(load).is_err(), "{slot}");
         assert_eq!(told(&mut s), before, "{slot}");

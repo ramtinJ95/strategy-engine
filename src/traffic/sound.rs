@@ -1,7 +1,8 @@
 //! Whether a delivery fits together, before a save of it and after a load:
 //! every index points at something, and what was ordered and what lies about
 //! add up.
-use super::{Agent, Lane, MAX_AGENTS, MAX_FLOWS, Supply, Traffic, walk::Walk};
+use super::{Agent, Lane, MAX_AGENTS, MAX_FLOWS, State, Supply, Traffic, walk::Walk};
+use std::collections::BTreeMap;
 
 fn check(holds: bool, what: impl FnOnce() -> String) -> Result<(), String> {
     holds.then_some(()).ok_or_else(what)
@@ -63,15 +64,14 @@ impl Lane {
             && self.yield_to.is_none_or(|lane| lane < lanes)
             && self.yield_walker.is_none_or(|person| person < people)
             && crew.iter().all(|a| {
-                let leg = match a.tail {
-                    Some(slot) => match self.tails.get(slot) {
-                        Some(tail) => tail.leg.as_deref(),
-                        None => return false,
-                    },
-                    None => Some(&*self.leg),
+                let leg = match a.tail.map(|slot| self.tails.get(slot)) {
+                    Some(None) => return false,
+                    // Whoever is in needs the road they came by no more.
+                    Some(Some(tail)) if a.state != State::Arrived => tail.leg.as_deref(),
+                    _ => Some(&*self.leg),
                 };
-                let leg = leg.unwrap_or(&self.leg);
-                a.next <= leg.forecast.points.len()
+                // How far along it they are says nothing once they are off it.
+                leg.is_some_and(|leg| a.position.is_none() || a.next <= leg.forecast.points.len())
                     && (a.task.as_ref()).is_none_or(|task| task.order < self.flow.orders.len())
             })
     }
@@ -99,6 +99,8 @@ impl Supply {
                 .all(|d| order(d.request))
             && self.requests.iter().all(|r| bin(r.source) && bin(r.target))
             && self.needs.iter().all(|n| bin(n.bin))
+            && self.restocked.keys().all(|&at| bin(at))
+            && self.arrived.iter().all(|&(id, _)| order(id))
             && self.production.iter().all(|job| {
                 job.crew.is_none_or(|crew| crew < lanes.len())
                     && job.inputs.len() == job.process.inputs.len()
@@ -136,6 +138,46 @@ impl Supply {
             + (0..self.requests.len()).map(under_way).sum::<u64>();
         check(there == u64::from(self.total), || {
             format!("there are {there} units, and {} on the books", self.total)
+        })?;
+
+        // What there is of each good, less what came in and was not used up.
+        let mut goods = BTreeMap::<&str, i128>::new();
+        let mut count = |good, units: i128| *goods.entry(good).or_default() += units;
+        for bin in &self.stock {
+            count(&bin.good, bin.units.into());
+        }
+        for (id, r) in self.requests.iter().enumerate() {
+            count(&r.demand.good, under_way(id).into());
+        }
+        for item in &self.initial_stock {
+            count(&item.good, -i128::from(item.units));
+        }
+        for (&at, &units) in &self.restocked {
+            count(&self.stock[at].good, -i128::from(units));
+        }
+        for job in &self.production {
+            let made = i128::from(job.finished);
+            let begun = made + i128::from(job.batch.is_some());
+            let output = &job.process.output;
+            count(&output.good, -made * i128::from(output.units));
+            for input in &job.process.inputs {
+                count(&input.good, begun * i128::from(input.units));
+            }
+        }
+        for need in &self.needs {
+            count(&need.good, need.used.into());
+        }
+        for loss in &self.lost {
+            count(&loss.good, 1);
+        }
+        for &(at, units) in self.released.iter().flat_map(|gone| &gone.stock) {
+            count(&self.stock[at].good, units.into());
+        }
+        let off = goods.iter().find(|&(_, &units)| units != 0);
+        off.map_or(Ok(()), |(good, units)| {
+            Err(format!(
+                "there is {units:+} {good} that nothing accounts for"
+            ))
         })
     }
 }

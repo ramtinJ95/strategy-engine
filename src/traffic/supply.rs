@@ -21,7 +21,10 @@ pub use needs::{Need, Schedule, Use};
 pub use production::{Amount, Batch, Process, Station};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -319,7 +322,10 @@ pub struct Supply {
     pub fair: bool,
     // Preserve the initializer without hashing on every supply start.
     #[serde(skip)]
-    initial_stock: Vec<Stock>,
+    pub(super) initial_stock: Vec<Stock>,
+    /// The units brought to each bin from outside since.
+    #[serde(skip)]
+    pub(super) restocked: BTreeMap<usize, u64>,
     pub stock: Vec<Stock>,
     pub requests: Vec<Request>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -360,7 +366,7 @@ pub struct Supply {
     pub(crate) rule_refusals: VecDeque<crate::script::Refused>,
     /// The request and units of each load credited on the last tick.
     #[serde(skip)]
-    arrived: ArrayVec<(usize, u32), MAX_FLOWS>,
+    pub(super) arrived: ArrayVec<(usize, u32), MAX_FLOWS>,
     /// The loads that whoever carried them let fall.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) lost: Vec<super::strike::Loss>,
@@ -377,7 +383,7 @@ state!(Released { kept: edit, tick, orders, needs, stock; });
 state!(Supply {
     kept: right_of_way, fair, initial_stock, stock, requests, production, needs, next_need,
         misses, misses_dropped, next_due, pending_output, choices, released, wake, total,
-        scripted, rule_failures, rule_refusals, arrived, lost;
+        scripted, rule_failures, rule_refusals, arrived, lost, restocked = BTreeMap::new();
     made: #[cfg(test)] refuse_crew = None;
 });
 
@@ -429,7 +435,8 @@ impl Supply {
         let Self {
             #[cfg(test)]
                 refuse_crew: _,
-            lost: _, // With the custody it ended.
+            lost: _,      // With the custody it ended.
+            restocked: _, // In the stock.
             right_of_way,
             fair,
             initial_stock,
@@ -742,6 +749,7 @@ impl Traffic {
             right_of_way,
             fair,
             initial_stock: Vec::new(),
+            restocked: BTreeMap::new(),
             production,
             needs: Vec::new(),
             next_need: None,
@@ -786,6 +794,7 @@ impl Traffic {
         }
         let board = self.supply.as_mut().ok_or("start a supply trial first")?;
         let bin = board.add_stock(&item)?;
+        *board.restocked.entry(bin).or_default() += u64::from(item.units);
         board.wake = true;
         self.status = TrafficStatus::Running;
         Ok(bin)
