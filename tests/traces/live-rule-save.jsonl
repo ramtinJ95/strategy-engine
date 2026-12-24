@@ -13,7 +13,7 @@
 {"op":"capture"}
 {"op":"click","label":"Script text"}
 {"op":"key","key":"Cmd+A"}
-{"op":"type","text":"--!strict\n-- One carrier at a time, and no orders.\nreturn { version = 1, load = function(job)\n\treturn 1\nend }\n"}
+{"op":"type","text":"--!strict\n-- One carrier at a time, and no orders.\nreturn { version = 2, load = function(job)\n\treturn 1\nend }\n"}
 {"op":"click","label":"Apply script"}
 {"op":"settle"}
 {"op":"advance","frames":300}

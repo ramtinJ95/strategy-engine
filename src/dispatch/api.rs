@@ -21,7 +21,7 @@ use std::fmt::Write;
 
 /// The `version` a module states. Raise it when a script written for these
 /// rows would no longer mean the same.
-pub(super) const VERSION: u32 = 1;
+pub(super) const VERSION: u32 = 2;
 
 /// What the host functions cost in Luau instructions, out of the budget of a
 /// tick. Placeholders. One looks through a delivery or the register, and one

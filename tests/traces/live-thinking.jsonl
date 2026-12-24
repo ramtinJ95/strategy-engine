@@ -6,7 +6,7 @@
 {"op":"settle"}
 {"op":"control","control":"gate","id":"wall1-gate1","action":"close"}
 {"op":"settle"}
-{"op":"control","control":"apply_script","script":{"source":"--!strict\n-- As slow as a script can be: five people, and no way for any of them.\nreturn {\n\tversion = 1,\n\tevery = 600,\n\ttick = function(event, ask, order)\n\t\tlocal asked = 0\n\t\tfor _, one in ask.people() do\n\t\t\tif asked < 5 and ask.way(one.id, 98, -68).refusal then\n\t\t\t\tasked += 1\n\t\t\tend\n\t\tend\n\t\torder.reorder(0, asked)\n\tend,\n}\n"}}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\n-- As slow as a script can be: five people, and no way for any of them.\nreturn {\n\tversion = 2,\n\tevery = 600,\n\ttick = function(event, ask, order)\n\t\tlocal asked = 0\n\t\tfor _, one in ask.people() do\n\t\t\tif asked < 5 and ask.way(one.id, 98, -68).refusal then\n\t\t\t\tasked += 1\n\t\t\tend\n\t\tend\n\t\torder.reorder(0, asked)\n\tend,\n}\n"}}
 {"op":"settle"}
 {"op":"window_pace","on":true}
 {"op":"control","control":"speed","rate":4}

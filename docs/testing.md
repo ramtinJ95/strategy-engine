@@ -1869,7 +1869,7 @@ identity and the tick it took over at.
 
 ### Write a rules module
 
-A script returns one table: `version = 1` and the handlers it wants. The panel
+A script returns one table: `version = 2` and the handlers it wants. The panel
 lists every handler, question and order with its types under **What a script
 can use**; they come from the rows in [`src/dispatch/api.rs`](../src/dispatch/api.rs).
 [`keep-stocked.luau`](../assets/scripts/keep-stocked.luau) uses one of each:
@@ -1877,7 +1877,7 @@ can use**; they come from the rows in [`src/dispatch/api.rs`](../src/dispatch/ap
 ```lua
 --!strict
 return {
-	version = 1,
+	version = 2,
 	arrival = function(event, ask, order)
 		if ask.stock(event.site, event.good) < 2 then
 			order.reorder(event.request, 1)

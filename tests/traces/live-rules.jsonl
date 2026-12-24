@@ -21,13 +21,13 @@
 {"op":"settle"}
 {"op":"click","label":"Script text"}
 {"op":"key","key":"Cmd+A"}
-{"op":"type","text":"--!strict\nreturn { version = 1, arrival = function(event, ask, order)\n\torder.reorder(event.site, 1)\nend }\n"}
+{"op":"type","text":"--!strict\nreturn { version = 2, arrival = function(event, ask, order)\n\torder.reorder(event.site, 1)\nend }\n"}
 {"op":"click","label":"Apply script"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Script text"}
 {"op":"key","key":"Cmd+A"}
-{"op":"type","text":"--!strict\nreturn { version = 1, arrival = function(event, ask, order)\n\twhile ask.stock(event.site, event.good) > 0 and event.good == \"flour\" do end\nend }\n"}
+{"op":"type","text":"--!strict\nreturn { version = 2, arrival = function(event, ask, order)\n\twhile ask.stock(event.site, event.good) > 0 and event.good == \"flour\" do end\nend }\n"}
 {"op":"click","label":"Apply script"}
 {"op":"settle"}
 {"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}

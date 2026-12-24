@@ -21,7 +21,7 @@ const REFERENCE: &str = include_str!("dispatch/working-street.luau");
 
 /// A module whose load handler has this body.
 fn load(body: &str) -> String {
-    format!("--!strict\nreturn {{ version = 1, load = function(job) {body} end }}\n")
+    format!("--!strict\nreturn {{ version = 2, load = function(job) {body} end }}\n")
 }
 
 #[cfg(feature = "viewer")]
@@ -805,7 +805,7 @@ fn apply_replaces_only_a_checked_rule_between_ticks() {
         load("return job.last_eligible"),
         load("return os.clock()"),
         load("return job.fre"),
-        "--!strict\nreturn { version = 1, arrival = function(event) end }\n".into(),
+        "--!strict\nreturn { version = 2, arrival = function(event) end }\n".into(),
     ] {
         fs::write(&path, &body).unwrap();
         assert_eq!(send(apply.clone())["result"], "error", "{body}");
@@ -916,7 +916,7 @@ fn only_the_expected_healthy_checker_passes() {
     const LIMIT: Duration = Duration::from_secs(10);
     const API: &str = "export type Rules = { version: number }";
     let probe = |cmd: &mut Command, limit| {
-        let good = format!("{API}\0--!strict\nlocal x: Rules = {{ version = 1 }}\nreturn x");
+        let good = format!("{API}\0--!strict\nlocal x: Rules = {{ version = 2 }}\nreturn x");
         client::check(cmd, &good, limit)
     };
     // On a loaded Mac the first launch spent over 10 s in dyld before

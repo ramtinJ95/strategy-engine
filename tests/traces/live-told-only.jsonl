@@ -10,25 +10,25 @@
 {"op":"settle"}
 {"op":"control","control":"put_person","kind":"stranger","at":[108,2]}
 {"op":"settle"}
-{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 1,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tif event.tick > 0 then\n\t\t\task.person(\"stranger#1\")\n\t\tend\n\tend,\n}\n"}}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 2,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tif event.tick > 0 then\n\t\t\task.person(\"stranger#1\")\n\t\tend\n\tend,\n}\n"}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":1}
 {"op":"advance","frames":30}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
-{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 1,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tif event.tick > 0 then\n\t\t\task.way(\"stranger#1\", \"plot4\")\n\t\tend\n\tend,\n}\n"}}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 2,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tif event.tick > 0 then\n\t\t\task.way(\"stranger#1\", \"plot4\")\n\t\tend\n\tend,\n}\n"}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":1}
 {"op":"advance","frames":30}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
-{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 1,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tif event.tick > 0 then\n\t\t\task.person(\"stranger#9\")\n\t\tend\n\tend,\n}\n"}}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 2,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tif event.tick > 0 then\n\t\t\task.person(\"stranger#9\")\n\t\tend\n\tend,\n}\n"}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":1}
 {"op":"advance","frames":30}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
-{"op":"control","control":"apply_script","script":{"source":"--!strict\n-- The valley sends somebody to look where strangers were last seen, once it is\n-- told of any. The strangers leave for the palisade by the hour.\nlocal KIND, LOOKS = \"stranger\", \"plot4.1\"\nlocal LEAVE = 560\n\nlocal BEYOND = { x = 125, z = 30 }\n\nlocal function look(ask: Ask, order: Order)\n\tfor _, one in ask.people() do\n\t\tif one.kind == KIND then\n\t\t\tlocal seen = ask.person(one.id)\n\t\t\tif seen.age and not ask.person(LOOKS).off and ask.way(one.id, \"plot4\").metres then\n\t\t\t\torder.duty(LOOKS, false)\n\t\t\t\torder.send(LOOKS, seen.x, seen.z)\n\t\t\tend\n\t\t\treturn\n\t\tend\n\tend\nend\n\nreturn {\n\tversion = 1,\n\tevery = 60,\n\tsighting = function(event, ask, order)\n\t\tlook(ask, order)\n\tend,\n\ttick = function(event, ask, order)\n\t\tlook(ask, order)\n\tend,\n\tvoices = {\n\t\t{\n\t\t\tkinds = { KIND },\n\t\t\ttick = function(event, ask, order)\n\t\t\t\tif event.minute < LEAVE then\n\t\t\t\t\treturn\n\t\t\t\tend\n\t\t\t\tlocal stands = ask.part(\"watch2-b3\", \"stakes\")\n\t\t\t\tlocal through = {}\n\t\t\t\tfor _, one in ask.people() do\n\t\t\t\t\tlocal now = ask.person(one.id)\n\t\t\t\t\tif stands and now.told_by == nil then\n\t\t\t\t\t\torder.strike(one.id, \"watch2-b3\", \"stakes\")\n\t\t\t\t\telseif not stands and now.z < 20 and now.doing ~= \"walking\" then\n\t\t\t\t\t\tthrough[#through + 1] = one.id\n\t\t\t\t\tend\n\t\t\t\tend\n\t\t\t\tif #through > 0 then\n\t\t\t\t\torder.group(through, \"go\", BEYOND.x, BEYOND.z)\n\t\t\t\tend\n\t\t\tend,\n\t\t},\n\t},\n}\n"}}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\n-- The valley sends somebody to look where strangers were last seen, once it is\n-- told of any. The strangers leave for the palisade by the hour.\nlocal KIND, LOOKS = \"stranger\", \"plot4.1\"\nlocal LEAVE = 560\n\nlocal BEYOND = { x = 125, z = 30 }\n\nlocal function look(ask: Ask, order: Order)\n\tfor _, one in ask.people() do\n\t\tif one.kind == KIND then\n\t\t\tlocal seen = ask.person(one.id)\n\t\t\tif seen.age and not ask.person(LOOKS).off and ask.way(one.id, \"plot4\").metres then\n\t\t\t\torder.duty(LOOKS, false)\n\t\t\t\torder.send(LOOKS, seen.x, seen.z)\n\t\t\tend\n\t\t\treturn\n\t\tend\n\tend\nend\n\nreturn {\n\tversion = 2,\n\tevery = 60,\n\tsighting = function(event, ask, order)\n\t\tlook(ask, order)\n\tend,\n\ttick = function(event, ask, order)\n\t\tlook(ask, order)\n\tend,\n\tvoices = {\n\t\t{\n\t\t\tkinds = { KIND },\n\t\t\ttick = function(event, ask, order)\n\t\t\t\tif event.minute < LEAVE then\n\t\t\t\t\treturn\n\t\t\t\tend\n\t\t\t\tlocal stands = ask.part(\"watch2-b3\", \"stakes\")\n\t\t\t\tlocal through = {}\n\t\t\t\tfor _, one in ask.people() do\n\t\t\t\t\tlocal now = ask.person(one.id)\n\t\t\t\t\tif stands and now.told_by == nil then\n\t\t\t\t\t\torder.strike(one.id, \"watch2-b3\", \"stakes\")\n\t\t\t\t\telseif not stands and now.z < 20 and now.doing ~= \"walking\" then\n\t\t\t\t\t\tthrough[#through + 1] = one.id\n\t\t\t\t\tend\n\t\t\t\tend\n\t\t\t\tif #through > 0 then\n\t\t\t\t\torder.group(through, \"go\", BEYOND.x, BEYOND.z)\n\t\t\t\tend\n\t\t\tend,\n\t\t},\n\t},\n}\n"}}
 {"op":"settle"}
 {"op":"control","control":"duty","carrier":"plot12.2","on":false}
 {"op":"settle"}

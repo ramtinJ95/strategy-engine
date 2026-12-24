@@ -1501,7 +1501,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     }
     s.execute(bread(1)).unwrap();
     // A rule that orders more once, and is there when the next one fails.
-    let first = "return { version = 1, every = 60, tick = function(event, ask, order)
+    let first = "return { version = 2, every = 60, tick = function(event, ask, order)
             if event.tick < 120 then order.reorder(0, 1) end
         end }";
     s.cache.apply_rule(crate::dispatch::Draft::fixture(first));
@@ -1518,7 +1518,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     let since = s.cache.traffic().unwrap().tick;
     let (one, hand) = ("stranger#1", who(&mut s, 2));
     let second = format!(
-        "return {{ version = 1, every = 60,
+        "return {{ version = 2, every = 60,
             load = function(job)
                 local units = if job.free < job.unclaimed then job.free else job.unclaimed
                 return if units < job.capacity then units else job.capacity
@@ -2023,7 +2023,7 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     assert_eq!(ruled(&mut s, "full_loads"), Some(120));
     let before = told(&mut s);
     for script in [
-        json!({"source":"--!strict\nreturn { version = 1, load = function(job) while true do end end }\n"}),
+        json!({"source":"--!strict\nreturn { version = 2, load = function(job) while true do end end }\n"}),
         json!({"named":"nobody"}),
     ] {
         let apply = action(json!({"op":"apply_script","script":script}));
@@ -2054,7 +2054,7 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     // This one loads a single carrier once, as the run above did, then asks
     // for more than there is.
     let failing = |s: &mut Stream, script: &str| {
-        let script = format!("return {{ version = 1, load = function(job) {script} end }}");
+        let script = format!("return {{ version = 2, load = function(job) {script} end }}");
         s.cache.apply_rule(crate::dispatch::Draft::fixture(&script));
         s.execute(action(start())).unwrap();
         play(s)
@@ -2102,7 +2102,7 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
         s.execute(action(start)).unwrap();
         if let Some(script) = script {
             let rule = crate::dispatch::Draft::fixture(&format!(
-                "return {{ version = 1, arrival = function(event, ask, order) {script} end }}"
+                "return {{ version = 2, arrival = function(event, ask, order) {script} end }}"
             ));
             s.cache.apply_rule(rule);
         }
@@ -2262,7 +2262,7 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     drop(s);
 
     let rule = format!(
-        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
             local at = 0
             for _, one in ask.people() do
                 if one.id == '{sent}' then at += 1 end
@@ -2276,7 +2276,7 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     );
     // Whom a rule takes off the job on the tick of a look is among those who
     // look then.
-    let off = "return { version = 1, every = 60, tick = function(event, ask, order)
+    let off = "return { version = 2, every = 60, tick = function(event, ask, order)
         for _, one in ask.people() do
             if ask.person(one.id).doing == 'carrying' then
                 order.duty(one.id, false)
@@ -2313,7 +2313,7 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     // Another script puts back whom that one took off, once, and leaves
     // alone whom the player told since.
     let takes_over = format!(
-        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
             local now = ask.person('{sent}')
             if now.off and now.told_by ~= 'player' then order.duty('{sent}', true) end
         end }}"
@@ -2352,7 +2352,7 @@ fn a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees() {
         }
         // Whatever is known too early, or not as it was told, stops the rule.
         s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-            "return {{ version = 1, every = 60,
+            "return {{ version = 2, every = 60,
                 tick = function(event, ask)
                     local there = ask.ground(112, 0, 8)
                     local known = #ask.sightings() + #there.people
@@ -2434,7 +2434,7 @@ fn a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees() {
     assert_eq!(given["order"]["units"], 1 + 4 * point);
     // Whoever tells the valley nothing tells a rule nothing of what they see.
     s.cache.apply_rule(crate::dispatch::Draft::fixture(
-        "return { version = 1, every = 60, tick = function(event, ask, order)
+        "return { version = 2, every = 60, tick = function(event, ask, order)
             for _, one in ask.people() do
                 if one.kind == 'stranger' then order.reorder(0, #ask.sight(one.id, 0, 0).look) end
             end
@@ -2475,7 +2475,7 @@ fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
         probes.map(|probe| {
             let probe = probe.replace("{own}", &own);
             s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-                "return {{ version = 1, every = 60, tick = function(event, ask, order)
+                "return {{ version = 2, every = 60, tick = function(event, ask, order)
                     {probe}
                 end }}"
             )));
@@ -2509,7 +2509,7 @@ fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
     let [scout, other] = &two;
     let off = |t: &crate::traffic::Traffic, id| t.agents[t.seat(id).unwrap()].off;
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
             for _, id in {{'{scout}', '{other}'}} do
                 if not ask.person(id).off then
                     order.duty(id, false)
@@ -2525,7 +2525,7 @@ fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
     assert!(s.cache.untold(scout).unwrap().is_some());
     strike(&mut s, &foe, crate::harm::Target::Person(scout.clone())).unwrap();
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-        "return {{ version = 1, every = 60,
+        "return {{ version = 2, every = 60,
             tick = function(event, ask)
                 if ask.person('{scout}').told_by == 'player' then ask.wrong() end
             end,
@@ -2567,7 +2567,7 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     };
     let part = "ask.part('watch2-b3', 'stakes')";
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
             local no = order.group({{'{working}', 'stranger#77'}}, 'go', 134, -27)
             if #no ~= 1 or no[1].person ~= 'stranger#77' or {part}.left ~= {part}.takes
             then no.wrong() end
@@ -2584,7 +2584,7 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     assert!(s.cache.slot.refused().is_some() && !off(&mut s));
 
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
             order.group({{'{working}'}}, 'hold')
             order.strike('{working}', 'watch2-b3', 'stakes')
             for _, one in order.group({{'{working}'}}, 'hold') do one.wrong() end
@@ -2603,7 +2603,7 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     for roster in ["[1] = a, [3] = a", "a, [3] = b", "a, first = b", "a, 7"] {
         s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
             "local a, b = '{working}', '{}'
-            return {{ version = 1, every = 60, tick = function(event, ask, order)
+            return {{ version = 2, every = 60, tick = function(event, ask, order)
                 order.group({{{roster}}}, 'hold')
             end }}",
             raid[0]
@@ -2645,7 +2645,7 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     step_until(&mut s, |t| t.builds()[0].phase.name() == "runs");
     let builder = s.cache.traffic().unwrap().builds()[0].worker.clone();
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
             local one = ask.person('{0}')
             if not one.told_by and one.doing ~= 'working' then one.wrong() end
             order.group({{'{0}'}}, one.off and 'stand_down' or 'hold')
@@ -2670,7 +2670,7 @@ fn an_aim_dropped_while_a_rule_is_heard_does_not_come_back() {
     let soon = || std::time::Instant::now() + std::time::Duration::from_secs(60);
     live.execute(action(supply())).unwrap();
     live.stage(soon()).unwrap();
-    let rule = "return { version = 1, every = 60, tick = function() end }";
+    let rule = "return { version = 2, every = 60, tick = function() end }";
     live.cache.apply_rule(crate::dispatch::Draft::fixture(rule));
     live.cache.patience = Some(std::time::Duration::ZERO);
     let held = live.cache.worker.hold();
@@ -2713,7 +2713,7 @@ fn a_script_finds_a_way_again_once_a_gate_opens() {
     ))
     .unwrap();
     s.cache.apply_rule(crate::dispatch::Draft::fixture(
-        "return { version = 1, every = 60, tick = function(event, ask, order)
+        "return { version = 2, every = 60, tick = function(event, ask, order)
             local lost = 0
             for n, one in ask.people() do
                 if n <= 4 and ask.way(one.id, 98, -68).refusal then lost += 1 end
@@ -2822,7 +2822,7 @@ fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
     // Whoever stands there is in the way of their own kind. A voice that was
     // not told of them has its way, as if nobody did.
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
             local lost = 0
             for n, one in ask.people() do
                 if n <= 2 and ask.way(one.id, 98, -68).refusal then lost += 1 end
@@ -5491,7 +5491,7 @@ fn a_builder_under_way_in_the_open_can_be_stopped_and_sent_on() {
     let at = near(&mut s);
     // And by a script that wants them to stay where they are.
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
             local p = ask.person('{who}')
             if p.doing == 'walking' then order.send('{who}', p.x, p.z) end
         end }}"

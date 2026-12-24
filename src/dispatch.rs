@@ -497,10 +497,10 @@ fn rejected(path: &Path, reason: &str, source: &str) -> String {
 #[test]
 fn a_module_states_its_version_and_only_known_handlers() {
     let refusal = |body: &str| Draft::prepare(body.into()).err();
-    assert_eq!(refusal("return { version = 1 }"), None);
-    let ticks = "return { version = 1, every = 600, tick = function() end }";
+    assert_eq!(refusal("return { version = 2 }"), None);
+    let ticks = "return { version = 2, every = 600, tick = function() end }";
     assert_eq!(refusal(ticks), None);
-    let voice = |of: &str| format!("return {{ version = 1, every = 60, voices = {{ {of} }} }}");
+    let voice = |of: &str| format!("return {{ version = 2, every = 60, voices = {{ {of} }} }}");
     let raid = "{ kinds = { 'stranger' }, tick = function() end }";
     assert_eq!(refusal(&voice(raid)), None);
     for of in [
@@ -514,14 +514,14 @@ fn a_module_states_its_version_and_only_known_handlers() {
         assert!(refusal(&voice(of)).is_some(), "{of}");
     }
     for body in [
-        "return { version = 2 }",
+        "return { version = 1 }",
         "return {}",
-        "return { version = 1, arival = function() end }",
-        "return { version = 1, every = 600 }",
-        "return { version = 1, tick = function() end }",
-        "return { version = 1, every = 1, tick = function() end }",
+        "return { version = 2, arival = function() end }",
+        "return { version = 2, every = 600 }",
+        "return { version = 2, tick = function() end }",
+        "return { version = 2, every = 1, tick = function() end }",
         "return 1",
-        "x = 1 return { version = 1 }",
+        "x = 1 return { version = 2 }",
         "while true do end",
     ] {
         assert!(refusal(body).is_some(), "{body}");

@@ -62,7 +62,7 @@ local function pass(ask: Ask, order: Order, broke: boolean)
 end
 
 return {
-	version = 1,
+	version = 2,
 	every = 60,
 	voices = {
 		{

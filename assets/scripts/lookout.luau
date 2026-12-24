@@ -10,7 +10,7 @@ local FAR_BANK = { x = 98, z = -68 }
 local BY_THE_BAKERY = { x = 110, z = -90 }
 
 return {
-	version = 1,
+	version = 2,
 	every = 300,
 	tick = function(event, ask, order)
 		local time = event.minute >= FROM and event.minute < UNTIL
