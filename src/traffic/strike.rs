@@ -385,6 +385,26 @@ impl Traffic {
         }
     }
 
+    /// The land changed for somebody who found no way to their target. If it
+    /// let them go on `again` into reach they have one, else they look for
+    /// one now, unless they are still stopped.
+    pub(super) fn opened(&mut self, id: usize, again: bool) {
+        let a = &self.agents[id];
+        let Some(strike) = (a.strike.as_deref()).filter(|s| s.waits == Some(Wait::Way)) else {
+            return;
+        };
+        if a.walk.as_ref().is_some_and(|w| w.barred) {
+            return;
+        }
+        let at = self.aim(&strike.target, strike.hit).filter(|_| again);
+        if at.is_some_and(|at| self.closes_in(id, strike, at)) {
+            self.sought(id, None);
+        } else {
+            let look = self.tick;
+            self.agents[id].strike.as_mut().expect("some").look = look;
+        }
+    }
+
     /// Someone falls where they are. They leave the job, and a load they
     /// carry stays there: the unit is lost, and asked for once more.
     pub(crate) fn fall(&mut self, id: usize) {

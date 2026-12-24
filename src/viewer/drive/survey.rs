@@ -1934,10 +1934,12 @@ fn live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open() {
             10 => assert!(off < 20.),
             // The way to somebody was shut behind the order.
             11 => assert!(says("1 Stranger finds no way to strike")),
+            // And is open again, before anybody has moved.
+            12 => assert!(!says("no way to strike") && says("comes to strike")),
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 11);
+    assert_eq!(shot, 12);
 }
 
 #[test]

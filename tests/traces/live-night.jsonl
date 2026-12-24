@@ -140,3 +140,8 @@
 {"op":"pointer","at":[20,300],"action":"hover"}
 {"op":"advance","frames":2}
 {"op":"capture"}
+{"op":"control","control":"remove_wall","id":"wall3","line":true}
+{"op":"settle"}
+{"op":"pointer","at":[20,300],"action":"hover"}
+{"op":"advance","frames":2}
+{"op":"capture"}
