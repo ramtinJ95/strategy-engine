@@ -13,6 +13,7 @@ pub(crate) type Dye = [u8; 3];
 pub(crate) struct VillagerKit {
     /// What there is to be. Whoever is registered for a house or a crew is of
     /// the first, and so is everyone in a save from before there were others.
+    #[serde(deserialize_with = "named")]
     kinds: Vec<Entry>,
     pub gaits: Gaits,
     pub sleeve: Block,
@@ -26,10 +27,27 @@ pub(crate) struct VillagerKit {
     pub unknown: Recipe,
 }
 
+/// Each kind by itself, so that what is wrong with one says whose it is.
+fn named<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Entry>, D::Error> {
+    let kinds = Vec::<serde_json::Value>::deserialize(from)?;
+    let kind = |kind: serde_json::Value| {
+        let name = kind["name"]
+            .as_str()
+            .unwrap_or("a kind without a name")
+            .to_owned();
+        let entry = serde_json::from_value(kind);
+        entry.map_err(|e| serde::de::Error::custom(format!("{name}: {e}")))
+    };
+    kinds.into_iter().map(kind).collect()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     name: String,
+    /// What several of them are called.
+    many: String,
+    mark: Mark,
     can: Can,
     /// How much harm a body takes before it falls.
     takes: NonZeroU32,
@@ -41,6 +59,27 @@ struct Entry {
     caps: Vec<Dye>,
     outfit: Vec<Part>,
     cap: Vec<Part>,
+}
+
+/// What stands over one of a kind. The shape alone tells the kinds apart: a
+/// regular one, with a corner down at whom it is over.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Mark {
+    pub color: Dye,
+    pub corners: u8,
+    #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
+    pub shows: Shows,
+}
+
+/// Who of a kind has its mark, as long as they are on their feet.
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Shows {
+    /// Whoever follows an order.
+    UnderOrders,
+    /// Everyone, so that nobody takes them for another kind.
+    Always,
 }
 
 /// What a body of a kind is able to do. Whoever has to know asks [`Kind`].
@@ -129,6 +168,18 @@ impl Kind {
 
     pub fn name(self) -> &'static str {
         &self.entry().name
+    }
+
+    /// What so many of them are called.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn called(self, n: usize) -> &'static str {
+        let entry = self.entry();
+        if n == 1 { &entry.name } else { &entry.many }
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn mark(self) -> Mark {
+        self.entry().mark
     }
 
     /// Whether they take loads, alone or with a crew.
@@ -385,6 +436,10 @@ impl VillagerKit {
                 return Err(format!("{} is there twice", kind.name));
             }
             kind.check().map_err(|e| format!("{}: {e}", kind.name))?;
+            let mut others = kit.kinds[..i].iter();
+            if let Some(k) = others.find(|k| k.mark.corners == kind.mark.corners) {
+                return Err(format!("{} has the mark of {}", kind.name, k.name));
+            }
         }
         let Gaits { crew, laden } = &kit.gaits;
         crew.check().and(laden.check())?;
@@ -424,6 +479,13 @@ impl Entry {
     fn check(&self) -> Result<(), String> {
         if self.tunics.is_empty() || self.caps.is_empty() {
             return Err("tunics and caps need at least one dye".into());
+        }
+        let Mark { color, corners, .. } = self.mark;
+        // With more of them they all read as a disc, and in the dark as none.
+        if !(3..=6).contains(&corners) || color.iter().all(|c| *c < 128) || self.many.is_empty() {
+            return Err(
+                "a mark needs 3 to 6 corners and a light color, and a kind a plural".into(),
+            );
         }
         self.gait.check()?;
         // Two bodies never come nearer than this.

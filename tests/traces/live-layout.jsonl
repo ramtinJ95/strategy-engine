@@ -69,6 +69,8 @@
 {"op":"world_pointer","at":[136,-1],"action":"click"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"control","control":"home"}
+{"op":"settle"}
 {"op":"key","key":"Ctrl+Z"}
 {"op":"settle"}
 {"op":"capture"}
