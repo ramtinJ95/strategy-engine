@@ -15,7 +15,7 @@ use glam::{DVec3, Vec3Swizzles};
 const TOO_MANY: &str = "there are too many people here already";
 
 impl Agent {
-    fn loose(kind: Kind, walk: Walk) -> Self {
+    pub(super) fn loose(kind: Kind, walk: Walk) -> Self {
         Self {
             kind,
             lane: None,
@@ -86,7 +86,9 @@ impl Traffic {
     /// each other on it is what keeps them from meeting where neither gets
     /// past.
     pub(crate) fn going_on(&self) -> Option<Vec<Agent>> {
-        let mut loose: Vec<_> = self.agents.iter().filter(|a| a.lane.is_none()).collect();
+        let mut loose: Vec<_> = (self.agents.iter())
+            .filter(|a| a.lane.is_none() && !self.hired_out(a))
+            .collect();
         if !loose.iter().any(|a| a.under_way()) {
             return None;
         }
@@ -177,7 +179,7 @@ impl Traffic {
     }
 
     /// The list of people has changed its length.
-    fn recount(&mut self) {
+    pub(super) fn recount(&mut self) {
         let n = self.agents.len();
         self.districts.resize(n);
         if let Some(custody) = &mut self.custody {

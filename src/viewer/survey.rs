@@ -218,6 +218,7 @@ impl Stage for Survey {
             WallEdit::Remove { id, line } => Action::RemoveBarrier { id, line },
             WallEdit::Closure { id, action } => Action::GateClosure { id, action },
             WallEdit::Break { id, part } => Action::Break { id, part },
+            WallEdit::Repair { id, part } => Action::Repair { id, part },
         })
     }
     fn save(&mut self, slot: &str) -> Result<(), String> {
@@ -929,6 +930,7 @@ impl Survey {
                     }],
                     production: vec![],
                     needs: vec![],
+                    kept: Vec::new(),
                 };
                 self.live.error = self.live.execute(Action::Supply { plan }).err();
                 ui.ctx().request_repaint();

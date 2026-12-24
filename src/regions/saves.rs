@@ -266,7 +266,7 @@ impl Cache {
 
     /// A digest of each part of the outcome: the layout as routed, and
     /// every section of the delivery's own fingerprint.
-    fn outcome(&self, plan: &str) -> Result<BTreeMap<String, String>, String> {
+    pub(super) fn outcome(&self, plan: &str) -> Result<BTreeMap<String, String>, String> {
         let nav = self.worker.navigation()?;
         let mut layout = Section::new("valley/layout");
         for part in [

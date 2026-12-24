@@ -4,8 +4,7 @@ use super::{Candidate, Stock, SupplyMap, Use, bin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Amount {
     pub good: String,

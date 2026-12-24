@@ -423,7 +423,7 @@ impl Walk {
     }
 
     /// Someone about to set out.
-    fn new(phase: Phase, [from, goal]: [End; 2], way: Way, asked: u64) -> Self {
+    pub(super) fn new(phase: Phase, [from, goal]: [End; 2], way: Way, asked: u64) -> Self {
         Self {
             phase,
             to: None,
@@ -1112,7 +1112,7 @@ impl Traffic {
         Ok(true)
     }
 
-    fn head_for(
+    pub(super) fn head_for(
         &mut self,
         id: usize,
         to: Option<Place>,

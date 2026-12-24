@@ -3,6 +3,7 @@
 //! copy of its waypoints or a scan of every building on every tick.
 #[cfg(test)]
 pub(crate) mod allocations;
+pub(crate) mod build;
 pub(crate) mod checkpoint;
 mod control;
 pub use control::Control;
@@ -1300,6 +1301,7 @@ impl Traffic {
             || (self.supply.is_some() && self.lanes.iter().any(|l| l.delivery.is_some()))
             || self.unstaffed().is_some()
             || self.agents.iter().any(|a| a.lane.is_none())
+            || self.builds().iter().any(build::Build::open)
             // Its inputs are used up, also while it waits for its people.
             || (self.supply.iter().flat_map(|b| &b.production)).any(|job| job.batch.is_some())
     }
@@ -1424,6 +1426,10 @@ impl Traffic {
             if rule.listens() && self.supply.as_ref().is_some_and(|b| b.news(self.tick)) {
                 break;
             }
+            // Whoever keeps the layout puts it up before the next one.
+            if self.due_build().is_some() {
+                break;
+            }
         }
         Ok(())
     }
@@ -1458,6 +1464,7 @@ impl Traffic {
         if self.supply.is_some() {
             self.take_back();
             self.walked();
+            self.builders_home();
         }
         if let Some(board) = &mut self.supply {
             self.workers_last_tick = mask.count_ones();
@@ -1470,6 +1477,7 @@ impl Traffic {
                     TrafficStatus::Stalled
                 };
             }
+            self.build();
             self.custody
                 .as_mut()
                 .expect("supply trial")

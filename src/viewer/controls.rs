@@ -200,6 +200,10 @@ pub(super) enum WallEdit {
         id: String,
         part: String,
     },
+    Repair {
+        id: String,
+        part: String,
+    },
 }
 
 /// A road or building edit as the scene's own typed command receives it.

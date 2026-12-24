@@ -3890,3 +3890,69 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     run(&mut s, json!({"op":"undo_layout"}));
     assert_eq!(s.cache.people, employed);
 }
+
+#[test]
+fn a_repair_stands_by_the_clock_and_a_load_and_an_undo_agree_on_it() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, cmd: Value| s.execute(action(cmd)).map(drop);
+    let digest = |s: &Stream| s.cache.outcome("plan").unwrap();
+    let phase = |t: &crate::traffic::Traffic| t.builds()[0].phase.clone();
+    let broken = |s: &Stream| {
+        let nav = s.navigation().unwrap();
+        (nav.passages.get("watch2-b3")).is_some_and(|site| !site.broken.is_empty())
+    };
+    run(&mut s, json!({"op":"start_work"})).unwrap();
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    )
+    .unwrap();
+    let order =
+        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"}});
+    run(&mut s, order.clone()).unwrap();
+    assert!(run(&mut s, order).is_err(), "ordered twice");
+    assert!(
+        run(&mut s, json!({"op":"undo_layout"})).is_err(),
+        "under repair"
+    );
+
+    // Off the work half way, it waits. Saved there, it goes on the same.
+    step_until(&mut s, |t| matches!(phase(t), Phase::Runs { .. }));
+    assert!(broken(&s));
+    let worker = s.cache.traffic().unwrap().builds()[0].worker.clone();
+    let duty = |on| json!({"op":"duty","resident":worker,"on":on});
+    run(&mut s, duty(false)).unwrap();
+    run(&mut s, json!({"op":"step","ticks":900})).unwrap();
+    assert!(matches!(
+        phase(s.cache.traffic().unwrap()),
+        Phase::Waits { .. }
+    ));
+    let half = digest(&s);
+    run(&mut s, json!({"op":"save_slot","slot":"half"})).unwrap();
+    let rest = |s: &mut Stream| {
+        run(s, duty(true)).unwrap();
+        step_until(s, |t| matches!(phase(t), Phase::Stands { .. }));
+        assert!(!broken(s));
+        run(s, json!({"op":"step","ticks":600})).unwrap();
+        digest(s)
+    };
+    let end = rest(&mut s);
+    run(&mut s, json!({"op":"load_slot","slot":"half"})).unwrap();
+    assert_eq!(digest(&s), half);
+    assert_eq!(rest(&mut s), end);
+
+    // A part that stood half way through the log stands again in a replay,
+    // and its undo takes it down.
+    run(&mut s, json!({"op":"save_slot","slot":"end"})).unwrap();
+    run(&mut s, json!({"op":"undo_layout"})).unwrap();
+    assert!(broken(&s));
+    let undone = digest(&s);
+    run(&mut s, json!({"op":"load_slot","slot":"end"})).unwrap();
+    assert_eq!(digest(&s), end);
+    run(&mut s, json!({"op":"undo_layout"})).unwrap();
+    assert_eq!(digest(&s), undone);
+}

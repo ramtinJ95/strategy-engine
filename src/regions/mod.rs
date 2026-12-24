@@ -335,6 +335,17 @@ pub struct Broken {
     pub rerouted: Vec<crate::closure::Carriers>,
 }
 
+/// A broken part that stands again.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Repaired {
+    pub id: String,
+    pub part: String,
+    /// The parts that rest on it and came up with it.
+    pub raised: Vec<String>,
+    /// The carriers that took another way at once.
+    pub rerouted: Vec<crate::closure::Carriers>,
+}
+
 /// A wall or gate a tool is aiming, judged as the finished edit would be.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -357,6 +368,10 @@ pub enum WallEdit {
         at: [i32; 2],
     },
     Break {
+        id: String,
+        part: String,
+    },
+    Repair {
         id: String,
         part: String,
     },
@@ -385,6 +400,10 @@ impl WallEdit {
                 at: *at,
             },
             Self::Break { id, part } => Action::Break {
+                id: id.clone(),
+                part: part.clone(),
+            },
+            Self::Repair { id, part } => Action::Repair {
                 id: id.clone(),
                 part: part.clone(),
             },
@@ -591,6 +610,12 @@ pub enum Action {
         id: String,
         part: String,
     },
+    /// Put a broken part of a site up again at once, with all that rests on
+    /// it, whoever or whatever broke it.
+    Repair {
+        id: String,
+        part: String,
+    },
     /// Compile every lane before replacing the current trial. Requires --navigation.
     Traffic {
         #[schemars(length(min = 1, max = 256))]
@@ -637,6 +662,22 @@ pub enum Action {
     PreviewSend {
         resident: PersonId,
         to: traffic::walk::Place,
+    },
+    /// Have something built or repaired by the delivery that runs: goods come
+    /// from who has them, and somebody goes there to work. It stands once
+    /// both have come and the work is done.
+    OrderWork {
+        work: traffic::build::Job,
+        /// Without one it is the nearest who can work and has nothing to do.
+        worker: Option<PersonId>,
+        /// Without it, what the parts take by their kit.
+        takes: Option<crate::barrier::Takes>,
+        /// Where each of the goods comes from, if not from the nearest.
+        from: Option<Vec<String>>,
+    },
+    /// End an order for work that does not stand yet.
+    CancelWork {
+        order: String,
     },
     /// Put somebody new of a kind on the ground at a point, [x,z], or as near
     /// to it as there is room. They belong to no house and no crew, and can
@@ -910,6 +951,7 @@ pub enum Reply<'a> {
         removed: Vec<String>,
     },
     Broken(Broken),
+    Repaired(Repaired),
     SendPreview(Box<traffic::walk::Outlook>),
     PutPreview(Box<traffic::walk::Landing>),
     Duty {
@@ -923,6 +965,10 @@ pub enum Reply<'a> {
         name: String,
         #[serde(flatten)]
         sent: traffic::walk::Sent,
+    },
+    WorkOrdered(traffic::build::Taken),
+    WorkCancelled {
+        order: String,
     },
     /// Who was put on the ground, and where they stand.
     PersonPut {
@@ -1139,6 +1185,9 @@ pub(crate) struct Cache {
     /// How long a step waits for that before it leaves the rest to a later
     /// one. None is until it is there: only a window has frames to draw.
     pub(crate) patience: Option<std::time::Duration>,
+    /// The edit made now is what ordered work ends in. The clock makes it
+    /// again when a save is played, so it goes into no log.
+    by_clock: bool,
     /// Who gives the orders taken now, when it is not the player.
     giver: Option<crate::script::Giver>,
     /// Where this valley's named saves are kept.
@@ -1272,6 +1321,7 @@ impl Cache {
             slot: Default::default(),
             hearing: None,
             patience: None,
+            by_clock: false,
             giver: None,
             saves: None,
             environment: crate::Environment::default(),
@@ -1694,8 +1744,18 @@ impl Cache {
         if !looks {
             self.await_look()?;
         }
+        if matches!(action, Action::UndoLayout {}) {
+            self.still_damaged()?;
+        }
         let requested = action.clone();
         let pending = match action {
+            Action::OrderWork { .. } => {
+                let mut prepared = self.prepared.clone();
+                if let Some(p) = &mut prepared {
+                    p.hired = Some(Box::new(self.people.clone()));
+                }
+                self.worker.live(self.revision, action, prepared.as_ref())
+            }
             Action::Supply { plan } => {
                 let request =
                     physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk());
@@ -1735,6 +1795,35 @@ impl Cache {
                     resident,
                     sent,
                 }
+            }
+            physical::Update::Ordered(p, taken) => {
+                self.prepared = Some(p);
+                // All that was worked out goes on record, whatever the kits
+                // say by then.
+                if let Action::OrderWork {
+                    worker,
+                    takes,
+                    from,
+                    ..
+                } = &mut action
+                {
+                    worker.clone_from(&taken.worker);
+                    (*takes, *from) = (Some(taken.takes.clone()), Some(taken.from.clone()));
+                }
+                self.ordered(&action);
+                Reply::WorkOrdered(taken)
+            }
+            physical::Update::Cancelled(p) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                let Action::CancelWork { order } = action else {
+                    unreachable!("the answer to a cancelled order")
+                };
+                Reply::WorkCancelled { order }
+            }
+            physical::Update::Held(p) => {
+                self.prepared = Some(p);
+                Reply::Applied
             }
             physical::Update::Put(mut p, at) => {
                 let Action::PutPerson { kind, .. } = action else {
@@ -1941,10 +2030,16 @@ impl Cache {
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
                 match broken {
-                    Some(physical::Broken { part, dropped }) => Reply::Broken(Broken {
+                    Some(b) if b.mended => Reply::Repaired(Repaired {
                         id: report.id,
-                        part,
-                        dropped,
+                        part: b.part,
+                        raised: b.dropped,
+                        rerouted: report.rerouted,
+                    }),
+                    Some(b) => Reply::Broken(Broken {
+                        id: report.id,
+                        part: b.part,
+                        dropped: b.dropped,
                         rerouted: report.rerouted,
                     }),
                     None => Reply::Plots { added, removed },
@@ -1972,7 +2067,9 @@ impl Cache {
             .map(|(id, now)| (id.as_str(), now.role))
             .collect();
         self.prepared = prepared;
-        self.ordered(&action);
+        if !self.by_clock {
+            self.ordered(&action);
+        }
         if let Action::UndoLayout {} = action {
             let (_, moved) = self.edits.pop().expect("undo of a published layout");
             self.people.undo(moved, &housing, &refitted, seed);
@@ -2275,9 +2372,12 @@ impl Cache {
             | Action::FitOpening { .. }
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
+            | Action::Repair { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
             | Action::PutPerson { .. }
+            | Action::OrderWork { .. }
+            | Action::CancelWork { .. }
             | Action::PreviewPut { .. }
             | Action::PreviewSend { .. } => {
                 let update = self

@@ -19,10 +19,12 @@ use std::{collections::BTreeMap, sync::Arc};
 
 mod barrier;
 mod bend;
+mod build;
 mod plots;
 mod undo;
 mod valley;
 mod ways;
+pub(in crate::regions) use build::stand;
 use plots::Plots;
 pub(in crate::regions) use undo::Undo;
 pub(in crate::regions) use valley::Heard;
@@ -64,6 +66,12 @@ pub(in crate::regions) enum Update {
     Duty(Prepared, crate::traffic::recall::Duty),
     /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, crate::traffic::walk::Sent),
+    /// The delivery with an order for work taken.
+    Ordered(Prepared, crate::traffic::build::Taken),
+    /// The delivery with an order for work ended.
+    Cancelled(Prepared),
+    /// The delivery with a piece of work that is done but cannot stand yet.
+    Held(Prepared),
     /// The delivery with somebody new on the ground, and where.
     Put(Prepared, crate::motion::End),
     /// The way someone would take, or why they would not.
@@ -123,11 +131,13 @@ pub(in crate::regions) enum Update {
     },
 }
 
-/// One part lost to a break command, and the parts that rested on it.
+/// One part lost to a break command or put up again by a repair, and the
+/// parts that rest on it.
 #[derive(Clone, Debug)]
 pub(in crate::regions) struct Broken {
     pub part: String,
     pub dropped: Vec<String>,
+    pub mended: bool,
 }
 
 impl Update {
@@ -757,7 +767,10 @@ pub(in crate::regions) fn prepare(
     }
     if matches!(
         action,
-        Action::Duty { .. } | Action::Send { .. } | Action::PutPerson { .. }
+        Action::Duty { .. }
+            | Action::Send { .. }
+            | Action::PutPerson { .. }
+            | Action::CancelWork { .. }
     ) {
         if sim.revision != revision {
             return Err("stale physical read".into());
@@ -788,7 +801,27 @@ pub(in crate::regions) fn prepare(
             Given::Duty(duty) => Update::Duty(prepared, duty),
             Given::Send(sent) => Update::Send(prepared, sent),
             Given::Put(at) => Update::Put(prepared, at),
+            Given::Cancelled => Update::Cancelled(prepared),
         });
+    }
+    if let Action::OrderWork {
+        work,
+        worker,
+        takes,
+        from,
+    } = action
+    {
+        if sim.revision != revision {
+            return Err("stale physical read".into());
+        }
+        let prepared = prepared.ok_or("Nobody carries goods now · Start work first")?;
+        let asked = build::Asked {
+            work,
+            worker,
+            takes,
+            from,
+        };
+        return build::order(&stage, asked, prepared, sim, store);
     }
     if let Action::PreviewRoadWidth { id, width } = action {
         let edit = Action::RoadWidth {
@@ -921,6 +954,8 @@ enum Given {
     Send(crate::traffic::walk::Sent),
     /// Somebody new on the ground, and where.
     Put(crate::motion::End),
+    /// An order for work is over.
+    Cancelled,
 }
 
 /// Take an order to one person, whoever gives it.
@@ -934,7 +969,31 @@ fn carrier_order(
             .ok_or_else(|| format!("{id} has no work in this delivery"))
     };
     let given = match order {
-        Action::Duty { resident, on } => Given::Duty(t.duty(seat(t, resident)?, *on, map)?),
+        Action::Duty { resident, on } => {
+            let ticket = None;
+            match t.builds_on(resident) {
+                Some(build) => {
+                    t.rest(build, *on, map)?;
+                    use crate::traffic::recall::{Duty, Outcome};
+                    let outcome = if *on {
+                        Outcome::BackToWork
+                    } else {
+                        Outcome::LeavesWork
+                    };
+                    Given::Duty(Duty {
+                        tick: t.tick,
+                        on: *on,
+                        outcome,
+                        ticket,
+                    })
+                }
+                None => Given::Duty(t.duty(seat(t, resident)?, *on, map)?),
+            }
+        }
+        Action::CancelWork { order } => {
+            t.cancel_build(order, map)?;
+            Given::Cancelled
+        }
         Action::Send { resident, to } => {
             Given::Send(t.send(seat(t, resident)?, to.clone(), map)?)
         }
@@ -1510,6 +1569,7 @@ fn migrate(
     }) = prepared
     {
         let crews = t.crew_legs();
+        map.drops = t.drops();
         let mut profiles = Profiles::new(map);
         t.migrate(navigation.closed.as_deref(), report, |leg, avoid| {
             if avoid.is_some() {

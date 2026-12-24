@@ -865,6 +865,45 @@ impl Site {
             .collect())
     }
 
+    /// Put a broken part up again. Returns what comes up with it.
+    pub(crate) fn mend_part(&mut self, part: &str) -> Result<Vec<String>, String> {
+        let before = self.standing_parts();
+        let Some(i) = self.broken.iter().position(|name| name == part) else {
+            return Err(if before.contains(&part) {
+                format!("{part} stands already")
+            } else if self.broken.is_empty() {
+                "nothing of it is broken".into()
+            } else {
+                format!("choose a broken part: {}", self.broken.join(", "))
+            });
+        };
+        self.broken.remove(i);
+        let mut up = self.standing_parts();
+        if !up.contains(&part) {
+            return Err(format!("what {part} rests on is broken too"));
+        }
+        up.retain(|name| *name != part && !before.contains(name));
+        Ok(up.into_iter().map(str::to_owned).collect())
+    }
+
+    /// What it takes to put up these parts, by what they are made of.
+    pub(crate) fn takes<'p>(
+        &self,
+        parts: impl IntoIterator<Item = &'p str>,
+    ) -> Result<crate::barrier::Takes, String> {
+        let held = self.held().ok_or("its kit names no parts to build")?;
+        let rubble = match &self.barrier {
+            Some(barrier) => &barrier.kit.kit().rubble,
+            None => &crate::kit::kit().map_err(|e| e.to_string())?.rubble,
+        };
+        let mut all = crate::barrier::Takes::default();
+        for part in parts {
+            let takes = held.falls(part).and_then(|r| rubble[r].takes.as_ref());
+            all.add(takes.ok_or_else(|| format!("its kit does not say what {part} takes"))?)?;
+        }
+        Ok(all)
+    }
+
     /// What a player calls one of this site's parts.
     #[cfg(feature = "viewer")]
     pub(crate) fn part_called(&self, part: &str) -> String {

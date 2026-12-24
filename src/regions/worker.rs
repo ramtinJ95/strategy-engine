@@ -39,6 +39,14 @@ enum Job {
         Option<Box<Prepared>>,
         SyncSender<LiveResult>,
     ),
+    /// Ordered work that is done, and is to stand.
+    Stand(
+        i64,
+        usize,
+        Arc<super::Navigation>,
+        Box<Prepared>,
+        SyncSender<LiveResult>,
+    ),
     /// What a tick brought, for the rule to hear.
     Hear(Box<Hearing>, SyncSender<Heard>),
     Save(
@@ -229,6 +237,16 @@ impl Worker {
                                 &nav,
                                 &header,
                                 revision,
+                            );
+                            if let Some(nav) = update.as_ref().ok().and_then(|u| u.repaints()) {
+                                layout += 1;
+                                sim.laid = nav.laid.clone();
+                            }
+                            let _ = reply.send(update);
+                        }
+                        Some(Job::Stand(revision, build, nav, trial, reply)) => {
+                            let update = super::physical::stand(
+                                build, *trial, &mut sim, &mut store, &nav, &header, revision,
                             );
                             if let Some(nav) = update.as_ref().ok().and_then(|u| u.repaints()) {
                                 layout += 1;
@@ -448,6 +466,16 @@ impl Worker {
         self.request_setup(|nav, tx| {
             Job::Live(revision, action, nav, prepared.cloned().map(Box::new), tx)
         })
+    }
+
+    pub fn stand(
+        &self,
+        revision: i64,
+        build: usize,
+        prepared: &Prepared,
+    ) -> Result<Receiver<LiveResult>, String> {
+        let prepared = Box::new(prepared.clone());
+        self.request_setup(|nav, tx| Job::Stand(revision, build, nav, prepared, tx))
     }
 
     /// Do this where the land is.

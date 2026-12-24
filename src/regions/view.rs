@@ -255,6 +255,7 @@ fn edit_name(edit: &Action) -> &'static str {
         Action::FitOpening { .. } => "Opening fitted",
         Action::RemoveBarrier { .. } => "Wall taken down",
         Action::Break { .. } => "Part broken",
+        Action::Repair { .. } => "Part repaired",
         _ => "Last change",
     }
 }
@@ -1117,8 +1118,11 @@ impl Live {
             | Action::FitOpening { .. }
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
+            | Action::Repair { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
+            | Action::OrderWork { .. }
+            | Action::CancelWork { .. }
             | Action::PutPerson { .. } => {
                 let undone = (matches!(action, Action::UndoLayout {}))
                     .then(|| Some(edit_name(&self.cache.edits.last()?.0)));

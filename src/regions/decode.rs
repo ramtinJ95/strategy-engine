@@ -220,6 +220,10 @@ enum Operation {
         id: String,
         part: String,
     },
+    Repair {
+        id: String,
+        part: String,
+    },
     RemoveBarrier {
         id: String,
         #[serde(default)]
@@ -294,6 +298,18 @@ enum Operation {
     PreviewSend {
         resident: crate::people::PersonId,
         to: traffic::walk::Place,
+    },
+    OrderWork {
+        work: crate::traffic::build::Job,
+        #[serde(default)]
+        worker: Option<crate::people::PersonId>,
+        #[serde(default)]
+        takes: Option<crate::barrier::Takes>,
+        #[serde(default)]
+        from: Option<Vec<String>>,
+    },
+    CancelWork {
+        order: String,
     },
     PutPerson {
         kind: crate::Kind,
@@ -442,6 +458,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::PreviewWall { edit } => Self::PreviewWall { edit },
             Operation::RemoveBarrier { id, line } => Self::RemoveBarrier { id, line },
             Operation::Break { id, part } => Self::Break { id, part },
+            Operation::Repair { id, part } => Self::Repair { id, part },
             Operation::Traffic { flows } => Self::Traffic { flows },
             Operation::Convoy { lane, action } => Self::Convoy { lane, action },
             Operation::Census {} => Self::Census {},
@@ -473,6 +490,18 @@ impl<'de> Deserialize<'de> for Action {
             Operation::Duty { resident, on } => Self::Duty { resident, on },
             Operation::Send { resident, to } => Self::Send { resident, to },
             Operation::PreviewSend { resident, to } => Self::PreviewSend { resident, to },
+            Operation::OrderWork {
+                work,
+                worker,
+                takes,
+                from,
+            } => Self::OrderWork {
+                work,
+                worker,
+                takes,
+                from,
+            },
+            Operation::CancelWork { order } => Self::CancelWork { order },
             Operation::PutPerson { kind, at } => Self::PutPerson { kind, at },
             Operation::PreviewPut { kind, at } => Self::PreviewPut { kind, at },
             Operation::RemovePerson { resident } => Self::RemovePerson { resident },

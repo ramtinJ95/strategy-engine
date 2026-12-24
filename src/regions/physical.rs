@@ -22,10 +22,10 @@ pub use crossing::{CrossingStream, import_crossing};
 mod forecast;
 mod ground;
 pub use forecast::Forecast;
-pub(super) use forecast::live::{
-    Broken, Heard, RoadChange, SiteChange, Undo, Update, hear, prepare,
-};
 pub(crate) use forecast::live::{Doing, Valley};
+pub(super) use forecast::live::{
+    Heard, RoadChange, SiteChange, Undo, Update, hear, prepare, stand,
+};
 pub(super) use forecast::{Folk, Request, Walks, probe_props, stands::tile};
 #[cfg(test)]
 mod tests;

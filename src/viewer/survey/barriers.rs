@@ -533,7 +533,7 @@ impl Survey {
             }
         }
         let (at, text) = match &aim.preview.edit {
-            WallEdit::Break { .. } => return Rect::NOTHING,
+            WallEdit::Break { .. } | WallEdit::Repair { .. } => return Rect::NOTHING,
             WallEdit::FitOpening { at, .. } => (*at, "Click to fit a gate".into()),
             WallEdit::Wall {
                 points, openings, ..

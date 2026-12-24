@@ -33,6 +33,10 @@ impl Cache {
             let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
                 return Ok(());
             };
+            if let Some(build) = t.due_build() {
+                self.stand(build)?;
+                continue;
+            }
             if t.tick >= goal {
                 return Ok(());
             }
@@ -68,6 +72,39 @@ impl Cache {
                 since: Instant::now(),
                 heard: self.worker.hear(hearing)?,
             });
+        }
+    }
+
+    /// Let a piece of work that is done stand, on the tick it is done.
+    fn stand(&mut self, build: usize) -> Result<(), String> {
+        let prepared = self.prepared.as_ref().expect("a delivery");
+        let Trial::Traffic(t) = &prepared.trial else {
+            unreachable!("a delivery with work")
+        };
+        let edit = Action::from(t.builds()[build].work.clone());
+        let stood = (self.worker).stand(self.revision, build, prepared)?;
+        let update = stood.recv().map_err(|e| e.to_string())??;
+        // A look that is still being worked out keeps its place.
+        let look = self.requested.replace(edit);
+        self.by_clock = true;
+        self.apply_live(update);
+        self.by_clock = false;
+        self.requested = look;
+        Ok(())
+    }
+
+    /// Refuse to take back the damage that somebody is to repair.
+    pub(super) fn still_damaged(&self) -> Result<(), String> {
+        let last = self.edits.last().map(|(edit, _)| edit);
+        let (Some(Action::Break { id, part }), Some(t)) = (last, self.walked()) else {
+            return Ok(());
+        };
+        use crate::traffic::build::Job;
+        let mends =
+            |work: &Job| matches!(work, Job::Repair { id: i, part: p } if i == id && p == part);
+        match t.builds().iter().find(|b| b.open() && mends(&b.work)) {
+            Some(b) => Err(format!("Its repair is ordered · Cancel {} first", b.id)),
+            None => Ok(()),
         }
     }
 
@@ -117,6 +154,8 @@ impl Cache {
                     | Action::Convoy { .. }
                     | Action::Duty { .. }
                     | Action::Send { .. }
+                    | Action::OrderWork { .. }
+                    | Action::CancelWork { .. }
                     | Action::PutPerson { .. }
                     | Action::RemovePerson { .. }
             )
